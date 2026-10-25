@@ -16,6 +16,7 @@ describe('ConfirmDialog', () => {
     );
     expect(screen.getByText('Delete thing?')).toBeInTheDocument();
     expect(screen.getByText('This cannot be undone.')).toBeInTheDocument();
+    expect(screen.getByRole('dialog')).toHaveAccessibleDescription('This cannot be undone.');
     expect(screen.getByRole('button', { name: 'Delete' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Cancel' })).toBeInTheDocument();
   });
@@ -31,6 +32,7 @@ describe('ConfirmDialog', () => {
       />,
     );
     expect(screen.queryByTestId('confirm-dialog-children')).toBeNull();
+    expect(screen.getByRole('dialog')).not.toHaveAttribute('aria-describedby');
   });
 
   it('renders a children/body slot under the description', () => {
@@ -66,5 +68,21 @@ describe('ConfirmDialog', () => {
       </ConfirmDialog>,
     );
     expect(screen.getByTestId('confirm-dialog-children')).toBeInTheDocument();
+    expect(screen.getByRole('dialog')).not.toHaveAttribute('aria-describedby');
+  });
+
+  it('does not reference a missing description when the description is empty', () => {
+    render(
+      <ConfirmDialog
+        open
+        onOpenChange={vi.fn()}
+        title="Delete thing?"
+        description=""
+        confirmLabel="Delete"
+        onConfirm={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole('dialog')).toHaveAccessibleName('Delete thing?');
+    expect(screen.getByRole('dialog')).not.toHaveAttribute('aria-describedby');
   });
 });

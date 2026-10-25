@@ -24,10 +24,7 @@ export default defineConfig({
       provider: 'v8',
       reporter: ['text-summary', 'json-summary'],
       reportsDirectory: './coverage',
-      // 12 pre-existing test failures (unrelated to coverage; present with or
-      // without --coverage) would otherwise suppress the report entirely —
-      // v8's default is to skip it on any failure. Fixing those tests is out
-      // of scope for this baseline measurement task.
+      // Keep coverage available for diagnosing a failed run as well.
       reportOnFailure: true,
       // Роуты включаем намеренно: они и есть пользовательская поверхность,
       // которую инвентаризирует реестр, а не просто склейка компонентов.

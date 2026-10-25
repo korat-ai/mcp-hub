@@ -11,7 +11,7 @@
  * Network is mocked at the api module boundary (vi.mock) so no MSW/fetch.
  */
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
@@ -191,7 +191,11 @@ describe('CliTokenList', () => {
     await user.click(confirmBtn);
 
     await waitFor(() => expect(confirmBtn).toBeDisabled());
-    release();
+    await act(async () => {
+      release();
+      await inflight;
+    });
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
   });
 
   it('keeps dialog open and shows error on revoke failure', async () => {

@@ -122,7 +122,7 @@ describe('McpServerCreateForm — submit (None auth)', () => {
 describe('McpServerCreateForm — submit (header auth)', () => {
   it('calls api.mcpServers.create with authHeaderName + secret included', async () => {
     mockCreate.mockResolvedValue({ id: 'srv_456', displayName: 'hdr-server', transport: 'http_cloud' });
-    renderForm();
+    const { onCreated } = renderForm();
 
     fireEvent.change(screen.getByLabelText(/^name$/i), { target: { value: 'hdr-server' } });
     fireEvent.change(screen.getByLabelText(/remote url/i), { target: { value: 'https://example.test/mcp' } });
@@ -141,6 +141,8 @@ describe('McpServerCreateForm — submit (header auth)', () => {
       authHeaderName: 'X-Api-Key',
       secret: 'the-secret-value',
     });
+    await waitFor(() => expect(onCreated).toHaveBeenCalledWith('srv_456'));
+    await waitFor(() => expect(screen.queryByLabelText(/secret/i)).not.toBeInTheDocument());
   });
 });
 

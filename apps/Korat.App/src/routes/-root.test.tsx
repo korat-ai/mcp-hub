@@ -10,7 +10,7 @@
  * /api/space never fires a real fetch.
  */
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import {
   createMemoryHistory,
   createRouter,
@@ -19,6 +19,7 @@ import {
   RouterProvider,
 } from '@tanstack/react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import type { MeDto } from '@/types/api';
 
 // ---------------------------------------------------------------------------
 // Mock api module — tests never hit the network
@@ -65,6 +66,7 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
 
 import { ThemeProvider } from '@/components/layout/ThemeProvider';
 import { RootLayout } from '@/routes/__root';
+import { api, ApiError } from '@/lib/api';
 
 // ---------------------------------------------------------------------------
 // Test harness
@@ -78,6 +80,14 @@ function makeQC() {
     },
   });
 }
+
+const authenticatedMe: MeDto = {
+  userId: 'user-ada',
+  displayName: 'Ada Lovelace',
+  primaryEmail: 'ada@example.com',
+  providers: [],
+  pendingEmailChange: null,
+};
 
 /**
  * Build a minimal router that uses RootLayout as root and navigates to
@@ -126,6 +136,7 @@ function renderAt(path: string) {
 beforeEach(() => {
   vi.clearAllMocks();
   mockNavigate.mockReset();
+  (api.auth.me as ReturnType<typeof vi.fn>).mockResolvedValue(authenticatedMe);
 });
 
 // ---------------------------------------------------------------------------
@@ -159,6 +170,21 @@ describe('RootLayout on /signin', () => {
     // SyncIndicator renders "syncing…" or "synced …" text
     expect(screen.queryByText(/syncing|synced/i)).toBeNull();
   });
+
+  it('does NOT render auth-only chrome when the auth query rejects with 401', async () => {
+    (api.auth.me as ReturnType<typeof vi.fn>).mockRejectedValueOnce(
+      new ApiError(401, '{"error":"unauthorized"}'),
+    );
+
+    const { qc } = renderAt('/signin');
+
+    expect(await screen.findByTestId('signin-page')).toBeInTheDocument();
+    await waitFor(() =>
+      expect(qc.getQueryState(['auth', 'me'])?.status).toBe('error'),
+    );
+    expect(screen.queryByRole('link', { name: /account/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: /sign out/i })).toBeNull();
+  });
 });
 
 describe('RootLayout on / (authenticated route)', () => {
@@ -179,5 +205,16 @@ describe('RootLayout on / (authenticated route)', () => {
     expect(await screen.findByTestId('home-page')).toBeInTheDocument();
     // SyncIndicator always renders some sync text
     expect(screen.getByText(/syncing|synced/i)).toBeInTheDocument();
+  });
+
+  it('settles the auth query successfully with typed MeDto data', async () => {
+    const { qc } = renderAt('/');
+
+    expect(await screen.findByTestId('home-page')).toBeInTheDocument();
+    await waitFor(() =>
+      expect(qc.getQueryState(['auth', 'me'])?.status).toBe('success'),
+    );
+    expect(api.auth.me).toHaveBeenCalled();
+    expect(qc.getQueryData(['auth', 'me'])).toEqual(authenticatedMe);
   });
 });

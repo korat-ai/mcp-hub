@@ -10,7 +10,7 @@
  * entirely in-process without MSW or fetch.
  */
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
@@ -145,7 +145,12 @@ describe('DisplayNameForm', () => {
     await user.click(saveBtn);
 
     await waitFor(() => expect(saveBtn).toBeDisabled());
-    release();
+    await act(async () => {
+      release();
+      await inflight;
+    });
+    await waitFor(() => expect(saveBtn).toBeEnabled());
+    expect(screen.getByText(/display name updated/i)).toBeInTheDocument();
   });
 });
 

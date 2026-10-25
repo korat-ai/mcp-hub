@@ -268,18 +268,21 @@ describe('ServerDetailPage — happy path', () => {
     const title = await screen.findByText('Permissions — who can call this');
     const section = title.parentElement?.parentElement;
     expect(section).not.toBeNull();
-    expect(within(section as HTMLElement).getByText('claude-cli')).toBeInTheDocument();
+    expect(await within(section as HTMLElement).findByText('claude-cli')).toBeInTheDocument();
+    // Grants and sessions resolve independently; finish after both sections settle.
+    expect(await screen.findByText('sess-1')).toBeInTheDocument();
   });
 
   it('renders sessions scoped to this server', async () => {
     renderPage();
     await screen.findByRole('heading', { name: 'Auth Server' });
-    expect(screen.getByText('sess-1')).toBeInTheDocument();
+    expect(await screen.findByText('sess-1')).toBeInTheDocument();
   });
 
   it('the session row\'s agent EntityLink uses the agent id, not the session id (regression)', async () => {
     renderPage();
     await screen.findByRole('heading', { name: 'Auth Server' });
+    await screen.findByText('sess-1');
     // Before the fix, rawId={sessionId} leaked into the tooltip/href instead of
     // the real agent id. 'claude-cli' legitimately appears as both the Grants
     // row's and the Sessions row's agent link — both resolve to the same
