@@ -109,7 +109,6 @@ public static class ConnectCommand
         // Keep legacy arguments parseable only to provide the explicit OAuth migration error.
         var sendOption = new Option<string?>("--send", "Legacy consumer mode; no longer supported.") { IsHidden = true };
         var waitResponseOption = new Option<bool>("--wait-response", "Legacy consumer mode; no longer supported.") { IsHidden = true };
-        var bridgeOption = new Option<bool>("--bridge", "Legacy consumer mode; no longer supported.") { IsHidden = true };
         // #102: allow callers to bypass name-based lookup when a display name is
         // ambiguous (multiple servers share the same name). Supplying --server-id
         // skips ResolveServerWithPublisherAsync entirely and routes directly by ID.
@@ -163,7 +162,6 @@ public static class ConnectCommand
         command.AddArgument(serverArg);
         command.AddOption(sendOption);
         command.AddOption(waitResponseOption);
-        command.AddOption(bridgeOption);
         command.AddOption(serverIdOption);
         command.AddOption(spaceOption);
         command.AddOption(agentOption);
@@ -177,7 +175,6 @@ public static class ConnectCommand
                 var serverName = ctx.ParseResult.GetValueForArgument(serverArg);
                 var send = ctx.ParseResult.GetValueForOption(sendOption);
                 var waitResponse = ctx.ParseResult.GetValueForOption(waitResponseOption);
-                var bridge = ctx.ParseResult.GetValueForOption(bridgeOption);
                 var serverId = ctx.ParseResult.GetValueForOption(serverIdOption);
                 var space = ctx.ParseResult.GetValueForOption(spaceOption);
                 var agentName = ctx.ParseResult.GetValueForOption(agentOption);
@@ -186,7 +183,7 @@ public static class ConnectCommand
                 var e2ePolicy = ctx.ParseResult.GetValueForOption(e2eOption);
                 // #104: set the E2E console verbosity once — the CLI runs a single command per process.
                 E2eConsole.Verbose = ctx.ParseResult.GetValueForOption(verboseOption);
-                return ConnectAsync(serverName, send, waitResponse, bridge, serverId, space, agentName, agentClientIdOverride, e2ePolicy, hostedAgentId);
+                return ConnectAsync(serverName, send, waitResponse, bridge: false, serverId, space, agentName, agentClientIdOverride, e2ePolicy, hostedAgentId);
             });
         return command;
     }

@@ -3,9 +3,9 @@
 This document is the deep-dive companion for engineers working on or integrating with the Korat CLI (`apps/Korat.Cli`). It assumes you have read [docs/README.md](../README.md) and the current [architecture guide](architecture.md). Sibling pages covering the other major subsystems are [web-backend.md](web-backend.md) and [web-frontend.md](web-frontend.md).
 
 > **Current consumer transport:** Connect remote MCP clients to the Space
-> Streamable HTTP endpoint with OAuth. The stdio bridge, Space aggregation through
-> the CLI, and one-shot consumer flags described in this historical reference are
-> rejected at runtime. See the [current user guide](../getting-started-user.en.md).
+> Streamable HTTP endpoint with OAuth. The historical `--bridge` flag has
+> been removed. The other legacy consumer modes are disabled. See the
+> [current user guide](../getting-started-user.en.md).
 
 ---
 
