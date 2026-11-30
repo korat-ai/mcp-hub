@@ -161,8 +161,8 @@ public static class LoginCommand
 
         // #93/#100: surface the golden-path next steps so a fresh login has somewhere to go.
         await output.WriteLineAsync(string.Empty);
-        await output.WriteLineAsync("Next: run `korat service install` to keep this machine online, or");
-        await output.WriteLineAsync("      `korat connect <server-name> --bridge` to consume servers.");
+        await output.WriteLineAsync("Next: run `korat service install` to keep this publisher online.");
+        await output.WriteLineAsync($"To use MCP tools, point your client at {normalizedUrl}/mcp/<space> and sign in with OAuth.");
     }
 
     /// <summary>

@@ -82,51 +82,17 @@ For an installed `korat` binary, `korat service install` can run the publisher
 as a background service. During repository development, use `dotnet run ... up`
 so the service does not capture a transient `dotnet run` command.
 
-## 4. Request and approve access
+## 4. Connect an MCP client and approve access
 
-In a third terminal, send a one-shot MCP request:
+On **MCP servers**, copy your Space endpoint from **Connect an MCP client to
+this Space**. Add it to a client that supports Streamable HTTP and MCP OAuth.
+For a local development build the URL is
+`http://localhost:5191/mcp/<space>`; use a client that permits loopback HTTP.
+Deployed instances use HTTPS. Approve the client and any tool access requests
+in the console; then list and invoke tools from that client.
 
-```bash
-dotnet run --project apps/Korat.Cli -- connect everything \
-  --agent smoke-test \
-  --send '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
-```
-
-The first call creates a permission request and opens its approval page. Choose
-**Allow access**. The waiting CLI reuses the same connection, completes the MCP
-`initialize` handshake, sends `tools/list`, and prints the JSON-RPC response.
-
-`smoke-test` is a stable consumer identity. Reusing that name reuses its
-permissions; a different `--agent` name creates an independently permissioned
-consumer. Omitting `--agent` consistently reuses the identity named `default`.
-
-## 5. Connect an MCP client
-
-For a real MCP client, configure Korat as a local stdio command:
-
-```json
-{
-  "mcpServers": {
-    "korat-space": {
-      "command": "korat",
-      "args": [
-        "connect",
-        "--space",
-        "--bridge",
-        "--agent",
-        "my-client"
-      ]
-    }
-  }
-}
-```
-
-`--space` exposes all servers granted to that consumer through one MCP
-connection. To expose one server instead, use:
-
-```bash
-korat connect everything --bridge --agent my-client
-```
+Use a separate client registration when you need a separately revocable
+identity. A publisher CLI token is not an OAuth credential for the MCP endpoint.
 
 ## Inspect and troubleshoot
 

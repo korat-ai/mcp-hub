@@ -234,6 +234,12 @@ describe('ServersPage — unfiltered list', () => {
     expect(screen.getByText('Data Server')).toBeInTheDocument();
   });
 
+  it('shows the current Space endpoint instead of a local bridge command', async () => {
+    renderPage();
+    expect(await screen.findByText(`${window.location.origin}/mcp/space-1`)).toBeInTheDocument();
+    expect(screen.queryByText(/--bridge/)).not.toBeInTheDocument();
+  });
+
   it('does not show the filter chip when no filter active', async () => {
     renderPage();
     await screen.findByText('Auth Server');

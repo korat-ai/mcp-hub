@@ -4,15 +4,6 @@ import { Button } from '@/components/ui/button';
 import { Step } from '@/components/domain/McpServerSetupSteps';
 import { toastReceipt } from '@/lib/toast';
 
-const MCP_JSON = `{
-  "mcpServers": {
-    "korat": {
-      "command": "korat",
-      "args": ["connect", "--space", "--bridge", "--agent", "my-client"]
-    }
-  }
-}`;
-
 function JsonBlock({ content }: { content: string }) {
   const copy = useCallback(() => {
     void navigator.clipboard?.writeText(content);
@@ -40,14 +31,16 @@ function JsonBlock({ content }: { content: string }) {
  * Presentational list of steps for connecting an MCP client to the whole Space.
  * Used by the "Connect an MCP client to your Space" modal on the Servers page.
  */
-export function AgentConnectSteps() {
+export function AgentConnectSteps({ endpoint }: { endpoint: string }) {
+  const config = JSON.stringify({ mcpServers: { korat: { type: 'http', url: endpoint } } }, null, 2);
   return (
     <ol className="flex flex-col gap-4">
-      <Step n={1} title="Add one entry to your MCP client">
-        <JsonBlock content={MCP_JSON} />
+      <Step n={1} title="Add the Space as a remote MCP server">
+        <p className="text-xs text-muted-foreground">Use Streamable HTTP and sign in with OAuth when prompted. If your client accepts this JSON format, use:</p>
+        <JsonBlock content={config} />
         <p className="text-xs text-muted-foreground">
-          Replace <code className="font-mono">"my-client"</code> with a stable name for this MCP
-          client. Its permissions persist across runs; use a different name for each client.
+          Clients that only support local stdio cannot connect directly. No Korat CLI is
+          required on the consuming machine.
         </p>
       </Step>
 

@@ -52,7 +52,7 @@ Per-feature specs live under `../specs/<id>-<slug>/`. Each contains `spec.md`, `
 - `001-remote-mcp-relay` — the full relay architecture (cleartext + encrypted slices).
 - `005-mvp-relay-minimal` — the cleartext frame-forwarding slice that proved end-to-end routing.
 - `006-cli-stdio-bridge` — wires `korat up` and `korat connect` to real subprocesses and the two-port dev cloud.
-- `007-cli-bridge-mode` — long-lived `--bridge` stdio mode for Claude Desktop and other MCP clients.
+- `007-cli-bridge-mode` — historical stdio bridge design; consumers now use the Space HTTPS endpoint with OAuth.
 - `009-nats-relay-backplane` — NATS Core pub/sub relay backplane (replaces in-process fan-out).
 - `022-per-connection-relay-routing` — per-connection routing table for multi-silo relay.
 - `031-relay-confidentiality` — payload E2E encryption between publisher and agent (`--e2e prefer|require|off`).

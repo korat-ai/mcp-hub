@@ -322,6 +322,8 @@ public class LoginCommandTests
                 issuerUrl: Issuer);
 
             Assert.Contains("renews automatically", output.ToString());
+            Assert.Contains($"{CloudUrl}/mcp/<space>", output.ToString());
+            Assert.DoesNotContain("--bridge", output.ToString());
         });
 
     [Fact]

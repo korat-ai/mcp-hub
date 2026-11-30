@@ -1,14 +1,24 @@
 import { Link } from '@tanstack/react-router';
-import { Cable } from 'lucide-react';
+import { Cable, Copy } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
-import { CommandLine } from '@/components/domain/CommandLine';
+import { Button } from '@/components/ui/button';
+import { toastReceipt } from '@/lib/toast';
 
 /**
  * Compact instructional card shown on the Servers page when at least one server
  * exists. Teaches users how to connect an MCP client to the whole Space in one
- * command via `korat connect --space --bridge`.
+ * Streamable HTTP endpoint.
  */
-export function AgentConnectCard() {
+export function AgentConnectCard({ endpoint }: { endpoint: string }) {
+  async function copyEndpoint() {
+    try {
+      await navigator.clipboard.writeText(endpoint);
+      toastReceipt('good', 'Copied', 'MCP endpoint');
+    } catch {
+      toastReceipt('bad', 'Could not copy', 'MCP endpoint');
+    }
+  }
+
   return (
     <Card size="sm">
       <CardHeader>
@@ -22,7 +32,13 @@ export function AgentConnectCard() {
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-2">
-        <CommandLine command="korat connect --space --bridge" />
+        <div className="flex items-center gap-2 rounded-md border border-border bg-muted/40 px-3 py-2">
+          <code className="flex-1 overflow-x-auto text-xs">{endpoint}</code>
+          <Button type="button" variant="ghost" size="icon-xs" aria-label="Copy MCP endpoint"
+            onClick={() => { void copyEndpoint(); }}>
+            <Copy />
+          </Button>
+        </div>
         <div className="flex justify-end">
           <Link
             to="/servers/how_to_connect"

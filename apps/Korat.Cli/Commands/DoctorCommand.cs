@@ -269,7 +269,7 @@ public static class DoctorCommand
     /// Reuses <see cref="ServiceCommand.TryGetController"/> (the same detection `korat status`
     /// and `korat service status` use) rather than duplicating OS-controller selection here.
     /// Never fails the whole report — an absent background service is a soft warning; the CLI
-    /// still works via `korat connect --bridge` per-session.
+    /// can publish in the foreground via `korat up`.
     /// </summary>
     private static async Task RunServiceCheckAsync(List<DoctorCheck> checks, CancellationToken ct)
     {
@@ -280,7 +280,7 @@ public static class DoctorCommand
             {
                 checks.Add(new DoctorCheck("service", "warn",
                     "OS service management is not supported on this platform",
-                    "use `korat connect --bridge` per session instead"));
+                    "use `korat up` to run the publisher in the foreground"));
                 return;
             }
 
@@ -474,8 +474,8 @@ public static class DoctorCommand
                 continue;
 
             checks.Add(new DoctorCheck("agents-stale", "warn",
-                $"consumer runtime '{node.DisplayName}' last seen {lastSeen:yyyy-MM-dd} — its bridge may be disabled in the MCP client config",
-                "check that consumer's MCP client config and re-run `korat connect --agent <name> --bridge`"));
+                $"consumer runtime '{node.DisplayName}' last seen {lastSeen:yyyy-MM-dd} — this is a legacy consumer runtime",
+                "configure the MCP client with the Space HTTPS endpoint and OAuth"));
         }
     }
 
