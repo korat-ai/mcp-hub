@@ -82,17 +82,20 @@ export function ServersPage() {
     );
   }
 
+  const endpoint = spaceMcpEndpoint(window.location.origin, getIdValue(space.data.id));
+
   if (space.data.mcpServers.length === 0) {
     return (
-      <>
+      <div className="flex flex-col gap-4">
+        <AgentConnectCard endpoint={endpoint} />
         <EmptyState
           icon={Server}
           title="No MCP servers"
           hint="Publish one with `korat mcp add <name> --command &quot;...&quot;`."
         />
-        {/* Outlet renders the how_to_add child route as a modal overlay when navigated to */}
+        {/* Outlet renders child routes as modal overlays. */}
         <Outlet />
-      </>
+      </div>
     );
   }
 
@@ -123,7 +126,7 @@ export function ServersPage() {
 
   return (
     <div className="flex flex-col gap-4">
-      <AgentConnectCard endpoint={spaceMcpEndpoint(window.location.origin, getIdValue(space.data.id))} />
+      <AgentConnectCard endpoint={endpoint} />
 
       <div className="flex items-center justify-between gap-2">
         <Badge variant="outline" className="font-mono">

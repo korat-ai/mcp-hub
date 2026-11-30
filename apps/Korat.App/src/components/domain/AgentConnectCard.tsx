@@ -5,8 +5,7 @@ import { Button } from '@/components/ui/button';
 import { toastReceipt } from '@/lib/toast';
 
 /**
- * Compact instructional card shown on the Servers page when at least one server
- * exists. Teaches users how to connect an MCP client to the whole Space in one
+ * Compact instructional card shown on the Servers page, including an empty Space. Teaches users how to connect an MCP client to the whole Space in one
  * Streamable HTTP endpoint.
  */
 export function AgentConnectCard({ endpoint }: { endpoint: string }) {
@@ -33,10 +32,11 @@ export function AgentConnectCard({ endpoint }: { endpoint: string }) {
       </CardHeader>
       <CardContent className="flex flex-col gap-2">
         <div className="flex items-center gap-2 rounded-md border border-border bg-muted/40 px-3 py-2">
-          <code className="flex-1 overflow-x-auto text-xs">{endpoint}</code>
-          <Button type="button" variant="ghost" size="icon-xs" aria-label="Copy MCP endpoint"
+          <code className="min-w-0 flex-1 break-all text-xs">{endpoint}</code>
+          <Button type="button" variant="ghost" size="xs" className="shrink-0" aria-label="Copy MCP endpoint"
             onClick={() => { void copyEndpoint(); }}>
             <Copy />
+            Copy URL
           </Button>
         </div>
         <div className="flex justify-end">

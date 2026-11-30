@@ -240,6 +240,24 @@ describe('ServersPage — unfiltered list', () => {
     expect(screen.queryByText(/--bridge/)).not.toBeInTheDocument();
   });
 
+  it('copies the current Space endpoint even when no MCP server is registered', async () => {
+    mockSpaceGet.mockResolvedValue({ ...SPACE_BASE, mcpServers: [] });
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    try {
+      renderPage();
+      expect(await screen.findByText('No MCP servers')).toBeInTheDocument();
+      const endpoint = `${window.location.origin}/mcp/space-1`;
+      expect(screen.getByText(endpoint)).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Copy MCP endpoint' }));
+      expect(writeText).toHaveBeenCalledWith(endpoint);
+    } finally {
+      if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard);
+      else Reflect.deleteProperty(navigator, 'clipboard');
+    }
+  });
+
   it('does not show the filter chip when no filter active', async () => {
     renderPage();
     await screen.findByText('Auth Server');
