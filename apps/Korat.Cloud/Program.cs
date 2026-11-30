@@ -694,19 +694,25 @@ builder.Services.AddOpenIddict()
             opts.AddDevelopmentEncryptionCertificate();
         }
 
-        // Identity scopes stay registered for the future OIDC provider; korat:mcp is the
-        // inc-2a resource scope (SF-7). offline_access (MF-2) is registered here so it CAN be
-        // granted server-side by the consent handler (Task 4) — OpenIddict only issues a
-        // refresh token when the sign-in principal carries offline_access; it is NEVER
-        // requested by the client, so Task 3's request-scope policy still rejects
-        // openid/email/profile. scopes_supported advertises all five — MCP clients ignore
-        // the extras, and the consent handler rejects identity scopes for MCP clients.
+        // Preserve registered scopes and request validation. This issuer exposes MCP, not
+        // identity claims: do not advertise scopes that its MCP clients cannot request.
+        // ChatGPT includes advertised OIDC scopes in its OAuth request by default.
         opts.RegisterScopes(
             OpenIddictConstants.Scopes.OpenId,
             OpenIddictConstants.Scopes.Email,
             OpenIddictConstants.Scopes.Profile,
             OpenIddictConstants.Scopes.OfflineAccess,
             Korat.Cloud.Web.Oauth.KoratOAuthConstants.McpScope);
+        opts.AddEventHandler<OpenIddict.Server.OpenIddictServerEvents.HandleConfigurationRequestContext>(handler =>
+            handler.UseInlineHandler(context =>
+            {
+                context.Scopes.IntersectWith(new[]
+                {
+                    Korat.Cloud.Web.Oauth.KoratOAuthConstants.McpScope,
+                    OpenIddictConstants.Scopes.OfflineAccess,
+                });
+                return default;
+            }).SetOrder(OpenIddict.Server.OpenIddictServerHandlers.Discovery.AttachScopes.Descriptor.Order + 500));
 
         // Pin the issuer to the canonical public origin when configured (Fly deploys always
         // set Korat:Cli:PublicOrigin — the SEC-MED guard below enforces it). Off-config
