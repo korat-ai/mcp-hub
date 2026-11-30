@@ -9,7 +9,7 @@ export function Step({ n, title, children }: { n: number; title: string; childre
       <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-primary/10 text-xs font-semibold tabular-nums text-primary">
         {n}
       </span>
-      <div className="flex-1 space-y-1.5">
+      <div className="min-w-0 flex-1 space-y-1.5 wrap-anywhere">
         <div className="text-sm font-medium">{title}</div>
         {children}
       </div>

@@ -29,8 +29,8 @@ function ConnectAgentModal() {
 
   return (
     <Dialog open onOpenChange={handleClose}>
-      <DialogContent className="sm:max-w-lg">
-        <DialogHeader>
+      <DialogContent className="max-h-[calc(100dvh-2rem)] grid-cols-1 overflow-y-auto sm:max-w-lg">
+        <DialogHeader className="pr-8">
           <DialogTitle>Connect an MCP client to your Space</DialogTitle>
         </DialogHeader>
         <div className="mt-1">
