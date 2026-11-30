@@ -100,62 +100,15 @@ public static class ConnectCommand
 
     public static Command Create()
     {
-        // #97 vocabulary: "connect" is how an MCP CLIENT (agent client) consumes a
-        // published MCP server. The --agent flag below names the CLIENT IDENTITY this
-        // connection registers as — it is NOT an inference point (see `korat agent`).
         var command = new Command(
             "connect",
-            "Connect an MCP client to a published MCP server (or the whole Space).\n\n" +
-            "Modes:\n" +
-            "  (1) default  — request access and exit. No session, no MCP traffic.\n" +
-            "  (2) --bridge — a long-lived stdio TRANSPORT, not a tool-caller. It forwards " +
-            "newline-delimited JSON-RPC between stdin/stdout and the remote MCP server; by " +
-            "itself it does not call any tool. Point a real MCP client (Claude Desktop, an " +
-            "editor, or your own agent's MCP client) at it as the server `command` — that " +
-            "client then speaks MCP to it natively. This is the production path for " +
-            "repeated tool calls.\n" +
-            "  (3) --send   — a one-shot call. It opens the session AND runs the MCP " +
-            "`initialize` handshake for you, then sends the single JSON-RPC request you " +
-            "pass (e.g. tools/call, tools/list) and prints the response. You do not send a " +
-            "manual initialize frame. Use --wait-response to print the reply (implied by " +
-            "--send).\n\n" +
-            "For an AI agent: use --bridge wired into your MCP client for native, repeated " +
-            "tool calls; use --send for a quick one-shot call or smoke test from the shell.\n\n" +
-            "Examples:\n" +
-            "  # One-shot tool call — session + initialize handled automatically:\n" +
-            "  korat connect \"iPhone (iPhone)\" --agent my-agent --send " +
-            "'{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"<tool>\",\"arguments\":{}}}' " +
-            "--wait-response\n\n" +
-            "  # One-shot — list available tools:\n" +
-            "  korat connect \"iPhone (iPhone)\" --agent my-agent --send " +
-            "'{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}' --wait-response\n\n" +
-            "  # Bridge into an MCP client — set this as the client's `command`; the client " +
-            "(not this shell) then speaks MCP over stdio and calls tools natively:\n" +
-            "  korat connect \"iPhone (iPhone)\" --agent my-agent --bridge\n\n" +
-            "  # Bridge the whole Space (every granted server, one MCP endpoint):\n" +
-            "  korat connect --space --agent my-agent --bridge\n\n" +
-            "--bridge and --send/--wait-response are mutually exclusive.");
-        var serverArg = new Argument<string?>("server-name", () => null, "Target MCP server display name (omit with --space)");
-        var sendOption = new Option<string?>("--send",
-            "One-shot call: pass a single JSON-RPC request as a JSON string (e.g. tools/call, " +
-            "tools/list) and --send opens the session, runs the MCP initialize handshake for " +
-            "you, then delivers your request and exits — no separate initialize call needed. " +
-            "Implies --wait-response. For repeated/native tool calls use --bridge instead. " +
-            "MUTUALLY EXCLUSIVE with --bridge.");
-        var waitResponseOption = new Option<bool>("--wait-response",
-            "Wait for one inbound frame (the JSON-RPC response to --send), print its bytes " +
-            "as UTF-8, then exit. Used together with --send. MUTUALLY EXCLUSIVE with --bridge.");
-        // 007-cli-bridge-mode: long-lived stdio bridge for external MCP clients
-        // (Claude Desktop, editor plug-ins). Mutually exclusive with --send /
-        // --wait-response — see FR-001.
-        var bridgeOption = new Option<bool>("--bridge",
-            "Long-lived stdio TRANSPORT, not a tool-caller: forwards newline-delimited " +
-            "JSON-RPC between stdin and the remote MCP server, writing responses to stdout. " +
-            "Requires a real MCP client driving it over stdin — set this as the `command` in " +
-            "a Claude Desktop / editor / your own agent's MCP-client config so that client " +
-            "talks MCP to a server that lives on another machine through the Korat relay. " +
-            "Piping text into --bridge yourself does not call a tool; use --send for that. " +
-            "MUTUALLY EXCLUSIVE with --send/--wait-response.");
+            "Request access to a published MCP server. To use MCP tools, connect your client " +
+            "to https://<your-korat-host>/mcp/<space> over Streamable HTTP with OAuth.");
+
+        var serverArg = new Argument<string?>("server-name", () => null, "Target MCP server display name");
+        // Keep legacy arguments parseable only to provide the explicit OAuth migration error.
+        var sendOption = new Option<string?>("--send", "Legacy consumer mode; no longer supported.") { IsHidden = true };
+        var waitResponseOption = new Option<bool>("--wait-response", "Legacy consumer mode; no longer supported.") { IsHidden = true };
         // #102: allow callers to bypass name-based lookup when a display name is
         // ambiguous (multiple servers share the same name). Supplying --server-id
         // skips ResolveServerWithPublisherAsync entirely and routes directly by ID.
@@ -195,12 +148,7 @@ public static class ConnectCommand
         {
             IsHidden = true
         };
-        // 028 Space aggregation: connect to the whole Space instead of one server.
-        var spaceOption = new Option<bool>("--space",
-            "Connect to the whole Space: aggregate every MCP server you are granted " +
-            "into one MCP endpoint, auto-discovering new servers and surfacing " +
-            "ungranted ones as request-access tools. Use with --bridge and omit the " +
-            "server-name argument.");
+        var spaceOption = new Option<bool>("--space", "Legacy consumer mode; no longer supported.") { IsHidden = true };
         // 031: E2E encryption policy. prefer=offer, fallback to plaintext with warning.
         // require=offer, fail-closed if the handshake is not completed. off=no offer.
         var e2eOption = new Option<E2ePolicy>("--e2e",
@@ -214,7 +162,6 @@ public static class ConnectCommand
         command.AddArgument(serverArg);
         command.AddOption(sendOption);
         command.AddOption(waitResponseOption);
-        command.AddOption(bridgeOption);
         command.AddOption(serverIdOption);
         command.AddOption(spaceOption);
         command.AddOption(agentOption);
@@ -228,7 +175,6 @@ public static class ConnectCommand
                 var serverName = ctx.ParseResult.GetValueForArgument(serverArg);
                 var send = ctx.ParseResult.GetValueForOption(sendOption);
                 var waitResponse = ctx.ParseResult.GetValueForOption(waitResponseOption);
-                var bridge = ctx.ParseResult.GetValueForOption(bridgeOption);
                 var serverId = ctx.ParseResult.GetValueForOption(serverIdOption);
                 var space = ctx.ParseResult.GetValueForOption(spaceOption);
                 var agentName = ctx.ParseResult.GetValueForOption(agentOption);
@@ -237,7 +183,7 @@ public static class ConnectCommand
                 var e2ePolicy = ctx.ParseResult.GetValueForOption(e2eOption);
                 // #104: set the E2E console verbosity once — the CLI runs a single command per process.
                 E2eConsole.Verbose = ctx.ParseResult.GetValueForOption(verboseOption);
-                return ConnectAsync(serverName, send, waitResponse, bridge, serverId, space, agentName, agentClientIdOverride, e2ePolicy, hostedAgentId);
+                return ConnectAsync(serverName, send, waitResponse, bridge: false, serverId, space, agentName, agentClientIdOverride, e2ePolicy, hostedAgentId);
             });
         return command;
     }

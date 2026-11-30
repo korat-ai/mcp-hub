@@ -49,26 +49,17 @@ korat mcp list --ids
 
 ## Connect an MCP client
 
-Configure one aggregated Space bridge:
+In **MCP servers → Connect an MCP client to this Space**, copy the Space URL
+and add it as a remote **Streamable HTTP** MCP server in your client:
 
-```json
-{
-  "mcpServers": {
-    "korat-space": {
-      "command": "korat",
-      "args": ["connect", "--space", "--bridge", "--agent", "my-client"]
-    }
-  }
-}
+```text
+https://<cloud-host>/mcp/<space>
 ```
 
-`my-client` is a stable consumer identity. Reusing it preserves its permissions;
-different names get independent permissions. Omitting `--agent` consistently
-uses `default`.
-
-The first connection to a server creates an access request. The owner approves
-or denies it in **Access**. Revoking the resulting permission closes affected
-active sessions immediately.
+Complete OAuth in the client and approve tool access in the console. Each
+OAuth client has its own permissions and can be revoked separately. The Korat
+CLI is needed only on machines publishing local servers, not to consume them.
+A client that only supports stdio cannot connect directly to this endpoint.
 
 ## Account security
 

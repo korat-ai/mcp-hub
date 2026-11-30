@@ -17,6 +17,12 @@ namespace Korat.Cli.Tests;
 /// </summary>
 public sealed class ConnectConsumerModeDisabledTests
 {
+    [Fact]
+    public void ConnectCommand_DoesNotRegisterTheBridgeFlag()
+    {
+        Assert.DoesNotContain(ConnectCommand.Create().Options, option => option.HasAlias("--bridge"));
+    }
+
     [Theory]
     // --bridge: long-lived stdio transport for an MCP client.
     [InlineData(true, false, null, false)]

@@ -22,6 +22,7 @@ import { useDeleteServer } from '@/hooks/useDeleteServer';
 import { useReconnectServer } from '@/hooks/useReconnectServer';
 import { useAtChildRoute } from '@/hooks/useAtChildRoute';
 import { getIdValue } from '@/lib/api';
+import { spaceMcpEndpoint } from '@/lib/spaceMcpEndpoint';
 import { shortId } from '@/lib/format';
 import { rowClickProps } from '@/lib/a11y';
 import { computeSkew, deriveServerAvailability } from '@/lib/presence';
@@ -122,7 +123,7 @@ export function ServersPage() {
 
   return (
     <div className="flex flex-col gap-4">
-      <AgentConnectCard />
+      <AgentConnectCard endpoint={spaceMcpEndpoint(window.location.origin, getIdValue(space.data.id))} />
 
       <div className="flex items-center justify-between gap-2">
         <Badge variant="outline" className="font-mono">

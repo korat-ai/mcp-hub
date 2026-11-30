@@ -6,6 +6,9 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { AgentConnectSteps } from '@/components/domain/AgentConnectSteps';
+import { useSpace } from '@/hooks/useSpace';
+import { getIdValue } from '@/lib/api';
+import { spaceMcpEndpoint } from '@/lib/spaceMcpEndpoint';
 
 export const Route = createFileRoute('/servers/how_to_connect')({
   component: ConnectAgentModal,
@@ -16,6 +19,7 @@ export { ConnectAgentModal };
 
 function ConnectAgentModal() {
   const navigate = useNavigate();
+  const { data, isError } = useSpace();
 
   function handleClose(open: boolean) {
     if (!open) {
@@ -30,7 +34,11 @@ function ConnectAgentModal() {
           <DialogTitle>Connect an MCP client to your Space</DialogTitle>
         </DialogHeader>
         <div className="mt-1">
-          <AgentConnectSteps />
+          {data ? (
+            <AgentConnectSteps endpoint={spaceMcpEndpoint(window.location.origin, getIdValue(data.id))} />
+          ) : (
+            <p>{isError ? 'Could not load the Space endpoint.' : 'Loading the Space endpoint…'}</p>
+          )}
         </div>
       </DialogContent>
     </Dialog>
