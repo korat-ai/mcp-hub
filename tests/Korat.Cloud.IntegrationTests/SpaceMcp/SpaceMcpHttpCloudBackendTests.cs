@@ -73,7 +73,7 @@ public sealed class SpaceMcpHttpCloudBackendTests(KoratIntegrationFixture fixtur
                 "initialize" =>
                     """{"jsonrpc":"2.0","id":__ID__,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"stub-miro","version":"1.0"}}}""",
                 "tools/list" =>
-                    """{"jsonrpc":"2.0","id":__ID__,"result":{"tools":[{"name":"ping","description":"Ping the stub","inputSchema":{"type":"object","properties":{}}}]}}""",
+                    """{"jsonrpc":"2.0","id":__ID__,"result":{"tools":[{"name":"ping","description":"Ping the stub","inputSchema":{"type":"object","properties":{}},"annotations":{"readOnlyHint":true}},{"name":"write","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":false}},{"name":"unknown","inputSchema":{"type":"object"}},{"name":"malformed","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":"true"}}]}}""",
                 "tools/call" =>
                     """{"jsonrpc":"2.0","id":__ID__,"result":{"content":[{"type":"text","text":"pong"}]}}""",
                 _ =>
@@ -124,13 +124,14 @@ public sealed class SpaceMcpHttpCloudBackendTests(KoratIntegrationFixture fixtur
 
         Assert.Equal(HttpStatusCode.OK, toolsListResponse.StatusCode);
         var toolsEnvelope = JsonNode.Parse(await toolsListResponse.Content.ReadAsStringAsync())!;
-        var toolNames = toolsEnvelope["result"]!["tools"]!.AsArray()
-            .Select(t => t!["name"]!.GetValue<string>())
-            .ToList();
-
         var expectedSlug = ToolNamespacer.Slug(server.DisplayName, server.Id.Value);
-        var expectedToolName = ToolNamespacer.Namespaced(expectedSlug, "ping");
-        Assert.Contains(expectedToolName, toolNames);
+        var tools = toolsEnvelope["result"]!["tools"]!.AsArray()
+            .ToDictionary(t => t!["name"]!.GetValue<string>());
+        JsonNode Tool(string name) => tools[ToolNamespacer.Namespaced(expectedSlug, name)]!;
+        Assert.True(Tool("ping")["annotations"]?["readOnlyHint"]?.GetValue<bool>());
+        Assert.False(Tool("write")["annotations"]?["readOnlyHint"]?.GetValue<bool>());
+        Assert.Null(Tool("unknown")["annotations"]);
+        Assert.Null(Tool("malformed")["annotations"]);
     }
 
     // ── helpers (mirror SpaceMcpEndToEndRelayTests) ──────────────────────────────────────────

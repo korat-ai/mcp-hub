@@ -49,4 +49,8 @@ public sealed record ToolInfo(
     string OriginalName,
     string Slug,
     JsonObject? Schema,
-    string? Description);
+    string? Description)
+{
+    /// <summary>Explicit upstream MCP annotation; null means unknown, not safe to infer.</summary>
+    public bool? ReadOnlyHint { get; init; }
+}
