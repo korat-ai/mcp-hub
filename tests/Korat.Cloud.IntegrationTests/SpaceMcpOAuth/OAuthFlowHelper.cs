@@ -52,7 +52,22 @@ internal static class OAuthFlowHelper
     /// <summary>GETs the consent page (cookie-authenticated, no-redirect client), extracts the
     /// antiforgery cookie + hidden field + all hidden inputs, POSTs "allow", and returns the
     /// authorization code from the 302 Location back to RedirectUri.</summary>
-    public static async Task<string> AuthorizeAndConsentAsync(HttpClient authedNoRedirectClient, string authorizeUrl)
+    public static Task<string> AuthorizeAndConsentAsync(HttpClient client, string authorizeUrl) =>
+        ConsentForSpaceAsync(client, authorizeUrl, selectedSpace: null);
+
+    public static async Task<string> ConsentForSpaceAsync(HttpClient authedNoRedirectClient, string authorizeUrl, string? selectedSpace)
+    {
+        using var response = await SubmitConsentAsync(authedNoRedirectClient, authorizeUrl, selectedSpace);
+        Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
+        var location = response.Headers.Location!.ToString();
+        Assert.StartsWith(RedirectUri, location);
+        var code = Regex.Match(location, "[?&]code=([^&]+)").Groups[1].Value;
+        Assert.False(string.IsNullOrEmpty(code), "No authorization code was returned.");
+        return Uri.UnescapeDataString(code);
+    }
+
+    public static async Task<HttpResponseMessage> SubmitConsentAsync(
+        HttpClient authedNoRedirectClient, string authorizeUrl, string? selectedSpace, string decision = "allow")
     {
         var page = await authedNoRedirectClient.GetAsync(authorizeUrl);
         Assert.Equal(HttpStatusCode.OK, page.StatusCode);
@@ -79,7 +94,9 @@ internal static class OAuthFlowHelper
             .Select(m => new KeyValuePair<string, string>(
                 WebUtility.HtmlDecode(m.Groups[1].Value), WebUtility.HtmlDecode(m.Groups[2].Value)))
             .ToList();
-        fields.Add(new("submit", "allow"));
+        if (selectedSpace is not null)
+            fields.Add(new("korat_space", selectedSpace));
+        fields.Add(new("submit", decision));
 
         var post = new HttpRequestMessage(HttpMethod.Post, "/connect/authorize")
         {
@@ -93,16 +110,7 @@ internal static class OAuthFlowHelper
         var sessionCookie = authedNoRedirectClient.DefaultRequestHeaders.TryGetValues("Cookie", out var sessionCookies)
             ? sessionCookies.First() : null;
         post.Headers.Add("Cookie", sessionCookie is null ? xsrfCookie : $"{sessionCookie}; {xsrfCookie}");
-        var consentResponse = await authedNoRedirectClient.SendAsync(post);
-
-        Assert.True(
-            consentResponse.StatusCode is HttpStatusCode.Redirect or HttpStatusCode.Found,
-            $"expected code redirect, got {(int)consentResponse.StatusCode}: {await consentResponse.Content.ReadAsStringAsync()}");
-        var location = consentResponse.Headers.Location!.ToString();
-        Assert.StartsWith(RedirectUri, location);
-        var code = Regex.Match(location, "[?&]code=([^&]+)").Groups[1].Value;
-        Assert.False(string.IsNullOrEmpty(code), $"no code in redirect: {location}");
-        return Uri.UnescapeDataString(code);
+        return await authedNoRedirectClient.SendAsync(post);
     }
 
     /// <summary>Inc-2b, Task 7 overload of <see cref="AuthorizeAndConsentAsync(HttpClient,string)"/>

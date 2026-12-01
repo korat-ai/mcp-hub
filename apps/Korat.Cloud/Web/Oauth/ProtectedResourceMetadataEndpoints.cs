@@ -19,23 +19,30 @@ public static class ProtectedResourceMetadataEndpoints
 {
     public static void MapProtectedResourceMetadataEndpoints(this WebApplication app)
     {
-        app.MapGet("/.well-known/oauth-protected-resource/mcp/{spaceSeg}", (
-            string spaceSeg,
-            HttpContext ctx,
-            IOptions<CliOptions> cliOptions,
+        app.MapGet("/.well-known/oauth-protected-resource/mcp", (
+            HttpContext ctx, IOptions<CliOptions> cliOptions,
             IOptionsMonitor<OpenIddictServerOptions> serverOptions) =>
+            Metadata(ctx, cliOptions.Value, serverOptions.CurrentValue, "/mcp"));
+
+        app.MapGet("/.well-known/oauth-protected-resource/mcp/{spaceSeg}", (
+            string spaceSeg, HttpContext ctx, IOptions<CliOptions> cliOptions,
+            IOptionsMonitor<OpenIddictServerOptions> serverOptions) =>
+            Metadata(ctx, cliOptions.Value, serverOptions.CurrentValue, $"/mcp/{spaceSeg}"));
+    }
+
+    private static IResult Metadata(HttpContext ctx, CliOptions cliOptions,
+        OpenIddictServerOptions serverOptions, string path)
+    {
+        var origin = McpOAuthConnectActionBuilder.ResolveOrigin(cliOptions, ctx.Request);
+        var issuer = serverOptions.Issuer is { } configured
+            ? configured.AbsoluteUri.TrimEnd('/')
+            : origin;
+        return Results.Json(new
         {
-            var origin = McpOAuthConnectActionBuilder.ResolveOrigin(cliOptions.Value, ctx.Request);
-            var issuer = serverOptions.CurrentValue.Issuer is { } configured
-                ? configured.AbsoluteUri.TrimEnd('/')
-                : origin;
-            return Results.Json(new
-            {
-                resource = $"{origin}/mcp/{spaceSeg}",
-                authorization_servers = new[] { issuer },
-                scopes_supported = new[] { KoratOAuthConstants.McpScope },
-                bearer_methods_supported = new[] { "header" },
-            });
+            resource = origin + path,
+            authorization_servers = new[] { issuer },
+            scopes_supported = new[] { KoratOAuthConstants.McpScope },
+            bearer_methods_supported = new[] { "header" },
         });
     }
 }

@@ -91,7 +91,7 @@ public sealed class SpaceMcpDispatcher(
     private const string McpSessionIdHeader = "Mcp-Session-Id";
     private const string McpProtocolVersionHeader = "MCP-Protocol-Version";
 
-    public async Task HandlePostAsync(HttpContext ctx, string spaceSeg, CancellationToken ct)
+    public async Task HandlePostAsync(HttpContext ctx, string? spaceSeg, CancellationToken ct)
     {
         var gate = await AuthenticateAndGateAsync(ctx, spaceSeg, ct);
         if (gate is null)
@@ -213,7 +213,7 @@ public sealed class SpaceMcpDispatcher(
         await ctx.Response.WriteAsync(result, ct);
     }
 
-    public async Task HandleGetAsync(HttpContext ctx, string spaceSeg, CancellationToken ct)
+    public async Task HandleGetAsync(HttpContext ctx, string? spaceSeg, CancellationToken ct)
     {
         var gate = await AuthenticateAndGateAsync(ctx, spaceSeg, ct);
         if (gate is null)
@@ -323,7 +323,7 @@ public sealed class SpaceMcpDispatcher(
         }
     }
 
-    public async Task HandleDeleteAsync(HttpContext ctx, string spaceSeg, CancellationToken ct)
+    public async Task HandleDeleteAsync(HttpContext ctx, string? spaceSeg, CancellationToken ct)
     {
         var gate = await AuthenticateAndGateAsync(ctx, spaceSeg, ct);
         if (gate is null)
@@ -362,7 +362,7 @@ public sealed class SpaceMcpDispatcher(
     /// convention.
     /// </summary>
     private async Task<(SpaceMcpPrincipal Principal, ConsumerId ConsumerIdentity)?> AuthenticateAndGateAsync(
-        HttpContext ctx, string spaceSeg, CancellationToken ct)
+        HttpContext ctx, string? spaceSeg, CancellationToken ct)
     {
         var principal = await SpaceMcpAuth.AuthenticateAsync(
             ctx, spaceSeg, slugService, cliTokens, repository, cliOptions.Value, oauthValidation, ct);

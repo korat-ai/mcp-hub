@@ -86,6 +86,15 @@ For the complete local relay walkthrough, including a real MCP subprocess and
 access approval from a stable consumer identity, see
 [Getting started](docs/getting-started.md).
 
+## Connecting an agent over HTTPS
+
+Use the Hub URL ending in `/mcp` as the Streamable HTTP server address in your
+OAuth-capable MCP client. Sign in to Korat, select one of your Spaces and approve
+the connection. The token is tied to that Space; choose another Space by
+authorizing a separate connection. This consent does not grant access to upstream
+servers: the agent can use only servers that have been granted to it in that
+Space. Existing connections at `/mcp/<space>` still work.
+
 ## Inspecting the relay
 
 The CLI and console derive effective status from heartbeats rather than trusting

@@ -208,6 +208,50 @@ public sealed class KoratAuthorizeConsentPageTests(KoratIntegrationFixture fixtu
     }
 
     [Fact]
+    public async Task SharedResource_ShowsOnlyOwnedSpaces_AndRequiresChoiceForMultiple()
+    {
+        await fixture.EnsureOAuthClientAsync(RedirectUri);
+        var owner = await fixture.SeedUserAsync($"picker-{Guid.NewGuid():N}@example.com", "Space picker");
+        var second = await fixture.SeedAdditionalSpaceForOwnerAsync(owner.UserId, "<Second>");
+        var other = await fixture.SeedUserAsync($"picker-other-{Guid.NewGuid():N}@example.com", "Other owner");
+        var client = await fixture.CreateAuthenticatedNoRedirectClientAsync(owner.UserId);
+
+        var response = await client.GetAsync(AuthorizeUrl("http://localhost/mcp"));
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.True(response.Headers.CacheControl?.NoStore);
+        var html = await response.Content.ReadAsStringAsync();
+        Assert.Contains("name=\"korat_space\" required", html);
+        Assert.Contains("<option value=\"\" selected disabled>", html);
+        Assert.Contains($"<option value=\"{owner.SpaceId}\">", html);
+        Assert.Contains($"<option value=\"{second}\">Second-Space-&lt;Second&gt;</option>", html);
+        Assert.DoesNotContain(other.SpaceId, html);
+    }
+
+    [Fact]
+    public async Task SharedResource_DenyAndInvalidSelectionsDoNotIssueCode()
+    {
+        await fixture.EnsureOAuthClientAsync(RedirectUri);
+        var owner = await fixture.SeedUserAsync($"picker-allow-{Guid.NewGuid():N}@example.com", "Picker owner");
+        var other = await fixture.SeedUserAsync($"picker-deny-{Guid.NewGuid():N}@example.com", "Other owner");
+
+        foreach (var (choice, decision, error) in new (string?, string, string)[]
+        {
+            (null, "deny", "access_denied"),
+            (null, "allow", "invalid_request"),
+            (other.SpaceId, "allow", "access_denied")
+        })
+        {
+            using var browser = await fixture.CreateAuthenticatedNoRedirectClientAsync(owner.UserId);
+            using var response = await OAuthFlowHelper.SubmitConsentAsync(
+                browser, AuthorizeUrl("http://localhost/mcp"), choice, decision);
+            Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
+            var location = response.Headers.Location!.ToString();
+            Assert.Contains($"error={error}", location);
+            Assert.DoesNotContain("code=", location);
+        }
+    }
+
+    [Fact]
     public async Task OwnerWithOfflineAccessScope_GetsConsentPage()
     {
         // The real MCP OAuth clients (Claude Code, Cursor — both on the MCP TS SDK) auto-append

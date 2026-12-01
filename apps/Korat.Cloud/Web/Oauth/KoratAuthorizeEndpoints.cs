@@ -10,6 +10,8 @@ using Korat.Cloud.Web.Mcp;
 using Korat.Domain;
 using Korat.Domain.Auth;
 using Korat.Domain.Persistence;
+using Korat.Persistence;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore;
 using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Authentication;
@@ -27,20 +29,19 @@ namespace Korat.Cloud.Web.Oauth;
 /// this endpoint runs — an unknown client or wrong redirect_uri never reaches this code.
 /// This handler owns what OpenIddict cannot know: WHO consents (the cookie-session owner),
 /// WHAT they may consent to (korat:mcp only — SF-7), and FOR WHICH Space (exactly one
-/// per-Space resource, owned by the signed-in user — BLOCKER-1's consent half).
+/// Space owned by the signed-in user, pinned by the URL or selected at consent).
 /// </summary>
 public static class KoratAuthorizeEndpoints
 {
+    internal sealed record SpaceChoice(string Id, string DisplayName);
+
     internal sealed record ConsentRequestContext(
-        OpenIddictRequest Request,
-        UserId Owner,
-        SpaceId SpaceId,
-        string SpaceSeg,
+        SpaceChoice? FixedSpace,
+        IReadOnlyList<SpaceChoice> Choices,
         string Resource,
         string ClientId,
         object Application,
         string ClientDisplayName,
-        string SpaceDisplayName,
         bool IsDcrClient);
 
     public static void MapKoratAuthorizeEndpoints(this WebApplication app)
@@ -56,6 +57,7 @@ public static class KoratAuthorizeEndpoints
         ISessionService sessions,
         SpaceSlugService slugService,
         IMetadataRepository repository,
+        IDbContextFactory<KoratDbContext> dbFactory,
         IOpenIddictApplicationManager applications,
         IOptions<CliOptions> cliOptions,
         IAntiforgery antiforgery,
@@ -68,10 +70,11 @@ public static class KoratAuthorizeEndpoints
         if (owner is null)
             return RedirectToSignin(ctx);
 
-        var (error, consent) = await ValidateAsync(ctx, request, owner.Value, slugService, repository, applications, cliOptions.Value, ct);
+        var (error, consent) = await ValidateAsync(ctx, request, owner.Value, slugService, repository, dbFactory, applications, cliOptions.Value, ct);
         if (error is not null)
             return error;
 
+        ctx.Response.Headers.CacheControl = "no-store";
         var tokens = antiforgery.GetAndStoreTokens(ctx);
         return Results.Content(RenderConsentPage(ctx, consent!, tokens.RequestToken!), "text/html; charset=utf-8");
     }
@@ -83,7 +86,7 @@ public static class KoratAuthorizeEndpoints
     /// the fresh cookie-owner + owner-owns-Space + korat:mcp-only re-check decides who this
     /// identity is FOR. On "allow": builds the sign-in <see cref="ClaimsIdentity"/> (subject =
     /// owner UserId "N", korat:space/korat:client claims, korat:mcp + offline_access scopes —
-    /// MF-2, the per-Space URL as the SOLE resource/audience — BLOCKER-1), finds-or-creates the
+    /// MF-2, the requested URL as the SOLE resource/audience — BLOCKER-1), finds-or-creates the
     /// permanent authorization keyed by (subject, client, Space) so re-consent reuses the same
     /// row (Task 8's revocation anchor), and hands the identity to OpenIddict's
     /// Results.SignIn — the built-in Exchange.AttachPrincipal completes the code/refresh
@@ -94,6 +97,7 @@ public static class KoratAuthorizeEndpoints
         ISessionService sessions,
         SpaceSlugService slugService,
         IMetadataRepository repository,
+        IDbContextFactory<KoratDbContext> dbFactory,
         IOpenIddictApplicationManager applications,
         IOpenIddictAuthorizationManager authorizations,
         IOptions<CliOptions> cliOptions,
@@ -141,21 +145,31 @@ public static class KoratAuthorizeEndpoints
             if (alreadyRetried)
                 return Results.BadRequest(new { error = "antiforgery-failure" });
             var qs = QueryString.Create(retryForm
-                .Where(f => f.Key is not ("__RequestVerificationToken" or "submit" or "consent_retry"))
+                .Where(f => f.Key is not ("__RequestVerificationToken" or "submit" or "consent_retry" or "korat_space"))
                 .SelectMany(f => f.Value.Select(v => new KeyValuePair<string, string?>(f.Key, v)))
                 .Append(new KeyValuePair<string, string?>("consent_retry", "1")));
             return Results.Redirect("/connect/authorize" + qs.ToUriComponent());
         }
 
-        // Re-run the FULL validation chain — never trust what the GET page displayed
-        // (ownership could have changed; the form params are attacker-suppliable).
-        var (error, consent) = await ValidateAsync(ctx, request, owner.Value, slugService, repository, applications, cliOptions.Value, ct);
+        var form = await ctx.Request.ReadFormAsync(ct);
+        var (error, consent) = await ValidateAsync(ctx, request, owner.Value, slugService, repository, dbFactory, applications, cliOptions.Value, ct, forPost: true);
         if (error is not null)
             return error;
-
-        var form = await ctx.Request.ReadFormAsync(ct);
         if (form["submit"] != "allow")
             return OpenIddictError(Errors.AccessDenied, "The owner denied the authorization request.");
+
+        // The hub-wide URL is an audience, not a grant to every Space. Resolve the
+        // selected id against current ownership, never against a browser-supplied name.
+        var space = consent!.FixedSpace;
+        if (space is null)
+        {
+            var choice = form["korat_space"];
+            if (choice.Count != 1 || !Guid.TryParseExact(choice[0], "N", out var selectedId))
+                return OpenIddictError(Errors.InvalidRequest, "Choose exactly one Space.");
+            space = await GetOwnedSpaceAsync(repository, new SpaceId(selectedId.ToString("N")), owner.Value, ct);
+            if (space is null)
+                return OpenIddictError(Errors.AccessDenied, "You do not have access to this resource.");
+        }
 
         // Subject format pinned to Guid "N" — same string in FindBySubjectAsync (Task 8's
         // revocation list) and the resource server's Guid.Parse (Task 6).
@@ -165,7 +179,7 @@ public static class KoratAuthorizeEndpoints
             nameType: Claims.Name,
             roleType: Claims.Role);
         identity.SetClaim(Claims.Subject, subject);
-        identity.SetClaim(KoratOAuthConstants.SpaceClaim, consent!.SpaceId.Value);
+        identity.SetClaim(KoratOAuthConstants.SpaceClaim, space.Id);
         identity.SetClaim(KoratOAuthConstants.ClientClaim, consent.ClientId);
         // MF-2: offline_access is granted SERVER-SIDE (never requested by the client — the
         // korat:mcp-only request-scope policy above is unaffected) so OpenIddict's
@@ -173,8 +187,8 @@ public static class KoratAuthorizeEndpoints
         // only enables the grant TYPE; no offline_access scope on the sign-in principal ==
         // no refresh token, ever). Without this, SF-7's "no refresh = hourly re-consent" bites.
         identity.SetScopes(KoratOAuthConstants.McpScope, Scopes.OfflineAccess);
-        // RFC 8707 / BLOCKER-1: the per-Space URL becomes the access token's ONLY audience
-        // (PrepareAccessTokenPrincipal maps resources → aud). Single writer of resources.
+        // RFC 8707: the exact requested MCP URL is the only token audience, even for
+        // the shared URL. The distinct Space claim constrains the grant to one Space.
         identity.SetResources(consent.Resource);
 
         // Find-or-create the PERMANENT authorization for (subject, client, Space) — the
@@ -187,7 +201,7 @@ public static class KoratAuthorizeEndpoints
             var properties = await authorizations.GetPropertiesAsync(candidate, ct);
             if (properties.TryGetValue(KoratOAuthConstants.AuthorizationSpaceProperty, out var element)
                 && element.ValueKind == System.Text.Json.JsonValueKind.String
-                && element.GetString() == consent.SpaceId.Value)
+                && element.GetString() == space.Id)
             {
                 authorization = candidate;
                 break;
@@ -210,7 +224,7 @@ public static class KoratAuthorizeEndpoints
             descriptor.Scopes.Add(KoratOAuthConstants.McpScope);
             descriptor.Scopes.Add(Scopes.OfflineAccess);
             descriptor.Properties[KoratOAuthConstants.AuthorizationSpaceProperty] =
-                System.Text.Json.JsonSerializer.SerializeToElement(consent.SpaceId.Value);
+                System.Text.Json.JsonSerializer.SerializeToElement(space.Id);
             authorization = await authorizations.CreateAsync(descriptor, ct);
         }
         identity.SetAuthorizationId(await authorizations.GetIdAsync(authorization, ct));
@@ -223,7 +237,7 @@ public static class KoratAuthorizeEndpoints
             Action: AuditActions.OAuthConsentGranted,
             TargetType: "oauth_client",
             TargetId: consent.ClientId,
-            SpaceId: consent.SpaceId.Value,
+            SpaceId: space.Id,
             ActorType: AuditActorTypes.User,
             ActorId: owner.Value.Value.ToString()),
             required: true, ct);
@@ -275,9 +289,11 @@ public static class KoratAuthorizeEndpoints
         UserId owner,
         SpaceSlugService slugService,
         IMetadataRepository repository,
+        IDbContextFactory<KoratDbContext> dbFactory,
         IOpenIddictApplicationManager applications,
         CliOptions cliOptions,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool forPost = false)
     {
         // SF-7: an MCP client MUST request korat:mcp, and MAY additionally request offline_access
         // — the standard refresh-token scope the real MCP SDKs (Claude Code, Cursor) auto-append
@@ -298,32 +314,47 @@ public static class KoratAuthorizeEndpoints
             return (OpenIddictError(Errors.InvalidScope,
                 "Only the korat:mcp and offline_access scopes may be requested for the Korat MCP surface."), null);
 
-        // RFC 8707: exactly ONE resource — the per-Space MCP URL this token will be usable at.
+        // RFC 8707: exactly one canonical resource; the shared address only changes
+        // how the Space is chosen, never which resources the resulting token accepts.
         var resources = request.GetResources();
         if (resources.Length != 1)
-            return (OpenIddictError(Errors.InvalidTarget,
-                "Exactly one resource (the per-Space MCP URL) must be requested."), null);
+            return (OpenIddictError(Errors.InvalidTarget, "Exactly one MCP resource must be requested."), null);
+
         var resource = resources[0];
-
         var origin = McpOAuthConnectActionBuilder.ResolveOrigin(cliOptions, ctx.Request);
-        var prefix = $"{origin}/mcp/";
-        if (!resource.StartsWith(prefix, StringComparison.Ordinal))
-            return (OpenIddictError(Errors.InvalidTarget,
-                "The resource must be this server's per-Space MCP URL."), null);
-        var spaceSeg = resource[prefix.Length..];
-        if (spaceSeg.Length == 0 || spaceSeg.Contains('/') || spaceSeg.Contains('?') || spaceSeg.Contains('#'))
-            return (OpenIddictError(Errors.InvalidTarget,
-                "The resource must be this server's per-Space MCP URL."), null);
+        SpaceChoice? fixedSpace = null;
+        IReadOnlyList<SpaceChoice> choices = [];
+        if (string.Equals(resource, $"{origin}/mcp", StringComparison.Ordinal))
+        {
+            if (!forPost)
+            {
+                var userId = owner.Value.ToString("N");
+                await using var db = await dbFactory.CreateDbContextAsync(ct);
+                choices = await db.Spaces.AsNoTracking()
+                    .Where(s => s.OwnerUserId == userId)
+                    .OrderBy(s => s.DisplayName).ThenBy(s => s.Id)
+                    .Select(s => new SpaceChoice(s.Id, s.DisplayName))
+                    .ToListAsync(ct);
+                if (choices.Count == 0)
+                    return (OpenIddictError(Errors.AccessDenied, "No Space is available to authorize."), null);
+            }
+        }
+        else
+        {
+            var prefix = $"{origin}/mcp/";
+            if (!resource.StartsWith(prefix, StringComparison.Ordinal))
+                return (OpenIddictError(Errors.InvalidTarget, "The resource must be this server's MCP URL."), null);
+            var spaceSeg = resource[prefix.Length..];
+            if (spaceSeg.Length == 0 || spaceSeg.Contains('/') || spaceSeg.Contains('?') || spaceSeg.Contains('#'))
+                return (OpenIddictError(Errors.InvalidTarget, "The resource must be this server's MCP URL."), null);
 
-        var spaceId = await slugService.ResolveSpaceSegmentAsync(spaceSeg, ct);
-        if (spaceId is null)
-            return (OpenIddictError(Errors.InvalidTarget, "Unknown resource."), null);
-
-        // Owner-owns-Space (spec §Pillar C "Consent"; F45 analog). Cloaked: a signed-in
-        // non-owner gets the same access_denied wording whether the Space exists or not.
-        var space = await repository.GetSpaceAsync(spaceId.Value, ct);
-        if (space is null || space.OwnerUserId != owner)
-            return (OpenIddictError(Errors.AccessDenied, "You do not have access to this resource."), null);
+            var spaceId = await slugService.ResolveSpaceSegmentAsync(spaceSeg, ct);
+            if (spaceId is null)
+                return (OpenIddictError(Errors.InvalidTarget, "Unknown resource."), null);
+            fixedSpace = await GetOwnedSpaceAsync(repository, spaceId.Value, owner, ct);
+            if (fixedSpace is null)
+                return (OpenIddictError(Errors.AccessDenied, "You do not have access to this resource."), null);
+        }
 
         var application = await applications.FindByClientIdAsync(request.ClientId!, ct)
             ?? throw new InvalidOperationException("The application details cannot be found."); // OpenIddict pre-validated client_id
@@ -340,8 +371,17 @@ public static class KoratAuthorizeEndpoints
         var isDcrClient = properties.ContainsKey(KoratOAuthConstants.DcrMarkerProperty);
 
         return (null, new ConsentRequestContext(
-            request, owner, spaceId.Value, spaceSeg, resource, request.ClientId!,
-            application, clientDisplayName, space.DisplayName, isDcrClient));
+            fixedSpace, choices, resource, request.ClientId!,
+            application, clientDisplayName, isDcrClient));
+    }
+
+    private static async Task<SpaceChoice?> GetOwnedSpaceAsync(
+        IMetadataRepository repository, SpaceId spaceId, UserId owner, CancellationToken ct)
+    {
+        var space = await repository.GetSpaceAsync(spaceId, ct);
+        return space is not null && space.OwnerUserId == owner
+            ? new SpaceChoice(space.Id.Value, space.DisplayName)
+            : null;
     }
 
     /// <summary>
@@ -353,10 +393,18 @@ public static class KoratAuthorizeEndpoints
     /// </summary>
     private static string RenderConsentPage(HttpContext ctx, ConsentRequestContext consent, string antiforgeryToken)
     {
-        var hiddenFields = string.Join("\n", ctx.Request.Query.Select(p =>
+        var hiddenFields = string.Join("\n", ctx.Request.Query.Where(p => p.Key is not ("korat_space" or "submit" or "__RequestVerificationToken")).Select(p =>
             $"<input type=\"hidden\" name=\"{WebUtility.HtmlEncode(p.Key)}\" value=\"{WebUtility.HtmlEncode(p.Value.ToString())}\" />"));
         var client = WebUtility.HtmlEncode(consent.ClientDisplayName);
-        var space = WebUtility.HtmlEncode(consent.SpaceDisplayName);
+        var space = consent.FixedSpace is { } fixedSpace
+            ? $"<strong>{WebUtility.HtmlEncode(fixedSpace.DisplayName)}</strong>"
+            : "you select below";
+        var picker = consent.FixedSpace is not null ? "" :
+            "<label for=\"korat-space\">Space</label><select id=\"korat-space\" name=\"korat_space\" required>"
+            + (consent.Choices.Count > 1 ? "<option value=\"\" selected disabled>Select a Space</option>" : "")
+            + string.Concat(consent.Choices.Select(s =>
+                $"<option value=\"{WebUtility.HtmlEncode(s.Id)}\">{WebUtility.HtmlEncode(s.DisplayName)}</option>"))
+            + "</select>";
         var resource = WebUtility.HtmlEncode(consent.Resource);
         // SF-3: an "unverified / auto-registered" badge for DCR clients — the client_name above
         // is attacker-controlled, so this is the one signal the page can show that is NOT
@@ -375,6 +423,8 @@ public static class KoratAuthorizeEndpoints
               .card { border: 1px solid #ddd; border-radius: 8px; padding: 1.5rem; }
               .scope { font-family: monospace; background: #f4f4f4; padding: 0 .3rem; border-radius: 4px; }
               .dcr-badge { background: #fff4e5; border: 1px solid #e8a33d; border-radius: 6px; padding: .6rem .8rem; font-size: .9rem; }
+              select { display: block; max-width: 100%; margin-top: .4rem; padding: .4rem; }
+              code { overflow-wrap: anywhere; }
               .actions { display: flex; gap: .75rem; margin-top: 1.5rem; }
               button { padding: .6rem 1.4rem; border-radius: 6px; border: 1px solid #888; cursor: pointer; }
               button[value="allow"] { background: #1a7f37; color: #fff; border-color: #1a7f37; }
@@ -383,16 +433,17 @@ public static class KoratAuthorizeEndpoints
             <h1>Authorize access</h1>
             {{dcrBadge}}
             <p><strong>{{client}}</strong> is requesting access to the MCP tools of your Space
-               <strong>{{space}}</strong> (<code>{{resource}}</code>) with scope
+               {{space}} (<code>{{resource}}</code>) with scope
                <span class="scope">korat:mcp</span>.</p>
             <p>It will be able to call every MCP tool you have granted (or later grant) to it in
                this Space. It will NOT get access to your Korat account or identity.</p>
             <form method="post" action="/connect/authorize">
+            {{picker}}
             {{hiddenFields}}
             <input type="hidden" name="__RequestVerificationToken" value="{{antiforgeryToken}}" />
             <div class="actions">
               <button type="submit" name="submit" value="allow">Allow</button>
-              <button type="submit" name="submit" value="deny">Deny</button>
+              <button type="submit" name="submit" value="deny" formnovalidate>Deny</button>
             </div>
             </form>
             </div></body></html>
