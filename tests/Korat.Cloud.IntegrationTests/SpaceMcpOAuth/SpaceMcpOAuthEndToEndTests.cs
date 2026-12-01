@@ -52,15 +52,15 @@ public sealed class SpaceMcpOAuthEndToEndTests(KoratIntegrationFixture fixture) 
         // ── Arrange the Space: one Published server, granted to the OAUTH-derived identity,
         //    backed by a real relay publisher (SpaceMcpInitializeToolsTests' exact shape). ──
         var seeded = await fixture.SeedUserAsync($"e2e-{Guid.NewGuid():N}@example.com", "E2E Owner");
-        var chosenSpaceId = sharedAddress
-            ? await fixture.SeedAdditionalSpaceForOwnerAsync(seeded.UserId, "e2e-selected")
-            : seeded.SpaceId;
-        var space = fixture.ClusterClient.GetGrain<ISpaceGrain>(chosenSpaceId);
+        var secondSpaceId = sharedAddress
+            ? await fixture.SeedAdditionalSpaceForOwnerAsync(seeded.UserId, "e2e-alternative")
+            : null;
+        var space = fixture.ClusterClient.GetGrain<ISpaceGrain>(seeded.SpaceId);
         var publisherNodeId = NodeId.New().Value;
         var server = (await space.PublishMcpServerAsync(
             new NodeId(publisherNodeId), $"e2e-srv-{Guid.NewGuid():N}", "echo", "demo"))!;
         var oauthIdentity = SpaceMcpConsumerIdentity.DeriveOAuth(
-            OAuthFlowHelper.ClientId, seeded.UserId, new SpaceId(chosenSpaceId));
+            OAuthFlowHelper.ClientId, seeded.UserId, new SpaceId(seeded.SpaceId));
         var accessRequest = await space.CreateAccessRequestAsync(oauthIdentity, server.Id, NodeId.New());
         await space.ApproveAccessRequestAsync(accessRequest.Id, seeded.UserId);
         var publisherToken = await fixture.IssueCliTokenAsync(seeded.UserId);
@@ -99,7 +99,7 @@ public sealed class SpaceMcpOAuthEndToEndTests(KoratIntegrationFixture fixture) 
         // end (authorize → consent → code → token → refresh below), not just consent rendering.
         var code = await OAuthFlowHelper.ConsentForSpaceAsync(
             browser, OAuthFlowHelper.AuthorizeUrl(resource, challenge, "korat:mcp offline_access"),
-            selectedSpace: sharedAddress ? chosenSpaceId : null);
+            selectedSpace: sharedAddress ? seeded.SpaceId : null);
         var tokens = await OAuthFlowHelper.ExchangeCodeAsync(http, code, verifier, resource);
         var accessToken = tokens["access_token"]!.GetValue<string>();
         var refreshToken = tokens["refresh_token"]!.GetValue<string>();
@@ -125,6 +125,36 @@ public sealed class SpaceMcpOAuthEndToEndTests(KoratIntegrationFixture fixture) 
         var toolNames = tools["result"]!["tools"]!.AsArray().Select(t => t!["name"]!.GetValue<string>()).ToList();
         Assert.Contains(expectedTool, toolNames);
 
+        var callBody = new JsonObject
+        {
+            ["jsonrpc"] = "2.0",
+            ["id"] = 3,
+            ["method"] = "tools/call",
+            ["params"] = new JsonObject { ["name"] = expectedTool, ["arguments"] = new JsonObject() },
+        }.ToJsonString();
+        var called = await http.SendAsync(McpPost(spaceSeg, callBody, accessToken, sessionId));
+        Assert.Equal(HttpStatusCode.OK, called.StatusCode);
+        var callResult = JsonNode.Parse(await called.Content.ReadAsStringAsync());
+        Assert.True(callResult?["result"]?["content"]?.AsArray().Count > 0);
+        Assert.NotEqual(true, (bool?)callResult?["result"]?["isError"]);
+
+        if (secondSpaceId is not null)
+        {
+            var (secondVerifier, secondChallenge) = OAuthFlowHelper.NewPkcePair();
+            var secondCode = await OAuthFlowHelper.ConsentForSpaceAsync(browser,
+                OAuthFlowHelper.AuthorizeUrl(resource, secondChallenge), secondSpaceId);
+            var secondTokens = await OAuthFlowHelper.ExchangeCodeAsync(http, secondCode, secondVerifier, resource);
+            var secondToken = secondTokens["access_token"]!.GetValue<string>();
+            var secondInit = await http.SendAsync(McpPost(null, InitializeBody, secondToken));
+            Assert.Equal(HttpStatusCode.OK, secondInit.StatusCode);
+            var secondSessionId = secondInit.Headers.GetValues("Mcp-Session-Id").Single();
+            var secondNotify = await http.SendAsync(McpPost(null, InitializedNotification, secondToken, secondSessionId));
+            Assert.Equal(HttpStatusCode.Accepted, secondNotify.StatusCode);
+            var secondList = await http.SendAsync(McpPost(null, ToolsListBody, secondToken, secondSessionId));
+            Assert.Equal(HttpStatusCode.OK, secondList.StatusCode);
+            Assert.DoesNotContain(expectedTool, await secondList.Content.ReadAsStringAsync());
+        }
+
         // ── (8) refresh: rotated tokens, SAME session keeps working (identity is
         //        (client × owner × Space) — rotation-stable, so the binding still matches). ──
         var (refreshStatus, refreshed) = await OAuthFlowHelper.RefreshAsync(http, refreshToken);
@@ -136,7 +166,7 @@ public sealed class SpaceMcpOAuthEndToEndTests(KoratIntegrationFixture fixture) 
         // ── (9) consent revoke → token dead + session gone. ──
         var console = await fixture.CreateAuthenticatedClientAsync(seeded.UserId);
         var consentId = JsonNode.Parse(await console.GetStringAsync("/api/oauth/consents"))!
-            .AsArray()[0]!["id"]!.GetValue<string>();
+            .AsArray().Single(c => (string?)c?["spaceId"] == seeded.SpaceId)!["id"]!.GetValue<string>();
         var revoke = await console.PostAsync($"/api/oauth/consents/{consentId}/revoke", null);
         Assert.Equal(HttpStatusCode.NoContent, revoke.StatusCode);
         var afterRevoke = await http.SendAsync(McpPost(spaceSeg, ToolsListBody, accessToken2, sessionId));
