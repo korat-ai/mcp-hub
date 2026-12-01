@@ -21,42 +21,16 @@ namespace Korat.Cloud.Web.Mcp.Space;
 public sealed record SpaceMcpPrincipal(UserId Owner, SpaceId SpaceId, ConsumerId ConsumerIdentity);
 
 /// <summary>
-/// Auth gate for <c>/mcp/{spaceSeg}</c> (Space-MCP increment 1, Task 1; extended inc-2a
-/// Task 6 with an OAuth resource-server branch).
-///
-/// Deliberately reads the Bearer header DIRECTLY instead of going through
-/// <see cref="Korat.Cloud.Web.Auth.PolymorphicAuthResolver"/> — that resolver's cookie
-/// branch would let a browser session authenticate this surface, which the design
-/// explicitly forbids (SF-4: "rejects `full` tokens AND cookie sessions, both directions
-/// tested"). A <c>/mcp/{spaceSeg}</c> caller must present EITHER a Space-pinned
-/// <c>space-mcp</c> scope <c>korat_cli_</c> bearer (inc-1, KEPT alongside OAuth per the
-/// plan's O1 decision) OR a valid <c>korat:mcp</c>-scoped OAuth access token consented for
-/// THIS Space (inc-2a) — nothing else is ever accepted, regardless of privilege.
-///
-/// Failure semantics (each branch sets the status code directly and returns null — callers
-/// must treat a null return as "response already written", mirroring
-/// <see cref="Korat.Cloud.Web.Spaces.InferenceDispatcher"/>'s streaming convention):
-///   • No/malformed <c>Authorization: Bearer</c> header              → 401
-///   • Bearer present but invalid/expired/revoked/garbage            → 401
-///   • CLI path: valid token, but scope isn't a Space-pinned
-///     <c>space-mcp:*</c> scope (rejects "full" AND "bridge-only")   → 403
-///   • CLI path: valid <c>space-mcp:{pinnedSpaceId}</c> token used
-///     against a DIFFERENT Space's path segment (S5 cross-Space
-///     guard)                                                        → 403
-///   • OAuth path: valid token, but missing the <c>korat:mcp</c>
-///     scope                                                         → 403
-///   • OAuth path: audience isn't this exact per-Space URL, OR the
-///     consent-Space claim isn't the path-resolved Space (BLOCKER-1,
-///     both checks independently fail-closed)                        → 401
-///   • <paramref name="spaceSeg"/> doesn't resolve to a real Space   → 404
-///   • The resolved Space's owner isn't the caller's UserId (F45
-///     analog — S1/live owner-owns-Space re-check)                  → 404
+/// OAuth-only authentication for both MCP addresses. The token audience must be
+/// the exact address in use. The shared address takes its Space from the signed
+/// consent claim; the per-Space address also requires that its path resolves to
+/// that Space. Both recheck live ownership and preserve per-client grants.
 /// </summary>
 public static class SpaceMcpAuth
 {
     public static async Task<SpaceMcpPrincipal?> AuthenticateAsync(
         HttpContext ctx,
-        string spaceSeg,
+        string? spaceSeg,
         SpaceSlugService slugService,
         ICliTokenService cliTokens,
         IMetadataRepository repository,
@@ -100,14 +74,14 @@ public static class SpaceMcpAuth
     /// Inc-2a OAuth branch (spec §Pillar C "Resource-server validation" + §Identity BLOCKER-1).
     /// Validation is in-process (UseLocalServer shares keys + EF stores → reference-token
     /// revocation is immediate). The two LOAD-BEARING checks:
-    ///   (1) audience == the exact per-Space URL this request arrived at, and
-    ///   (2) the consent-Space claim == the path-resolved Space
+    ///   (1) audience == the exact MCP URL this request arrived at, and
+    ///   (2) the consent-Space claim pins the Space, matching the path when specified
     /// — both must hold (RFC 8707 + RFC 9700 mix-up class). Ownership is then RE-checked
     /// against the live Space row (consent-time ownership is not trusted forever).
     /// </summary>
     private static async Task<SpaceMcpPrincipal?> AuthenticateOAuthAsync(
         HttpContext ctx,
-        string spaceSeg,
+        string? spaceSeg,
         string raw,
         SpaceSlugService slugService,
         IMetadataRepository repository,
@@ -133,28 +107,31 @@ public static class SpaceMcpAuth
             return null;
         }
 
-        var spaceId = await slugService.ResolveSpaceSegmentAsync(spaceSeg, ct);
-        if (spaceId is null)
-        {
-            ctx.Response.StatusCode = StatusCodes.Status404NotFound;
-            return null;
-        }
-
-        // BLOCKER-1 check 1: audience == the EXACT URL of this request (strict ordinal — the
-        // client must use the same per-Space URL it consented to; slug-vs-hex or case variants
-        // are DIFFERENT audiences by design).
         var origin = McpOAuthConnectActionBuilder.ResolveOrigin(cliOptions, ctx.Request);
-        var expectedAudience = $"{origin}/mcp/{spaceSeg}";
-        if (!principal.GetAudiences().Contains(expectedAudience, StringComparer.Ordinal))
-        {
+        var expectedAudience = spaceSeg is null ? $"{origin}/mcp" : $"{origin}/mcp/{spaceSeg}";
+        var audiences = principal.GetAudiences();
+        if (audiences.Length != 1 || !string.Equals(audiences[0], expectedAudience, StringComparison.Ordinal))
             return Unauthorized(ctx, spaceSeg, cliOptions);
-        }
 
-        // BLOCKER-1 check 2: consent-Space == path-Space (independent of URL spelling).
         var spaceClaim = principal.GetClaim(KoratOAuthConstants.SpaceClaim);
-        if (!string.Equals(spaceClaim, spaceId.Value.Value, StringComparison.Ordinal))
+        SpaceId? spaceId;
+        if (spaceSeg is null)
         {
-            return Unauthorized(ctx, spaceSeg, cliOptions);
+            // No URL-based fallback or switch: exactly the Space picked at consent.
+            if (!Guid.TryParseExact(spaceClaim, "N", out var consentedId))
+                return Unauthorized(ctx, null, cliOptions);
+            spaceId = new SpaceId(consentedId.ToString("N"));
+        }
+        else
+        {
+            spaceId = await slugService.ResolveSpaceSegmentAsync(spaceSeg, ct);
+            if (spaceId is null)
+            {
+                ctx.Response.StatusCode = StatusCodes.Status404NotFound;
+                return null;
+            }
+            if (!string.Equals(spaceClaim, spaceId.Value.Value, StringComparison.Ordinal))
+                return Unauthorized(ctx, spaceSeg, cliOptions);
         }
 
         var subject = principal.GetClaim(OpenIddictConstants.Claims.Subject);
@@ -191,11 +168,12 @@ public static class SpaceMcpAuth
     /// the PRM document is served for any segment anyway. 403/404 branches deliberately do
     /// NOT carry the challenge — MCP clients key their auth flow off 401 alone.
     /// </summary>
-    private static SpaceMcpPrincipal? Unauthorized(HttpContext ctx, string spaceSeg, CliOptions cliOptions)
+    private static SpaceMcpPrincipal? Unauthorized(HttpContext ctx, string? spaceSeg, CliOptions cliOptions)
     {
         var origin = McpOAuthConnectActionBuilder.ResolveOrigin(cliOptions, ctx.Request);
+        var path = spaceSeg is null ? "/mcp" : $"/mcp/{spaceSeg}";
         ctx.Response.Headers.WWWAuthenticate =
-            $"Bearer resource_metadata=\"{origin}/.well-known/oauth-protected-resource/mcp/{spaceSeg}\"";
+            $"Bearer resource_metadata=\"{origin}/.well-known/oauth-protected-resource{path}\"";
         ctx.Response.StatusCode = StatusCodes.Status401Unauthorized;
         return null;
     }

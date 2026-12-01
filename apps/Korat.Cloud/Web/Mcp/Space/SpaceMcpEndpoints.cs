@@ -22,6 +22,19 @@ public static class SpaceMcpEndpoints
 {
     public static void MapSpaceMcpEndpoints(this WebApplication app)
     {
+        app.MapMethods("/mcp", [HttpMethods.Post, HttpMethods.Get, HttpMethods.Delete],
+            async (HttpContext ctx, SpaceMcpDispatcher dispatcher, CancellationToken ct) =>
+            {
+                if (HttpMethods.IsPost(ctx.Request.Method))
+                    await dispatcher.HandlePostAsync(ctx, null, ct);
+                else if (HttpMethods.IsGet(ctx.Request.Method))
+                    await dispatcher.HandleGetAsync(ctx, null, ct);
+                else
+                    await dispatcher.HandleDeleteAsync(ctx, null, ct);
+                return Results.Empty;
+            })
+            .RequireRateLimiting(RateLimiterRegistration.InferencePreAuthPolicy);
+
         app.MapPost("/mcp/{spaceSeg}",
             async (string spaceSeg, HttpContext ctx, SpaceMcpDispatcher dispatcher, CancellationToken ct) =>
             {

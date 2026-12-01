@@ -28,9 +28,9 @@ public sealed class SpaceMcpOAuthEndToEndTests(KoratIntegrationFixture fixture) 
     private const string InitializedNotification = """{"jsonrpc":"2.0","method":"notifications/initialized"}""";
     private const string ToolsListBody = """{"jsonrpc":"2.0","id":2,"method":"tools/list"}""";
 
-    private static HttpRequestMessage McpPost(string spaceSeg, string body, string? bearer, string? sessionId = null)
+    private static HttpRequestMessage McpPost(string? spaceSeg, string body, string? bearer, string? sessionId = null)
     {
-        var request = new HttpRequestMessage(HttpMethod.Post, $"/mcp/{spaceSeg}")
+        var request = new HttpRequestMessage(HttpMethod.Post, spaceSeg is null ? "/mcp" : $"/mcp/{spaceSeg}")
         { Content = new StringContent(body, Encoding.UTF8, "application/json") };
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
@@ -42,20 +42,25 @@ public sealed class SpaceMcpOAuthEndToEndTests(KoratIntegrationFixture fixture) 
         return request;
     }
 
-    [Fact]
-    public async Task PreRegisteredClient_FullSpecFlow_AgainstRealRelayBackend()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PreRegisteredClient_FullSpecFlow_AgainstRealRelayBackend(bool sharedAddress)
     {
         await fixture.EnsureOAuthClientAsync(OAuthFlowHelper.RedirectUri);
 
         // ── Arrange the Space: one Published server, granted to the OAUTH-derived identity,
         //    backed by a real relay publisher (SpaceMcpInitializeToolsTests' exact shape). ──
         var seeded = await fixture.SeedUserAsync($"e2e-{Guid.NewGuid():N}@example.com", "E2E Owner");
-        var space = fixture.ClusterClient.GetGrain<ISpaceGrain>(seeded.SpaceId);
+        var chosenSpaceId = sharedAddress
+            ? await fixture.SeedAdditionalSpaceForOwnerAsync(seeded.UserId, "e2e-selected")
+            : seeded.SpaceId;
+        var space = fixture.ClusterClient.GetGrain<ISpaceGrain>(chosenSpaceId);
         var publisherNodeId = NodeId.New().Value;
         var server = (await space.PublishMcpServerAsync(
             new NodeId(publisherNodeId), $"e2e-srv-{Guid.NewGuid():N}", "echo", "demo"))!;
         var oauthIdentity = SpaceMcpConsumerIdentity.DeriveOAuth(
-            OAuthFlowHelper.ClientId, seeded.UserId, new SpaceId(seeded.SpaceId));
+            OAuthFlowHelper.ClientId, seeded.UserId, new SpaceId(chosenSpaceId));
         var accessRequest = await space.CreateAccessRequestAsync(oauthIdentity, server.Id, NodeId.New());
         await space.ApproveAccessRequestAsync(accessRequest.Id, seeded.UserId);
         var publisherToken = await fixture.IssueCliTokenAsync(seeded.UserId);
@@ -64,9 +69,10 @@ public sealed class SpaceMcpOAuthEndToEndTests(KoratIntegrationFixture fixture) 
             tools: [("echo", "Echoes input back", null)]);
 
         var http = fixture.Factory.CreateClient();
+        var spaceSeg = sharedAddress ? null : seeded.SpaceId;
 
         // ── (1) Unauthenticated POST → 401 + resource_metadata challenge. ──
-        var challenge401 = await http.SendAsync(McpPost(seeded.SpaceId, InitializeBody, bearer: null));
+        var challenge401 = await http.SendAsync(McpPost(spaceSeg, InitializeBody, bearer: null));
         Assert.Equal(HttpStatusCode.Unauthorized, challenge401.StatusCode);
         var wwwAuthenticate = challenge401.Headers.WwwAuthenticate.ToString();
         var prmUrl = Regex.Match(wwwAuthenticate, "resource_metadata=\"([^\"]+)\"").Groups[1].Value;
@@ -75,7 +81,7 @@ public sealed class SpaceMcpOAuthEndToEndTests(KoratIntegrationFixture fixture) 
         // ── (2) PRM → resource + AS issuer. ──
         var prm = JsonNode.Parse(await http.GetStringAsync(prmUrl))!;
         var resource = prm["resource"]!.GetValue<string>();
-        Assert.Equal($"http://localhost/mcp/{seeded.SpaceId}", resource);
+        Assert.Equal(sharedAddress ? "http://localhost/mcp" : $"http://localhost/mcp/{seeded.SpaceId}", resource);
         var asIssuer = prm["authorization_servers"]!.AsArray()[0]!.GetValue<string>();
 
         // ── (3) AS metadata at the RFC 8414 path under the advertised issuer. ──
@@ -91,21 +97,27 @@ public sealed class SpaceMcpOAuthEndToEndTests(KoratIntegrationFixture fixture) 
         // Request the EXACT scope the real MCP clients send — korat:mcp + offline_access (the SDK
         // auto-appends offline_access for a refresh token). Proves the capstone-shape flow end to
         // end (authorize → consent → code → token → refresh below), not just consent rendering.
-        var code = await OAuthFlowHelper.AuthorizeAndConsentAsync(
-            browser, OAuthFlowHelper.AuthorizeUrl(resource, challenge, "korat:mcp offline_access"));
+        var code = await OAuthFlowHelper.ConsentForSpaceAsync(
+            browser, OAuthFlowHelper.AuthorizeUrl(resource, challenge, "korat:mcp offline_access"),
+            selectedSpace: sharedAddress ? chosenSpaceId : null);
         var tokens = await OAuthFlowHelper.ExchangeCodeAsync(http, code, verifier, resource);
         var accessToken = tokens["access_token"]!.GetValue<string>();
         var refreshToken = tokens["refresh_token"]!.GetValue<string>();
+        // Each resource accepts only its own audience, including between the two
+        // addresses that legitimately route to this same Space.
+        var otherAddress = await http.SendAsync(McpPost(
+            sharedAddress ? seeded.SpaceId : null, InitializeBody, accessToken));
+        Assert.Equal(HttpStatusCode.Unauthorized, otherAddress.StatusCode);
 
         // ── (6) initialize → session; initialized notification → 202. ──
-        var init = await http.SendAsync(McpPost(seeded.SpaceId, InitializeBody, accessToken));
+        var init = await http.SendAsync(McpPost(spaceSeg, InitializeBody, accessToken));
         Assert.Equal(HttpStatusCode.OK, init.StatusCode);
         var sessionId = init.Headers.GetValues("Mcp-Session-Id").Single();
-        var notified = await http.SendAsync(McpPost(seeded.SpaceId, InitializedNotification, accessToken, sessionId));
+        var notified = await http.SendAsync(McpPost(spaceSeg, InitializedNotification, accessToken, sessionId));
         Assert.Equal(HttpStatusCode.Accepted, notified.StatusCode);
 
         // ── (7) tools/list shows the REAL relay-backed granted tool, namespaced. ──
-        var toolsResponse = await http.SendAsync(McpPost(seeded.SpaceId, ToolsListBody, accessToken, sessionId));
+        var toolsResponse = await http.SendAsync(McpPost(spaceSeg, ToolsListBody, accessToken, sessionId));
         Assert.Equal(HttpStatusCode.OK, toolsResponse.StatusCode);
         var tools = JsonNode.Parse(await toolsResponse.Content.ReadAsStringAsync())!;
         var expectedTool = ToolNamespacer.Namespaced(
@@ -118,7 +130,7 @@ public sealed class SpaceMcpOAuthEndToEndTests(KoratIntegrationFixture fixture) 
         var (refreshStatus, refreshed) = await OAuthFlowHelper.RefreshAsync(http, refreshToken);
         Assert.Equal(HttpStatusCode.OK, refreshStatus);
         var accessToken2 = refreshed["access_token"]!.GetValue<string>();
-        var afterRefresh = await http.SendAsync(McpPost(seeded.SpaceId, ToolsListBody, accessToken2, sessionId));
+        var afterRefresh = await http.SendAsync(McpPost(spaceSeg, ToolsListBody, accessToken2, sessionId));
         Assert.Equal(HttpStatusCode.OK, afterRefresh.StatusCode);
 
         // ── (9) consent revoke → token dead + session gone. ──
@@ -127,7 +139,7 @@ public sealed class SpaceMcpOAuthEndToEndTests(KoratIntegrationFixture fixture) 
             .AsArray()[0]!["id"]!.GetValue<string>();
         var revoke = await console.PostAsync($"/api/oauth/consents/{consentId}/revoke", null);
         Assert.Equal(HttpStatusCode.NoContent, revoke.StatusCode);
-        var afterRevoke = await http.SendAsync(McpPost(seeded.SpaceId, ToolsListBody, accessToken2, sessionId));
+        var afterRevoke = await http.SendAsync(McpPost(spaceSeg, ToolsListBody, accessToken2, sessionId));
         Assert.Equal(HttpStatusCode.Unauthorized, afterRevoke.StatusCode);
         Assert.Contains("resource_metadata=", afterRevoke.Headers.WwwAuthenticate.ToString());
     }
