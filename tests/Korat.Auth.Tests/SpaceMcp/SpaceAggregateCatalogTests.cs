@@ -40,6 +40,7 @@ public class SpaceAggregateCatalogTests
 
         var json = catalog.ToolsListJson();
         Assert.Contains("request-access__iphone", json);
+        Assert.DoesNotContain("readOnlyHint", json);
         // The second entry must be disambiguated (UniqueSlug appends a short server-id suffix),
         // not dropped — both request-access tools must be present and distinct.
         var occurrences = json.Split("request-access__").Length - 1;

@@ -288,7 +288,12 @@ internal sealed class SpaceBackendSession
                     name,
                     Slug,
                     schema,
-                    description));
+                    description)
+                {
+                    ReadOnlyHint = t["annotations"] is JsonObject annotations &&
+                                   annotations["readOnlyHint"] is JsonValue hint &&
+                                   hint.TryGetValue<bool>(out var value) ? value : null,
+                });
             }
         }
         _tools = list;

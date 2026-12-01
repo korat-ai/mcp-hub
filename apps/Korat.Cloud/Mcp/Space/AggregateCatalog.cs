@@ -75,6 +75,11 @@ public sealed class AggregateCatalog
                         ? (JsonObject)tool.Schema.DeepClone()
                         : new JsonObject { ["type"] = "object" }
                 };
+                // This is advisory upstream metadata, not authorization. Keep absence
+                // distinct from true and never label the request-access write action read-only.
+                if (tool.ReadOnlyHint is { } readOnly)
+                    toolNode["annotations"] = new JsonObject { ["readOnlyHint"] = readOnly };
+
                 var route = new ToolRoute(RouteKind.Tool, tool.Slug, tool.OriginalName, serverId);
                 _granted[tool.NamespacedName] = (route, toolNode);
             }
