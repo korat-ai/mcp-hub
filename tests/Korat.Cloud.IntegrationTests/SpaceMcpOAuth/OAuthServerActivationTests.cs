@@ -15,11 +15,13 @@ namespace Korat.Cloud.IntegrationTests.SpaceMcpOAuth;
 [Trait("Category", "SpaceMcpOAuth")]
 public sealed class OAuthServerActivationTests(KoratIntegrationFixture fixture) : IClassFixture<KoratIntegrationFixture>
 {
-    [Fact]
-    public async Task AsMetadata_ServedAtOauthAuthorizationServerPath_AdvertisesMcpEssentials()
+    [Theory]
+    [InlineData("/.well-known/oauth-authorization-server")]
+    [InlineData("/.well-known/openid-configuration")]
+    public async Task AsMetadata_AdvertisesOnlyScopesSupportedByMcpClients(string discoveryPath)
     {
         var client = fixture.Factory.CreateClient();
-        var response = await client.GetAsync("/.well-known/oauth-authorization-server");
+        var response = await client.GetAsync(discoveryPath);
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         var doc = JsonNode.Parse(await response.Content.ReadAsStringAsync())!;
@@ -32,17 +34,9 @@ public sealed class OAuthServerActivationTests(KoratIntegrationFixture fixture) 
         var pkce = doc["code_challenge_methods_supported"]!.AsArray().Select(n => n!.GetValue<string>()).ToList();
         Assert.Contains("S256", pkce);
         var scopes = doc["scopes_supported"]!.AsArray().Select(n => n!.GetValue<string>()).ToList();
-        Assert.Contains(KoratOAuthConstants.McpScope, scopes);
-    }
-
-    [Fact]
-    public async Task AsMetadata_AlsoServedAtOpenIdConfigurationPath()
-    {
-        var client = fixture.Factory.CreateClient();
-        var response = await client.GetAsync("/.well-known/openid-configuration");
-        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        var doc = JsonNode.Parse(await response.Content.ReadAsStringAsync())!;
-        Assert.EndsWith("/connect/token", doc["token_endpoint"]!.GetValue<string>());
+        Assert.Equal(
+            new[] { KoratOAuthConstants.McpScope, OpenIddictConstants.Scopes.OfflineAccess },
+            scopes.OrderBy(s => s, StringComparer.Ordinal));
     }
 
     [Fact]
