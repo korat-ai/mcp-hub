@@ -5,24 +5,29 @@ import { Step } from '@/components/domain/McpServerSetupSteps';
 import { toastReceipt } from '@/lib/toast';
 
 function JsonBlock({ content }: { content: string }) {
-  const copy = useCallback(() => {
-    void navigator.clipboard?.writeText(content);
-    toastReceipt('good', 'Copied', 'config');
+  const copy = useCallback(async () => {
+    try {
+      await navigator.clipboard.writeText(content);
+      toastReceipt('good', 'Copied', 'config');
+    } catch {
+      toastReceipt('bad', 'Could not copy', 'config');
+    }
   }, [content]);
 
   return (
-    <div className="relative rounded-md border border-border bg-muted/40 px-3 py-2">
+    <div className="min-w-0 rounded-md border border-border bg-muted/40 px-3 py-2">
+      <div className="mb-1 flex justify-end">
+        <Button
+          type="button"
+          variant="ghost"
+          size="xs"
+          onClick={copy}
+        >
+          <Copy />
+          Copy config
+        </Button>
+      </div>
       <pre className="overflow-x-auto font-mono text-xs whitespace-pre">{content}</pre>
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon-xs"
-        aria-label="Copy config"
-        onClick={copy}
-        className="absolute right-1 top-1"
-      >
-        <Copy />
-      </Button>
     </div>
   );
 }
