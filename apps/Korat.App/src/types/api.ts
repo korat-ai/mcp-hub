@@ -150,7 +150,7 @@ export interface SpaceDto {
 // ── /api/access-requests/:id ─────────────────────────────────────────────────
 // Projected as anonymous object with explicit lowercase field names.
 // This endpoint already unwraps the Id structs to plain strings in
-// Web/Endpoints.cs — keep flat strings here (no IdValue).
+// Web/Endpoints.cs. The API adapter maps agentClientId to consumerId.
 
 export interface AccessRequestDto {
   id: string;
@@ -169,7 +169,7 @@ export interface AccessRequestDto {
 
 // ── /api/grants ──────────────────────────────────────────────────────────────
 // Explicit projection from MapGrantEndpoints. IDs are flat strings and internal
-// ownership/audit fields are deliberately omitted from this owner-facing contract.
+// ownership/audit fields are deliberately omitted. The adapter maps agentClientId to consumerId.
 
 export interface GrantDto {
   id: string;
@@ -235,7 +235,7 @@ export interface CliTokenDto {
 
 // ── /api/sessions ─────────────────────────────────────────────────────────────
 // Projected as anonymous object. s.Id is a SessionId struct → { "value": "…" }.
-// s.Status is a SessionStatus enum → string name.
+// The API adapter maps agentClientId to consumerId. s.Status is a SessionStatus enum → string name.
 // s.CloseReason is a SessionCloseReason? enum → string name or null (not integer).
 
 export interface SessionDto {

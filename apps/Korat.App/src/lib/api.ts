@@ -67,6 +67,21 @@ async function request<T>(
   return (await res.json()) as T;
 }
 
+// The owner API still emits agentClientId, while console routes use consumerId.
+type ConsumerWireDto<T extends { consumerId: string }> = Omit<T, 'consumerId'> & {
+  agentClientId?: string;
+  consumerId?: string;
+};
+
+function normalizeConsumerId<T extends { consumerId: string }>(row: ConsumerWireDto<T>): T {
+  const { agentClientId, ...dto } = row;
+  const consumerId = agentClientId ?? dto.consumerId;
+  if (typeof consumerId !== 'string' || !consumerId.trim()) {
+    throw new Error('Owner API response is missing the consumer ID');
+  }
+  return { ...dto, consumerId } as T;
+}
+
 export const api = {
   meta: {
     version: () => request<VersionDto>('/api/version'),
@@ -85,7 +100,8 @@ export const api = {
       }),
   },
   grants: {
-    list: () => request<GrantDto[]>('/api/grants'),
+    list: async () => (await request<ConsumerWireDto<GrantDto>[]>('/api/grants'))
+      .map(normalizeConsumerId<GrantDto>),
     revoke: (id: IdValue | string) =>
       request<void>(`/api/grants/${encodeURIComponent(getIdValue(id))}/revoke`, { method: 'POST' }),
   },
@@ -96,8 +112,9 @@ export const api = {
       request<void>(`/api/oauth/consents/${encodeURIComponent(id)}/revoke`, { method: 'POST' }),
   },
   accessRequests: {
-    get: (id: IdValue | string) =>
-      request<AccessRequestDto>(`/api/access-requests/${encodeURIComponent(getIdValue(id))}`),
+    get: async (id: IdValue | string) => normalizeConsumerId<AccessRequestDto>(
+      await request<ConsumerWireDto<AccessRequestDto>>(`/api/access-requests/${encodeURIComponent(getIdValue(id))}`),
+    ),
     approve: (id: IdValue | string) =>
       request<ApproveAccessRequestResponseDto>(
         `/api/access-requests/${encodeURIComponent(getIdValue(id))}/approve`,
@@ -138,7 +155,8 @@ export const api = {
       request<DetectAuthModeResponse>('/api/mcp-servers/detect-auth', { method: 'POST', json: { remoteUrl } }),
   },
   sessions: {
-    list: () => request<SessionDto[]>('/api/sessions'),
+    list: async () => (await request<ConsumerWireDto<SessionDto>[]>('/api/sessions'))
+      .map(normalizeConsumerId<SessionDto>),
   },
   auth: {
     me: () => request<MeDto>('/api/auth/me'),
