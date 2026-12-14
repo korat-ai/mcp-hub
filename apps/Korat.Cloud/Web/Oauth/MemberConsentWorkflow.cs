@@ -130,10 +130,26 @@ internal sealed class MemberConsentWorkflow(
         }
         if (caller.Identity.User != user) return Unavailable(ctx, StatusCodes.Status403Forbidden);
 
+        // A restart carries fresh OAuth state and PKCE. Only the durable
+        // service intent and the exact registration identify a prior request.
+        var redirect = ctx.Request.Query["redirect_uri"];
+        var mode = RequestMode(ctx.RequestServices.GetRequiredService<IConfiguration>().GetValue<bool>(RequestsEnabledKey),
+            consent, redirect, out var callbackNumber);
+        var preview = mode == MemberRequestMode.Available;
+        MemberRequestLookup? lookup = null;
+        if (preview)
+        {
+            if (consent.Application is not OpenIddictEntityFrameworkCoreApplication
+                { Id: { Length: > 0 } id, ConcurrencyToken: { Length: > 0 } version } ||
+                ServiceIntent(consent, redirect) is not { } intent)
+                return Unavailable(ctx);
+            lookup = new(id, consent.ClientId, version, intent);
+        }
+
         MemberConsentOptions available;
         try
         {
-            available = await publications.ConsentOptionsAsync(caller, ct);
+            available = await publications.ConsentOptionsAsync(caller, ct, lookup);
         }
         catch (SharingRejected)
         {
@@ -152,9 +168,6 @@ internal sealed class MemberConsentWorkflow(
         if (caller.ProofExpiresAt <= now) return Unavailable(ctx, StatusCodes.Status403Forbidden);
         var deadline = caller.ProofExpiresAt < now + Lifetime ? caller.ProofExpiresAt : now + Lifetime;
         var attempt = new Attempt(Guid.NewGuid(), deadline, Bind(caller, consent, registration, digest));
-        var mode = RequestMode(ctx.RequestServices.GetRequiredService<IConfiguration>().GetValue<bool>(RequestsEnabledKey),
-            consent, ctx.Request.Query["redirect_uri"], out var callbackNumber);
-        var preview = mode == MemberRequestMode.Available;
         if (preview && available.Publications.Any(p => p.OwnerId == Guid.Empty || p.Listing.Revision == Guid.Empty))
             return Unavailable(ctx);
 
@@ -169,19 +182,34 @@ internal sealed class MemberConsentWorkflow(
             .Select(resource =>
             {
                 var item = resource.Listing;
-                // The fingerprint also binds the owner identity and displayed name.
-                var option = new Option(attempt.Id, item.Id, OrganizationPublications.ConsentFingerprint(resource));
-                return new MemberConsentOption(options.Protect(JsonSerializer.Serialize(option)),
+                // An existing request gets no option key. Render only the status
+                // and deadline, keeping request IDs and versions out of the HTML.
+                var match = available.Matches.GetValueOrDefault(item.Id);
+                var key = match == null ? options.Protect(JsonSerializer.Serialize(
+                    new Option(attempt.Id, item.Id, OrganizationPublications.ConsentFingerprint(resource)))) : null;
+                return new MemberConsentOption(key,
                     item.Name, item.OrganizationName, item.SpaceName, item.Mode, item.ApprovedAt, references[item.Id],
-                    people == null ? null : Person(resource.OwnerName, people[resource.OwnerId]), revisions?[item.Revision]);
+                    people == null ? null : Person(resource.OwnerName, people[resource.OwnerId]), revisions?[item.Revision],
+                    match == null ? null : new ExistingMemberRequest(match.Approved, match.ExpiresAt));
             }).ToArray();
         var account = Person(available.AccountName, people?[user.Value] ??
             (string.IsNullOrWhiteSpace(available.AccountName) ? user.Value.ToString("N") : user.Value.ToString("N")[..8]));
         var protector = preview ? requests : attempts;
         var offer = new MemberConsentOffer(protector.Protect(JsonSerializer.Serialize(attempt)), account, rows, mode, callbackNumber);
-        return Results.Content(MemberConsentPage.Render(ctx, consent, offer, HiddenFields(ctx), antiforgeryToken),
-            "text/html; charset=utf-8");
+        var page = MemberConsentPage.Render(ctx, consent, offer, HiddenFields(ctx), antiforgeryToken);
+        // Registration I/O and rendering may cross a deadline. Never turn
+        // a timed-out read into an implicit invitation to submit again.
+        var renderedAt = time.GetUtcNow();
+        if (caller.ProofExpiresAt <= renderedAt) return Unavailable(ctx, StatusCodes.Status403Forbidden);
+        if (deadline <= renderedAt || renderedAt < now || !available.IsCurrent(renderedAt))
+            return Unavailable(ctx);
+        return Results.Content(page, "text/html; charset=utf-8");
     }
+
+    private static MemberRequestIntent? ServiceIntent(ConsentRequestContext consent, StringValues redirect) =>
+        redirect.Count == 1 && !string.IsNullOrWhiteSpace(redirect[0])
+            ? new(consent.Resource, MemberRequestCallback.Digest(redirect[0]!), consent.RequestsOfflineAccess)
+            : null;
 
     private static string Person(string? name, string reference) =>
         string.IsNullOrWhiteSpace(name) ? reference : $"{name} · {reference}";
@@ -239,10 +267,8 @@ internal sealed class MemberConsentWorkflow(
         {
             // OpenIddict validated the original URI. The digest above requires
             // exactly the same parameter on POST. Never persist the URI itself.
-            var redirect = form["redirect_uri"];
-            if (redirect.Count != 1 || string.IsNullOrWhiteSpace(redirect[0])) return Unavailable(ctx);
-            intent = new(consent.Resource, MemberRequestCallback.Digest(redirect[0]!),
-                consent.RequestsOfflineAccess);
+            intent = ServiceIntent(consent, form["redirect_uri"]);
+            if (intent == null) return Unavailable(ctx);
         }
 
         try

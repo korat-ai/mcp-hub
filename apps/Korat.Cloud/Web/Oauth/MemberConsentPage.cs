@@ -6,9 +6,12 @@ namespace Korat.Cloud.Web.Oauth;
 
 internal enum MemberRequestMode { Disabled, ReceiptOnly, Available }
 
+internal sealed record ExistingMemberRequest(bool Approved, DateTimeOffset ExpiresAt);
+
 internal sealed record MemberConsentOption(
-    string Key, string Name, string OrganizationName, string SpaceName, string Mode,
-    DateTimeOffset ApprovedAt, string Reference, string? Owner = null, string? Revision = null);
+    string? Key, string Name, string OrganizationName, string SpaceName, string Mode,
+    DateTimeOffset ApprovedAt, string Reference, string? Owner = null, string? Revision = null,
+    ExistingMemberRequest? Existing = null);
 
 internal sealed record MemberConsentOffer(
     string Attempt, string Account, IReadOnlyList<MemberConsentOption> Options,
@@ -23,19 +26,40 @@ internal static class MemberConsentPage
         var language = WebLanguage.Resolve(ctx.Request);
         var copy = Copy.For(language);
         var request = RequestCopy.For(language);
-        var send = offer.RequestMode == MemberRequestMode.Available && !consent.IsDcrClient;
-        if (send && (offer.Options.Count == 0 || offer.Options.Any(option =>
-                string.IsNullOrWhiteSpace(option.Owner) || string.IsNullOrWhiteSpace(option.Revision))))
+        var requestAvailable = offer.RequestMode == MemberRequestMode.Available && !consent.IsDcrClient;
+        if ((requestAvailable && offer.Options.Count == 0) || offer.Options.Any(option =>
+                !IsValidOption(option, requestAvailable)))
             return Result(ctx, false);
+
         var culture = CultureInfo.GetCultureInfo(language);
         var csrfField = Hidden("__RequestVerificationToken", antiforgeryToken);
-        var publications = string.Concat(offer.Options.Select((option, index) =>
-            Publication(option, index, culture, copy, send ? request : null)));
+        var publications = new List<string>();
+        var existingRequests = new List<string>();
+        var returning = ExistingRequestCopy.For(language);
+        for (var index = 0; index < offer.Options.Count; index++)
+        {
+            var option = offer.Options[index];
+            var row = Publication(option, index, culture, copy, requestAvailable ? request : null, returning);
+            (option.Existing is null ? publications : existingRequests).Add(row);
+        }
+
+        var hasExisting = existingRequests.Count > 0;
+        var showChoices = !hasExisting || publications.Count > 0;
+        var existing = hasExisting ? ExistingRequests(existingRequests, returning, request.Catalog) : "";
+        var choices = showChoices
+            ? PublicationChoices(publications, hasExisting ? returning.ChooseAnother : copy.ChoosePublication,
+                copy, requestAvailable ? request : null)
+            : "";
+        var submit = showChoices ? $$"""
+            <button type="submit" name="submit" value="{{(requestAvailable ? "member_request" : "member_confirm")}}" class="primary" aria-describedby="member-effect">{{(requestAvailable ? request.Send : copy.Save)}}</button>
+            """ : "";
+        var cancelLabel = hasExisting ? returning.CancelAttempt : copy.Cancel;
+        var cancelDescription = hasExisting ? " aria-describedby=\"request-cancel-note\"" : "";
         var warning = consent.IsDcrClient ? copy.Unverified : "";
-        if (!send && offer.RequestMode != MemberRequestMode.Disabled)
+        if (!requestAvailable && offer.RequestMode != MemberRequestMode.Disabled)
             warning = $"{warning} {request.RegisteredOnly}".TrimStart();
         var notice = warning.Length == 0 ? "" : $"""<p class="warning">{warning}</p>""";
-        var callback = send && offer.CallbackNumber is { } number
+        var callback = requestAvailable && offer.CallbackNumber is { } number
             ? $$"""<div id="callback-number"><dt>{{request.CallbackNumber}}</dt><dd>{{number}}</dd></div>"""
             : "";
         var requestedScopes = consent.RequestsOfflineAccess
@@ -60,26 +84,29 @@ internal static class MemberConsentPage
               </dl>
               <p id="request-permissions-note">{{copy.RequestedScopesNote}}</p>
             </section>
+            {{existing}}
             <form id="member-consent" method="post" action="/connect/authorize" autocomplete="off">
               {{hiddenFields}}
               {{csrfField}}
               {{Hidden("korat_member_attempt", offer.Attempt)}}
-              <fieldset aria-describedby="publication-hint request-permissions-note">
-                <legend>{{copy.ChoosePublication}}</legend>
-                <p id="publication-hint" class="hint">{{(send ? request.ChoiceHint : copy.ChoiceHint)}}</p>
-                <div class="options">{{publications}}</div>
-              </fieldset>
-              <div id="member-effect" class="effect">
-                <p><strong>{{(send ? request.Summary : copy.MemberEffect)}}</strong></p>
-                <p>{{(send ? request.Effect : copy.OwnerApproval)}}</p>
-              </div>
+              {{choices}}
               <div class="actions">
-                <button type="submit" name="submit" value="{{(send ? "member_request" : "member_confirm")}}" class="primary" aria-describedby="member-effect">{{(send ? request.Send : copy.Save)}}</button>
-                <button type="submit" name="submit" value="member_deny" formnovalidate>{{copy.Cancel}}</button>
+                {{submit}}
+                <button type="submit" name="submit" value="member_deny" formnovalidate{{cancelDescription}}>{{cancelLabel}}</button>
               </div>
             </form>
             {{owned}}
             """);
+    }
+
+    private static bool IsValidOption(MemberConsentOption option, bool requestAvailable)
+    {
+        if (requestAvailable && (string.IsNullOrWhiteSpace(option.Owner) || string.IsNullOrWhiteSpace(option.Revision)))
+            return false;
+
+        return option.Existing is null
+            ? !string.IsNullOrWhiteSpace(option.Key)
+            : requestAvailable && option.Key is null && !string.IsNullOrWhiteSpace(option.Reference);
     }
 
     public static string Result(HttpContext ctx, bool recorded)
@@ -125,12 +152,30 @@ internal static class MemberConsentPage
         return $"""<p>{retry}<a href="{Encode(href)}">{copy.SignIn}</a> {copy.SignInReason}</p>""";
     }
 
+    private static string ExistingRequests(List<string> rows, ExistingRequestCopy copy, string catalog) => $$"""
+        <section class="existing-requests" aria-labelledby="existing-requests-heading">
+          <h2 id="existing-requests-heading">{{copy.Heading}}</h2>
+          <ul class="options" role="list">{{string.Concat(rows)}}</ul>
+          <p id="request-cancel-note">{{copy.CancelNote}}</p>
+          <p>{{copy.CatalogNote}} <a href="/app/catalog">{{catalog}}</a></p>
+        </section>
+        """;
+
+    private static string PublicationChoices(List<string> rows, string legend, Copy copy, RequestCopy? request) => $$"""
+        <fieldset aria-describedby="publication-hint request-permissions-note">
+          <legend>{{legend}}</legend>
+          <p id="publication-hint" class="hint">{{request?.ChoiceHint ?? copy.ChoiceHint}}</p>
+          <div class="options">{{string.Concat(rows)}}</div>
+        </fieldset>
+        <div id="member-effect" class="effect">
+          <p><strong>{{request?.Summary ?? copy.MemberEffect}}</strong></p>
+          <p>{{request?.Effect ?? copy.OwnerApproval}}</p>
+        </div>
+        """;
+
     private static string Publication(MemberConsentOption option, int index, CultureInfo culture, Copy copy,
-        RequestCopy? request)
+        RequestCopy? request, ExistingRequestCopy returning)
     {
-        var approvedAt = option.ApprovedAt.UtcDateTime;
-        var timestamp = approvedAt.ToString("O", CultureInfo.InvariantCulture);
-        var visibleDate = approvedAt.ToString("dd MMM yyyy, HH:mm:ss 'UTC'", culture);
         var mode = option.Mode switch
         {
             "anonymousHttp" => copy.AnonymousHttp,
@@ -138,27 +183,53 @@ internal static class MemberConsentPage
             _ => copy.UnknownMode,
         };
         var id = $"publication-{index}";
+        var publicationApproval = option.Existing is null ? copy.Approved : returning.PublicationApproved;
         var approver = request is null ? "" : $$"""
                 <span id="{{id}}-owner">{{request.Owner}} <bdi>{{Encode(option.Owner!)}}</bdi></span>
                 <span id="{{id}}-revision">{{request.Revision}} <code><bdi>{{Encode(option.Revision!)}}</bdi></code></span>
             """;
-        var previewIds = request is null ? "" : $" {id}-owner {id}-revision";
-        return $$"""
-            <label class="option">
-              <input type="radio" name="korat_publication" value="{{Encode(option.Key)}}" required
-                aria-labelledby="{{id}}-name {{id}}-org {{id}}-space {{id}}-ref{{previewIds}}"
-                aria-describedby="{{id}}-time {{id}}-mode">
+        var details = $$"""
               <span class="option-details">
                 <bdi id="{{id}}-name" class="publication-name">{{Encode(option.Name)}}</bdi>
                 <span id="{{id}}-org">{{copy.Organization}} <bdi>{{Encode(option.OrganizationName)}}</bdi></span>
                 <span id="{{id}}-space">{{copy.Space}} <bdi>{{Encode(option.SpaceName)}}</bdi></span>
                 {{approver}}
-                <span id="{{id}}-time">{{copy.Approved}} <time datetime="{{timestamp}}">{{visibleDate}}</time></span>
+                <span id="{{id}}-time">{{publicationApproval}} {{UtcTime(option.ApprovedAt, culture)}}</span>
                 <span id="{{id}}-mode">{{mode}}</span>
                 <span id="{{id}}-ref">{{copy.Reference}} <code><bdi>{{Encode(option.Reference)}}</bdi></code></span>
               </span>
+            """;
+        if (option.Existing is { } existing)
+        {
+            var status = existing.Approved ? "approved" : "pending";
+            var statusText = existing.Approved ? returning.Approved : returning.Pending;
+            return $$"""
+                <li class="existing-request" data-request-status="{{status}}">
+                  {{details}}
+                  <p class="request-status"><strong>{{statusText}}</strong></p>
+                  <p class="request-expiry">{{returning.Expires}} {{UtcTime(existing.ExpiresAt, culture, requestExpiry: true)}}</p>
+                </li>
+                """;
+        }
+
+        var previewIds = request is null ? "" : $" {id}-owner {id}-revision";
+        return $$"""
+            <label class="option">
+              <input type="radio" name="korat_publication" value="{{Encode(option.Key!)}}" required
+                aria-labelledby="{{id}}-name {{id}}-org {{id}}-space {{id}}-ref{{previewIds}}"
+                aria-describedby="{{id}}-time {{id}}-mode">
+              {{details}}
             </label>
             """;
+    }
+
+    private static string UtcTime(DateTimeOffset instant, CultureInfo culture, bool requestExpiry = false)
+    {
+        var utc = instant.UtcDateTime;
+        var timestamp = utc.ToString("O", CultureInfo.InvariantCulture);
+        var visibleDate = utc.ToString("dd MMM yyyy, HH:mm:ss 'UTC'", culture);
+        var marker = requestExpiry ? " data-request-expiry" : "";
+        return $"""<time datetime="{timestamp}"{marker}>{visibleDate}</time>""";
     }
 
     private static string OwnedForm(
@@ -219,7 +290,7 @@ internal static class MemberConsentPage
               font: 1rem/1.45 system-ui, sans-serif;
             }
             *, *::before, *::after { box-sizing: border-box; }
-            body, h1, p, dl, dd { margin: 0; }
+            body, h1, h2, p, dl, dd { margin: 0; }
             :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
             header { background: var(--paper); border-bottom: 1px solid var(--line); }
             .brand { max-width: 70rem; margin-inline: auto; padding: .85rem clamp(1rem, 4vw, 1.5rem); font-weight: 700; }
@@ -248,6 +319,16 @@ internal static class MemberConsentPage
             legend { padding: 0; }
             .hint { margin: .2rem 0 .65rem; }
             .options { display: grid; gap: .5rem; }
+            .existing-requests { margin-block: 1rem; }
+            .existing-requests h2 { font-size: 1rem; font-weight: 650; margin-bottom: .55rem; }
+            .existing-requests ul { list-style: none; margin: 0; padding: 0; }
+            .existing-request {
+              background: var(--quiet); border: 1px solid var(--line); border-radius: .6rem; padding: .65rem .75rem;
+            }
+            .request-status { border-top: 1px solid var(--line); margin-top: .45rem; padding-top: .45rem; font-size: .9rem; }
+            .request-expiry, .existing-requests > p { color: var(--muted); font-size: .875rem; }
+            .existing-requests > p { margin-top: .45rem; }
+            .existing-requests a { color: var(--accent); text-underline-offset: .15em; }
             .option {
               display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: .65rem;
               border: 1px solid var(--line); border-radius: .6rem; padding: .65rem .75rem; cursor: pointer;
@@ -293,6 +374,45 @@ internal static class MemberConsentPage
         </body>
         </html>
         """;
+
+    private sealed record ExistingRequestCopy(
+        string Heading, string Pending, string Approved, string PublicationApproved, string Expires, string ChooseAnother,
+        string CancelAttempt, string CancelNote, string CatalogNote)
+    {
+        public static ExistingRequestCopy For(string language) => language switch
+        {
+            WebLanguage.Russian => new(
+                Heading: "Ваши действующие заявки",
+                Pending: "Ожидает решения владельца",
+                Approved: "Одобрено. Подключение пока недоступно.",
+                PublicationApproved: "Публикация одобрена",
+                Expires: "Заявка действует до",
+                ChooseAnother: "Выберите другую публикацию",
+                CancelAttempt: "Отменить эту попытку",
+                CancelNote: "Отмена этой попытки не отзывает отправленные заявки.",
+                CatalogNote: "В приложении может истечь время ожидания. В каталоге можно проверить статус или отозвать заявку."),
+            WebLanguage.Spanish => new(
+                Heading: "Tus solicitudes activas",
+                Pending: "Pendiente de la decisión del propietario",
+                Approved: "Aprobada. La conexión aún no está disponible.",
+                PublicationApproved: "Publicación aprobada el",
+                Expires: "La solicitud vence el",
+                ChooseAnother: "Elige otra publicación",
+                CancelAttempt: "Cancelar este intento",
+                CancelNote: "Cancelar este intento no retira las solicitudes ya enviadas.",
+                CatalogNote: "La aplicación puede agotar su tiempo de espera. En el catálogo puedes consultar el estado o retirar la solicitud."),
+            _ => new(
+                Heading: "Your active requests",
+                Pending: "Waiting for the owner",
+                Approved: "Approved. Connection is still unavailable.",
+                PublicationApproved: "Publication approved on",
+                Expires: "Request expires on",
+                ChooseAnother: "Choose another publication",
+                CancelAttempt: "Cancel this attempt",
+                CancelNote: "Canceling this attempt leaves your existing requests in place.",
+                CatalogNote: "The app may time out. You can check the status or withdraw a request in the catalog."),
+        };
+    }
 
     private sealed record RequestCopy(
         string RegisteredOnly, string CallbackNumber, string ChoiceHint, string Owner, string Revision, string Summary, string Effect,

@@ -227,6 +227,43 @@ Cancellation denies the attempt and creates no request. On submission the
 writes consent, request and chained audit events together. If the reply is lost,
 refresh the employee queue before starting another attempt.
 
+### Return from the same application
+
+When the application times out, start a new authorization attempt. The
+[validated GET](../../apps/Korat.Cloud/Web/Oauth/MemberConsentWorkflow.cs)
+can show the status of earlier requests even after their original forms
+expire. State, PKCE and the protected attempt remain specific to this visit.
+The catalog URL takes no OAuth parameters.
+
+1. Use the existing SSO and request gates on the shared address. Only
+   the exact pre-registered public callback qualifies. Leave receipt-only
+   clients and the separate owner form on their existing paths.
+2. In the [catalog read transaction](../../apps/Korat.Cloud/Web/Spaces/OrganizationPublications.Overview.cs),
+   verify the public registration, internal ID and version. Load requests
+   for this employee and linked login, limited to visible publications,
+   resource, callback digest and offline scope. Fetch the registration and
+   candidates in batches in the same repeatable-read snapshot.
+3. [Compare](../../apps/Korat.Cloud/Web/Spaces/OrganizationPublications.Requests.cs)
+   the exact current authority, reviewed service, participant bindings and
+   decision. Only a pending or approved request within its original 24 hours
+   can match. Reject ambiguity. Compare the deadline with the clock after
+   the query completes, including when the clock moved backwards during
+   a database wait. Before returning HTML, recheck directory freshness
+   for all participants, SSO proof, attempt and request deadlines. Discard
+   the rendered page if the clock has regressed since the decision check.
+   Reads do not expire, renew, consume or approve a request.
+4. Show the publication reference, original UTC deadline and status.
+   No selection key is created for a match. Leave other choices unselected.
+   When all publications match, omit the selection instructions and send
+   action. Cancel denies only the new attempt. Withdrawal remains an explicit
+   operation in the catalog. A later visit reflects a concurrent decision.
+
+This display is a snapshot. An open page can go stale. The existing
+serializable submission and live uniqueness constraint remain authoritative
+across replicas. Displayed status, links and form fields confer no access.
+There is no schema change. Revert the UI and lookup together, drain old
+attempts and preserve the queue and its audit history.
+
 ### Three distinct lifetimes
 
 | Record | Clock and effect |

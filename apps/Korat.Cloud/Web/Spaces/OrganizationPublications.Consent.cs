@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Data;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -9,14 +10,36 @@ using static Korat.Persistence.SharingFailure;
 
 namespace Korat.Cloud.Web.Spaces;
 
-internal sealed record MemberConsentOptions(string? AccountName, IReadOnlyList<RecipientPublication> Publications)
+internal sealed class MemberConsentOptions(DateTimeOffset observedAt,
+    IReadOnlyList<(RecipientPublication Resource, PublicationAuthority Authority)> current,
+    IReadOnlyDictionary<Guid, MemberRequestMatch> matches)
 {
+    public IReadOnlyList<RecipientPublication> Publications { get; } = current.Select(c => c.Resource).ToArray();
+    public string? AccountName => Publications.FirstOrDefault()?.AccountName;
+    public IReadOnlyDictionary<Guid, MemberRequestMatch> Matches { get; } = matches;
+
+    // Only the in-memory snapshot is retained. The clock can cross either
+    // boundary while the final registration read or page rendering runs.
+    public bool IsCurrent(DateTimeOffset now) => now >= observedAt &&
+        current.All(c => c.Authority.IsCurrent(now)) && Matches.Values.All(m => m.ExpiresAt > now);
+
     public override string ToString() => nameof(MemberConsentOptions);
 }
 
 internal sealed record MemberRequestIntent(string Resource, string RedirectDigest, bool OfflineAccess)
 {
     public override string ToString() => nameof(MemberRequestIntent);
+}
+
+internal sealed record MemberRequestLookup(string ApplicationId, string ClientId, string ApplicationVersion,
+    MemberRequestIntent Intent)
+{
+    public override string ToString() => nameof(MemberRequestLookup);
+}
+
+internal sealed record MemberRequestMatch(Guid Id, Guid Version, bool Approved, DateTimeOffset ExpiresAt)
+{
+    public override string ToString() => nameof(MemberRequestMatch);
 }
 
 // Only the validated OAuth handler may construct this command. A null selection
@@ -30,13 +53,33 @@ internal sealed record MemberConsentCommand(Guid AttemptId, DateTimeOffset Expir
 
 internal sealed partial class OrganizationPublications
 {
-    internal async Task<MemberConsentOptions> ConsentOptionsAsync(SharingActor caller, CancellationToken ct)
+    internal async Task<MemberConsentOptions> ConsentOptionsAsync(SharingActor caller, CancellationToken ct,
+        MemberRequestLookup? lookup = null)
     {
         List<(RecipientPublication Resource, PublicationAuthority Authority)> choices = [];
-        await ReadAsync(caller, true, ct, choices);
-        if (caller.ProofExpiresAt <= clock.GetUtcNow()) throw new SharingRejected(Unauthenticated);
-        var current = choices.Where(c => c.Authority.IsCurrent()).Select(c => c.Resource).ToArray();
-        return new(current.FirstOrDefault()?.AccountName, current);
+        var (_, candidates) = await ReadAsync(caller, true, ct, choices, lookup);
+        var now = clock.GetUtcNow();
+        if (caller.ProofExpiresAt <= now) throw new SharingRejected(Unauthenticated);
+        var current = choices.Where(c => c.Authority.IsCurrent(now)).ToArray();
+        if (lookup is null || candidates is null)
+            return new(now, current, ImmutableDictionary<Guid, MemberRequestMatch>.Empty);
+        var matches = ImmutableDictionary.CreateBuilder<Guid, MemberRequestMatch>();
+        foreach (var (resource, authority) in current)
+        {
+            var publicationId = resource.Listing.Id;
+            var requests = candidates.Requests[publicationId];
+            if (!requests.Any()) continue;
+            if (requests.Count() > 1) throw new SharingRejected(Conflict);
+            var request = requests.Single();
+            if (request.ExpiresAt <= now) continue;
+            // A live row still holds the unique slot. A clock mismatch or an
+            // inconsistent decision must not offer a duplicate send.
+            var match = MatchRequest(request, candidates.Registration, lookup.Intent, authority, resource, now)
+                ?? throw new SharingRejected(Conflict);
+            matches.Add(publicationId, match);
+        }
+
+        return new(now, current, matches.ToImmutable());
     }
 
     // Include the exact target, approved definition, execution profile, identity

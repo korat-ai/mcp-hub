@@ -61,6 +61,13 @@ hyphens. Check the Space and service revision as well before deciding.
   compare it with the employee's screen. Choose **Approve** or **Deny** and
   confirm.
 
+If you start again in the same app with the same permissions and callback,
+look under **Your active requests**. Each entry shows the original deadline
+in UTC. The publication approval date tells you when the service was
+reviewed. Check the request status to see whether its owner has replied.
+Only listings without an active request can be selected. **Cancel this
+attempt** leaves earlier requests in place. To withdraw one, use the catalog.
+
 The request and any approval expire 24 hours after submission. If the app
 registration changes, start again in the app. This trial records a decision.
 The app still cannot connect to the shared service.

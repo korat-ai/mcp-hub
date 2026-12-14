@@ -103,6 +103,27 @@ See the [browser API](../architecture/member-connection.md#request-api)
 for the expected version and status codes. This queue is separate from
 publisher access requests and from publication review.
 
+### Restart the client during review
+
+1. Leave one request pending. After the five-minute form has expired, start
+   a fresh attempt in the same registered app with the same callback,
+   resource and scopes. Use new state and an S256 challenge. Check **Your
+   active requests** for the original deadline and publication reference.
+   Compare the time the service was published with the request deadline.
+2. Approve that request as the owner. Restart from the app. The approved
+   listing cannot be selected again. Request its identically named sibling
+   in another organization. Confirm that the two owners see separate rows.
+3. Start again. If both publications have active requests there is no send
+   button for either. Choose **Cancel this attempt**. Verify that the app
+   receives a denial for this attempt and both earlier decisions survive.
+4. Withdraw the approved request in the employee catalog. On a new attempt
+   only the withdrawn listing can be selected. Change the registered
+   callback or request offline access separately and check that neither
+   inherits an earlier decision. Verify the absence of new credentials.
+
+Run the focused tests against an isolated database with
+`dotnet test tests/Korat.Auth.Tests --filter 'FullyQualifiedName~OrganizationPublicationWebTests.RequestReturn|FullyQualifiedName~OrganizationPublicationWebTests.RequestMatches|FullyQualifiedName~MemberConsentPageTests.'`.
+
 ## Source identity
 
 Only published and currently asserted definitions are candidates. A remote

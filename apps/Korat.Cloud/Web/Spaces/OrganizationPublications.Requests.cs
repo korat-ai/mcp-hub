@@ -24,12 +24,18 @@ internal sealed partial class OrganizationPublications
     private sealed record RequestRegistration(string Id, string ClientId, string ConcurrencyToken,
         string? DisplayName, string RedirectUris)
     {
-        public bool Matches(MemberServiceRequest request, out int? callbackNumber)
+        public bool Matches(MemberServiceRequest request, out int? callbackNumber) =>
+            Matches(request.ApplicationId, request.ClientId, request.ApplicationVersion, request.RedirectDigest,
+                out callbackNumber);
+
+        public bool Matches(MemberRequestLookup lookup) =>
+            Matches(lookup.ApplicationId, lookup.ClientId, lookup.ApplicationVersion, lookup.Intent.RedirectDigest, out _);
+
+        private bool Matches(string id, string clientId, string version, string redirectDigest, out int? callbackNumber)
         {
             callbackNumber = null;
-            return Id == request.ApplicationId && ClientId == request.ClientId &&
-                ConcurrencyToken == request.ApplicationVersion &&
-                MemberRequestCallback.TryMatch(RedirectUris, request.RedirectDigest, out callbackNumber);
+            return Id == id && ClientId == clientId && ConcurrencyToken == version &&
+                MemberRequestCallback.TryMatch(RedirectUris, redirectDigest, out callbackNumber);
         }
 
         public override string ToString() => nameof(RequestRegistration);
@@ -45,6 +51,59 @@ internal sealed partial class OrganizationPublications
               AND ("Properties" IS NULL OR (jsonb_typeof("Properties"::jsonb) = 'object'
                   AND NOT jsonb_exists("Properties"::jsonb, {KoratOAuthConstants.DcrMarkerProperty})))
             """).ToDictionaryAsync(a => a.Id, ct);
+
+    private sealed record RequestCandidates(RequestRegistration Registration, ILookup<Guid, MemberServiceRequest> Requests);
+
+    private static async Task<RequestCandidates> ReadRequestCandidatesAsync(KoratDbContext db, SharingActor caller,
+        MemberRequestLookup lookup, Guid[] publicationIds, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(lookup.ApplicationId) || string.IsNullOrWhiteSpace(lookup.ClientId) ||
+            string.IsNullOrWhiteSpace(lookup.ApplicationVersion) || !ValidIntent(lookup.Intent))
+            throw new SharingRejected(Invalid);
+
+        var applications = await RegistrationsAsync(db, [lookup.ApplicationId], ct);
+        if (!applications.TryGetValue(lookup.ApplicationId, out var registration) || !registration.Matches(lookup))
+            throw new SharingRejected(Unavailable);
+
+        var account = caller.Identity.User.Value;
+        var intent = lookup.Intent;
+        // The live index bounds this to one row per publication and intent.
+        // Evaluate expiry only after the query returns. A clock correction
+        // during a wait must not make an active request disappear.
+        var requests = await db.Set<MemberServiceRequest>().AsNoTracking().Where(r =>
+            r.EmployeeId == account && r.EmployeeLoginId == caller.LoginId && publicationIds.Contains(r.PublicationId) &&
+            r.ApplicationId == lookup.ApplicationId && r.ClientId == lookup.ClientId &&
+            r.ApplicationVersion == lookup.ApplicationVersion && r.Resource == intent.Resource &&
+            r.RedirectDigest == intent.RedirectDigest && r.OfflineAccess == intent.OfflineAccess &&
+            r.RegistrationInvalidatedAt == null &&
+            (r.Status == "pending" || r.Status == "approved")).ToListAsync(ct);
+        return new(registration, requests.ToLookup(r => r.PublicationId));
+    }
+
+    // The caller resolves the current recipient and authority before comparing
+    // these snapshots. A match describes the existing request and conveys no rights.
+    private static MemberRequestMatch? MatchRequest(MemberServiceRequest request, RequestRegistration registration,
+        MemberRequestIntent intent, PublicationAuthority authority, RecipientPublication recipient, DateTimeOffset now)
+    {
+        if (request.Id == Guid.Empty || request.ConsentRevision == Guid.Empty || request.Version == Guid.Empty ||
+            request.RegistrationInvalidatedAt != null || request.WithdrawnAt != null ||
+            request.Resource != intent.Resource || request.RedirectDigest != intent.RedirectDigest ||
+            request.OfflineAccess != intent.OfflineAccess || !registration.Matches(request, out _) ||
+            !MatchesPublication(request, authority, recipient) || request.SubmittedAt > now ||
+            request.ExpiresAt <= now || request.ExpiresAt - request.SubmittedAt != TimeSpan.FromHours(24))
+            return null;
+
+        return request.Status switch
+        {
+            "pending" when request.DecidedAt == null && request.DecidedBy == null && request.ReviewedVersion == null =>
+                new(request.Id, request.Version, false, request.ExpiresAt),
+            "approved" when request.DecidedBy == authority.Owner.AccountId &&
+                request.DecidedAt is { } decidedAt && decidedAt >= request.SubmittedAt && decidedAt <= now &&
+                request.ReviewedVersion is { } reviewed && reviewed != Guid.Empty && reviewed != request.Version =>
+                new(request.Id, request.Version, true, request.ExpiresAt),
+            _ => null
+        };
+    }
 
     private static async Task RequireRegistrationAsync(KoratDbContext db, MemberServiceRequest request, CancellationToken ct)
     {

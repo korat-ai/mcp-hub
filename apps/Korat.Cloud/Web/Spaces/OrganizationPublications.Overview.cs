@@ -18,16 +18,18 @@ internal sealed record PublicationOverview(Guid AccountId, List<PublicationManag
 
 internal sealed partial class OrganizationPublications
 {
-    public Task<PublicationOverview> OverviewAsync(SharingActor caller, CancellationToken ct) =>
-        ReadAsync(caller, false, ct);
+    public async Task<PublicationOverview> OverviewAsync(SharingActor caller, CancellationToken ct) =>
+        (await ReadAsync(caller, false, ct)).Overview;
 
     // The employee entry point never needs an inventory of assignments or
     // management work, even when the employee manages another binding.
     public async Task<List<PublicationItemDto>> CatalogAsync(SharingActor caller, CancellationToken ct) =>
-        (await ReadAsync(caller, true, ct)).Catalog;
+        (await ReadAsync(caller, true, ct)).Overview.Catalog;
 
-    private async Task<PublicationOverview> ReadAsync(SharingActor caller, bool catalogOnly, CancellationToken ct,
-        List<(RecipientPublication Resource, PublicationAuthority Authority)>? choices = null)
+    private async Task<(PublicationOverview Overview, RequestCandidates? Requests)> ReadAsync(
+        SharingActor caller, bool catalogOnly, CancellationToken ct,
+        List<(RecipientPublication Resource, PublicationAuthority Authority)>? choices = null,
+        MemberRequestLookup? lookup = null)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
@@ -85,8 +87,12 @@ internal sealed partial class OrganizationPublications
             }
         }
 
+        var requests = lookup != null && choices is { Count: > 0 }
+            ? await ReadRequestCandidatesAsync(db, caller, lookup,
+                choices.Select(c => c.Resource.Listing.Id).ToArray(), ct)
+            : null;
         await sharing.ValidatePublicationCallerAsync(db, caller, false, ct);
         await tx.CommitAsync(ct);
-        return result;
+        return (result, requests);
     }
 }
