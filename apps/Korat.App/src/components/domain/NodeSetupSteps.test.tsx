@@ -1,6 +1,6 @@
 /// <reference types="node" />
 import { createHash, webcrypto } from 'node:crypto';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NodeSetupSteps } from '@/components/domain/NodeSetupSteps';
@@ -16,6 +16,11 @@ const secondArtifact = { ...artifact, version: 'v1.2.2-dev.1', platform: 'win-x6
 const mockFetch = vi.fn<typeof fetch>();
 const createObjectURL = vi.fn(() => 'blob:https://localhost/synthetic');
 const downloadClick = vi.fn<(name: string) => void>();
+const signInTemplate = 'korat login --cloud <hub-url> --issuer <sign-in-provider-url>';
+
+function signInStep() {
+  return within(screen.getByText('Sign in (device-flow OAuth)').closest('li')!);
+}
 
 function timestamp(inMs: number) {
   return new Date(Date.now() + inMs).toISOString().replace(/\.\d{3}Z$/, 'Z');
@@ -61,7 +66,9 @@ describe('runtime setup downloads', () => {
     expect(screen.getByRole('option', { name: 'v1.2.3 · Linux (ARM64)' })).toBeInTheDocument();
     expect(screen.getByRole('option', { name: 'v1.2.2-dev.1 · Windows (x64)' })).toBeInTheDocument();
     expect(screen.queryByRole('option', { name: /macOS/ })).not.toBeInTheDocument();
-    expect(screen.getByText(`korat login --cloud ${origin}`)).toBeInTheDocument();
+    expect(signInStep().getByText(origin)).toBeInTheDocument();
+    expect(signInStep().getByText(signInTemplate)).toBeInTheDocument();
+    expect(signInStep().queryByRole('button', { name: 'Copy command' })).not.toBeInTheDocument();
     const download = screen.getByRole('button', { name: 'Download from this Hub' });
     expect(download).toBeDisabled();
     await userEvent.selectOptions(select, 'korat-cli-v1.2.2-dev.1-win-x64.zip');
@@ -103,9 +110,29 @@ describe('runtime setup downloads', () => {
     render(<NodeSetupSteps cloudOrigin={host} />);
     expect(screen.getByText('curl -fsSL https://get.korat.ai/install.sh | sh')).toBeInTheDocument();
     expect(screen.getByText('brew install korat-ai/tap/korat')).toBeInTheDocument();
+    const hostedCommand = host === 'https://my.korat.ai' ? 'korat login' : `korat login --cloud ${host}`;
+    expect(signInStep().getByText(hostedCommand)).toBeInTheDocument();
+    expect(signInStep().getByRole('button', { name: 'Copy command' })).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Windows' }));
     expect(screen.getByText('irm https://get.korat.ai/install.ps1 | iex')).toBeInTheDocument();
     expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('requires an administrator-provided issuer and ignores variants from the query and catalog', async () => {
+    const previousLocation = window.location.href;
+    window.history.replaceState(null, '', '/?issuer=https://query.invalid&cloud=https://query-hub.invalid');
+    try {
+      mockCatalog({ issuer: 'https://manifest.invalid' });
+      render(<NodeSetupSteps cloudOrigin="https://my.korat.ai.customer.test" />);
+      expect(await screen.findByText(/No verified CLI packages/)).toBeInTheDocument();
+      expect(signInStep().getByText(/Ask your Hub administrator for the sign-in provider URL/)).toBeInTheDocument();
+      expect(signInStep().getByText(signInTemplate)).toBeInTheDocument();
+      expect(signInStep().queryByRole('button', { name: 'Copy command' })).not.toBeInTheDocument();
+      expect(signInStep().queryByText(/query.invalid|manifest.invalid|id\.korat\.dev/)).not.toBeInTheDocument();
+      expect(screen.queryByText(/get\.korat\.ai/)).not.toBeInTheDocument();
+    } finally {
+      window.history.replaceState(null, '', previousLocation);
+    }
   });
 
   it.each([

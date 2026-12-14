@@ -7,9 +7,7 @@ import { NodeSetupSteps } from '@/components/domain/NodeSetupSteps';
  * pending requests). Replaces the premature "No pending access requests" empty state
  * with the concrete next step: install the CLI, sign in, bring a runtime online.
  *
- * `cloudOrigin` is pinned into `korat login --cloud <origin>` so the command targets
- * THIS console's cloud (e.g. my.korat.dev vs my.korat.ai) rather than the CLI's default
- * host — a copy-paste that always lands in the right Space.
+ * `cloudOrigin` identifies the current Hub in the CLI sign-in instructions.
  */
 export function OnboardingEmptyState({ cloudOrigin }: { cloudOrigin: string }) {
   return (

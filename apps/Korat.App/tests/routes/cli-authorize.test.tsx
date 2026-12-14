@@ -91,19 +91,19 @@ describe('CliAuthorizePage', () => {
     )
   })
 
-  it('shows error message on 404 (code not found or expired)', async () => {
+  it.each(['approve', 'deny'])('%s with an expired code directs the user back to this Hub’s sign-in settings', async (action) => {
     server.use(
-      http.post('/api/auth/cli/approve', () => new HttpResponse(null, { status: 404, statusText: 'Not Found' })),
+      http.post(`/api/auth/cli/${action}`, () => new HttpResponse(null, { status: 404, statusText: 'Not Found' })),
     )
     const user = userEvent.setup()
-    renderPage('/cli/authorize?code=EXPIRED1')
+    renderPage('/cli/authorize?code=EXPIRED1&issuer=https://untrusted-login.invalid')
 
-    const approveBtn = await screen.findByRole('button', { name: /approve/i })
-    await user.click(approveBtn)
+    await user.click(await screen.findByRole('button', { name: new RegExp(action, 'i') }))
 
-    await waitFor(() =>
-      expect(screen.getByRole('alert')).toHaveTextContent(/no longer valid/i),
-    )
+    const error = await screen.findByRole('alert')
+    expect(error).toHaveTextContent(/no longer valid/i)
+    expect(error).toHaveTextContent(/sign-in using the settings for this Hub/i)
+    expect(screen.queryByText(/korat login|untrusted-login\.invalid/)).not.toBeInTheDocument()
   })
 
   it('buttons are disabled while request is in flight', async () => {

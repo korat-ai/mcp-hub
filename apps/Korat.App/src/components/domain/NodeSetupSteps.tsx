@@ -67,9 +67,23 @@ function OsTabs({ value, onChange }: { value: OsTab; onChange: (v: OsTab) => voi
   );
 }
 
-// The CLI's built-in default for `korat login --cloud` (apps/Korat.Cli/Commands/LoginCommand.cs).
-// When this console IS that cloud, the flag is redundant — render the bare `korat login`.
+// Match LoginCommand's default Hub. The two hosted consoles use the public CLI's default issuer.
 const DEFAULT_CLOUD = 'https://my.korat.ai';
+const HOSTED_DEV_CLOUD = 'https://my.korat.dev';
+
+function SelfHostedSignIn({ origin }: { origin: string }) {
+  return (
+    <>
+      <p className="text-xs text-muted-foreground">
+        Ask your Hub administrator for the sign-in provider URL. Set <code>--issuer</code> to that URL
+        and <code>--cloud</code> to this Hub’s URL, <code className="break-all">{origin}</code>.
+      </p>
+      <code className="block select-none rounded-md border border-border bg-muted/40 px-3 py-2 text-xs wrap-anywhere">
+        {'korat login --cloud <hub-url> --issuer <sign-in-provider-url>'}
+      </code>
+    </>
+  );
+}
 
 function HostedInstallInstructions() {
   const [os, setOs] = useState<OsTab>('macos');
@@ -102,8 +116,7 @@ function HostedInstallInstructions() {
 
 export function NodeSetupSteps({ cloudOrigin }: { cloudOrigin: string }) {
   const origin = cloudOrigin.replace(/\/+$/, '');
-  const hosted = origin === DEFAULT_CLOUD || origin === 'https://my.korat.dev';
-  const login = origin === DEFAULT_CLOUD ? 'korat login' : `korat login --cloud ${origin}`;
+  const hosted = origin === DEFAULT_CLOUD || origin === HOSTED_DEV_CLOUD;
   const serviceInstall = 'korat service install';
   const mcpAdd = 'korat mcp add <name> --command "..."';
 
@@ -115,9 +128,11 @@ export function NodeSetupSteps({ cloudOrigin }: { cloudOrigin: string }) {
       </Step>
 
       <Step n={2} title="Sign in (device-flow OAuth)">
-        <CommandLine command={login} />
+        {hosted
+          ? <CommandLine command={origin === DEFAULT_CLOUD ? 'korat login' : `korat login --cloud ${HOSTED_DEV_CLOUD}`} />
+          : <SelfHostedSignIn origin={origin} />}
         <p className="text-xs text-muted-foreground">
-          Opens your browser to approve this device; the token is saved to{' '}
+          Approve this device in your browser. The token is saved to{' '}
           <code className="font-mono">~/.korat/credentials</code>.
         </p>
       </Step>
