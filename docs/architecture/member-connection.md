@@ -429,6 +429,53 @@ path and execution binding. A matching consumer or service alone is
 insufficient. The reader does not establish connectivity, admit a session,
 verify an OAuth token or invalidate a running stream.
 
+### Match a validated access principal to its service
+
+[This internal step](https://github.com/korat-ai/mcp-hub/issues/21#issuecomment-7700240824)
+is for an employee using two services through the same application. The app,
+user and Space are the same for both. A connection for one service must
+never be able to select the other. Only tests call this step so far.
+
+1. Supply the result of successful OpenIddict access token validation, the
+   trusted installation issuer and the exact resource being requested. The
+   [projection](../../apps/Korat.Cloud/Web/Spaces/MemberAccessEvidence.cs)
+   accepts one unambiguous member identity for the shared address. It checks
+   the OpenIddict 7.5 principal shape, including the issuer, signed audience,
+   presenter, public application, subject, Space, scopes, activation marker,
+   authorization, token entry and dates. A principal object or an authenticated
+   flag alone cannot establish that validation took place. Review this
+   contract when updating OpenIddict.
+2. The [reader](../../apps/Korat.Cloud/Web/Spaces/OrganizationPublications.Access.cs)
+   matches the access entry and approval in the same snapshot as the live
+   binding. Use the restored token entry ID, distinct from the JWT ID. Keep
+   the signed activation marker as an independent constraint on the
+   authorization ID, which validation can restore from storage. The stored
+   request determines the application FK and the exact target service. No
+   client-supplied target, token payload or reference value is returned.
+3. Require both the token and approval to remain usable through the last
+   database wait. An access scope restricted to MCP may use an approval
+   that also included offline access. An access token cannot add offline
+   access to a narrower decision. The returned binding describes the original
+   approval. It cannot authorize refresh. Resolve the credential again on
+   the next use. A previously validated identity can outlive its grant.
+
+[Protocol tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.AccessProtocol.cs)
+exercise one synthetic employee with two approved services. TestServer
+connects already committed principals to individual PKCE challenges.
+OpenIddict performs the code exchanges, optional rotation and access
+validation against PostgreSQL. The tests withdraw one approval before code
+redemption or after exchange. They verify a fresh denial and a surviving
+second connection, including renewal where requested. This fixture does
+not expose an HTTP listener or use the product's consent endpoint for
+issuance.
+
+Before enabling the public action, commit approval consumption together
+with code creation. Check authority on redemption and rotation across hosts.
+Withhold the response on any failure or uncertain commit. Keep the owner
+path separate with positive ownership and authorization evidence. Never
+send a failed member check there. Test the remaining runtime and client
+gates below.
+
 ## 4. Enforce through delivery (proposed)
 
 On discovery, backend admission, dispatch, retry and delivery, rebuild the
@@ -460,6 +507,7 @@ Include an unrelated Space and two identically named services.
 | Future credentials | Use two accounts with the same registered app. Verify distinct consumers, rejected stale exchanges and refresh, and no new grant on consent. |
 | Internal grant | Against PostgreSQL, race two attempts and both orders of withdrawal. Read the authorization through a second provider. Exercise cancelled requests, expired paths, changed services, failed saves and failed commits. Verify rollback, owner isolation and migration reversal. |
 | Live binding | Resolve from another scope with no browser proof. Vary one stored fact or expected identifier at a time. Compare two services for one application before and after withdrawal and re-grant. Confirm no credentials, sessions or storage changes. |
+| Validated access | Exercise reference access, rotation with and without scope reduction, withdrawal before redemption, mismatched live entries and approval deadlines. Verify the second service remains usable. |
 | Runtime | Record filtered discovery and a known synthetic read separately. Revoke during a pending read. Verify suppressed delivery, rejected subsequent use, invalidated cached routes and an unaffected owner call. Repeat with a surviving approved path. |
 
 Test external browser navigation, SSO return, same-origin retry and language
