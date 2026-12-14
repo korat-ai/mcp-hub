@@ -252,20 +252,232 @@ public sealed class MemberActivationStorageTests
             Assert.Equal(activation.Id, untouched.MemberActivationId);
         });
 
+    [SkippableFact]
+    public Task RecoveryMigrationChecksTheSessionIndexOnRetryWithoutReplacingOtherIndexes() =>
+        WithPostgresAsync(async factory =>
+        {
+            await using var db = factory.CreateDbContext();
+            var migrator = db.GetService<IMigrator>();
+            await migrator.MigrateAsync(ProofMigration);
+            await db.Database.ExecuteSqlRawAsync("""
+                CREATE INDEX "IX_Sessions_GrantId_Id" ON "Sessions" ("Id", "GrantId")
+                """);
+            var error = await Assert.ThrowsAsync<PostgresException>(() => migrator.MigrateAsync());
+            Assert.Contains("Inspect invalid or unexpected IX_Sessions_GrantId_Id", error.MessageText);
+            Assert.Equal(ProofMigration, (await db.Database.GetAppliedMigrationsAsync()).Last());
+            var original = await db.Database.SqlQueryRaw<string>("""
+                SELECT pg_get_indexdef('"IX_Sessions_GrantId_Id"'::regclass, 1, false) AS "Value"
+                """).SingleAsync();
+            Assert.Equal("\"Id\"", original);
+
+            // A timed-out concurrent build can leave the right definition
+            // in pg_index, but the planner cannot use that index.
+            await db.Database.ExecuteSqlRawAsync("""DROP INDEX "IX_Sessions_GrantId_Id" """);
+            await using (var writer = factory.CreateDbContext())
+            await using (var tx = await writer.Database.BeginTransactionAsync())
+            {
+                await writer.Database.ExecuteSqlRawAsync("""LOCK TABLE "Sessions" IN ROW EXCLUSIVE MODE""");
+                await using var builder = factory.CreateDbContext();
+                await builder.Database.OpenConnectionAsync();
+                await builder.Database.ExecuteSqlRawAsync("SET SESSION lock_timeout = '200ms'");
+                var timeout = await Assert.ThrowsAsync<PostgresException>(() => builder.Database.ExecuteSqlRawAsync("""
+                    CREATE INDEX CONCURRENTLY "IX_Sessions_GrantId_Id" ON "Sessions" ("GrantId", "Id")
+                    """));
+                Assert.Equal(PostgresErrorCodes.LockNotAvailable, timeout.SqlState);
+            }
+            Assert.False(await db.Database.SqlQueryRaw<bool>("""
+                SELECT indisvalid AS "Value" FROM pg_index WHERE indexrelid = '"IX_Sessions_GrantId_Id"'::regclass
+                """).SingleAsync());
+            var invalid = await Assert.ThrowsAsync<PostgresException>(() => migrator.MigrateAsync());
+            Assert.Contains("Inspect invalid or unexpected IX_Sessions_GrantId_Id", invalid.MessageText);
+
+            // Simulate a prior run that finished the concurrent build but
+            // interrupted before the transactional changes were committed.
+            await db.Database.ExecuteSqlRawAsync("""
+                DROP INDEX "IX_Sessions_GrantId_Id";
+                CREATE INDEX "IX_Sessions_GrantId_Id" ON "Sessions" ("GrantId", "Id")
+                """);
+            await migrator.MigrateAsync();
+            Assert.False(await db.Set<MemberInvalidationProgress>().AnyAsync());
+        });
+
+    [SkippableFact]
+    public Task RecoveryMigrationRebuildsOnlyPendingWorkWithoutRewritingHistory() =>
+        WithPostgresAsync(async factory =>
+        {
+            await using var db = factory.CreateDbContext();
+            var migrator = db.GetService<IMigrator>();
+            await migrator.MigrateAsync(ProofMigration);
+            var first = AddActivation(db, "first", revoked: true);
+            var second = AddActivation(db, "second", revoked: true, organizationId: first.OrganizationId);
+            var other = AddActivation(db, "other", revoked: true);
+            var active = AddActivation(db, "active");
+            var completed = AddActivation(db, "completed", revoked: true);
+            completed.Activation.InvalidationCompletedAt = Now.AddMinutes(3);
+            await db.SaveChangesAsync();
+            db.ChangeTracker.Clear();
+
+            await migrator.MigrateAsync();
+            var work = db.Set<MemberInvalidationProgress>();
+            var schedules = db.Set<MemberInvalidationSchedule>();
+            Assert.Equal(2, await schedules.CountAsync());
+            var queued = await work.AsNoTracking().ToDictionaryAsync(x => x.ActivationId);
+            Assert.Equal(3, queued.Count);
+            foreach (var target in new[] { first, second, other })
+                Assert.Equal(target.OrganizationId, queued[target.Activation.Id].OrganizationId);
+
+            // Lose a checkpoint on rollback, then revoke another grant with
+            // the previous schema. Both must be recoverable on re-upgrade.
+            await work.Where(x => x.ActivationId == first.Activation.Id)
+                .ExecuteUpdateAsync(s => s.SetProperty(x => x.RegistryAfter, 42L).SetProperty(x => x.ClaimId, Guid.NewGuid()));
+            await migrator.MigrateAsync(ProofMigration);
+            db.Attach(active.Activation);
+            db.Attach(active.Grant);
+            Revoke(active.Activation, active.Grant);
+            await db.SaveChangesAsync();
+            db.ChangeTracker.Clear();
+
+            await migrator.MigrateAsync();
+            Assert.Equal(3, await schedules.CountAsync());
+            var rebuilt = await work.AsNoTracking().ToDictionaryAsync(x => x.ActivationId);
+            Assert.Equal(4, rebuilt.Count);
+            foreach (var target in new[] { first, second, other, active })
+            {
+                var item = rebuilt[target.Activation.Id];
+                Assert.Equal(target.OrganizationId, item.OrganizationId);
+                Assert.Null(item.ClaimId);
+                Assert.Equal(0, item.RegistryAfter);
+                Assert.False(item.RegistryDone || item.BackendDone || item.BackendNext);
+            }
+
+            var indexes = await db.Database.SqlQueryRaw<string>("""
+                SELECT t.relname || ':' || string_agg(a.attname, ',' ORDER BY k.n) AS "Value"
+                FROM pg_index i
+                JOIN pg_class t ON t.oid = i.indrelid
+                CROSS JOIN LATERAL unnest(i.indkey) WITH ORDINALITY AS k(attnum, n)
+                JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum
+                WHERE t.relname IN ('Sessions', 'MemberInvalidationSchedules', 'MemberInvalidationProgress')
+                    AND i.indisvalid AND i.indisready AND i.indpred IS NULL
+                GROUP BY t.relname, i.indexrelid
+                """).ToListAsync();
+            Assert.Contains("Sessions:GrantId,Id", indexes);
+            Assert.Contains("MemberInvalidationSchedules:DueAt,OrganizationId", indexes);
+            Assert.Contains("MemberInvalidationProgress:OrganizationId,DueAt,ActivationId", indexes);
+
+            var history = await db.Set<MemberActivation>().ToDictionaryAsync(x => x.Id);
+            var grants = await db.Grants.ToDictionaryAsync(x => x.Id);
+            foreach (var target in new[] { first, second, other, active, completed })
+            {
+                var saved = history[target.Activation.Id];
+                Assert.Equal(target.Activation.RevokedAt, saved.RevokedAt);
+                Assert.Equal(target.Activation.Version, saved.Version);
+                Assert.Equal(target.Activation.InvalidationCompletedAt, saved.InvalidationCompletedAt);
+                Assert.Equal(target.Grant.Id, saved.GrantId);
+                Assert.Equal(GrantStatus.Revoked, grants[saved.GrantId].Status);
+                Assert.Equal(saved.RevokedAt, grants[saved.GrantId].RevokedAt);
+            }
+        });
+
+    [SkippableFact]
+    public Task RevocationAndEnqueueAreAtomicAndNewWorkDoesNotResetAnExistingClaim() =>
+        WithPostgresAsync(async factory =>
+        {
+            await using var db = factory.CreateDbContext();
+            await db.Database.MigrateAsync();
+            var first = AddActivation(db, "first");
+            await db.SaveChangesAsync();
+            var work = db.Set<MemberInvalidationProgress>();
+            var schedules = db.Set<MemberInvalidationSchedule>();
+            Assert.False(await work.AnyAsync());
+            Assert.False(await schedules.AnyAsync());
+
+            await using (var tx = await db.Database.BeginTransactionAsync())
+            {
+                Revoke(first.Activation, first.Grant);
+                await db.SaveChangesAsync();
+                Assert.Equal(first.Activation.Id, await work.Select(x => x.ActivationId).SingleAsync());
+                Assert.Equal(first.OrganizationId, await schedules.Select(x => x.OrganizationId).SingleAsync());
+                await tx.RollbackAsync();
+            }
+            db.ChangeTracker.Clear();
+            Assert.False(await work.AnyAsync());
+            Assert.False(await schedules.AnyAsync());
+            var activation = await db.Set<MemberActivation>().SingleAsync();
+            Assert.Null(activation.RevokedAt);
+            Revoke(activation, await db.Grants.SingleAsync());
+            await db.SaveChangesAsync();
+            var item = await work.SingleAsync();
+            var schedule = await schedules.SingleAsync();
+            var lease = item.DueAt.AddHours(1);
+            var claim = Guid.NewGuid();
+            item.DueAt = schedule.DueAt = lease;
+            item.ClaimId = claim;
+            item.BackendAfter = "cursor";
+            await db.SaveChangesAsync();
+            db.ChangeTracker.Clear();
+
+            await db.Database.ExecuteSqlRawAsync("""
+                UPDATE "MemberActivations" SET "RevokedAt" = "RevokedAt"
+                """);
+            Assert.Equal(lease, await schedules.Select(x => x.DueAt).SingleAsync());
+            var second = AddActivation(db, "second", revoked: true, organizationId: first.OrganizationId);
+            await db.SaveChangesAsync();
+            var due = await schedules.Select(x => x.DueAt).SingleAsync();
+            Assert.True(due < lease);
+            Assert.Equal(due, (await work.SingleAsync(x => x.ActivationId == second.Activation.Id)).DueAt);
+            var previous = await work.SingleAsync(x => x.ActivationId == activation.Id);
+            Assert.Equal(claim, previous.ClaimId);
+            Assert.Equal(lease, previous.DueAt);
+            Assert.Equal("cursor", previous.BackendAfter);
+            await RejectAsync(db, """
+                INSERT INTO "MemberInvalidationProgress" SELECT * FROM "MemberInvalidationProgress" LIMIT 1
+                """, "PK_MemberInvalidationProgress");
+
+            await using var competitor = factory.CreateDbContext();
+            var replacement = await competitor.Set<MemberInvalidationProgress>().SingleAsync(x => x.ActivationId == activation.Id);
+            replacement.ClaimId = Guid.NewGuid();
+            await competitor.SaveChangesAsync();
+            previous.BackendAfter = "stale";
+            previous.ClaimId = null;
+            await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => db.SaveChangesAsync());
+            await competitor.Entry(replacement).ReloadAsync();
+            Assert.Equal("cursor", replacement.BackendAfter);
+            Assert.NotNull(replacement.ClaimId);
+        });
+
+    private static (MemberActivation Activation, GrantRecord Grant, Guid OrganizationId) AddActivation(
+        KoratDbContext db, string service, bool revoked = false, Guid? organizationId = null)
+    {
+        var request = Request(service, organizationId);
+        var activation = Activation(request);
+        var grant = GrantRow(request, activation);
+        if (revoked) Revoke(activation, grant);
+        db.AddRange(request, Receipt(request, request.ConsentRevision), Receipt(request, activation.ConsentRevision),
+            activation, grant);
+        return (activation, grant, request.OrganizationId);
+    }
+
+    private static void Revoke(MemberActivation activation, GrantRecord grant)
+    {
+        activation.RevokedAt = grant.RevokedAt = Now.AddMinutes(2);
+        activation.RevocationReason = "withdrawn";
+        grant.Status = GrantStatus.Revoked;
+    }
+
     private static async Task RejectAsync(KoratDbContext db, string sql, string expected)
     {
         var failure = await Assert.ThrowsAsync<PostgresException>(() => db.Database.ExecuteSqlRawAsync(sql));
         Assert.Equal(expected, failure.ConstraintName);
     }
 
-    private static MemberServiceRequest Request(string service)
+    private static MemberServiceRequest Request(string service, Guid? organizationId = null)
     {
         var owner = Guid.NewGuid();
         return new()
         {
             ConsentRevision = Guid.NewGuid(), Status = "approved", SubmittedAt = Now, ExpiresAt = Now.AddHours(24),
             DecidedBy = owner, OwnerId = owner, DecidedAt = Now, ReviewedVersion = Guid.NewGuid(),
-            EmployeeId = Guid.NewGuid(), EmployeeLoginId = Guid.NewGuid(), OrganizationId = Guid.NewGuid(),
+            EmployeeId = Guid.NewGuid(), EmployeeLoginId = Guid.NewGuid(), OrganizationId = organizationId ?? Guid.NewGuid(),
             BindingId = Guid.NewGuid(), AssignmentId = Guid.NewGuid(), SpaceId = "space", ServerId = service,
             MemberGeneration = 1, OwnerGeneration = 1, PublisherGeneration = 1, ReviewerGeneration = 1,
             PublicationId = Guid.NewGuid(), CandidateId = Guid.NewGuid(), DefinitionDigest = "digest",

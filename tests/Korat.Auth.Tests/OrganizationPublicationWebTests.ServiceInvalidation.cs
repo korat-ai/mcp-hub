@@ -1,4 +1,3 @@
-using System.Collections.Immutable;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using Korat.Cloud.Mcp.Space;
@@ -49,6 +48,7 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Equal(a.SpaceId, b.SpaceId);
 
             Assert.Null(reader.Services.GetService<MemberSessionInvalidation>());
+            Assert.Null(reader.Services.GetService<MemberInvalidationRunner>());
             var dbs = reader.Services.GetRequiredService<IDbContextFactory<KoratDbContext>>();
             var pin = a.Member!;
             var sibling = b.Member!;
@@ -59,12 +59,14 @@ public sealed partial class OrganizationPublicationWebTests
             var registryUnavailable = false;
             var siblingWithdrawn = false;
             var requestedPins = new List<MemberServicePin>();
-            var visible = ImmutableArray.Create("a", "b", "owner", "missing");
+            string[] visible = ["a", "b", "owner", "missing"];
+            var generation = Guid.NewGuid();
             var registry = InvalidationFake<ISpaceMcpConsumerSessionsGrain>((method, _) => method.Name switch
             {
-                "ListAsync" => registryUnavailable
-                    ? new TaskCompletionSource<ImmutableArray<string>>(TaskCreationOptions.RunContinuationsAsynchronously).Task
-                    : Task.FromResult(visible),
+                "ReadPageAsync" => registryUnavailable
+                    ? new TaskCompletionSource<ConsumerSessionPage>(TaskCreationOptions.RunContinuationsAsynchronously).Task
+                    : Task.FromResult(new ConsumerSessionPage(generation, visible.Length,
+                        [.. visible.Select((id, i) => new ConsumerSessionEntry(i + 1, id))], false)),
                 _ => throw new InvalidOperationException("No consumer-wide termination is allowed.")
             });
             ISpaceMcpAggregatorGrain Aggregator(string id) => InvalidationFake<ISpaceMcpAggregatorGrain>((method, args) =>
@@ -100,9 +102,29 @@ public sealed partial class OrganizationPublicationWebTests
                 // Persisted terminal state is deliberately NOT an upstream ACK.
                 if (id.Value == "invalidated-000") throw new TimeoutException("Synthetic lost close reply");
             }
-            MemberSessionInvalidation Sweep() => new(dbs, _ => registry, Aggregator, CloseBackend)
-            { OperationTimeout = registryUnavailable ? TimeSpan.FromMilliseconds(100) : TimeSpan.FromSeconds(5) };
-            Assert.Equal(0, (await Sweep().SweepAsync()).Pending);
+            MemberInvalidationRunner Runner() => new(new(dbs), new(dbs, _ => registry, Aggregator, CloseBackend)
+            { OperationTimeout = registryUnavailable ? TimeSpan.FromMilliseconds(100) : TimeSpan.FromSeconds(5) })
+            {
+                PageTimeout = TimeSpan.FromMinutes(1), ClaimLifetime = TimeSpan.FromMinutes(2),
+                RetryDelay = TimeSpan.FromHours(1)
+            };
+            // Recreate both the worker and its store for each page. The only
+            // continuation available to the next invocation is in PostgreSQL.
+            async Task<MemberSessionInvalidation.Page> Run(bool end = false)
+            {
+                var turn = Assert.IsType<MemberInvalidationRunner.Turn>(await Runner().RunOnceAsync());
+                Assert.True(turn.Saved);
+                Assert.Equal(end, turn.PassEnded);
+                Assert.InRange(turn.Page.Inspected, 0, 64);
+                return turn.Page;
+            }
+            async Task NextPass()
+            {
+                Assert.Null(await Runner().RunOnceAsync());
+                await MakeInvalidationDueAsync(dbs, pin.ActivationId);
+            }
+
+            Assert.Null(await Runner().RunOnceAsync());
             await using (var db = Database(writer))
             {
                 for (var i = 0; i < 65; i++) db.Sessions.Add(InvalidationSession($"invalidated-{i:D3}", pin, a.ConsumerIdentity.Value));
@@ -114,27 +136,26 @@ public sealed partial class OrganizationPublicationWebTests
                 await db.SaveChangesAsync();
             }
             Assert.Equal(NoContent, await ActOnRequestAsync(member, firstApproval, "withdraw"));
-            var page = await Sweep().SweepAsync(pageSize: 1);
-            Assert.Equal(1, page.Pending);
+            var page = await Run();
             Assert.Equal(1, page.AggregatorAttempts);
             Assert.Equal(0, page.AggregatorMatches);
             Assert.True(page.Unknown > 0);
-            Assert.Equal(64, page.BackendAttempts);
-            Assert.NotNull(page.Next);
+            Assert.Equal(0, page.BackendAttempts);
             Assert.All(requestedPins, p => Assert.Equal(pin, p));
 
-            // New service instance, empty volatile registry, same durable queue.
             visible = [];
-            var resumed = await Sweep().SweepAsync(page.Next, pageSize: 1);
+            var firstPage = await Run();
+            Assert.Equal(64, firstPage.BackendAttempts);
+            Assert.Equal(1, firstPage.Unknown);
+            var resumed = await Run(end: true);
             Assert.Equal(1, resumed.BackendAttempts);
-            Assert.Null(resumed.Next);
             Assert.Equal(65, backendCalls.Distinct().Count());
-            var repeated = await Sweep().SweepAsync(pageSize: 1);
+            await NextPass();
+            Assert.Equal(0, (await Run()).Inspected);
+            var repeated = await Run();
             Assert.Equal(64, repeated.StoredTerminal);
             Assert.Equal(0, repeated.BackendAttempts);
-            var repeatedEnd = await Sweep().SweepAsync(repeated.Next, pageSize: 1);
-            Assert.Equal(1, repeatedEnd.StoredTerminal);
-            Assert.Null(repeatedEnd.Next);
+            Assert.Equal(1, (await Run(end: true)).StoredTerminal);
 
             // A delayed admission can persist after the earlier snapshot. The pending
             // work survives; later invocation finds it without closing service B.
@@ -144,9 +165,11 @@ public sealed partial class OrganizationPublicationWebTests
                 await db.SaveChangesAsync();
             }
             visible = ["a", "b", "owner"];
-            var retry = await Sweep().SweepAsync(pageSize: 1);
+            await NextPass();
+            var retry = await Run();
             Assert.Equal(replaceBinding ? 0 : 1, retry.AggregatorMatches);
-            var retryEnd = await Sweep().SweepAsync(retry.Next, pageSize: 1);
+            Assert.Equal(64, (await Run()).StoredTerminal);
+            var retryEnd = await Run(end: true);
             Assert.Equal(1, retryEnd.BackendAttempts);
             Assert.Contains("late-open", backendCalls);
             await using (var db = Database(reader))
@@ -167,18 +190,34 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Equal(NoContent, await ActOnRequestAsync(member, secondApproval, "withdraw"));
             siblingWithdrawn = true;
             registryUnavailable = true;
-            MemberSessionInvalidation.Cursor? cursor = null;
-            var pages = 0;
-            do
+            await MakeInvalidationDueAsync(dbs, pin.ActivationId);
+            var turns = new List<MemberInvalidationRunner.Turn>();
+            while (await Runner().RunOnceAsync() is { } turn)
             {
-                var result = await Sweep().SweepAsync(cursor, pageSize: 1);
-                Assert.True(result.Unknown > 0);
-                cursor = result.Next;
-                Assert.True(++pages <= 4, "Continuation did not advance past pending work.");
-            } while (cursor != null);
+                turns.Add(turn);
+                Assert.True(turn.Saved);
+                if (!turn.Page.Backend) Assert.True(turn.Page.Unknown > 0);
+                Assert.InRange(turns.Count, 1, 5);
+            }
+            Assert.Equal(2, turns.Count(t => t.PassEnded));
+            Assert.Equal(2, turns.Take(2).Select(t => t.ActivationId).Distinct().Count());
             Assert.Contains("independent", backendCalls);
             Assert.DoesNotContain("legacy-owner", backendCalls);
         }, EnableServiceEntry);
+
+    // Move only the scheduling deadlines. Leave grants, revocations and
+    // saved cursors intact. This avoids sleeping for the retry delay in a test.
+    private static async Task MakeInvalidationDueAsync(IDbContextFactory<KoratDbContext> databases, Guid id)
+    {
+        await using var db = await databases.CreateDbContextAsync();
+        Assert.Equal(1, await db.Database.ExecuteSqlAsync($"""
+            UPDATE "MemberInvalidationSchedules" SET "DueAt" = statement_timestamp()
+            WHERE "OrganizationId" = (SELECT "OrganizationId" FROM "MemberInvalidationProgress" WHERE "ActivationId" = {id})
+            """));
+        Assert.Equal(1, await db.Database.ExecuteSqlAsync($"""
+            UPDATE "MemberInvalidationProgress" SET "DueAt" = statement_timestamp() WHERE "ActivationId" = {id}
+            """));
+    }
 
     private static SessionRecord InvalidationSession(string id, MemberServicePin pin, string consumer) => new()
     {

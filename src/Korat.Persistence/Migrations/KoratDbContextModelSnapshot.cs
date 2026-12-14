@@ -860,6 +860,80 @@ namespace Korat.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Korat.Persistence.MemberInvalidationProgress", b =>
+                {
+                    b.Property<Guid>("ActivationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("BackendAfter")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<bool>("BackendDone")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false);
+
+                    b.Property<bool>("BackendNext")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false);
+
+                    b.Property<string>("BackendThrough")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<Guid?>("ClaimId")
+                        .IsConcurrencyToken()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("DueAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("OrganizationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<long>("RegistryAfter")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasDefaultValue(0L);
+
+                    b.Property<bool>("RegistryDone")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false);
+
+                    b.Property<Guid?>("RegistryGeneration")
+                        .HasColumnType("uuid");
+
+                    b.Property<long>("RegistryThrough")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasDefaultValue(0L);
+
+                    b.HasKey("ActivationId");
+
+                    b.HasIndex("OrganizationId", "DueAt", "ActivationId")
+                        .HasDatabaseName("IX_MemberInvalidationProgress_Organization_Due_Activation");
+
+                    b.ToTable("MemberInvalidationProgress", (string)null);
+                });
+
+            modelBuilder.Entity("Korat.Persistence.MemberInvalidationSchedule", b =>
+                {
+                    b.Property<Guid>("OrganizationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("DueAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("OrganizationId");
+
+                    b.HasIndex("DueAt", "OrganizationId");
+
+                    b.ToTable("MemberInvalidationSchedules", (string)null);
+                });
+
             modelBuilder.Entity("Korat.Persistence.MemberServiceRequest", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1445,6 +1519,9 @@ namespace Korat.Persistence.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("GrantId", "Id")
+                        .HasAnnotation("Npgsql:CreatedConcurrently", true);
+
                     b.ToTable("Sessions");
                 });
 
@@ -1950,6 +2027,21 @@ namespace Korat.Persistence.Migrations
                     b.HasOne("Korat.Persistence.MemberConsentDecision", null)
                         .WithOne()
                         .HasForeignKey("Korat.Persistence.MemberConsentProof", "AttemptId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Korat.Persistence.MemberInvalidationProgress", b =>
+                {
+                    b.HasOne("Korat.Persistence.MemberActivation", null)
+                        .WithOne()
+                        .HasForeignKey("Korat.Persistence.MemberInvalidationProgress", "ActivationId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Korat.Persistence.MemberInvalidationSchedule", null)
+                        .WithMany()
+                        .HasForeignKey("OrganizationId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });

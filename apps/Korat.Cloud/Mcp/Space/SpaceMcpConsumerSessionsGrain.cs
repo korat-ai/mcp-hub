@@ -1,93 +1,145 @@
 using System.Collections.Immutable;
 using Orleans.Concurrency;
+using Orleans.Runtime;
 
 namespace Korat.Cloud.Mcp.Space;
 
 /// <inheritdoc cref="ISpaceMcpConsumerSessionsGrain"/>
-///
-/// <c>[Reentrant]</c> — REQUIRED, not cosmetic: <see cref="TerminateAllAsync"/> awaits each
-/// session's <see cref="ISpaceMcpAggregatorGrain.TerminateAsync"/> in turn, and that same
-/// aggregator's teardown calls straight back into THIS grain (<see cref="UnregisterAsync"/>,
-/// the Task 7 aggregator hook) BEFORE its own <c>TerminateAsync</c> call returns. On a
-/// non-reentrant grain that callback would queue behind <see cref="TerminateAllAsync"/>'s own
-/// still-in-flight turn — a same-activation call-back deadlock (verified empirically: the
-/// unmarked version hung every <see cref="TerminateAllAsync"/> call until the 30s Orleans
-/// response timeout). Marking this grain reentrant lets the queued <c>UnregisterAsync</c>
-/// callback interleave and complete while <see cref="TerminateAllAsync"/> is suspended awaiting
-/// that very session's <c>TerminateAsync</c>, unblocking it. <see cref="RegisterAsync"/>,
-/// <see cref="UnregisterAsync"/>, and <see cref="ListAsync"/> have no internal <c>await</c>, so
-/// they always run their single HashSet operation to completion atomically regardless of
-/// reentrancy — nothing here needs mutual exclusion, only <see cref="TerminateAllAsync"/>'s own
-/// snapshot-vs-mutate care (see its own doc comment).
+/// <remarks>
+/// Reentrancy lets the aggregator's unregister callback complete while this grain awaits
+/// termination. Registration, unregistration and page reads each complete in one Orleans turn.
+/// </remarks>
 [Reentrant]
-public sealed class SpaceMcpConsumerSessionsGrain(ILogger<SpaceMcpConsumerSessionsGrain> logger)
-    : Grain, ISpaceMcpConsumerSessionsGrain
+public sealed class SpaceMcpConsumerSessionsGrain : Grain, ISpaceMcpConsumerSessionsGrain
 {
-    private readonly HashSet<string> _sessions = new(StringComparer.Ordinal);
+    private readonly ILogger<SpaceMcpConsumerSessionsGrain> _logger;
+    private readonly Dictionary<string, ConsumerSessionEntry> _sessions = new(StringComparer.Ordinal);
+    private readonly SortedSet<ConsumerSessionEntry> _orderedSessions =
+        new(Comparer<ConsumerSessionEntry>.Create((left, right) => left.Position.CompareTo(right.Position)));
+    private readonly Guid _generation = Guid.NewGuid();
+    private long _lastPosition;
+    private int _activeTerminations;
+
+    public SpaceMcpConsumerSessionsGrain(ILogger<SpaceMcpConsumerSessionsGrain> logger)
+    {
+        _logger = logger;
+    }
+
+    internal SpaceMcpConsumerSessionsGrain(
+        ILogger<SpaceMcpConsumerSessionsGrain> logger, IGrainContext context, IGrainRuntime runtime)
+        : base(context, runtime)
+    {
+        _logger = logger;
+    }
 
     public Task RegisterAsync(string mcpSessionId)
     {
-        _sessions.Add(mcpSessionId); // idempotent — an initialize retry re-registers harmlessly
+        if (_sessions.ContainsKey(mcpSessionId))
+            return Task.CompletedTask;
+
+        var entry = new ConsumerSessionEntry(checked(++_lastPosition), mcpSessionId);
+        _sessions.Add(mcpSessionId, entry);
+        _orderedSessions.Add(entry);
         return Task.CompletedTask;
     }
 
     public Task UnregisterAsync(string mcpSessionId)
     {
-        _sessions.Remove(mcpSessionId);
-        if (_sessions.Count == 0)
-            DeactivateOnIdle();
+        if (_sessions.TryGetValue(mcpSessionId, out var entry))
+            Remove(entry);
+
+        DeactivateIfEmpty();
         return Task.CompletedTask;
     }
 
-    public Task<ImmutableArray<string>> ListAsync() => Task.FromResult(_sessions.ToImmutableArray());
+    public Task<ImmutableArray<string>> ListAsync() => Task.FromResult(_sessions.Keys.ToImmutableArray());
 
-    /// <summary>Task 7 (SF-6): snapshot-then-fan-out over the CURRENT session set — Task 8's
-    /// consent-revoke entry point. <c>.ToList()</c> before the loop is REQUIRED here (not just
-    /// defensive): this grain is <c>[Reentrant]</c> (see the class doc comment for why), so a
-    /// queued <see cref="UnregisterAsync"/> callback CAN genuinely interleave and mutate
-    /// <see cref="_sessions"/> while this loop is suspended mid-await — enumerating the live
-    /// <see cref="_sessions"/> directly would risk "Collection was modified"; enumerating a
-    /// separate materialized <c>List&lt;string&gt;</c> snapshot cannot.
-    ///
-    /// Each per-session <c>TerminateAsync</c> call is independently try/caught so one session's
-    /// failure never aborts the fan-out for the rest, and the snapshotted id is removed from
-    /// <see cref="_sessions"/> in a <c>finally</c> regardless of outcome — deliberately removing
-    /// ONLY that one id (never <c>Clear()</c> the whole set): a genuinely NEW session that
-    /// registers concurrently mid-fan-out (interleaved, same reentrancy) must survive this call
-    /// intact, not be wiped by a blanket clear. This finally-remove is also what makes a
-    /// "phantom" entry harmless: a session id that was registered but never actually initialized
-    /// (or whose activation already deactivated) never sends its OWN <c>UnregisterAsync</c>
-    /// callback (the aggregator only calls it from inside its <c>if (_initialized)</c> teardown
-    /// block) — without this explicit removal such an entry would linger in the registry forever.
-    /// <c>TerminateAsync</c> itself is idempotent (guarded by the aggregator's own
-    /// <c>_tornDown</c> flag) — a session already terminated (e.g. by its own DELETE, racing this
-    /// same revoke) is a safe no-op, not a double-terminate error. A session id whose aggregator
-    /// grain has long since deactivated is likewise harmless: Orleans reactivates it fresh on
-    /// this call, finds <c>_initialized == false</c>, and <c>TerminateAsync</c> no-ops on an
-    /// un-initialized activation (nothing to tear down) — "already gone" needs no special
-    /// casing.</summary>
-    public async Task TerminateAllAsync()
+    public Task<ConsumerSessionPage> ReadPageAsync(ConsumerSessionCursor? cursor, int limit)
     {
-        var snapshot = _sessions.ToList();
-        foreach (var mcpSessionId in snapshot)
+        ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(limit, 64);
+
+        long after = 0;
+        var through = _lastPosition;
+        if (cursor?.Generation == _generation)
         {
-            try
-            {
-                await GrainFactory.GetGrain<ISpaceMcpAggregatorGrain>(mcpSessionId).TerminateAsync();
-            }
-            catch (Exception ex)
-            {
-                logger.LogWarning(ex,
-                    "Space-MCP: TerminateAllAsync failed to terminate session mcpSessionId={McpSessionId}",
-                    mcpSessionId);
-            }
-            finally
-            {
-                _sessions.Remove(mcpSessionId);
-            }
+            if (cursor.After < 0 || cursor.After > cursor.Through || cursor.Through > _lastPosition)
+                throw new ArgumentOutOfRangeException(nameof(cursor), "Invalid session position range.");
+
+            after = cursor.After;
+            through = cursor.Through;
         }
 
-        if (_sessions.Count == 0)
+        if (after == through)
+            return Task.FromResult(new ConsumerSessionPage(_generation, through, [], false));
+
+        var entries = ImmutableArray.CreateBuilder<ConsumerSessionEntry>(limit);
+        var range = _orderedSessions.GetViewBetween(new(after + 1, string.Empty), new(through, string.Empty));
+
+        // Seeking to the range is logarithmic. Read at most one extra entry to detect another
+        // page. The range's Count would traverse the range.
+        foreach (var entry in range)
+        {
+            if (entries.Count == limit)
+                return Task.FromResult(new ConsumerSessionPage(_generation, through, entries.MoveToImmutable(), true));
+
+            entries.Add(entry);
+        }
+
+        return Task.FromResult(new ConsumerSessionPage(_generation, through, entries.ToImmutable(), false));
+    }
+
+    public async Task TerminateAllAsync()
+    {
+        var snapshot = _sessions.Values.ToArray();
+        _activeTerminations++;
+        try
+        {
+            foreach (var entry in snapshot)
+            {
+                if (!IsCurrent(entry))
+                    continue;
+
+                try
+                {
+                    await GrainFactory.GetGrain<ISpaceMcpAggregatorGrain>(entry.SessionId).TerminateAsync();
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex,
+                        "Space-MCP: TerminateAllAsync failed to terminate session mcpSessionId={McpSessionId}",
+                        entry.SessionId);
+                }
+                finally
+                {
+                    // An unregister callback can run before this continuation. Remove only
+                    // the registration we attempted to terminate.
+                    if (IsCurrent(entry))
+                        Remove(entry);
+                }
+            }
+        }
+        finally
+        {
+            _activeTerminations--;
+            DeactivateIfEmpty();
+        }
+    }
+
+    private bool IsCurrent(ConsumerSessionEntry entry) =>
+        _sessions.TryGetValue(entry.SessionId, out var current) && current.Position == entry.Position;
+
+    private void Remove(ConsumerSessionEntry entry)
+    {
+        _sessions.Remove(entry.SessionId);
+        _orderedSessions.Remove(entry);
+    }
+
+    private void DeactivateIfEmpty()
+    {
+        // A callback might remove the last entry while fan-out is suspended. Wait until
+        // fan-out completes so a registration in the meantime keeps the activation alive.
+        if (_sessions.Count == 0 && _activeTerminations == 0)
             DeactivateOnIdle();
     }
 }

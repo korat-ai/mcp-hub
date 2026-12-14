@@ -185,6 +185,45 @@ Check failure and retry of selective cleanup separately. The test controller
 does not schedule work in production or certify remote session closure.
 Keep pending invalidations visible. Never mark them complete manually.
 
+## Recovery after selective withdrawal
+
+Apply [the progress migration](../../src/Korat.Persistence/Migrations/20261214190637_AddMemberInvalidationProgress.cs)
+after the consent proof migration. Use a single migration job outside an
+enclosing transaction. It builds the Sessions index on grant and session ID
+concurrently, then verifies it before installing the scheduling tables,
+trigger and backfill. The trigger also covers revocations by older writers.
+Allow for the trigger DDL lock on MemberActivations and for backfill time.
+Rehearse with production-sized data and normal writes before rollout.
+
+If an index build stops, inspect the definition, readiness, validity and
+ownership of `IX_Sessions_GrantId_Id` before retrying. The migration rejects
+a different or invalid index. Resolve conflicts with the database operator
+and leave unrelated objects intact. A compatible completed index can be
+reused. Check every pending revoked activation has a progress row in the
+organization of its original request.
+
+Run the [isolated recovery checks](../architecture/member-connection.md#selective-invalidation)
+on disposable PostgreSQL with migrations applied. A schema created without
+the migration would omit the trigger. Require zero failed **and zero
+skipped** tests in both commands. The storage suite can skip tests if
+Docker is unavailable. For a run without Docker, set
+`KORAT_TEST_POSTGRES_SOCKET` to the absolute socket directory of a
+disposable PostgreSQL 16 cluster that accepts the current OS user, and
+`KORAT_TEST_POSTGRES` to a disposable test administration connection
+for the application suite. Both roles must be able to create databases.
+
+```sh
+dotnet test tests/Korat.Persistence.Tests --filter 'FullyQualifiedName~MemberActivationStorageTests'
+dotnet test tests/Korat.Auth.Tests --filter 'FullyQualifiedName~.ServiceRecovery|FullyQualifiedName~.ServiceFairness|FullyQualifiedName~.ServiceInvalidation|FullyQualifiedName~.ConsumerSessionPageTests.'
+```
+
+For downgrade, stop workers, drain writers and plan for a table lock
+during index removal. The downgrade removes the derived queue and the
+trigger. It keeps revocations and grants. Reapplying backfills outstanding
+work from the beginning, so retries must remain safe. Pending work cannot
+be retired from an empty registry, a timeout or a locally closed row.
+The current application has no scheduled production runner.
+
 ## Source identity
 
 Only published and currently asserted definitions are candidates. A remote
