@@ -1,0 +1,274 @@
+using Korat.Domain;
+using Korat.Domain.Entities;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
+using Npgsql;
+using Testcontainers.PostgreSql;
+using UserId = Korat.Domain.Auth.UserId;
+
+namespace Korat.Persistence.Tests;
+
+public sealed class MemberActivationStorageTests
+{
+    private const string Baseline = "20261214110338_AddMemberServiceRequests";
+    private const string Migration = "20261214123023_AddMemberActivations";
+    private static readonly DateTimeOffset Now = new(2026, 12, 14, 12, 0, 0, TimeSpan.Zero);
+
+    [SkippableFact]
+    public Task MigrationPreservesOldOwnerDuplicatesAndRefusesToLoseRevokedHistory() =>
+        WithPostgresAsync(async factory =>
+        {
+            await using var db = factory.CreateDbContext();
+            var migrator = db.GetService<IMigrator>();
+            await migrator.MigrateAsync(Baseline);
+            await db.Database.ExecuteSqlRawAsync("""
+                INSERT INTO "Grants" ("Id", "SpaceId", "AgentClientId", "McpServerId", "Status",
+                    "ApprovedDefinitionDigest", "ApprovedByUserId", "ApprovedAt")
+                SELECT id, 'space', 'consumer', 'service', 'Active', 'digest', 'owner', now()
+                FROM (VALUES ('legacy-a'), ('legacy-b')) AS old(id)
+                """);
+            var request = Request("service");
+            db.AddRange(request, Receipt(request, request.ConsentRevision));
+            await db.SaveChangesAsync();
+            db.ChangeTracker.Clear();
+            await migrator.MigrateAsync(Migration);
+            await migrator.MigrateAsync(Baseline);
+            await migrator.MigrateAsync(Migration);
+
+            var repository = new EfMetadataRepository(factory);
+            var legacy = await repository.ListGrantsAsync(new("space"));
+            Assert.Equal(["legacy-a", "legacy-b"], legacy.Select(g => g.Id.Value).Order().ToArray());
+            Assert.All(legacy, row => Assert.Equal("digest", row.ApprovedDefinitionDigest));
+            Assert.Equal(request.ConsentRevision, (await db.Set<MemberConsentDecision>().SingleAsync()).Revision);
+            Assert.Equal(request.Version, (await db.Set<MemberServiceRequest>().SingleAsync()).Version);
+
+            var activation = Activation(request);
+            var grant = GrantRow(request, activation);
+            db.AddRange(activation, grant, Receipt(request, activation.ConsentRevision));
+            await db.SaveChangesAsync();
+            await RejectAsync(db, """UPDATE "MemberActivations" SET "InvalidationCompletedAt" = "IssuedAt" """,
+                "MemberActivationInvalidation");
+            activation.RevokedAt = grant.RevokedAt = Now.AddMinutes(2);
+            activation.RevocationReason = "withdrawn";
+            grant.Status = GrantStatus.Revoked;
+            await db.SaveChangesAsync();
+            await RejectAsync(db, """UPDATE "MemberActivations" SET "InvalidationCompletedAt" = "IssuedAt" """,
+                "MemberActivationInvalidation");
+            activation.InvalidationCompletedAt = Now.AddMinutes(3);
+            await db.SaveChangesAsync();
+
+            var failure = await Assert.ThrowsAsync<PostgresException>(() => migrator.MigrateAsync(Baseline));
+            Assert.Contains("Preserve member activation history", failure.MessageText);
+            await using var check = factory.CreateDbContext();
+            Assert.Equal(Migration, (await check.Database.GetAppliedMigrationsAsync()).Last());
+            Assert.Equal(activation.InvalidationCompletedAt,
+                (await check.Set<MemberActivation>().SingleAsync()).InvalidationCompletedAt);
+            Assert.Equal(2, await check.Set<MemberConsentDecision>().CountAsync());
+            Assert.Equal(2, (await repository.ListGrantsAsync(new("space"))).Count);
+            Assert.Equal(GrantStatus.Revoked, (await check.Grants.SingleAsync(g => g.MemberActivationId != null)).Status);
+        });
+
+    [SkippableFact]
+    public Task ConstraintsRejectOrphansSwapsAndReuseEvenAfterRevocation() =>
+        WithPostgresAsync(async factory =>
+        {
+            await using var db = factory.CreateDbContext();
+            await db.Database.MigrateAsync();
+            var first = Request("first");
+            var second = Request("second");
+            var a = Activation(first);
+            var b = Activation(second);
+
+            // The grant is required at COMMIT, after a successful intermediate
+            // SaveChanges. Even the otherwise valid new receipt must disappear.
+            await using (var staging = factory.CreateDbContext())
+            await using (var tx = await staging.Database.BeginTransactionAsync())
+            {
+                staging.AddRange(first, Receipt(first, first.ConsentRevision), Receipt(first, a.ConsentRevision), a);
+                await staging.SaveChangesAsync();
+                Assert.True(await staging.Set<MemberActivation>().AnyAsync());
+                var failure = await Assert.ThrowsAsync<PostgresException>(() => tx.CommitAsync());
+                Assert.Equal("FK_MemberActivations_Grants", failure.ConstraintName);
+            }
+            Assert.False(await db.Set<MemberActivation>().AnyAsync());
+            Assert.False(await db.Set<MemberServiceRequest>().AnyAsync());
+            Assert.False(await db.Set<MemberConsentDecision>().AnyAsync());
+
+            var grant = GrantRow(first, a);
+            db.AddRange(first, Receipt(first, first.ConsentRevision), Receipt(first, a.ConsentRevision), a, grant,
+                second, Receipt(second, second.ConsentRevision), Receipt(second, b.ConsentRevision), b, GrantRow(second, b));
+            await db.SaveChangesAsync();
+            await RejectAsync(db, """UPDATE "Grants" SET "McpServerId" = 'first' WHERE "McpServerId" = 'second' """,
+                "UX_Grants_ActiveMember");
+            await RejectAsync(db, """UPDATE "Grants" SET "MemberActivationId" = NULL""", "FK_MemberActivations_Grants");
+            await RejectAsync(db, """UPDATE "Grants" SET "CreatedFromAccessRequestId" = 'legacy' """, "MemberGrantOrigin");
+            await RejectAsync(db, """DELETE FROM "Grants" """, "FK_MemberActivations_Grants");
+            await RejectAsync(db, """DELETE FROM "MemberServiceRequests" """,
+                "FK_MemberActivations_MemberServiceRequests_RequestId");
+            await RejectAsync(db, """DELETE FROM "MemberConsentDecisions" """,
+                "FK_MemberActivations_MemberConsentDecisions_ConsentRevision");
+            var swap = await Assert.ThrowsAsync<PostgresException>(() => db.Database.ExecuteSqlAsync(
+                $"""UPDATE "Grants" SET "MemberActivationId" = {a.Id} WHERE "Id" = {b.GrantId}"""));
+            Assert.Equal("FK_Grants_MemberActivations_MemberActivationId_Id", swap.ConstraintName);
+
+            a.RevokedAt = grant.RevokedAt = Now.AddMinutes(2);
+            a.RevocationReason = "withdrawn";
+            grant.Status = GrantStatus.Revoked;
+            await db.SaveChangesAsync();
+            foreach (var field in new[] { "RequestId", "ConsentRevision", "GrantId", "AuthorizationId" })
+            {
+                var duplicate = $"""
+                    UPDATE "MemberActivations" AS target SET "{field}" = source."{field}"
+                    FROM "MemberActivations" AS source WHERE target."RevokedAt" IS NULL AND source."RevokedAt" IS NOT NULL
+                    """;
+                await RejectAsync(db, duplicate, $"IX_MemberActivations_{field}");
+            }
+        });
+
+    [SkippableFact]
+    public Task LegacyRepositoryCannotReadOrReplaceAMemberGrantOrCountItAsAnOwnerDuplicate() =>
+        WithPostgresAsync(async factory =>
+        {
+            await using var db = factory.CreateDbContext();
+            await db.Database.MigrateAsync();
+            var target = Request("service");
+            var activation = Activation(target);
+            db.AddRange(target, Receipt(target, target.ConsentRevision), Receipt(target, activation.ConsentRevision),
+                activation, GrantRow(target, activation));
+            await db.SaveChangesAsync();
+            var repository = new EfMetadataRepository(factory);
+            var owner = new Grant
+            {
+                Id = GrantId.New(), SpaceId = new("space"), ConsumerId = new("consumer"), McpServerId = new("service"),
+                ApprovedAt = Now, ApprovedByUserId = UserId.New()
+            };
+            Assert.Null(await repository.GetGrantAsync(new(activation.GrantId)));
+            Assert.Null(await repository.GetActiveGrantAsync(owner.SpaceId, owner.ConsumerId, owner.McpServerId));
+            Assert.Empty(await repository.ListGrantsAsync(owner.SpaceId));
+            await Assert.ThrowsAsync<KoratDomainException>(() => repository.UpsertGrantAsync(new Grant
+                { Id = new(activation.GrantId), Status = GrantStatus.Revoked }));
+            // Even a detached legacy update by ID must match the original
+            // discriminator in SQL. A status-only write cannot strip or alter it.
+            await using (var stale = factory.CreateDbContext())
+            {
+                var detached = new GrantRecord { Id = activation.GrantId, Status = GrantStatus.Active };
+                stale.Attach(detached);
+                detached.Status = GrantStatus.Revoked;
+                await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => stale.SaveChangesAsync());
+            }
+
+            var request = new AccessRequest
+            {
+                Id = AccessRequestId.New(), SpaceId = owner.SpaceId, ConsumerId = owner.ConsumerId,
+                McpServerId = owner.McpServerId, PublisherNodeId = NodeId.New(), RequestedByNodeId = NodeId.New(),
+                RequestedAt = Now
+            };
+            StateTransitions.ApproveAccessRequest(request, owner.ApprovedByUserId, Now);
+            await repository.ApproveAccessRequestAsync(request, owner);
+            Assert.Equal(owner.Id, (await repository.GetActiveGrantAsync(owner.SpaceId, owner.ConsumerId, owner.McpServerId))!.Id);
+            Assert.Equal(owner.Id, Assert.Single(await repository.ListGrantsAsync(owner.SpaceId)).Id);
+            await Assert.ThrowsAsync<KoratDomainException>(() => repository.ApproveAccessRequestAsync(request, owner));
+            owner.Status = GrantStatus.Revoked;
+            await repository.UpsertGrantAsync(owner);
+            Assert.Null(await repository.GetActiveGrantAsync(owner.SpaceId, owner.ConsumerId, owner.McpServerId));
+            var untouched = await db.Grants.AsNoTracking().SingleAsync(g => g.Id == activation.GrantId);
+            Assert.Equal(GrantStatus.Active, untouched.Status);
+            Assert.Equal(activation.Id, untouched.MemberActivationId);
+        });
+
+    private static async Task RejectAsync(KoratDbContext db, string sql, string expected)
+    {
+        var failure = await Assert.ThrowsAsync<PostgresException>(() => db.Database.ExecuteSqlRawAsync(sql));
+        Assert.Equal(expected, failure.ConstraintName);
+    }
+
+    private static MemberServiceRequest Request(string service)
+    {
+        var owner = Guid.NewGuid();
+        return new()
+        {
+            ConsentRevision = Guid.NewGuid(), Status = "approved", SubmittedAt = Now, ExpiresAt = Now.AddHours(24),
+            DecidedBy = owner, OwnerId = owner, DecidedAt = Now, ReviewedVersion = Guid.NewGuid(),
+            EmployeeId = Guid.NewGuid(), EmployeeLoginId = Guid.NewGuid(), OrganizationId = Guid.NewGuid(),
+            BindingId = Guid.NewGuid(), AssignmentId = Guid.NewGuid(), SpaceId = "space", ServerId = service,
+            MemberGeneration = 1, OwnerGeneration = 1, PublisherGeneration = 1, ReviewerGeneration = 1,
+            PublicationId = Guid.NewGuid(), CandidateId = Guid.NewGuid(), DefinitionDigest = "digest",
+            Mode = "anonymousHttp", ClientId = "client", ApplicationId = "app", ApplicationVersion = "v1",
+            Resource = "https://example.invalid/mcp", RedirectDigest = new string('A', 64)
+        };
+    }
+
+    private static MemberConsentDecision Receipt(MemberServiceRequest request, Guid revision) => new()
+    {
+        Revision = revision, AttemptId = Guid.NewGuid(), AccountId = request.EmployeeId, LoginId = request.EmployeeLoginId,
+        ApplicationId = request.ApplicationId, ApplicationVersion = request.ApplicationVersion, RequestDigest = new string('B', 64),
+        DecidedAt = Now, ExpiresAt = Now.AddMinutes(5), Approved = true, OrganizationId = request.OrganizationId,
+        SpaceId = request.SpaceId, BindingId = request.BindingId, AssignmentId = request.AssignmentId,
+        MemberGeneration = request.MemberGeneration, PublicationId = request.PublicationId, CandidateId = request.CandidateId,
+        Fingerprint = new string('C', 64)
+    };
+
+    private static MemberActivation Activation(MemberServiceRequest request) => new()
+    {
+        RequestId = request.Id, ApprovedVersion = request.Version, ConsentRevision = Guid.NewGuid(),
+        AssignmentId = request.AssignmentId, AccountId = request.EmployeeId, MemberGeneration = request.MemberGeneration,
+        IssuedAt = Now, ExpiresAt = request.ExpiresAt, PathExpiresAt = request.ExpiresAt,
+        AuthorizationId = Guid.NewGuid().ToString("N"), GrantId = GrantId.New().Value
+    };
+
+    private static GrantRecord GrantRow(MemberServiceRequest request, MemberActivation activation) => new()
+    {
+        Id = activation.GrantId, MemberActivationId = activation.Id, ConsumerId = "consumer", SpaceId = request.SpaceId,
+        McpServerId = request.ServerId, ApprovedByUserId = request.OwnerId.ToString("N"), ApprovedAt = Now,
+        ApprovedDefinitionDigest = request.DefinitionDigest, Status = GrantStatus.Active
+    };
+
+    private static async Task WithPostgresAsync(Func<Factory, Task> test)
+    {
+        PostgreSqlContainer? container = null;
+        string connection;
+        if (Environment.GetEnvironmentVariable("KORAT_TEST_POSTGRES_SOCKET") is { } socket)
+        {
+            Assert.True(Path.IsPathFullyQualified(socket));
+            connection = new NpgsqlConnectionStringBuilder
+                { Host = socket, Database = "postgres", Username = Environment.UserName, Pooling = false }.ConnectionString;
+        }
+        else
+        {
+            try
+            {
+                container = new PostgreSqlBuilder("postgres:16-alpine").Build();
+                await container.StartAsync();
+            }
+            catch (Exception ex)
+            {
+                if (container != null) await container.DisposeAsync();
+                Skip.If(true, $"Docker unavailable ({ex.GetType().Name})");
+                return;
+            }
+            connection = container.GetConnectionString();
+        }
+
+        await using var cleanup = container;
+        await using var admin = new NpgsqlConnection(connection);
+        await admin.OpenAsync();
+        var name = "activation_" + Guid.NewGuid().ToString("N");
+        await new NpgsqlCommand($"CREATE DATABASE {name}", admin).ExecuteNonQueryAsync();
+        try
+        {
+            var options = new DbContextOptionsBuilder<KoratDbContext>().UseNpgsql(
+                new NpgsqlConnectionStringBuilder(connection) { Database = name, Pooling = false }.ConnectionString).Options;
+            await test(new Factory(options));
+        }
+        finally
+        {
+            await new NpgsqlCommand($"DROP DATABASE {name} WITH (FORCE)", admin).ExecuteNonQueryAsync();
+        }
+    }
+
+    private sealed class Factory(DbContextOptions<KoratDbContext> options) : IDbContextFactory<KoratDbContext>
+    {
+        public KoratDbContext CreateDbContext() => new(options);
+    }
+}

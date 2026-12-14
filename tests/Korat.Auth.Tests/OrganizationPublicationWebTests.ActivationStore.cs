@@ -1,0 +1,100 @@
+using System.Data;
+using System.Security.Cryptography;
+using Korat.Cloud.Security.Audit;
+using Korat.Cloud.Web.Spaces;
+using Korat.Persistence;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace Korat.Auth.Tests;
+
+public sealed partial class OrganizationPublicationWebTests
+{
+    private static Task WithActivationStoreAsync(
+        Func<KoratDbContext, OrganizationPublications, SharingActor, SharingActor, MemberConsentCommand,
+            ReviewClock, IServiceProvider, IServiceProvider, Task> test, bool secondService = false) =>
+        WithRequestStoreAsync(async (db, service, owner, member, consent, clock) =>
+        {
+            // Separate from the HTTP host and from each other. The same registration
+            // selects the scoped context used by OpenIddict in the production host.
+            var connection = db.Database.GetConnectionString()!;
+            await using var first = BuildActivationProvider(connection, clock);
+            await using var second = BuildActivationProvider(connection, clock);
+            await test(db, service, owner, member, consent, clock, first, second);
+        }, expectNoCredentials: false, secondService: secondService);
+
+    private static ServiceProvider BuildActivationProvider(string connection, ReviewClock clock)
+    {
+        var services = new ServiceCollection();
+        services.AddSingleton<TimeProvider>(clock);
+        services.AddSingleton<IConfiguration>(new ConfigurationBuilder().Build());
+        services.AddLogging();
+        services.AddHttpContextAccessor();
+        services.AddDbContextFactory<KoratDbContext>(options => options.UseNpgsql(connection));
+        services.AddOpenIddict().AddCore(options => options.UseEntityFrameworkCore().UseDbContext<KoratDbContext>());
+        services.AddSingleton<IAuditLog, AuditLogger>();
+        services.AddScoped<EfOrganizationSharing>();
+        services.AddScoped<OrganizationPublications>();
+        return services.BuildServiceProvider(validateScopes: true);
+    }
+
+    private static async Task<MemberActivationCommand> ApproveForActivationAsync(KoratDbContext db,
+        OrganizationPublications service, SharingActor owner, SharingActor member, MemberConsentCommand consent,
+        ReviewClock clock)
+    {
+        var revision = await service.DecideConsentAsync(member, consent, default);
+        var pending = await db.Set<MemberServiceRequest>().AsNoTracking().SingleAsync(r => r.ConsentRevision == revision);
+        await service.DecideRequestAsync(owner, pending.Id, pending.Version, "approve", default);
+        var approved = await db.Set<MemberServiceRequest>().AsNoTracking().SingleAsync(r => r.Id == pending.Id);
+        Assert.Equal("approved", approved.Status);
+        return new(approved.Id, approved.Version, FreshActivationConsent(consent, clock));
+    }
+
+    private static MemberConsentCommand FreshActivationConsent(MemberConsentCommand consent, ReviewClock clock) =>
+        consent with
+        {
+            AttemptId = Guid.NewGuid(),
+            RequestDigest = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)),
+            ExpiresAt = clock.Now.AddMinutes(5),
+        };
+
+    private static Task<StagedMemberActivation> StageActivationAsync(IServiceProvider scopedServices,
+        SharingActor member, MemberActivationCommand command, CancellationToken ct = default) =>
+        scopedServices.GetRequiredService<OrganizationPublications>().StageMemberActivationAsync(
+            scopedServices.GetRequiredService<KoratDbContext>(), member, command, ct);
+
+    private static async Task<StagedMemberActivation> CommitActivationAsync(IServiceProvider root,
+        SharingActor member, MemberActivationCommand command, CancellationToken ct = default)
+    {
+        await using var scope = root.CreateAsyncScope();
+        var scopedServices = scope.ServiceProvider;
+        var db = scopedServices.GetRequiredService<KoratDbContext>();
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        var staged = await StageActivationAsync(scopedServices, member, command, ct);
+        await db.SaveChangesAsync(ct);
+        await staged.ValidateAsync(ct);
+        await tx.CommitAsync(ct);
+        staged.Mirror();
+        return staged;
+    }
+
+    private static async Task WaitForActivationLockAsync(KoratDbContext blocker, int count, CancellationToken ct,
+        params Task[] blockedTasks)
+    {
+        while (await blocker.Database.SqlQueryRaw<int>("""
+            SELECT count(*)::int AS "Value" FROM pg_stat_activity
+            WHERE datname = current_database()
+              AND EXISTS (SELECT 1 FROM unnest(pg_blocking_pids(pid)))
+            """).SingleAsync(ct) < count)
+        {
+            foreach (var task in blockedTasks)
+            {
+                if (task.IsCompleted) await task;
+                Assert.False(task.IsCompleted, "Activation finished before PostgreSQL reported the lock wait.");
+            }
+            await Task.Delay(10, ct);
+            await blocker.Database.ExecuteSqlRawAsync("SELECT pg_stat_clear_snapshot()", ct);
+        }
+    }
+}
