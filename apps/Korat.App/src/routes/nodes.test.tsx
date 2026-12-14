@@ -26,6 +26,8 @@ import {
   Outlet,
 } from '@tanstack/react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { http, HttpResponse } from 'msw';
+import { server } from '../../tests/setup';
 
 // ---------------------------------------------------------------------------
 // Mock api module — must be declared before importing the route
@@ -121,6 +123,7 @@ const SPACE_BASE = {
 // ---------------------------------------------------------------------------
 
 import { NodesPage } from './nodes';
+import { AddNodeModal } from './nodes.how_to_add';
 
 function makeQC() {
   return new QueryClient({
@@ -155,10 +158,15 @@ function renderPage(initialPath = '/nodes') {
     path: '$name',
     component: () => <div data-testid="node-detail-stub">Node detail page</div>,
   });
+  const addRuntimeRoute = createRoute({
+    getParentRoute: () => nodesRoute,
+    path: 'how_to_add',
+    component: AddNodeModal,
+  });
 
   const history = createMemoryHistory({ initialEntries: [initialPath] });
   const router = createRouter({
-    routeTree: rootRoute.addChildren([nodesRoute.addChildren([nodeDetailRoute])]),
+    routeTree: rootRoute.addChildren([nodesRoute.addChildren([nodeDetailRoute, addRuntimeRoute])]),
     history,
   });
 
@@ -307,6 +315,17 @@ describe('NodesPage — `?name=` filter chip', () => {
 // ---------------------------------------------------------------------------
 
 describe('NodesPage — empty state', () => {
+  it('opens the setup dialog from an empty runtime list', async () => {
+    server.use(http.get('/downloads/v1/manifest.json', () => new HttpResponse(null, { status: 404 })));
+    mockSpaceGet.mockResolvedValue({ ...SPACE_BASE, nodes: [] });
+    const { router } = renderPage();
+    await screen.findByText('No publisher runtimes');
+    await userEvent.click(screen.getByRole('link', { name: 'Add Runtime' }));
+    expect(await screen.findByRole('dialog', { name: 'Add a publisher runtime' })).toBeInTheDocument();
+    expect(router.state.location.pathname).toBe('/nodes/how_to_add');
+    expect(await screen.findByText(/No verified CLI packages/)).toBeInTheDocument();
+  });
+
   it('renders empty state when space has no nodes', async () => {
     mockSpaceGet.mockResolvedValue({ ...SPACE_BASE, nodes: [] });
     renderPage();
