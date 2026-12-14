@@ -794,6 +794,7 @@ builder.Services.AddScoped<CanonicalSigninHandler>();
 builder.Services.AddScoped<OrganizationSsoProof>();
 builder.Services.AddScoped<EfOrganizationSharing>();
 builder.Services.AddScoped<OrganizationPublications>();
+builder.Services.AddScoped<MemberConsentWorkflow>();
 builder.Services.AddHttpClient<IEmailSender, ResendEmailSender>();
 builder.Services.AddHttpClient<IEmailChangeEmailSender, ResendEmailChangeEmailSender>();
 builder.Services.AddScoped<IEmailChangeService, EmailChangeService>();
@@ -815,30 +816,8 @@ if (!builder.Environment.IsDevelopment() && !isTesting
         "Set Resend__ApiKey and Resend__FromEmail on the host.");
 }
 
-// Antiforgery — pre-session POST /signin/magic-link uses it for defence-in-depth.
-// Header name + cookie names configured to match the SPA's X-XSRF-TOKEN convention.
-builder.Services.AddAntiforgery(opts =>
-{
-    opts.HeaderName = "X-XSRF-TOKEN";
-    opts.Cookie.Name = "__Secure-korat_xsrf";
-    // This cookie holds the COOKIE token — the SPA must NOT read it. The REQUEST token is
-    // exposed separately in the readable XSRF-TOKEN cookie (see IssueAntiforgery).
-    opts.Cookie.HttpOnly = true;
-    opts.Cookie.SecurePolicy = CookieSecurePolicy.Always;
-    // Lax, NOT Strict: the OAuth consent page (GET /connect/authorize) is opened as a top-level
-    // navigation initiated by an EXTERNAL application (an MCP client like Claude Code/Cursor
-    // spawns the browser). Browsers withhold SameSite=Strict cookies on externally-initiated
-    // navigations, so with Strict this cookie is NOT sent on the consent GET → GetAndStoreTokens
-    // sees no cookie token, mints a fresh one and Set-Cookies it EVERY attempt → each new attempt
-    // rotates the stored token and silently invalidates the hidden __RequestVerificationToken of
-    // every older consent tab (→ antiforgery-failure, the "click Allow several times" bug). Lax IS
-    // sent on top-level GET navigations, so the token stays stable across attempts. Security is
-    // unchanged: the synchronizer (double-submit) token is the CSRF defense — an attacker still
-    // cannot read the request token to forge a matching pair — SameSite only mitigates automatic
-    // cookie attachment, which Lax already covers for the state-changing POST (a cross-site POST
-    // does NOT carry a Lax cookie).
-    opts.Cookie.SameSite = SameSiteMode.Lax;
-});
+// Shared cookie policy for the SPA, sign-in and browser OAuth forms.
+builder.Services.AddBrowserAuthorizationProtection();
 
 // Forwarded headers are accepted only from explicitly configured proxy addresses.
 // All consumers use the resulting Scheme/RemoteIpAddress, never raw client headers.
@@ -1415,9 +1394,8 @@ app.MapProtectedResourceMetadataEndpoints();
 // per protocol; per-IP rate-limited + row-capped + body/redirect-count/name-length-capped +
 // redirect-URI-policed + korat:mcp-only.
 app.MapDcrEndpoints();
-// Space-MCP inc-2a (Task 3): /connect/authorize GET (validation chain + consent page) + POST
-// (Task 4 accept/deny stub) — the OpenIddict authorization-endpoint passthrough handler.
-app.MapKoratAuthorizeEndpoints();
+// OpenIddict validates both GET and POST before the browser consent handler.
+app.MapKoratAuthorizeEndpoints(sharingEnabled);
 // Space-MCP inc-2a (Task 8): owner console — list/revoke OAuth consents (token death +
 // SF-6 live-session teardown + audit).
 app.MapOAuthConsentEndpoints();

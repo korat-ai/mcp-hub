@@ -1,0 +1,79 @@
+using System.Collections.Concurrent;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using static Korat.Auth.Tests.TestPostgres;
+using static System.Net.HttpStatusCode;
+
+namespace Korat.Auth.Tests;
+
+public sealed partial class OrganizationPublicationWebTests
+{
+    [Fact]
+    public Task ConsentDoesNotLogBrowserOrOAuthSecretsOnSuccessDenialReplayOrRejection() =>
+        WithFreshDatabaseAsync(async connection =>
+        {
+            await using var app = await StartConsentHostAsync(connection);
+            await RegisterConsentClientAsync(app, dcr: true);
+            using var owner = await SignInAsync(app, "owner");
+            using var reviewer = await SignInAsync(app, "reviewer");
+            using var member = await SignInAsync(app, "member");
+            await ShareForConsentAsync(app, owner, reviewer, member, "North");
+            using var browser = ConsentBrowser(app, member);
+
+            var log = new ConsentLog();
+            var factory = app.Services.GetRequiredService<ILoggerFactory>();
+            factory.AddProvider(log);
+            var dispatcher = factory.CreateLogger("OpenIddict.Server.OpenIddictServerDispatcher");
+            factory.CreateLogger("Consent.Test").LogInformation("Information control");
+            dispatcher.LogWarning("Warning control");
+
+            var approved = (await GetConsentFormAsync(browser, ConsentUrl())).Submit();
+            using var receipt = await PostConsentAsync(browser, approved);
+            Assert.Equal(OK, receipt.StatusCode);
+            using var repeated = await PostConsentAsync(browser, approved);
+            Assert.Equal(Conflict, repeated.StatusCode);
+
+            var denied = (await GetConsentFormAsync(browser, ConsentUrl())).Submit("member_deny", null);
+            using var redirect = await PostConsentAsync(browser, denied);
+            Assert.Equal(Redirect, redirect.StatusCode);
+            var invalid = (await GetConsentFormAsync(browser, ConsentUrl())).Submit();
+            invalid["client_id"] = "unknown-client";
+            using var failure = await PostConsentAsync(browser, invalid);
+            Assert.Equal(BadRequest, failure.StatusCode);
+
+            // Exercise real filters at the provider boundary, including structured fields.
+            // Assertions intentionally report field names only, even on regressions.
+            Assert.True(log.Includes("Information control") && log.Includes("Warning control"));
+            foreach (var fields in new[] { approved, denied, invalid })
+                foreach (var key in new[] { "korat_member_attempt", "korat_publication",
+                    "__RequestVerificationToken", "state", "code_challenge" })
+                    if (fields.TryGetValue(key, out var value))
+                        Assert.False(log.Includes(value), $"Private {key} was logged.");
+            foreach (var cookie in browser.DefaultRequestHeaders.GetValues("Cookie").Single().Split(';'))
+                Assert.False(log.Includes(cookie.Split('=', 2)[1]), "A browser cookie was logged.");
+        });
+
+    private sealed class ConsentLog : ILoggerProvider
+    {
+        private readonly ConcurrentBag<string> lines = new();
+        internal bool Includes(string value) => lines.Any(line => line.Contains(value, StringComparison.Ordinal));
+        public ILogger CreateLogger(string categoryName) => new Recorder(lines);
+        public void Dispose() { }
+
+        private sealed class Recorder(ConcurrentBag<string> lines) : ILogger
+        {
+            public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+            public bool IsEnabled(LogLevel level) => level >= LogLevel.Information;
+            public void Log<TState>(LogLevel level, EventId id, TState state, Exception? exception,
+                Func<TState, Exception?, string> formatter)
+            {
+                if (!IsEnabled(level)) return;
+                lines.Add(formatter(state, exception));
+                if (exception != null) lines.Add(exception.ToString());
+                if (state is IEnumerable<KeyValuePair<string, object?>> fields)
+                    foreach (var field in fields)
+                        if (field.Value?.ToString() is { } text) lines.Add(text);
+            }
+        }
+    }
+}

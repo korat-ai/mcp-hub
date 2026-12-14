@@ -1,3 +1,5 @@
+using System.Text;
+using System.Text.Json;
 using Korat.Cloud.Observability;
 using Orleans.Runtime;
 using Sentry;
@@ -75,6 +77,182 @@ public class SentryScrubTests
     {
         const string clean = "grain activation failed: timeout";
         Assert.Equal(clean, SentryScrub.ScrubText(clean));
+    }
+
+    [Theory]
+    [InlineData("state=synthetic-state&scope=read")]
+    [InlineData("code_challenge: synthetic-challenge")]
+    [InlineData("korat_member_attempt=synthetic-attempt")]
+    [InlineData("{\"korat_publication\": \"synthetic-choice with spaces\"}")]
+    [InlineData("{\"__RequestVerificationToken\":[\"synthetic-one\",\"synthetic-two\"]}")]
+    [InlineData("X-XSRF-TOKEN: synthetic-header")]
+    [InlineData("state=\"synthetic-truncated")]
+    [InlineData("/callback?%73tate=synthetic-escaped-field")]
+    public void ScrubEvent_redacts_authorization_values_in_text(string input)
+    {
+        var ev = new SentryEvent { Message = $"Consent diagnostic: {input}" };
+
+        var result = Assert.IsType<SentryEvent>(SentryScrub.ScrubEvent(ev));
+
+        Assert.DoesNotContain("synthetic-", SerializeEvent(result));
+    }
+
+    [Fact]
+    public void ScrubEvent_keeps_json_diagnostics_parseable_and_scrub_text_keeps_audit_state()
+    {
+        const string detail = """{"state":"synthetic-state","tab":"read%20only"}""";
+        var ev = new SentryEvent { Message = detail };
+
+        Assert.Equal(detail, SentryScrub.ScrubText(detail));
+        var result = Assert.IsType<SentryEvent>(SentryScrub.ScrubEvent(ev));
+        var scrubbed = Assert.IsType<string>(result.Message!.Message ?? result.Message.Formatted);
+        using var json = JsonDocument.Parse(scrubbed);
+
+        Assert.Equal("<redacted>", json.RootElement.GetProperty("state").GetString());
+        Assert.Equal("read%20only", json.RootElement.GetProperty("tab").GetString());
+        Assert.Same(result, SentryScrub.ScrubEvent(result));
+        Assert.Equal(scrubbed, result.Message.Message ?? result.Message.Formatted);
+    }
+
+    [Theory]
+    [InlineData("https://hub.example.test/connect/authorize", false)]
+    [InlineData("/pathbase/CONNECT/AUTHORIZE/", true)]
+    public void ScrubEvent_omits_authorize_form_and_query_from_serialized_request(string endpoint, bool queryInUrl)
+    {
+        const string query = "client_id=synthetic-client&state=synthetic-state&code_challenge=synthetic-challenge";
+        var ev = new SentryEvent();
+        ev.Request.Method = "POST";
+        ev.Request.Url = queryInUrl ? $"{endpoint}?{query}" : endpoint;
+        ev.Request.QueryString = query;
+        ev.Request.Data = new Dictionary<string, string>
+        {
+            ["korat_member_attempt"] = "synthetic-attempt",
+            ["korat_publication"] = "synthetic-choice",
+            ["__RequestVerificationToken"] = "synthetic-form-token",
+            ["unrecognized_field"] = "synthetic-extra-form-field",
+        };
+        ev.Request.Cookies = "__Secure-korat_xsrf=synthetic-cookie";
+        ev.Request.Headers["referer"] = $"{endpoint}?{query}";
+        ev.Request.Headers["x-xsrf-token"] = "synthetic-header-token";
+        ev.Request.Headers["Accept"] = "text/html";
+        ev.SetTag("QueryString", "unrecognized_field=synthetic-query-tag");
+
+        var result = Assert.IsType<SentryEvent>(SentryScrub.ScrubEvent(ev));
+
+        Assert.DoesNotContain("synthetic-", SerializeEvent(result));
+        Assert.Equal("POST", result.Request.Method);
+        Assert.Equal(endpoint, result.Request.Url);
+        Assert.Equal(endpoint, result.Request.Headers["Referer"]);
+        Assert.Equal("text/html", result.Request.Headers["Accept"]);
+    }
+
+    [Fact]
+    public void ScrubEvent_omits_oauth_query_fields_on_other_routes_and_in_referrers()
+    {
+        var ev = new SentryEvent();
+        ev.Request.Url = "https://hub.example.test/callback?%73tate=synthetic-state";
+        ev.Request.QueryString = "code_challenge=synthetic-challenge";
+        ev.Request.Headers["Referrer"] = "https://app.example.test/start#korat_publication=synthetic-choice";
+
+        var result = Assert.IsType<SentryEvent>(SentryScrub.ScrubEvent(ev));
+
+        Assert.DoesNotContain("synthetic-", SerializeEvent(result));
+        Assert.Equal("https://hub.example.test/callback", result.Request.Url);
+        Assert.Equal("https://app.example.test/start", result.Request.Headers["Referrer"]);
+    }
+
+    [Fact]
+    public void ScrubEvent_keeps_non_authorization_request_diagnostics()
+    {
+        var ev = new SentryEvent();
+        ev.Request.Url = "https://hub.example.test/connect/authorize-help?tab=logs";
+        ev.Request.QueryString = "tab=logs";
+        ev.Request.Data = "ordinary request data";
+        ev.Request.Headers["Referer"] = "https://hub.example.test/docs?tab=logs";
+        ev.SetTag("operation", "load docs");
+
+        var result = Assert.IsType<SentryEvent>(SentryScrub.ScrubEvent(ev));
+
+        Assert.Equal("https://hub.example.test/connect/authorize-help?tab=logs", result.Request.Url);
+        Assert.Equal("tab=logs", result.Request.QueryString);
+        Assert.Equal("ordinary request data", result.Request.Data);
+        Assert.Equal("https://hub.example.test/docs?tab=logs", result.Request.Headers["Referer"]);
+        Assert.Equal("load docs", result.Tags["operation"]);
+    }
+
+    [Fact]
+    public void ScrubEvent_and_breadcrumb_redact_oauth_in_text_and_structured_log_data()
+    {
+        var ev = new SentryEvent
+        {
+            Message = new SentryMessage
+            {
+                Message = "Consent failed state=synthetic-template",
+                Formatted = "Consent failed code_challenge=synthetic-message",
+            },
+            SentryExceptions = [new SentryException { Value = "korat_member_attempt=synthetic-error" }],
+        };
+        ev.SetTag("request", "{\"state\": \"synthetic-tag-text\"}");
+        ev.SetTag("Korat_Publication", "synthetic-tag-value");
+        var breadcrumb = new Breadcrumb("Consent started state=synthetic-breadcrumb", "http", new Dictionary<string, string>
+        {
+            ["url"] = "/connect/authorize?state=synthetic-breadcrumb-url",
+            ["__RequestVerificationToken"] = "synthetic-breadcrumb-value",
+            ["action"] = "authorize",
+        });
+        var scrubbed = Assert.IsType<Breadcrumb>(SentryScrub.ScrubBreadcrumb(breadcrumb));
+        ev.AddBreadcrumb(scrubbed);
+
+        var result = Assert.IsType<SentryEvent>(SentryScrub.ScrubEvent(ev));
+
+        Assert.DoesNotContain("synthetic-", SerializeEvent(result));
+        Assert.Contains("Consent failed", result.Message!.Formatted!);
+        Assert.Equal("authorize", scrubbed.Data!["action"]);
+    }
+
+    [Theory]
+    [InlineData("/connect/authorize", false)]
+    [InlineData("/connect/authorize-help", true)]
+    public void ScrubEvent_removes_message_arguments_and_sensitive_extras_only_for_authorize(
+        string path, bool keepAuthorizationMetadata)
+    {
+        var ev = new SentryEvent
+        {
+            Message = new SentryMessage
+            {
+                Message = "Request rejected",
+                Formatted = "Consent failed state=synthetic-formatted-state",
+                Params = ["synthetic-positional-state"],
+            },
+        };
+        ev.Request.Url = $"https://hub.example.test{path}";
+        ev.SetExtra("Korat_Member_Attempt", "synthetic-named-extra");
+        ev.SetExtra("korat_publication", new[] { "synthetic-array-extra" });
+        ev.SetExtra("requestUri", "/callback?%73tate=synthetic-uri-extra");
+        ev.SetExtra("operation", "validate request");
+
+        var result = Assert.IsType<SentryEvent>(SentryScrub.ScrubEvent(ev));
+        var json = SerializeEvent(result);
+
+        Assert.DoesNotContain("synthetic-formatted-state", json);
+        Assert.Contains("Request rejected", json);
+        Assert.Contains("validate request", json);
+        foreach (var value in new[] { "synthetic-positional-state", "synthetic-named-extra", "synthetic-array-extra", "synthetic-uri-extra" })
+        {
+            if (keepAuthorizationMetadata)
+                Assert.Contains(value, json);
+            else
+                Assert.DoesNotContain(value, json);
+        }
+    }
+
+    private static string SerializeEvent(SentryEvent ev)
+    {
+        using var stream = new MemoryStream();
+        using var writer = new Utf8JsonWriter(stream);
+        ev.WriteTo(writer, null);
+        writer.Flush();
+        return Encoding.UTF8.GetString(stream.ToArray());
     }
 
     [Fact]

@@ -242,7 +242,8 @@ public sealed partial class OrganizationPublicationWebTests
 
     private static async Task<WebApplication> StartAsync(string connection, TimeProvider? clock = null,
         Microsoft.EntityFrameworkCore.Diagnostics.IInterceptor? observer = null,
-        ICatalogSpaceReader? catalog = null, bool sharingEnabled = true)
+        ICatalogSpaceReader? catalog = null, bool sharingEnabled = true,
+        Action<WebApplicationBuilder>? configureConsent = null)
     {
         var builder = OrganizationSsoHost.CreateBuilder();
         if (clock != null) builder.Services.AddSingleton(clock);
@@ -261,10 +262,12 @@ public sealed partial class OrganizationPublicationWebTests
             builder.Services.AddSingleton(catalog);
         }
         builder.Services.AddAntiforgery(options => options.HeaderName = CsrfHeader);
+        configureConsent?.Invoke(builder);
         var app = builder.Build();
         OrganizationSsoHost.Map(app);
         app.UseAntiforgery();
         app.MapOrganizationSharing();
+        if (configureConsent is not null) Korat.Cloud.Web.Oauth.KoratAuthorizeEndpoints.MapKoratAuthorizeEndpoints(app, sharingEnabled);
         if (catalog is not null) app.MapPersonalCatalog(sharingEnabled);
         app.MapGet("/test/csrf", (HttpContext context, IAntiforgery csrf) =>
             Results.Text(csrf.GetAndStoreTokens(context).RequestToken!));

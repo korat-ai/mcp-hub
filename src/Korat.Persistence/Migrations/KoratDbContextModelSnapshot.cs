@@ -17,7 +17,7 @@ namespace Korat.Persistence.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "10.0.13")
+                .HasAnnotation("ProductVersion", "10.0.16")
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
@@ -659,6 +659,82 @@ namespace Korat.Persistence.Migrations
                     b.HasKey("SpaceId", "PublisherNodeId", "DisplayName");
 
                     b.ToTable("McpServerTombstones");
+                });
+
+            modelBuilder.Entity("Korat.Persistence.MemberConsentDecision", b =>
+                {
+                    b.Property<Guid>("AttemptId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("AccountId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ApplicationId")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("ApplicationVersion")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
+
+                    b.Property<bool>("Approved")
+                        .HasColumnType("boolean");
+
+                    b.Property<Guid?>("AssignmentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("BindingId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("CandidateId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("DecidedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Fingerprint")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<Guid>("LoginId")
+                        .HasColumnType("uuid");
+
+                    b.Property<long?>("MemberGeneration")
+                        .HasColumnType("bigint");
+
+                    b.Property<Guid?>("OrganizationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("PublicationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("RequestDigest")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<Guid>("Revision")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("SpaceId")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.HasKey("AttemptId");
+
+                    b.HasIndex("Revision")
+                        .IsUnique();
+
+                    b.ToTable("MemberConsentDecisions", null, t =>
+                        {
+                            t.HasCheckConstraint("MemberConsentLifetime", "\"DecidedAt\" < \"ExpiresAt\"");
+
+                            t.HasCheckConstraint("MemberConsentSelection", "num_nonnulls(\"OrganizationId\", \"SpaceId\", \"BindingId\", \"AssignmentId\",\n    \"MemberGeneration\", \"PublicationId\", \"CandidateId\", \"Fingerprint\")\n= CASE WHEN \"Approved\" THEN 8 ELSE 0 END AND (NOT \"Approved\" OR \"MemberGeneration\" > 0)");
+                        });
                 });
 
             modelBuilder.Entity("Korat.Persistence.NodeRecord", b =>
