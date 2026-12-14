@@ -22,17 +22,34 @@ export function browserLocale(preferences: readonly string[]): Locale {
   return 'en';
 }
 
-function readLanguage(): Language {
+function readLanguage(): Language | undefined {
   try {
     const stored = window.localStorage.getItem(preferenceKey);
-    if (supported(stored)) return stored;
+    return supported(stored) ? stored : 'auto';
   } catch {
     // Storage may be unavailable or require consent. In-memory selection still works.
   }
-  return 'auto';
+  return undefined;
 }
 
-let preference = readLanguage();
+// Also tell first-party HTTPS pages and request-scoped email renderers the
+// manual choice. Automatic uses the browser's own Accept-Language header.
+const languageCookie = '__Host-korat-language=';
+function syncLanguageCookie(value: Language) {
+  try {
+    if (window.location.protocol !== 'https:') return;
+    const current = document.cookie.split('; ').find(part => part.startsWith(languageCookie));
+    const selected = value === 'auto' ? '' : value;
+    if (!selected && !current) return;
+    if (current === languageCookie + selected && selected) return;
+    document.cookie = languageCookie + selected +
+      '; Path=/; Secure; SameSite=Lax; Max-Age=' + (selected ? '31536000' : '0');
+  } catch {
+    // Cookie restrictions must not interrupt sign-in or a local language switch.
+  }
+}
+
+let preference = readLanguage() ?? 'auto';
 export function getLocale(): Locale {
   if (preference !== 'auto') return preference;
   return typeof navigator === 'undefined' ? 'en'
@@ -46,12 +63,18 @@ function notify() {
 
 function onStorage(event: StorageEvent) {
   if (event.key !== preferenceKey && event.key !== null) return;
-  preference = readLanguage();
+  const stored = readLanguage();
+  if (!stored) return;
+  preference = stored;
+  syncLanguageCookie(preference);
   notify();
 }
 
 function subscribe(listener: () => void) {
   if (listeners.size === 0) {
+    // Migrate a preference saved by a previous console without persisting
+    // an in-memory choice when storage has been denied.
+    if (readLanguage() === preference) syncLanguageCookie(preference);
     window.addEventListener('languagechange', notify);
     window.addEventListener('storage', onStorage);
     document.documentElement.lang = getLocale();
@@ -72,6 +95,7 @@ export function setLanguage(value: Language) {
   try {
     if (value === 'auto') window.localStorage.removeItem(preferenceKey);
     else window.localStorage.setItem(preferenceKey, value);
+    syncLanguageCookie(value);
   } catch {
     // Keep the selection until this page closes.
   }

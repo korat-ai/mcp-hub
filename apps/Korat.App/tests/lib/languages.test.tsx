@@ -86,6 +86,56 @@ describe('browser language and explicit preference', () => {
     expect(screen.getByRole('heading')).toHaveTextContent('Catalog');
   });
 
+  it('mirrors the explicit choice to same-host HTTPS pages and clears it in automatic mode', () => {
+    const cookie = vi.spyOn(Document.prototype, 'cookie', 'set');
+    render(<Header />);
+    expect(cookie).not.toHaveBeenCalled();
+    for (const selected of ['es', 'ru', 'en'] as const) {
+      act(() => setLanguage(selected));
+      expect(cookie).toHaveBeenLastCalledWith(
+        `__Host-korat-language=${selected}; Path=/; Secure; SameSite=Lax; Max-Age=31536000`,
+      );
+      expect(document.cookie.split('; ')).toContain(`__Host-korat-language=${selected}`);
+    }
+    act(() => setLanguage('auto'));
+    expect(cookie).toHaveBeenLastCalledWith(
+      '__Host-korat-language=; Path=/; Secure; SameSite=Lax; Max-Age=0',
+    );
+    expect(document.cookie).not.toContain('__Host-korat-language=');
+  });
+
+  it('upgrades an earlier language choice and drops obsolete cookies on a storage clear', () => {
+    setLanguage('es');
+    document.cookie = '__Host-korat-language=; Path=/; Secure; SameSite=Lax; Max-Age=0';
+    expect(document.cookie).not.toContain('__Host-korat-language=');
+    render(<Header />);
+    expect(document.cookie.split('; ')).toContain('__Host-korat-language=es');
+    window.localStorage.removeItem('korat:language');
+    act(() => window.dispatchEvent(new StorageEvent('storage', { key: null })));
+    expect(document.cookie).not.toContain('__Host-korat-language=');
+  });
+
+  it('does not persist an in-memory selection in a cookie across remounts', () => {
+    const blocked = () => { throw new DOMException('denied', 'SecurityError'); };
+    vi.stubGlobal('localStorage', { setItem: blocked, getItem: blocked, removeItem: blocked });
+    setLanguage('es');
+    const first = render(<Header />);
+    first.unmount();
+    render(<Header />);
+    expect(getLocale()).toBe('es');
+    expect(document.cookie).not.toContain('__Host-korat-language=');
+  });
+
+  it('keeps the selected translation if cookie access fails', async () => {
+    const blocked = () => { throw new DOMException('denied', 'SecurityError'); };
+    vi.spyOn(Document.prototype, 'cookie', 'get').mockImplementation(blocked);
+    vi.spyOn(Document.prototype, 'cookie', 'set').mockImplementation(blocked);
+    render(<Header />);
+    await userEvent.setup().selectOptions(screen.getByRole('combobox'), 'es');
+    expect(screen.getByRole('heading')).toHaveTextContent('Catálogo');
+    expect(window.localStorage.getItem('korat:language')).toBe('es');
+  });
+
   it('localizes time and plurals, preserves dynamic text and never expands it twice', () => {
     const iso = '2026-05-28T12:00:00Z';
     setLanguage('ru');

@@ -9,6 +9,7 @@ import xml.etree.ElementTree as ET
 SUITES = {
     "Korat.Auth.Tests": (
         "OrganizationPublicationWebTests", "OrganizationSharingWebTests", "OrganizationSsoProofTests",
+        "WebLanguageTests", "ResendEmailSenderTests", "ResendEmailChangeEmailSenderTests",
         "PublicationSourceRevisionTests", "SpaceMcp.SharedServiceAccessTests", "SpaceMcp.PublicationReviewTests",
     ),
     "Korat.Persistence.Tests": (

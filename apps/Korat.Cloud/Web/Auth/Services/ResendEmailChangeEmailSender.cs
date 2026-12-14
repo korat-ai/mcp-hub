@@ -15,7 +15,8 @@ namespace Korat.Cloud.Web.Auth.Services;
 public sealed class ResendEmailChangeEmailSender(
     HttpClient http,
     IOptions<ResendOptions> options,
-    ILogger<ResendEmailChangeEmailSender> logger) : IEmailChangeEmailSender
+    ILogger<ResendEmailChangeEmailSender> logger,
+    IHttpContextAccessor? context = null) : IEmailChangeEmailSender
 {
     private static readonly Uri ResendEndpoint = new("https://api.resend.com/emails");
 
@@ -36,19 +37,8 @@ public sealed class ResendEmailChangeEmailSender(
             return;
         }
 
-        var minutes = (int)ttl.TotalMinutes;
-        var html = $"""
-            <html><body style="font-family:system-ui,sans-serif;color:#1c1917">
-              <p>Someone requested to change the email address on your Korat account to this address.</p>
-              <p>Click below to verify and complete the change:</p>
-              <p><a href="{verifyUrl}" style="display:inline-block;padding:10px 20px;background:#92400e;color:#fff;text-decoration:none;border-radius:6px">Verify email change</a></p>
-              <p>Or paste this link: <code>{verifyUrl}</code></p>
-              <p style="color:#78716c">This link expires in {minutes} minutes. If you did not request this, ignore this email — your account is unchanged.</p>
-            </body></html>
-            """;
-        var text = $"Verify your email change for Korat:\n\n{verifyUrl}\n\nExpires in {minutes} minutes.\nIf you did not request this, ignore this email.";
-
-        await SendAsync(toEmail, "Verify your new Korat email address", html, text, opts, ct);
+        var content = AccountEmailContent.VerifyEmailChange(WebLanguage.Resolve(context?.HttpContext?.Request), verifyUrl, ttl);
+        await SendAsync(toEmail, content, opts, ct);
     }
 
     public async Task SendSecurityAlertAsync(string toEmail, string newEmail, CancellationToken ct)
@@ -61,16 +51,8 @@ public sealed class ResendEmailChangeEmailSender(
             return;
         }
 
-        var html = $"""
-            <html><body style="font-family:system-ui,sans-serif;color:#1c1917">
-              <p>The primary email address on your Korat account was changed to <strong>{newEmail}</strong>.</p>
-              <p>If you made this change, no action is needed.</p>
-              <p>If you did <strong>not</strong> make this change, please contact support immediately.</p>
-            </body></html>
-            """;
-        var text = $"Your Korat account email was changed to {newEmail}.\n\nIf you did not make this change, contact support immediately.";
-
-        await SendAsync(toEmail, "Security alert: your Korat email address was changed", html, text, opts, ct);
+        var content = AccountEmailContent.EmailChanged(WebLanguage.Resolve(context?.HttpContext?.Request), newEmail);
+        await SendAsync(toEmail, content, opts, ct);
     }
 
     /// <summary>
@@ -91,7 +73,7 @@ public sealed class ResendEmailChangeEmailSender(
     }
 
     private async Task SendAsync(
-        string toEmail, string subject, string html, string text,
+        string toEmail, AccountEmailContent content,
         ResendOptions opts, CancellationToken ct)
     {
         var request = new HttpRequestMessage(HttpMethod.Post, ResendEndpoint)
@@ -100,9 +82,9 @@ public sealed class ResendEmailChangeEmailSender(
             {
                 from = $"{opts.FromName} <{opts.FromEmail}>",
                 to = new[] { toEmail },
-                subject,
-                html,
-                text,
+                subject = content.Subject,
+                html = content.Html,
+                text = content.Text,
             })
         };
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", opts.ApiKey);
