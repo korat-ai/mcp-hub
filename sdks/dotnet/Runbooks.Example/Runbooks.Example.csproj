@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Korat.Publisher/Korat.Publisher.csproj" />
+    <EmbeddedResource Include="../../conformance/runbooks-v1.json" LogicalName="Runbooks.Example.runbooks-v1.json" />
+  </ItemGroup>
+</Project>

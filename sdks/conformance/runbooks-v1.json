@@ -1,0 +1,22 @@
+{
+  "fixtureVersion": 1,
+  "tool": {
+    "name": "get_runbook",
+    "description": "Read the synthetic release rollback runbook.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "runbook_id": { "type": "string" }
+      },
+      "required": ["runbook_id"],
+      "additionalProperties": false
+    },
+    "annotations": { "readOnlyHint": true }
+  },
+  "arguments": { "runbook_id": "release-rollback" },
+  "result": {
+    "title": "Synthetic release rollback runbook",
+    "marker": "SYNTHETIC-RUNBOOK-RELEASE-ROLLBACK-v1",
+    "document": "# Synthetic release rollback runbook\n\nFixture: SYNTHETIC-RUNBOOK-RELEASE-ROLLBACK-v1\n\nThis is a synthetic document. Reading it performs no rollback."
+  }
+}
