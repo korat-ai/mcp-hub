@@ -6,7 +6,7 @@ using Korat.Persistence;
 
 namespace Korat.Cloud.Web.Spaces;
 
-internal static class OrganizationSharingEndpoints
+internal static partial class OrganizationSharingEndpoints
 {
     private static readonly object CallerKey = new();
 
@@ -42,6 +42,7 @@ internal static class OrganizationSharingEndpoints
                         SharingFailure.Invalid => Results.BadRequest(),
                         SharingFailure.Unauthenticated => Results.StatusCode(StatusCodes.Status403Forbidden),
                         SharingFailure.Conflict => Results.Conflict(),
+                        SharingFailure.Busy => Results.StatusCode(StatusCodes.Status503ServiceUnavailable),
                         _ => Results.NotFound()
                     };
                 }
@@ -51,6 +52,7 @@ internal static class OrganizationSharingEndpoints
             Results.Ok(await store.OverviewAsync(Caller(ctx), ct)));
 
         var writes = group.MapGroup("").RequireAntiforgeryValidation();
+        MapServices(group, writes);
         writes.MapPost("/spaces/{spaceId}/enable", (HttpContext ctx, string spaceId, Enable body) =>
             ApplyAsync(ctx, body.AccountId, new EnableSharing(body.OperationId, spaceId,
                 body.OrganizationId, body.OrganizationName)));

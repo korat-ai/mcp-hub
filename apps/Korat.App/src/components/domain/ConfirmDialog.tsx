@@ -47,13 +47,13 @@ export function ConfirmDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
-        className="rounded-2xl"
+        className="max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-2xl"
         onCloseAutoFocus={onCloseAutoFocus}
         {...(!description ? { 'aria-describedby': undefined } : {})}
       >
         <DialogHeader>
-          <DialogTitle>{title}</DialogTitle>
-          {description && <DialogDescription>{description}</DialogDescription>}
+          <DialogTitle className="pr-7 leading-snug wrap-anywhere">{title}</DialogTitle>
+          {description && <DialogDescription className="wrap-anywhere">{description}</DialogDescription>}
         </DialogHeader>
         {children}
         <DialogFooter>

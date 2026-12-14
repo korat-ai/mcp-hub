@@ -22,7 +22,7 @@ namespace Korat.Cloud.Security.Audit;
 /// DI lifetime: SINGLETON (uses IDbContextFactory; no scoped dependencies) so it is
 /// injectable into singleton services such as SpaceDekProvider.
 /// </summary>
-public sealed class AuditLogger : IAuditLog
+public sealed class AuditLogger : IAuditLog, ITransactionalAuditLog
 {
     /// <summary>Cap stored DetailsJson — audit rows are evidence, not payload storage.</summary>
     private const int MaxDetailsLength = 2048;
@@ -79,6 +79,22 @@ public sealed class AuditLogger : IAuditLog
     }
 
     // ── Internals ──────────────────────────────────────────────────────────────
+
+    // The caller owns the PostgreSQL transaction and retries the entire mutation
+    // on concurrency conflicts. No external mirror is written before it commits.
+    async Task<Action> ITransactionalAuditLog.StageAsync(
+        KoratDbContext db, AuditEvent auditEvent, CancellationToken ct)
+    {
+        if (!db.Database.IsNpgsql() || db.Database.CurrentTransaction is null)
+            throw new InvalidOperationException("Transactional audit requires a PostgreSQL transaction.");
+        var head = (await db.AuditChainHead
+            .FromSqlRaw("""SELECT * FROM "AuditChainHead" WHERE "Id" = 1 FOR UPDATE""")
+            .ToListAsync(ct)).SingleOrDefault() ?? CreateGenesisHead(db);
+        var record = BuildRecord(auditEvent);
+        Chain(record, head);
+        db.AuditEvents.Add(record);
+        return () => MirrorToLog(record);
+    }
 
     private AuditEventRecord BuildRecord(AuditEvent e)
     {
@@ -271,3 +287,8 @@ public sealed class AuditLogger : IAuditLog
 
 /// <summary>Thrown when a REQUIRED audit write fails — the surrounding operation must fail (fail-closed).</summary>
 public sealed class AuditWriteException(string message, Exception inner) : InvalidOperationException(message, inner);
+
+internal interface ITransactionalAuditLog
+{
+    Task<Action> StageAsync(KoratDbContext db, AuditEvent auditEvent, CancellationToken ct);
+}

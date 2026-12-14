@@ -39,6 +39,8 @@ this index, then pick the document that matches what you are about to do.
   assignment and withdrawal, audit and safe rollback for the opt-in workflow.
 - [Publication source revisions](operations/publication-revisions.md) — source
   changes, review transactions, credential rotation and migration limits.
+- [Reviewed service listings](operations/reviewed-services.md) — three-account
+  trial, operator profile registration, catalog visibility and recovery.
 - **[../SECURITY.md](../SECURITY.md)** — supported reporting path and the
   security boundaries maintainers should preserve.
 

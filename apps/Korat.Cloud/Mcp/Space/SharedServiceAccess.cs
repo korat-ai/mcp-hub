@@ -88,23 +88,34 @@ internal sealed class SharedServiceAccess(IOrganizationMembershipReader director
         return new(view.Grant!.Id, client, view.Consent!.Revision, eligible.Review, eligible.Paths);
     }
 
+    // Catalog eligibility precedes client selection and cannot authorize execution.
+    public async Task<bool> MayRequestAsync(OrganizationSession session, SpaceId space,
+        ServicePolicyView view, CancellationToken ct = default) =>
+        await ReadAsync(session, space, view, ct) is not null;
+
     private async Task<(ReviewedPublication Review, ImmutableHashSet<AssignmentPath> Paths, DateTimeOffset Now)?> ReadAsync(
-        MemberClient client, ServicePolicyView view, CancellationToken ct)
+        MemberClient client, ServicePolicyView view, CancellationToken ct) =>
+        string.IsNullOrWhiteSpace(client.Application)
+            ? null
+            : await ReadAsync(client.Session, client.Space, view, ct);
+
+    private async Task<(ReviewedPublication Review, ImmutableHashSet<AssignmentPath> Paths, DateTimeOffset Now)?> ReadAsync(
+        OrganizationSession session, SpaceId space, ServicePolicyView view, CancellationToken ct)
     {
-        if (client.Session.Organization.Value == Guid.Empty || client.Session.User.Value == Guid.Empty ||
-            client.Session.Generation <= 0 || string.IsNullOrWhiteSpace(client.Application) ||
-            string.IsNullOrWhiteSpace(client.Space.Value) || string.IsNullOrWhiteSpace(view.Server.Id.Value) ||
-            view.Server.SpaceId != client.Space || view.Server.Status != McpServerStatus.Published ||
+        if (session.Organization.Value == Guid.Empty || session.User.Value == Guid.Empty ||
+            session.Generation <= 0 ||
+            string.IsNullOrWhiteSpace(space.Value) || string.IsNullOrWhiteSpace(view.Server.Id.Value) ||
+            view.Server.SpaceId != space || view.Server.Status != McpServerStatus.Published ||
             !view.Server.IsAsserted || view.Assignments.IsDefaultOrEmpty ||
             view.Review is not { } review || review.Revision == Guid.Empty ||
-            review.Service != new SharedService(client.Session.Organization, client.Space, view.Server.Id) ||
+            review.Service != new SharedService(session.Organization, space, view.Server.Id) ||
             review.ApprovedDigest != McpServerDefinition.Digest(view.Server))
             return null;
 
-        var member = await directory.ResolveAsync(client.Session, ct);
+        var member = await directory.ResolveAsync(session, ct);
         ct.ThrowIfCancellationRequested();
-        if (member is not { IsActive: true } || member.Identity.User != client.Session.User ||
-            member.Generation != client.Session.Generation)
+        if (member is not { IsActive: true } || member.Identity.User != session.User ||
+            member.Generation != session.Generation)
             return null;
 
         var now = clock.GetUtcNow();
@@ -117,7 +128,7 @@ internal sealed class SharedServiceAccess(IOrganizationMembershipReader director
             if (assignment.ExpiresAt <= now) continue;
             var generation = assignment.Audience switch
             {
-                AssignedAccount a when a.Account == client.Session.User &&
+                AssignedAccount a when a.Account == session.User &&
                     a.MembershipGeneration == member.Generation => member.Generation,
                 AssignedGroup g when g.Group != Guid.Empty => member.GroupGenerations.GetValueOrDefault(g.Group),
                 AssignedDepartment d when d.Department != Guid.Empty && d.Department == member.Department

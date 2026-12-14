@@ -775,6 +775,190 @@ namespace Korat.Persistence.Migrations
                     b.ToTable("OrganizationMembers", (string)null);
                 });
 
+            modelBuilder.Entity("Korat.Persistence.OrganizationPublication", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<bool?>("Approved")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateTimeOffset>("AssignedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("BindingId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("CandidateId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("DecidedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("DefinitionDigest")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<Guid>("ExecutionBinding")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("InvalidatedAt")
+                        .IsConcurrencyToken()
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Mode")
+                        .IsRequired()
+                        .HasMaxLength(24)
+                        .HasColumnType("character varying(24)");
+
+                    b.Property<Guid?>("PublisherAssignmentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<long>("PublisherGeneration")
+                        .HasColumnType("bigint");
+
+                    b.Property<Guid>("PublisherId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("PublisherNode")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<Guid>("PublisherPermissionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("RecipientAssignmentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<long>("RecipientGeneration")
+                        .HasColumnType("bigint");
+
+                    b.Property<Guid>("RecipientId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ReviewerAssignmentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<long>("ReviewerGeneration")
+                        .HasColumnType("bigint");
+
+                    b.Property<Guid>("ReviewerId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ReviewerPermissionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ServerId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<Guid>("SourceRevision")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("SubmittedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<long>("Version")
+                        .IsConcurrencyToken()
+                        .HasColumnType("bigint");
+
+                    b.Property<DateTimeOffset?>("WithdrawnAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CandidateId")
+                        .IsUnique();
+
+                    b.HasIndex("PublisherId", "WithdrawnAt");
+
+                    b.HasIndex("RecipientId", "WithdrawnAt");
+
+                    b.HasIndex("ReviewerId", "WithdrawnAt");
+
+                    b.HasIndex("BindingId", "ServerId", "RecipientId")
+                        .IsUnique()
+                        .HasFilter("\"WithdrawnAt\" IS NULL");
+
+                    b.ToTable("OrganizationPublications", null, t =>
+                        {
+                            t.HasCheckConstraint("DistinctPublicationRoles", "\"PublisherId\" <> \"ReviewerId\" AND \"PublisherId\" <> \"RecipientId\"\nAND \"ReviewerId\" <> \"RecipientId\"");
+
+                            t.HasCheckConstraint("PublicationLifecycle", "(\"CandidateId\" IS NULL) = (\"SubmittedAt\" IS NULL)\nAND (\"Approved\" IS NULL) = (\"DecidedAt\" IS NULL)\nAND (\"DecidedAt\" IS NULL OR \"SubmittedAt\" IS NOT NULL)\nAND \"Version\" > 0");
+                        });
+                });
+
+            modelBuilder.Entity("Korat.Persistence.OrganizationPublicationChange", b =>
+                {
+                    b.Property<Guid>("ActorId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("OperationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Action")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<string>("IntentDigest")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<Guid>("PublicationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("RecordedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<long>("Version")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("ActorId", "OperationId");
+
+                    b.HasIndex("PublicationId", "Version")
+                        .IsUnique();
+
+                    b.ToTable("OrganizationPublicationChanges", (string)null);
+                });
+
+            modelBuilder.Entity("Korat.Persistence.OrganizationPublisherProfile", b =>
+                {
+                    b.Property<Guid>("BindingId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ServerId")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("NodeId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<Guid>("ProfileId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("Revision")
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("SourceRevision")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("BindingId", "ServerId");
+
+                    b.HasIndex("NodeId");
+
+                    b.HasIndex("Revision")
+                        .IsUnique();
+
+                    b.ToTable("OrganizationPublisherProfiles", (string)null);
+                });
+
             modelBuilder.Entity("Korat.Persistence.OrganizationRecord", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1366,6 +1550,33 @@ namespace Korat.Persistence.Migrations
                     b.HasOne("Korat.Domain.Auth.User", null)
                         .WithMany()
                         .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Korat.Persistence.OrganizationPublication", b =>
+                {
+                    b.HasOne("Korat.Persistence.SharingBinding", null)
+                        .WithMany()
+                        .HasForeignKey("BindingId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Korat.Persistence.OrganizationPublicationChange", b =>
+                {
+                    b.HasOne("Korat.Persistence.OrganizationPublication", null)
+                        .WithMany()
+                        .HasForeignKey("PublicationId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Korat.Persistence.OrganizationPublisherProfile", b =>
+                {
+                    b.HasOne("Korat.Persistence.SharingBinding", null)
+                        .WithMany()
+                        .HasForeignKey("BindingId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });

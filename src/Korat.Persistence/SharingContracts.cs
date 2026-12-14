@@ -19,7 +19,7 @@ public sealed record InviteAccount(Guid OperationId, string SpaceId, Guid Organi
 public sealed record AnswerInvitation(Guid OperationId, Guid InvitationId, bool Accept) : SharingOperation(OperationId);
 public sealed record RevokeInvitation(Guid OperationId, Guid InvitationId) : SharingOperation(OperationId);
 
-public enum SharingFailure { Invalid, Unauthenticated, Unavailable, Conflict }
+public enum SharingFailure { Invalid, Unauthenticated, Unavailable, Conflict, Busy }
 public sealed class SharingRejected(SharingFailure reason) : Exception("Sharing operation unavailable.")
 {
     public SharingFailure Reason => reason;

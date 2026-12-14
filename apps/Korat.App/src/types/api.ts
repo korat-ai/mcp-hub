@@ -240,6 +240,69 @@ export interface SharingOperationIdentity {
   accountId: string;
 }
 
+export type SharedServiceMode = 'anonymousHttp' | 'localProfile';
+
+export interface SharedServiceSummary {
+  id: string;
+  spaceName: string;
+  name: string;
+  mode: SharedServiceMode;
+}
+
+export interface SharedServiceWork extends SharedServiceSummary {
+  bindingId: string;
+  sourceRevision: string;
+  profileRevision?: string | null;
+  publisherId: string;
+  publisherName?: string | null;
+  reviewerId: string;
+  reviewerName?: string | null;
+  recipientId: string;
+  recipientName?: string | null;
+  status: 'assigned' | 'pending' | 'approved' | 'rejected' | 'stale';
+  canSubmit: boolean;
+  canDecide: boolean;
+  canWithdraw: boolean;
+}
+
+export interface SharedServiceMember {
+  assignmentId: string;
+  accountId: string;
+  displayName?: string | null;
+}
+
+export interface SharedServiceSpace {
+  bindingId: string;
+  spaceName: string;
+  members: SharedServiceMember[];
+  sources: Array<{
+    serverId: string;
+    sourceRevision: string;
+    profileRevision?: string | null;
+    name: string;
+    mode: SharedServiceMode;
+  }>;
+}
+
+export interface SharedServicesDto {
+  accountId: string;
+  managed: SharedServiceSpace[];
+  work: SharedServiceWork[];
+  catalog: SharedServiceSummary[];
+}
+
+export interface SharedServiceAssignment {
+  bindingId: string;
+  serverId: string;
+  sourceRevision: string;
+  profileRevision?: string;
+  publisherAssignmentId: string | null;
+  reviewerAssignmentId: string;
+  recipientAssignmentId: string;
+}
+
+export type SharedServiceAction = 'submit' | 'approve' | 'reject' | 'withdraw';
+
 export interface SharingBinding {
   organizationId: string;
   bindingId: string;

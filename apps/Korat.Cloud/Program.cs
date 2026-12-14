@@ -812,6 +812,7 @@ builder.Services.AddSingleton<IOAuthStateProtector, OAuthStateProtector>();
 builder.Services.AddScoped<CanonicalSigninHandler>();
 builder.Services.AddScoped<OrganizationSsoProof>();
 builder.Services.AddScoped<EfOrganizationSharing>();
+builder.Services.AddScoped<OrganizationPublications>();
 builder.Services.AddHttpClient<IEmailSender, ResendEmailSender>();
 builder.Services.AddHttpClient<IEmailChangeEmailSender, ResendEmailChangeEmailSender>();
 builder.Services.AddScoped<IEmailChangeService, EmailChangeService>();
