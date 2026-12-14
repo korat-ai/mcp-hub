@@ -57,6 +57,7 @@ internal sealed partial class MemberTokenExchange
                 p.GetClaim(OrganizationPublications.MemberKindClaim) != (input.ActivationId == null ? null : OrganizationPublications.MemberKind) ||
                 p.GetClaim(refresh ? Claims.Private.Resource : Claims.Private.Audience) != input.Resource ||
                 (refresh ? p.GetClaim(Claims.Private.RedirectUri) != input.RedirectUri ||
+                           p.GetClaim(ExchangeInput.OwnerCallbackClaim) != input.OwnerCallbackDigest ||
                            p.GetClaim(Claims.Private.CodeChallenge) != input.Challenge ||
                            p.GetClaim(Claims.Private.CodeChallengeMethod) != "S256"
                          : p.GetClaim(Claims.ClientId) != input.ClientId) ||
@@ -83,7 +84,7 @@ internal sealed partial class MemberTokenExchange
                 OrganizationPublications.MemberActivationClaim or OrganizationPublications.MemberKindClaim) continue;
             if (refresh ? claim.Type is not (Claims.Private.Resource or Claims.Issuer or Claims.Private.TokenType or
                     Claims.Private.ClaimDestinationsMap or Claims.Private.CodeChallenge or Claims.Private.CodeChallengeMethod or
-                    Claims.Private.RedirectUri) : claim.Type is not (Claims.Private.Audience or Claims.ClientId))
+                    Claims.Private.RedirectUri or ExchangeInput.OwnerCallbackClaim) : claim.Type is not (Claims.Private.Audience or Claims.ClientId))
                 return false;
         }
         return true;

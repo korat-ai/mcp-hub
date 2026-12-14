@@ -14,8 +14,9 @@ namespace Korat.Cloud.Web.Spaces;
 internal sealed record ExchangeInput(Guid? ActivationId, string AuthorizationId, Guid AccountId,
     string ClientId, string SpaceId, string TokenId, string ReferenceDigest, string Resource,
     bool OfflineAccess, bool AccessOffline, bool Refresh, DateTimeOffset IssuedAt, DateTimeOffset ExpiresAt,
-    string RedirectUri, string Challenge)
+    string? RedirectUri, string Challenge, string? OwnerCallbackDigest = null)
 {
+    internal const string OwnerCallbackClaim = "korat:owner_callback";
     public override string ToString() => nameof(ExchangeInput);
 
     internal static ExchangeInput? Parse(ClaimsPrincipal principal, Uri issuer, OpenIddictRequest request)
@@ -72,18 +73,28 @@ internal sealed record ExchangeInput(Guid? ActivationId, string AuthorizationId,
         // challenge. Only the code exchange supplies a verifier to OpenIddict.
         var redirect = fields.Take(Claims.Private.RedirectUri);
         var challenge = fields.Take(Claims.Private.CodeChallenge);
-        if (string.IsNullOrWhiteSpace(redirect) ||
-            fields.Take(Claims.Private.CodeChallengeMethod) != "S256" ||
+        var implicitCallback = fields.Take(OwnerCallbackClaim);
+        if (redirect == null)
+        {
+            if (activation != null || implicitCallback is not { Length: 64 } ||
+                !implicitCallback.All(char.IsAsciiHexDigitUpper) ||
+                (request.RedirectUri != null && MemberRequestCallback.Digest(request.RedirectUri) != implicitCallback))
+                return null;
+        }
+        else if (string.IsNullOrWhiteSpace(redirect) || implicitCallback != null ||
+            (!refresh && request.RedirectUri != redirect)) return null;
+
+        if (fields.Take(Claims.Private.CodeChallengeMethod) != "S256" ||
             challenge is not { Length: 43 } || !MemberConsentWorkflow.CanonicalChallenge(challenge) ||
             string.IsNullOrEmpty(fields.Take(Claims.Private.ClaimDestinationsMap)) || !fields.Empty ||
             (refresh ? request.RedirectUri != null || request.Code != null || request.CodeVerifier != null
-                     : request.RedirectUri != redirect || request.RefreshToken != null ||
+                     : request.RefreshToken != null ||
                        string.IsNullOrEmpty(request.CodeVerifier)))
             return null;
 
         var digest = Convert.ToBase64String(SHA256.HashData(Encoding.UTF8.GetBytes(raw)));
         return new(activation, authorization, account, client, space, token, digest, resource,
-            offline, accessOffline, refresh, issuedAt, expiresAt, redirect, challenge);
+            offline, accessOffline, refresh, issuedAt, expiresAt, redirect, challenge, implicitCallback);
     }
 
     private static bool FixedSpace(string resource, string shared) =>

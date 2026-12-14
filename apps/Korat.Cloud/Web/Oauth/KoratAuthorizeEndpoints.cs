@@ -193,6 +193,18 @@ public static class KoratAuthorizeEndpoints
                 return OpenIddictError(Errors.AccessDenied, "You do not have access to this resource.");
         }
 
+        // OpenIddict allows omission only for a single registered callback.
+        // Pin it privately in the isolated issuer without making the client
+        // repeat a parameter it did not send at authorization.
+        string? implicitCallback = null;
+        if (request.RedirectUri is null && ctx.RequestServices.GetService<MemberAuthorizationIssuer>() != null)
+        {
+            if (await applications.GetRedirectUrisAsync(consent.Application, ct) is not [var sole] ||
+                string.IsNullOrWhiteSpace(sole))
+                return OpenIddictError(Errors.InvalidRequest, "A single registered return address is required.");
+            implicitCallback = MemberRequestCallback.Digest(sole);
+        }
+
         // Subject format pinned to Guid "N" — same string in FindBySubjectAsync (Task 8's
         // revocation list) and the resource server's Guid.Parse (Task 6).
         var subject = owner.Value.Value.ToString("N");
@@ -251,9 +263,10 @@ public static class KoratAuthorizeEndpoints
         }
         identity.SetAuthorizationId(await authorizations.GetIdAsync(authorization, ct));
 
-        // Everything on this identity is FOR the resource server; nothing is an OIDC identity
-        // claim (openid can never be granted here — SF-7), so: access token only.
+        // All claims set so far are for the resource server. No identity token.
         identity.SetDestinations(static _ => [Destinations.AccessToken]);
+        // No access-token destination for callback history.
+        if (implicitCallback != null) identity.SetClaim(ExchangeInput.OwnerCallbackClaim, implicitCallback);
 
         await auditLog.RecordAsync(new AuditEvent(
             Action: AuditActions.OAuthConsentGranted,

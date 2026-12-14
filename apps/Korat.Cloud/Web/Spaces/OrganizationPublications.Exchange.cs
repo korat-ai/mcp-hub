@@ -42,9 +42,12 @@ internal sealed partial class OrganizationPublications
                     select new { app.Id, app.ConcurrencyToken, app.RedirectUris, app.Permissions, auth.Properties,
                         auth.Scopes, auth.CreationDate, token.RedemptionDate };
         var saved = await query.AsNoTracking().SingleOrDefaultAsync(ct);
-        var redirect = MemberRequestCallback.Digest(input.RedirectUri);
+        var redirect = input.RedirectUri == null ? input.OwnerCallbackDigest : MemberRequestCallback.Digest(input.RedirectUri);
         if (saved is null || string.IsNullOrWhiteSpace(saved.Id) || string.IsNullOrWhiteSpace(saved.ConcurrencyToken) ||
-            saved.RedirectUris is null || !MemberRequestCallback.TryMatch(saved.RedirectUris, redirect, out _) ||
+            saved.RedirectUris is null || redirect == null ||
+            !MemberRequestCallback.TryMatch(saved.RedirectUris, redirect, out var position) ||
+            (input.RedirectUri == null && (input.ActivationId != null || position != null)) ||
+            (input.RedirectUri != null && input.OwnerCallbackDigest != null) ||
             !PermitsExchange(saved.Permissions, input.OfflineAccess) ||
             // The owner descriptor omits CreationDate. ReadBindingAsync requires
             // an exact match to the activation instant for member grants.

@@ -76,6 +76,69 @@ public sealed partial class OrganizationPublicationWebTests
         });
 
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public Task RenewalOwnerMayUseTheOnlyRegisteredCallback(bool fixedUrl, bool repeatCallback) =>
+        WithRenewalHostsAsync(async (first, second, _) =>
+        {
+            using var owner = await SignInAsync(first, "owner");
+            using var a = CreateRenewalClient(first);
+            using var b = CreateRenewalClient(second);
+            var resource = ConsentOrigin + "/mcp" + (fixedUrl ? "/" + owner.PrivateSpaceId : "");
+            var code = await ConfirmRenewalOwnerAsync(first, owner, resource, fixedUrl, omitRedirect: true);
+            var redeemed = repeatCallback ? await ExchangeRenewalCodeAsync(b, code) :
+                await SendRenewalTokenRequestAsync(b, new()
+                {
+                    ["grant_type"] = "authorization_code", ["code"] = code.Value, ["code_verifier"] = code.Verifier
+                });
+            AssertRenewalSuccess(redeemed, offline: true);
+            var authorization = await ValidateRenewalOwnerAsync(first, owner, resource, redeemed.Access!);
+            var renewed = await RotateRenewalAsync(a, redeemed.Refresh!);
+            AssertRenewalSuccess(renewed, offline: true);
+            Assert.Equal(authorization, await ValidateRenewalOwnerAsync(second, owner, resource, renewed.Access!));
+        });
+
+    [Theory]
+    [InlineData("different-exchange")]
+    [InlineData("changed-registration")]
+    [InlineData("now-ambiguous")]
+    public Task RenewalOwnerImplicitCallbackCannotFollowAChangedRegistration(string change) =>
+        WithRenewalHostsAsync(async (first, second, _) =>
+        {
+            using var owner = await SignInAsync(first, "owner");
+            using var a = CreateRenewalClient(first);
+            using var b = CreateRenewalClient(second);
+            const string resource = ConsentOrigin + "/mcp";
+            const string alternate = "https://client.example.test/other";
+            var code = await ConfirmRenewalOwnerAsync(first, owner, resource, fixedUrl: false, omitRedirect: true);
+            if (change == "different-exchange")
+            {
+                var result = await SendRenewalTokenRequestAsync(b, new()
+                {
+                    ["grant_type"] = "authorization_code", ["code"] = code.Value,
+                    ["code_verifier"] = code.Verifier, ["redirect_uri"] = alternate
+                });
+                AssertRenewalDenied(result);
+                return;
+            }
+
+            var initial = await ExchangeRenewalCodeAsync(b, code);
+            AssertRenewalSuccess(initial, offline: true);
+            var before = await ReadLiveRenewalInputAsync(first, initial.Refresh!, TokenTypeIdentifiers.RefreshToken, owner.Id);
+            await using var scope = second.Services.CreateAsyncScope();
+            await SpaceMcpOAuthClientSeeder.UpsertAsync(scope.ServiceProvider.GetRequiredService<IOpenIddictApplicationManager>(),
+                new SpaceMcpOAuthOptions
+                {
+                    ClientId = ConsentClientId, DisplayName = "Synthetic editor",
+                    RedirectUris = change == "now-ambiguous" ? [ConsentCallback, alternate] : [alternate]
+                }, CancellationToken.None);
+            AssertRenewalDenied(await RotateRenewalAsync(a, initial.Refresh!));
+            Assert.Equal(before.TokenCount, await CountRenewalFamilyAsync(first, before.AuthorizationId));
+        });
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public Task RenewalAfterAssignmentReplacementRequiresFreshApprovalAndKeepsIndependentConnections(bool rejoin) =>
@@ -220,12 +283,14 @@ public sealed partial class OrganizationPublicationWebTests
         return binding;
     }
 
-    private static async Task<RenewalCode> ConfirmRenewalOwnerAsync(WebApplication host, Account owner, string resource, bool fixedUrl)
+    private static async Task<RenewalCode> ConfirmRenewalOwnerAsync(WebApplication host, Account owner,
+        string resource, bool fixedUrl, bool omitRedirect = false)
     {
         using var browser = ConsentBrowser(host, owner);
-        var (url, verifier) = BeginRenewalAuthorization(resource, offline: false);
+        var (url, verifier) = BeginRenewalAuthorization(resource, offline: false, omitRedirect);
         var form = await GetConsentFormAsync(browser, url, formId: null);
         var fields = form.Submit("allow", null);
+        if (omitRedirect) Assert.False(fields.ContainsKey("redirect_uri"));
         if (!fixedUrl) fields["korat_space"] = owner.PrivateSpaceId;
         using var response = await PostConsentAsync(browser, fields);
         return ReadRenewalCode(response, form, verifier);
@@ -234,6 +299,7 @@ public sealed partial class OrganizationPublicationWebTests
     private static async Task<string> ValidateRenewalOwnerAsync(WebApplication host, Account owner, string resource, string access)
     {
         var identity = await ValidateRenewalAccessAsync(host, access, owner.Id, resource, offline: true);
+        Assert.Null(identity.GetClaim(ExchangeInput.OwnerCallbackClaim));
         Assert.Equal(owner.PrivateSpaceId, identity.GetClaim(KoratOAuthConstants.SpaceClaim));
         var authorization = identity.GetAuthorizationId();
         Assert.False(string.IsNullOrWhiteSpace(authorization));

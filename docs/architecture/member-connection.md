@@ -558,6 +558,13 @@ migration is added for this step.
    ownership. Confirm the exact resource or shared address, exclude member
    activations and preserve the owner's server-granted offline access.
    A failed member lookup never grants owner access.
+   Owners may omit the callback on authorization when the client has exactly
+   one registered address. Pin its digest to the private code and refresh
+   principal only. The code request may omit the address again or repeat it.
+   A different address or later ambiguity stops the exchange. Members must
+   always specify their callback. Before rollout, account for old implicit
+   owner grants that predate this proof. They need a fresh owner confirmation
+   or a separate migration plan.
 4. Before commit match the redeemed input, returned references, both saved
    output rows when offline, effective scopes, times and response. Before
    writing JSON open a separate read-only snapshot, repeat the decision,

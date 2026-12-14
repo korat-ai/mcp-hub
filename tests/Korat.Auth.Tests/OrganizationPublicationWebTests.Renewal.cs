@@ -120,14 +120,14 @@ public sealed partial class OrganizationPublicationWebTests
         return ReadRenewalCode(response, form, verifier);
     }
 
-    private static (string Url, string Verifier) BeginRenewalAuthorization(string resource, bool offline)
+    private static (string Url, string Verifier) BeginRenewalAuthorization(string resource, bool offline, bool omitRedirect = false)
     {
         var verifier = WebEncoders.Base64UrlEncode(RandomNumberGenerator.GetBytes(48));
         var challenge = WebEncoders.Base64UrlEncode(SHA256.HashData(Encoding.ASCII.GetBytes(verifier)));
         var scope = offline ? $"{KoratOAuthConstants.McpScope} {Scopes.OfflineAccess}" : KoratOAuthConstants.McpScope;
         var url = QueryHelpers.AddQueryString(ConsentEndpoint, new Dictionary<string, string?>
         {
-            ["client_id"] = ConsentClientId, ["redirect_uri"] = ConsentCallback, ["response_type"] = "code",
+            ["client_id"] = ConsentClientId, ["redirect_uri"] = omitRedirect ? null : ConsentCallback, ["response_type"] = "code",
             ["scope"] = scope, ["state"] = Guid.NewGuid().ToString("N"), ["resource"] = resource,
             ["code_challenge"] = challenge, ["code_challenge_method"] = "S256"
         });
