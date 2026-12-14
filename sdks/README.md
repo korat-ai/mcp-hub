@@ -16,6 +16,7 @@ then compare the returned JSON to `result`. The example returns a static
 document. Its title and marker match the synthetic Runbooks smoke artifacts.
 
 The .NET and [Swift](swift/README.md) suites exercise both publisher paths over
-in-memory MCP messages. TypeScript, Python, Go, Rust and Kotlin SDKs remain open.
+in-memory MCP messages. The [Kotlin Android publisher](kotlin/README.md) also
+exercises both paths. TypeScript, Python, Go and Rust SDKs remain open.
 A mobile application client and a long-running publisher require separate
 platform and lifecycle tests.
