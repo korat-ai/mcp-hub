@@ -201,7 +201,7 @@ internal sealed class MemberConsentWorkflow(
         // a timed-out read into an implicit invitation to submit again.
         var renderedAt = time.GetUtcNow();
         if (caller.ProofExpiresAt <= renderedAt) return Unavailable(ctx, StatusCodes.Status403Forbidden);
-        if (deadline <= renderedAt || available.Matches.Values.Any(match => match.ExpiresAt <= renderedAt))
+        if (deadline <= renderedAt || renderedAt < now || !available.IsCurrent(renderedAt))
             return Unavailable(ctx);
         return Results.Content(page, "text/html; charset=utf-8");
     }

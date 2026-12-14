@@ -246,7 +246,11 @@ The catalog URL takes no OAuth parameters.
 3. [Compare](../../apps/Korat.Cloud/Web/Spaces/OrganizationPublications.Requests.cs)
    the exact current authority, reviewed service, participant bindings and
    decision. Only a pending or approved request within its original 24 hours
-   can match. Reject ambiguity. Recheck proof and deadlines after waiting.
+   can match. Reject ambiguity. Compare the deadline with the clock after
+   the query completes, including when the clock moved backwards during
+   a database wait. Before returning HTML, recheck directory freshness
+   for all participants, SSO proof, attempt and request deadlines. Discard
+   the rendered page if the clock has regressed since the decision check.
    Reads do not expire, renew, consume or approve a request.
 4. Show the publication reference, original UTC deadline and status.
    No selection key is created for a match. Leave other choices unselected.

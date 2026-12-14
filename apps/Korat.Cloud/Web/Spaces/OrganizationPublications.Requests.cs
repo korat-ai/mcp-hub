@@ -55,7 +55,7 @@ internal sealed partial class OrganizationPublications
     private sealed record RequestCandidates(RequestRegistration Registration, ILookup<Guid, MemberServiceRequest> Requests);
 
     private static async Task<RequestCandidates> ReadRequestCandidatesAsync(KoratDbContext db, SharingActor caller,
-        MemberRequestLookup lookup, Guid[] publicationIds, DateTimeOffset readAt, CancellationToken ct)
+        MemberRequestLookup lookup, Guid[] publicationIds, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(lookup.ApplicationId) || string.IsNullOrWhiteSpace(lookup.ClientId) ||
             string.IsNullOrWhiteSpace(lookup.ApplicationVersion) || !ValidIntent(lookup.Intent))
@@ -67,12 +67,15 @@ internal sealed partial class OrganizationPublications
 
         var account = caller.Identity.User.Value;
         var intent = lookup.Intent;
+        // The live index bounds this to one row per publication and intent.
+        // Evaluate expiry only after the query returns. A clock correction
+        // during a wait must not make an active request disappear.
         var requests = await db.Set<MemberServiceRequest>().AsNoTracking().Where(r =>
             r.EmployeeId == account && r.EmployeeLoginId == caller.LoginId && publicationIds.Contains(r.PublicationId) &&
             r.ApplicationId == lookup.ApplicationId && r.ClientId == lookup.ClientId &&
             r.ApplicationVersion == lookup.ApplicationVersion && r.Resource == intent.Resource &&
             r.RedirectDigest == intent.RedirectDigest && r.OfflineAccess == intent.OfflineAccess &&
-            r.RegistrationInvalidatedAt == null && r.ExpiresAt > readAt &&
+            r.RegistrationInvalidatedAt == null &&
             (r.Status == "pending" || r.Status == "approved")).ToListAsync(ct);
         return new(registration, requests.ToLookup(r => r.PublicationId));
     }

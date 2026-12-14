@@ -80,8 +80,10 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.NotNull((await requests.SingleAsync()).RegistrationInvalidatedAt);
         });
 
-    [Fact]
-    public Task RequestMatchesExpireWhileWaitingForTheSnapshotQuery() =>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task RequestMatchesUseTheClockAfterWaitingForTheSnapshotQuery(bool backward) =>
         WithRequestStoreAsync(async (db, service, _, member, command, clock) =>
         {
             await service.DecideConsentAsync(member, command, default);
@@ -92,6 +94,7 @@ public sealed partial class OrganizationPublicationWebTests
             var lookup = new MemberRequestLookup(command.ApplicationId, command.ClientId, command.ApplicationVersion,
                 command.Request!);
             var before = await db.AuditEvents.CountAsync();
+            if (backward) clock.Now = expiresAt.AddSeconds(1);
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
             await using var tx = await db.Database.BeginTransactionAsync(timeout.Token);
             await db.Database.ExecuteSqlRawAsync("""LOCK TABLE "MemberServiceRequests" IN ACCESS EXCLUSIVE MODE""",
@@ -107,11 +110,17 @@ public sealed partial class OrganizationPublicationWebTests
                 await db.Database.ExecuteSqlRawAsync("SELECT pg_stat_clear_snapshot()", timeout.Token);
             }
 
-            clock.Now = expiresAt;
+            clock.Now = backward ? expiresAt.AddSeconds(-1) : expiresAt;
             await tx.CommitAsync(timeout.Token);
             var options = await result;
             Assert.Single(options.Publications);
-            Assert.Empty(options.Matches);
+            if (backward)
+            {
+                var match = Assert.Single(options.Matches).Value;
+                Assert.False(match.Approved);
+                Assert.Equal(expiresAt.ToUnixTimeMilliseconds(), match.ExpiresAt.ToUnixTimeMilliseconds());
+            }
+            else Assert.Empty(options.Matches);
             Assert.Equal("pending", (await db.Set<MemberServiceRequest>().AsNoTracking().SingleAsync()).Status);
             Assert.Equal(before, await db.AuditEvents.CountAsync());
         });

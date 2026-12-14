@@ -10,10 +10,18 @@ using static Korat.Persistence.SharingFailure;
 
 namespace Korat.Cloud.Web.Spaces;
 
-internal sealed record MemberConsentOptions(string? AccountName, IReadOnlyList<RecipientPublication> Publications)
+internal sealed class MemberConsentOptions(DateTimeOffset observedAt,
+    IReadOnlyList<(RecipientPublication Resource, PublicationAuthority Authority)> current,
+    IReadOnlyDictionary<Guid, MemberRequestMatch> matches)
 {
-    public IReadOnlyDictionary<Guid, MemberRequestMatch> Matches { get; init; } =
-        ImmutableDictionary<Guid, MemberRequestMatch>.Empty;
+    public IReadOnlyList<RecipientPublication> Publications { get; } = current.Select(c => c.Resource).ToArray();
+    public string? AccountName => Publications.FirstOrDefault()?.AccountName;
+    public IReadOnlyDictionary<Guid, MemberRequestMatch> Matches { get; } = matches;
+
+    // Only the in-memory snapshot is retained. The clock can cross either
+    // boundary while the final registration read or page rendering runs.
+    public bool IsCurrent(DateTimeOffset now) => now >= observedAt &&
+        current.All(c => c.Authority.IsCurrent(now)) && Matches.Values.All(m => m.ExpiresAt > now);
 
     public override string ToString() => nameof(MemberConsentOptions);
 }
@@ -52,11 +60,9 @@ internal sealed partial class OrganizationPublications
         var (_, candidates) = await ReadAsync(caller, true, ct, choices, lookup);
         var now = clock.GetUtcNow();
         if (caller.ProofExpiresAt <= now) throw new SharingRejected(Unauthenticated);
-        var current = choices.Where(c => c.Authority.IsCurrent()).ToArray();
-        var resources = current.Select(c => c.Resource).ToArray();
-        var result = new MemberConsentOptions(resources.FirstOrDefault()?.AccountName, resources);
-
-        if (lookup is null || candidates is null) return result;
+        var current = choices.Where(c => c.Authority.IsCurrent(now)).ToArray();
+        if (lookup is null || candidates is null)
+            return new(now, current, ImmutableDictionary<Guid, MemberRequestMatch>.Empty);
         var matches = ImmutableDictionary.CreateBuilder<Guid, MemberRequestMatch>();
         foreach (var (resource, authority) in current)
         {
@@ -73,7 +79,7 @@ internal sealed partial class OrganizationPublications
             matches.Add(publicationId, match);
         }
 
-        return result with { Matches = matches.ToImmutable() };
+        return new(now, current, matches.ToImmutable());
     }
 
     // Include the exact target, approved definition, execution profile, identity

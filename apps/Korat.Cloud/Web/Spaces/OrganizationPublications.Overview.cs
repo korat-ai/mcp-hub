@@ -89,7 +89,7 @@ internal sealed partial class OrganizationPublications
 
         var requests = lookup != null && choices is { Count: > 0 }
             ? await ReadRequestCandidatesAsync(db, caller, lookup,
-                choices.Select(c => c.Resource.Listing.Id).ToArray(), clock.GetUtcNow(), ct)
+                choices.Select(c => c.Resource.Listing.Id).ToArray(), ct)
             : null;
         await sharing.ValidatePublicationCallerAsync(db, caller, false, ct);
         await tx.CommitAsync(ct);

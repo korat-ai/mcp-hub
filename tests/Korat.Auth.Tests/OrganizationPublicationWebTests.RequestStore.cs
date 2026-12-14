@@ -251,6 +251,21 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Equal(3, await db.AuditEvents.CountAsync(e => e.Action == AuditActions.MemberServiceRequest));
         }, directoryExpiry);
 
+    private static async Task PrepareExpiringDirectoryAsync(KoratDbContext db, IDbContextFactory<KoratDbContext> factory,
+        ReviewClock clock, Guid organizationId, Account reviewer, Account employee)
+    {
+        using var state = JsonDocument.Parse(await db.Database.SqlQuery<string>($"""
+            SELECT "StateJson" AS "Value" FROM "Organizations" WHERE "Id" = {organizationId}
+            """).SingleAsync());
+        var config = state.RootElement.GetProperty("Configuration").Deserialize<DirectoryConfiguration>()!;
+        var page = new DirectoryPage(config.Source, 1, 1, 1, [
+            new("r", new(new(reviewer.Id), config.Issuer, "reviewer"), null, [], true),
+            new("e", new(new(employee.Id), config.Issuer, "employee"), null, [], true)]);
+        var observed = clock.Now - config.MaximumAge + TimeSpan.FromSeconds(5);
+        await new EfOrganizationDirectory(factory, clock).ApplyAsync(Guid.NewGuid(),
+            new ReconcileDirectory(config.Source, 1, observed, [], [], [page]));
+    }
+
     private static Task WithRequestStoreAsync(
         Func<KoratDbContext, OrganizationPublications, SharingActor, SharingActor, MemberConsentCommand, ReviewClock, Task> test,
         bool directoryExpiry = false) =>
@@ -265,18 +280,7 @@ public sealed partial class OrganizationPublicationWebTests
             await using var db = Database(app);
             var factory = app.Services.GetRequiredService<IDbContextFactory<KoratDbContext>>();
             if (directoryExpiry)
-            {
-                using var state = JsonDocument.Parse(await db.Database.SqlQuery<string>($"""
-                    SELECT "StateJson" AS "Value" FROM "Organizations" WHERE "Id" = {space.OrganizationId!.Value}
-                    """).SingleAsync());
-                var config = state.RootElement.GetProperty("Configuration").Deserialize<DirectoryConfiguration>()!;
-                var page = new DirectoryPage(config.Source, 1, 1, 1, [
-                    new("r", new(new(reviewer.Id), config.Issuer, "reviewer"), null, [], true),
-                    new("e", new(new(employee.Id), config.Issuer, "employee"), null, [], true)]);
-                var observed = clock.Now - config.MaximumAge + TimeSpan.FromSeconds(5);
-                await new EfOrganizationDirectory(factory, clock).ApplyAsync(Guid.NewGuid(),
-                    new ReconcileDirectory(config.Source, 1, observed, [], [], [page]));
-            }
+                await PrepareExpiringDirectoryAsync(db, factory, clock, space.OrganizationId!.Value, reviewer, employee);
             var review = await InviteAsync(owner, space, reviewer);
             var audience = await InviteAsync(owner, space, employee);
             await AddSourceAsync(app, space.SpaceId);

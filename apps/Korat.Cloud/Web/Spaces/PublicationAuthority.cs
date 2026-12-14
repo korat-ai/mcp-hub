@@ -91,9 +91,10 @@ internal sealed class PublicationAuthority : IOrganizationMembershipReader, IPub
             Recipient.DisplayName, row.SourceRevision, row.ExecutionBinding, Owner.AccountId, Owner.DisplayName);
     }
 
-    public bool IsCurrent()
+    public bool IsCurrent() => IsCurrent(time.GetUtcNow());
+
+    public bool IsCurrent(DateTimeOffset now)
     {
-        var now = time.GetUtcNow();
         return scope.Directory.Resolve(scope.Owner.Session, now) is { Administrator: true } &&
                scope.Directory.Resolve(Publisher.Session, now) != null &&
                scope.Directory.Resolve(Reviewer.Session, now) != null &&
