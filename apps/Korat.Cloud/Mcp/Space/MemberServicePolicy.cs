@@ -110,7 +110,8 @@ internal sealed class MemberServicePolicy(IServiceScopeFactory scopes, TimeProvi
     // because serializing its base type alone would erase the assignment.
     internal static MemberServicePin? Pin(MemberServiceSnapshot snapshot)
     {
-        var (binding, target) = snapshot;
+        var binding = snapshot.Binding;
+        var target = snapshot.Target;
         var key = binding.Key;
         var client = binding.Approval.Client;
         var grant = target.Grant;

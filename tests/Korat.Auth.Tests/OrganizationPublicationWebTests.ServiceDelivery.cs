@@ -23,6 +23,7 @@ public sealed partial class OrganizationPublicationWebTests
 {
     private const string ListRunbooks = """{"jsonrpc":"2.0","id":1,"method":"tools/list"}""";
     private const string ReadRunbook = """{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"runbooks__get_runbook","arguments":{"slug":"release-rollback"}}}""";
+    private const string AlternateRunbookResult = """{"content":[{"type":"text","text":"Synthetic release status checklist"}],"structuredContent":{"reference":"SYNTHETIC-ALTERNATE-v1"}}""";
     private const string RunbookResult = """{"content":[{"type":"text","text":"Synthetic release rollback runbook"}],"structuredContent":{"reference":"SYNTHETIC-RUNBOOK-RELEASE-ROLLBACK-v1"}}""";
 
     [Theory]
@@ -121,7 +122,7 @@ public sealed partial class OrganizationPublicationWebTests
         Assert.Equal(2, body["id"]!.GetValue<int>());
         Assert.Null(body["error"]);
         var item = Assert.Single(body["result"]!["content"]!.AsArray());
-        Assert.Equal(AdmissionSourceName, item!["text"]!.GetValue<string>());
+        Assert.Equal(alternate ? "Synthetic release status checklist" : AdmissionSourceName, item!["text"]!.GetValue<string>());
         Assert.Equal(alternate ? "SYNTHETIC-ALTERNATE-v1" : "SYNTHETIC-RUNBOOK-RELEASE-ROLLBACK-v1",
             body["result"]!["structuredContent"]!["reference"]!.GetValue<string>());
     }

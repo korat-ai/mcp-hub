@@ -174,7 +174,7 @@ public sealed partial class OrganizationPublicationWebTests
             var sessionB = await MemberCatalogTests.RunbookFixtureAsync(b, policy, _ =>
             {
                 callsB++;
-                return Task.FromResult(RunbookResult.Replace("RUNBOOK-RELEASE-ROLLBACK-v1", "ALTERNATE-v1", StringComparison.Ordinal));
+                return Task.FromResult(AlternateRunbookResult);
             });
             // Test seed for an independent, pre-existing owner grant on the same server.
             await repository.UpsertGrantAsync(new Grant
