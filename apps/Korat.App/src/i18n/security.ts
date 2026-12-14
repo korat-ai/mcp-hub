@@ -43,6 +43,7 @@ export const securityMessages = defineMessages({
     linkExpiredTitle: 'Link expired or already used',
     linkExpired: 'This link has expired or has already been used. Please request a new email change.',
     verifyFailedTitle: 'Verification failed',
+    verifyOffline: 'Reconnect, then reopen the link in the original email.',
     verifyFailed: 'Something went wrong. Please try again or request a new email change.',
   },
   ru: {
@@ -87,6 +88,7 @@ export const securityMessages = defineMessages({
     linkExpiredTitle: 'Срок действия ссылки истёк или она уже использована',
     linkExpired: 'Срок действия ссылки истёк или она уже использована. Повторите запрос на изменение адреса.',
     verifyFailedTitle: 'Не удалось подтвердить адрес',
+    verifyOffline: 'Когда связь восстановится, снова откройте ссылку в исходном письме.',
     verifyFailed: 'Что-то пошло не так. Попробуйте ещё раз или повторите запрос на изменение адреса.',
   },
   es: {
@@ -131,6 +133,7 @@ export const securityMessages = defineMessages({
     linkExpiredTitle: 'El enlace venció o ya se usó',
     linkExpired: 'El enlace venció o ya se usó. Vuelve a solicitar el cambio de correo.',
     verifyFailedTitle: 'No se pudo verificar el correo electrónico',
+    verifyOffline: 'Cuando vuelvas a tener conexión, abre de nuevo el enlace del correo original.',
     verifyFailed: 'Ocurrió un error. Inténtalo de nuevo o vuelve a solicitar el cambio de correo.',
   },
 });

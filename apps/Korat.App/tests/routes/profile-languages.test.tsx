@@ -592,6 +592,42 @@ describe('localized account routes', () => {
     expect(screen.queryByText(token)).not.toBeInTheDocument();
   });
 
+  it('does not send email confirmation on reconnect after leaving an offline callback', async () => {
+    setLanguage('es');
+    mockAccount();
+    const token = 'synthetic-offline-link';
+    const entry = '/app/account/verify-email?token=' + token;
+    window.history.replaceState({}, '', entry);
+    let posts = 0;
+    server.use(http.post('/api/auth/email/change/confirm', () => {
+      posts++;
+      return HttpResponse.json({ email: 'updated@example.test' });
+    }));
+    act(() => onlineManager.setOnline(false));
+    try {
+      const { client, router } = renderAccount(entry);
+      await waitFor(() => expect(client.getMutationCache().getAll()).toHaveLength(1));
+      const attempt = client.getMutationCache().getAll()[0];
+      await waitFor(() => expect(attempt.state.isPaused || attempt.state.status === 'error').toBe(true));
+      await screen.findByText('Cuando vuelvas a tener conexión, abre de nuevo el enlace del correo original.');
+      const screenCopy = document.body.textContent;
+      const cleanUrl = window.location.search;
+      await act(async () => { await router.navigate({ to: '/account/profile' }); });
+      await act(async () => {
+        onlineManager.setOnline(true);
+        await client.resumePausedMutations();
+      });
+      await waitFor(() => expect(attempt.state.status).not.toBe('pending'));
+      expect(posts).toBe(0);
+      expect(attempt.state.status).toBe('error');
+      expect(cleanUrl).toBe('');
+      expect(screenCopy).not.toContain(token);
+      expect(await screen.findByRole('textbox', { name: 'Nombre para mostrar' })).toHaveValue(initialName);
+    } finally {
+      act(() => onlineManager.setOnline(true));
+    }
+  });
+
   it('keeps a pending CLI denial blocked, then preserves the corrected code and rejects the request', async () => {
     setLanguage('ru');
     mockAccount();

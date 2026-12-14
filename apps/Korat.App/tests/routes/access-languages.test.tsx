@@ -107,7 +107,7 @@ describe('access administration across languages', () => {
     const review = await screen.findByRole('link', { name: 'Comparar comandos' });
     expect(review).toHaveAttribute('href', '/app/approve/req-7');
     expect(screen.queryByRole('button', { name: 'Aprobar' })).toBeNull();
-    expect(screen.queryByText('example informe-old')).toBeNull();
+    expect(screen.queryByText('informe-old')).toBeNull();
     review.focus();
     await user.keyboard('{Enter}');
     expect(await screen.findByText('Antes')).toBeVisible();
@@ -115,14 +115,16 @@ describe('access administration across languages', () => {
     act(() => setLanguage('ru'));
     const old = screen.getByText('Было').parentElement!;
     const current = screen.getByText('Стало').parentElement!;
-    expect(old).toHaveTextContent('example informe-old');
-    expect(current).toHaveTextContent('example informe-{id}');
+    expect(within(old).getByText('Команда')).toBeVisible();
+    expect(within(old).getByText('informe-old')).toBeVisible();
+    expect(within(current).getByText('Аргументы')).toBeVisible();
+    expect(within(current).getByText('informe-{id}')).toBeVisible();
     const allow = screen.getByRole('button', { name: 'Разрешить доступ' });
     expect(current.compareDocumentPosition(allow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(writes).toEqual([]);
     await user.click(allow);
     await waitFor(() => expect(writes).toEqual(['/api/access-requests/req-7/approve']));
-    await waitFor(() => expect(screen.queryByText('example informe-old')).toBeNull());
+    await waitFor(() => expect(screen.queryByText('informe-old')).toBeNull());
   });
 
   it('changes a confirmation in place without changing the target or exposing a filtered grant', async () => {

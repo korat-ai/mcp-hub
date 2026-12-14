@@ -122,7 +122,10 @@ export function useRequestEmailChange() {
 export function useConfirmEmailChange() {
   const qc = useQueryClient();
   return useMutation({
+    ...immediateWrite,
     mutationFn: (body: { token: string }) => api.auth.email.confirm(body),
+    // The terminal page owns localized failure and recovery guidance.
+    onError: () => undefined,
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: queryKeys.auth.me() });
     },

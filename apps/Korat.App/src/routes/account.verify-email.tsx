@@ -33,6 +33,7 @@ import { useEffect, useState } from 'react';
 import { useNavigate } from '@tanstack/react-router';
 import { useConfirmEmailChange } from '@/account/hooks';
 import { ApiError } from '@/lib/api';
+import { WriteOfflineError } from '@/lib/immediateWrite';
 import { formatMessage, useMessages } from '@/i18n';
 import { securityMessages } from '@/i18n/security';
 
@@ -182,7 +183,8 @@ export function VerifyEmailRoute({ token }: { token?: string }) {
           {isExpiredOrUsed ? t.linkExpiredTitle : t.verifyFailedTitle}
         </h2>
         <p className="text-muted-foreground text-sm">
-          {isExpiredOrUsed ? t.linkExpired : t.verifyFailed}
+          {confirm.error instanceof WriteOfflineError ? t.verifyOffline
+            : isExpiredOrUsed ? t.linkExpired : t.verifyFailed}
         </p>
         <a
           href="/app/account/security"
