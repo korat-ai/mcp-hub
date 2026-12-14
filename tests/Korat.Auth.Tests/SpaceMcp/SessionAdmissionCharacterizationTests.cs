@@ -366,7 +366,9 @@ public partial class SessionAdmissionCharacterizationTests
         public readonly Dictionary<string, FakeSpaceGrain> Spaces = new();
         public readonly Dictionary<string, FakeGatewayGrain> Gateways = new();
         public readonly Dictionary<string, FakeSessionGrain> Sessions = new();
+        private readonly Dictionary<string, ISessionGrain> _suppliedSessions = new();
         public Func<RelaySession, Task>? AfterSessionOpenAsync;
+        public Func<SessionId, ISessionGrain>? SessionFactory;
 
         public IServiceProvider ServiceProvider => throw new NotSupportedException();
 
@@ -397,6 +399,12 @@ public partial class SessionAdmissionCharacterizationTests
             }
             if (typeof(TGrainInterface) == typeof(ISessionGrain))
             {
+                if (SessionFactory is { } factory)
+                {
+                    if (!_suppliedSessions.TryGetValue(primaryKey, out var session))
+                        _suppliedSessions[primaryKey] = session = factory(new SessionId(primaryKey));
+                    return (TGrainInterface)(object)session;
+                }
                 if (!Sessions.TryGetValue(primaryKey, out var g))
                     Sessions[primaryKey] = g = new FakeSessionGrain(primaryKey, AfterSessionOpenAsync);
                 return (TGrainInterface)(object)g;

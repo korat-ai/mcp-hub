@@ -16,7 +16,105 @@ public sealed class MemberActivationStorageTests
     private const string ProofMigration = "20261214141838_AddMemberConsentProofs";
     private const string RecoveryMigration = "20261214190637_AddMemberInvalidationProgress";
     private const string OpeningMigration = "20261214210412_AddMemberOpenIntents";
+    private const string ReceiptMigration = "20261214213104_AddMemberSessionReceipts";
     private static readonly DateTimeOffset Now = new(2026, 12, 14, 12, 0, 0, TimeSpan.Zero);
+
+    [SkippableFact]
+    public Task SessionReceiptMigrationDoesNotInferAcceptanceAndRefusesToLoseAnyReceipt() =>
+        WithPostgresAsync(async factory =>
+        {
+            await using var db = factory.CreateDbContext();
+            var migrator = db.GetService<IMigrator>();
+            await migrator.MigrateAsync(OpeningMigration);
+            var active = AddActivation(db, "service");
+            var handle = HandleIntent(active.Activation, 'A');
+            var id = SessionId.New().Value;
+            db.AddRange(handle, BackendIntent(handle.Handle, id), BackendIntent(handle.Handle, SessionId.New().Value),
+                new SessionRecord
+                {
+                    Id = id, GrantId = active.Grant.Id, ConsumerId = handle.ConsumerId,
+                    SpaceId = active.Grant.SpaceId, McpServerId = active.Grant.McpServerId,
+                    Status = SessionStatus.Active, StartedAt = Now
+                });
+            await db.SaveChangesAsync();
+
+            await db.Database.OpenConnectionAsync();
+            await using (var command = db.Database.GetDbConnection().CreateCommand())
+            {
+                command.CommandText = migrator.GenerateScript(OpeningMigration, ReceiptMigration);
+                await command.ExecuteNonQueryAsync();
+                Assert.False(await db.Set<MemberSessionReceipt>().AnyAsync());
+                command.CommandText = migrator.GenerateScript(ReceiptMigration, OpeningMigration);
+                await command.ExecuteNonQueryAsync();
+            }
+            await db.Database.CloseConnectionAsync();
+            Assert.Equal(OpeningMigration, (await db.Database.GetAppliedMigrationsAsync()).Last());
+            await migrator.MigrateAsync(ReceiptMigration);
+            Assert.False(await db.Set<MemberSessionReceipt>().AnyAsync());
+            Assert.Equal(2, await db.Set<MemberBackendIntent>().CountAsync());
+            Assert.Equal(id, await db.Sessions.Select(x => x.Id).SingleAsync());
+
+            db.Add(new MemberSessionReceipt { SessionId = id });
+            await db.SaveChangesAsync();
+            var error = await Assert.ThrowsAsync<PostgresException>(() => migrator.MigrateAsync(OpeningMigration));
+            Assert.Contains("Preserve member session receipts", error.MessageText);
+            await using var check = factory.CreateDbContext();
+            Assert.Equal(ReceiptMigration, (await check.Database.GetAppliedMigrationsAsync()).Last());
+            var preserved = await check.Set<MemberSessionReceipt>().SingleAsync();
+            Assert.Equal(id, preserved.SessionId);
+            Assert.False(preserved.Sealed);
+        });
+
+    [SkippableFact]
+    public Task SessionReceiptsRequireAReservedIdAndRemainSealedInEitherDeliveryOrder() =>
+        WithPostgresAsync(async factory =>
+        {
+            await using var db = factory.CreateDbContext();
+            await db.Database.MigrateAsync();
+            var handle = HandleIntent(AddActivation(db, "first").Activation, 'A');
+            var opened = SessionId.New().Value;
+            var closed = SessionId.New().Value;
+            var spare = new string('f', 32);
+            db.AddRange(handle, BackendIntent(handle.Handle, opened), BackendIntent(handle.Handle, closed),
+                BackendIntent(handle.Handle, spare));
+            await db.SaveChangesAsync();
+
+            async Task RejectOpenAsync(string id, string constraint)
+            {
+                await using var writer = factory.CreateDbContext();
+                writer.Add(new MemberSessionReceipt { SessionId = id });
+                var failure = await Assert.ThrowsAsync<DbUpdateException>(() => writer.SaveChangesAsync());
+                Assert.Equal(constraint, Assert.IsType<PostgresException>(failure.InnerException).ConstraintName);
+            }
+
+            Task<int> CloseAsync(string id) => db.Database.ExecuteSqlAsync($"""
+                INSERT INTO "MemberSessionReceipts" ("SessionId", "Sealed") VALUES ({id}, true)
+                ON CONFLICT ("SessionId") DO UPDATE SET "Sealed" = true
+                """);
+
+            await RejectOpenAsync(SessionId.New().Value, "FK_MemberSessionReceipts_MemberBackendIntents_SessionId");
+            db.Add(new MemberSessionReceipt { SessionId = opened });
+            await db.SaveChangesAsync();
+            Assert.False(await db.Set<MemberSessionReceipt>().Select(x => x.Sealed).SingleAsync());
+            await RejectOpenAsync(opened, "PK_MemberSessionReceipts");
+            await RejectAsync(db, """UPDATE "MemberSessionReceipts" SET "SessionId" = repeat('f', 32)""",
+                "MemberSessionReceiptMonotone");
+            foreach (var id in new[] { opened, closed })
+            {
+                Assert.Equal(1, await CloseAsync(id));
+                Assert.Equal(1, await CloseAsync(id));
+                await RejectOpenAsync(id, "PK_MemberSessionReceipts");
+            }
+            await RejectAsync(db, """UPDATE "MemberSessionReceipts" SET "Sealed" = false""", "MemberSessionReceiptMonotone");
+            await RejectAsync(db, """DELETE FROM "MemberSessionReceipts" """, "MemberSessionReceiptMonotone");
+            await RejectAsync(db, """TRUNCATE "MemberSessionReceipts" """, "MemberSessionReceiptMonotone");
+            await using var check = factory.CreateDbContext();
+            var receipts = await check.Set<MemberSessionReceipt>().ToDictionaryAsync(r => r.SessionId);
+            Assert.Equal(2, receipts.Count);
+            Assert.True(receipts[opened].Sealed);
+            Assert.True(receipts[closed].Sealed);
+            Assert.False(await check.Sessions.AnyAsync());
+        });
 
     [SkippableFact]
     public Task OpeningMigrationReappliesWithoutInventingAttemptsAndPreservesChildlessHandles() =>

@@ -444,7 +444,6 @@ public sealed class SessionAdmission(
         // the aggregator's synthetic ConnectionId) so the SessionGrain persists it (DB column).
         // The route resolver will include it in SessionRouteInfo so publisher→agent frames reach
         // the correct bridge stream.
-        var openCompleted = false;
         var memberAdmissionConfirmed = memberExecution is null;
         try
         {
@@ -457,7 +456,6 @@ public sealed class SessionAdmission(
                 homeGatewayId,
                 server.SpaceId,              // G4: real SpaceId from the resolved server
                 principal.AgentConnectionId); // 022: per-bridge ConnectionId for publisher→agent routing
-            openCompleted = true;
 
             if (memberExecution is not null
                 && await ResolveMemberGrantAsync(principal, serverId, memberExecution, cancellationToken) is null)
@@ -469,7 +467,7 @@ public sealed class SessionAdmission(
         {
             // No route or session ID is published until the post-open decision succeeds.
             if (!memberAdmissionConfirmed)
-                await CloseUnreturnedMemberSessionAsync(sessionGrain, sessionId, openCompleted);
+                await CloseUnreturnedMemberSessionAsync(sessionGrain);
         }
 
         // 005-mvp-relay-minimal: record the session-to-node routing BEFORE responding so the
@@ -573,19 +571,17 @@ public sealed class SessionAdmission(
         }
     }
 
-    private async Task CloseUnreturnedMemberSessionAsync(ISessionGrain session, SessionId sessionId, bool openCompleted)
+    private async Task CloseUnreturnedMemberSessionAsync(ISessionGrain session)
     {
         try
         {
-            // A failed RPC may have written the session before losing its response. Check the
-            // grain key before closing so a failed activation cannot write a default session.
-            if (openCompleted || (await session.GetAsync()).Id == sessionId)
-                await session.CloseAsync(SessionCloseReason.Revoked);
+            // The exact session ID was reserved before the RPC. Close even if
+            // a failed open has no visible route or has yet to reach the receiver.
+            await session.CloseAsync(SessionCloseReason.Revoked);
         }
         catch (Exception ex)
         {
-            logger.LogWarning("Unable to close unreturned employee session sessionId={SessionId} errorType={ErrorType}",
-                sessionId.Value, ex.GetType().Name);
+            logger.LogWarning("Unable to close unreturned employee session ({ErrorType})", ex.GetType().Name);
         }
     }
 

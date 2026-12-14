@@ -18,6 +18,8 @@ public sealed partial class OrganizationPublicationWebTests
         MemberServiceTarget Target, IDbContextFactory<KoratDbContext> Databases, Func<Task> Withdraw, ReviewClock Clock)
     {
         internal required Func<Task<ApprovedOpening>> Reapprove { get; init; }
+        internal required IMemberSessionAuthority Authority { get; init; }
+        internal required IDbContextFactory<KoratDbContext> ReceiverDatabases { get; init; }
 
         public Task<bool> HandleAsync(string handle, CancellationToken ct = default) =>
             Policy.ReserveHandleAsync(Pin, Consumer, handle, ct);
@@ -36,7 +38,11 @@ public sealed partial class OrganizationPublicationWebTests
             using var client = CreateRenewalClient(reader);
             var initial = BeginRenewalAuthorization(AdmissionResource, offline: true);
             var approval = await ApproveConfirmationAsync(writer, owner, member, browser, initial.Url);
-            var dbs = writer.Services.GetRequiredService<IDbContextFactory<KoratDbContext>>();
+            // Both test hosts carry the fault injector. Keep the witness
+            // independent so assertions observe only committed state.
+            await using var read = Database(writer);
+            await using var witness = BuildActivationProvider(read.Database.GetConnectionString()!, clock);
+            var dbs = witness.GetRequiredService<IDbContextFactory<KoratDbContext>>();
             var policy = reader.Services.GetRequiredService<IMemberServicePolicy>();
             async Task<ApprovedOpening> Activate(RequestRow request)
             {
@@ -50,6 +56,8 @@ public sealed partial class OrganizationPublicationWebTests
                 async Task Withdraw() => Assert.Equal(NoContent, await ActOnRequestAsync(member, request, "withdraw"));
                 return new(policy, pin, entry.ConsumerIdentity, target, dbs, Withdraw, clock)
                 {
+                    Authority = reader.Services.GetRequiredService<IMemberSessionAuthority>(),
+                    ReceiverDatabases = reader.Services.GetRequiredService<IDbContextFactory<KoratDbContext>>(),
                     Reapprove = async () => await Activate(await RequestRenewalApprovalAsync(browser, owner,
                         member, request.PublicationId, offline: true))
                 };

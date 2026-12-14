@@ -1,5 +1,7 @@
 using Korat.Cloud.Mcp.Space;
 using Korat.Cloud.Web.Spaces;
+using Korat.Domain;
+using Korat.Domain.Entities;
 using Korat.Domain.Organizations;
 using Korat.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -150,10 +152,19 @@ public sealed partial class OrganizationPublicationWebTests
             ) AS versions
             """).OrderBy(value => value).ToArrayAsync();
 
-    private static async Task AssertNoLiveBindingCredentialsAsync(KoratDbContext db)
+    private static async Task AssertNoLiveBindingCredentialsAsync(KoratDbContext db, SessionId? expectedClosed = null)
     {
         Assert.False(await db.Set<OpenIddictEntityFrameworkCoreToken>().AnyAsync());
-        Assert.False(await db.Sessions.AnyAsync());
+        if (expectedClosed is { } id)
+        {
+            var closed = await db.Sessions.AsNoTracking().SingleAsync();
+            Assert.Equal((id.Value, SessionStatus.Closed, SessionCloseReason.Revoked),
+                (closed.Id, closed.Status, closed.CloseReason));
+        }
+        else
+        {
+            Assert.False(await db.Sessions.AnyAsync());
+        }
         Assert.False(await db.AccessRequests.AnyAsync());
         Assert.False(await db.AgentClients.AnyAsync());
     }

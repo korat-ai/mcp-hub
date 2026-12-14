@@ -65,3 +65,60 @@ The reader leaves the queue and `InvalidationCompletedAt` untouched. Before
 connecting a worker, fence late arrivals at the peer, confirm shutdown or
 enforced expiry for each attempt, and account for legacy sessions without
 reservations.
+
+## Decide at the metadata receiver
+
+The sender may lose its last check while an RPC is in flight. The
+[session grain](../../src/Korat.Grains/SessionGrain.cs) still accepts the
+same identifiers. It keeps the proposed route private while the
+[store](../../src/Korat.Persistence/EfMetadataRepository.SessionState.cs)
+makes a decision. Both the reserved session ID and the grant identify
+employee work. Either match requires employee authority. The owner and
+ordinary node paths retain their admission checks and do not create
+employee receipts.
+
+1. In a fresh serializable transaction, [match the attempt](../../apps/Korat.Cloud/Web/Spaces/OrganizationPublications.SessionWrite.cs)
+   to the original consumer, connection, client node, Space, server,
+   transport and execution target. Repeat the live approval and deadline
+   checks using the reservation lock order. Reject a missing policy or
+   mismatched evidence, including a replacement grant.
+2. Insert one local receipt keyed by reserved session ID and one active
+   metadata row in the same transaction. A conflict, known rollback or
+   uncertain result cannot authorize another open. Check the deadline
+   before and after commit. Reread the unsealed row and current permission
+   together in a fresh snapshot before publishing the route. A withdrawal
+   that wins prevents creation. One that follows the write can still
+   prevent the response.
+3. Close by reserved session ID even when the caller never received an
+   open reply. Insert a sealed receipt or seal the existing one. A close
+   that wins creates no session. If it waits for an open to commit, the
+   next query sees the newly committed row under PostgreSQL
+   [Read Committed](https://www.postgresql.org/docs/16/transaction-iso.html#XACT-READ-COMMITTED).
+   Lock and match that row against the original attempt before recording
+   the terminal state. A repeat cannot replace the first employee close
+   reason or end time.
+4. For an active employee route, `GetAsync` checks the stored identity,
+   receipt and live permission again. A negative result gives the existing
+   route sweep an unusable address and failed status. A database or network
+   error can still delay eviction. A sweep is not an admission decision.
+   A late byte flush increments only counters on the same session. It
+   cannot create a session or change its status.
+
+### What remains open
+
+A receipt records a local decision only. The runner still has to consume
+the attempt list and obtain durable evidence for each receiver. A process
+can stop after commit before the caller sends close. A delayed HTTP request
+or a frame already on its way to a local publisher still needs an independent
+check at execution. A sealed row, an empty registry, a transport cancellation
+and a lost response are all insufficient to set `InvalidationCompletedAt`.
+Test peer shutdown or enforced expiry across real failover before enabling
+this path. Keep the existing owner path independent.
+
+[Admission tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ServiceSessionAdmission.cs)
+exercise the admission handler and real session methods with synthetic
+grain lookup. [Ordering tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ServiceSessionOrder.cs)
+and [close races](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ServiceSessionBoundaries.cs)
+hold actual database writes. [Lifecycle tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ServiceSessionLifecycle.cs)
+exercise the route sweep, cold activation, owner retries and a local
+publisher identity. These do not run an Orleans cluster or contact a publisher.

@@ -12,9 +12,17 @@ namespace Korat.Grains;
 /// </summary>
 public sealed class SessionGrain(IMetadataRepository repository, ILogger<SessionGrain> logger) : Grain, ISessionGrain
 {
-    private RelaySession _state = new()
+    private ISessionStateStore Store => repository as ISessionStateStore
+        ?? throw new InvalidOperationException("Session persistence is unavailable.");
+    private bool _member;
+    private RelaySession? _closing;
+    private RelaySession _state = Empty();
+
+    private static RelaySession Empty() => new()
     {
         Id = default,
+        // SweepClosedSessionsAsync also needs a definitive non-routable result.
+        Status = SessionStatus.Failed,
         SpaceId = default,
         GrantId = default,
         ConsumerId = default,
@@ -49,10 +57,9 @@ public sealed class SessionGrain(IMetadataRepository repository, ILogger<Session
                 logger.LogInformation(
                     "SessionGrain.OnActivateAsync: force-closing session={SessionId} on activation (ServiceRestart)",
                     sessionId.Value);
-                _state.Status = SessionStatus.Closed;
-                _state.CloseReason = SessionCloseReason.ServiceRestart;
-                _state.EndedAt = DateTimeOffset.UtcNow;
-                await repository.UpsertSessionAsync(_state, cancellationToken);
+                _state = Empty();
+                _state = await Store.EndSessionAsync(sessionId, persisted, SessionCloseReason.ServiceRestart,
+                    cancellationToken) ?? Empty();
             }
         }
 
@@ -70,7 +77,7 @@ public sealed class SessionGrain(IMetadataRepository repository, ILogger<Session
         ConnectionId agentConnectionId = default)
     {
         var now = DateTimeOffset.UtcNow;
-        _state = new RelaySession
+        var candidate = new RelaySession
         {
             Id = new SessionId(this.GetPrimaryKeyString()),
             SpaceId = spaceId,
@@ -84,41 +91,67 @@ public sealed class SessionGrain(IMetadataRepository repository, ILogger<Session
             StartedAt = now,
             // 022/Step-A: AgentConnectionId is now persisted via EntityMapping.ToRecord
             // (EF column on Sessions table) so any silo can address the agent stream for
-            // cross-silo teardown. UpsertSessionAsync below writes it to the DB.
+            // cross-silo teardown.
             AgentConnectionId = agentConnectionId
         };
 
-        await repository.UpsertSessionAsync(_state);
+        // Keep the proposed route private until the receiver confirms persistence.
+        // A lost acknowledgement leaves the original state intact.
+        SessionAdmissionKind decision;
+        try
+        {
+            decision = await Store.CreateSessionAsync(candidate);
+        }
+        catch (Exception ex)
+        {
+            // An owner open can also lose its commit reply. A reaper must be
+            // able to close this exact row even if the route was never published.
+            if (_state.Id == default) _closing ??= candidate;
+            if (ex is IOException)
+                throw new InvalidOperationException("Session creation could not be confirmed.");
+            throw; // Preserve provider failures for DataExceptionTranslationFilter.
+        }
+        if (decision is not (SessionAdmissionKind.Legacy or SessionAdmissionKind.Member))
+            throw new InvalidOperationException("Session admission was denied.");
+
+        _closing = null;
+        _member = decision == SessionAdmissionKind.Member;
+        _state = candidate;
         return _state;
     }
 
-    /// <summary>
-    /// Increments the session's byte counters by the given deltas and persists to Postgres so
-    /// the values survive grain read-through and appear in the console Sessions view.
-    /// Called by SessionRoutingTable's periodic flush (every ~5 s) and on session close.
-    /// </summary>
     public async Task RecordBytesAsync(long clientToServer, long serverToClient)
     {
-        // H1: guard against writing a default/empty-id row — this grain may be
-        // activated speculatively for a session that was never persisted (e.g. the
-        // routing table flushed bytes for a session that was already closed and
-        // removed before the grain had a chance to open). In that case _state.Id
-        // is still the zero-value (default(SessionId)), so we skip the upsert.
-        if (_state.Id == default)
+        // The final flush can arrive after close. Only its counters may change.
+        if (_state.Id == default) return;
+        if (!await Store.AddSessionBytesAsync(_state, clientToServer, serverToClient))
+        {
+            _state = Empty();
             return;
-
+        }
         _state.BytesClientToServer += clientToServer;
         _state.BytesServerToClient += serverToClient;
-        await repository.UpsertSessionAsync(_state);
     }
 
     public async Task CloseAsync(SessionCloseReason reason)
     {
-        StateTransitions.CloseSession(_state, reason, DateTimeOffset.UtcNow);
-        await repository.UpsertSessionAsync(_state);
+        var id = new SessionId(this.GetPrimaryKeyString());
+        // Retain the expected identity across a failed write for a subsequent retry,
+        // even for owner sessions that have no member reservation.
+        if (_state.Id == id) _closing = _state;
+        // Even an early close seals a reserved ID. Never expose a stale
+        // route when persistence fails during teardown.
+        _state = Empty();
+        _state = await Store.EndSessionAsync(id, _closing, reason) ?? Empty();
+        _closing = null;
     }
 
     public Task RevokeAsync() => CloseAsync(SessionCloseReason.Revoked);
 
-    public Task<RelaySession> GetAsync() => Task.FromResult(_state);
+    public async Task<RelaySession> GetAsync()
+    {
+        if (!_member || _state.Status != SessionStatus.Active) return _state;
+        var current = await Store.ReadActiveMemberSessionAsync(_state);
+        return current ?? Empty();
+    }
 }
