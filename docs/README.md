@@ -35,6 +35,8 @@ this index, then pick the document that matches what you are about to do.
 
 ## Operations
 
+- [Team sharing pilot](operations/organization-sharing.md) — prerequisites,
+  assignment and withdrawal, audit and safe rollback for the opt-in workflow.
 - **[../SECURITY.md](../SECURITY.md)** — supported reporting path and the
   security boundaries maintainers should preserve.
 

@@ -21,6 +21,7 @@ public static class AuditActions
     // ── Space-owner privileged ops ─────────────────────────────────────────────
     public const string AccessRequestApprove = "access_request.approve";
     public const string AccessRequestDeny    = "access_request.deny";
+    public const string OrganizationSharing = "organization.sharing";
     public const string GrantRevoke          = "grant.revoke";
     public const string McpServerDisable     = "mcp_server.disable";
     public const string McpServerEnable      = "mcp_server.enable";

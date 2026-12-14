@@ -51,7 +51,7 @@ public sealed class EfOrganizationDirectory(IDbContextFactory<KoratDbContext> fa
         return row is null ? null : Restore(row);
     }
 
-    private static OrganizationDirectory Restore(OrganizationRecord row)
+    internal static OrganizationDirectory Restore(OrganizationRecord row)
     {
         var state = JsonSerializer.Deserialize<DirectoryState>(row.StateJson)!;
         if (state.Configuration.Source.Organization.Value != row.Id || row.PolicyRevision != state.PolicyRevision)

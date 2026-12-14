@@ -1,0 +1,115 @@
+# Team sharing pilot for PostgreSQL
+
+This opt-in workflow covers organization enrollment and assignment to a Space
+([#20](https://github.com/korat-ai/mcp-hub/issues/20) and [#21](https://github.com/korat-ai/mcp-hub/issues/21)).
+The user who owns the personal Space stays its owner. Accepting an invitation
+creates an assignment to that Space. The member still needs independent client
+consent and tool authorization. The existing OAuth and MCP paths remain owner-only.
+
+## Before enabling the pilot
+
+1. Use an isolated HTTPS installation with PostgreSQL and one trusted OIDC
+   issuer. Apply the directory migration and then `20261214071153_AddOrganizationSharing`
+   with the regular migration process. Keep the feature off until all web nodes
+   agree on the schema, issuer, synchronized time and Data Protection key ring.
+2. Confirm the origin of **every** existing `KoratSso` link before opting in.
+   Historical external logins identify the provider and subject without storing
+   an issuer per row. If links came from different authorities, or their origin
+   is unknown, leave sharing disabled. This pilot has no issuer migration.
+3. Configure the existing `Sso:Issuer`, `Sso:ClientId` and `Sso:ClientSecret`
+   through the installation's normal settings and secret store. The callback
+   path is `/signin/korat/callback`. Set `Organizations:LinkedAccountsIssuer`
+   to the verified HTTPS issuer, matching both the configured authority and the
+   token's issuer exactly, including any trailing slash. Set `Organizations:Enabled`
+   to `true` and restart the web nodes. Disable by default for general use.
+4. The first committed change records the authority in `OrganizationSsoAuthority`.
+   A different issuer cannot manage these assignments, even when its subject
+   strings coincide. This guard covers sharing only. Do not rotate the site's
+   issuer without a separate migration of personal sign-in and account links.
+
+The API is absent on in-memory installations, with incomplete configuration
+or while disabled. A normal browser session also needs a short-lived proof
+issued at completion of a verified OIDC exchange. It is tied to the session,
+user, login record, issuer and subject. An email address, a bearer token or a
+linked account alone cannot satisfy this check. After ten minutes sign in
+through SSO again. This window measures the local exchange. The identity
+provider controls MFA and may reuse its existing session.
+
+## Walk through one assignment
+
+1. Use two separate browser profiles. In **Account → Team sharing**
+   (`/app/account/sharing`), the recipient copies their account ID and shares
+   it with the owner by a trusted channel. Verify the person's identity there.
+   The identifier itself conveys no rights.
+2. The owner enables sharing on a Space they own. Create a named organization
+   or select one the owner administers locally. Only the current owner with
+   local administrator rights can issue an invitation for this binding.
+3. Invite the recipient by account ID. Pending invitations expire in seven
+   days. The recipient can accept or decline each one individually. An
+   invitation is bound to a specific account link. The first acceptance can
+   enroll a local member. Once managed synchronization has started, the
+   directory must already contain an eligible member.
+4. Repeat for a second Space. Revoke the first assignment and refresh both
+   profiles. Only the second assignment should remain. Withdrawal wins even
+   if the recipient accepts a pending invitation while the dialog is open.
+   A closed invitation cannot be reused. Revocation leaves the organization
+   member, other Spaces and personal ownership intact.
+5. If an owner link or administrator role changes, an old binding can become
+   inactive. After restoring the same owner's authority, close outstanding
+   invitations, revoke assignments and turn sharing off. Enabling it again
+   creates a new binding. Reissue invitations as needed.
+
+## API and failure handling
+
+`GET /api/organization-sharing` returns a private, non-cacheable view scoped
+to the authenticated account. POST actions below use that same prefix and
+require the application's anti-forgery token. Send `accountId` as a stale-tab
+guard and a new UUID `operationId` for each distinct action.
+
+| POST path | Additional JSON fields |
+|---|---|
+| `/spaces/{spaceId}/enable` | Either `organizationName` for a new organization or `organizationId` for an existing one |
+| `/spaces/{spaceId}/invite` | `organizationId`, `bindingId`, `recipientId` |
+| `/spaces/{spaceId}/disable` | `organizationId`, `bindingId` |
+| `/invitations/{id}/accept`, `/decline` or `/revoke` under the same invitation | No extra fields |
+
+On 204 reload the view. On 401 or 403 renew the session or SSO proof. Check
+the issuer configuration if this repeats. On 400 check the input and CSRF
+state. On 404 or 409 refresh before deciding whether a new action is appropriate.
+After an ambiguous network or server failure retry the original operation with
+the same account, link, ID and body. A successful retry confirms the original
+change even if someone has since revoked the assignment.
+
+Each committed mutation stores one receipt in `OrganizationSharingChanges` in
+the same serializable transaction. Concurrent transactions may be retried with
+fresh authority checks. The separate required `organization.sharing` audit
+event follows the commit. It includes the actor, Space, binding, action,
+operation ID, applicable invitation ID and replay flag. A post-commit audit
+failure can leave a receipt without an event. Reconcile by actor and operation
+ID. Count receipts for mutations and deduplicate audit retries.
+
+## Recovery and verification
+
+Disabling the flag hides the surface while retaining data. To remove the
+schema, first withdraw pending invitations, revoke assignments and detach
+every binding with the compatible code. Stop writes and archive a recoverable
+database backup including the issuer pin and change history. The down migration
+refuses active bindings. After detachment it drops the pin, bindings, invitations,
+receipts and organization display names. Directory rows and personal ownership
+survive. Restore the matching database backup and application configuration to
+recover previous sharing state. Reapplying the migration alone cannot do this.
+
+Run the following from a development checkout with the repository SDK, client
+dependencies and Testcontainers or an isolated PostgreSQL 16 admin connection
+in `KORAT_TEST_POSTGRES`. The tests create and drop randomly named databases.
+
+```sh
+dotnet test tests/Korat.Auth.Tests --filter 'FullyQualifiedName~OrganizationSharingWebTests|FullyQualifiedName~OrganizationSsoProofTests'
+(cd apps/Korat.App && npm test -- tests/routes/account-sharing.test.tsx)
+```
+
+These tests use a synthetic identity provider and a test host. They do not
+verify a live provider, cross-node failover, external audit delivery or tool
+access from a real client. Before enabling any member calls, require separate
+publication approval, individual grants and fresh authorization at discovery,
+invocation and delivery. A cached assignment is insufficient.

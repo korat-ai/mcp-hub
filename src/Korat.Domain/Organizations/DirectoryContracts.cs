@@ -64,6 +64,9 @@ public sealed record OrganizationMember(
     // MemberJson. Older records default to zero, conservatively fencing uncertain history.
     public long ActiveSinceRevision { get; init; }
 
+    // An administrator may lose and regain authority without losing ordinary data access.
+    public long AdministrationEpoch { get; init; }
+
     public bool IsActive => Status == MembershipStatus.Active && !LocallySuspended;
 }
 

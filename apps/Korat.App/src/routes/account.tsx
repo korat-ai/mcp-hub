@@ -1,5 +1,5 @@
 /**
- * /account — AccountLayout (tab nav + Outlet) and the three child section routes.
+ * /account — AccountLayout (tab nav + Outlet) and the child section routes.
  *
  * File-based TanStack Router layout route. Child routes (account.profile.tsx,
  * account.security.tsx, account.cli.tsx) nest inside this layout via the
@@ -14,6 +14,8 @@ import { useMe } from '@/account/hooks';
 import { ProfileSection } from '@/account/ProfileSection';
 import { SecuritySection } from '@/account/SecuritySection';
 import { CliTokensSection } from '@/account/CliTokensSection';
+import { OrganizationSharingContext, useOrganizationSharing } from '@/account/organizationSharing';
+import { ApiError } from '@/lib/api';
 import { toastReceipt } from '@/lib/toast';
 
 /** Human messages for the connect-provider (027) redirect error codes. */
@@ -64,7 +66,14 @@ const TAB_ITEMS = [
 
 export function AccountLayout() {
   const me = useMe();
+  const sharing = useOrganizationSharing(me.isSuccess ? me.data.userId : undefined);
   const pathname = useRouterState({ select: (s) => s.location.pathname });
+  const sharingData = sharing.isSuccess && sharing.isFetchedAfterMount ? sharing.data : undefined;
+  const sharingError = me.error ?? sharing.error;
+  const sharingNeedsSignIn = sharingError instanceof ApiError && sharingError.status === 403;
+  const tabs = sharingData || sharingNeedsSignIn
+    ? [...TAB_ITEMS, { to: '/account/sharing', label: 'Team sharing' } as const]
+    : TAB_ITEMS;
 
   return (
     <div className="space-y-6">
@@ -89,16 +98,16 @@ export function AccountLayout() {
       {/* ── Section tab navigation ────────────────────────────────── */}
       <nav
         aria-label="Account sections"
-        className="flex gap-1 border-b border-border/40"
+        className="flex flex-wrap gap-1 border-b border-border/40"
       >
-        {TAB_ITEMS.map(({ to, label }) => {
+        {tabs.map(({ to, label }) => {
           const isActive = pathname === to || pathname.startsWith(to + '/');
           return (
             <Link
               key={to}
               to={to}
               className={[
-                'px-4 py-2 text-sm font-medium rounded-t transition-colors',
+                'px-2.5 py-2 text-sm font-medium rounded-t transition-colors sm:px-4',
                 isActive
                   ? 'border-b-2 border-primary text-foreground'
                   : 'text-muted-foreground hover:text-foreground',
@@ -112,7 +121,11 @@ export function AccountLayout() {
       </nav>
 
       {/* ── Section content ───────────────────────────────────────── */}
-      <Outlet />
+      <OrganizationSharingContext.Provider value={{
+        data: sharingData, error: sharingError, refresh: me.isError ? me.refetch : sharing.refetch,
+      }}>
+        <Outlet />
+      </OrganizationSharingContext.Provider>
     </div>
   );
 }

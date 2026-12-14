@@ -108,7 +108,10 @@ public static class SigninInitiationEndpoints
             if (state.LinkUserId is { } linkUserId)
                 return await canonical.LinkAsync(ctx, signinReq, linkUserId, ct);
 
-            return await canonical.CompleteAsync(ctx, signinReq, ct);
+            var proof = providerEnum == LoginProvider.KoratSso
+                ? ctx.RequestServices.GetService<OrganizationSsoProof>()
+                : null;
+            return await canonical.CompleteAsync(ctx, signinReq, proof, ct);
         }).RequireRateLimiting(RateLimiterRegistration.SigninProviderPolicy);
 
         return app;

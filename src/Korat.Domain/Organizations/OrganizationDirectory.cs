@@ -74,6 +74,24 @@ public sealed class OrganizationDirectory
         };
     }
 
+    // Only a targeted, accepted Space invitation may add an ordinary local member.
+    // A linked SSO identity alone must never enroll anyone. Once the connector has
+    // supplied a snapshot, new people must come through that authoritative source.
+    internal OrganizationDirectory EnrollLocal(OrganizationSession administrator, LinkedIdentity identity,
+        DateTimeOffset now)
+    {
+        Require(Resolve(administrator, now) is { Administrator: true, ObjectId: null },
+            "Current local administrator required.");
+        ValidateIdentity(Configuration, identity);
+        Require(State.SnapshotRevision == 0 && State.LastSnapshot is null
+            && State.Suspensions.IsEmpty && !Members.ContainsKey(identity.User)
+            && !Members.Values.Any(m => m.Identity.Subject == identity.Subject),
+            "Local enrollment unavailable.");
+        var member = new OrganizationMember(identity, null, MembershipStatus.Active, false, false, Next,
+            null, Next, ImmutableDictionary<Guid, long>.Empty);
+        return new(State with { PolicyRevision = Next }, Members.Add(identity.User, member));
+    }
+
     private OrganizationDirectory Transfer(TransferLocalAdministration change, DateTimeOffset now)
     {
         var current = Resolve(change.Actor, now);
@@ -108,6 +126,8 @@ public sealed class OrganizationDirectory
             next = next with { Generation = Next };
         else if (next.Administrator)
             Require(IsCurrent(member, now), "Only active members can be appointed.");
+        if (next.Administrator != member.Administrator)
+            next = next with { AdministrationEpoch = Next };
         var members = Members.SetItem(user, next);
         // A delegated administrator can be deactivated by the connector at any time.
         Require(members.Values.Any(m => m.Administrator && m.ObjectId is null && m.IsActive),

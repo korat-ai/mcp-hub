@@ -8,7 +8,20 @@
 import { Link } from '@tanstack/react-router';
 import { UserCircle, LogOut } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { useSignOut } from '@/account/hooks';
+import { useMe, useSignOut } from '@/account/hooks';
+
+export function MobileAccountLink() {
+  const me = useMe();
+  if (!me.isSuccess) return null;
+
+  return (
+    <Button variant="ghost" size="icon" asChild>
+      <Link to="/account/profile" aria-label="Account">
+        <UserCircle className="size-5" aria-hidden="true" />
+      </Link>
+    </Button>
+  );
+}
 
 export function UserMenu() {
   const signOut = useSignOut();

@@ -208,6 +208,45 @@ export interface PendingEmailChangeDto {
   expiresAt: string; // ISO-8601
 }
 
+export interface SharingInvitationDto {
+  id: string;
+  spaceId: string;
+  spaceName: string;
+  organizationId: string;
+  organizationName: string;
+  recipientId: string;
+  status: 'pending' | 'accepted';
+  expiresAt?: string | null;
+}
+
+export interface SharingSpaceDto {
+  spaceId: string;
+  name: string;
+  organizationId: string | null;
+  bindingId: string | null;
+  needsReset?: boolean;
+}
+
+export interface OrganizationSharingDto {
+  accountId: string;
+  organizations: Array<{ id: string; name: string }>;
+  ownedSpaces: SharingSpaceDto[];
+  sent: SharingInvitationDto[];
+  received: SharingInvitationDto[];
+}
+
+export interface SharingOperationIdentity {
+  operationId: string;
+  accountId: string;
+}
+
+export interface SharingBinding {
+  organizationId: string;
+  bindingId: string;
+}
+
+export type SharingOrganizationChoice = { organizationId: string } | { organizationName: string };
+
 export interface MeDto {
   userId: string;
   displayName: string | null;

@@ -1,0 +1,122 @@
+using System.Data;
+using Korat.Domain.Auth;
+using Korat.Domain.Organizations;
+using Microsoft.EntityFrameworkCore;
+
+namespace Korat.Persistence;
+
+public sealed partial class EfOrganizationSharing
+{
+    // Read a coherent directory, link, owner and invitation snapshot. A recipient
+    // sees no other people and no uninvited Spaces, including in the same company.
+    public async Task<SharingOverview> OverviewAsync(SharingActor caller, CancellationToken ct = default)
+    {
+        await using var db = await factory.CreateDbContextAsync(ct);
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
+        await ValidateCallerAsync(db, caller, false, ct);
+        var account = caller.Identity.User;
+        var actor = account.Value;
+        var owned = await OwnedSpaces(db, account.ToString()).OrderBy(s => s.Id).ToListAsync(ct);
+        var incoming = db.Set<SharingInvitation>().AsNoTracking()
+            .Where(i => i.RecipientId == actor && i.RecipientLoginId == caller.LoginId && i.ClosedAt == null);
+        var scopes = await db.Set<SharingBinding>().AsNoTracking().Where(b => b.DetachedAt == null
+            && (b.OwnerId == actor || incoming.Any(i => i.BindingId == b.Id))).ToListAsync(ct);
+        var bound = scopes.Select(b => b.OrganizationId).Distinct().ToArray();
+        var directories = await db.Set<OrganizationRecord>().AsNoTracking().Include(o => o.Members).AsSingleQuery()
+            .Where(o => o.DisplayName != null && (bound.Contains(o.Id) || o.Members.Any(m => m.UserId == account)))
+            .ToDictionaryAsync(o => o.Id, ct);
+        var policies = directories.ToDictionary(x => x.Key, x => EfOrganizationDirectory.Restore(x.Value));
+        var ids = scopes.Select(b => b.Id).ToArray();
+        var invitations = await db.Set<SharingInvitation>().AsNoTracking()
+            .Where(i => ids.Contains(i.BindingId) && i.ClosedAt == null &&
+                (i.RecipientId == actor || db.Set<SharingBinding>().Any(b => b.Id == i.BindingId && b.OwnerId == actor)))
+            .OrderBy(i => i.ExpiresAt).ThenBy(i => i.Id).ToListAsync(ct);
+        var spaceIds = scopes.Select(b => b.SpaceId).ToArray();
+        var spaces = await db.Spaces.AsNoTracking().Where(s => spaceIds.Contains(s.Id)
+            && db.SpaceMembers.Any(m => m.SpaceId == s.Id && m.UserId == s.OwnerUserId && m.Role == SpaceMemberRole.Owner)
+            && !db.SpaceMembers.Any(m => m.SpaceId == s.Id && m.UserId != s.OwnerUserId && m.Role == SpaceMemberRole.Owner))
+            .ToDictionaryAsync(s => s.Id, ct);
+        var loginIds = scopes.Select(b => b.OwnerLoginId).Distinct().ToArray();
+        var owners = await db.ExternalLogins.AsNoTracking().Where(l => loginIds.Contains(l.Id)
+            && l.Provider == LoginProvider.KoratSso && db.Users.Any(u => u.Id == l.UserId && u.Status == UserStatus.Active))
+            .ToDictionaryAsync(l => l.Id, ct);
+        var now = clock.GetUtcNow();
+        var organizations = directories.Values
+            .Where(row => Administrator(policies[row.Id], caller.Identity, now) != null)
+            .Select(row => new SharingOrganization(row.Id, row.DisplayName!)).OrderBy(o => o.Name).ThenBy(o => o.Id).ToList();
+        var sent = new List<SharingInvite>();
+        var received = new List<SharingInvite>();
+        var current = new Dictionary<string, SharingBinding>();
+        var needsReset = new HashSet<string>();
+        var byBinding = invitations.ToLookup(i => i.BindingId);
+        foreach (var binding in scopes)
+        {
+            if (!policies.TryGetValue(binding.OrganizationId, out var directory)
+                || !spaces.TryGetValue(binding.SpaceId, out var space)
+                || space.OwnerUserId != binding.OwnerId.ToString("N")) continue;
+            var manager = binding.OwnerId == actor;
+            if (manager)
+            {
+                if (Administrator(directory, caller.Identity, now) == null) continue;
+                current.Add(binding.SpaceId, binding);
+                if (!IsManager(binding, directory, caller.Identity, caller.LoginId, now))
+                    needsReset.Add(binding.SpaceId);
+            }
+            else if (!owners.TryGetValue(binding.OwnerLoginId, out var login)
+                || !IsManager(binding, directory, new(login.UserId, caller.Identity.Issuer, login.ProviderUserId),
+                    login.Id, now)) continue;
+            foreach (var invitation in byBinding[binding.Id])
+            {
+                if (!invitation.IsOpen(now)) continue;
+                var dto = ToInvite(invitation, binding, space, directories[binding.OrganizationId].DisplayName!);
+                if (manager) sent.Add(dto);
+                else if (IsRecipient(invitation, directory, caller, now)) received.Add(dto);
+            }
+        }
+        var attached = scopes.Select(s => s.SpaceId).ToHashSet();
+        var mine = owned.Where(s => !attached.Contains(s.Id) || current.ContainsKey(s.Id))
+            .Select(s => new SharingSpace(s.Id, s.DisplayName,
+                current.GetValueOrDefault(s.Id)?.OrganizationId, current.GetValueOrDefault(s.Id)?.Id, needsReset.Contains(s.Id))).ToList();
+        await tx.CommitAsync(ct);
+        return new(actor, organizations, mine, sent, received);
+    }
+
+    private static SharingInvite ToInvite(SharingInvitation invitation, SharingBinding binding,
+        SpaceRecord space, string organizationName) =>
+        new(invitation.Id, space.Id, space.DisplayName, binding.OrganizationId, organizationName,
+            invitation.RecipientId, invitation.AcceptedAt is null ? "pending" : "accepted", invitation.ExpiresAt);
+
+    private static bool IsRecipient(SharingInvitation invitation, OrganizationDirectory directory,
+        SharingActor caller, DateTimeOffset now) =>
+        invitation.RecipientId == caller.Identity.User.Value && invitation.RecipientLoginId == caller.LoginId
+        && invitation.IsOpen(now) && (invitation.AcceptedAt is null || invitation.MemberGeneration is > 0)
+        && Eligible(directory, caller.Identity, invitation.MemberGeneration, now);
+
+    // Resolve from a fresh snapshot even when the UI already showed this invitation.
+    // No client ID, server, OAuth consent, grant or executable tool is inferred here.
+    public async Task<SpaceAssignment?> ResolveAsync(SharingActor caller, string spaceId, CancellationToken ct = default)
+    {
+        await using var db = await factory.CreateDbContextAsync(ct);
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
+        await ValidateCallerAsync(db, caller, false, ct);
+        var binding = await db.Set<SharingBinding>().AsNoTracking().SingleOrDefaultAsync(b =>
+            b.SpaceId == spaceId && b.DetachedAt == null, ct);
+        if (binding is null || !await OwnedSpaces(db, binding.OwnerId.ToString("N")).AnyAsync(s => s.Id == spaceId, ct))
+            return null;
+        var invite = await db.Set<SharingInvitation>().AsNoTracking().SingleOrDefaultAsync(i => i.BindingId == binding.Id
+            && i.RecipientId == caller.Identity.User.Value && i.ClosedAt == null && i.AcceptedAt != null, ct);
+        if (invite?.MemberGeneration is not { } generation) return null;
+        var owner = await db.ExternalLogins.AsNoTracking().SingleOrDefaultAsync(l => l.Id == binding.OwnerLoginId
+            && l.Provider == LoginProvider.KoratSso && db.Users.Any(u => u.Id == l.UserId && u.Status == UserStatus.Active), ct);
+        if (owner is null) return null;
+        var row = await db.Set<OrganizationRecord>().AsNoTracking()
+            .Include(o => o.Members.Where(m => m.UserId == caller.Identity.User || m.UserId == owner.UserId))
+            .AsSingleQuery().SingleOrDefaultAsync(o => o.Id == binding.OrganizationId && o.DisplayName != null, ct);
+        if (row is null) return null;
+        var directory = EfOrganizationDirectory.Restore(row);
+        var now = clock.GetUtcNow();
+        if (!IsManager(binding, directory, new(owner.UserId, caller.Identity.Issuer, owner.ProviderUserId), owner.Id, now)
+            || !IsRecipient(invite, directory, caller, now)) return null;
+        return new(binding.Id, invite.Id, new(new(binding.OrganizationId), caller.Identity.User, generation));
+    }
+}

@@ -1,9 +1,25 @@
 import type { ReactNode } from 'react';
 import { useEffect } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { useNavigate, useRouterState } from '@tanstack/react-router';
+import { useNavigate, useRouter, useRouterState } from '@tanstack/react-router';
 import { ApiError } from '@/lib/api';
 import { spaceQueryOptions } from '@/lib/queries/space';
+
+const PRIVATE_RETURN_PARAMS = new Set([
+  'token', 'code', 'invite', 'state', 'access_token', 'refresh_token', 'id_token',
+  'client_secret', 'code_verifier', 'returnurl',
+]);
+
+function signInReturnUrl(pathname: string, searchStr: string): string {
+  if (!pathname.startsWith('/app/')) return '/app/';
+
+  const search = new URLSearchParams(searchStr);
+  for (const name of new Set(search.keys())) {
+    if (PRIVATE_RETURN_PARAMS.has(name.toLowerCase())) search.delete(name);
+  }
+  const query = search.toString();
+  return query ? `${pathname}?${query}` : pathname;
+}
 
 /**
  * Owns the canonical /api/space polling query and redirects to /signin on 401.
@@ -16,6 +32,7 @@ import { spaceQueryOptions } from '@/lib/queries/space';
 export function AuthGate({ children }: { children: ReactNode }) {
   const { error } = useQuery(spaceQueryOptions());
   const navigate = useNavigate();
+  const router = useRouter();
   const location = useRouterState({ select: (s) => s.location });
 
   const is401 = error instanceof ApiError && error.status === 401;
@@ -24,16 +41,15 @@ export function AuthGate({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (is401 && !atSignIn) {
-      // Preserve the originating URL so e.g. /grants?filter=active round-trips
-      // back intact after sign-in. TanStack Router exposes `search` as a parsed
-      // object; `searchStr` is the serialized form needed for URL concatenation.
+      // History retains the browser path with the basepath. Router state strips
+      // it for route matching, and sign-in returns only to the public app path.
       void navigate({
         to: '/signin',
-        search: { returnUrl: location.pathname + location.searchStr },
+        search: { returnUrl: signInReturnUrl(router.history.location.pathname, location.searchStr) },
         replace: true,
       });
     }
-  }, [is401, atSignIn, navigate, location.pathname, location.searchStr]);
+  }, [is401, atSignIn, navigate, router, location.pathname, location.searchStr]);
 
   return <>{children}</>;
 }
