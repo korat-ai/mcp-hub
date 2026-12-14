@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Korat.Domain.Auth;
 using Korat.Domain.Organizations;
 using Microsoft.EntityFrameworkCore;
@@ -54,6 +55,41 @@ public sealed partial class EfOrganizationSharing
             throw new InvalidOperationException("Publication membership requires a transaction.");
         var b = await VisibleBindings(db, caller).SingleOrDefaultAsync(x => x.Id == bindingId, ct);
         if (b is null) return null;
+        var scope = await BuildPublicationScopeAsync(db, b, caller.Identity.Issuer, forUpdate, null, ct);
+        return scope is not null && (scope.Owner.Matches(caller) || scope.Members.Values.Any(m => m.Matches(caller)))
+            ? scope : null;
+    }
+
+    // Only for a request and publication read in this transaction. A live binding
+    // relies on the installation's existing SSO pin, never a browser session.
+    public async Task<PublicationScope?> BoundPublicationScopeAsync(KoratDbContext db, MemberServiceRequest request,
+        OrganizationPublication publication, CancellationToken ct)
+    {
+        if (db.Database.CurrentTransaction is null)
+            throw new InvalidOperationException("Publication membership requires a transaction.");
+        if (publication.Id != request.PublicationId || publication.BindingId != request.BindingId ||
+            publication.AssignedAt > request.SubmittedAt || publication.RecipientAssignmentId != request.AssignmentId ||
+            publication.ReviewerAssignmentId != request.ReviewerAssignmentId ||
+            publication.PublisherAssignmentId != request.PublisherAssignmentId) return null;
+        var issuer = await db.Set<OrganizationSsoAuthority>().AsNoTracking().Where(a => a.Id == 1)
+            .Select(a => a.Issuer).SingleOrDefaultAsync(ct);
+        if (string.IsNullOrWhiteSpace(issuer)) return null;
+        var b = await db.Set<SharingBinding>().AsNoTracking().SingleOrDefaultAsync(x =>
+            x.Id == request.BindingId && x.DetachedAt == null && x.OrganizationId == request.OrganizationId &&
+            x.SpaceId == request.SpaceId && x.OwnerId == request.OwnerId && x.OwnerLoginId == request.OwnerLoginId &&
+            x.OwnerGeneration == request.OwnerGeneration && x.AdministrationEpoch == request.AdministrationEpoch, ct);
+        if (b is null || b.OwnerId == request.EmployeeId) return null;
+
+        var scope = await BuildPublicationScopeAsync(db, b, issuer, false, publication, ct);
+        if (scope?.Participant(publication.ReviewerAssignmentId) is null ||
+            scope.Participant(publication.PublisherAssignmentId) is null) return null;
+        return scope.Participant(request.AssignmentId) is { } member && member.LoginId == request.EmployeeLoginId &&
+            member.AccountId == request.EmployeeId && member.Session.Generation == request.MemberGeneration ? scope : null;
+    }
+
+    private async Task<PublicationScope?> BuildPublicationScopeAsync(KoratDbContext db, SharingBinding b,
+        string issuer, bool forUpdate, OrganizationPublication? bound, CancellationToken ct)
+    {
         if (forUpdate)
         {
             await CheckOwnerAsync(db, b.OwnerId, b.SpaceId, ct);
@@ -73,8 +109,14 @@ public sealed partial class EfOrganizationSharing
         var spaceName = await OwnedSpaces(db, b.OwnerId.ToString("N"))
             .Where(s => s.Id == b.SpaceId).Select(s => s.DisplayName).SingleOrDefaultAsync(ct);
         if (spaceName is null) return null;
-        var invitations = await db.Set<SharingInvitation>().AsNoTracking().Where(i =>
-            i.BindingId == b.Id && i.ClosedAt == null && i.AcceptedAt != null).ToListAsync(ct);
+        var accepted = db.Set<SharingInvitation>().AsNoTracking().Where(i =>
+            i.BindingId == b.Id && i.ClosedAt == null && i.AcceptedAt != null);
+        // The invitation deadline applied at acceptance. A valid assignment
+        // must already have existed when the owner assigned the publication.
+        if (bound is not null)
+            accepted = accepted.Where(i => i.AcceptedAt < i.ExpiresAt && i.AcceptedAt <= bound.AssignedAt &&
+                (i.Id == bound.PublisherAssignmentId || i.Id == bound.ReviewerAssignmentId || i.Id == bound.RecipientAssignmentId));
+        var invitations = await accepted.ToListAsync(ct);
         var links = invitations.Select(i => i.RecipientLoginId).Append(b.OwnerLoginId).Distinct().ToArray();
         if (forUpdate)
             await db.Database.ExecuteSqlAsync($"""
@@ -94,8 +136,22 @@ public sealed partial class EfOrganizationSharing
             .SingleOrDefaultAsync(o => o.Id == b.OrganizationId && o.DisplayName != null, ct);
         if (row is null) return null;
         var directory = EfOrganizationDirectory.Restore(row);
+        if (bound is not null)
+        {
+            // A missing epoch deserializes as zero, indistinguishable from an
+            // original administrator. Only the owner must prove this epoch.
+            var managerRow = row.Members.SingleOrDefault(m => m.UserId == owner.UserId);
+            if (managerRow is null) return null;
+            using var json = JsonDocument.Parse(managerRow.MemberJson);
+            if (!json.RootElement.TryGetProperty(nameof(OrganizationMember.AdministrationEpoch), out _)) return null;
+
+            // A stale member copy must not override a connector suspension.
+            // A strictly newer authoritative snapshot supersedes the event.
+            if (directory.Members.Values.Any(m => m.ObjectId is { } id &&
+                directory.State.Suspensions.TryGetValue(id, out var revision) &&
+                revision >= directory.State.SnapshotRevision)) return null;
+        }
         var now = clock.GetUtcNow();
-        var issuer = caller.Identity.Issuer;
         if (!IsManager(b, directory, new(owner.UserId, issuer, owner.ProviderUserId), owner.Id, now))
             return null;
 
@@ -110,7 +166,6 @@ public sealed partial class EfOrganizationSharing
             members.Add(invite.Id, new(invite.Id, link.Id, new(org, link.UserId, generation), SafeName(link.DisplayName)));
         }
 
-        if (!manager.Matches(caller) && !members.Values.Any(m => m.Matches(caller))) return null;
         return new(b.Id, b.SpaceId, spaceName, row.DisplayName!, directory, manager, members);
     }
 }
