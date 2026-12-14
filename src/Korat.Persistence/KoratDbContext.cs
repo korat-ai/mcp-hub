@@ -115,6 +115,9 @@ public sealed class KoratDbContext(DbContextOptions<KoratDbContext> options) : D
         modelBuilder.Entity<McpServerRecord>(e =>
         {
             e.HasKey(x => x.Id);
+            // Only migrated PostgreSQL databases have a source of review revisions.
+            // Keep this off the wire and out of CurrentValues.SetValues(record).
+            e.Property<Guid?>("PublicationRevision").ValueGeneratedOnAddOrUpdate();
             // Имя MCP уникально в пределах Space (повтор — только после disable старого).
             e.HasIndex(x => new { x.SpaceId, x.DisplayName }).IsUnique();
             e.Property(x => x.Id).HasMaxLength(64);
