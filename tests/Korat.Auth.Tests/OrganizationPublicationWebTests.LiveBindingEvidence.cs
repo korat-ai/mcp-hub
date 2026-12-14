@@ -272,7 +272,8 @@ public sealed partial class OrganizationPublicationWebTests
         });
 
     private static Task WithLocalProfileActivationAsync(
-        Func<KoratDbContext, IServiceProvider, ReviewClock, MemberBindingKey, Guid, Func<Task>, Task> run) =>
+        Func<KoratDbContext, IServiceProvider, ReviewClock, MemberBindingKey, Guid, Func<Task>, Task> run,
+        SessionId? expectedClosed = null) =>
         WithFreshDatabaseAsync(async connection =>
         {
             var clock = new ReviewClock();
@@ -339,6 +340,6 @@ public sealed partial class OrganizationPublicationWebTests
 
             await run(db, second, clock, key, profileId, () =>
                 service.DecideRequestAsync(member, command.RequestId, command.ApprovedVersion, "withdraw", default));
-            await AssertNoLiveBindingCredentialsAsync(db);
+            await AssertNoLiveBindingCredentialsAsync(db, expectedClosed);
         });
 }

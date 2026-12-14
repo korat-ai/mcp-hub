@@ -88,5 +88,5 @@ public static class SpaceMcpConsumerIdentity
     /// uniqueness here comes from embedding the session id itself, not from the marker).
     /// </summary>
     public static ConnectionId SyntheticConnectionId(string mcpSessionId) =>
-        new("cagg-" + mcpSessionId);
+        new(ConnectionId.AggregatorPrefix + mcpSessionId);
 }

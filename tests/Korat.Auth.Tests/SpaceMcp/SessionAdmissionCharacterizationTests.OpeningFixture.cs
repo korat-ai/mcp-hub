@@ -2,6 +2,7 @@ using Korat.Cloud.Gateways.Admission;
 using Korat.Cloud.Mcp.Space;
 using Korat.Domain;
 using Korat.Domain.Entities;
+using Korat.GrainInterfaces;
 
 namespace Korat.Auth.Tests.SpaceMcp;
 
@@ -21,7 +22,8 @@ public partial class SessionAdmissionCharacterizationTests
 
     internal static async Task<AdmissionResult> AdmitApprovedServiceAsync(IMemberServicePolicy policy,
         MemberServicePin pin, ConsumerId consumer, McpServer server, string handle,
-        Func<RelaySession, Task> onOpen, CancellationToken ct = default, Func<Task>? onWake = null)
+        Func<RelaySession, Task>? onOpen = null, CancellationToken ct = default, Func<Task>? onWake = null,
+        Func<SessionId, ISessionGrain>? sessionFactory = null)
     {
         var host = new Harness(apnsConfigured: onWake is not null, memberPolicy: policy);
         if (onWake is not null)
@@ -33,6 +35,7 @@ public partial class SessionAdmissionCharacterizationTests
         }
         host.Repo.Server = server;
         host.GrainClient.AfterSessionOpenAsync = onOpen;
+        host.GrainClient.SessionFactory = sessionFactory;
         await using var routing = host.RoutingTable;
         var principal = new ConsumerPrincipal(consumer, server.SpaceId, SpaceMcpConsumerIdentity.SyntheticConnectionId(handle),
             SessionAdmission.AggregatorSentinelNodeId, null, ConsumerBindPolicy.ServerMinted)

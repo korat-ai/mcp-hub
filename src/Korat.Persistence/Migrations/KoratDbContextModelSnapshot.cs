@@ -1199,6 +1199,20 @@ namespace Korat.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Korat.Persistence.MemberSessionReceipt", b =>
+                {
+                    b.Property<string>("SessionId")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<bool>("Sealed")
+                        .HasColumnType("boolean");
+
+                    b.HasKey("SessionId");
+
+                    b.ToTable("MemberSessionReceipts", (string)null);
+                });
+
             modelBuilder.Entity("Korat.Persistence.NodeRecord", b =>
                 {
                     b.Property<string>("Id")
@@ -2144,6 +2158,15 @@ namespace Korat.Persistence.Migrations
                     b.HasOne("Korat.Persistence.MemberInvalidationSchedule", null)
                         .WithMany()
                         .HasForeignKey("OrganizationId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Korat.Persistence.MemberSessionReceipt", b =>
+                {
+                    b.HasOne("Korat.Persistence.MemberBackendIntent", null)
+                        .WithOne()
+                        .HasForeignKey("Korat.Persistence.MemberSessionReceipt", "SessionId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });

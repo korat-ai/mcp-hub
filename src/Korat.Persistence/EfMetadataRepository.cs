@@ -5,7 +5,8 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Korat.Persistence;
 
-public sealed class EfMetadataRepository(IDbContextFactory<KoratDbContext> dbContextFactory) : IMetadataRepository
+public sealed partial class EfMetadataRepository(IDbContextFactory<KoratDbContext> dbContextFactory,
+    IMemberSessionAuthority? memberSessions = null) : IMetadataRepository, ISessionStateStore
 {
     public async Task EnsureCreatedAsync(CancellationToken cancellationToken = default)
     {
@@ -439,13 +440,21 @@ public sealed class EfMetadataRepository(IDbContextFactory<KoratDbContext> dbCon
     public async Task UpsertSessionAsync(RelaySession session, CancellationToken cancellationToken = default)
     {
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+        // Legacy callers cannot replace an employee row or reuse a reservation.
+        await using var tx = db.Database.IsRelational()
+            ? await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken) : null;
         var record = EntityMapping.ToRecord(session);
         var existing = await db.Sessions.FindAsync([record.Id], cancellationToken);
+        if (await IsMemberAddressAsync(db, record.Id, record.GrantId, cancellationToken) ||
+            existing != null && existing.GrantId != record.GrantId &&
+            await db.Grants.AnyAsync(g => g.Id == existing.GrantId && g.MemberActivationId != null, cancellationToken))
+            throw new InvalidOperationException("Employee sessions require a confirmed reservation.");
         if (existing is null)
             db.Sessions.Add(record);
         else
             db.Entry(existing).CurrentValues.SetValues(record);
         await db.SaveChangesAsync(cancellationToken);
+        if (tx != null) await tx.CommitAsync(cancellationToken);
     }
 
     public async Task<RelaySession?> GetSessionAsync(SessionId id, CancellationToken cancellationToken = default)

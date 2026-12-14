@@ -257,6 +257,32 @@ Downgrade takes exclusive locks on both tables and refuses to drop them
 if either has any rows. Restore application compatibility before resuming
 traffic. Never clear recorded attempts to force a downgrade.
 
+## Session decisions
+
+After the opening attempts migration, apply
+[AddMemberSessionReceipts](../../src/Korat.Persistence/Migrations/20261214213104_AddMemberSessionReceipts.cs)
+with member traffic still disabled. All receivers must understand the
+new storage contract. Do not mix old and new writers for employee traffic.
+Verify the foreign key and both triggers. The table starts empty. No
+legacy record is inferred to have a confirmed open or close.
+
+- A receipt with `Sealed = false` records acceptance by the metadata
+  receiver. A sealed ID cannot be opened again. A close can arrive before
+  any active session is saved. Neither outcome proves remote shutdown.
+- With the same disposable PostgreSQL configuration and zero-skip
+  requirement as above, repeat the storage suite and run the
+  [receiver scenarios](../architecture/member-opening.md#decide-at-the-metadata-receiver).
+  Cover both commit orders, acknowledgement loss, the ordinary owner and
+  node routes, and the clock crossing the deadline during commit.
+- Drain writers to roll back. Keep the schema in place after use.
+  Downgrade locks the receipt table and refuses removal with any rows.
+  Never erase receipts to permit downgrade. Rehearse recovery and measure
+  additional reads, writes and lock contention before enabling admission.
+
+```sh
+dotnet test tests/Korat.Auth.Tests --filter 'FullyQualifiedName~.ServiceSessionReceiver|FullyQualifiedName~.ServiceSessionOrder|FullyQualifiedName~.SessionRoutingTableTests.|FullyQualifiedName~.SessionTerminatorTests.'
+```
+
 ## Source identity
 
 Only published and currently asserted definitions are candidates. A remote

@@ -65,6 +65,7 @@ public readonly record struct GatewayId(string Value)
 public readonly record struct ConnectionId(string Value)
 {
     public override string ToString() => Value;
+    public const string AggregatorPrefix = "cagg-";
     public static ConnectionId New() => new(Guid.NewGuid().ToString("N"));
 }
 

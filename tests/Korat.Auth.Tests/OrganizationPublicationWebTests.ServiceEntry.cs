@@ -231,7 +231,8 @@ public sealed partial class OrganizationPublicationWebTests
         }, EnableServiceEntry);
 
     private static void EnableServiceEntry(OpenIddictServerBuilder options) =>
-        options.Services.AddSingleton<IMemberServicePolicy, MemberServicePolicy>();
+        options.Services.AddSingleton<IMemberServicePolicy, MemberServicePolicy>()
+            .AddSingleton<IMemberSessionAuthority, MemberSessionAuthority>();
 
     private static async Task<SpaceMcpPrincipal> AssertMemberEntryAsync(WebApplication host,
         string access, LiveMemberBinding binding, Guid owner)
