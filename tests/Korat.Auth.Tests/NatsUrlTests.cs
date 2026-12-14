@@ -54,7 +54,7 @@ public class NatsUrlTests
     }
 
     [Fact]
-    public void EncryptedRelay_RequiresTlsAndUsesNkeyForAllEndpoints()
+    public void EncryptedRelay_RequiresTlsAndUsesUserNkeyForAllEndpoints()
     {
         using var key = KeyPair.CreatePair(PrefixByte.User);
         var seed = key.GetSeed();
@@ -92,7 +92,25 @@ public class NatsUrlTests
         var error = Assert.Throws<InvalidOperationException>(() =>
             NatsUrl.ForRelay(url, "test", key.GetSeed(), requireEncryptedBroker: true));
 
-        Assert.Equal("The encrypted relay requires tls:// NATS endpoints and an NKey seed.", error.Message);
+        Assert.Equal("The encrypted relay requires tls:// NATS endpoints without URL credentials and a user NKey seed.",
+            error.Message);
+        Assert.Null(error.InnerException);
+    }
+
+    [Theory]
+    [InlineData("tls://synthetic-user:synthetic-password@primary.example.test,tls://backup.example.test")]
+    [InlineData("tls://primary.example.test,tls://synthetic-token@backup.example.test")]
+    [InlineData("tls://primary.example.test,tls://synthetic%40id@backup.example.test")]
+    [InlineData("tls://@primary.example.test,tls://backup.example.test")]
+    public void EncryptedRelay_RejectsUrlCredentialsWithoutDisclosingThem(string url)
+    {
+        using var key = KeyPair.CreatePair(PrefixByte.User);
+
+        var error = Assert.Throws<InvalidOperationException>(() =>
+            NatsUrl.ForRelay(url, "test", key.GetSeed(), requireEncryptedBroker: true));
+
+        Assert.Equal("The encrypted relay requires tls:// NATS endpoints without URL credentials and a user NKey seed.",
+            error.Message);
         Assert.Null(error.InnerException);
     }
 
@@ -105,7 +123,8 @@ public class NatsUrlTests
         var error = Assert.Throws<InvalidOperationException>(() =>
             NatsUrl.ForRelay("tls://primary.example.test", "test", seed, requireEncryptedBroker: true));
 
-        Assert.Equal("The encrypted relay requires tls:// NATS endpoints and an NKey seed.", error.Message);
+        Assert.Equal("The encrypted relay requires tls:// NATS endpoints without URL credentials and a user NKey seed.",
+            error.Message);
     }
 
     [Theory]
@@ -116,7 +135,21 @@ public class NatsUrlTests
         var error = Assert.Throws<InvalidOperationException>(() =>
             NatsUrl.ForRelay("tls://primary.example.test", "test", seed, requireEncryptedBroker: true));
 
-        Assert.Equal("The encrypted relay requires a valid NKey seed.", error.Message);
+        Assert.Equal("The encrypted relay requires a valid user NKey seed.", error.Message);
+        Assert.Null(error.InnerException);
+    }
+
+    [Theory]
+    [InlineData(PrefixByte.Account)]
+    [InlineData(PrefixByte.Curve)]
+    public void EncryptedRelay_RejectsNonUserNkeyWithoutDisclosingIt(PrefixByte prefix)
+    {
+        using var key = KeyPair.CreatePair(prefix);
+
+        var error = Assert.Throws<InvalidOperationException>(() =>
+            NatsUrl.ForRelay("tls://primary.example.test", "test", key.GetSeed(), requireEncryptedBroker: true));
+
+        Assert.Equal("The encrypted relay requires a valid user NKey seed.", error.Message);
         Assert.Null(error.InnerException);
     }
 
@@ -140,5 +173,23 @@ public class NatsUrlTests
         Assert.Equal(TlsMode.Disable, opts.TlsOpts.Mode);
         Assert.True(string.IsNullOrEmpty(opts.AuthOpts.NKey));
         Assert.True(string.IsNullOrEmpty(opts.AuthOpts.Seed));
+    }
+
+    [Theory]
+    [InlineData(PrefixByte.Account)]
+    [InlineData(PrefixByte.Curve)]
+    public void OptionalBroker_PreservesLegacyUrlCredentialsAndNkeyMapping(PrefixByte prefix)
+    {
+        const string url = "nats://synthetic-user:synthetic-password@primary.example.test";
+        using var key = KeyPair.CreatePair(prefix);
+        var seed = key.GetSeed();
+
+        var opts = NatsUrl.ForRelay(url, "test", seed, requireEncryptedBroker: false);
+
+        Assert.NotNull(opts);
+        Assert.Equal(url, opts.Url);
+        Assert.Equal(TlsMode.Disable, opts.TlsOpts.Mode);
+        Assert.Equal(key.GetPublicKey(), opts.AuthOpts.NKey);
+        Assert.True(seed.AsSpan().SequenceEqual(opts.AuthOpts.Seed.AsSpan()));
     }
 }

@@ -33,7 +33,8 @@ public static class NatsUrl
             return string.IsNullOrWhiteSpace(url) ? null : ToOpts(url, name, nkeySeed);
         }
 
-        const string invalidConfiguration = "The encrypted relay requires tls:// NATS endpoints and an NKey seed.";
+        const string invalidConfiguration =
+            "The encrypted relay requires tls:// NATS endpoints without URL credentials and a user NKey seed.";
         if (string.IsNullOrWhiteSpace(url) || string.IsNullOrWhiteSpace(nkeySeed))
         {
             throw new InvalidOperationException(invalidConfiguration);
@@ -45,21 +46,29 @@ public static class NatsUrl
             || !Uri.TryCreate(endpoint, UriKind.Absolute, out var address)
             || !address.IsWellFormedOriginalString()
             || string.IsNullOrWhiteSpace(address.Host)
-            || address.Port == 0))
+            || address.Port == 0
+            // Keep the delimiter so an empty user-info field is also rejected.
+            || address.GetComponents(UriComponents.UserInfo | UriComponents.KeepDelimiter, UriFormat.UriEscaped).Length != 0))
         {
             throw new InvalidOperationException(invalidConfiguration);
         }
 
+        const string invalidSeed = "The encrypted relay requires a valid user NKey seed.";
         try
         {
             var opts = ToOpts(string.Join(',', endpoints), name, nkeySeed);
+            if (!KeyPair.IsValidPublicKey(PrefixByte.User, opts.AuthOpts.NKey))
+            {
+                throw new InvalidOperationException(invalidSeed);
+            }
+
             // Use the same required TLS mode for every configured server.
             return opts with { TlsOpts = opts.TlsOpts with { Mode = TlsMode.Require } };
         }
         catch (Exception ex) when (ex is NKeysException or ArgumentException or IndexOutOfRangeException)
         {
             // The decoder can throw different exceptions for malformed seeds. Report only the setting.
-            throw new InvalidOperationException("The encrypted relay requires a valid NKey seed.");
+            throw new InvalidOperationException(invalidSeed);
         }
     }
 
