@@ -1,3 +1,4 @@
+import { AccountReadPaused } from '@/account/AccountReadPaused';
 import { useRef, useState } from 'react';
 import { Link } from '@tanstack/react-router';
 import { ArrowRight, Copy, Users } from 'lucide-react';
@@ -49,21 +50,11 @@ export function OrganizationSharingSection() {
           </CardContent>
         </Card>
       )}
-      {fetchStatus === 'paused' ? <SharingReadPaused onRetry={refresh} />
+      {fetchStatus === 'paused' ? <AccountReadPaused onRetry={refresh} />
         : loading ? <p role="status" className="text-sm text-muted-foreground">{t.loading}</p>
           : error && <SharingLoadError error={error} refresh={refresh} />}
       {data && <SharingOverview key={data.accountId} overview={data} refresh={refresh} visible={showingData} />}
     </section>
-  );
-}
-
-export function SharingReadPaused({ onRetry }: { onRetry: () => Promise<unknown> }) {
-  const t = useMessages(sharingMessages);
-  return (
-    <div className="space-y-2">
-      <p role="status" className="text-sm text-muted-foreground">{t.connectionUnavailable}</p>
-      <Button type="button" variant="outline" onClick={() => void onRetry()}>{t.retryConnection}</Button>
-    </div>
   );
 }
 

@@ -1,5 +1,8 @@
+import { immediateWrite } from '@/lib/immediateWrite';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/lib/api';
+import { getLocale } from '@/i18n';
+import { runtimesMessages } from '@/i18n/runtimes';
 import { queryKeys } from '@/lib/queryKeys';
 import { toastReceipt } from '@/lib/toast';
 
@@ -19,10 +22,12 @@ interface UpdateNodeNoteArgs {
 export function useUpdateNodeNote() {
   const qc = useQueryClient();
   return useMutation({
+    ...immediateWrite,
     mutationFn: ({ nodeId, note }: UpdateNodeNoteArgs) => api.nodes.update(nodeId, { note }),
     onSuccess: (_updated, vars) => {
       qc.invalidateQueries({ queryKey: queryKeys.space.all });
-      toastReceipt('good', vars.note ? 'node note saved' : 'node note cleared', vars.displayName);
+      const t = runtimesMessages[getLocale()];
+      toastReceipt('good', vars.note ? t.noteSaved : t.noteCleared, vars.displayName);
     },
     // Mirrors useUpdateInferencePoint: the caller surfaces failures INLINE (next to the note
     // editor) via its own per-call onError — this empty handler suppresses main.tsx's global

@@ -12,6 +12,8 @@
  * instructions for a local-node-published stdio server). See McpServerCreateForm.tsx for the form.
  */
 import { createFileRoute, useNavigate } from '@tanstack/react-router';
+import { useMessages } from '@/i18n';
+import { serversMessages } from '@/i18n/servers';
 import {
   Dialog,
   DialogContent,
@@ -28,6 +30,7 @@ export const Route = createFileRoute('/servers/new')({
 export { AddHttpMcpServerModal };
 
 function AddHttpMcpServerModal() {
+  const t = useMessages(serversMessages);
   const navigate = useNavigate();
 
   function handleClose(open: boolean) {
@@ -36,9 +39,9 @@ function AddHttpMcpServerModal() {
 
   return (
     <Dialog open onOpenChange={handleClose}>
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>Add HTTP MCP server</DialogTitle>
+          <DialogTitle>{t.addHttp}</DialogTitle>
         </DialogHeader>
         <div className="mt-1">
           <McpServerCreateForm

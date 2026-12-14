@@ -17,6 +17,10 @@ export function useAccessRequest(requestId: string) {
       return data && data.status !== 'Pending' ? false : POLL_INTERVAL_MS;
     },
     refetchIntervalInBackground: false,
+    // A fresh cache entry can predate the change that sent the owner here.
+    // The page waits for this read before offering an approval.
+    refetchOnMount: 'always',
+    gcTime: 0,
     staleTime: POLL_STALE_TIME_MS,
     retry: (count, err) => err instanceof ApiError && err.status >= 500 && count < 2,
   });

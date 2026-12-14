@@ -11,6 +11,8 @@
 // passes one shared mutation instance across every row), and the
 // delete→ConfirmDialog wiring live in exactly one place.
 import { useState } from 'react';
+import { formatMessage, useMessages } from '@/i18n';
+import { serversMessages } from '@/i18n/servers';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/domain/ConfirmDialog';
 import type { ServerAvailability } from '@/lib/presence';
@@ -31,9 +33,16 @@ interface Props {
   onDeleted?: () => void;
 }
 
-export function ServerActions({
+// A confirmation belongs to one server in its current state. A route change
+// or a returning publisher must discard it even if this component is reused.
+export function ServerActions(props: Props) {
+  return <ServerActionControls key={`${props.serverId}:${props.availability}`} {...props} />;
+}
+
+function ServerActionControls({
   serverId, displayName, availability, disable, enable, deleteSrv, reconnect, onDeleted,
 }: Props) {
+  const t = useMessages(serversMessages);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
   const disablePending = disable.isPending && disable.variables?.serverId === serverId;
@@ -52,7 +61,7 @@ export function ServerActions({
           disabled={anyPending}
           onClick={() => disable.mutate({ serverId, displayName })}
         >
-          Disable
+          {t.disable}
         </Button>
       ) : availability === 'Disabled' ? (
         // Disabled → reversible: bring it back instead of forcing a delete.
@@ -62,7 +71,7 @@ export function ServerActions({
           disabled={anyPending}
           onClick={() => enable.mutate({ serverId, displayName })}
         >
-          Enable
+          {t.enable}
         </Button>
       ) : availability === 'NeedsReauth' ? (
         // Increment 2: a pending-consent or refresh-failed oauth server — Reconnect starts a
@@ -74,7 +83,7 @@ export function ServerActions({
           disabled={anyPending}
           onClick={() => reconnect.mutate({ serverId, displayName })}
         >
-          {reconnectPending ? 'Reconnecting…' : 'Reconnect'}
+          {reconnectPending ? t.reconnecting : t.reconnect}
         </Button>
       ) : (
         // Unavailable (published but node offline/not asserting): offer delete
@@ -85,16 +94,16 @@ export function ServerActions({
           disabled={anyPending}
           onClick={() => setConfirmDelete(true)}
         >
-          Delete
+          {t.delete}
         </Button>
       )}
 
       <ConfirmDialog
         open={confirmDelete}
         onOpenChange={setConfirmDelete}
-        title={`Delete "${displayName}"?`}
-        description="This permanently removes the server from the Space catalog. Any agents currently connected through it will lose access immediately."
-        confirmLabel="Delete"
+        title={formatMessage(t.deleteTitle, { name: displayName })}
+        description={t.deleteDescription}
+        confirmLabel={t.delete}
         destructive
         isPending={deleteSrv.isPending}
         onConfirm={() => {

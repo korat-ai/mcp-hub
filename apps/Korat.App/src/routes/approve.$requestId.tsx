@@ -1,3 +1,5 @@
+import { useMessages, formatMessage } from '@/i18n';
+import { accessMessages } from '@/i18n/access';
 import { createFileRoute, Link } from '@tanstack/react-router';
 import { ArrowLeft, CheckCircle2, Search, XCircle } from 'lucide-react';
 import { Card } from '@/components/ui/card';
@@ -7,6 +9,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { EmptyState } from '@/components/domain/EmptyState';
 import { ErrorState } from '@/components/domain/ErrorState';
 import { AccessRequestStatusBadge } from '@/components/domain/StatusBadges';
+import { DefinitionChangeNotice } from '@/components/domain/DefinitionChangeNotice';
 import { EntityLink } from '@/components/domain/EntityLink';
 import { useAccessRequest } from '@/hooks/useAccessRequest';
 import { useApproveRequest } from '@/hooks/useApproveRequest';
@@ -23,6 +26,7 @@ export const Route = createFileRoute('/approve/$requestId')({
 });
 
 export function ApprovePage() {
+  const t = useMessages(accessMessages);
   const { requestId } = Route.useParams();
 
   const req = useAccessRequest(requestId);
@@ -40,11 +44,13 @@ export function ApprovePage() {
       className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground w-fit"
     >
       <ArrowLeft className="size-3.5" aria-hidden="true" />
-      Overview
+      {t.overview}
     </Link>
   );
 
-  if (req.isPending) {
+  if (req.isPaused) return <ErrorState message={t.offline} onRetry={() => void req.refetch()} />;
+
+  if (req.isPending || (!req.isFetchedAfterMount && req.isFetching)) {
     return (
       <div className="max-w-2xl mx-auto space-y-4">
         {backLink}
@@ -67,8 +73,8 @@ export function ApprovePage() {
           <Card className="p-8">
             <EmptyState
               icon={Search}
-              title="Request not found"
-              hint="This access request id doesn't exist or has been purged."
+              title={t.missing}
+              hint={t.missingHint}
             />
           </Card>
         </div>
@@ -78,8 +84,7 @@ export function ApprovePage() {
       <div className="max-w-2xl mx-auto space-y-4">
         {backLink}
         <ErrorState
-          message="Could not load request"
-          detail={`GET /api/access-requests/${requestId} — ${req.error.message}`}
+          message={t.requestError}
           onRetry={() => req.refetch()}
         />
       </div>
@@ -90,6 +95,7 @@ export function ApprovePage() {
 
   if (r.status !== 'Pending') {
     const isApproved = r.status === 'Approved';
+    const outcome = { Approved: t.approved, Denied: t.denied, Canceled: t.canceled, Expired: t.expired };
     return (
       <div className="max-w-2xl mx-auto space-y-4">
         {backLink}
@@ -104,12 +110,12 @@ export function ApprovePage() {
               ? <CheckCircle2 className="size-6" aria-hidden="true" />
               : <XCircle className="size-6" aria-hidden="true" />}
           </span>
-          <h3 className="text-base font-semibold">Request was {r.status.toLowerCase()}</h3>
+          <h3 className="text-base font-semibold">{outcome[r.status] ?? t.resolved}</h3>
           <p className="font-mono text-xs text-muted-foreground">
             {r.agentNodeName} → {r.mcpServerName} · {r.id}
           </p>
           <Button variant="outline" asChild className="mt-1.5">
-            <Link to="/">Back to overview</Link>
+            <Link to="/">{t.back}</Link>
           </Button>
         </Card>
       </div>
@@ -122,14 +128,14 @@ export function ApprovePage() {
 
   const relTime = relativeFromNow(r.requestedAt, nowMs);
   // "just now" → "requester is waiting now"; otherwise "requester has been waiting N ago"
-  const waitingHint = relTime === 'just now'
-    ? 'Requester is waiting now.'
-    : `Requester has been waiting — ${relTime}.`;
+  const waitingHint = Math.round((nowMs - Date.parse(r.requestedAt)) / 1000) < 5
+    ? t.waitingNow
+    : formatMessage(t.waiting, { time: relTime });
 
   return (
     <div className="max-w-2xl mx-auto space-y-4">
       {backLink}
-      <Card className="p-8 space-y-6">
+      <Card className="p-4 sm:p-8 space-y-6 [overflow-wrap:anywhere]">
         <header className="space-y-2">
           {/* Primary heading uses friendly consumer/server names; raw client id is secondary. */}
           <h2 className="text-lg font-semibold">
@@ -144,10 +150,10 @@ export function ApprovePage() {
           </div>
         </header>
 
-        <dl className="grid grid-cols-[10rem_1fr] gap-y-2 text-sm">
-          <dt className="text-muted-foreground">Consumer</dt>
+        <dl className="grid grid-cols-1 min-[520px]:grid-cols-[10rem_minmax(0,1fr)] gap-y-2 text-sm">
+          <dt className="text-muted-foreground">{t.consumer}</dt>
           <dd>{r.agentNodeName}</dd>
-          <dt className="text-muted-foreground">Consumer id</dt>
+          <dt className="text-muted-foreground">{t.consumerId}</dt>
           {/* #117: agent id links to grants filtered by this agent */}
           <dd className="font-mono text-xs text-muted-foreground">
             <EntityLink
@@ -158,7 +164,7 @@ export function ApprovePage() {
               className="font-mono text-xs text-muted-foreground"
             />
           </dd>
-          <dt className="text-muted-foreground">Server</dt>
+          <dt className="text-muted-foreground">{t.server}</dt>
           {/* #117: server name links to grants filtered by this server */}
           <dd>
             <EntityLink
@@ -168,7 +174,7 @@ export function ApprovePage() {
               search={{ server: r.mcpServerId }}
             />
           </dd>
-          <dt className="text-muted-foreground">Publisher</dt>
+          <dt className="text-muted-foreground">{t.publisher}</dt>
           {/* #117: publisher node links to servers published by this node. Increment 1 (HTTP MCP
               direct-to-Space): publisherNodeId/-Name are null for an http_cloud server's request
               — no publisher node exists at all (Finding 16, M5 / spec §11 decision 3: disclosed,
@@ -177,9 +183,9 @@ export function ApprovePage() {
             {r.publisherNodeId === null ? (
               <Badge
                 variant="outline"
-                title="Cloud-terminated: this server has no e2e encryption — the cloud connects to it directly."
+                title={t.cloudHint}
               >
-                Cloud-terminated
+                {t.cloud}
               </Badge>
             ) : (
               <EntityLink
@@ -190,21 +196,22 @@ export function ApprovePage() {
               />
             )}
           </dd>
-          <dt className="text-muted-foreground">Requested</dt>
+          <dt className="text-muted-foreground">{t.requested}</dt>
           <dd className="font-mono">{formatTimestamp(r.requestedAt)}</dd>
-          <dt className="text-muted-foreground">Request id</dt>
+          <dt className="text-muted-foreground">{t.requestId}</dt>
           <dd className="font-mono text-xs text-muted-foreground">{r.id}</dd>
         </dl>
 
         <div className="bg-muted/40 rounded-md p-4 text-sm text-muted-foreground">
-          Allowing this request creates a permission. The consumer can call this MCP server
-          until you revoke it from{' '}
+          {t.explain}{' '}
           <Link to="/grants" className="font-mono underline hover:text-foreground">
             /app/grants
           </Link>.
         </div>
 
-        <footer className="flex justify-end gap-3">
+        {r.definitionChange && <DefinitionChangeNotice change={r.definitionChange} />}
+
+        <footer className="flex flex-wrap justify-end gap-3">
           <Button
             variant="outline"
             disabled={busy}
@@ -214,10 +221,10 @@ export function ApprovePage() {
               serverLabel: r.mcpServerName,
             })}
           >
-            Deny
+            {t.deny}
           </Button>
           <Button
-            aria-label="Allow access"
+            aria-label={t.allow}
             disabled={busy}
             onClick={() => approve.mutate({
               requestId: r.id,
@@ -225,7 +232,7 @@ export function ApprovePage() {
               serverLabel: r.mcpServerName,
             })}
           >
-            {approve.isPending ? 'Approving…' : 'Allow access'}
+            {approve.isPending ? t.approving : t.allow}
           </Button>
         </footer>
       </Card>

@@ -63,6 +63,7 @@ public static class SpaceOverviewEndpoints
             // call — so pendingAccessRequests below can tell an http_cloud server's request apart
             // from a stdio_node one without re-fetching anything.
             var serverTransports = servers.ToDictionary(s => s.Id.Value, s => s.Transport);
+            var changedServerIds = servers.Where(s => s.DefinitionChangedAt is not null).Select(s => s.Id).ToHashSet();
             var pendingOnly = pendingRequests.Where(r => r.Status == AccessRequestStatus.Pending).ToList();
             var agentNames = await FriendlyNameHelpers.ResolveAgentNamesAsync(
                 pendingOnly.Select(r => r.ConsumerId.Value).Distinct(),
@@ -170,7 +171,8 @@ public static class SpaceOverviewEndpoints
                             r.PublisherNodeId.Value,
                             r.PublisherNodeId.Value[..Math.Min(8, r.PublisherNodeId.Value.Length)]),
                     r.Status,
-                    r.RequestedAt
+                    r.RequestedAt,
+                    hasDefinitionChange = changedServerIds.Contains(r.McpServerId)
                 })
             });
         }).RequireSpaceOwner()
@@ -854,6 +856,7 @@ public static class AccessRequestEndpoints
             SpaceResolver spaceResolver,
             CancellationToken ct) =>
         {
+            ctx.Response.Headers.CacheControl = "private, no-store";
             var userId = (UserId)ctx.Items[KoratHttpContextItems.UserIdKey]!;
             var spaceId = await spaceResolver.ResolveDefaultSpaceIdAsync(userId, ct);
             if (spaceId is null)
@@ -911,17 +914,8 @@ public static class AccessRequestEndpoints
                 // changed). Non-null means the owner is being asked about a server whose launch
                 // definition moved after a previous approval — the case that must never be a
                 // one-click yes.
-                definitionChange = listServerDefinitions.TryGetValue(r.McpServerId.Value, out var listReqServer)
-                    && listReqServer.DefinitionChangedAt is not null
-                    ? new
-                    {
-                        changedAt = listReqServer.DefinitionChangedAt,
-                        previousCommand = listReqServer.PreviousLaunchCommand,
-                        previousArguments = listReqServer.PreviousLaunchArguments,
-                        currentCommand = listReqServer.LaunchCommand,
-                        currentArguments = listReqServer.LaunchArguments,
-                    }
-                    : null
+                definitionChange = ProjectDefinitionChange(
+                    r.Status, listServerDefinitions.GetValueOrDefault(r.McpServerId.Value))
             }));
         }).RequireSpaceOwner()
           .RequireRateLimiting(RateLimiterRegistration.OwnerManagementPolicy);
@@ -933,6 +927,7 @@ public static class AccessRequestEndpoints
             SpaceResolver spaceResolver,
             CancellationToken ct) =>
         {
+            ctx.Response.Headers.CacheControl = "private, no-store";
             var userId = (UserId)ctx.Items[KoratHttpContextItems.UserIdKey]!;
             var spaceId = await spaceResolver.ResolveDefaultSpaceIdAsync(userId, ct);
             if (spaceId is null)
@@ -976,7 +971,8 @@ public static class AccessRequestEndpoints
                     ? null : request.PublisherNodeId.Value,
                 publisherNodeName = server is not null && Korat.Domain.McpServerTransports.IsHttpCloud(server.Transport)
                     ? null : (publisherNode?.DisplayName ?? request.PublisherNodeId.Value),
-                requestedAt = request.RequestedAt
+                requestedAt = request.RequestedAt,
+                definitionChange = ProjectDefinitionChange(request.Status, server)
             });
         }).RequireSpaceOwner()
           .RequireRateLimiting(RateLimiterRegistration.OwnerManagementPolicy);
@@ -1074,6 +1070,26 @@ public static class AccessRequestEndpoints
         }).RequireSpaceOwner()
           .RequireRateLimiting(RateLimiterRegistration.OwnerManagementPolicy);
     }
+
+    private static DefinitionChange? ProjectDefinitionChange(AccessRequestStatus status, Domain.Entities.McpServer? server)
+    {
+        if (status != AccessRequestStatus.Pending || server?.DefinitionChangedAt is not { } changedAt)
+            return null;
+
+        return new DefinitionChange(
+            changedAt,
+            server.PreviousLaunchCommand,
+            server.PreviousLaunchArguments,
+            server.LaunchCommand,
+            server.LaunchArguments);
+    }
+
+    private sealed record DefinitionChange(
+        DateTimeOffset ChangedAt,
+        string? PreviousCommand,
+        string? PreviousArguments,
+        string CurrentCommand,
+        string CurrentArguments);
 }
 
 public static class GrantEndpoints

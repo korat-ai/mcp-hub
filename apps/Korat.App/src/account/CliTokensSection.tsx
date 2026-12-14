@@ -1,8 +1,10 @@
 /**
  * CliTokensSection — card wrapper that composes CliTokenList.
  *
- * Placed at /account/cli route. No props — reads data through hooks.
+ * Placed at /account/cli route. Reads token data for the verified account.
  */
+import { useMessages } from '@/i18n';
+import { cliMessages } from '@/i18n/cli';
 import { CliTokenList } from '@/account/CliTokenList';
 import {
   Card,
@@ -11,14 +13,15 @@ import {
   CardTitle,
 } from '@/components/ui/card';
 
-export function CliTokensSection() {
+export function CliTokensSection({ accountId }: { accountId: string }) {
+  const t = useMessages(cliMessages);
   return (
     <Card>
       <CardHeader>
-        <CardTitle>CLI tokens</CardTitle>
+        <CardTitle>{t.tokens}</CardTitle>
       </CardHeader>
       <CardContent>
-        <CliTokenList />
+        <CliTokenList accountId={accountId} />
       </CardContent>
     </Card>
   );

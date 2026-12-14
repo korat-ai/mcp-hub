@@ -1,3 +1,5 @@
+import { useMessages, useLocale, formatMessage } from '@/i18n';
+import { accessMessages } from '@/i18n/access';
 import { useState } from 'react';
 import { createFileRoute } from '@tanstack/react-router';
 import { Ban, Shield } from 'lucide-react';
@@ -44,16 +46,26 @@ export const Route = createFileRoute('/grants')({
 export { GrantsPage };
 
 function GrantsPage() {
+  const t = useMessages(accessMessages);
+  const locale = useLocale();
   const grants = useGrants();
   const revoke = useRevokeGrant();
   const [target, setTarget] = useState<GrantDto | null>(null);
   const { server, agent } = Route.useSearch();
   const navigate = Route.useNavigate();
 
+  // A language change keeps the confirmation, a lost or changed target cancels it.
+  if (target && (grants.isPaused || grants.isError ||
+    !grants.data?.some(g => getIdValue(g.id) === getIdValue(target.id) && canRevoke(g.status)
+      && getIdValue(g.consumerId) === getIdValue(target.consumerId) && getIdValue(g.mcpServerId) === getIdValue(target.mcpServerId)))) {
+    setTarget(null);
+  }
+  if (grants.isPaused) return <ErrorState message={t.offline} onRetry={() => void grants.refetch()} />;
+
   if (grants.isPending) {
     return (
       <AccessSection>
-        <TableSkeleton headers={['Consumer', 'Server', 'Status', 'Granted', '']} />
+        <TableSkeleton headers={[t.consumer, t.server, t.status, t.granted, '']} />
       </AccessSection>
     );
   }
@@ -62,8 +74,7 @@ function GrantsPage() {
     return (
       <AccessSection>
         <ErrorState
-          message="Could not load permissions"
-          detail={`GET /api/grants — ${grants.error.message}`}
+          message={t.loadPermissions}
           onRetry={() => grants.refetch()}
         />
       </AccessSection>
@@ -75,8 +86,8 @@ function GrantsPage() {
       <AccessSection>
         <EmptyState
           icon={Shield}
-          title="No permissions yet"
-          hint="Permissions appear after an owner approves an access request."
+          title={t.noGrants}
+          hint={t.noGrantsHint}
         />
       </AccessSection>
     );
@@ -107,7 +118,7 @@ function GrantsPage() {
         {(server || agent) ? (
           <ActiveFilterChip
             label={chipLabel}
-            dimension={server ? 'Server' : 'Consumer'}
+            dimension={server ? t.server : t.consumer}
             onClear={() =>
               navigate({ search: () => ({ server: undefined, agent: undefined }) })
             }
@@ -116,30 +127,30 @@ function GrantsPage() {
           <span />
         )}
         <Badge variant="outline" className="font-mono text-muted-foreground">
-          {rows.length}
+          {rows.length.toLocaleString(locale)}
         </Badge>
       </div>
 
       {rows.length === 0 ? (
         <EmptyState
           icon={Shield}
-          title="No permissions match this filter"
+          title={t.noGrantResults}
           hint={
             server
-              ? `No consumer has access to ${chipLabel} yet.`
+              ? formatMessage(t.noServerGrant, { name: chipLabel })
               : agent
-                ? `No permissions held by ${chipLabel} yet.`
-                : 'Clear the filter to see all permissions.'
+                ? formatMessage(t.noAgentGrant, { name: chipLabel })
+                : t.clearGrants
           }
         />
       ) : (
         <Table>
           <TableHeader>
             <TableRow>
-              <TableHead className="eyebrow">Consumer</TableHead>
-              <TableHead className="eyebrow">Server</TableHead>
-              <TableHead className="eyebrow">Status</TableHead>
-              <TableHead className="eyebrow text-right">Granted</TableHead>
+              <TableHead className="eyebrow">{t.consumer}</TableHead>
+              <TableHead className="eyebrow">{t.server}</TableHead>
+              <TableHead className="eyebrow">{t.status}</TableHead>
+              <TableHead className="eyebrow text-right">{t.granted}</TableHead>
               <TableHead className="eyebrow text-right"> </TableHead>
             </TableRow>
           </TableHeader>
@@ -182,7 +193,7 @@ function GrantsPage() {
                         onClick={() => setTarget(g)}
                       >
                         <Ban />
-                        {revoke.isPending && revoke.variables?.grantId === grantId ? '…' : 'Revoke'}
+                        {revoke.isPending && revoke.variables?.grantId === grantId ? '…' : t.revoke}
                       </Button>
                     ) : (
                       <span className="text-muted-foreground">—</span>
@@ -198,9 +209,9 @@ function GrantsPage() {
       <ConfirmDialog
         open={target !== null}
         onOpenChange={(open) => { if (!open) setTarget(null); }}
-        title={target ? `Revoke ${targetAgentName}'s access to ${targetServerName}?` : ''}
-        description="This blocks new sessions and immediately terminates every active session using this permission."
-        confirmLabel="Revoke"
+        title={target ? formatMessage(t.revokeTitle, { agent: targetAgentName, server: targetServerName }) : ''}
+        description={t.revokeHint}
+        confirmLabel={t.revoke}
         destructive
         isPending={revoke.isPending}
         onConfirm={() => {

@@ -11,15 +11,23 @@
 import { useState } from 'react';
 import type { MeDto } from '@/types/api';
 import { useUpdateMe } from '@/account/hooks';
-import { ApiError } from '@/lib/api';
+import { useMessages } from '@/i18n';
+import { profileMessages } from '@/i18n/profile';
+import { sharingMessages } from '@/i18n/sharing';
+import { WriteOfflineError } from '@/lib/immediateWrite';
+import { apiErrorCode } from '@/lib/api';
 
 interface Props {
   me: MeDto;
 }
 
+type DisplayNameError = 'blankName' | 'invalidName' | 'saveError' | 'offline';
+
 export function DisplayNameForm({ me }: Props) {
+  const t = useMessages(profileMessages);
+  const { connectionUnavailable } = useMessages(sharingMessages);
   const [value, setValue] = useState(me.displayName ?? '');
-  const [localError, setLocalError] = useState<string | null>(null);
+  const [localError, setLocalError] = useState<DisplayNameError | null>(null);
   const [success, setSuccess] = useState(false);
 
   const update = useUpdateMe();
@@ -31,7 +39,7 @@ export function DisplayNameForm({ me }: Props) {
 
     const trimmed = value.trim();
     if (!trimmed) {
-      setLocalError('Display name cannot be blank.');
+      setLocalError('blankName');
       return;
     }
 
@@ -40,23 +48,23 @@ export function DisplayNameForm({ me }: Props) {
       {
         onSuccess: () => setSuccess(true),
         onError: (err) => {
-          setLocalError(
-            err instanceof ApiError ? err.message : 'Something went wrong. Please try again.',
-          );
+          if (err instanceof WriteOfflineError) {
+            setLocalError('offline');
+          } else {
+            setLocalError(apiErrorCode(err, 400) === 'display-name-invalid' ? 'invalidName' : 'saveError');
+          }
         },
       },
     );
   }
 
-  const errorMessage = localError ?? (update.isError
-    ? (update.error instanceof ApiError ? update.error.message : 'Something went wrong.')
-    : null);
+  const errorMessage = localError === 'offline' ? connectionUnavailable : localError && t[localError];
 
   return (
     <form onSubmit={handleSubmit} className="space-y-3">
       <div className="space-y-1.5">
         <label htmlFor="display-name" className="block text-sm font-medium">
-          Display name
+          {t.displayName}
         </label>
         <input
           id="display-name"
@@ -82,7 +90,7 @@ export function DisplayNameForm({ me }: Props) {
         )}
         {success && !errorMessage && (
           <p className="text-xs text-green-600 dark:text-green-400">
-            Display name updated.
+            {t.saved}
           </p>
         )}
       </div>
@@ -90,9 +98,9 @@ export function DisplayNameForm({ me }: Props) {
         type="submit"
         disabled={update.isPending}
         className="inline-flex items-center rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50 transition-colors"
-        aria-label="Save"
+        aria-label={t.save}
       >
-        {update.isPending ? 'Saving...' : 'Save'}
+        {update.isPending ? t.saving : t.save}
       </button>
     </form>
   );

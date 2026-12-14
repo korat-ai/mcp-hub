@@ -103,6 +103,8 @@ export interface DefinitionChangeDto {
 }
 
 export interface AccessRequestSummaryDto {
+  /** The Space overview signals a change without exposing launch arguments. */
+  hasDefinitionChange?: boolean;
   id: IdValue;
   consumerId: IdValue;
   /** 028: resolved display name; falls back to short id when unavailable. */
@@ -153,6 +155,8 @@ export interface SpaceDto {
 // Web/Endpoints.cs. The API adapter maps agentClientId to consumerId.
 
 export interface AccessRequestDto {
+  /** Returned only for a pending request whose server definition changed. */
+  definitionChange?: DefinitionChangeDto | null;
   id: string;
   status: AccessRequestStatus;
   consumerId: string;
@@ -336,8 +340,7 @@ export interface MeDto {
   primaryEmail: string;
   /**
    * OAuth providers linked to this account.
-   * The current backend does not project this field yet — treat as optional so
-   * callers handle undefined defensively rather than crashing at `.length`.
+   * Optional for compatibility with earlier responses that omitted providers.
    */
   providers?: ProviderLinkDto[];
   /** Non-null when there is an outstanding unconfirmed email-change request. */

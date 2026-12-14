@@ -1,3 +1,5 @@
+import { useMessages } from '@/i18n';
+import { accessMessages } from '@/i18n/access';
 import { AlertCircle } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 
@@ -8,6 +10,7 @@ interface Props {
 }
 
 export function ErrorState({ message, detail, onRetry }: Props) {
+  const t = useMessages(accessMessages);
   return (
     <div className="flex flex-col items-center justify-center text-center py-16 gap-3" role="alert">
       <div className="size-12 rounded-full bg-destructive/15 flex items-center justify-center text-destructive">
@@ -17,7 +20,7 @@ export function ErrorState({ message, detail, onRetry }: Props) {
       {detail && <p className="text-xs font-mono text-muted-foreground">{detail}</p>}
       {onRetry && (
         <Button variant="outline" size="sm" onClick={onRetry} className="mt-2">
-          Retry
+          {t.retry}
         </Button>
       )}
     </div>

@@ -1,3 +1,5 @@
+import { useMessages, formatMessage } from '@/i18n';
+import { accessMessages } from '@/i18n/access';
 import { useState } from 'react';
 import { createFileRoute } from '@tanstack/react-router';
 import { Plug } from 'lucide-react';
@@ -24,14 +26,22 @@ export const Route = createFileRoute('/connected-apps')({
 export { ConnectedAppsPage };
 
 function ConnectedAppsPage() {
+  const t = useMessages(accessMessages);
   const consents = useOAuthConsents();
   const revoke = useRevokeOAuthConsent();
   const [target, setTarget] = useState<OAuthConsentDto | null>(null);
 
+  // A language change keeps the confirmation, a lost or changed target cancels it.
+  if (target && (consents.isPaused || consents.isError ||
+    !consents.data?.some(c => c.id === target.id && c.clientId === target.clientId && c.spaceId === target.spaceId))) {
+    setTarget(null);
+  }
+  if (consents.isPaused) return <ErrorState message={t.offline} onRetry={() => void consents.refetch()} />;
+
   if (consents.isPending) {
     return (
       <AccessSection>
-        <TableSkeleton headers={['Client', 'Space', 'Connected', '']} />
+        <TableSkeleton headers={[t.client, t.space, t.connected, '']} />
       </AccessSection>
     );
   }
@@ -40,8 +50,7 @@ function ConnectedAppsPage() {
     return (
       <AccessSection>
         <ErrorState
-          message="Could not load connected apps"
-          detail={`GET /api/oauth/consents — ${consents.error.message}`}
+          message={t.loadApps}
           onRetry={() => consents.refetch()}
         />
       </AccessSection>
@@ -53,8 +62,8 @@ function ConnectedAppsPage() {
       <AccessSection>
         <EmptyState
           icon={Plug}
-          title="No connected apps"
-          hint="MCP clients you authorize via OAuth appear here; revoking one immediately cuts its access and closes its sessions."
+          title={t.noApps}
+          hint={t.noAppsHint}
         />
       </AccessSection>
     );
@@ -67,9 +76,9 @@ function ConnectedAppsPage() {
       <Table>
         <TableHeader>
           <TableRow>
-            <TableHead className="eyebrow">Client</TableHead>
-            <TableHead className="eyebrow">Space</TableHead>
-            <TableHead className="eyebrow text-right">Connected</TableHead>
+            <TableHead className="eyebrow">{t.client}</TableHead>
+            <TableHead className="eyebrow">{t.space}</TableHead>
+            <TableHead className="eyebrow text-right">{t.connected}</TableHead>
             <TableHead className="eyebrow text-right"> </TableHead>
           </TableRow>
         </TableHeader>
@@ -91,7 +100,7 @@ function ConnectedAppsPage() {
                   disabled={revoke.isPending && revoke.variables?.consentId === c.id}
                   onClick={() => setTarget(c)}
                 >
-                  {revoke.isPending && revoke.variables?.consentId === c.id ? '…' : 'Revoke'}
+                  {revoke.isPending && revoke.variables?.consentId === c.id ? '…' : t.revoke}
                 </Button>
               </TableCell>
             </TableRow>
@@ -102,9 +111,9 @@ function ConnectedAppsPage() {
       <ConfirmDialog
         open={target !== null}
         onOpenChange={(open) => { if (!open) setTarget(null); }}
-        title="Revoke access?"
-        description={`${targetLabel} will immediately lose access to this Space's MCP tools, and its open sessions will be closed.`}
-        confirmLabel="Revoke access"
+        title={t.revokeApp}
+        description={formatMessage(t.revokeAppHint, { name: targetLabel })}
+        confirmLabel={t.revokeAccess}
         destructive
         isPending={revoke.isPending}
         onConfirm={() => {

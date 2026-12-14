@@ -27,9 +27,11 @@ export const queryKeys = {
   auth: {
     me:       () => ['auth', 'me'] as const,
     sessions: () => ['auth', 'sessions'] as const,
+    sessionsFor: (accountId: string) => [...queryKeys.auth.sessions(), accountId] as const,
   },
   cli: {
     tokens: () => ['cli', 'tokens'] as const,
+    tokensFor: (accountId: string) => [...queryKeys.cli.tokens(), accountId] as const,
   },
   inference: {
     all: ['inference'] as const,

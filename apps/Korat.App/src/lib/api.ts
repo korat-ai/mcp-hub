@@ -43,6 +43,28 @@ export class ApiError extends Error {
   }
 }
 
+export function apiErrorCode(error: unknown, status: number): unknown {
+  if (!(error instanceof ApiError) || error.status !== status) return undefined;
+  try {
+    return (JSON.parse(error.body) as { error?: unknown } | null)?.error;
+  } catch {
+    return undefined;
+  }
+}
+
+type AccountEmailResponse = { email: string } | { primaryEmail: string };
+type ProfileResponse = Omit<MeDto, 'primaryEmail'> & AccountEmailResponse;
+
+// The account endpoints send `email`. Preserve compatibility with `primaryEmail`
+// payloads and keep the same client-side field for existing callers.
+function accountEmail(response: AccountEmailResponse): string {
+  return 'email' in response ? response.email : response.primaryEmail;
+}
+
+function normalizeProfile(profile: ProfileResponse): MeDto {
+  return { ...profile, primaryEmail: accountEmail(profile) };
+}
+
 /**
  * Unwrap a strongly-typed Id struct serialized by ASP.NET as { value: string }.
  * Mutation endpoints accept a plain string in the URL; callers should pass
@@ -177,8 +199,9 @@ export const api = {
       .map(normalizeConsumerId<SessionDto>),
   },
   auth: {
-    me: () => request<MeDto>('/api/auth/me'),
-    updateMe: (body: { displayName: string }) => request<MeDto>('/api/auth/me', { method: 'PUT', json: body }),
+    me: () => request<ProfileResponse>('/api/auth/me').then(normalizeProfile),
+    updateMe: (body: { displayName: string }) =>
+      request<ProfileResponse>('/api/auth/me', { method: 'PUT', json: body }).then(normalizeProfile),
     sessions: {
       list: () => request<Array<{ id: string; userAgent: string | null; createdFromIp: string | null; createdAt: string; lastUsedAt: string; expiresAt: string; current: boolean }>>('/api/auth/sessions'),
       revoke: (id: string) => request<void>(`/api/auth/sessions/${id}/revoke`, { method: 'POST' }),
@@ -187,8 +210,10 @@ export const api = {
     email: {
       change: (body: { newEmail: string }) =>
         request<void>('/api/auth/email/change', { method: 'POST', json: body }),
-      confirm: (body: { token: string }) =>
-        request<{ primaryEmail: string }>('/api/auth/email/change/confirm', { method: 'POST', json: body }),
+      confirm: async (body: { token: string }) => {
+        const result = await request<AccountEmailResponse | undefined>('/api/auth/email/change/confirm', { method: 'POST', json: body });
+        return result && { primaryEmail: accountEmail(result) };
+      },
     },
     signout: () => request<void>('/api/auth/signout', { method: 'POST' }),
     requestMagicLink: (email: string) =>

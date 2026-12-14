@@ -6,6 +6,8 @@
  * the connect-provider OAuth flow (spec 027): a top-level navigation to
  * /signin/{provider}?link=1, which links the proven identity to the current account.
  */
+import { formatMessage, useMessages } from '@/i18n';
+import { profileMessages } from '@/i18n/profile';
 import type { ProviderLinkDto } from '@/types/api';
 
 interface Props {
@@ -35,6 +37,7 @@ function connectHref(provider: string): string {
 }
 
 export function ConnectedProviders({ providers }: Props) {
+  const t = useMessages(profileMessages);
   const list = providers ?? [];
   const linked = new Set(list.map((p) => p.provider.toLowerCase()));
   const connectable = SUPPORTED_PROVIDERS.filter((p) => !linked.has(p));
@@ -42,7 +45,7 @@ export function ConnectedProviders({ providers }: Props) {
   return (
     <div className="flex flex-col gap-3">
       {list.length === 0 ? (
-        <p className="text-sm text-muted-foreground">No connected providers yet.</p>
+        <p className="text-sm text-muted-foreground">{t.noProviders}</p>
       ) : (
         <div className="flex flex-wrap gap-2">
           {list.map((p) => (
@@ -64,7 +67,7 @@ export function ConnectedProviders({ providers }: Props) {
               href={connectHref(p)}
               className="inline-flex items-center rounded-md border border-border bg-background px-3 py-1.5 text-sm font-medium text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
-              Connect {providerLabel(p)}
+              {formatMessage(t.connect, { provider: providerLabel(p) })}
             </a>
           ))}
         </div>
