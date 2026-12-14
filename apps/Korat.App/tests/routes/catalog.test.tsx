@@ -1,4 +1,4 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRouter, RouterProvider } from '@tanstack/react-router';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -258,6 +258,47 @@ describe('MCP Catalog', () => {
     expect(screen.queryByText(ownName)).toBeNull();
     expect(screen.queryByText(endpoint)).toBeNull();
     expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it.each(['catalog', 'account'])('hides cached results when an offline %s refresh pauses', async (source) => {
+    server.use(http.get(path, () => HttpResponse.json(fullCatalog())));
+    const { user, client } = renderCatalog();
+    const shared = within(await screen.findByRole('region', { name: 'Shared with you' }));
+    await user.click(shared.getByRole('button', { name: /Release Rollback.*Listing only/ }));
+    try {
+      act(() => onlineManager.setOnline(false));
+      if (source === 'catalog') {
+        await user.click(screen.getByRole('button', { name: 'Refresh catalog' }));
+      } else {
+        await act(async () => { await client.invalidateQueries({ queryKey: queryKeys.auth.me() }); });
+      }
+      expect(await screen.findByText('You are offline. Reconnect and refresh the catalog.')).toBeVisible();
+      expect(screen.queryAllByText(ownName)).toHaveLength(0);
+      expect(screen.queryByRole('region', { name: 'Service details' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Space connection instructions' })).toBeNull();
+    } finally {
+      act(() => onlineManager.setOnline(true));
+    }
+    expect(await screen.findByRole('region', { name: 'Shared with you' })).toBeVisible();
+  });
+
+  it('does not replace a withdrawn selection with setup for a personal namesake', async () => {
+    const data = fullCatalog();
+    server.use(http.get(path, () => HttpResponse.json(data)));
+    const { user } = renderCatalog();
+    const search = await screen.findByRole('searchbox', { name: 'Search services' });
+    await user.type(search, 'Rollback');
+    const shared = within(screen.getByRole('region', { name: 'Shared with you' }));
+    await user.click(shared.getByRole('button', { name: /Release Rollback.*Listing only/ }));
+    expect(screen.queryByRole('button', { name: 'Space connection instructions' })).toBeNull();
+    data.shared.services = [];
+    await user.click(screen.getByRole('button', { name: 'Refresh catalog' }));
+    expect(await screen.findByText('No service selected')).toBeInTheDocument();
+    expect(screen.getByRole('searchbox', { name: 'Search services' })).toHaveValue('Rollback');
+    expect(screen.queryByRole('region', { name: 'Service details' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Space connection instructions' })).toBeNull();
+    await user.click(screen.getByRole('button', { name: /Release Rollback.*Space setup/ }));
+    expect(screen.getByRole('button', { name: 'Space connection instructions' })).toBeVisible();
   });
 
   it('removes the withdrawn listing from results and inspector after refreshing', async () => {

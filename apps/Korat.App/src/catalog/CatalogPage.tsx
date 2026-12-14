@@ -20,10 +20,10 @@ export function CatalogPage() {
 
   return (
     <section aria-labelledby="catalog-heading" className="min-w-0 space-y-5">
-      {accountId ? <CatalogForAccount key={accountId} accountId={accountId} checkingAccount={me.isFetching} /> : (
+      {accountId && !me.isPaused ? <CatalogForAccount key={accountId} accountId={accountId} checkingAccount={me.isFetching} /> : (
         <>
           <CatalogHeader refreshing={me.isFetching} onRefresh={() => { void me.refetch(); }} />
-          {me.isPending ? <CatalogLoading /> : <CatalogLoadError error={me.error} />}
+          {me.isPaused ? <CatalogOffline /> : me.isPending ? <CatalogLoading /> : <CatalogLoadError error={me.error} />}
         </>
       )}
     </section>
@@ -42,6 +42,10 @@ function CatalogHeader({ refreshing, onRefresh }: { refreshing: boolean; onRefre
       </Button>
     </header>
   );
+}
+
+function CatalogOffline() {
+  return <p role="alert" className="text-sm text-muted-foreground">You are offline. Reconnect and refresh the catalog.</p>;
 }
 
 function CatalogLoading({ refreshing = false }: { refreshing?: boolean }) {
@@ -92,14 +96,15 @@ function CatalogForAccount({ accountId, checkingAccount }: { accountId: string; 
   const rowRef = useRef<HTMLButtonElement>(null);
   const setupTriggerRef = useRef<HTMLButtonElement>(null);
   const refreshing = query.isFetching || checkingAccount;
-  const data = !refreshing && query.isSuccess && query.isFetchedAfterMount ? query.data : undefined;
+  const data = !refreshing && !query.isPaused && query.isSuccess && query.isFetchedAfterMount ? query.data : undefined;
   const entries = data ? catalogEntries(data) : [];
   const terms = search.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
   const matches = entries.filter(({ name, spaceName }) => {
     const text = `${name} ${spaceName}`.toLocaleLowerCase();
     return terms.every((term) => text.includes(term));
   });
-  const selectedEntry = matches.find(({ key }) => key === selected) ?? matches[0];
+  // Never replace an explicit choice with another service after a filter change or withdrawal.
+  const selectedEntry = selected === undefined ? matches[0] : matches.find(({ key }) => key === selected);
   const showingMobileDetail = mobileOpen && selectedEntry?.key === selected;
   const setupEntry = setup?.loadedAt === query.dataUpdatedAt
     ? entries.find((entry) => entry.key === setup.key && entry.kind === 'setup')
@@ -151,7 +156,7 @@ function CatalogForAccount({ accountId, checkingAccount }: { accountId: string; 
         setSetup(undefined);
         void query.refetch();
       }} />
-      {refreshing || (!data && !query.error) ? <CatalogLoading refreshing={query.isFetchedAfterMount} /> : (
+      {query.isPaused ? <CatalogOffline /> : refreshing || (!data && !query.error) ? <CatalogLoading refreshing={query.isFetchedAfterMount} /> : (
         query.error ? <CatalogLoadError error={query.error} /> : data && (
           <div className={COLUMN_LAYOUT}>
             <section aria-label="Catalog results" className={cn('min-w-0 space-y-4', showingMobileDetail && 'hidden min-[1024px]:block')}>
