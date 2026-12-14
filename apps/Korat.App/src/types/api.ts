@@ -253,6 +253,13 @@ export interface SharedServiceSummary {
   mode: SharedServiceMode;
 }
 
+export interface SharedServiceListing extends SharedServiceSummary {
+  accountId: string;
+  organizationName: string;
+  revision: string;
+  approvedAt: string;
+}
+
 export interface CatalogService {
   id: string;
   name: string;

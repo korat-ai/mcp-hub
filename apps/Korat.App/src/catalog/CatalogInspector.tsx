@@ -1,4 +1,4 @@
-import type { Ref } from 'react';
+import type { ReactNode, Ref } from 'react';
 import { Link } from '@tanstack/react-router';
 import { ArrowLeft, ArrowRight, Box, Globe2, LaptopMinimal } from 'lucide-react';
 import { AgentConnectSteps } from '@/components/domain/AgentConnectSteps';
@@ -7,8 +7,11 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { formatMessage, useMessages } from '@/i18n';
 import { catalogMessages } from '@/i18n/catalog';
+import { ApiError } from '@/lib/api';
 import { spaceMcpEndpoint } from '@/lib/spaceMcpEndpoint';
+import { formatTimestamp } from '@/lib/time';
 import { cn } from '@/lib/utils';
+import type { SharedServiceListing } from '@/types/api';
 import type { CatalogEntry } from './catalog';
 
 const MODE_ICON = { http: Globe2, local: LaptopMinimal };
@@ -16,10 +19,11 @@ const STATUS = { setup: 'setupStatus', offline: 'offlineStatus', listing: 'listi
 
 type SetupEntry = Extract<CatalogEntry, { kind: 'setup' }>;
 
-export function CatalogServiceRow({ entry, selected, onSelect }: {
+export function CatalogServiceRow({ entry, selected, buttonRef, onSelect }: {
   entry: CatalogEntry;
   selected: boolean;
-  onSelect: (button: HTMLButtonElement) => void;
+  buttonRef?: Ref<HTMLButtonElement>;
+  onSelect: () => void;
 }) {
   const t = useMessages(catalogMessages);
   const Icon = MODE_ICON[entry.mode];
@@ -27,6 +31,7 @@ export function CatalogServiceRow({ entry, selected, onSelect }: {
   return (
     <li className="min-w-0">
       <button
+        ref={buttonRef}
         type="button"
         aria-label={formatMessage(t.rowLabel, { name: entry.name, space: entry.spaceName, status: t[STATUS[entry.kind]] })}
         aria-pressed={selected}
@@ -34,7 +39,7 @@ export function CatalogServiceRow({ entry, selected, onSelect }: {
           'flex min-h-16 w-full cursor-pointer items-center gap-3 border-l-2 px-3 py-2.5 text-left outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:px-4',
           selected ? 'border-primary bg-primary/10' : 'border-transparent hover:bg-muted/70',
         )}
-        onClick={(event) => onSelect(event.currentTarget)}
+        onClick={onSelect}
       >
         <span className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-border bg-card text-muted-foreground">
           <Icon className="size-4" aria-hidden="true" />
@@ -49,73 +54,145 @@ export function CatalogServiceRow({ entry, selected, onSelect }: {
   );
 }
 
-export function CatalogInspector({ entry, mobileOpen, headingRef, onBack, onSetup }: {
-  entry: CatalogEntry;
+interface InspectorNavigation {
   mobileOpen: boolean;
   headingRef: Ref<HTMLHeadingElement>;
   onBack: () => void;
-  onSetup: (button: HTMLButtonElement, entry: SetupEntry) => void;
-}) {
-  const t = useMessages(catalogMessages);
-  const Icon = MODE_ICON[entry.mode];
+}
 
+function InspectorFrame({ mobileOpen, onBack, children }: Omit<InspectorNavigation, 'headingRef'> & { children: ReactNode }) {
+  const t = useMessages(catalogMessages);
   return (
     <section aria-label={t.details} className={cn('min-w-0 min-[1024px]:block', mobileOpen ? 'block' : 'hidden')}>
       <Button type="button" variant="ghost" className="-ml-2 mb-3 min-h-11 min-[1024px]:hidden" onClick={onBack}>
         <ArrowLeft aria-hidden="true" /> {t.backToResults}
       </Button>
       <div className="overflow-hidden rounded-xl border border-border bg-card shadow-sm">
-        <div className={cn(
-          'flex min-h-20 items-center justify-between gap-4 border-b border-border px-4 sm:px-5',
-          entry.kind === 'setup' ? 'bg-primary/12' : 'bg-muted/65',
-        )}>
+        {children}
+      </div>
+    </section>
+  );
+}
+
+export function CatalogInspector({ entry, mobileOpen, headingRef, onBack, onSetup }: InspectorNavigation & {
+  entry: Exclude<CatalogEntry, { kind: 'listing' }>;
+  onSetup: (button: HTMLButtonElement, entry: SetupEntry) => void;
+}) {
+  const t = useMessages(catalogMessages);
+  const Icon = MODE_ICON[entry.mode];
+
+  return (
+    <InspectorFrame mobileOpen={mobileOpen} onBack={onBack}>
+      <div className={cn(
+        'flex min-h-20 items-center justify-between gap-4 border-b border-border px-4 sm:px-5',
+        entry.kind === 'setup' ? 'bg-primary/12' : 'bg-muted/65',
+      )}>
+        <span className="flex size-10 shrink-0 items-center justify-center rounded-lg border border-border bg-card">
+          <Icon className="size-5" aria-hidden="true" />
+        </span>
+        <span className="text-xs font-medium text-foreground">{entry.mode === 'http' ? t.remoteHttp : t.localRuntime}</span>
+      </div>
+      <div className="min-w-0 space-y-4 p-4 sm:p-5">
+        <div className="space-y-2">
+          <Badge variant="outline" className={entry.kind === 'setup' ? 'border-primary/35 bg-primary/10' : 'bg-muted/40'}>
+            {t[STATUS[entry.kind]]}
+          </Badge>
+          <h3 ref={headingRef} tabIndex={-1} className="text-xl font-semibold tracking-tight outline-none wrap-anywhere">
+            {entry.name}
+          </h3>
+        </div>
+        <dl className="grid grid-cols-[minmax(4rem,1fr)_2fr] gap-x-4 border-y border-border py-2.5 text-sm">
+          <dt className="text-muted-foreground">{t.space}</dt>
+          <dd className="min-w-0 font-medium wrap-anywhere">{entry.spaceName}</dd>
+        </dl>
+        {entry.kind === 'setup' && (
+          <div className="space-y-3">
+            <p className="text-sm text-muted-foreground">
+              {t.ownerSetupDescription}
+            </p>
+            <Button type="button" className="min-h-11 h-auto whitespace-normal bg-foreground px-3 py-2 text-background hover:bg-foreground/85"
+              onClick={(event) => onSetup(event.currentTarget, entry)}>
+              {t.ownerSetupButton} <ArrowRight aria-hidden="true" />
+            </Button>
+          </div>
+        )}
+        {entry.kind === 'offline' && (
+          <div className="space-y-3">
+            <p className="text-sm text-muted-foreground">
+              {t.offlineDescription}
+            </p>
+            <Button asChild variant="outline" className="min-h-11">
+              <Link to="/servers/$serverId" params={{ serverId: entry.serverId }}>{t.serverDetails} <ArrowRight aria-hidden="true" /></Link>
+            </Button>
+          </div>
+        )}
+      </div>
+    </InspectorFrame>
+  );
+}
+
+export function CatalogSharedInspector({ mobileOpen, headingRef, onBack, data, error, onRetry, onRefreshResults }: InspectorNavigation & {
+  data: SharedServiceListing | undefined;
+  error: Error | null;
+  onRetry: () => void;
+  onRefreshResults: () => void;
+}) {
+  const t = useMessages(catalogMessages);
+  const status = error instanceof ApiError ? error.status : undefined;
+  const signIn = status === 401 || status === 403;
+  const isLocal = data?.mode === 'localProfile';
+  const Icon = isLocal ? LaptopMinimal : Globe2;
+
+  return (
+    <InspectorFrame mobileOpen={mobileOpen} onBack={onBack}>
+      {data && (
+        <div className="flex min-h-20 items-center justify-between gap-4 border-b border-border bg-muted/65 px-4 sm:px-5">
           <span className="flex size-10 shrink-0 items-center justify-center rounded-lg border border-border bg-card">
             <Icon className="size-5" aria-hidden="true" />
           </span>
-          <span className="text-xs font-medium text-foreground">{entry.mode === 'http' ? t.remoteHttp : t.localRuntime}</span>
+          <span className="text-xs font-medium text-foreground">{isLocal ? t.localRuntime : t.remoteHttp}</span>
         </div>
-        <div className="min-w-0 space-y-4 p-4 sm:p-5">
-          <div className="space-y-2">
-            <Badge variant="outline" className={entry.kind === 'setup' ? 'border-primary/35 bg-primary/10' : 'bg-muted/40'}>
-              {t[STATUS[entry.kind]]}
-            </Badge>
-            <h3 ref={headingRef} tabIndex={-1} className="text-xl font-semibold tracking-tight outline-none wrap-anywhere">
-              {entry.name}
-            </h3>
-          </div>
-          <dl className="grid grid-cols-[minmax(4rem,1fr)_2fr] gap-x-4 border-y border-border py-2.5 text-sm">
-            <dt className="text-muted-foreground">{t.space}</dt>
-            <dd className="min-w-0 font-medium wrap-anywhere">{entry.spaceName}</dd>
-          </dl>
-          {entry.kind === 'setup' && (
-            <div className="space-y-3">
-              <p className="text-sm text-muted-foreground">
-                {t.ownerSetupDescription}
-              </p>
-              <Button type="button" className="min-h-11 h-auto whitespace-normal bg-foreground px-3 py-2 text-background hover:bg-foreground/85"
-                onClick={(event) => onSetup(event.currentTarget, entry)}>
-                {t.ownerSetupButton} <ArrowRight aria-hidden="true" />
-              </Button>
-            </div>
-          )}
-          {entry.kind === 'offline' && (
-            <div className="space-y-3">
-              <p className="text-sm text-muted-foreground">
-                {t.offlineDescription}
-              </p>
-              <Button asChild variant="outline" className="min-h-11">
-                <Link to="/servers/$serverId" params={{ serverId: entry.serverId }}>{t.serverDetails} <ArrowRight aria-hidden="true" /></Link>
-              </Button>
-            </div>
-          )}
-          {entry.kind === 'listing' && (
-            <p className="text-sm text-muted-foreground">
-              {t.listingDescription}
+      )}
+      <div className="min-w-0 space-y-4 p-4 sm:p-5">
+        <div className="space-y-2">
+          {data && <Badge variant="outline" className="bg-muted/40">{t.listingStatus}</Badge>}
+          <h3 ref={headingRef} tabIndex={-1} className="text-xl font-semibold tracking-tight outline-none wrap-anywhere">
+            {data?.name ?? t.details}
+          </h3>
+        </div>
+        {data ? (
+          <>
+            <dl className="grid grid-cols-[minmax(4rem,1fr)_2fr] gap-x-4 gap-y-2 border-y border-border py-2.5 text-sm">
+              <dt className="text-muted-foreground">{t.listingOrganization}</dt>
+              <dd className="min-w-0 font-medium wrap-anywhere">{data.organizationName}</dd>
+              <dt className="text-muted-foreground">{t.space}</dt>
+              <dd className="min-w-0 font-medium wrap-anywhere">{data.spaceName}</dd>
+              <dt className="text-muted-foreground">{t.listingApprovedAt}</dt>
+              <dd className="min-w-0 font-medium wrap-anywhere"><time dateTime={data.approvedAt}>{formatTimestamp(data.approvedAt)}</time></dd>
+            </dl>
+            <p className="text-sm text-muted-foreground">{isLocal ? t.listingLocalMode : t.listingRemoteMode}</p>
+            <p className="text-sm text-muted-foreground">{t.listingDescription}</p>
+          </>
+        ) : error ? (
+          <div className="space-y-3">
+            <p role="alert" className="text-sm">
+              {status === 404 ? t.listingUnavailable : signIn ? t.listingAuthRequired : t.listingFailed}
             </p>
-          )}
-        </div>
+            {signIn ? (
+              <Button asChild variant="outline" className="min-h-11">
+                <a href="/signin/korat?returnUrl=%2Fapp%2Fcatalog">{t.continueSso}</a>
+              </Button>
+            ) : status === 404 ? (
+              <Button type="button" variant="outline" className="min-h-11 h-auto whitespace-normal" onClick={onRefreshResults}>
+                {t.backToRefreshedResults}
+              </Button>
+            ) : (
+              <Button type="button" variant="outline" className="min-h-11" onClick={onRetry}>{t.listingRetry}</Button>
+            )}
+          </div>
+        ) : <p role="status" className="text-sm text-muted-foreground">{t.listingChecking}</p>}
       </div>
-    </section>
+    </InspectorFrame>
   );
 }
 

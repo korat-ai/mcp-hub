@@ -13,6 +13,7 @@ import type {
   SessionDto,
   SharedServiceAction,
   SharedServiceAssignment,
+  SharedServiceListing,
   SharedServicesDto,
   SharingBinding,
   SharingOperationIdentity,
@@ -240,6 +241,10 @@ export const api = {
       list: (signal: AbortSignal) => request<SharedServicesDto>(SHARED_SERVICES_PATH, {
         cache: 'no-store', redirect: 'error', expectedStatus: 200, signal,
       }),
+      listing: (id: string, signal: AbortSignal) =>
+        request<SharedServiceListing>(`${SHARED_SERVICES_PATH}/${encodeURIComponent(id)}/listing`, {
+          cache: 'no-store', redirect: 'error', expectedStatus: 200, signal,
+        }),
       assign: (body: SharingOperationIdentity & SharedServiceAssignment) =>
         postSharedServiceCommand('/assign', body),
       update: (id: string, action: SharedServiceAction, body: SharingOperationIdentity) =>

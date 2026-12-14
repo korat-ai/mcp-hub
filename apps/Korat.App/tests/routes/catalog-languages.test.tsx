@@ -15,11 +15,14 @@ import { server } from '../setup';
 vi.mock('@/lib/toast', () => ({ toastReceipt: vi.fn() }));
 
 const accountId = 'aa000000-1111-4111-a111-111111111111';
-const serviceId = 'synthetic.same';
+const serviceId = '33110000-1111-4111-a111-111111111111';
 const spaceId = 'Space & 04';
 const spaceName = 'Órbita 北';
 const sharedSpace = 'Équipe 世界';
 const serviceName = 'Runbooks / Откат';
+const listingPath = `/api/organization-sharing/services/${serviceId}/listing`;
+const approvedAt = '2026-05-01T13:47:29Z';
+const organizationName = 'Platform Ops';
 const endpoint = 'https://localhost/mcp/Space%20%26%2004';
 const toml = '[mcp_servers.korat_Space___04]\nurl = "https://localhost/mcp/Space%20%26%2004"';
 const json = `{
@@ -61,6 +64,10 @@ function renderCatalog(options: { mobile?: boolean } = {}) {
       userId: accountId, displayName: 'Synthetic User', primaryEmail: 'synthetic@example.test',
     })),
     http.get('/api/version', () => HttpResponse.json({ version: 'test' })),
+    http.get(listingPath, () => HttpResponse.json({
+      accountId, id: serviceId, name: serviceName, spaceName: sharedSpace, organizationName,
+      mode: 'localProfile', revision: '33110000-1111-4111-a111-333333333333', approvedAt,
+    })),
   );
   const query = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const history = createMemoryHistory({ initialEntries: ['/app/catalog'] });
@@ -93,6 +100,9 @@ const cases = [
     shared: 'Shared with you',
     details: 'Service details',
     listingOnly: 'Listing only',
+    organization: 'Organization',
+    approval: 'Approved at',
+    execution: /publisher’s local runtime/,
     setup: 'Space connection instructions',
     dialogName: 'Connect an MCP client to your Space',
     tomlOption: 'Configure with TOML instead',
@@ -116,6 +126,9 @@ const cases = [
     shared: 'Поделились с вами',
     details: 'Сведения о сервисе',
     listingOnly: 'Только карточка',
+    organization: 'Организация',
+    approval: 'Дата и время одобрения',
+    execution: /локальной среде публикатора/,
     setup: 'Как подключить Пространство',
     dialogName: 'Подключение MCP-клиента к Пространству',
     tomlOption: 'Настроить через TOML',
@@ -139,6 +152,9 @@ const cases = [
     shared: 'Compartidos contigo',
     details: 'Detalles del servicio',
     listingOnly: 'Solo ficha del catálogo',
+    organization: 'Organización',
+    approval: 'Fecha y hora de aprobación',
+    execution: /entorno de ejecución local del publicador/,
     setup: 'Instrucciones para conectar el Espacio',
     dialogName: 'Conectar un cliente MCP a tu Espacio',
     tomlOption: 'Configurar mediante TOML',
@@ -158,7 +174,7 @@ const cases = [
 
 describe('Catalog in English, Russian and Spanish', () => {
   it.each(cases)('$locale keeps identical URLs, setup payloads and ownership boundaries', async ({
-    locale, heading, search, owned, shared, details, listingOnly, setup, dialogName, tomlOption,
+    locale, heading, search, owned, shared, details, listingOnly, organization, approval, execution, setup, dialogName, tomlOption,
     otherClients, copyUrl, copyToml, copyJson, copied, copyFailed, offline, serverDetails, noMatches, refresh, unauthorized,
   }) => {
     setLanguage(locale);
@@ -173,8 +189,13 @@ describe('Catalog in English, Russian and Spanish', () => {
 
     await user.click(sharedServices.getByRole('button', { name: `${serviceName}, ${sharedSpace}, ${listingOnly}` }));
     const inspector = () => within(screen.getByRole('region', { name: details }));
-    expect(inspector().getByRole('heading', { name: serviceName })).toBeVisible();
+    expect(await inspector().findByRole('heading', { name: serviceName })).toBeVisible();
     expect(inspector().getByText(sharedSpace)).toBeVisible();
+    expect(inspector().getByText(organization)).toBeVisible();
+    expect(inspector().getByText(organizationName)).toBeVisible();
+    expect(inspector().getByText(approval)).toBeVisible();
+    expect(inspector().getByText(new Date(approvedAt).toLocaleString(locale))).toHaveAttribute('datetime', approvedAt);
+    expect(inspector().getByText(execution)).toBeVisible();
     expect(inspector().queryByRole('button', { name: setup })).toBeNull();
     expect(inspector().queryByRole('link')).toBeNull();
     expect(screen.queryByText(endpoint)).toBeNull();
@@ -231,12 +252,13 @@ describe('Catalog in English, Russian and Spanish', () => {
     expect(screen.getByText('2 services found')).toBeVisible();
     const row = within(screen.getByRole('region', { name: 'Shared with you' })).getByRole('button', { name: /Runbooks/ });
     await user.click(row);
-    expect(within(screen.getByRole('region', { name: 'Service details' })).getByText(sharedSpace)).toBeVisible();
+    expect(await within(screen.getByRole('region', { name: 'Service details' })).findByText(sharedSpace)).toBeVisible();
 
     act(() => setLanguage('ru'));
     const details = within(screen.getByRole('region', { name: 'Сведения о сервисе' }));
     expect(details.getByText(sharedSpace)).toBeVisible();
     expect(details.getByText('Только карточка')).toBeVisible();
+    expect(details.getByText(new Date(approvedAt).toLocaleString('ru'))).toBeVisible();
     await user.click(details.getByRole('button', { name: 'Вернуться к результатам' }));
     expect(screen.getByRole('searchbox', { name: 'Поиск сервисов' })).toHaveValue('ОТКАТ');
     expect(screen.getByText('Найдено 2 сервиса')).toBeVisible();

@@ -1,4 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import type { Ref } from 'react';
+import { onlineManager } from '@tanstack/react-query';
 import { LibraryBig, RefreshCw, Search, X } from 'lucide-react';
 import { useMe } from '@/account/hooks';
 import { normalizeAccountId } from '@/account/organizationSharing';
@@ -8,13 +10,22 @@ import { formatMessage, useLocale, useMessages } from '@/i18n';
 import { catalogMessages } from '@/i18n/catalog';
 import { ApiError } from '@/lib/api';
 import { cn } from '@/lib/utils';
-import { catalogEntries, useCatalog } from './catalog';
+import { catalogEntries, useCatalog, useSharedListing } from './catalog';
 import type { CatalogEntry } from './catalog';
-import { CatalogInspector, CatalogInspectorPlaceholder, CatalogServiceRow, CatalogSetupDialog } from './CatalogInspector';
+import { CatalogInspector, CatalogInspectorPlaceholder, CatalogServiceRow, CatalogSetupDialog, CatalogSharedInspector } from './CatalogInspector';
 
 const RETURN_URL = encodeURIComponent('/app/catalog');
 const DESKTOP_CATALOG = '(min-width: 1024px)';
 const COLUMN_LAYOUT = 'grid items-start gap-5 min-[1024px]:grid-cols-[minmax(0,7fr)_minmax(0,5fr)]';
+
+function subscribeToDesktop(callback: () => void) {
+  const media = window.matchMedia(DESKTOP_CATALOG);
+  media.addEventListener('change', callback);
+  return () => media.removeEventListener('change', callback);
+}
+
+const desktopMatches = () => window.matchMedia(DESKTOP_CATALOG).matches;
+const isOnline = () => onlineManager.isOnline();
 
 export function CatalogPage() {
   const me = useMe();
@@ -110,15 +121,25 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
   const locale = useLocale();
   const t = catalogMessages[locale];
   const query = useCatalog(accountId);
+  const { refetch: refreshCatalog } = query;
+  const desktop = useSyncExternalStore(subscribeToDesktop, desktopMatches);
+  const subscribeToOnline = useCallback((notify: () => void) => onlineManager.subscribe((connected) => {
+    // Restart the catalog read before reopening the inspector after a reconnect.
+    if (connected) void refreshCatalog({ cancelRefetch: false });
+    notify();
+  }), [refreshCatalog]);
+  const online = useSyncExternalStore(subscribeToOnline, isOnline);
   const [search, setSearch] = useState('');
-  const [selected, setSelected] = useState<string>();
+  const [selected, setSelected] = useState<string | null>();
+  const [listingVisit, setListingVisit] = useState(0);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [setup, setSetup] = useState<{ key: string; loadedAt: number }>();
   const searchRef = useRef<HTMLInputElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const rowRef = useRef<HTMLButtonElement>(null);
   const setupTriggerRef = useRef<HTMLButtonElement>(null);
-  const offline = accountPaused || query.isPaused;
+  const focusResultsAfterRefresh = useRef(false);
+  const offline = !online || accountPaused || query.isPaused;
   const refreshing = query.isFetching || checkingAccount;
   const data = !offline && !refreshing && query.isSuccess && query.isFetchedAfterMount ? query.data : undefined;
   const entries = data ? catalogEntries(data) : [];
@@ -127,23 +148,59 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
     const text = `${name} ${spaceName}`.normalize().toLocaleLowerCase(locale);
     return terms.every((term) => text.includes(term));
   });
-  const selectedEntry = selected === undefined ? matches[0] : matches.find(({ key }) => key === selected);
+  const selectedEntry = selected === undefined
+    ? matches.find(({ kind }) => kind !== 'listing')
+    : matches.find(({ key }) => key === selected);
   const showingMobileDetail = mobileOpen && selectedEntry?.key === selected;
+  const sharedEntry = selectedEntry?.kind === 'listing' && (desktop || showingMobileDetail) ? selectedEntry : undefined;
+  const listing = useSharedListing(accountId, sharedEntry, listingVisit, query.dataUpdatedAt);
+  const checkingListing = listing.isFetching || listing.isPaused || !listing.isFetchedAfterMount;
+  const listingError = checkingListing ? null : listing.error;
+  const listingUnavailable = listingError instanceof ApiError && listingError.status === 404;
   const setupEntry = setup?.loadedAt === query.dataUpdatedAt
     ? entries.find((entry) => entry.key === setup.key && entry.kind === 'setup')
     : undefined;
 
-  function selectEntry(entry: CatalogEntry, button: HTMLButtonElement) {
+  function selectEntry(entry: CatalogEntry) {
     setSelected(entry.key);
+    if (entry.kind === 'listing') setListingVisit((visit) => visit + 1);
     setMobileOpen(true);
-    rowRef.current = button;
-    if (!window.matchMedia(DESKTOP_CATALOG).matches) focusNextFrame(headingRef);
+    if (!desktop) focusNextFrame(headingRef);
   }
 
-  function backToResults() {
+  const refreshResults = useCallback(() => {
+    setSelected(null);
+    setMobileOpen(false);
+    focusResultsAfterRefresh.current = true;
+    void refreshCatalog();
+  }, [refreshCatalog]);
+
+  const backToResults = useCallback(() => {
+    if (listingUnavailable) {
+      refreshResults();
+      return;
+    }
     setMobileOpen(false);
     focusNextFrame(rowRef.current?.isConnected ? rowRef : searchRef);
-  }
+  }, [listingUnavailable, refreshResults]);
+
+  useEffect(() => {
+    if (data && focusResultsAfterRefresh.current) {
+      focusResultsAfterRefresh.current = false;
+      focusNextFrame(searchRef);
+    }
+  }, [data]);
+
+  const showingSharedListing = sharedEntry !== undefined;
+  useEffect(() => {
+    if (!showingSharedListing) return;
+    // React Query handles a tab becoming visible. The window can also regain focus while it stays visible.
+    function onFocus() {
+      void refreshCatalog({ cancelRefetch: false });
+    }
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [showingSharedListing, refreshCatalog]);
 
   useEffect(() => {
     if (!data || setupEntry) return;
@@ -155,9 +212,8 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
       if (event.key === 'Escape') {
         if (target === searchRef.current) {
           setSearch('');
-        } else if (showingMobileDetail && !window.matchMedia(DESKTOP_CATALOG).matches) {
-          setMobileOpen(false);
-          focusNextFrame(rowRef.current?.isConnected ? rowRef : searchRef);
+        } else if (showingMobileDetail && !desktop) {
+          backToResults();
         }
         return;
       }
@@ -165,20 +221,26 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
         && (target.isContentEditable || target.closest('input, textarea, select')))) return;
 
       event.preventDefault();
-      if (!window.matchMedia(DESKTOP_CATALOG).matches) setMobileOpen(false);
+      if (!desktop) {
+        if (listingUnavailable) {
+          refreshResults();
+          return;
+        }
+        setMobileOpen(false);
+      }
       focusNextFrame(searchRef);
     }
 
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [data, setupEntry, showingMobileDetail]);
+  }, [data, setupEntry, showingMobileDetail, desktop, backToResults, listingUnavailable, refreshResults]);
 
   return (
     <>
       <CatalogHeader refreshing={refreshing && !offline} onRefresh={() => {
         setSetup(undefined);
         if (accountPaused) onRefreshAccount();
-        void query.refetch();
+        void refreshCatalog();
       }} />
       {offline ? <CatalogOffline /> : refreshing || (!data && !query.error) ? <CatalogLoading refreshing={query.isFetchedAfterMount} /> : (
         query.error ? <CatalogLoadError error={query.error} /> : data && (
@@ -215,14 +277,18 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
               ) : (
                 <>
                   <CatalogGroup label={t.owned} entries={matches.filter(({ kind }) => kind !== 'listing')}
-                    selectedKey={selectedEntry?.key} onSelect={selectEntry} />
+                    selectedKey={selectedEntry?.key} selectedRowRef={rowRef} onSelect={selectEntry} />
                   <CatalogGroup label={t.shared} entries={matches.filter(({ kind }) => kind === 'listing')}
-                    selectedKey={selectedEntry?.key} onSelect={selectEntry} />
+                    selectedKey={selectedEntry?.key} selectedRowRef={rowRef} onSelect={selectEntry} />
                 </>
               )}
               {data.shared.status === 'signIn' && <SharedCatalogSignIn />}
             </section>
-            {selectedEntry ? (
+            {sharedEntry ? (
+              <CatalogSharedInspector mobileOpen={showingMobileDetail} headingRef={headingRef} onBack={backToResults}
+                data={!checkingListing && listing.isSuccess ? listing.data : undefined} error={listingError}
+                onRetry={() => void listing.refetch()} onRefreshResults={refreshResults} />
+            ) : selectedEntry && selectedEntry.kind !== 'listing' ? (
               <CatalogInspector entry={selectedEntry} mobileOpen={showingMobileDetail}
                 headingRef={headingRef} onBack={backToResults}
                 onSetup={(button, entry) => {
@@ -243,11 +309,12 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
   );
 }
 
-function CatalogGroup({ label, entries, selectedKey, onSelect }: {
+function CatalogGroup({ label, entries, selectedKey, selectedRowRef, onSelect }: {
   label: string;
   entries: CatalogEntry[];
   selectedKey?: string;
-  onSelect: (entry: CatalogEntry, button: HTMLButtonElement) => void;
+  selectedRowRef: Ref<HTMLButtonElement>;
+  onSelect: (entry: CatalogEntry) => void;
 }) {
   if (!entries.length) return null;
 
@@ -257,7 +324,7 @@ function CatalogGroup({ label, entries, selectedKey, onSelect }: {
       <ul className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
         {entries.map((entry) => (
           <CatalogServiceRow key={entry.key} entry={entry} selected={selectedKey === entry.key}
-            onSelect={(button) => onSelect(entry, button)} />
+            buttonRef={selectedKey === entry.key ? selectedRowRef : undefined} onSelect={() => onSelect(entry)} />
         ))}
       </ul>
     </section>
