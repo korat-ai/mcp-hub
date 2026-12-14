@@ -12,6 +12,7 @@ using Korat.Cloud.Web.Auth.Endpoints;
 using Korat.Cloud.Web.Auth.Options;
 using Korat.Cloud.Web.Auth.Security;
 using Korat.Cloud.Web.Auth.Services;
+using Korat.Cloud.Web.Downloads;
 using Korat.Cloud.Web.Spaces;
 using Korat.Cloud.Web.Mcp;
 using Korat.Cloud.Web.Mcp.Space;
@@ -1223,7 +1224,11 @@ static bool IsSpaShellPath(PathString path) =>
     path.Equals("/app", StringComparison.OrdinalIgnoreCase)
     || path.Equals("/app/", StringComparison.OrdinalIgnoreCase)
     || path.Equals("/app/index.html", StringComparison.OrdinalIgnoreCase);
-app.UseWhen(ctx => !IsSpaShellPath(ctx.Request.Path), branch => branch.UseDefaultFiles());
+// Only the verified catalog may serve files under the download prefix.
+static bool IsStaticFilePath(PathString path) => !IsSpaShellPath(path)
+    && !path.StartsWithSegments(VerifiedDownloadEndpoints.RoutePrefix);
+
+app.UseWhen(ctx => IsStaticFilePath(ctx.Request.Path), branch => branch.UseDefaultFiles());
 // SPA static assets: direct file-serving middleware for /app/* requests.
 // UseStaticFiles() alone is insufficient because the default WebRootFileProvider in
 // .NET 10 SDK projects is backed by the StaticWebAssets manifest
@@ -1285,7 +1290,7 @@ app.Use(async (context, next) =>
     }
     await next();
 });
-app.UseWhen(ctx => !IsSpaShellPath(ctx.Request.Path), branch => branch.UseStaticFiles());
+app.UseWhen(ctx => IsStaticFilePath(ctx.Request.Path), branch => branch.UseStaticFiles());
 
 // Auth + rate-limiting middleware runs only for requests that static files did NOT serve.
 // Dynamic API + SPA HTML routes (including /app/signin) run through this protected pipeline.
@@ -1397,6 +1402,7 @@ app.MapPendingLinkEndpoints();
 app.MapSigninInitiationEndpoints();
 app.MapSpaceOverviewEndpoints();
 app.MapMetaEndpoints();
+await app.MapVerifiedDownloadEndpointsAsync(TimeProvider.System);
 app.MapMcpServerEndpoints();
 // Increment 2 (HTTP MCP OAuth), Task 4: POST .../{id}/reconnect + GET .../oauth/callback/{serverId}.
 app.MapMcpOAuthEndpoints();
