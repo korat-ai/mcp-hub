@@ -28,9 +28,9 @@ namespace Korat.Cloud.Web.Oauth;
 /// handler. OpenIddict has ALREADY validated client_id / redirect_uri / response_type / PKCE
 /// presence (per-client ft:pkce requirement + global RequireProofKeyForCodeExchange) before
 /// this endpoint runs — an unknown client or wrong redirect_uri never reaches this code.
-/// This handler owns what OpenIddict cannot know: WHO consents (the cookie-session owner),
-/// WHAT they may consent to (korat:mcp only — SF-7), and FOR WHICH Space (exactly one
-/// Space owned by the signed-in user, pinned by the URL or selected at consent).
+/// The browser account may authorize a single Space it owns. With organization
+/// sharing and member consent enabled, the shared address can also record an
+/// employee decision for one reviewed publication. Only the owner path signs in.
 /// </summary>
 public static class KoratAuthorizeEndpoints
 {
@@ -43,13 +43,15 @@ public static class KoratAuthorizeEndpoints
         string ClientId,
         object Application,
         string ClientDisplayName,
-        bool IsDcrClient);
+        bool IsDcrClient,
+        bool RequestsOfflineAccess = false);
 
-    public static void MapKoratAuthorizeEndpoints(this WebApplication app)
+    public static void MapKoratAuthorizeEndpoints(this WebApplication app, bool sharingEnabled = false)
     {
-        app.MapGet("/connect/authorize", HandleGetAsync)
+        var gate = new MemberConsentWorkflow.Gate(sharingEnabled);
+        app.MapGet("/connect/authorize", HandleGetAsync).WithMetadata(gate)
             .RequireRateLimiting(RateLimiterRegistration.InferencePreAuthPolicy);
-        app.MapPost("/connect/authorize", HandlePostAsync)
+        app.MapPost("/connect/authorize", HandlePostAsync).WithMetadata(gate)
             .RequireRateLimiting(RateLimiterRegistration.InferencePreAuthPolicy);
     }
 
@@ -71,21 +73,25 @@ public static class KoratAuthorizeEndpoints
         if (owner is null)
             return RedirectToSignin(ctx);
 
-        var (error, consent) = await ValidateAsync(ctx, request, owner.Value, slugService, repository, dbFactory, applications, cliOptions.Value, ct);
+        var memberConsent = MemberConsentWorkflow.Enabled(ctx);
+        var (error, consent) = await ValidateAsync(ctx, request, owner.Value, slugService, repository, dbFactory, applications,
+            cliOptions.Value, ct, allowMemberChoice: memberConsent);
         if (error is not null)
             return error;
 
         ctx.Response.Headers.CacheControl = "no-store";
         var tokens = antiforgery.GetAndStoreTokens(ctx);
+        if (memberConsent && consent!.FixedSpace is null)
+            return await ctx.RequestServices.GetRequiredService<MemberConsentWorkflow>()
+                .ShowAsync(ctx, owner.Value, consent, tokens.RequestToken!, ct);
         return Results.Content(RenderConsentPage(ctx, consent!, tokens.RequestToken!), "text/html; charset=utf-8");
     }
 
     /// <summary>
-    /// Task 4 (spec §Pillar C "Consent"): accept/deny handler for the consent form POSTed by
-    /// <see cref="RenderConsentPage"/>. Re-runs the FULL <see cref="ValidateAsync"/> chain —
-    /// the hidden form fields are attacker-suppliable and are never trusted as authority; only
-    /// the fresh cookie-owner + owner-owns-Space + korat:mcp-only re-check decides who this
-    /// identity is FOR. On "allow": builds the sign-in <see cref="ClaimsIdentity"/> (subject =
+    /// Validate the request and browser again on POST. A protected employee
+    /// choice terminates in <see cref="MemberConsentWorkflow.DecideAsync"/>.
+    /// Owner authorization requires a fresh ownership check and an explicit
+    /// "allow". It builds the sign-in <see cref="ClaimsIdentity"/> (subject =
     /// owner UserId "N", korat:space/korat:client claims, korat:mcp + offline_access scopes —
     /// MF-2, the requested URL as the SOLE resource/audience — BLOCKER-1), finds-or-creates the
     /// permanent authorization keyed by (subject, client, Space) so re-consent reuses the same
@@ -111,7 +117,13 @@ public static class KoratAuthorizeEndpoints
 
         var owner = await ResolveCookieOwnerAsync(ctx, sessions, ct);
         if (owner is null)
+        {
+            // An employee POST carries a protected choice. Its body cannot be
+            // replayed after sign-in or moved into a return URL.
+            if (ctx.Request.HasFormContentType && MemberConsentWorkflow.IsMemberForm(await ctx.Request.ReadFormAsync(ct)))
+                return MemberConsentWorkflow.Unavailable(ctx, StatusCodes.Status403Forbidden);
             return RedirectToSignin(ctx);
+        }
 
         // CSRF: the consent POST is a cookie-authenticated state change — validate the
         // antiforgery pair issued by the GET page (house pattern: RequireAntiforgeryExtensions'
@@ -132,6 +144,8 @@ public static class KoratAuthorizeEndpoints
             // per-attempt token rotation that made this common; this is the graceful fallback for
             // a genuinely stale token (e.g. the tab sat open past the token's lifetime).
             var retryForm = await ctx.Request.ReadFormAsync(ct);
+            // Protected employee choices must never enter the URL or the owner retry path.
+            if (MemberConsentWorkflow.IsMemberForm(retryForm)) return MemberConsentWorkflow.Unavailable(ctx);
             var alreadyRetried = retryForm.ContainsKey("consent_retry");
             ctx.RequestServices.GetRequiredService<ILoggerFactory>()
                 .CreateLogger("Korat.Cloud.Web.Oauth.KoratAuthorizeEndpoints")
@@ -146,7 +160,8 @@ public static class KoratAuthorizeEndpoints
             if (alreadyRetried)
                 return Results.BadRequest(new { error = "antiforgery-failure" });
             var qs = QueryString.Create(retryForm
-                .Where(f => f.Key is not ("__RequestVerificationToken" or "submit" or "consent_retry" or "korat_space"))
+                .Where(f => !MemberConsentWorkflow.IsFormField(f.Key) &&
+                    !string.Equals(f.Key, "consent_retry", StringComparison.OrdinalIgnoreCase))
                 .SelectMany(f => f.Value.Select(v => new KeyValuePair<string, string?>(f.Key, v)))
                 .Append(new KeyValuePair<string, string?>("consent_retry", "1")));
             return Results.Redirect("/connect/authorize" + qs.ToUriComponent());
@@ -156,6 +171,12 @@ public static class KoratAuthorizeEndpoints
         var (error, consent) = await ValidateAsync(ctx, request, owner.Value, slugService, repository, dbFactory, applications, cliOptions.Value, ct, forPost: true);
         if (error is not null)
             return error;
+        if (MemberConsentWorkflow.IsMemberForm(form))
+        {
+            if (!MemberConsentWorkflow.Enabled(ctx)) return MemberConsentWorkflow.Unavailable(ctx, StatusCodes.Status403Forbidden);
+            return await ctx.RequestServices.GetRequiredService<MemberConsentWorkflow>()
+                .DecideAsync(ctx, owner.Value, consent!, form, ct);
+        }
         if (form["submit"] != "allow")
             return OpenIddictError(Errors.AccessDenied, "The owner denied the authorization request.");
 
@@ -294,7 +315,7 @@ public static class KoratAuthorizeEndpoints
         IOpenIddictApplicationManager applications,
         CliOptions cliOptions,
         CancellationToken ct,
-        bool forPost = false)
+        bool forPost = false, bool allowMemberChoice = false)
     {
         // SF-7: an MCP client MUST request korat:mcp, and MAY additionally request offline_access
         // — the standard refresh-token scope the real MCP SDKs (Claude Code, Cursor) auto-append
@@ -336,7 +357,7 @@ public static class KoratAuthorizeEndpoints
                     .OrderBy(s => s.DisplayName).ThenBy(s => s.Id)
                     .Select(s => new SpaceChoice(s.Id, s.DisplayName))
                     .ToListAsync(ct);
-                if (choices.Count == 0)
+                if (choices.Count == 0 && !allowMemberChoice)
                     return (OpenIddictError(Errors.AccessDenied, "No Space is available to authorize."), null);
             }
         }
@@ -373,7 +394,7 @@ public static class KoratAuthorizeEndpoints
 
         return (null, new ConsentRequestContext(
             fixedSpace, choices, resource, request.ClientId!,
-            application, clientDisplayName, isDcrClient));
+            application, clientDisplayName, isDcrClient, scopes.Contains(Scopes.OfflineAccess, StringComparer.Ordinal)));
     }
 
     private static async Task<SpaceChoice?> GetOwnedSpaceAsync(
@@ -387,17 +408,23 @@ public static class KoratAuthorizeEndpoints
 
     /// <summary>
     /// Minimal self-contained consent page. The form POSTs back to /connect/authorize with
-    /// EVERY original query parameter re-emitted as hidden inputs — OpenIddict reads a POST
+    /// the original OAuth fields re-emitted as hidden inputs — OpenIddict reads a POST
     /// authorize request's parameters from the FORM body (verified grounding #11), so
     /// omitting them would make the POST an invalid_request. All interpolated values are
     /// HTML-encoded (client/space names are owner-controlled strings).
     /// </summary>
-    internal static string RenderConsentPage(HttpContext ctx, ConsentRequestContext consent, string antiforgeryToken)
+    internal static string RenderConsentPage(HttpContext ctx, ConsentRequestContext consent, string antiforgeryToken) =>
+        RenderOwnerPage(ctx, consent, antiforgeryToken, null);
+
+    internal static string HiddenFields(HttpContext ctx) =>
+        string.Join("\n", ctx.Request.Query.Where(p => !MemberConsentWorkflow.IsFormField(p.Key)).Select(p =>
+            $"<input type=\"hidden\" name=\"{WebUtility.HtmlEncode(p.Key)}\" value=\"{WebUtility.HtmlEncode(p.Value.ToString())}\" />"));
+
+    internal static string RenderOwnerPage(HttpContext ctx, ConsentRequestContext consent, string antiforgeryToken, string? hint)
     {
         var language = WebLanguage.Resolve(ctx.Request);
         var copy = ConsentPageCopy.For(language);
-        var hiddenFields = string.Join("\n", ctx.Request.Query.Where(p => p.Key is not ("korat_space" or "submit" or "__RequestVerificationToken")).Select(p =>
-            $"<input type=\"hidden\" name=\"{WebUtility.HtmlEncode(p.Key)}\" value=\"{WebUtility.HtmlEncode(p.Value.ToString())}\" />"));
+        var hiddenFields = HiddenFields(ctx);
         var token = WebUtility.HtmlEncode(antiforgeryToken);
         var client = WebUtility.HtmlEncode(consent.ClientDisplayName);
         var clientDisplay = $"<strong><bdi>{client}</bdi></strong>";
@@ -421,6 +448,13 @@ public static class KoratAuthorizeEndpoints
             ? $"""<p class="dcr-badge"><span aria-hidden="true">⚠</span> {copy.UnverifiedWarning}</p>"""
             : "";
         var title = string.Format(CultureInfo.InvariantCulture, copy.Title, client);
+        if (consent.FixedSpace is null && consent.Choices.Count == 0)
+            return $$"""
+                <!DOCTYPE html><html lang="{{language}}"><head><meta charset="utf-8">
+                <meta name="viewport" content="width=device-width, initial-scale=1"><title>{{title}}</title>
+                <style>body { font: 1rem/1.6 system-ui; max-width: 32rem; margin: 3rem auto; padding: 0 1rem; overflow-wrap: anywhere; }</style>
+                </head><body><main><h1>{{copy.Heading}}</h1>{{dcrBadge}}<p>{{clientDisplay}}</p>{{hint}}</main></body></html>
+                """;
         return $$"""
             <!DOCTYPE html>
             <html lang="{{language}}">
@@ -440,6 +474,7 @@ public static class KoratAuthorizeEndpoints
             <body><main class="card">
             <h1>{{copy.Heading}}</h1>
             {{dcrBadge}}
+            {{hint}}
             <p>{{accessRequest}}</p>
             <p>{{copy.PermissionDetails}}</p>
             <form method="post" action="/connect/authorize">

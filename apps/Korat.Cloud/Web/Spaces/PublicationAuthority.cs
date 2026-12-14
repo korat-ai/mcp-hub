@@ -75,7 +75,8 @@ internal sealed class PublicationAuthority : IOrganizationMembershipReader, IPub
 
         return new(new SpaceAssignment(scope.BindingId, assignment, Recipient.Session), Recipient.LoginId, review,
             new(Recipient.AccountId, row.Id, server.DisplayName, scope.SpaceName, scope.OrganizationName,
-                current.Mode, review.Revision, approvedAt.ToUniversalTime()));
+                current.Mode, review.Revision, approvedAt.ToUniversalTime()),
+            Recipient.DisplayName, row.SourceRevision, row.ExecutionBinding);
     }
 
     public bool IsCurrent()

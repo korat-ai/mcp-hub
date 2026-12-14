@@ -18,7 +18,28 @@ namespace Korat.Cloud.Observability;
 internal static partial class SentryScrub
 {
     private static readonly string[] SecretHeaders =
-        ["Authorization", "X-Korat-Owner-Token", "Cookie", "Set-Cookie"];
+        ["Authorization", "X-Korat-Owner-Token", "Cookie", "Set-Cookie", "X-XSRF-TOKEN", "RequestVerificationToken"];
+
+    private const string AuthorizePath = "/connect/authorize";
+    private const string AuthorizationFields =
+        "state|code_challenge|korat_member_attempt|korat_publication|korat_space|__RequestVerificationToken|X-XSRF-TOKEN|RequestVerificationToken";
+
+    [GeneratedRegex(@"\A(?:" + AuthorizationFields + @")\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex AuthorizationFieldNameRegex();
+
+    // OAuth request parameters can also arrive as form text or structured logging's rendered JSON.
+    [GeneratedRegex(
+        """(?<label>(?<![\w.-])["']?(?:""" + AuthorizationFields + """
+        )["']?\s*[=:]\s*)
+        (?<value>
+              "(?:\\.|[^"\\\r\n])*(?:"|$)
+            | '(?:\\.|[^'\\\r\n])*(?:'|$)
+            | \[(?:"(?:\\.|[^"\\])*"|[^"\]\r\n])*\]
+            | [^\s"'&#;,<>{}\[\]]+
+        )
+        """,
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.IgnorePatternWhitespace)]
+    private static partial Regex AuthorizationFieldValueRegex();
 
     // token=/code=/invite=/cli_token=/Bearer <x> — keep the label, drop the value.
     [GeneratedRegex(@"(Bearer\s+|(?:cli_)?token[=:]\s*|code[=:]\s*|invite[=:]\s*)[^\s""'&;,]+",
@@ -64,6 +85,83 @@ internal static partial class SentryScrub
         value = ConnStringSecretRegex().Replace(value, m => m.Groups[1].Value + "=<redacted>");
         value = EmailRegex().Replace(value, "<email-redacted>");
         return value;
+    }
+
+    // The audit writer also uses ScrubText. Broader OAuth diagnostics redaction applies only to Sentry.
+    private static string ScrubEventText(string value) => ScrubText(ScrubAuthorizationText(value));
+
+    private static string ReplaceAuthorizationFields(string value) =>
+        AuthorizationFieldValueRegex().Replace(value, match =>
+        {
+            var label = match.Groups["label"].Value;
+            var originalValue = match.Groups["value"].Value;
+            return label[0] == '"' || originalValue[0] == '"'
+                ? label + "\"<redacted>\""
+                : label + "<redacted>";
+        });
+
+    private static string ScrubAuthorizationText(string value)
+    {
+        var scrubbed = ReplaceAuthorizationFields(value);
+        // An escaped field name can be detected after decoding, but don't emit the decoded input.
+        if (!scrubbed.Contains('%')) return scrubbed;
+
+        var decoded = Uri.UnescapeDataString(scrubbed);
+        return decoded != scrubbed && ReplaceAuthorizationFields(decoded) != decoded ? "[redacted]" : scrubbed;
+    }
+
+    private static bool HasAuthorizationField(string value) =>
+        AuthorizationFieldValueRegex().IsMatch(value)
+        || (value.Contains('%') && AuthorizationFieldValueRegex().IsMatch(Uri.UnescapeDataString(value)));
+
+    private static bool IsAuthorizePath(string path) =>
+        Uri.UnescapeDataString(path).TrimEnd('/').EndsWith(AuthorizePath, StringComparison.OrdinalIgnoreCase);
+
+    private static string UrlWithoutQueryOrFragment(string url)
+    {
+        var separator = url.AsSpan().IndexOfAny('?', '#');
+        return separator >= 0 ? url[..separator] : url;
+    }
+
+    private static string ScrubAuthorizationUrl(string url)
+    {
+        var path = UrlWithoutQueryOrFragment(url);
+        return path.Length < url.Length && (IsAuthorizePath(path) || HasAuthorizationField(url[path.Length..]))
+            ? path
+            : url;
+    }
+
+    private static bool ScrubRequest(SentryRequest request)
+    {
+        var isAuthorizeRequest = request.Url is { } url && IsAuthorizePath(UrlWithoutQueryOrFragment(url));
+        if (isAuthorizeRequest)
+        {
+            request.Data = null;
+            request.Cookies = null;
+        }
+
+        if (request.QueryString is { } qs
+            && (isAuthorizeRequest || HasAuthorizationField(qs)
+                || qs.Contains("token=", StringComparison.OrdinalIgnoreCase)
+                || qs.Contains("code=", StringComparison.OrdinalIgnoreCase)
+                || qs.Contains("invite=", StringComparison.OrdinalIgnoreCase)))
+        {
+            request.QueryString = "[redacted]";
+        }
+
+        if (request.Url is { } requestUrl)
+            request.Url = ScrubAuthorizationUrl(requestUrl);
+
+        foreach (var header in SecretHeaders)
+            request.Headers.Remove(header);
+
+        foreach (var header in new[] { "Referer", "Referrer" })
+        {
+            if (request.Headers.TryGetValue(header, out var referrer))
+                request.Headers[header] = ScrubAuthorizationUrl(referrer);
+        }
+
+        return isAuthorizeRequest;
     }
 
     // Connectivity-check exception is Orleans.Runtime-internal; match by full name to avoid
@@ -172,31 +270,33 @@ internal static partial class SentryScrub
         // Instance hostname identifies the silo — drop it.
         ev.ServerName = null;
 
-        if (ev.Request is { } req)
+        var isAuthorizeRequest = ScrubRequest(ev.Request);
+        // Sentry's ILogger integration also copies structured scalar values into event tags.
+        foreach (var (key, value) in ev.Tags.ToArray())
         {
-            foreach (var h in SecretHeaders)
-                req.Headers?.Remove(h);
-
-            if (req.QueryString is { } qs
-                && (qs.Contains("token=", StringComparison.OrdinalIgnoreCase)
-                    || qs.Contains("code=", StringComparison.OrdinalIgnoreCase)
-                    || qs.Contains("invite=", StringComparison.OrdinalIgnoreCase)))
+            if (AuthorizationFieldNameRegex().IsMatch(key)
+                || (isAuthorizeRequest && key.Equals("QueryString", StringComparison.OrdinalIgnoreCase)))
             {
-                req.QueryString = "[redacted]";
+                ev.UnsetTag(key);
+            }
+            else
+            {
+                var scrubbed = ScrubAuthorizationText(value);
+                if (scrubbed != value) ev.SetTag(key, scrubbed);
             }
         }
 
         if (ev.Message is { } msg)
         {
-            if (msg.Message is { } m) msg.Message = ScrubText(m);
-            if (msg.Formatted is { } f) msg.Formatted = ScrubText(f);
+            if (msg.Message is { } m) msg.Message = ScrubEventText(m);
+            if (msg.Formatted is { } f) msg.Formatted = ScrubEventText(f);
         }
 
         if (ev.SentryExceptions is { } exceptions)
         {
             foreach (var ex in exceptions)
             {
-                if (ex.Value is { } v) ex.Value = ScrubText(v);
+                if (ex.Value is { } v) ex.Value = ScrubEventText(v);
             }
         }
 
@@ -236,9 +336,10 @@ internal static partial class SentryScrub
     /// <summary>The <c>BeforeBreadcrumb</c> callback: rebuild the (immutable) breadcrumb scrubbed.</summary>
     internal static Breadcrumb? ScrubBreadcrumb(Breadcrumb crumb)
     {
-        var message = crumb.Message is { } m ? ScrubText(m) : string.Empty;
+        var message = crumb.Message is { } m ? ScrubEventText(m) : string.Empty;
         var data = crumb.Data is { Count: > 0 } d
-            ? d.ToDictionary(kv => kv.Key, kv => ScrubText(kv.Value))
+            ? d.Where(kv => !AuthorizationFieldNameRegex().IsMatch(kv.Key))
+                .ToDictionary(kv => kv.Key, kv => ScrubEventText(kv.Value))
             : crumb.Data;
         return new Breadcrumb(message, crumb.Type ?? "default", data, crumb.Category, crumb.Level);
     }

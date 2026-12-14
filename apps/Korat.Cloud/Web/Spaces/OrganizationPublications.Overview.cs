@@ -26,7 +26,8 @@ internal sealed partial class OrganizationPublications
     public async Task<List<PublicationItemDto>> CatalogAsync(SharingActor caller, CancellationToken ct) =>
         (await ReadAsync(caller, true, ct)).Catalog;
 
-    private async Task<PublicationOverview> ReadAsync(SharingActor caller, bool catalogOnly, CancellationToken ct)
+    private async Task<PublicationOverview> ReadAsync(SharingActor caller, bool catalogOnly, CancellationToken ct,
+        List<(RecipientPublication Resource, PublicationAuthority Authority)>? choices = null)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
@@ -77,7 +78,10 @@ internal sealed partial class OrganizationPublications
                 }
 
                 if (authority != null && await authority.ForRecipientAsync(caller, ct) is { } resource)
-                    result.Catalog.Add(resource.Listing.ToItem());
+                {
+                    if (choices != null) choices.Add((resource, authority));
+                    else result.Catalog.Add(resource.Listing.ToItem());
+                }
             }
         }
 

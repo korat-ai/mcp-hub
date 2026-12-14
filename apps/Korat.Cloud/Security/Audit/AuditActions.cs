@@ -23,6 +23,7 @@ public static class AuditActions
     public const string AccessRequestDeny    = "access_request.deny";
     public const string OrganizationSharing = "organization.sharing";
     public const string OrganizationPublication = "organization.publication";
+    public const string MemberConsentDecision = "organization.member_consent_decision";
     public const string GrantRevoke          = "grant.revoke";
     public const string McpServerDisable     = "mcp_server.disable";
     public const string McpServerEnable      = "mcp_server.enable";

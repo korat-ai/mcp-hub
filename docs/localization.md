@@ -44,7 +44,7 @@ Never use a language value to select a recipient or authorize an action.
 | Overview, Access and Activity | Requests, approval and denial, definition changes, grants, app consent withdrawal, filters, dates and counters |
 | Servers and runtimes | Registration, setup and download instructions, details, status, connection, actions, notes and copy feedback |
 | Account and CLI authorization in the browser | Profile, sessions, email change, CLI codes and token withdrawal |
-| Server-rendered pages and account emails | Consent, expired sign-in links, sign-in email, new-address verification and address change alert |
+| Server-rendered pages and account emails | Owner consent, optional employee choice and receipt, expired sign-in links, sign-in email, new-address verification and address change alert |
 | User guides | [English](getting-started-user.en.md), [Русский](getting-started-user.ru.md), [Español](getting-started-user.es.md) |
 | Remaining surfaces | Track standalone downloads, command-line output and in-client help separately in #43 |
 
@@ -89,6 +89,13 @@ This client behavior does not replace server-side authorization.
 
 Account responses with `email` and the older `primaryEmail` form both map
 to the same field in the view.
+
+For the [optional employee consent trial](operations/reviewed-services.md#employee-consent-trial),
+test EN, RU and ES on the request, retry, receipt and unavailable pages.
+The form is rendered on the server. Changing the language in a second
+tab changes the next response, without changing the selected application
+or publication. Do not translate the requested scopes or resource URL.
+Keep the distinction between saving a decision and granting access explicit.
 
 Run `npm run build` and `npm test -- --maxWorkers 4` in `apps/Korat.App`.
 Type checking rejects missing keys. The language tests enumerate dictionaries

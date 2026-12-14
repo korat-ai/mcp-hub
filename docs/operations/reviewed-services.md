@@ -3,9 +3,10 @@
 [Team sharing](organization-sharing.md) lets an owner invite a colleague into a
 Space. In **Account → Team sharing → Services** the same owner can nominate one
 listing for one colleague. A different employee must approve its inclusion in
-that colleague's catalog. The pilot has no client consent or connection button.
-The existing OAuth and MCP routes still require ownership. Approval alone never
-creates a grant, an agent client or a right to call a tool.
+that colleague's catalog. The catalog has no button to connect a shared
+listing. Only an owner can obtain credentials or call a tool. A separate
+[employee consent trial](#employee-consent-trial) can record a decision
+for an application that initiates authorization.
 
 ## Trial with three separate accounts
 
@@ -35,6 +36,36 @@ creates a grant, an agent client or a right to call a tool.
    results should remain. A page may still show data from a previous read.
    A rejection is final. Withdraw a rejected or stale policy before replacing
    the same service for the same person.
+
+## Employee consent trial
+
+Use an isolated instance, synthetic browser accounts and a registered test
+application. Leave the production switch off. Follow the
+[migration, shared keys and rollout instructions](../architecture/member-connection.md#rollout-and-rollback)
+and keep the listing from step 4 active.
+
+1. From the test application start an authorization code request with PKCE
+   for the shared address (`/mcp`) and `korat:mcp`. Confirm the request
+   shows the application, resource and requested scopes. If you arrived
+   from another site, check shared publications again from this page. Sign
+   in through work SSO if prompted.
+2. In the recipient's browser compare the organization, Space, review time
+   and publication reference. No employee option should be preselected.
+   Choose the intended listing and save consent. Expect a receipt in the
+   selected language. There is no successful client callback. End the test
+   in the client if it is still waiting. Check for exactly one
+   `member_consent` audit target and no new OAuth authorization.
+3. Start a new request and cancel without choosing a listing. The test
+   client should receive `access_denied` with its original state and no
+   code. Start once more, withdraw the listing in the owner profile, then
+   submit the old form. Expect an unavailable message and no new decision.
+4. Disable the trial. Check that a previously opened employee form can no
+   longer commit. Verify that connecting an owned Space still works.
+
+Keep form data, cookies, authorization URLs and callback parameters out of
+screenshots, logs and issue reports. The
+[application checks](../architecture/member-connection.md#operational-logs)
+do not cover your proxy or log collectors.
 
 ## Source identity
 

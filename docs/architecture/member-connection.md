@@ -1,13 +1,13 @@
 # Connecting a member's client
 
-Design for [#21](https://github.com/korat-ai/mcp-hub/issues/21) and
-[#40](https://github.com/korat-ai/mcp-hub/issues/40). At `b5f397a` the
-[catalog](personal-catalog.md) lists reviewed services for the signed-in
-recipient. [OAuth consent](../../apps/Korat.Cloud/Web/Oauth/KoratAuthorizeEndpoints.cs)
-and [Space MCP authentication](../../apps/Korat.Cloud/Web/Mcp/Space/SpaceMcpAuth.cs)
-require ownership. Keep that path intact. Ship selection independently.
-Enable member connections only when **all** subsequent checks work together
-on every serving replica.
+[Issue #21](https://github.com/korat-ai/mcp-hub/issues/21) separates a
+member's choice of client and service from the owner's permission to use it.
+The [catalog](personal-catalog.md) in [#51](https://github.com/korat-ai/mcp-hub/pull/51)
+supports selection. The [consent stage](https://github.com/korat-ai/mcp-hub/issues/21#issuecomment-7695174981)
+records a decision in the browser. Only Space owners can obtain MCP credentials or
+pass [Space MCP authentication](../../apps/Korat.Cloud/Web/Mcp/Space/SpaceMcpAuth.cs).
+Keep member connections disabled until every serving replica enforces the
+grant and delivery checks below.
 
 ## 1. Verify the selection
 
@@ -54,33 +54,150 @@ Explain the approved execution mode in the chosen language. Preserve search
 and keyboard focus on return. Suppress setup, **Connect** and **Request access**
 for shared rows. The read creates no client, consent, request or grant.
 
-## 2. Bind the employee's client (proposed)
+## 2. Record the member's decision
 
-**Next production change.** Add a member decision to the existing
-`/connect/authorize` flow behind a disabled rollout gate. Start with the
-client's validated OAuth request for `/mcp`. Offer current eligible listings
-in the consent page. A prior catalog selection in the same session can
-prefill a choice only if both publication ID and candidate still match.
-Require explicit confirmation. Resolve the application from the validated
-request and repeat step 1's policy.
-Bind the attempt to that application, resource, SSO session, organization,
-membership generation, assignment, Space and exact selection. Make it
-short-lived and single-use. Show the actual application, account, Space and
-service before consent. Reject mismatches on POST. Preserve antiforgery,
-PKCE, redirect validation, exact audience, signed Space and scope checks.
+### Browser contract
+
+Use the existing [GET and form POST](../../apps/Korat.Cloud/Web/Oauth/KoratAuthorizeEndpoints.cs)
+at `/connect/authorize`. OpenIddict validates the registered client, redirect,
+response type and PKCE on both legs. Require exactly one canonical resource
+and the `korat:mcp` scope, optionally with `offline_access`. Only the shared
+`/mcp` resource can offer a member choice. The fixed `/mcp/{space}` URL and
+the personal Space picker keep their ownership checks and OAuth behavior.
+
+Require a live cookie session and the matching
+[organization SSO proof](../../apps/Korat.Cloud/Web/Auth/OrganizationSsoProof.cs).
+The proof expires ten minutes after SSO validation. A longer-lived account
+session or a bearer credential cannot replace it. The browser can withhold the
+`SameSite=Strict` proof on an external navigation. Offer a same-origin retry
+without disclosing listings. If fresh proof is still missing, use the
+[existing sign-in route](../../apps/Korat.Cloud/Web/Auth/Endpoints/SigninInitiationEndpoints.cs)
+at `/signin/korat`. Preserve the cookie policy and local return URL rules.
+
+Show the actual application and account. Preserve the unverified warning
+for dynamically registered applications. Offer the employee only currently
+reviewed publications for that identity. Show the organization, Space, service
+and approval time for each option. Show the execution mode and a short
+publication reference. Use full references when prefixes collide. Show the
+requested resource and scopes separately from the effect of the decision.
+Require an explicit choice even for one
+result. A name, list position or previous catalog selection cannot identify
+the approved publication. Explain in English, Russian and Spanish that the
+owner must still approve access.
+
+### One attempt per member form
+
+GET creates no decision or pending database row. A protected
+`korat_member_attempt` covers **all** options in this form. It contains
+a fresh attempt ID, the deadline and a digest binding the request,
+registration, version and browser identity. Each `korat_publication`
+value is separately protected for a different purpose. It binds the
+publication ID and its approved fingerprint to the same attempt ID.
+The attempt expires at the earlier of five minutes from issue and the
+original SSO proof deadline. A fresh GET issues a new attempt.
+
+On POST, validate antiforgery and recheck the original application, redirect,
+state, PKCE, scopes and resource. Require the same account, SSO login and
+browser session. A new session for the same person must start over. Reject
+mixed or ambiguous submissions. Keep the owner's `korat_space` form separate.
+Never copy a member payload or selection into an antiforgery retry URL.
+If the session ended after GET, return a local 403 asking the employee to
+start over in the client. A sign-in redirect would lose the original POST.
+
+| Form action | Required outcome |
+| --- | --- |
+| `member_confirm` | Require one `korat_publication` from the protected set. Revalidate it, commit the decision and show a localized receipt stating that no connection or access was granted. The browser stays on the site. |
+| `member_deny` | Accept cancellation without a selection. Commit a denial for the whole attempt before returning OAuth `access_denied`. Choosing another row cannot replay that form. |
+| Invalid, stale or repeated submission | Do not save a new approval or fall back to owner authorization. Handle member validation failures locally with a 400, 403 or 409 and no stale listing data. Earlier OAuth validation can reject the request before the form handler runs. |
+
+### Durable decision
+
+Recheck the selected publication under the write transaction. Rebuild the
+[recipient's authority](../../apps/Korat.Cloud/Web/Spaces/PublicationAuthority.cs)
+using the live organization, Space binding, accepted assignment, membership
+generation, publisher, reviewer, candidate and
+[pinned source](../../apps/Korat.Cloud/Web/Spaces/OrganizationPublications.Sources.cs).
+A successful catalog read in an earlier transaction cannot authorize the
+write. Recheck deadlines after lock waits.
+
+Use the attempt ID as the PostgreSQL primary key for each
+[decision](../../src/Korat.Persistence/MemberConsentDecision.cs).
+Commit the decision and its audit entry together. Concurrent confirmations
+for different options and a race between confirmation and denial can commit
+at most one decision across replicas. Keep the decision revision distinct
+from the approved candidate and from the application registration. Check both
+the public client ID and the internal application ID against the live row.
+A deleted and recreated application cannot inherit a decision. Updating the
+registration, including re-seeding it on restart, may also change the version.
+In that case a previously opened form must be replaced. Save the actor,
+login, registration ID and version, request digest and timestamps. Only an
+approval carries the selected organization, Space, binding, assignment,
+membership generation, publication, candidate and fingerprint. A denial
+has no target.
+
+Keep raw browser credentials, protected form values, OAuth state and PKCE
+material out of the decision and audit log. The decision expires with the
+attempt. The server rejects expired forms even if a tab stays open.
+Unsubmitted forms need no cleanup. This stage adds no automatic purge of
+decision rows. Keep them until all replicas reject the original forms,
+including any clock skew. Set a retention policy for expired decisions and
+audit history before wider use.
+
+A confirmation ends at a browser receipt. The initiating OAuth client can
+still be waiting for a callback. This path creates no OpenIddict
+authorization, code, token, service session, owner request or grant.
+The [DCR cleanup job](../../apps/Korat.Cloud/Maintenance/DcrRegistrationReaperService.cs)
+can still remove a registration without a valid OAuth authorization.
+
+### Operational logs
+
+The [browser registration](../../apps/Korat.Cloud/Web/Oauth/BrowserAuthorizationRegistration.cs)
+sets a warning floor for OpenIddict server and ASP.NET request-start logging.
+Information-level events can include the entire form or URL. Do not override
+these filters with provider-specific request logging. Remove query strings,
+cookies and request bodies at the reverse proxy and from any additional
+telemetry exporters. Check the actual sinks independently. The local
+[provider test](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ConsentLogging.cs)
+covers the application's standard logging configuration. The
+[Sentry callbacks](../../apps/Korat.Cloud/Observability/SentryScrub.cs)
+discard authorization form data, cookies and query parameters on the
+authorization route. The [serialization tests](../../tests/Korat.Auth.Tests/SentryScrubTests.cs)
+also exercise referrers, structured tags and breadcrumbs. These callbacks
+do not change the canonical audit details.
+
+### Rollout and rollback
+
+1. Leave `Organizations:MemberConsentEnabled` off by default. Apply the
+   [additive migration](../../src/Korat.Persistence/Migrations/20261214102027_AddMemberConsentDecisions.cs)
+   through the [existing migration step](../../apps/Korat.Cloud/Program.cs)
+   before enabling the form. Use one designated migrator for a cluster.
+   Keep existing owner authorizations and grants unchanged.
+2. For a controlled test, use the same PostgreSQL database and Data Protection
+   key ring across participating replicas. Require `Organizations:Enabled`,
+   `Organizations:LinkedAccountsIssuer` matching `Sso:Issuer` and a working
+   SSO scheme. Set `Organizations__MemberConsentEnabled=true` only on replicas
+   running the new version. Keep production off pending steps 3 and 4.
+3. To roll back, disable the switch on every replica and drain in-flight
+   requests. Verify a previously rendered member form cannot commit and
+   owner consent still works. Leave the additive schema and audit history
+   in place. The down migration refuses to drop unexpired replay records.
+   An empty table cannot rule out outstanding, unsubmitted forms. Wait for
+   them to expire before re-enabling, even after a brief rollback.
+
+### Before issuing member credentials
 
 Keep the owner and calling subject separate throughout ASP.NET Core and
 Orleans. Derive the [consumer](../../apps/Korat.Cloud/Mcp/Space/SpaceMcpConsumerIdentity.cs)
-from application ID, **calling user** and Space. The same registration gives
-the owner and employee different consumers. A returning employee may derive
-the same consumer again. The existing permanent authorization lookup by
-subject, application and Space cannot establish membership continuity.
-Persist a member consent revision with expiry, bound to the verified login,
-generation, application, Space and authorization. Verify the binding and
-current eligibility on code exchange, refresh and reconnect. A different
-application needs its own consent. A revoked client or suspended membership
-cannot refresh. Keep member token issuance disabled until steps 3 and 4
-are enforced.
+from the public client ID, **calling user** and Space. The same registration
+gives the owner and employee different consumers. The same employee can
+derive the same consumer after rejoining. Neither this identifier nor a
+permanent authorization lookup proves membership continuity.
+
+Bind any future authorization to the exact consent revision. Require a
+current registration, login, membership generation, assignment and review
+when redeeming a code, refreshing or reconnecting. Preserve signed Space,
+scope and exact audience checks. A revoked client or suspended membership
+cannot refresh. Keep issuance disabled until steps 3 and 4 are enforced.
 
 ## 3. Approve one service (proposed)
 
@@ -122,9 +239,14 @@ Include an unrelated Space and two identically named services.
 | Stage | Required observation |
 | --- | --- |
 | Selection | Exercise the catalog on desktop and mobile in EN, RU and ES. Check the signed-in endpoints against PostgreSQL. Verify the Space and candidate. Repeat after account switch, withdrawal, source replacement, assignment loss, suspension and rejoin. Check personal setup still works. |
-| Consent | Use two accounts with the same registered app. Verify distinct consumers, rejected stale exchanges and refresh, and no new grant on consent. |
+| Decision | Submit the rendered form with real antiforgery and PostgreSQL. Switch accounts and sessions, withdraw or replace the selection, revoke an assignment, change roles and cross a deadline. Race two replicas with different choices and try to confirm after denial. Check saved decisions, audit records and absence of credentials and grants. |
+| Owner compatibility | Exercise the shared and fixed URLs with the switch off and on. Verify the owner can still authorize and a member cannot use a fixed URL. Repeat the member POST after disabling the switch. |
+| Future credentials | Use two accounts with the same registered app. Verify distinct consumers, rejected stale exchanges and refresh, and no new grant on consent. |
 | Grant | Check denial, expiry, duplicate decisions and a changed candidate while approval is pending. Verify only the intended client and revision gain access. |
 | Runtime | Record filtered discovery and a known synthetic read separately. Revoke during a pending read. Verify suppressed delivery, rejected subsequent use, invalidated cached routes and an unaffected owner call. Repeat with a surviving approved path. |
 
+Test external browser navigation, SSO return, same-origin retry and language
+changes with identical service names. A fixture that injects cookies cannot
+prove the browser sends a strict cookie after an external redirect.
 Record build, client and sanitized outcomes separately. Policy tests cannot
 establish endpoint behavior. A protocol harness cannot certify Codex or ChatGPT.
