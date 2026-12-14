@@ -115,6 +115,18 @@ describe('browser language and explicit preference', () => {
     expect(document.cookie).not.toContain('__Host-korat-language=');
   });
 
+  it('clears the server preference even when storage is denied after a manual choice', () => {
+    vi.spyOn(navigator, 'languages', 'get').mockReturnValue(['ru-RU']);
+    render(<Header />);
+    act(() => setLanguage('es'));
+    expect(document.cookie.split('; ')).toContain('__Host-korat-language=es');
+    const blocked = () => { throw new DOMException('denied', 'SecurityError'); };
+    vi.stubGlobal('localStorage', { setItem: blocked, getItem: blocked, removeItem: blocked });
+    act(() => setLanguage('auto'));
+    expect(screen.getByRole('heading')).toHaveTextContent('Каталог');
+    expect(document.cookie).not.toContain('__Host-korat-language=');
+  });
+
   it('does not persist an in-memory selection in a cookie across remounts', () => {
     const blocked = () => { throw new DOMException('denied', 'SecurityError'); };
     vi.stubGlobal('localStorage', { setItem: blocked, getItem: blocked, removeItem: blocked });

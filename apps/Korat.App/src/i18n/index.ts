@@ -97,7 +97,9 @@ export function setLanguage(value: Language) {
     else window.localStorage.setItem(preferenceKey, value);
     syncLanguageCookie(value);
   } catch {
-    // Keep the selection until this page closes.
+    // Keep the selection in memory. Cookies may still be writable, so
+    // discard an older server override without persisting a new one.
+    syncLanguageCookie('auto');
   }
   notify();
 }
