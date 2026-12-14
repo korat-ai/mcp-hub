@@ -36,7 +36,7 @@ class PublishImageTests(unittest.TestCase):
             "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",
             "RUNNER_TEMP": str(self.root),
             "GITHUB_ENV": str(self.root / "env"),
-            "DOCKER_CONFIG": str(self.root / "registry-auth"),
+            "DOCKER_CONFIG": str(self.root / "registry-auth" / ".docker"),
             "GH_TOKEN": "fixture-only",
             "GITHUB_EVENT_NAME": "workflow_dispatch",
             "GITHUB_REPOSITORY": "korat-ai/mcp-hub",
@@ -190,6 +190,27 @@ esac""")
                 self.assertNotEqual(self.step("publish", "Validate transfer", **{key: value}).returncode, 0)
         self.archive.write_bytes(b"modified after build")
         self.assertNotEqual(self.step("publish", "Validate transfer").returncode, 0)
+
+    def test_signer_finds_the_publishers_isolated_login_and_cleanup_removes_it(self):
+        self.assert_passes(self.step("publish", "Validate transfer"))
+        config = next(line.split("=", 1)[1] for line in (self.root / "env").read_text().splitlines()
+                      if line.startswith("DOCKER_CONFIG="))
+        self.fake("docker", """test "$*" = "login ghcr.io -u test --password-stdin"
+cat >/dev/null
+printf '%s' '{"auths":{"ghcr.io":{"auth":"fixture"}}}' > "$DOCKER_CONFIG/config.json" """)
+        self.assert_passes(self.step("publish", "Publish verified bytes", DOCKER_CONFIG=config))
+        steps = JOBS["publish"]["steps"]
+        signer = next(s for s in steps if s.get("id") == "attest")
+        self.assertTrue(signer["with"]["push-to-registry"])
+        # actions/attest reads this fixed location, even when DOCKER_CONFIG is set.
+        home = Path(signer["env"]["HOME"].replace("${{ runner.temp }}", str(self.root)))
+        self.assertTrue(home.is_relative_to(self.root))
+        lookup = home / ".docker" / "config.json"
+        self.assertEqual(json.loads(lookup.read_text())["auths"]["ghcr.io"], {"auth": "fixture"})
+        cleanup = next(s for s in steps if s["name"] == "Remove runner registry credentials")
+        self.assertEqual(cleanup["if"], "always()")
+        self.assert_passes(self.step("publish", cleanup["name"]))
+        self.assertFalse(lookup.exists())
 
     def test_moving_main_stops_copy(self):
         result = self.step("publish", "Publish verified bytes", CURRENT_MAIN="a" * 40)

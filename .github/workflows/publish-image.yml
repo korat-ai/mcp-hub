@@ -183,7 +183,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$ARCHIVE_SHA256" =~ ^[0-9a-f]{64}$ && "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
-          echo "DOCKER_CONFIG=$RUNNER_TEMP/registry-auth" >> "$GITHUB_ENV"
+          echo "DOCKER_CONFIG=$RUNNER_TEMP/registry-auth/.docker" >> "$GITHUB_ENV"
           cd "$RUNNER_TEMP/transfer"
           archive=$(sha256sum image.tar | cut -d ' ' -f1)
           test "$archive" = "$ARCHIVE_SHA256"
@@ -209,6 +209,10 @@ jobs:
 
       - name: Sign image provenance
         id: attest
+        # The pinned action resolves ~/.docker/config.json using os.homedir().
+        # Give it an isolated HOME matching the publisher's DOCKER_CONFIG.
+        env:
+          HOME: ${{ runner.temp }}/registry-auth
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-name: ${{ env.IMAGE }}
@@ -247,4 +251,4 @@ jobs:
 
       - name: Remove runner registry credentials
         if: always()
-        run: rm -f -- "$RUNNER_TEMP/registry-auth/config.json"
+        run: rm -f -- "$RUNNER_TEMP/registry-auth/.docker/config.json"
