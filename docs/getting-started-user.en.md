@@ -43,9 +43,14 @@ If prompted, use **Continue with SSO** to verify your account.
 If your organization has enabled the trial, start in the registered app and
 sign in with your work account. Check the app, Space owner, organization,
 service revision and requested permissions. When two listings have the same
-name, compare the publication references. Select one listing and choose
-**Request access to this service**. If you can only save consent, the owner
-will receive no request.
+name, compare the **Publication reference** on each one. Select one listing
+and choose **Request access to this service**. If you can only save consent,
+the owner will receive no request.
+
+Open the request to see the full **Publication reference**. The short code
+on the form matches its first eight characters. If several publications
+start with the same eight characters, the form shows the full code without
+hyphens. Check the Space and service revision as well before deciding.
 
 - As the employee, follow the receipt to **Catalog → Your service requests**.
   If the app times out, check there before trying again. Choose **Refresh

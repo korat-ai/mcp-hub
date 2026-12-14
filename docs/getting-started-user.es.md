@@ -50,10 +50,16 @@ para cargar la lista de nuevo. Si tienes que confirmar tu cuenta, elige
 Si tu organización ha habilitado la prueba, empieza en la aplicación
 registrada e inicia sesión con tu cuenta de trabajo. Comprueba la aplicación,
 el propietario del Espacio, la organización, la versión del servicio y los
-permisos solicitados. Si dos fichas tienen el mismo nombre, compara las
-referencias de publicación. Elige una ficha y selecciona **Solicitar acceso
-al servicio**. Si solo puedes guardar el consentimiento, el propietario no
-recibirá ninguna solicitud.
+permisos solicitados. Si dos fichas tienen el mismo nombre, compara el
+**Código de publicación** de cada una. Elige una ficha y selecciona
+**Solicitar acceso al servicio**. Si solo puedes guardar el consentimiento,
+el propietario no recibirá ninguna solicitud.
+
+Al abrir la solicitud, busca **Referencia de la publicación**. Si el código
+del formulario tiene ocho caracteres, corresponde al inicio de esa referencia.
+Si varias publicaciones empiezan igual, el formulario muestra el código
+completo sin guiones. Comprueba también el Espacio y la versión del servicio
+antes de decidir.
 
 - Como empleado, sigue el enlace del comprobante a **Catálogo → Tus
   solicitudes de acceso a servicios**. Si se agota el tiempo de espera en la
