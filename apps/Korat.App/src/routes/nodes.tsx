@@ -40,6 +40,19 @@ export { NodesPage };
 
 const HEADERS = ['Name', 'Host', 'Status', 'Servers', 'Sessions', 'Last seen', ''];
 
+function AddRuntimeLink() {
+  return (
+    <div className="flex justify-end">
+      <Button size="sm" asChild>
+        <Link to="/nodes/how_to_add">
+          <Plus />
+          Add Runtime
+        </Link>
+      </Button>
+    </div>
+  );
+}
+
 function NodesPage() {
   const atDetail = useAtChildRoute('/nodes/$name');
 
@@ -79,10 +92,11 @@ function NodesPage() {
   if (runtimes.length === 0) {
     return (
       <>
+        <AddRuntimeLink />
         <EmptyState
           icon={Cpu}
           title="No publisher runtimes"
-          hint="Run `korat login` then `korat service install` on a machine that hosts MCP servers."
+          hint="Install the CLI and connect a machine that hosts MCP servers."
         />
         {/* Outlet renders the how_to_add child route as a modal overlay when navigated to */}
         <Outlet />
@@ -113,14 +127,7 @@ function NodesPage() {
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex justify-end">
-        <Button size="sm" asChild>
-          <Link to="/nodes/how_to_add">
-            <Plus />
-            Add Runtime
-          </Link>
-        </Button>
-      </div>
+      <AddRuntimeLink />
 
       {nameFilter && chipLabel !== undefined && (
         <ActiveFilterChip
