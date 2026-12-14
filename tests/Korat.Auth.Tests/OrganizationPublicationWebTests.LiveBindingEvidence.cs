@@ -82,6 +82,12 @@ public sealed partial class OrganizationPublicationWebTests
     [InlineData("original receipt")]
     [InlineData("fresh receipt")]
     [InlineData("reused digest")]
+    [InlineData("same digest lowercase fresh")]
+    [InlineData("same digest lowercase original")]
+    [InlineData("noncanonical fresh digest")]
+    [InlineData("late assignment")]
+    [InlineData("late publication")]
+    [InlineData("late review")]
     [InlineData("request version")]
     [InlineData("grant consumer")]
     [InlineData("grant status")]
@@ -95,6 +101,8 @@ public sealed partial class OrganizationPublicationWebTests
             var (key, activation, request) = await ReadLiveBindingKeyAsync(db, command);
             Assert.NotNull(await ResolveLiveBindingForTestAsync(second, key));
             var receipts = db.Set<MemberConsentDecision>();
+            var publication = db.Set<OrganizationPublication>().Where(p => p.Id == request.PublicationId);
+            var afterRequest = request.SubmittedAt.AddSeconds(1);
             var grants = db.Grants.Where(g => g.Id == activation.GrantId);
             var activations = db.Set<MemberActivation>().Where(a => a.Id == key.ActivationId);
             var affected = change switch
@@ -105,6 +113,15 @@ public sealed partial class OrganizationPublicationWebTests
                     .ExecuteUpdateAsync(update => update.SetProperty(d => d.CandidateId, Guid.NewGuid())),
                 "reused digest" => await receipts.Where(d => d.Revision == activation.ConsentRevision)
                     .ExecuteUpdateAsync(update => update.SetProperty(d => d.RequestDigest, consent.RequestDigest)),
+                "same digest lowercase fresh" => await receipts.Where(d => d.Revision == activation.ConsentRevision)
+                    .ExecuteUpdateAsync(update => update.SetProperty(d => d.RequestDigest, consent.RequestDigest.ToLowerInvariant())),
+                "same digest lowercase original" => await receipts.Where(d => d.Revision == request.ConsentRevision)
+                    .ExecuteUpdateAsync(update => update.SetProperty(d => d.RequestDigest, command.Consent.RequestDigest.ToLowerInvariant())),
+                "noncanonical fresh digest" => await receipts.Where(d => d.Revision == activation.ConsentRevision)
+                    .ExecuteUpdateAsync(update => update.SetProperty(d => d.RequestDigest, new string('a', 64))),
+                "late assignment" => await publication.ExecuteUpdateAsync(update => update.SetProperty(p => p.AssignedAt, afterRequest)),
+                "late publication" => await publication.ExecuteUpdateAsync(update => update.SetProperty(p => p.SubmittedAt, afterRequest)),
+                "late review" => await publication.ExecuteUpdateAsync(update => update.SetProperty(p => p.DecidedAt, afterRequest)),
                 "request version" => await db.Set<MemberServiceRequest>().Where(r => r.Id == request.Id)
                     .ExecuteUpdateAsync(update => update.SetProperty(r => r.Version, Guid.NewGuid())),
                 "grant consumer" => await grants.ExecuteUpdateAsync(update => update.SetProperty(g => g.ConsumerId,
@@ -122,6 +139,48 @@ public sealed partial class OrganizationPublicationWebTests
             var before = await CaptureLiveBindingStoreAsync(db);
             Assert.Null(await ResolveLiveBindingForTestAsync(second, key));
             Assert.Equal(before, await CaptureLiveBindingStoreAsync(db));
+        });
+
+    [Fact]
+    public Task LiveBindingRequiresAnExactActiveStatusInStorage() =>
+        WithActivationStoreAsync(async (db, service, owner, member, consent, clock, first, second) =>
+        {
+            var command = await ApproveForActivationAsync(db, service, owner, member, consent, clock);
+            await CommitActivationAsync(first, member, command);
+            var (key, activation, _) = await ReadLiveBindingKeyAsync(db, command);
+            Assert.NotNull(await ResolveLiveBindingForTestAsync(second, key));
+            // Some of these spellings materialize as enum value zero (Active).
+            foreach (var status in new[] { "", "0", "active", " Active ", "Unknown", "Revoked" })
+            {
+                Assert.Equal(1, await db.Database.ExecuteSqlAsync($"""
+                    UPDATE "Grants" SET "Status" = {status} WHERE "Id" = {activation.GrantId}
+                    """));
+                Assert.Null(await ResolveLiveBindingForTestAsync(second, key));
+            }
+        });
+
+    [Fact]
+    public Task LiveBindingDeniesUnreadableRegistrationProperties() =>
+        WithActivationStoreAsync(async (db, service, owner, member, consent, clock, first, second) =>
+        {
+            var command = await ApproveForActivationAsync(db, service, owner, member, consent, clock);
+            await CommitActivationAsync(first, member, command);
+            var (key, _, request) = await ReadLiveBindingKeyAsync(db, command);
+            Assert.NotNull(await ResolveLiveBindingForTestAsync(second, key));
+            foreach (var invalid in new[] { "[", """{"name":"\u0000"}""", """{"value":1e140000}""" })
+            {
+                Assert.Equal(1, await db.Set<OpenIddictEntityFrameworkCoreApplication>()
+                    .Where(a => a.Id == key.ApplicationId)
+                    .ExecuteUpdateAsync(update => update.SetProperty(a => a.Properties, invalid)));
+                Assert.Null(await ResolveLiveBindingForTestAsync(second, key));
+                // Even if a damaged snapshot lost the registry tombstone,
+                // reading invalid JSON must give the same unavailable result.
+                Assert.Equal(1, await db.Database.ExecuteSqlAsync($"""
+                    UPDATE "MemberServiceRequests" SET "RegistrationInvalidatedAt" = NULL
+                    WHERE "Id" = {request.Id} AND "RegistrationInvalidatedAt" IS NOT NULL
+                    """));
+                Assert.Null(await ResolveLiveBindingForTestAsync(second, key));
+            }
         });
 
     [Fact]

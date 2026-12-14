@@ -51,17 +51,33 @@ public sealed class EfOrganizationDirectory(IDbContextFactory<KoratDbContext> fa
         return row is null ? null : Restore(row);
     }
 
+    // The writer persists every constructor argument, including false and null.
+    // A missing suspension flag must not silently deserialize to false. Later
+    // init-only additions (e.g. ActiveSinceRevision) retain their legacy defaults.
+    private static readonly JsonSerializerOptions StoredDirectoryJson = new()
+    {
+        RespectRequiredConstructorParameters = true,
+        RespectNullableAnnotations = true
+    };
+
+    private static bool ValidDirectoryId(string value) =>
+        !string.IsNullOrWhiteSpace(value) && value.Length <= 256 && !value.Any(char.IsControl);
+
     internal static OrganizationDirectory Restore(OrganizationRecord row)
     {
-        var state = JsonSerializer.Deserialize<DirectoryState>(row.StateJson);
-        if (state?.Configuration?.Source is null || state.Configuration.Source.Organization.Value != row.Id ||
-            row.PolicyRevision != state.PolicyRevision)
+        var state = JsonSerializer.Deserialize<DirectoryState>(row.StateJson, StoredDirectoryJson);
+        if (state is null || row.Id == Guid.Empty || state.Configuration.Source.Organization.Value != row.Id ||
+            state.Configuration.Source.Connector == Guid.Empty || state.Configuration.MaximumAge <= TimeSpan.Zero ||
+            !ValidDirectoryId(state.Configuration.Issuer) || row.PolicyRevision <= 0 || row.PolicyRevision != state.PolicyRevision)
             throw new InvalidDataException("Directory policy mismatch.");
         var members = row.Members.ToImmutableDictionary(m => m.UserId, m =>
         {
-            var member = JsonSerializer.Deserialize<OrganizationMember>(m.MemberJson);
-            if (member?.Identity is null || member.Identity.User != m.UserId || member.Identity.Subject != m.Subject
-                || member.Identity.Issuer != state.Configuration.Issuer || member.ObjectId != m.ObjectId)
+            var member = JsonSerializer.Deserialize<OrganizationMember>(m.MemberJson, StoredDirectoryJson);
+            if (member is null || m.UserId.Value == Guid.Empty || member.Identity.User != m.UserId ||
+                !ValidDirectoryId(m.Subject) || member.Identity.Subject != m.Subject ||
+                member.Identity.Issuer != state.Configuration.Issuer || member.ObjectId != m.ObjectId ||
+                (m.ObjectId is not null && !ValidDirectoryId(m.ObjectId)) || !Enum.IsDefined(member.Status) ||
+                member.Generation <= 0 || member.Generation > state.PolicyRevision)
                 throw new InvalidDataException("Directory identity mismatch.");
             return member;
         });

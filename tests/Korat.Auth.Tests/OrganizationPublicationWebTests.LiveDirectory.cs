@@ -13,6 +13,59 @@ namespace Korat.Auth.Tests;
 public sealed partial class OrganizationPublicationWebTests
 {
     [Fact]
+    public Task LiveDirectoryRequiresCompleteIdentityAndPolicyButReadsLegacyMembers() =>
+        WithActivationStoreAsync(async (db, service, owner, member, consent, clock, first, second) =>
+        {
+            var command = await ApproveForActivationAsync(db, service, owner, member, consent, clock);
+            await CommitActivationAsync(first, member, command);
+            var (key, _, request) = await ReadLiveBindingKeyAsync(db, command);
+            var initial = await ResolveLiveBindingForTestAsync(second, key);
+            Assert.NotNull(initial);
+
+            // Each edit starts with the original JSON, independently of any earlier denial.
+            var state = await db.Database.SqlQuery<string>($"""
+                SELECT "StateJson"::text AS "Value" FROM "Organizations" WHERE "Id" = {request.OrganizationId}
+                """).SingleAsync();
+            var person = await db.Database.SqlQuery<string>($"""
+                SELECT "MemberJson"::text AS "Value" FROM "OrganizationMembers"
+                WHERE "OrganizationId" = {request.OrganizationId} AND "UserId" = {request.EmployeeId}
+                """).SingleAsync();
+            async Task Check(string field, string? replacement = null, bool policy = false)
+            {
+                var path = field.Split('.');
+                var changed = policy
+                    ? await db.Database.ExecuteSqlAsync($"""
+                        UPDATE "Organizations" SET "StateJson" = coalesce(
+                            jsonb_set({state}::jsonb, {path}, {replacement}::jsonb, false), {state}::jsonb #- {path})
+                        WHERE "Id" = {request.OrganizationId}
+                        """)
+                    : await db.Database.ExecuteSqlAsync($"""
+                        UPDATE "OrganizationMembers" SET "MemberJson" = coalesce(
+                            jsonb_set({person}::jsonb, {path}, {replacement}::jsonb, false), {person}::jsonb #- {path})
+                        WHERE "OrganizationId" = {request.OrganizationId} AND "UserId" = {request.EmployeeId}
+                        """);
+                Assert.Equal(1, changed);
+                Assert.True(await ResolveLiveBindingForTestAsync(second, key) is null, $"Accepted malformed {field}");
+            }
+            foreach (var field in new[] { "LocallySuspended", "Status", "Administrator", "Generation", "ObjectId",
+                         "Identity.User.Value", "Identity.Subject", "Identity.Issuer", "GroupGenerations" })
+                await Check(field);
+            await Check("GroupGenerations", "null");
+            await db.Database.ExecuteSqlAsync($"""
+                UPDATE "OrganizationMembers" SET "MemberJson" = {person}::jsonb - 'ActiveSinceRevision' - 'AdministrationEpoch'
+                WHERE "OrganizationId" = {request.OrganizationId} AND "UserId" = {request.EmployeeId}
+                """);
+            Assert.Equal(initial, await ResolveLiveBindingForTestAsync(second, key));
+
+            foreach (var field in new[] { "Configuration.Source.Connector", "Configuration.Source.Organization.Value",
+                         "Configuration.Issuer", "Configuration.MaximumAge", "SnapshotRevision", "Suspensions" })
+                await Check(field, policy: true);
+            await Check("Configuration.Source.Connector", $"\"{Guid.Empty}\"", policy: true);
+            await Check("Configuration.MaximumAge", "\"00:00:00\"", policy: true);
+            await Check("Suspensions", "null", policy: true);
+        });
+
+    [Fact]
     public Task LiveDirectoryLoadsOnlyTheAssignedPeopleInAnExistingTransaction() =>
         WithFreshDatabaseAsync(async connection =>
         {

@@ -56,8 +56,7 @@ internal sealed partial class OrganizationPublications
             return now >= checkedAt && now < binding.ExpiresAt && now < binding.Path.ExpiresAt &&
                 authority.IsCurrent(now) ? binding : null;
         }
-        catch (Exception ex) when (ex is InvalidDataException or JsonException ||
-            ex is PostgresException { SqlState: PostgresErrorCodes.InvalidTextRepresentation })
+        catch (Exception ex) when (ex is InvalidDataException or JsonException)
         {
             // Stored directory or registration data cannot be interpreted.
             // Infrastructure errors and cancellation still reach the caller.
@@ -81,7 +80,10 @@ internal sealed partial class OrganizationPublications
                         a.AccountId == expected.AccountId && a.RevokedAt == null &&
                         r.EmployeeId == a.AccountId && r.ApplicationId == expected.ApplicationId &&
                         r.ClientId == expected.ClientId && r.SpaceId == expected.SpaceId && r.ServerId == expected.ServerId &&
-                        grant.MemberActivationId == a.Id && auth.Status == Statuses.Valid &&
+                        r.Status == "approved" && r.RegistrationInvalidatedAt == null && r.WithdrawnAt == null &&
+                        // Check the stored spelling before EF's permissive enum conversion.
+                        grant.MemberActivationId == a.Id && grant.Status == GrantStatus.Active &&
+                        auth.Status == Statuses.Valid &&
                         auth.Type == AuthorizationTypes.Permanent &&
                         EF.Property<string>(auth, "ApplicationId") == r.ApplicationId
                     select new { Activation = a, Request = r, Original = original, Fresh = fresh, Grant = grant,
@@ -100,11 +102,25 @@ internal sealed partial class OrganizationPublications
             !ValidReceipt(saved.Original, request, request.SubmittedAt) ||
             !ValidReceipt(saved.Fresh, request, activation.IssuedAt) ||
             saved.Original.AttemptId == saved.Fresh.AttemptId || saved.Original.Revision == saved.Fresh.Revision ||
-            saved.Original.RequestDigest == saved.Fresh.RequestDigest) return null;
+            !saved.Fresh.RequestDigest.All(char.IsAsciiHexDigitUpper) ||
+            string.Equals(saved.Original.RequestDigest, saved.Fresh.RequestDigest, StringComparison.OrdinalIgnoreCase))
+            return null;
 
         var intent = new MemberRequestIntent(request.Resource, request.RedirectDigest, request.OfflineAccess);
         if (!ValidIntent(intent) || string.IsNullOrWhiteSpace(request.ApplicationVersion)) return null;
-        var registrations = await RegistrationsAsync(db, [request.ApplicationId], ct);
+        Dictionary<string, RequestRegistration> registrations;
+        try
+        {
+            registrations = await RegistrationsAsync(db, [request.ApplicationId], ct);
+        }
+        catch (PostgresException ex) when (ex.SqlState is PostgresErrorCodes.InvalidTextRepresentation or
+            PostgresErrorCodes.UntranslatableCharacter or PostgresErrorCodes.NumericValueOutOfRange)
+        {
+            // The registry stores text. PostgreSQL rejects invalid JSON, escapes
+            // or numbers outside jsonb's range. Dispose the aborted snapshot.
+            ct.ThrowIfCancellationRequested();
+            return null;
+        }
         if (!registrations.TryGetValue(request.ApplicationId, out var registration)) return null;
 
         var scope = await sharing.BoundPublicationScopeAsync(db, request, ct);
@@ -112,7 +128,10 @@ internal sealed partial class OrganizationPublications
         var published = await db.Set<OrganizationPublication>().AsNoTracking().SingleOrDefaultAsync(p =>
             p.Id == request.PublicationId && p.BindingId == scope.BindingId && p.ServerId == request.ServerId &&
             p.Approved == true && p.WithdrawnAt == null && p.InvalidatedAt == null, ct);
-        if (published is null) return null;
+        // An approval cannot cover a service assigned, published or reviewed
+        // after the employee asked for it. Precision ties are normal.
+        if (published is not { SubmittedAt: { } submitted, DecidedAt: { } reviewed } ||
+            published.AssignedAt > submitted || submitted > reviewed || reviewed > request.SubmittedAt) return null;
         var sources = await CatalogSourcesAsync(db, scope, [request.ServerId], ct);
         var authority = PublicationAuthority.TryCreate(scope, published, sources.GetValueOrDefault(request.ServerId), clock);
         if (authority is null) return null;
@@ -145,7 +164,7 @@ internal sealed partial class OrganizationPublications
     {
         var session = authority.Recipient.Session;
         var client = new MemberClient(session, recipient.Review.Service.Space, request.ClientId);
-        if (row.Status != GrantStatus.Active || row.RevokedAt != null || row.RevokedByUserId != null ||
+        if (row.RevokedAt != null || row.RevokedByUserId != null ||
             row.CreatedFromAccessRequestId != null || row.ApprovedByUserId != request.OwnerId.ToString("N") ||
             row.ApprovedAt != request.DecidedAt || row.SpaceId != request.SpaceId || row.McpServerId != request.ServerId ||
             row.ConsumerId != client.Consumer.Value || row.ApprovedDefinitionDigest != request.DefinitionDigest) return null;
