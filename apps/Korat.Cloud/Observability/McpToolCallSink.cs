@@ -19,19 +19,19 @@ public sealed class OpenTelemetryToolCallSink : IMcpToolCallSink
 {
     public void Record(in ToolCallEvent toolCall)
     {
-        KoratTelemetry.ToolCalls.Add(
-            1,
-            new KeyValuePair<string, object?>("mcp.server.id", toolCall.McpServerId),
-            new KeyValuePair<string, object?>("mcp.tool.name", toolCall.ToolName),
-            new KeyValuePair<string, object?>("korat.space.id", toolCall.SpaceId));
+        KoratTelemetry.ToolCalls.Add(1);
 
         using var activity = KoratTelemetry.ActivitySource.StartActivity("mcp.tool.call", ActivityKind.Internal);
         if (activity is not null)
         {
             activity.SetTag("mcp.server.id", toolCall.McpServerId);
-            activity.SetTag("mcp.tool.name", toolCall.ToolName);
             activity.SetTag("korat.space.id", toolCall.SpaceId);
-            activity.SetTag("korat.relay.direction", toolCall.Direction);
+            activity.SetTag("korat.relay.direction", toolCall.Direction switch
+            {
+                "client_to_server" => "client_to_server",
+                "server_to_client" => "server_to_client",
+                _ => "unknown",
+            });
         }
     }
 }
