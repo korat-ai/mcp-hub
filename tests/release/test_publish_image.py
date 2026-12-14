@@ -1,0 +1,207 @@
+"""Exercise the release workflow's actual bash gates. Requires Python 3 and PyYAML."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+import yaml
+
+from check_product_tests import check_trx
+
+
+WORKFLOW = Path(__file__).resolve().parents[2] / ".github/workflows/publish-image.yml"
+JOBS = yaml.safe_load(WORKFLOW.read_text())["jobs"]
+SHA = "0123456789abcdef0123456789abcdef01234567"
+IMAGE = "ghcr.io/korat-ai/mcp-hub"
+MANIFEST = b'{"schemaVersion":2}'
+DIGEST = "sha256:" + hashlib.sha256(MANIFEST).hexdigest()
+
+
+class PublishImageTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        transfer = self.root / "transfer"
+        transfer.mkdir()
+        self.archive = transfer / "image.tar"
+        self.archive.write_bytes(b"fixture for transfer checksum")
+        (self.root / "manifest").write_bytes(MANIFEST)
+        self.env = {
+            "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",
+            "RUNNER_TEMP": str(self.root),
+            "GITHUB_ENV": str(self.root / "env"),
+            "DOCKER_CONFIG": str(self.root / "registry-auth"),
+            "GH_TOKEN": "fixture-only",
+            "GITHUB_EVENT_NAME": "workflow_dispatch",
+            "GITHUB_REPOSITORY": "korat-ai/mcp-hub",
+            "GITHUB_REF": "refs/heads/main",
+            "GITHUB_SHA": SHA,
+            "GITHUB_ACTOR": "test",
+            "GITHUB_RUN_ID": "42",
+            "GITHUB_RUN_ATTEMPT": "1",
+            "CONFIRM": "PUBLISH",
+            "REVIEWED_SHA": SHA,
+            "CURRENT_MAIN": SHA,
+            "IMAGE": IMAGE,
+            "DIGEST": DIGEST,
+            "ARCHIVE_SHA256": hashlib.sha256(self.archive.read_bytes()).hexdigest(),
+        }
+        # The fake registry accepts only a digest-preserving copy of our validated archive.
+        self.fake("gh", 'test "$*" = "api repos/korat-ai/mcp-hub/git/ref/heads/main --jq .object.sha"\necho "$CURRENT_MAIN"')
+        self.fake("docker", 'test "$*" = "login ghcr.io -u test --password-stdin"\ncat >/dev/null')
+        self.fake("skopeo", '''
+case "$1" in
+  inspect)
+    case "$*" in
+      "inspect --raw oci-archive:image.tar"|"inspect --raw --authfile $DOCKER_CONFIG/config.json docker://$IMAGE@$DIGEST")
+        cat "$RUNNER_TEMP/manifest" ;;
+      *) exit 4 ;;
+    esac ;;
+  copy)
+    test "$*" = "copy --preserve-digests --authfile $DOCKER_CONFIG/config.json --digestfile $RUNNER_TEMP/pushed-digest oci-archive:$RUNNER_TEMP/transfer/image.tar docker://$IMAGE:sha-$GITHUB_SHA-42-1"
+    echo "${REGISTRY_DIGEST:-$DIGEST}" > "$RUNNER_TEMP/pushed-digest" ;;
+  *) exit 4 ;;
+esac''')
+
+    def fake(self, name, script):
+        path = self.bin / name
+        path.write_text("#!/bin/sh\nset -eu\n" + script + "\n")
+        path.chmod(0o755)
+
+    def step(self, job, name, **changes):
+        script = next(s["run"] for s in JOBS[job]["steps"] if s["name"] == name)
+        return subprocess.run(
+            ["bash", "-c", script], env={**self.env, **changes}, cwd=self.root,
+            capture_output=True, text=True, check=False,
+        )
+
+    def assert_passes(self, result):
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_dispatch(self):
+        self.assert_passes(self.step("guard", "Validate dispatch"))
+        for key, value in [
+            ("REVIEWED_SHA", SHA[:7]), ("REVIEWED_SHA", SHA.upper()), ("REVIEWED_SHA", SHA + "\n"),
+            ("REVIEWED_SHA", "a" * 40), ("CONFIRM", "publish"), ("CONFIRM", ""),
+            ("GITHUB_REF", "refs/tags/main"), ("GITHUB_REF", "refs/heads/feature"),
+            ("GITHUB_REPOSITORY", "other/mcp-hub"), ("GITHUB_EVENT_NAME", "push"),
+        ]:
+            with self.subTest(key=key, value=value):
+                self.assertNotEqual(self.step("guard", "Validate dispatch", **{key: value}).returncode, 0)
+
+    def test_current_main(self):
+        self.assert_passes(self.step("guard", "Verify current main"))
+        self.assertNotEqual(self.step("guard", "Verify current main", CURRENT_MAIN="a" * 40).returncode, 0)
+
+    def test_image_validation(self):
+        output = self.root / "output"
+        (self.root / "Dockerfile").write_text("ARG ASPNET_RUNTIME_VERSION=10.0.16\n")
+        (self.root / "image.tar").write_bytes(self.archive.read_bytes())
+        config_path = self.root / "config.json"
+        config = {
+            "os": "linux", "architecture": "amd64",
+            "config": {
+                "Entrypoint": ["dotnet", "Korat.Cloud.dll"],
+                "Labels": {"org.opencontainers.image.revision": SHA},
+                "Env": ["KORAT_GIT_SHA=" + SHA],
+            },
+        }
+        self.fake("skopeo", """
+case "$*" in
+  "inspect --config oci-archive:$RUNNER_TEMP/image.tar") cat "$RUNNER_TEMP/config.json" ;;
+  "inspect --raw oci-archive:$RUNNER_TEMP/image.tar") cat "$RUNNER_TEMP/manifest" ;;
+  "copy oci-archive:$RUNNER_TEMP/image.tar docker-daemon:reviewed-image:check") ;;
+  *) exit 1 ;;
+esac""")
+        self.fake("docker", """
+case "$1" in
+  run)
+    test "$*" = "run --rm --network none --entrypoint dotnet reviewed-image:check --list-runtimes"
+    printf 'Microsoft.AspNetCore.App %s [/dotnet]\n' "${RUNTIME:-10.0.16}" ;;
+  create) test "$*" = "create reviewed-image:check" && echo stopped ;;
+  cp) test "$2" != "${MISSING:-}" && echo content > "$3" ;;
+  rm) test "$*" = "rm stopped" ;;
+  *) exit 1 ;;
+esac""")
+
+        def run(**extra):
+            config_path.write_text(json.dumps(config))
+            return self.step("build", "Validate image and publish payload", GITHUB_OUTPUT=str(output), **extra)
+
+        self.assert_passes(run())
+        self.assertIn("digest=" + DIGEST, output.read_text())
+        self.assertNotEqual(run(RUNTIME="10.0.160").returncode, 0)
+        for missing in ["stopped:/app/Korat.Cloud.dll", "stopped:/app/wwwroot/app/index.html"]:
+            with self.subTest(missing=missing):
+                self.assertNotEqual(run(MISSING=missing).returncode, 0)
+        for key, invalid in [
+            ("Entrypoint", ["dotnet", "Other.dll"]),
+            ("Labels", {"org.opencontainers.image.revision": "a" * 40}),
+            ("Env", ["KORAT_GIT_SHA=dev"]),
+        ]:
+            with self.subTest(key=key):
+                expected = config["config"][key]
+                config["config"][key] = invalid
+                self.assertNotEqual(run().returncode, 0)
+                config["config"][key] = expected
+
+    def test_product_tests_gate_the_publisher(self):
+        self.assertEqual(set(JOBS["publish"]["needs"]), {"build", "product_tests"})
+        for job in ["build", "product_tests"]:
+            self.assertEqual(JOBS[job]["needs"], "guard")
+            self.assertEqual(JOBS[job]["permissions"], {"contents": "read"})
+            checkout = next(s for s in JOBS[job]["steps"] if s.get("uses", "").startswith("actions/checkout@"))
+            self.assertEqual(checkout["with"]["ref"], "${{ github.sha }}")
+        self.assertFalse(JOBS["product_tests"].get("continue-on-error"))
+        self.assertFalse(any(s.get("continue-on-error") for s in JOBS["product_tests"]["steps"]))
+
+    def test_required_product_results(self):
+        report = self.root / "suite.trx"
+        required = {"Example.AuthTests", "Example.PersistenceTests"}
+        definitions = "".join(
+            f'<UnitTest id="{name}"><TestMethod className="{name}" /></UnitTest>'
+            for name in sorted(required)
+        )
+        def write(results):
+            rows = "".join(f'<UnitTestResult testId="{k}" outcome="{v}" />' for k, v in results)
+            report.write_text(
+                f'<TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">'
+                f'<TestDefinitions>{definitions}</TestDefinitions><Results>{rows}</Results></TestRun>'
+            )
+        write([(name, "Passed") for name in required])
+        check_trx(report, required)
+        for rows in [[], [("Example.AuthTests", "Passed")],
+                     [("Example.AuthTests", "Passed"), ("Example.PersistenceTests", "NotExecuted")],
+                     [(name, "Passed") for name in required] + [("Example.AuthTests", "Failed")]]:
+            with self.subTest(rows=rows), self.assertRaises(ValueError):
+                write(rows)
+                check_trx(report, required)
+
+    def test_transfer(self):
+        self.assert_passes(self.step("publish", "Validate transfer"))
+        for key, value in [("ARCHIVE_SHA256", "malformed"), ("DIGEST", "sha256:" + "0" * 64)]:
+            with self.subTest(key=key):
+                self.assertNotEqual(self.step("publish", "Validate transfer", **{key: value}).returncode, 0)
+        self.archive.write_bytes(b"modified after build")
+        self.assertNotEqual(self.step("publish", "Validate transfer").returncode, 0)
+
+    def test_moving_main_stops_copy(self):
+        result = self.step("publish", "Publish verified bytes", CURRENT_MAIN="a" * 40)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.root / "pushed-digest").exists())
+
+    def test_publish_preserves_digest(self):
+        self.assert_passes(self.step("publish", "Publish verified bytes"))
+        self.assertNotEqual(self.step("publish", "Publish verified bytes", REGISTRY_DIGEST="sha256:" + "0" * 64).returncode, 0)
+        (self.root / "manifest").write_bytes(b"different returned manifest")
+        self.assertNotEqual(self.step("publish", "Publish verified bytes").returncode, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
