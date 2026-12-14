@@ -88,7 +88,7 @@ describe('localized account routes', () => {
     );
     const { client, user } = renderAccount(`/app/account/${page}`);
     const key = source === 'me' ? queryKeys.auth.me()
-      : source === 'sessions' ? queryKeys.auth.sessions() : queryKeys.cli.tokens();
+      : source === 'sessions' ? queryKeys.auth.sessionsFor(accountId) : queryKeys.cli.tokensFor(accountId);
     const findVerified = () => page === 'profile' ? screen.findByDisplayValue(initialName) : screen.findByText(name);
     await findVerified();
     if (page !== 'profile') {
@@ -111,6 +111,226 @@ describe('localized account routes', () => {
     await waitFor(() => expect(client.getQueryState(key)?.fetchStatus).toBe('idle'));
     expect(await findVerified()).toBeVisible();
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('starts a fresh profile draft after the verified account changes', async () => {
+    setLanguage('ru');
+    mockAccount();
+    const bobId = '77979c04-3657-47c3-a987-a47ace08015d';
+    const draft = 'Alice unsaved draft';
+    let switched = false;
+    server.use(http.get('/api/auth/me', () => HttpResponse.json(switched
+      ? { ...profile, userId: bobId, email: 'bob@example.test', displayName: 'Bob verified' }
+      : { ...profile, email: accountEmail, displayName: 'Alice verified' })));
+
+    const { client, user } = renderAccount('/app/account/profile');
+    const input = await screen.findByRole('textbox', { name: 'Отображаемое имя' });
+    await user.clear(input);
+    await user.type(input, draft);
+    expect(input).toHaveValue(draft);
+
+    switched = true;
+    await act(async () => {
+      setLanguage('es');
+      await client.invalidateQueries({ queryKey: queryKeys.auth.me() });
+    });
+
+    expect(await screen.findByText('Bob verified')).toBeVisible();
+    const bobInput = screen.getByRole('textbox', { name: 'Nombre para mostrar' });
+    expect(bobInput).toHaveValue('Bob verified');
+    expect(bobInput).not.toBe(input);
+    expect(screen.queryByDisplayValue(draft)).not.toBeInTheDocument();
+  });
+
+  it.each(['security', 'cli'] as const)('closes Alice’s %s confirmation and hides her rows until Bob’s list loads', async (page) => {
+    setLanguage('ru');
+    mockAccount();
+    const isSecurity = page === 'security';
+    const bobId = '77979c04-3657-47c3-a987-a47ace08015d';
+    const aliceRowId = '85517cea-8314-4d8c-bbea-104fea41ee41';
+    const bobRowId = 'd52029fa-d39e-4a48-b42e-adfc99b261ba';
+    const listPath = isSecurity ? '/api/auth/sessions' : '/api/cli/tokens';
+    const date = '2031-10-15T18:29:00.000Z';
+    const aliceRow = 'Alice station';
+    const bobRow = 'Bob station';
+    const pendingAccount = deferred();
+    const pendingList = deferred();
+    const listKey = isSecurity ? queryKeys.auth.sessionsFor : queryKeys.cli.tokensFor;
+    const posts: string[] = [];
+    let switched = false;
+
+    server.use(
+      http.get('/api/auth/me', async () => {
+        if (switched) await pendingAccount.promise;
+        return HttpResponse.json(switched
+          ? { ...profile, userId: bobId, email: 'bob@example.test', displayName: 'Bob verified' }
+          : { ...profile, email: accountEmail, displayName: 'Alice verified' });
+      }),
+      http.get(listPath, async () => {
+        const bob = switched;
+        const name = bob ? bobRow : aliceRow;
+        if (bob) await pendingList.promise;
+        return HttpResponse.json([{
+          id: bob ? bobRowId : aliceRowId, createdAt: date, lastUsedAt: date, expiresAt: date,
+          ...(isSecurity ? { userAgent: name, current: false } : { name }),
+        }]);
+      }),
+      http.post(`${listPath}/:id/revoke`, ({ request }) => {
+        posts.push(new URL(request.url).pathname);
+        return new HttpResponse(null, { status: 204 });
+      }),
+      http.post('/api/auth/sessions/revoke-others', ({ request }) => {
+        posts.push(new URL(request.url).pathname);
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+
+    const { client, user } = renderAccount(`/app/account/${page}`);
+    expect(await screen.findByText(aliceRow)).toBeVisible();
+    expect(client.getQueryData(listKey(accountId))).toEqual([expect.objectContaining({ id: aliceRowId })]);
+    await user.click(screen.getByRole('button', {
+      name: isSecurity ? 'Завершить все остальные сеансы' : `Отозвать токен ${aliceRow}`,
+    }));
+    expect(screen.getByRole('dialog')).toBeVisible();
+
+    switched = true;
+    act(() => {
+      setLanguage('es');
+      void client.invalidateQueries({ queryKey: queryKeys.auth.me() });
+    });
+    try {
+      await waitFor(() => expect(client.getQueryState(queryKeys.auth.me())?.fetchStatus).toBe('fetching'));
+      // Hide the old modal and rows even before the new identity response arrives.
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+      expect(screen.queryByText(aliceRow)).not.toBeInTheDocument();
+      pendingAccount.release();
+      expect(await screen.findByText('Bob verified')).toBeVisible();
+      await waitFor(() => expect(client.getQueryState(listKey(bobId))?.fetchStatus).toBe('fetching'));
+      expect(client.getQueryData(listKey(bobId))).toBeUndefined();
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      expect(screen.queryByText(aliceRow)).not.toBeInTheDocument();
+      expect(screen.queryByText(bobRow)).not.toBeInTheDocument();
+      expect(posts).toEqual([]);
+    } finally {
+      pendingAccount.release();
+      pendingList.release();
+    }
+
+    expect(await screen.findByText(bobRow)).toBeVisible();
+    expect(client.getQueryData(listKey(bobId))).toEqual([expect.objectContaining({ id: bobRowId })]);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.queryByText(aliceRow)).not.toBeInTheDocument();
+    expect(posts).toEqual([]);
+  });
+
+  it.each(['different@example.test', 'previous@example.test'])('reopens a server-persisted email change and never shows the previous expiry for %s', async (requestedEmail) => {
+    setLanguage('ru');
+    mockAccount();
+    const previousEmail = 'previous@example.test';
+    const previousExpiry = '2031-10-15T18:29:00.000Z';
+    const updatedExpiry = '2031-10-15T22:38:00.000Z';
+    const requests: unknown[] = [];
+    let confirmedPending = { newEmail: previousEmail, expiresAt: previousExpiry };
+    server.use(
+      http.get('/api/auth/me', () => HttpResponse.json({
+        ...profile, email: accountEmail,
+        pendingEmailChange: confirmedPending,
+      })),
+      http.get('/api/auth/sessions', () => HttpResponse.json([])),
+      http.post('/api/auth/email/change', async ({ request }) => {
+        expectAuthenticatedMutation(request);
+        requests.push(await request.json());
+        return new HttpResponse(null, { status: 202 });
+      }),
+    );
+
+    const { client, user } = renderAccount('/app/account/security');
+    expect(await screen.findByText(/На адрес previous@example.test отправлена ссылка/)).toBeVisible();
+    expect(screen.getByText(`Ссылка действует до ${new Date(previousExpiry).toLocaleTimeString('ru')}.`)).toBeVisible();
+
+    await user.click(screen.getByRole('button', { name: 'Отправить на другой адрес' }));
+    const input = await screen.findByRole('textbox', { name: 'Новый адрес электронной почты' });
+    expect(input).toHaveValue('');
+    await user.type(input, requestedEmail);
+
+    act(() => setLanguage('es'));
+    expect(screen.getByRole('textbox', { name: 'Nueva dirección de correo electrónico' })).toBe(input);
+    expect(input).toHaveValue(requestedEmail);
+    expect(screen.queryByText(/El enlace vence/)).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Enviar enlace de verificación' }));
+    const pendingCopy = `Enviamos un enlace de verificación a ${requestedEmail}. Ábrelo para confirmar el cambio.`;
+    expect(await screen.findByText(pendingCopy)).toBeVisible();
+    expect(screen.queryByText(/El enlace vence/)).not.toBeInTheDocument();
+    expect(requests).toEqual([{ newEmail: requestedEmail }]);
+
+    const refreshAccount = () => act(async () => {
+      await client.invalidateQueries({ queryKey: queryKeys.auth.me() });
+    });
+    await refreshAccount();
+    expect(screen.getByText(pendingCopy)).toBeVisible();
+    expect(screen.queryByText(/El enlace vence/)).not.toBeInTheDocument();
+
+    confirmedPending = { newEmail: requestedEmail, expiresAt: updatedExpiry };
+    await refreshAccount();
+    expect(screen.getByText(`El enlace vence a las ${new Date(updatedExpiry).toLocaleTimeString('es')}.`)).toBeVisible();
+  });
+
+  it('never replays an offline revoke with the next account’s session', async () => {
+    setLanguage('ru');
+    mockAccount();
+    const bobId = '77979c04-3657-47c3-a987-a47ace08015d';
+    const date = '2031-10-15T18:29:00.000Z';
+    const posts: string[] = [];
+    let activeAccount = accountId;
+    server.use(
+      http.get('/api/auth/me', () => HttpResponse.json({
+        ...profile, userId: activeAccount, email: accountEmail,
+        displayName: activeAccount === accountId ? 'Alice verified' : 'Bob verified',
+      })),
+      http.get('/api/auth/sessions', () => HttpResponse.json([{
+        id: activeAccount, createdAt: date, lastUsedAt: date, current: false, userAgent: 'Synthetic device',
+      }])),
+      http.post('/api/auth/sessions/revoke-others', async ({ request }) => {
+        expectAuthenticatedMutation(request);
+        expect(await request.text()).toBe('');
+        posts.push(activeAccount);
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+
+    const { client, user } = renderAccount('/app/account/security');
+    await user.click(await screen.findByRole('button', { name: 'Завершить все остальные сеансы' }));
+    const dialog = screen.getByRole('dialog', { name: 'Завершить все остальные сеансы?' });
+    let offlineMessage: string | null | undefined;
+    try {
+      act(() => onlineManager.setOnline(false));
+      await user.click(within(dialog).getByRole('button', { name: 'Завершить сеанс' }));
+      await waitFor(() => {
+        const attempt = client.getMutationCache().getAll()[0]?.state;
+        expect(attempt?.isPaused || attempt?.status === 'error').toBe(true);
+      });
+      offlineMessage = (await within(dialog).findByRole('alert')).textContent;
+      expect(posts).toEqual([]);
+      activeAccount = bobId;
+    } finally {
+      act(() => onlineManager.setOnline(true));
+    }
+
+    await act(async () => {
+      await client.resumePausedMutations();
+      setLanguage('es');
+      await client.invalidateQueries({ queryKey: queryKeys.auth.me() });
+    });
+    expect(await screen.findByText('Bob verified')).toBeVisible();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(posts).toEqual([]);
+    expect(offlineMessage).toContain('Нет подключения');
+
+    await user.click(await screen.findByRole('button', { name: 'Cerrar todas las demás sesiones' }));
+    const bobDialog = within(screen.getByRole('dialog', { name: '¿Cerrar todas las demás sesiones?' }));
+    await user.click(bobDialog.getByRole('button', { name: 'Cerrar sesión' }));
+    await waitFor(() => expect(posts).toEqual([bobId]));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
   });
 
   it('keeps the profile draft, provider URL, and safe validation through a header language change', async () => {

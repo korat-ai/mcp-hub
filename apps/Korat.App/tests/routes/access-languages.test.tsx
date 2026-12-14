@@ -41,6 +41,90 @@ afterEach(() => act(() => {
 }));
 
 describe('access administration across languages', () => {
+  it('never replays an approval after reconnecting and allows a fresh explicit decision', async () => {
+    const writes: string[] = [];
+    server.use(
+      http.get('/api/access-requests/via-phone', () => HttpResponse.json({
+        id: 'via-phone', agentClientId: 'client-key', agentNodeId: 'agent', agentNodeName: agent,
+        mcpServerId: 'source-key', mcpServerName: service, publisherNodeId: null, publisherNodeName: null,
+        status: writes.length ? 'Approved' : 'Pending', requestedAt: '2026-05-15T19:27:00Z',
+      })),
+      http.post('/api/access-requests/:id/:decision', ({ request }) => {
+        writes.push(new URL(request.url).pathname);
+        return HttpResponse.json({});
+      }),
+    );
+    setLanguage('es');
+    const { user, client } = open('/app/approve/via-phone');
+    const button = await screen.findByRole('button', { name: 'Permitir acceso' });
+    act(() => onlineManager.setOnline(false));
+    await user.click(button);
+    const attempt = client.getMutationCache().getAll()[0];
+    const paused = attempt.state.isPaused;
+    act(() => onlineManager.setOnline(true));
+    await waitFor(() => expect(attempt.state.status).not.toBe('pending'));
+    expect(writes).toEqual([]);
+    expect(paused).toBe(false);
+    expect(attempt.state.status).toBe('error');
+    await user.click(await screen.findByRole('button', { name: 'Permitir acceso' }));
+    await waitFor(() => expect(writes).toEqual(['/api/access-requests/via-phone/approve']));
+  });
+
+  it('routes a changed definition to its own review before approval and preserves the comparison across languages', async () => {
+    const writes: string[] = [];
+    const requestedAt = '2026-04-05T14:12:00Z';
+    server.use(
+      http.get('/api/space', () => HttpResponse.json({
+        id: { value: 'home' }, displayName: 'Home', nodes: [], mcpServers: [],
+        pendingAccessRequests: [{
+          id: { value: 'req-7' }, consumerId: { value: 'client-key' }, consumerDisplayName: agent,
+          mcpServerId: { value: 'source-key' }, mcpServerDisplayName: service, publisherNodeName: 'Laptop',
+          hasDefinitionChange: true, status: 'Pending', requestedAt,
+        }],
+      })),
+      http.get('/api/access-requests/req-7', () => HttpResponse.json({
+        id: 'req-7', agentClientId: 'client-key', agentNodeId: 'agent', agentNodeName: agent,
+        mcpServerId: 'source-key', mcpServerName: service, publisherNodeId: 'local', publisherNodeName: 'Laptop',
+        status: writes.length ? 'Approved' : 'Pending', requestedAt,
+        definitionChange: writes.length ? null : {
+          changedAt: requestedAt, previousCommand: 'example', previousArguments: 'informe-old',
+          currentCommand: 'example', currentArguments: 'informe-{id}',
+        },
+      })),
+      http.post('/api/access-requests/:id/:action', ({ request }) => {
+        writes.push(new URL(request.url).pathname);
+        return HttpResponse.json({});
+      }),
+    );
+    setLanguage('es');
+    const { user, history, client } = open('/app/');
+    // Simulate a still-fresh detail read from before the publisher changed.
+    client.setQueryData(queryKeys.accessRequests.byId('req-7'), {
+      id: 'req-7', consumerId: 'client-key', status: 'Pending', requestedAt,
+      agentNodeName: 'Cached agent', mcpServerId: 'source-key', mcpServerName: 'Before the change',
+      publisherNodeId: 'local', publisherNodeName: 'Laptop',
+    });
+    const review = await screen.findByRole('link', { name: 'Comparar comandos' });
+    expect(review).toHaveAttribute('href', '/app/approve/req-7');
+    expect(screen.queryByRole('button', { name: 'Aprobar' })).toBeNull();
+    expect(screen.queryByText('example informe-old')).toBeNull();
+    review.focus();
+    await user.keyboard('{Enter}');
+    expect(await screen.findByText('Antes')).toBeVisible();
+    expect(history.location.pathname).toBe('/app/approve/req-7');
+    act(() => setLanguage('ru'));
+    const old = screen.getByText('Было').parentElement!;
+    const current = screen.getByText('Стало').parentElement!;
+    expect(old).toHaveTextContent('example informe-old');
+    expect(current).toHaveTextContent('example informe-{id}');
+    const allow = screen.getByRole('button', { name: 'Разрешить доступ' });
+    expect(current.compareDocumentPosition(allow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(writes).toEqual([]);
+    await user.click(allow);
+    await waitFor(() => expect(writes).toEqual(['/api/access-requests/req-7/approve']));
+    await waitFor(() => expect(screen.queryByText('example informe-old')).toBeNull());
+  });
+
   it('changes a confirmation in place without changing the target or exposing a filtered grant', async () => {
     const writes: string[] = [];
     server.use(

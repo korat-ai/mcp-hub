@@ -139,7 +139,7 @@ describe('useSessions', () => {
     (api.auth.sessions.list as ReturnType<typeof vi.fn>).mockResolvedValue(sessions);
 
     const { qc, wrapper } = makeWrapper();
-    const { result } = renderHook(() => useSessions(), { wrapper });
+    const { result } = renderHook(() => useSessions('u1'), { wrapper });
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
     expect(api.auth.sessions.list).toHaveBeenCalledOnce();
@@ -232,7 +232,7 @@ describe('useCliTokens', () => {
     (api.cli.tokens.list as ReturnType<typeof vi.fn>).mockResolvedValue(tokens);
 
     const { qc, wrapper } = makeWrapper();
-    const { result } = renderHook(() => useCliTokens(), { wrapper });
+    const { result } = renderHook(() => useCliTokens('u1'), { wrapper });
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
     expect(api.cli.tokens.list).toHaveBeenCalledOnce();

@@ -1,3 +1,4 @@
+import { immediateWrite } from '@/lib/immediateWrite';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/lib/api';
 import { getLocale } from '@/i18n';
@@ -17,6 +18,7 @@ import type { CreateHttpMcpServerRequest } from '@/types/mcpServers';
 export function useCreateHttpMcpServer() {
   const qc = useQueryClient();
   return useMutation({
+    ...immediateWrite,
     mutationFn: (body: CreateHttpMcpServerRequest) => api.mcpServers.create(body),
     onSuccess: (_created, body) => {
       qc.invalidateQueries({ queryKey: queryKeys.space.all });

@@ -18,9 +18,10 @@ import {
 
 interface Props {
   me: MeDto;
+  checkingAccount?: boolean;
 }
 
-export function SecuritySection({ me }: Props) {
+export function SecuritySection({ me, checkingAccount = false }: Props) {
   const t = useMessages(securityMessages);
   return (
     <div className="space-y-6">
@@ -38,7 +39,7 @@ export function SecuritySection({ me }: Props) {
           <CardTitle>{t.activeSessions}</CardTitle>
         </CardHeader>
         <CardContent>
-          <SessionsList />
+          {!checkingAccount && <SessionsList accountId={me.userId} />}
         </CardContent>
       </Card>
     </div>

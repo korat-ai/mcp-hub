@@ -13,16 +13,19 @@ import type { MeDto } from '@/types/api';
 import { useUpdateMe } from '@/account/hooks';
 import { useMessages } from '@/i18n';
 import { profileMessages } from '@/i18n/profile';
+import { sharingMessages } from '@/i18n/sharing';
+import { WriteOfflineError } from '@/lib/immediateWrite';
 import { apiErrorCode } from '@/lib/api';
 
 interface Props {
   me: MeDto;
 }
 
-type DisplayNameError = 'blankName' | 'invalidName' | 'saveError';
+type DisplayNameError = 'blankName' | 'invalidName' | 'saveError' | 'offline';
 
 export function DisplayNameForm({ me }: Props) {
   const t = useMessages(profileMessages);
+  const { connectionUnavailable } = useMessages(sharingMessages);
   const [value, setValue] = useState(me.displayName ?? '');
   const [localError, setLocalError] = useState<DisplayNameError | null>(null);
   const [success, setSuccess] = useState(false);
@@ -45,13 +48,17 @@ export function DisplayNameForm({ me }: Props) {
       {
         onSuccess: () => setSuccess(true),
         onError: (err) => {
-          setLocalError(apiErrorCode(err, 400) === 'display-name-invalid' ? 'invalidName' : 'saveError');
+          if (err instanceof WriteOfflineError) {
+            setLocalError('offline');
+          } else {
+            setLocalError(apiErrorCode(err, 400) === 'display-name-invalid' ? 'invalidName' : 'saveError');
+          }
         },
       },
     );
   }
 
-  const errorMessage = localError && t[localError];
+  const errorMessage = localError === 'offline' ? connectionUnavailable : localError && t[localError];
 
   return (
     <form onSubmit={handleSubmit} className="space-y-3">

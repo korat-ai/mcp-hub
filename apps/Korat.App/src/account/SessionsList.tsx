@@ -22,6 +22,8 @@ import { Badge } from '@/components/ui/badge';
 import { formatMessage, useLocale, useMessages } from '@/i18n';
 import type { Locale } from '@/i18n';
 import { securityMessages } from '@/i18n/security';
+import { sharingMessages } from '@/i18n/sharing';
+import { WriteOfflineError } from '@/lib/immediateWrite';
 
 function formatDate(iso: string | null | undefined, locale: Locale, unknownDate: string): string {
   if (!iso) return unknownDate;
@@ -30,17 +32,23 @@ function formatDate(iso: string | null | undefined, locale: Locale, unknownDate:
 }
 
 type PendingRevoke = { id: string };
+type RevokeError = 'offline' | 'requestFailed' | null;
 
-export function SessionsList() {
+export function SessionsList({ accountId }: { accountId: string }) {
   const t = useMessages(securityMessages);
+  const { connectionUnavailable } = useMessages(sharingMessages);
   const locale = useLocale();
-  const { data: sessions, isLoading, isError, isPaused, refetch } = useSessions();
+  const { data: sessions, isLoading, isError, isPaused, refetch } = useSessions(accountId);
   const revoke = useRevokeSession();
   const revokeOthers = useRevokeOtherSessions();
   const [pending, setPending] = useState<PendingRevoke | null>(null);
-  const [revokeError, setRevokeError] = useState(false);
+  const [revokeError, setRevokeError] = useState<RevokeError>(null);
   const [confirmOthers, setConfirmOthers] = useState(false);
-  const [othersError, setOthersError] = useState(false);
+  const [othersError, setOthersError] = useState<RevokeError>(null);
+
+  function errorMessage(error: RevokeError) {
+    return error === 'offline' ? connectionUnavailable : error && t[error];
+  }
 
   if (pending && (isPaused || isError || !sessions?.some(item => item.id === pending.id && !item.current))) {
     setPending(null);
@@ -69,7 +77,7 @@ export function SessionsList() {
   }
 
   function handleRevokeClick(id: string) {
-    setRevokeError(false);
+    setRevokeError(null);
     setPending({ id });
   }
 
@@ -79,14 +87,14 @@ export function SessionsList() {
       onSuccess: () => {
         setPending(null);
       },
-      onError: () => setRevokeError(true),
+      onError: (err) => setRevokeError(err instanceof WriteOfflineError ? 'offline' : 'requestFailed'),
     });
   }
 
   function handleConfirmOthers() {
     revokeOthers.mutate(undefined, {
       onSuccess: () => setConfirmOthers(false),
-      onError: () => setOthersError(true),
+      onError: (err) => setOthersError(err instanceof WriteOfflineError ? 'offline' : 'requestFailed'),
     });
   }
 
@@ -132,7 +140,7 @@ export function SessionsList() {
           <button
             type="button"
             onClick={() => {
-              setOthersError(false);
+              setOthersError(null);
               setConfirmOthers(true);
             }}
             className="text-xs text-destructive hover:underline focus:outline-none"
@@ -148,14 +156,14 @@ export function SessionsList() {
           onOpenChange={(open) => {
             if (!open) {
               setConfirmOthers(false);
-              setOthersError(false);
+              setOthersError(null);
             }
           }}
           title={t.revokeOthersTitle}
           body={t.revokeOthersDescription}
           onConfirm={handleConfirmOthers}
           pending={revokeOthers.isPending}
-          error={othersError ? t.requestFailed : null}
+          error={errorMessage(othersError)}
         />
       )}
 
@@ -165,14 +173,14 @@ export function SessionsList() {
           onOpenChange={(open) => {
             if (!open) {
               setPending(null);
-              setRevokeError(false);
+              setRevokeError(null);
             }
           }}
           title={t.revokeSessionTitle}
           body={t.revokeSessionDescription}
           onConfirm={handleConfirm}
           pending={revoke.isPending}
-          error={revokeError ? t.requestFailed : null}
+          error={errorMessage(revokeError)}
         />
       )}
     </>

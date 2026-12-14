@@ -1,3 +1,4 @@
+import { immediateWrite, WriteOfflineError } from '@/lib/immediateWrite';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { accessMessages } from '@/i18n/access';
 import { getLocale } from '@/i18n';
@@ -17,6 +18,7 @@ interface ApproveArgs {
 export function useApproveRequest() {
   const qc = useQueryClient();
   return useMutation({
+    ...immediateWrite,
     mutationFn: ({ requestId }: ApproveArgs) => api.accessRequests.approve(requestId),
     onSuccess: (_, vars) => {
       qc.invalidateQueries({ queryKey: queryKeys.space.all });
@@ -24,12 +26,12 @@ export function useApproveRequest() {
       qc.invalidateQueries({ queryKey: queryKeys.accessRequests.byId(vars.requestId) });
       toastReceipt('good', accessMessages[getLocale()].approvalSuccess, `${vars.agentLabel} → ${vars.serverLabel}`);
     },
-    onError: (_, vars) => {
+    onError: (error, vars) => {
       const subject =
         vars.agentLabel && vars.serverLabel
           ? `${vars.agentLabel} → ${vars.serverLabel}`
           : accessMessages[getLocale()].unknown;
-      toastReceipt('bad', accessMessages[getLocale()].approvalFailed, subject);
+      toastReceipt('bad', accessMessages[getLocale()][error instanceof WriteOfflineError ? 'offline' : 'approvalFailed'], subject);
     },
   });
 }

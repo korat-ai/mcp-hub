@@ -101,7 +101,7 @@ describe('CliTokenList', () => {
     (api.cli.tokens.list as ReturnType<typeof vi.fn>).mockResolvedValue(tokens);
 
     const { wrapper } = makeWrapper();
-    render(<CliTokenList />, { wrapper });
+    render(<CliTokenList accountId="synthetic-account" />, { wrapper });
 
     expect(await screen.findByText('My Laptop')).toBeInTheDocument();
     expect(screen.getByText('CI Runner')).toBeInTheDocument();
@@ -114,7 +114,7 @@ describe('CliTokenList', () => {
     (api.cli.tokens.list as ReturnType<typeof vi.fn>).mockResolvedValue(tokens);
 
     const { wrapper } = makeWrapper();
-    render(<CliTokenList />, { wrapper });
+    render(<CliTokenList accountId="synthetic-account" />, { wrapper });
 
     await screen.findByText('My Laptop');
     // Token with lastUsedAt should not say "Never" for that row
@@ -126,7 +126,7 @@ describe('CliTokenList', () => {
     (api.cli.tokens.list as ReturnType<typeof vi.fn>).mockResolvedValue([]);
 
     const { wrapper } = makeWrapper();
-    render(<CliTokenList />, { wrapper });
+    render(<CliTokenList accountId="synthetic-account" />, { wrapper });
 
     expect(await screen.findByText(/no cli tokens/i)).toBeInTheDocument();
   });
@@ -135,7 +135,7 @@ describe('CliTokenList', () => {
     (api.cli.tokens.list as ReturnType<typeof vi.fn>).mockReturnValue(new Promise(() => undefined));
 
     const { wrapper } = makeWrapper();
-    render(<CliTokenList />, { wrapper });
+    render(<CliTokenList accountId="synthetic-account" />, { wrapper });
 
     // No token names rendered yet; just assert absence
     expect(screen.queryByText('My Laptop')).not.toBeInTheDocument();
@@ -150,7 +150,7 @@ describe('CliTokenList', () => {
     const { qc, wrapper } = makeWrapper();
     const invalidateSpy = vi.spyOn(qc, 'invalidateQueries');
 
-    render(<CliTokenList />, { wrapper });
+    render(<CliTokenList accountId="synthetic-account" />, { wrapper });
 
     // Click the revoke button for the first token
     const revokeBtn = await screen.findByRole('button', { name: /revoke token my laptop/i });
@@ -181,7 +181,7 @@ describe('CliTokenList', () => {
 
     const user = userEvent.setup();
     const { wrapper } = makeWrapper();
-    render(<CliTokenList />, { wrapper });
+    render(<CliTokenList accountId="synthetic-account" />, { wrapper });
 
     const revokeBtn = await screen.findByRole('button', { name: /revoke token my laptop/i });
     await user.click(revokeBtn);
@@ -206,7 +206,7 @@ describe('CliTokenList', () => {
 
     const user = userEvent.setup();
     const { wrapper } = makeWrapper();
-    render(<CliTokenList />, { wrapper });
+    render(<CliTokenList accountId="synthetic-account" />, { wrapper });
 
     const revokeBtn = await screen.findByRole('button', { name: /revoke token my laptop/i });
     await user.click(revokeBtn);
@@ -226,7 +226,7 @@ describe('CliTokenList', () => {
 
     const user = userEvent.setup();
     const { wrapper } = makeWrapper();
-    render(<CliTokenList />, { wrapper });
+    render(<CliTokenList accountId="synthetic-account" />, { wrapper });
 
     const revokeBtn = await screen.findByRole('button', { name: /revoke token my laptop/i });
     await user.click(revokeBtn);
@@ -248,7 +248,7 @@ describe('CliTokensSection', () => {
     (api.cli.tokens.list as ReturnType<typeof vi.fn>).mockResolvedValue(tokens);
 
     const { wrapper } = makeWrapper();
-    render(<CliTokensSection />, { wrapper });
+    render(<CliTokensSection accountId="synthetic-account" />, { wrapper });
 
     // Card heading
     expect(screen.getByText(/cli tokens/i)).toBeInTheDocument();
@@ -260,7 +260,7 @@ describe('CliTokensSection', () => {
     (api.cli.tokens.list as ReturnType<typeof vi.fn>).mockResolvedValue([]);
 
     const { wrapper } = makeWrapper();
-    render(<CliTokensSection />, { wrapper });
+    render(<CliTokensSection accountId="synthetic-account" />, { wrapper });
 
     expect(await screen.findByText(/no cli tokens/i)).toBeInTheDocument();
   });

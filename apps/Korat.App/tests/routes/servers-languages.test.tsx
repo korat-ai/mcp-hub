@@ -232,6 +232,49 @@ describe('Server and runtime management localization', () => {
     expect(await screen.findByText(name)).toBeVisible();
   });
 
+  it.each(['different server', 'publisher back online', 'HTTP server restored'])(
+    'discards the original delete intent after a change: %s',
+    async (event) => {
+      setLanguage('ru');
+      const data = space();
+      const first = unavailableServer();
+      if (event === 'publisher back online') {
+        Object.assign(first, {
+          status: 'Published', transport: 'Stdio', isAsserted: true,
+          publisherNodeId: { value: publisherId }, publisherNodeName: runtimeName,
+          publisherNodeStatus: 'Offline', publisherNodeLastSeenAt: data.nodes[0].lastSeenAt,
+        });
+      }
+      data.mcpServers = [first, { ...unavailableServer(), id: { value: 'server-b' }, displayName: 'Station B' }];
+      const deletes: string[] = [];
+      server.use(http.delete('/api/mcp-servers/:id', ({ params }) => {
+        deletes.push(String(params.id));
+        return new HttpResponse(null, { status: 204 });
+      }));
+      const { query, user, history } = renderConsole(`/app/servers/${serverId}`, data);
+      await user.click(await screen.findByRole('button', { name: 'Удалить' }));
+      expect(screen.getByRole('dialog')).toHaveTextContent(displayName);
+      if (event === 'different server') {
+        act(() => history.push('/app/servers/server-b'));
+        await screen.findByText('Station B', { selector: 'h1' });
+      } else {
+        Object.assign(first, {
+          status: 'Published', isAsserted: true, publisherNodeStatus: 'Online',
+          publisherNodeLastSeenAt: new Date().toISOString(),
+        });
+        await act(() => query.refetchQueries({ queryKey: queryKeys.space.all }));
+        await screen.findByText('Отключить', { selector: 'button' });
+      }
+      act(() => setLanguage('es'));
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(deletes).toEqual([]);
+      if (event === 'different server') {
+        await user.click(screen.getByRole('button', { name: 'Eliminar' }));
+        expect(screen.getByRole('dialog')).toHaveTextContent('Station B');
+      }
+    },
+  );
+
   it('closes an open confirmation if the verified Space subsequently becomes unavailable', async () => {
     setLanguage('ru');
     const data = space();

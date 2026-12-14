@@ -1,3 +1,4 @@
+import { immediateWrite, WriteOfflineError } from '@/lib/immediateWrite';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/lib/api';
 import { getLocale } from '@/i18n';
@@ -13,15 +14,16 @@ interface DeleteArgs {
 export function useDeleteServer() {
   const qc = useQueryClient();
   return useMutation({
+    ...immediateWrite,
     mutationFn: ({ serverId }: DeleteArgs) => api.mcpServers.delete(serverId),
     onSuccess: (_, vars) => {
       qc.invalidateQueries({ queryKey: queryKeys.space.all });
       toastReceipt('bad', serversMessages[getLocale()].deleted, vars.displayName);
     },
-    onError: (_err, vars) => {
+    onError: (error, vars) => {
       toastReceipt(
         'bad',
-        serversMessages[getLocale()].deleteFailed,
+        serversMessages[getLocale()][error instanceof WriteOfflineError ? 'offlineNotice' : 'deleteFailed'],
         vars.displayName || serversMessages[getLocale()].server,
       );
     },

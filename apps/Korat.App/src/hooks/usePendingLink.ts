@@ -1,3 +1,4 @@
+import { immediateWrite } from '@/lib/immediateWrite'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '@/lib/api'
 import { queryKeys } from '@/lib/queryKeys'
@@ -15,6 +16,7 @@ export function usePendingLink() {
 export function useConfirmPendingLink() {
   const qc = useQueryClient()
   return useMutation({
+    ...immediateWrite,
     mutationFn: api.auth.pendingLink.confirm,
     // The confirmation page presents a localized error inline.
     onError: () => undefined,
@@ -36,6 +38,7 @@ export function useConfirmPendingLink() {
 export function useCancelPendingLink() {
   const qc = useQueryClient()
   return useMutation({
+    ...immediateWrite,
     mutationFn: api.auth.pendingLink.cancel,
     // The confirmation page presents a localized error inline.
     onError: () => undefined,

@@ -17,6 +17,8 @@ import { ConfirmRevokeDialog } from '@/account/ConfirmRevokeDialog';
 import { formatMessage, useLocale, useMessages } from '@/i18n';
 import type { Locale } from '@/i18n';
 import { cliMessages } from '@/i18n/cli';
+import { sharingMessages } from '@/i18n/sharing';
+import { WriteOfflineError } from '@/lib/immediateWrite';
 
 type PendingRevoke = { id: string; name: string };
 
@@ -25,13 +27,14 @@ function formatDate(iso: string, locale: Locale, unknownDate: string): string {
   return Number.isNaN(date.getTime()) ? unknownDate : date.toLocaleString(locale);
 }
 
-export function CliTokenList() {
+export function CliTokenList({ accountId }: { accountId: string }) {
   const t = useMessages(cliMessages);
+  const { connectionUnavailable } = useMessages(sharingMessages);
   const locale = useLocale();
-  const { data: tokens, isLoading, isError, isPaused, refetch } = useCliTokens();
+  const { data: tokens, isLoading, isError, isPaused, refetch } = useCliTokens(accountId);
   const revoke = useRevokeCliToken();
   const [pending, setPending] = useState<PendingRevoke | null>(null);
-  const [revokeError, setRevokeError] = useState(false);
+  const [revokeError, setRevokeError] = useState<'offline' | 'requestFailed' | null>(null);
 
   if (pending && (isPaused || isError || !tokens?.some(item => item.id === pending.id))) {
     setPending(null);
@@ -65,7 +68,7 @@ export function CliTokenList() {
   }
 
   function handleRevokeClick(id: string, name: string) {
-    setRevokeError(false);
+    setRevokeError(null);
     setPending({ id, name });
   }
 
@@ -76,7 +79,7 @@ export function CliTokenList() {
       onSuccess: () => {
         setPending(null);
       },
-      onError: () => setRevokeError(true),
+      onError: (err) => setRevokeError(err instanceof WriteOfflineError ? 'offline' : 'requestFailed'),
     });
   }
 
@@ -118,14 +121,14 @@ export function CliTokenList() {
           onOpenChange={(open) => {
             if (!open) {
               setPending(null);
-              setRevokeError(false);
+              setRevokeError(null);
             }
           }}
           title={t.revokeTitle}
           body={formatMessage(t.revokeDescription, { name: pending.name })}
           onConfirm={handleConfirm}
           pending={revoke.isPending}
-          error={revokeError ? t.requestFailed : null}
+          error={revokeError === 'offline' ? connectionUnavailable : revokeError && t[revokeError]}
           confirmLabel={t.revokeToken}
         />
       )}

@@ -1,3 +1,4 @@
+import { immediateWrite, WriteOfflineError } from '@/lib/immediateWrite';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/lib/api';
 import { getLocale } from '@/i18n';
@@ -13,15 +14,16 @@ interface EnableArgs {
 export function useEnableServer() {
   const qc = useQueryClient();
   return useMutation({
+    ...immediateWrite,
     mutationFn: ({ serverId }: EnableArgs) => api.mcpServers.enable(serverId),
     onSuccess: (_, vars) => {
       qc.invalidateQueries({ queryKey: queryKeys.space.all });
       toastReceipt('good', serversMessages[getLocale()].enabled, vars.displayName);
     },
-    onError: (_err, vars) => {
+    onError: (error, vars) => {
       toastReceipt(
         'bad',
-        serversMessages[getLocale()].enableFailed,
+        serversMessages[getLocale()][error instanceof WriteOfflineError ? 'offlineNotice' : 'enableFailed'],
         vars.displayName || serversMessages[getLocale()].server,
       );
     },

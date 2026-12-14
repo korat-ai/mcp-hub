@@ -33,7 +33,13 @@ interface Props {
   onDeleted?: () => void;
 }
 
-export function ServerActions({
+// A confirmation belongs to one server in its current state. A route change
+// or a returning publisher must discard it even if this component is reused.
+export function ServerActions(props: Props) {
+  return <ServerActionControls key={`${props.serverId}:${props.availability}`} {...props} />;
+}
+
+function ServerActionControls({
   serverId, displayName, availability, disable, enable, deleteSrv, reconnect, onDeleted,
 }: Props) {
   const t = useMessages(serversMessages);

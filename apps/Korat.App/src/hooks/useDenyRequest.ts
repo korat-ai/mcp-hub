@@ -1,3 +1,4 @@
+import { immediateWrite, WriteOfflineError } from '@/lib/immediateWrite';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { accessMessages } from '@/i18n/access';
 import { getLocale } from '@/i18n';
@@ -17,18 +18,19 @@ interface DenyArgs {
 export function useDenyRequest() {
   const qc = useQueryClient();
   return useMutation({
+    ...immediateWrite,
     mutationFn: ({ requestId }: DenyArgs) => api.accessRequests.deny(requestId),
     onSuccess: (_, vars) => {
       qc.invalidateQueries({ queryKey: queryKeys.space.all });
       qc.invalidateQueries({ queryKey: queryKeys.accessRequests.byId(vars.requestId) });
       toastReceipt('bad', accessMessages[getLocale()].denySuccess, `${vars.agentLabel} → ${vars.serverLabel}`);
     },
-    onError: (_, vars) => {
+    onError: (error, vars) => {
       const subject =
         vars.agentLabel && vars.serverLabel
           ? `${vars.agentLabel} → ${vars.serverLabel}`
           : accessMessages[getLocale()].unknown;
-      toastReceipt('bad', accessMessages[getLocale()].denyFailed, subject);
+      toastReceipt('bad', accessMessages[getLocale()][error instanceof WriteOfflineError ? 'offline' : 'denyFailed'], subject);
     },
   });
 }

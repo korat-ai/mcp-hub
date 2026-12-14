@@ -11,6 +11,7 @@ SUITES = {
         "OrganizationPublicationWebTests", "OrganizationSharingWebTests", "OrganizationSsoProofTests",
         "PublicationSourceRevisionTests", "SpaceMcp.SharedServiceAccessTests", "SpaceMcp.PublicationReviewTests",
     ),
+    "Korat.Cloud.ContractTests": ("AccessRequestDefinitionChangeContractTests",),
     "Korat.Persistence.Tests": (
         "DbEnforcedInvariantsTests", "OrganizationDirectoryTests", "McpServerHttpCloudPostgresTests",
         "SpaceMcpSentinelReaperPostgresTests",

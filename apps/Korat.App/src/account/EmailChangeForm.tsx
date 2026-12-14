@@ -18,15 +18,20 @@ import type { MeDto } from '@/types/api';
 import { useRequestEmailChange } from '@/account/hooks';
 import { formatMessage, useLocale, useMessages } from '@/i18n';
 import { securityMessages } from '@/i18n/security';
+import { sharingMessages } from '@/i18n/sharing';
+import { WriteOfflineError } from '@/lib/immediateWrite';
 import { ApiError, apiErrorCode } from '@/lib/api';
 
 interface Props {
   me: MeDto;
 }
 
-type EmailChangeError = 'missingEmail' | 'invalidEmail' | 'sameEmail' | 'rateLimited' | 'requestFailed';
+type EmailChangeError = 'missingEmail' | 'invalidEmail' | 'sameEmail' | 'rateLimited' | 'requestFailed' | 'offline';
+
+type EmailChangeView = 'persisted' | 'editing' | { sentTo: string; previousExpiry?: string };
 
 function mapError(err: unknown): EmailChangeError {
+  if (err instanceof WriteOfflineError) return 'offline';
   if (err instanceof ApiError && err.status === 429) return 'rateLimited';
   const code = apiErrorCode(err, 400);
   if (code === 'same-as-current') return 'sameEmail';
@@ -36,22 +41,22 @@ function mapError(err: unknown): EmailChangeError {
 
 export function EmailChangeForm({ me }: Props) {
   const t = useMessages(securityMessages);
+  const { connectionUnavailable } = useMessages(sharingMessages);
   const locale = useLocale();
   const [newEmail, setNewEmail] = useState('');
-  // Local sent state supplements the server-side pendingEmailChange — local state
-  // covers the immediate "just submitted" UX while server state covers page reloads.
-  const [sent, setSent] = useState(false);
-  const [sentTo, setSentTo] = useState('');
+  const [view, setView] = useState<EmailChangeView>('persisted');
   const [localError, setLocalError] = useState<EmailChangeError | null>(null);
 
   const request = useRequestEmailChange();
 
-  // Derive the effective "pending" display from either local state (just submitted)
-  // or server-persisted state (page reload). Local takes precedence.
   const serverPending = me.pendingEmailChange;
-  const showPending = sent || !!serverPending;
-  const pendingAddress = sent ? sentTo : serverPending?.newEmail ?? '';
-  const pendingExpiresAt = serverPending?.expiresAt;
+  const sent = typeof view === 'object' ? view : undefined;
+  const pendingAddress = sent?.sentTo ?? (view === 'persisted' ? serverPending?.newEmail : undefined);
+  // A 202 does not supply an expiry. Only show an updated expiry matching the newly requested address.
+  const hasUpdatedExpiry = sent && serverPending
+    && serverPending.newEmail.toLowerCase() === sent.sentTo.toLowerCase()
+    && serverPending.expiresAt !== sent.previousExpiry;
+  const pendingExpiresAt = view === 'persisted' || hasUpdatedExpiry ? serverPending?.expiresAt : undefined;
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -71,8 +76,7 @@ export function EmailChangeForm({ me }: Props) {
       { newEmail: trimmed },
       {
         onSuccess: () => {
-          setSentTo(trimmed);
-          setSent(true);
+          setView({ sentTo: trimmed, previousExpiry: serverPending?.expiresAt });
           setNewEmail('');
         },
         onError: (err) => {
@@ -82,7 +86,7 @@ export function EmailChangeForm({ me }: Props) {
     );
   }
 
-  const errorMessage = localError && t[localError];
+  const errorMessage = localError === 'offline' ? connectionUnavailable : localError && t[localError];
 
   return (
     <form onSubmit={handleSubmit} className="space-y-3">
@@ -90,7 +94,7 @@ export function EmailChangeForm({ me }: Props) {
         {t.currentEmail} <span className="font-medium text-foreground">{me.primaryEmail}</span>
       </p>
 
-      {showPending ? (
+      {pendingAddress !== undefined ? (
         <div className="rounded-md bg-muted px-4 py-3 text-sm">
           <p className="font-medium">{t.checkInbox}</p>
           <p className="text-muted-foreground mt-1">
@@ -106,7 +110,7 @@ export function EmailChangeForm({ me }: Props) {
           </p>
           <button
             type="button"
-            onClick={() => setSent(false)}
+            onClick={() => setView('editing')}
             className="mt-2 text-xs underline underline-offset-2 hover:no-underline"
           >
             {t.sendDifferentAddress}

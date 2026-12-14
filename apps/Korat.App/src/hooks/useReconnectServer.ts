@@ -1,3 +1,4 @@
+import { immediateWrite, WriteOfflineError } from '@/lib/immediateWrite';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/lib/api';
 import { getLocale } from '@/i18n';
@@ -18,6 +19,7 @@ interface ReconnectArgs {
 export function useReconnectServer() {
   const qc = useQueryClient();
   return useMutation({
+    ...immediateWrite,
     mutationFn: ({ serverId }: ReconnectArgs) => api.mcpServers.reconnect(serverId),
     onSuccess: (connect) => {
       qc.invalidateQueries({ queryKey: queryKeys.space.all });
@@ -28,10 +30,10 @@ export function useReconnectServer() {
       const t = serversMessages[getLocale()];
       toastReceipt('bad', t.reconnectFailed, t.oauthRetry);
     },
-    onError: (_err, vars) => {
+    onError: (error, vars) => {
       toastReceipt(
         'bad',
-        serversMessages[getLocale()].reconnectFailed,
+        serversMessages[getLocale()][error instanceof WriteOfflineError ? 'offlineNotice' : 'reconnectFailed'],
         vars.displayName || serversMessages[getLocale()].server,
       );
     },

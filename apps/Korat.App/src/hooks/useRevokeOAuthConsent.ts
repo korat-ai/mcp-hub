@@ -1,3 +1,4 @@
+import { immediateWrite, WriteOfflineError } from '@/lib/immediateWrite';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { accessMessages } from '@/i18n/access';
 import { getLocale } from '@/i18n';
@@ -16,14 +17,15 @@ interface RevokeArgs {
 export function useRevokeOAuthConsent() {
   const qc = useQueryClient();
   return useMutation({
+    ...immediateWrite,
     mutationFn: ({ consentId }: RevokeArgs) => api.oauthConsents.revoke(consentId),
     onSuccess: (_, vars) => {
       qc.invalidateQueries({ queryKey: queryKeys.oauthConsents.all });
       toastReceipt('bad', accessMessages[getLocale()].appRevoked, vars.clientName);
     },
-    onError: (_, vars) => {
+    onError: (error, vars) => {
       const subject = vars.clientName || accessMessages[getLocale()].unknown;
-      toastReceipt('bad', accessMessages[getLocale()].appFailed, subject);
+      toastReceipt('bad', accessMessages[getLocale()][error instanceof WriteOfflineError ? 'offline' : 'appFailed'], subject);
     },
   });
 }

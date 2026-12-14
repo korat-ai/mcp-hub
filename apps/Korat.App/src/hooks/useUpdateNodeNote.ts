@@ -1,3 +1,4 @@
+import { immediateWrite } from '@/lib/immediateWrite';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/lib/api';
 import { getLocale } from '@/i18n';
@@ -21,6 +22,7 @@ interface UpdateNodeNoteArgs {
 export function useUpdateNodeNote() {
   const qc = useQueryClient();
   return useMutation({
+    ...immediateWrite,
     mutationFn: ({ nodeId, note }: UpdateNodeNoteArgs) => api.nodes.update(nodeId, { note }),
     onSuccess: (_updated, vars) => {
       qc.invalidateQueries({ queryKey: queryKeys.space.all });

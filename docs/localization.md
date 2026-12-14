@@ -40,6 +40,19 @@ When a verification pauses or fails, hide the affected stale identity and
 actions. Dismiss pending confirmations when their target disappears. Keep
 the same target and any entered values through a language change. A browser
 email confirmation consumes the link once even under React Strict Mode.
+On the overview a changed server offers a link to a comparison instead of
+a direct approval. Only the owner's pending review carries the two command
+lines. The console reads the detail again on entry before offering actions.
+The server also returns the comparison to the owner on the pending list.
+The general Space overview carries a flag only.
+
+Bind session and CLI token lists to the verified account. A change of
+account discards the old draft and confirmations. A returning publisher or
+a change of server invalidates the delete confirmation. Explicit owner
+decisions and account edits made offline require a new action after
+reconnecting. Avoid queuing them against a potentially different session.
+This client behavior does not replace server-side authorization.
+
 Account responses with `email` and the older `primaryEmail` form both map
 to the same field in the view.
 

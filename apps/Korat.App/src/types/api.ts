@@ -103,6 +103,8 @@ export interface DefinitionChangeDto {
 }
 
 export interface AccessRequestSummaryDto {
+  /** The Space overview signals a change without exposing launch arguments. */
+  hasDefinitionChange?: boolean;
   id: IdValue;
   consumerId: IdValue;
   /** 028: resolved display name; falls back to short id when unavailable. */
@@ -153,6 +155,8 @@ export interface SpaceDto {
 // Web/Endpoints.cs. The API adapter maps agentClientId to consumerId.
 
 export interface AccessRequestDto {
+  /** Returned only for a pending request whose server definition changed. */
+  definitionChange?: DefinitionChangeDto | null;
   id: string;
   status: AccessRequestStatus;
   consumerId: string;

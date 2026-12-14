@@ -9,6 +9,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { EmptyState } from '@/components/domain/EmptyState';
 import { ErrorState } from '@/components/domain/ErrorState';
 import { AccessRequestStatusBadge } from '@/components/domain/StatusBadges';
+import { DefinitionChangeNotice } from '@/components/domain/DefinitionChangeNotice';
 import { EntityLink } from '@/components/domain/EntityLink';
 import { useAccessRequest } from '@/hooks/useAccessRequest';
 import { useApproveRequest } from '@/hooks/useApproveRequest';
@@ -49,7 +50,7 @@ export function ApprovePage() {
 
   if (req.isPaused) return <ErrorState message={t.offline} onRetry={() => void req.refetch()} />;
 
-  if (req.isPending) {
+  if (req.isPending || (!req.isFetchedAfterMount && req.isFetching)) {
     return (
       <div className="max-w-2xl mx-auto space-y-4">
         {backLink}
@@ -134,7 +135,7 @@ export function ApprovePage() {
   return (
     <div className="max-w-2xl mx-auto space-y-4">
       {backLink}
-      <Card className="p-8 space-y-6">
+      <Card className="p-4 sm:p-8 space-y-6 [overflow-wrap:anywhere]">
         <header className="space-y-2">
           {/* Primary heading uses friendly consumer/server names; raw client id is secondary. */}
           <h2 className="text-lg font-semibold">
@@ -149,7 +150,7 @@ export function ApprovePage() {
           </div>
         </header>
 
-        <dl className="grid grid-cols-[10rem_1fr] gap-y-2 text-sm">
+        <dl className="grid grid-cols-1 min-[520px]:grid-cols-[10rem_minmax(0,1fr)] gap-y-2 text-sm">
           <dt className="text-muted-foreground">{t.consumer}</dt>
           <dd>{r.agentNodeName}</dd>
           <dt className="text-muted-foreground">{t.consumerId}</dt>
@@ -208,7 +209,9 @@ export function ApprovePage() {
           </Link>.
         </div>
 
-        <footer className="flex justify-end gap-3">
+        {r.definitionChange && <DefinitionChangeNotice change={r.definitionChange} />}
+
+        <footer className="flex flex-wrap justify-end gap-3">
           <Button
             variant="outline"
             disabled={busy}
