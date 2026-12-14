@@ -37,7 +37,8 @@ and preserve its approval key between equivalent runs.
   "executable": "/absolute/path/to/approved-runbooks-server",
   "args": [],
   "approval_key_hex": "REPLACE_WITH_64_RANDOM_HEX_DIGITS",
-  "approval_revision": "v1"
+  "approval_revision": "v1",
+  "session_idle_timeout_seconds": 120
 }
 ```
 
@@ -87,12 +88,25 @@ under trusted local control.
   lazy launch. The publisher rechecks the executable before spawning
   and forwards payloads as byte chunks, preserving MCP newline framing
   across relay messages. It rejects replayed sequences and applies local
-  1 MiB encrypted-frame and 250 MiB cumulative session limits. Exact
-  framing and CI-independent conformance tests use the repository proto
-  and AES-GCM vectors.
-- The publisher sends 30-second heartbeats. Relay close, process EOF,
-  payload refusal, terminal stream failure, Ctrl-C and Unix SIGTERM
-  close the local child. Stdin closes first, followed by bounded
+  1 MiB encrypted-frame and 250 MiB cumulative session limits. The gRPC
+  decoder accepts the gateway's 16 MiB frame budget plus protobuf
+  envelope space, so a frame over the local limit closes only its session.
+  Messages larger than the transport envelope cap can still end the stream.
+- A confirmed session expires after 120 seconds without an authenticated
+  inbound frame. `session_idle_timeout_seconds` accepts 1–900 seconds.
+  This frees the slot when an agent disconnects and the gateway sends no
+  close message. Publisher heartbeats and child stdout do not extend the
+  session. A quiet client must send an authenticated frame before the
+  deadline, even if a long-running tool is still working.
+- The publisher buffers four stdin frames, plus an in-flight write and one
+  waiting frame. When the queue is full, it pauses gateway reads while
+  continuing to drain stdout and handle timers and shutdown. Closing or
+  revoking messages queued behind a waiting frame may be delayed until
+  input resumes or the five-second write or backpressure timeout closes
+  the session.
+- The publisher sends 30-second heartbeats. Relay close, session idle
+  expiration, process EOF, payload refusal, input timeout, terminal stream
+  failure, Ctrl-C and Unix SIGTERM close the local child. Stdin closes first, followed by bounded
   process-group or Windows Job Object cleanup. A deliberately detached
   descendant on Unix can leave that group. The publisher exits on
   connection failure. Resuming requires a new invocation and
@@ -109,7 +123,9 @@ loopback port, generates a disposable certificate, runs the normal Rust
 publisher executable with a synthetic Bearer value, and performs a real
 encrypted MCP exchange with the local fixture. It checks authentication
 denial, Space mismatch, registration identity, wrong-server and spoofed
-frames, replay refusal, and subprocess cleanup after close and disconnect.
+frames, replay refusal, subprocess cleanup after close and disconnect,
+idle recovery when the gateway omits close, oversized-frame isolation,
+and ordered input recovery and timeout under backpressure.
 
 ```sh
 cargo fetch --locked

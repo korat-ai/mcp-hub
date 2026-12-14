@@ -2,7 +2,7 @@ use crate::{
     Error, Result,
     config::Config,
     crypto::{PendingKey, SessionKey},
-    stdio::Stdio,
+    stdio::{Stdio, StdioEvent},
     wire::{
         CloseSession, E2eKeyConfirm, E2eKeyOffer, FrameMetadata, GatewayToNodeMessage, Heartbeat,
         NodeHello, NodeToGatewayMessage, RelayFrame, ServerDesc, SyncMcpServers,
@@ -32,6 +32,9 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
 const HEARTBEAT_DEADLINE: Duration = Duration::from_secs(70);
 const MAX_WIRE_PAYLOAD: usize = 1024 * 1024;
+// The gateway applies its 16 MiB policy to RelayFrame.ciphertext. Allow that
+// frame plus protobuf headers to reach the publisher's session-level check.
+const MAX_GATEWAY_MESSAGE: usize = 16 * 1024 * 1024 + 4096;
 const MAX_SESSION_BYTES: usize = 250 * 1024 * 1024;
 const STDOUT_CHUNK: usize = 4096;
 const TO_PUBLISHER: &str = "client_to_server";
@@ -88,8 +91,8 @@ impl Relay {
             .await
             .map_err(|_| Error("gateway TLS connection timed out"))?
             .map_err(|_| Error("gateway TLS connection failed"))?;
-        let mut client = NodeGatewayServiceClient::new(channel)
-            .max_decoding_message_size(MAX_WIRE_PAYLOAD + 4096);
+        let mut client =
+            NodeGatewayServiceClient::new(channel).max_decoding_message_size(MAX_GATEWAY_MESSAGE);
 
         let (send, requests) = mpsc::channel(8);
         let mut request = Request::new(ReceiverStream::new(requests));
@@ -199,12 +202,20 @@ struct Session {
     last_incoming: Option<u64>,
     next_outgoing: u64,
     bytes: usize,
+    idle_deadline: Instant,
 }
 
 impl Slot {
     fn id(&self) -> &str {
         match self {
             Slot::Pending { id, .. } | Slot::Ready { id, .. } => id,
+        }
+    }
+
+    fn expiry(&self) -> (Instant, &'static str) {
+        match self {
+            Slot::Pending { deadline, .. } => (*deadline, "e2e-confirm-timeout"),
+            Slot::Ready { session, .. } => (session.idle_deadline, "session-idle-timeout"),
         }
     }
 }
@@ -216,9 +227,9 @@ impl Slot {
 enum Event {
     Shutdown,
     Heartbeat,
-    ExpireOffer,
+    ExpireSlot(&'static str),
     Incoming(Result<GatewayToNodeMessage>),
-    Stdout(std::io::Result<usize>),
+    Child(Result<StdioEvent>),
 }
 
 impl Publisher {
@@ -235,29 +246,43 @@ impl Publisher {
         heartbeat_tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut last_ack = Instant::now();
         loop {
-            let (child, offer_deadline) = match &mut self.slot {
-                Some(Slot::Ready { session, .. }) => (session.stdio.as_mut(), None),
-                Some(Slot::Pending { deadline, .. }) => (None, Some(*deadline)),
-                None => (None, None),
+            let expiry = self.slot.as_ref().map(Slot::expiry);
+            if let Some((deadline, reason)) = expiry
+                && Instant::now() >= deadline
+            {
+                self.reject_current(reason).await?;
+                continue;
+            }
+
+            let child = match &mut self.slot {
+                Some(Slot::Ready { session, .. }) => session.stdio.as_mut(),
+                _ => None,
             };
-            let read_child = async {
+            let input_backpressured = child
+                .as_ref()
+                .is_some_and(|child| child.input_backpressured());
+            let poll_child = async {
                 match child {
-                    Some(child) => child.read(&mut output).await,
+                    Some(child) => child.next_event(&mut output).await,
                     None => std::future::pending().await,
                 }
             };
-            let expire_offer = async {
-                match offer_deadline {
-                    Some(deadline) => tokio::time::sleep_until(deadline).await,
+            let expire_slot = async {
+                match expiry {
+                    Some((deadline, reason)) => {
+                        tokio::time::sleep_until(deadline).await;
+                        reason
+                    }
                     None => std::future::pending().await,
                 }
             };
             let event = tokio::select! {
                 _ = &mut shutdown => Event::Shutdown,
                 _ = heartbeat_tick.tick() => Event::Heartbeat,
-                incoming = self.relay.receive() => Event::Incoming(incoming),
-                _ = expire_offer => Event::ExpireOffer,
-                result = read_child => Event::Stdout(result),
+                // Don't accumulate messages while one validated frame waits for stdin.
+                incoming = self.relay.receive(), if !input_backpressured => Event::Incoming(incoming),
+                reason = expire_slot => Event::ExpireSlot(reason),
+                result = poll_child => Event::Child(result),
             };
 
             match event {
@@ -276,7 +301,7 @@ impl Publisher {
                         }))
                         .await?;
                 }
-                Event::ExpireOffer => self.reject_current("e2e-confirm-timeout").await?,
+                Event::ExpireSlot(reason) => self.reject_current(reason).await?,
                 Event::Incoming(Ok(message)) => {
                     if matches!(&message.payload, Some(Down::HeartbeatAck(ack)) if ack.node_id == self.config.node_id)
                     {
@@ -286,8 +311,12 @@ impl Publisher {
                     }
                 }
                 Event::Incoming(Err(error)) => return Err(error),
-                Event::Stdout(Ok(size)) if size > 0 => self.respond(&output[..size]).await?,
-                Event::Stdout(_) => self.reject_current("local-mcp-closed").await?,
+                Event::Child(Ok(StdioEvent::InputResumed)) => (),
+                Event::Child(Ok(StdioEvent::Output(0))) => {
+                    self.reject_current("local-mcp-closed").await?
+                }
+                Event::Child(Ok(StdioEvent::Output(size))) => self.respond(&output[..size]).await?,
+                Event::Child(Err(error)) => self.reject_current(error.0).await?,
             }
         }
     }
@@ -371,6 +400,7 @@ impl Publisher {
                         last_incoming: None,
                         next_outgoing: 0,
                         bytes: 0,
+                        idle_deadline: Instant::now() + self.config.session_idle_timeout,
                     },
                 });
                 Ok(())
@@ -386,8 +416,14 @@ impl Publisher {
         let Some(Slot::Ready { id, session }) = &mut self.slot else {
             return self.reject_current("e2e-required").await;
         };
-        if let Err(error) = session.receive(id, &self.server_id, frame, &self.config.launch) {
-            self.reject_current(error.0).await?;
+        // Only authenticated agent input can renew this lease. An orphaned
+        // child may keep emitting stdout after the agent stream is gone.
+        if Instant::now() >= session.idle_deadline {
+            return self.reject_current("session-idle-timeout").await;
+        }
+        match session.receive(id, &self.server_id, frame, &self.config.launch) {
+            Ok(()) => session.idle_deadline = Instant::now() + self.config.session_idle_timeout,
+            Err(error) => self.reject_current(error.0).await?,
         }
         Ok(())
     }
@@ -471,11 +507,7 @@ impl Session {
         if self.stdio.is_none() {
             self.stdio = Some(Stdio::start(launch).map_err(|_| Error("local-mcp-launch-failed"))?);
         }
-        self.stdio
-            .as_ref()
-            .expect("stdio was set")
-            .write(plaintext)
-            .map_err(|_| Error("local-mcp-input-closed"))
+        self.stdio.as_mut().expect("stdio was set").write(plaintext)
     }
 
     fn response(&mut self, id: &str, output: &[u8]) -> Result<RelayFrame> {

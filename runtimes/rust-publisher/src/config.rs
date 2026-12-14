@@ -2,7 +2,7 @@ use crate::{Error, Result};
 use hmac::{Hmac, Mac};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use std::{fs::File, io::Read, path::PathBuf};
+use std::{fs::File, io::Read, path::PathBuf, time::Duration};
 use zeroize::Zeroizing;
 
 #[derive(Deserialize)]
@@ -19,6 +19,12 @@ struct LocalConfig {
     approval_key_hex: String,
     #[serde(default)]
     approval_revision: String,
+    #[serde(default = "default_session_idle_timeout_seconds")]
+    session_idle_timeout_seconds: u64,
+}
+
+fn default_session_idle_timeout_seconds() -> u64 {
+    120
 }
 
 pub struct Config {
@@ -28,6 +34,7 @@ pub struct Config {
     pub node_id: String,
     pub registration_name: String,
     pub registration_command: String,
+    pub session_idle_timeout: Duration,
     pub launch: Launch,
 }
 
@@ -80,6 +87,11 @@ impl Config {
                 "server_name must be 1 to 64 bytes without control characters",
             ));
         }
+        if !(1..=900).contains(&local.session_idle_timeout_seconds) {
+            return Err(Error(
+                "session_idle_timeout_seconds must be between 1 and 900",
+            ));
+        }
         if !local.executable.is_absolute() || local.args.iter().any(|arg| arg.contains('\0')) {
             return Err(Error(
                 "an absolute approved executable and valid local args are required",
@@ -128,6 +140,7 @@ impl Config {
             node_id: local.node_id.to_ascii_lowercase(),
             registration_name,
             registration_command: format!("rust-stdio-v1:{descriptor}"),
+            session_idle_timeout: Duration::from_secs(local.session_idle_timeout_seconds),
             launch: Launch {
                 executable,
                 args: local.args,
@@ -180,6 +193,7 @@ mod tests {
             args: vec!["local-argument".into()],
             approval_key_hex: "0123456789abcdef".repeat(4),
             approval_revision: String::new(),
+            session_idle_timeout_seconds: default_session_idle_timeout_seconds(),
         };
         std::fs::write(&executable, b"original-v1").unwrap();
         let approved = Config::validate(config()).unwrap();

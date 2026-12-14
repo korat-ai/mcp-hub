@@ -50,8 +50,8 @@ Run on Apple M1 Pro (arm64), macOS 26.6.2, Rust 1.95.0, protoc 35.0,
 .NET SDK 10.0.402, .NET runtime 10.0.13. Reference CLI source matches
 repository baseline `c1dca3b`.
 
-The reference build comparison uses standard framework-dependent
-Release output. Its size excludes PDBs and the shared .NET runtime,
+The build comparison records the initial publisher build. The reference
+build uses standard framework-dependent Release output. Its size excludes PDBs and the shared .NET runtime,
 whose own directory was 82.20 MiB. The Rust executable has no .NET
 runtime dependency. These figures do not describe a trimmed or
 self-contained .NET release package. Runtime measurements cover a
@@ -66,12 +66,14 @@ or production latency.
 
 ## Runtime results
 
-Three trials per runtime. Medians are shown with throughput ranges.
+Three trials per runtime, repeated after the session timeout, gRPC
+envelope and stdin backpressure fixes. Medians are shown with throughput
+ranges.
 
 | Runtime | Idle publisher RSS | Active publisher RSS | Active MCP child RSS | Publisher CPU added during active sample | Active calls/s |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Rust | 4.14 MiB | 4.47 MiB | 1.73 MiB | 0.04 s | 7,162 (6,636–7,165) |
-| .NET reference | 66.52 MiB | 76.95 MiB | 1.77 MiB | 0.59 s | 4,156 (3,632–4,225) |
+| Rust | 4.09 MiB | 4.39 MiB | 1.75 MiB | 0.04 s | 7,162 (7,088–7,536) |
+| .NET reference | 66.52 MiB | 76.59 MiB | 1.78 MiB | 0.56 s | 4,109 (3,942–4,203) |
 
 The Rust publisher used about 94% less RSS in both samples. The child
 process contributed similar RSS and approximately 0.01 s of cumulative

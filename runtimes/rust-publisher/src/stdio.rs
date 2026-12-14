@@ -1,12 +1,12 @@
 use crate::{Error, Result, config::Launch};
 use process_wrap::tokio::{ChildWrapper, CommandWrap, KillOnDrop};
-use std::{io, process::Stdio as Pipe, time::Duration};
+use std::{process::Stdio as Pipe, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     process::{ChildStdout, Command},
     sync::mpsc,
     task::JoinHandle,
-    time::timeout,
+    time::{Instant, sleep_until, timeout},
 };
 
 const STDIN_QUEUE: usize = 4;
@@ -18,7 +18,18 @@ pub struct Stdio {
     process: Option<Box<dyn ChildWrapper>>,
     stdin: mpsc::Sender<Vec<u8>>,
     stdout: ChildStdout,
-    writer: JoinHandle<()>,
+    writer: JoinHandle<Result<()>>,
+    pending: Option<PendingInput>,
+}
+
+struct PendingInput {
+    data: Vec<u8>,
+    deadline: Instant,
+}
+
+pub enum StdioEvent {
+    InputResumed,
+    Output(usize),
 }
 
 impl Stdio {
@@ -61,30 +72,68 @@ impl Stdio {
         let (stdin, mut requests) = mpsc::channel::<Vec<u8>>(STDIN_QUEUE);
         let writer = tokio::spawn(async move {
             while let Some(bytes) = requests.recv().await {
-                let result = timeout(STDIN_TIMEOUT, child_stdin.write_all(&bytes)).await;
-                if !matches!(result, Ok(Ok(()))) {
-                    break;
-                }
+                timeout(STDIN_TIMEOUT, child_stdin.write_all(&bytes))
+                    .await
+                    .map_err(|_| Error("local-mcp-input-timeout"))?
+                    .map_err(|_| Error("local-mcp-input-closed"))?;
             }
+            Ok(())
         });
         Ok(Self {
             process: Some(process),
             stdin,
             stdout,
             writer,
+            pending: None,
         })
     }
 
-    pub fn write(&self, data: Vec<u8>) -> Result<()> {
-        self.stdin
-            .try_send(data)
-            .map_err(|_| Error("MCP input unavailable"))
+    pub fn input_backpressured(&self) -> bool {
+        self.pending.is_some()
     }
 
-    pub async fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+    pub fn write(&mut self, data: Vec<u8>) -> Result<()> {
+        debug_assert!(
+            self.pending.is_none(),
+            "relay input must pause while stdin is full"
+        );
+        match self.stdin.try_send(data) {
+            Ok(()) => Ok(()),
+            Err(mpsc::error::TrySendError::Full(data)) => {
+                self.pending = Some(PendingInput {
+                    data,
+                    deadline: Instant::now() + STDIN_TIMEOUT,
+                });
+                Ok(())
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => Err(Error("local-mcp-input-closed")),
+        }
+    }
+
+    pub async fn next_event(&mut self, buffer: &mut [u8]) -> Result<StdioEvent> {
+        let pending_deadline = self.pending.as_ref().map(|pending| pending.deadline);
+        let input_deadline = async {
+            match pending_deadline {
+                Some(deadline) => sleep_until(deadline).await,
+                None => std::future::pending().await,
+            }
+        };
         tokio::select! {
-            result = self.stdout.read(buffer) => result,
-            _ = &mut self.writer => Err(io::Error::other("MCP input closed")),
+            biased;
+            result = &mut self.writer => {
+                result.unwrap_or(Err(Error("local-mcp-input-closed")))?;
+                Err(Error("local-mcp-input-closed"))
+            }
+            _ = input_deadline => Err(Error("local-mcp-input-backpressure-timeout")),
+            permit = self.stdin.reserve(), if pending_deadline.is_some() => {
+                let permit = permit.map_err(|_| Error("local-mcp-input-closed"))?;
+                let pending = self.pending.take().expect("pending input has a deadline");
+                permit.send(pending.data);
+                Ok(StdioEvent::InputResumed)
+            }
+            output = self.stdout.read(buffer) => output
+                .map(StdioEvent::Output)
+                .map_err(|_| Error("local-mcp-output-closed")),
         }
     }
 

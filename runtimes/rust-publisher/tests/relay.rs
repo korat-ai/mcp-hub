@@ -83,6 +83,7 @@ struct Fixture {
     gateway: String,
     connections: mpsc::Receiver<Connection>,
     gateway_task: tokio::task::JoinHandle<()>,
+    session_idle_timeout_seconds: Option<u64>,
 }
 
 impl Fixture {
@@ -111,6 +112,7 @@ impl Fixture {
             gateway,
             connections,
             gateway_task,
+            session_idle_timeout_seconds: None,
         }
     }
 
@@ -137,17 +139,16 @@ impl Fixture {
         expected_space: &str,
     ) -> Child {
         let path = self.dir.path().join("publisher.json");
-        std::fs::write(
-            &path,
-            json!({
-                "gateway": self.gateway, "ca_certificate": self.dir.path().join("relay.pem"),
-                "space_id": expected_space, "node_id": NODE, "server_name": "Synthetic Runbooks",
-                "executable": env!("CARGO_BIN_EXE_synthetic-runbooks"), "args": args,
-                "approval_key_hex": "0123456789abcdef".repeat(4), "approval_revision": deployment
-            })
-            .to_string(),
-        )
-        .unwrap();
+        let mut config = json!({
+            "gateway": self.gateway, "ca_certificate": self.dir.path().join("relay.pem"),
+            "space_id": expected_space, "node_id": NODE, "server_name": "Synthetic Runbooks",
+            "executable": env!("CARGO_BIN_EXE_synthetic-runbooks"), "args": args,
+            "approval_key_hex": "0123456789abcdef".repeat(4), "approval_revision": deployment
+        });
+        if let Some(seconds) = self.session_idle_timeout_seconds {
+            config["session_idle_timeout_seconds"] = json!(seconds);
+        }
+        std::fs::write(&path, config.to_string()).unwrap();
         Command::new(env!("CARGO_BIN_EXE_korat-rust-publisher"))
             .arg(path)
             .env("KORAT_RUST_PUBLISHER_BEARER", credential)
@@ -379,8 +380,9 @@ impl Agent {
                 return serde_json::from_slice(&self.buffered.drain(..=end).collect::<Vec<_>>())
                     .unwrap();
             }
-            let Up::Frame(frame) = relay.receive().await else {
-                panic!("expected encrypted response frame")
+            let message = relay.receive().await;
+            let Up::Frame(frame) = message else {
+                panic!("expected encrypted response frame, got {message:?}");
             };
             assert_eq!(
                 (frame.enc, frame.direction.as_str(), frame.sequence_number),
@@ -749,4 +751,231 @@ async fn close_kills_and_reaps_an_mcp_that_ignores_eof() {
     .await
     .expect("uncooperative MCP child was not reaped");
     assert_eq!(std::fs::read_to_string(&marker).unwrap(), pid);
+}
+
+#[tokio::test]
+async fn silent_agent_disconnect_expires_unstarted_and_active_sessions() {
+    let mut fixture = Fixture::start().await;
+    fixture.session_idle_timeout_seconds = Some(2);
+    let marker = fixture.marker();
+    let _publisher = fixture.spawn(&marker, BEARER, "v1", SPACE);
+    let mut relay = fixture.connection().await;
+    relay.register().await;
+
+    let _unstarted = relay.confirm("unstarted", true).await;
+    relay
+        .expect_close("unstarted", "session-idle-timeout")
+        .await;
+    assert!(!marker.exists());
+
+    // Only the agent disconnected. The simulated gateway stream stays open and
+    // intentionally never delivers CloseSession for either orphan.
+    let mut active = relay.confirm("active", true).await;
+    active.send(&relay, INIT).await;
+    assert_eq!(active.response(&mut relay).await["id"], 1);
+    sleep(Duration::from_millis(1_250)).await;
+    active.send(&relay, LIST).await;
+    assert_eq!(active.response(&mut relay).await["id"], 2);
+    let renewed = tokio::time::Instant::now();
+    relay.expect_close("active", "session-idle-timeout").await;
+    assert!(renewed.elapsed() >= Duration::from_secs(1));
+    expect_marker(&marker, "closed").await;
+
+    let mut next = relay.confirm("next", true).await;
+    next.send(&relay, INIT).await;
+    assert_eq!(next.response(&mut relay).await["id"], 1);
+}
+
+#[tokio::test]
+async fn gateway_sized_payload_refusal_preserves_the_publisher_stream() {
+    let mut fixture = Fixture::start().await;
+    let marker = fixture.marker();
+    let _publisher = fixture.spawn(&marker, BEARER, "v1", SPACE);
+    let mut relay = fixture.connection().await;
+    relay.register().await;
+
+    let mut oversized = relay.confirm(SESSION, true).await;
+    // Ciphertext reaches the gateway's advertised limit after the 16-byte
+    // tag. The protobuf envelope adds more bytes than that ciphertext limit.
+    let data = vec![b' '; 16 * 1024 * 1024 - 16];
+    oversized.send(&relay, &data).await;
+    relay.expect_close(SESSION, "local-payload-limit").await;
+    assert!(!marker.exists());
+
+    let mut next = relay.confirm("after-refusal", true).await;
+    next.send(&relay, INIT).await;
+    assert_eq!(next.response(&mut relay).await["id"], 1);
+}
+
+async fn send_padded_calls(agent: &mut Agent, relay: &Connection, count: u32) {
+    for id in 2..2 + count {
+        let call = json!({
+            "jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": {"name": "read_rollback", "arguments": {}}
+        });
+        let mut framed_call = vec![b' '; 256 * 1024];
+        framed_call.extend_from_slice(call.to_string().as_bytes());
+        framed_call.push(b'\n');
+        agent.send(relay, &framed_call).await;
+    }
+}
+
+#[tokio::test]
+async fn temporarily_full_stdin_resumes_in_order_while_stdout_flows() {
+    let mut fixture = Fixture::start().await;
+    let marker = fixture.marker();
+    let gate = fixture.dir.path().join("allow-stdin");
+    let _publisher = fixture.spawn_with_args(
+        &[
+            marker.to_str().unwrap(),
+            "--gate-stdin",
+            gate.to_str().unwrap(),
+        ],
+        BEARER,
+        "v1",
+        SPACE,
+    );
+    let mut relay = fixture.connection().await;
+    relay.register().await;
+    let mut agent = relay.confirm(SESSION, true).await;
+    agent.send(&relay, INIT).await;
+    assert_eq!(agent.response(&mut relay).await["id"], 1);
+
+    let call_count = 12;
+    send_padded_calls(&mut agent, &relay, call_count).await;
+    timeout(Duration::from_secs(4), async {
+        // The fixture is still refusing to read stdin. Its progress messages
+        // must get out while frames wait behind the full write queue.
+        loop {
+            let progress = agent.response(&mut relay).await;
+            if progress["params"]["data"]["gated"]
+                .as_u64()
+                .is_some_and(|count| count >= 24)
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("stdout stopped flowing under stdin backpressure");
+    std::fs::write(&gate, b"resume").unwrap();
+    for id in 2..2 + call_count {
+        let reply = loop {
+            let message = agent.response(&mut relay).await;
+            if message.get("id").is_some() {
+                break message;
+            }
+        };
+        assert_eq!(reply["id"], id);
+    }
+    relay
+        .send(Down::CloseSession(CloseSession {
+            session_id: SESSION.into(),
+            reason: "test-complete".into(),
+        }))
+        .await;
+    expect_marker(&marker, "closed").await;
+}
+
+#[tokio::test]
+async fn stalled_stdin_times_out_without_losing_the_publisher() {
+    let mut fixture = Fixture::start().await;
+    let marker = fixture.marker();
+    let gate = fixture.dir.path().join("allow-stdin");
+    let _publisher = fixture.spawn_with_args(
+        &[
+            marker.to_str().unwrap(),
+            "--gate-stdin",
+            gate.to_str().unwrap(),
+        ],
+        BEARER,
+        "v1",
+        SPACE,
+    );
+    let mut relay = fixture.connection().await;
+    relay.register().await;
+    let mut agent = relay.confirm(SESSION, true).await;
+    agent.send(&relay, INIT).await;
+    assert_eq!(agent.response(&mut relay).await["id"], 1);
+    send_padded_calls(&mut agent, &relay, 12).await;
+    timeout(Duration::from_secs(8), async {
+        loop {
+            match relay.receive().await {
+                Up::Frame(_) => (),
+                Up::CloseSession(close) => {
+                    assert_eq!(close.session_id, SESSION);
+                    assert!(matches!(
+                        close.reason.as_str(),
+                        "local-mcp-input-timeout" | "local-mcp-input-backpressure-timeout"
+                    ));
+                    break;
+                }
+                message => panic!("unexpected message before write deadline: {message:?}"),
+            }
+        }
+    })
+    .await
+    .expect("publisher failed to enforce input timeout");
+    // Remaining data queued by the gateway after the refusal belongs to the
+    // previous session. A later publication handshake still succeeds.
+    relay
+        .send(Down::CloseSession(CloseSession {
+            session_id: SESSION.into(),
+            reason: "gateway-received-refusal".into(),
+        }))
+        .await;
+    while let Ok(Ok(Some(message))) =
+        timeout(Duration::from_millis(150), relay.recv.message()).await
+    {
+        assert!(
+            matches!(message.payload, Some(Up::CloseSession(CloseSession { session_id, .. })) if session_id == SESSION)
+        );
+    }
+    let mut next = relay.confirm("after-write-timeout", true).await;
+    next.send(&relay, INIT).await;
+    assert_eq!(next.response(&mut relay).await["id"], 1);
+}
+
+#[tokio::test]
+async fn unsolicited_stdio_output_cannot_extend_the_agent_idle_deadline() {
+    let mut fixture = Fixture::start().await;
+    fixture.session_idle_timeout_seconds = Some(3);
+    let marker = fixture.marker();
+    let gate = fixture.dir.path().join("allow-stdin");
+    let _publisher = fixture.spawn_with_args(
+        &[
+            marker.to_str().unwrap(),
+            "--gate-stdin",
+            gate.to_str().unwrap(),
+        ],
+        BEARER,
+        "v1",
+        SPACE,
+    );
+    let mut relay = fixture.connection().await;
+    relay.register().await;
+    let mut agent = relay.confirm(SESSION, true).await;
+    agent.send(&relay, INIT).await;
+    assert_eq!(agent.response(&mut relay).await["id"], 1);
+
+    let output_frames = timeout(Duration::from_secs(7), async {
+        let mut output_frames = 0;
+        loop {
+            match relay.receive().await {
+                Up::Frame(_) => output_frames += 1,
+                Up::CloseSession(close) => {
+                    assert_eq!(close.session_id, SESSION);
+                    assert_eq!(close.reason, "session-idle-timeout");
+                    break output_frames;
+                }
+                message => panic!("unexpected message while observing idle publisher: {message:?}"),
+            }
+        }
+    })
+    .await
+    .expect("stdio output kept the orphaned session alive");
+    assert!(
+        output_frames > 1,
+        "fixture must emit output while the agent is idle"
+    );
 }
