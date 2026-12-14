@@ -57,6 +57,48 @@ public sealed class OrganizationDirectoryTests
     }
 
     [Fact]
+    public void LateSuspensionBreaksContinuityOnceWithoutUndoingNewerActivation()
+    {
+        var original = New(_source).Apply(Snapshot(1), Now);
+        var session = original.SignIn(_person, Now)!;
+        var admin = original.SignIn(_admin, Now)!;
+        original = original.Apply(new SetAdministrator(admin, session.User, session.Generation, true), Now);
+        var initial = original.Resolve(session, Now)!;
+        var deny = new SuspendDirectoryObject(_source, 2, "id1");
+        var continuous = original.Apply(Snapshot(3), Now);
+        Assert.True(continuous.Resolve(session, Now)!.Administrator);
+
+        foreach (var rejoined in new[] { original.Apply(deny, Now).Apply(Snapshot(3), Now), continuous.Apply(deny, Now) })
+        {
+            Assert.Null(rejoined.Resolve(session, Now));
+            var fresh = rejoined.SignIn(_person, Now)!;
+            var member = rejoined.Resolve(fresh, Now)!;
+            Assert.False(member.Administrator);
+            Assert.NotEqual(initial.DepartmentGeneration, member.DepartmentGeneration);
+            Assert.NotEqual(initial.GroupGenerations[_group], member.GroupGenerations[_group]);
+            Assert.Equal(initial.Department, member.Department);
+            var promoted = rejoined.Apply(new SetAdministrator(admin, fresh.User, fresh.Generation, true), Now)
+                .Apply(Snapshot(4), Now);
+            Assert.Same(promoted, promoted.Apply(deny, Now));
+            Assert.True(promoted.Resolve(fresh, Now)!.Administrator);
+        }
+        var firstSeenLater = New(_source).Apply(Snapshot(3), Now);
+        Assert.Same(firstSeenLater, firstSeenLater.Apply(deny, Now));
+    }
+
+    [Fact]
+    public void EachAuthoritativeReadNeedsANewWatermarkEvenWhenDataIsUnchanged()
+    {
+        var original = New(_source).Apply(Snapshot(1), Now);
+        var later = Now.AddMinutes(10);
+        Assert.Same(original, original.Apply(Snapshot(1), later));
+        Assert.Null(original.SignIn(_person, later));
+        Assert.Throws<ArgumentException>(() => original.Apply(Snapshot(1) with { ObservedAt = later }, later));
+        var refreshed = original.Apply(Snapshot(2) with { ObservedAt = later }, later);
+        Assert.NotNull(refreshed.SignIn(_person, later));
+    }
+
+    [Fact]
     public void OutOfOrderSuspensions_AlsoProtectPreviouslyUnknownObject()
     {
         var second = Person with { ObjectId = "id2", Identity = new(UserId.New(), Issuer, "other") };

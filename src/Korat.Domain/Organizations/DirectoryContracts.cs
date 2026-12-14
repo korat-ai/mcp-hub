@@ -27,6 +27,12 @@ public sealed record DirectoryPage(
 
 public abstract record DirectoryChange(OrganizationId Organization);
 
+/// <summary>
+/// The adapter must issue a strictly increasing connector-wide revision for every authoritative
+/// read, even if the provider's version is unchanged. All pages share that revision and it must
+/// be ordered against suspension events. Reusing a revision with a new ObservedAt conflicts.
+/// An exact replay is idempotent and never refreshes the freshness interval.
+/// </summary>
 public sealed record ReconcileDirectory(
     DirectorySource Source, long Revision, DateTimeOffset ObservedAt,
     ImmutableArray<Department> Departments, ImmutableArray<DirectoryGroup> Groups,
@@ -54,6 +60,10 @@ public sealed record OrganizationMember(
     bool Administrator, long Generation, Guid? Department, long DepartmentGeneration,
     ImmutableDictionary<Guid, long> GroupGenerations)
 {
+    // Earliest snapshot known to belong to this continuous activation. Persisted in
+    // MemberJson. Older records default to zero, conservatively fencing uncertain history.
+    public long ActiveSinceRevision { get; init; }
+
     public bool IsActive => Status == MembershipStatus.Active && !LocallySuspended;
 }
 
