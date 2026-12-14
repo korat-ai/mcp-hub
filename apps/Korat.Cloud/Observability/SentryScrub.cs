@@ -292,6 +292,9 @@ internal static partial class SentryScrub
             if (msg.Formatted is { } f) msg.Formatted = ScrubEventText(f);
         }
 
+        if (isAuthorizeRequest)
+            ScrubAuthorizeMetadata(ev);
+
         if (ev.SentryExceptions is { } exceptions)
         {
             foreach (var ex in exceptions)
@@ -331,6 +334,28 @@ internal static partial class SentryScrub
 
         // Breadcrumbs are immutable here too — scrubbed at capture via ScrubBreadcrumb.
         return ev;
+    }
+
+    private static void ScrubAuthorizeMetadata(SentryEvent ev)
+    {
+        // Positional arguments have no names to identify which values came from the OAuth request.
+        if (ev.Message is { } message)
+            message.Params = null;
+
+        foreach (var (key, value) in ev.Extra.ToArray())
+        {
+            if (AuthorizationFieldNameRegex().IsMatch(key)
+                || key.Equals("QueryString", StringComparison.OrdinalIgnoreCase))
+            {
+                // The SDK exposes a setter for extras, but no removal API.
+                ev.SetExtra(key, null);
+            }
+            else if (value is string s)
+            {
+                var scrubbed = ScrubAuthorizationText(s);
+                if (scrubbed != s) ev.SetExtra(key, scrubbed);
+            }
+        }
     }
 
     /// <summary>The <c>BeforeBreadcrumb</c> callback: rebuild the (immutable) breadcrumb scrubbed.</summary>

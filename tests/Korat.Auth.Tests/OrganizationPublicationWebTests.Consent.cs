@@ -445,4 +445,59 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.False(await db.Set<MemberConsentDecision>().AnyAsync());
             await NoCredentialsAsync(db);
         });
+
+    [Theory]
+    [InlineData("publisher")]
+    [InlineData("reviewer")]
+    [InlineData("recipient")]
+    public Task ConsentDoesNotSurviveReassignmentOfAnyPublicationRole(string role) =>
+        WithFreshDatabaseAsync(async connection =>
+        {
+            await using var app = await StartConsentHostAsync(connection);
+            await RegisterConsentClientAsync(app);
+            using var owner = await SignInAsync(app, "owner");
+            using var publisher = await SignInAsync(app, "publisher");
+            using var reviewer = await SignInAsync(app, "reviewer");
+            using var member = await SignInAsync(app, "member");
+            var space = await EnableAsync(owner, "North");
+            var roles = new Dictionary<string, Account>
+                { ["publisher"] = publisher, ["reviewer"] = reviewer, ["recipient"] = member };
+            var assignments = new Dictionary<string, Guid>();
+            foreach (var (name, account) in roles) assignments[name] = await InviteAsync(owner, space, account);
+            await AddSourceAsync(app, space.SpaceId);
+            async Task<Guid> PublishAsync()
+            {
+                var policy = await AssignmentAsync(owner, assignments["reviewer"], assignments["recipient"], assignments["publisher"]);
+                var publication = await SubmitAsync(owner, publisher, policy);
+                Assert.Equal(NoContent, await ActAsync(reviewer, publication, "approve"));
+                return publication;
+            }
+
+            var old = await PublishAsync();
+            using var browser = ConsentBrowser(app, member);
+            var form = await GetConsentFormAsync(browser, ConsentUrl());
+            var revoked = assignments[role];
+            Assert.Equal(NoContent, await PostAsync(owner.Client, $"{Sharing}/invitations/{revoked}/revoke",
+                new Operation(owner.Id, Guid.NewGuid())));
+            assignments[role] = await InviteAsync(owner, space, roles[role]);
+            Assert.NotEqual(revoked, assignments[role]);
+
+            using var stale = await PostConsentAsync(browser, form.Submit());
+            Assert.Equal(Conflict, stale.StatusCode);
+            await using var db = Database(app);
+            Assert.False(await db.Set<MemberConsentDecision>().AnyAsync());
+            Assert.False(await db.AuditEvents.AnyAsync(e => e.Action == AuditActions.MemberConsentDecision));
+
+            // Even a new approval with the same names and people requires a fresh form.
+            await WithdrawStaleAsync(owner, old);
+            var current = await PublishAsync();
+            Assert.NotEqual(old, current);
+            using var replaced = await PostConsentAsync(browser, form.Submit());
+            Assert.Equal(Conflict, replaced.StatusCode);
+            var fresh = await GetConsentFormAsync(browser, ConsentUrl());
+            using var accepted = await PostConsentAsync(browser, fresh.Submit());
+            Assert.Equal(OK, accepted.StatusCode);
+            Assert.Equal(current, (await db.Set<MemberConsentDecision>().SingleAsync()).PublicationId);
+            await NoCredentialsAsync(db);
+        });
 }

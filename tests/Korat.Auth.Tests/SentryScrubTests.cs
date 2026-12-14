@@ -210,6 +210,42 @@ public class SentryScrubTests
         Assert.Equal("authorize", scrubbed.Data!["action"]);
     }
 
+    [Theory]
+    [InlineData("/connect/authorize", false)]
+    [InlineData("/connect/authorize-help", true)]
+    public void ScrubEvent_removes_message_arguments_and_sensitive_extras_only_for_authorize(
+        string path, bool keepAuthorizationMetadata)
+    {
+        var ev = new SentryEvent
+        {
+            Message = new SentryMessage
+            {
+                Message = "Request rejected",
+                Formatted = "Consent failed state=synthetic-formatted-state",
+                Params = ["synthetic-positional-state"],
+            },
+        };
+        ev.Request.Url = $"https://hub.example.test{path}";
+        ev.SetExtra("Korat_Member_Attempt", "synthetic-named-extra");
+        ev.SetExtra("korat_publication", new[] { "synthetic-array-extra" });
+        ev.SetExtra("requestUri", "/callback?%73tate=synthetic-uri-extra");
+        ev.SetExtra("operation", "validate request");
+
+        var result = Assert.IsType<SentryEvent>(SentryScrub.ScrubEvent(ev));
+        var json = SerializeEvent(result);
+
+        Assert.DoesNotContain("synthetic-formatted-state", json);
+        Assert.Contains("Request rejected", json);
+        Assert.Contains("validate request", json);
+        foreach (var value in new[] { "synthetic-positional-state", "synthetic-named-extra", "synthetic-array-extra", "synthetic-uri-extra" })
+        {
+            if (keepAuthorizationMetadata)
+                Assert.Contains(value, json);
+            else
+                Assert.DoesNotContain(value, json);
+        }
+    }
+
     private static string SerializeEvent(SentryEvent ev)
     {
         using var stream = new MemoryStream();
