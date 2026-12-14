@@ -152,6 +152,14 @@ shows status without a connect action after approval, even with both trial
 switches enabled. No production setting enables issuance. Do not insert
 test activations into a live database.
 
+The [isolated exchange](../architecture/member-connection.md#exchange-a-code-and-renew-access-in-the-isolated-host)
+also checks current assignments and company membership at renewal. A former
+employee's valid OAuth records can remain visible until cleanup. Restoring an
+account does not revive them. Close the previous assignment, withdraw the
+stale publication and obtain new approval and confirmation on the replacement.
+Test that a second employee can still renew the same service. Never restore
+access by editing token rows or replaying the earlier approval.
+
 For rollback, drain traffic and writers first. Only downgrade an empty
 activation history with no tagged grants. The migration refuses to erase
 even revoked history. If history exists, keep compatible readers, disable

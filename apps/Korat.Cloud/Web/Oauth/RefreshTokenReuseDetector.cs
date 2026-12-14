@@ -39,6 +39,8 @@ public sealed class RefreshTokenReuseDetector(
             .SetType(OpenIddictServerHandlerType.Custom)
             .Build();
 
+    private OpenIddictServerTransaction? reported;
+
     public async ValueTask HandleAsync(OpenIddictServerEvents.ProcessErrorContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
@@ -57,12 +59,25 @@ public sealed class RefreshTokenReuseDetector(
             return;
         }
 
-        var clientId = request.ClientId ?? "(unknown)";
+        await RecordAsync(context.Transaction, request.ClientId ?? "(unknown)", context.ErrorDescription ?? "invalid_grant", false);
+    }
 
-        logger.LogWarning(
-            "Refresh token refused for client {ClientId}. A rotated token presented a second time is "
-            + "what a stolen copy looks like — review this client's sessions and consents.",
-            clientId);
+    // A late refusal in ApplyTokenResponse does not raise ProcessError.
+    // The same scoped detector can also see the normal error pipeline.
+    internal ValueTask RefusePolicyAsync(OpenIddictServerTransaction transaction, string? clientId) =>
+        RecordAsync(transaction, clientId ?? "(unknown)", "invalid_grant", true);
+
+    private async ValueTask RecordAsync(OpenIddictServerTransaction transaction, string clientId, string reason, bool policy)
+    {
+        if (reported == transaction) return;
+        reported = transaction;
+        if (policy)
+            logger.LogWarning("Refresh token refused by the current authorization policy.");
+        else
+            logger.LogWarning(
+                "Refresh token refused for client {ClientId}. A rotated token presented a second time is "
+                + "what a stolen copy looks like — review this client's sessions and consents.",
+                clientId);
 
         try
         {
@@ -72,7 +87,7 @@ public sealed class RefreshTokenReuseDetector(
                 TargetId: clientId,
                 DetailsJson: AuditDetails.Json(new
                 {
-                    reason = context.ErrorDescription ?? "invalid_grant",
+                    reason,
                 })),
                 // Fail-open on purpose: an audit-sink problem must not turn a correct rejection
                 // into a 500. The rejection itself is the security-critical part and has already

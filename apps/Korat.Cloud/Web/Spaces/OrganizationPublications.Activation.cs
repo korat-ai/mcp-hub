@@ -96,7 +96,7 @@ internal sealed partial class OrganizationPublications
         if (conflicts.Count > 1 || conflicts is [{ MemberActivationId: null }])
             throw new SharingRejected(Conflict);
         if (conflicts is [var previous])
-            await RetireExpiredActivationAsync(db, previous, mirrors, caller, ct);
+            await RetireSupersededActivationAsync(db, previous, request, mirrors, caller, ct);
 
         var issued = new DateTimeOffset(CheckApproval(request).UtcTicks / 10 * 10, TimeSpan.Zero);
         var decision = new MemberConsentDecision

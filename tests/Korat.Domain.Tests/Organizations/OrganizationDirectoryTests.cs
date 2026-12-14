@@ -28,6 +28,28 @@ public sealed class OrganizationDirectoryTests
         Snapshot(revision) with { Pages = [new(_source, revision, 1, 1, [.. people])] };
 
     [Fact]
+    public void CurrentUntilMatchesTheExclusiveFreshnessBoundaryOfResolve()
+    {
+        var directory = New(_source).Apply(Snapshot(1), Now);
+        var member = directory.SignIn(_person, Now)!;
+        var local = directory.SignIn(_admin, Now)!;
+        var expiry = Now.AddMinutes(10);
+        Assert.Equal(DateTimeOffset.MaxValue, directory.CurrentUntil(local, expiry));
+        Assert.Equal(expiry, directory.CurrentUntil(member, Now));
+        Assert.Equal(expiry, directory.CurrentUntil(member, expiry.AddTicks(-1)));
+        Assert.NotNull(directory.Resolve(member, expiry.AddTicks(-1)));
+        Assert.Null(directory.Resolve(member, expiry));
+        Assert.Null(directory.CurrentUntil(member, expiry));
+        Assert.Null(directory.CurrentUntil(member, Now.AddTicks(-1)));
+        Assert.Null(directory.CurrentUntil(member with { Generation = member.Generation + 1 }, Now));
+        Assert.Null(directory.Apply(new SuspendDirectoryObject(_source, 2, "id1"), Now).CurrentUntil(member, Now));
+
+        var longLived = OrganizationDirectory.Create(new(_source, Issuer, TimeSpan.MaxValue), _admin)
+            .Apply(Snapshot(1), Now);
+        Assert.Equal(DateTimeOffset.MaxValue, longLived.CurrentUntil(longLived.SignIn(_person, Now)!, Now));
+    }
+
+    [Fact]
     public void SamePersonAndGroupInTwoOrganizations_SuspensionAndStaleReactivationAreScoped()
     {
         var other = new DirectorySource(OrganizationId.New(), Guid.NewGuid());

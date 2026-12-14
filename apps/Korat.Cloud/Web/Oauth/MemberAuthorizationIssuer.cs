@@ -37,6 +37,7 @@ internal sealed class MemberAuthorizationIssuer(
         options.Services.AddScoped<MemberAuthorizationIssuer>();
         options.AddEventHandler(CommitDescriptor);
         options.AddEventHandler(GuardDescriptor);
+        MemberTokenExchange.AddTo(options);
     }
 
     private sealed class Pending(HttpContext http, MemberActivationCommand command,
