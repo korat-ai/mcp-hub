@@ -11,7 +11,8 @@ import { RouterProvider } from '@tanstack/react-router';
 import { toast } from 'sonner';
 import { Toaster } from '@/components/ui/sonner';
 import { ThemeProvider } from '@/components/layout/ThemeProvider';
-import { ApiError } from '@/lib/api';
+import { getLocale } from '@/i18n';
+import { shell } from '@/i18n/shell';
 import { router } from './router';
 
 const queryClient = new QueryClient({
@@ -25,8 +26,8 @@ const queryClient = new QueryClient({
       staleTime: 4000,
     },
     mutations: {
-      onError: (err) =>
-        toast.error(err instanceof ApiError ? err.message : 'Action failed'),
+      // Specific handlers can translate stable error codes. Keep server bodies out of generic toasts.
+      onError: () => toast.error(shell[getLocale()].failed),
     },
   },
 });

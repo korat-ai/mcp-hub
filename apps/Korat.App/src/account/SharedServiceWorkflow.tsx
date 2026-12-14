@@ -4,7 +4,8 @@ import { ChevronDown, Users } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
-import { serviceModeLabel } from './organizationSharing';
+import { formatMessage, useMessages } from '@/i18n';
+import { publicationMessages } from '@/i18n/publication';
 import type { SharedServiceAction, SharedServiceAssignment, SharedServiceMember, SharedServiceMode, SharedServiceSpace, SharedServiceWork } from '@/types/api';
 
 export type ServiceCommand = { action: 'assign'; assignment: SharedServiceAssignment }
@@ -12,9 +13,7 @@ export type ServiceCommand = { action: 'assign'; assignment: SharedServiceAssign
 
 export interface ServiceConfirmation {
   command: ServiceCommand;
-  title: string;
-  description: string;
-  label: string;
+  serviceName: string;
   version?: ServiceVersion;
   audience: { spaceName: string; accountId: string; name?: string | null };
 }
@@ -31,18 +30,11 @@ interface WorkflowControls {
   onConfirm: (value: ServiceConfirmation) => void;
 }
 
-const WORK_STATUS = {
-  assigned: 'Roles assigned',
-  pending: 'Pending review',
-  approved: 'Approved',
-  rejected: 'Rejected',
-  stale: 'Stale',
-};
-
 const CONTROL_SELECT = 'h-10 w-full min-w-0 rounded-md border border-input bg-background px-2 text-sm focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50';
 const OWNER = 'owner';
 
 export function AssignServiceRoles({ space, accountId, disabled, onConfirm }: WorkflowControls & { space: SharedServiceSpace }) {
+  const t = useMessages(publicationMessages);
   const [open, setOpen] = useState(false);
   const formId = useId();
   const sources = space.sources.filter((source) => source.mode !== 'localProfile' || source.profileRevision);
@@ -58,16 +50,14 @@ export function AssignServiceRoles({ space, accountId, disabled, onConfirm }: Wo
           </h5>
           {!canAssign && (
             <p className="text-muted-foreground">
-              {!sources.length
-                ? 'This Space has no eligible services.'
-                : 'Invite at least two teammates and wait for them to accept before assigning roles.'}
+              {!sources.length ? t.noEligibleServices : t.needMoreMembers}
             </p>
           )}
         </div>
         {canAssign && (
           <Button variant="outline" className="min-h-10" type="button" aria-expanded={open} aria-controls={formId}
             disabled={disabled} onClick={() => setOpen((value) => !value)}>
-            {open ? 'Hide role form' : 'Assign roles'} <ChevronDown aria-hidden="true" className={open ? 'rotate-180' : ''} />
+            {open ? t.hideRoleForm : t.assignRoles} <ChevronDown aria-hidden="true" className={open ? 'rotate-180' : ''} />
           </Button>
         )}
       </CardHeader>
@@ -88,6 +78,7 @@ function AssignmentForm({ space, sources, accountId, disabled, onConfirm }: Work
   space: SharedServiceSpace;
   sources: SharedServiceSpace['sources'];
 }) {
+  const t = useMessages(publicationMessages);
   const formId = useId();
   const [selectedSource, setSource] = useState('');
   const [publisher, setPublisher] = useState('');
@@ -118,9 +109,7 @@ function AssignmentForm({ space, sources, accountId, disabled, onConfirm }: Work
           recipientAssignmentId: recipient,
         },
       },
-      title: `Assign roles for ${source.name}?`,
-      label: 'Assign roles',
-      description: 'The publisher can submit this version for review. The reviewer can approve it for the recipient’s catalog.',
+      serviceName: source.name,
       audience: { spaceName: space.spaceName, accountId: selectedRecipient.accountId, name: selectedRecipient.displayName },
       version: source,
     });
@@ -128,32 +117,32 @@ function AssignmentForm({ space, sources, accountId, disabled, onConfirm }: Work
 
   return (
     <form className="space-y-4" onSubmit={submit}>
-      <p className="text-muted-foreground">Choose three different people. The recipient sees the summary once the reviewer approves this version.</p>
+      <p className="text-muted-foreground">{t.distinctPeople}</p>
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div className="min-w-0 space-y-1">
-          <label className="block font-medium" htmlFor={`${formId}-service`}>Service</label>
+          <label className="block font-medium" htmlFor={`${formId}-service`}>{t.service}</label>
           <select id={`${formId}-service`} className={CONTROL_SELECT} disabled={disabled}
             value={source ? selectedSource : ''} onChange={(event) => setSource(event.target.value)} required>
-            <option value="">Select a service</option>
+            <option value="">{t.selectService}</option>
             {sources.map((item) => {
               const sameName = sources.some((other) => item !== other && item.name === other.name && item.mode === other.mode);
-              const label = `${item.name} · ${serviceModeLabel[item.mode]}`;
+              const label = `${item.name} · ${t[item.mode]}`;
               return <option key={sourceKey(item)} value={sourceKey(item)}>{sameName ? `${label} · ${item.sourceRevision}` : label}</option>;
             })}
           </select>
         </div>
-        <RoleSelect label="Publisher" members={space.members} value={publisher} onChange={setPublisher} disabled={disabled}
+        <RoleSelect label={t.publisher} members={space.members} value={publisher} onChange={setPublisher} disabled={disabled}
           exclude={[reviewerAccount, recipientAccount]} includeOwner />
-        <RoleSelect label="Reviewer" members={space.members} value={reviewer} onChange={setReviewer} disabled={disabled}
+        <RoleSelect label={t.reviewer} members={space.members} value={reviewer} onChange={setReviewer} disabled={disabled}
           exclude={[publisherAccount, recipientAccount]} />
-        <RoleSelect label="Recipient" members={space.members} value={recipient} onChange={setRecipient} disabled={disabled}
+        <RoleSelect label={t.recipient} members={space.members} value={recipient} onChange={setRecipient} disabled={disabled}
           exclude={[publisherAccount, reviewerAccount]} />
       </div>
       {source && <ServiceVersionDetails {...source} />}
       {!distinct && publisherAccount && reviewerAccount && recipientAccount && (
-        <p role="alert" className="text-destructive">Choose a different account for each role.</p>
+        <p role="alert" className="text-destructive">{t.distinctAccounts}</p>
       )}
-      <Button type="submit" className="min-h-10" disabled={disabled || !valid}>Assign roles</Button>
+      <Button type="submit" className="min-h-10" disabled={disabled || !valid}>{t.assignRoles}</Button>
     </form>
   );
 }
@@ -167,6 +156,7 @@ function RoleSelect({ label, members, value, onChange, disabled, exclude, includ
   exclude: Array<string | undefined>;
   includeOwner?: boolean;
 }) {
+  const t = useMessages(publicationMessages);
   const id = useId();
   const member = members.find(({ assignmentId }) => assignmentId === value);
   const selected = (includeOwner && value === OWNER) || Boolean(member);
@@ -177,29 +167,30 @@ function RoleSelect({ label, members, value, onChange, disabled, exclude, includ
       <label className="block font-medium" htmlFor={id}>{label}</label>
       <select id={id} className={CONTROL_SELECT} value={selected ? value : ''} onChange={(event) => onChange(event.target.value)}
         disabled={disabled} required aria-describedby={selectedId ? `${id}-account` : undefined}>
-        <option value="">Select an account</option>
-        {includeOwner && <option value={OWNER}>You (Space owner)</option>}
+        <option value="">{t.selectAccount}</option>
+        {includeOwner && <option value={OWNER}>{t.youOwner}</option>}
         {members.map(({ assignmentId, accountId, displayName }) => (
           <option key={assignmentId} value={assignmentId} disabled={exclude.includes(accountId)}>
             {displayName?.trim() ? `${displayName.trim()} · ${accountId}` : accountId}
           </option>
         ))}
       </select>
-      {selectedId && <p id={`${id}-account`} className="text-xs text-muted-foreground wrap-anywhere">Account ID <code>{selectedId}</code></p>}
+      {selectedId && <p id={`${id}-account`} className="text-xs text-muted-foreground wrap-anywhere">{t.accountId} <code>{selectedId}</code></p>}
     </div>
   );
 }
 
 export function ServiceVersionDetails({ mode, sourceRevision, profileRevision }: ServiceVersion) {
+  const t = useMessages(publicationMessages);
   return (
     <dl className="rounded-md border border-border bg-muted/35 px-3 py-2 text-xs space-y-2">
       <div className="space-y-0.5">
-        <dt className="font-medium">Source version</dt>
+        <dt className="font-medium">{t.sourceVersion}</dt>
         <dd className="font-mono text-muted-foreground wrap-anywhere">{sourceRevision}</dd>
       </div>
       {mode === 'localProfile' && profileRevision && (
         <div className="space-y-0.5">
-          <dt className="font-medium">Profile version</dt>
+          <dt className="font-medium">{t.profileVersion}</dt>
           <dd className="font-mono text-muted-foreground wrap-anywhere">{profileRevision}</dd>
         </div>
       )}
@@ -207,61 +198,39 @@ export function ServiceVersionDetails({ mode, sourceRevision, profileRevision }:
   );
 }
 
-const WORK_ACTIONS = {
-  submit: {
-    label: 'Submit for review',
-    title: 'Submit',
-    description: 'The assigned reviewer will decide whether to list this version in the recipient’s catalog.',
-  },
-  approve: {
-    label: 'Approve',
-    title: 'Approve',
-    description: 'This adds a summary to the recipient’s catalog. It does not verify the code or authorize tool use.',
-  },
-  reject: {
-    label: 'Reject',
-    title: 'Reject',
-    description: 'This submission will be closed without adding the service to the recipient’s catalog.',
-  },
-  withdraw: {
-    label: 'Withdraw',
-    title: 'Withdraw',
-    description: 'This closes the role assignment and removes its catalog entry if one exists.',
-  },
-};
-
 export function SharedServiceWorkCard({ item, accountId, disabled, onConfirm }: WorkflowControls & { item: SharedServiceWork }) {
+  const t = useMessages(publicationMessages);
   const choices: SharedServiceAction[] = [];
   if (item.canSubmit) choices.push('submit');
   if (item.canDecide) choices.push('approve', 'reject');
   if (item.canWithdraw) choices.push('withdraw');
 
   const roles = [
-    { label: 'Publisher', id: item.publisherId, name: item.publisherName },
-    { label: 'Reviewer', id: item.reviewerId, name: item.reviewerName },
-    { label: 'Recipient', id: item.recipientId, name: item.recipientName },
-  ];
+    { role: 'publisher', id: item.publisherId, name: item.publisherName },
+    { role: 'reviewer', id: item.reviewerId, name: item.reviewerName },
+    { role: 'recipient', id: item.recipientId, name: item.recipientName },
+  ] as const;
 
   return (
     <Card className="h-full">
       <CardHeader>
         <div className="flex flex-wrap items-start justify-between gap-2">
           <h5 className="min-w-0 font-medium wrap-anywhere">{item.name}</h5>
-          <Badge variant={item.status === 'approved' ? 'default' : 'outline'}>{WORK_STATUS[item.status]}</Badge>
+          <Badge variant={item.status === 'approved' ? 'default' : 'outline'}>{t[item.status]}</Badge>
         </div>
-        <p className="text-muted-foreground wrap-anywhere">{item.spaceName} · {serviceModeLabel[item.mode]}</p>
+        <p className="text-muted-foreground wrap-anywhere">{item.spaceName} · {t[item.mode]}</p>
       </CardHeader>
       <CardContent className="space-y-3">
         <dl className="space-y-1 text-sm">
-          {roles.map(({ label, id, name }) => {
+          {roles.map(({ role, id, name }) => {
             const displayName = name?.trim();
             const self = id === accountId;
             return (
-              <div key={label} className="grid grid-cols-[5rem_minmax(0,1fr)] gap-2">
-                <dt className="text-muted-foreground">{label}</dt>
+              <div key={role} className="grid grid-cols-[minmax(0,1fr)_minmax(0,2fr)] gap-2">
+                <dt className="text-muted-foreground wrap-anywhere">{t[role]}</dt>
                 <dd className="min-w-0 wrap-anywhere">
-                  {displayName && <span className="block font-medium">{displayName}{self && ' (you)'}</span>}
-                  {!displayName && self && <span className="block font-medium">You</span>}
+                  {displayName && <span className="block font-medium">{self ? formatMessage(t.namedYou, { name: displayName }) : displayName}</span>}
+                  {!displayName && self && <span className="block font-medium">{t.you}</span>}
                   <code className="block text-xs text-muted-foreground">{id}</code>
                 </dd>
               </div>
@@ -270,7 +239,7 @@ export function SharedServiceWorkCard({ item, accountId, disabled, onConfirm }: 
         </dl>
         <ServiceVersionDetails {...item} />
         {item.status === 'stale' && (
-          <p className="text-muted-foreground">This review no longer applies to the current service or roles.</p>
+          <p className="text-muted-foreground">{t.staleExplanation}</p>
         )}
         {choices.length > 0 && (
           <div className="flex flex-wrap gap-2 border-t border-border pt-3">
@@ -279,13 +248,11 @@ export function SharedServiceWorkCard({ item, accountId, disabled, onConfirm }: 
                 variant={action === 'submit' || action === 'approve' ? 'default' : 'outline'}
                 onClick={() => onConfirm({
                   command: { action, id: item.id },
-                  label: WORK_ACTIONS[action].label,
-                  title: `${WORK_ACTIONS[action].title} ${item.name}?`,
-                  description: WORK_ACTIONS[action].description,
+                  serviceName: item.name,
                   audience: { spaceName: item.spaceName, accountId: item.recipientId, name: item.recipientName },
                   version: action === 'approve' || action === 'submit' ? item : undefined,
                 })}>
-                {WORK_ACTIONS[action].label}
+                {t[action]}
               </Button>
             ))}
           </div>

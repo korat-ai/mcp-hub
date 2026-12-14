@@ -4,5 +4,7 @@ import { api } from '@/lib/api'
 export function useMagicLinkRequest() {
   return useMutation({
     mutationFn: ({ email }: { email: string }) => api.auth.requestMagicLink(email),
+    // The sign-in page displays a localized alert instead of a raw default toast.
+    onError: () => undefined,
   })
 }

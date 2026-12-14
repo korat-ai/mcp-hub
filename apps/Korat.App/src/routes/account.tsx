@@ -15,31 +15,31 @@ import { ProfileSection } from '@/account/ProfileSection';
 import { SecuritySection } from '@/account/SecuritySection';
 import { CliTokensSection } from '@/account/CliTokensSection';
 import { OrganizationSharingContext, useOrganizationSharing } from '@/account/organizationSharing';
+import { useMessages } from '@/i18n';
+import { accountNavMessages } from '@/i18n/accountNav';
+import { sharingMessages } from '@/i18n/sharing';
 import { ApiError } from '@/lib/api';
 import { toastReceipt } from '@/lib/toast';
 
-/** Human messages for the connect-provider (027) redirect error codes. */
-const LINK_ERRORS: Record<string, string> = {
-  provider_in_use: 'that account is already linked elsewhere',
-  link_session: 'your session expired — sign in and try again',
-  link_unverified: "the provider's email isn't verified",
-};
+const LINK_ERROR_CODES = ['provider_in_use', 'link_session', 'link_unverified'] as const;
 
 /**
  * Surfaces the `?error=link_*` / `provider_in_use` codes the connect-provider flow
  * redirects back with, then strips the param so a refresh doesn't re-fire the toast.
  */
 function useLinkErrorToast(): void {
+  const t = useMessages(accountNavMessages);
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
-    const code = params.get('error');
-    if (code && code in LINK_ERRORS) {
-      toastReceipt('bad', 'Connect provider', LINK_ERRORS[code]);
+    const error = params.get('error');
+    const code = LINK_ERROR_CODES.find((key) => key === error);
+    if (code) {
+      toastReceipt('bad', t.connectProvider, t[code]);
       params.delete('error');
       const qs = params.toString();
       window.history.replaceState({}, '', window.location.pathname + (qs ? `?${qs}` : ''));
     }
-  }, []);
+  }, [t]);
 }
 
 // ---------------------------------------------------------------------------
@@ -55,9 +55,9 @@ export const Route = createFileRoute('/account')({
 // ---------------------------------------------------------------------------
 
 const TAB_ITEMS = [
-  { to: '/account/profile', label: 'Profile' },
-  { to: '/account/security', label: 'Security' },
-  { to: '/account/cli', label: 'CLI Tokens' },
+  { to: '/account/profile', key: 'profile' },
+  { to: '/account/security', key: 'security' },
+  { to: '/account/cli', key: 'cliTokens' },
 ] as const;
 
 // ---------------------------------------------------------------------------
@@ -65,30 +65,39 @@ const TAB_ITEMS = [
 // ---------------------------------------------------------------------------
 
 export function AccountLayout() {
+  const t = useMessages(accountNavMessages);
+  const sharingText = useMessages(sharingMessages);
   const me = useMe();
   const sharing = useOrganizationSharing(me.isSuccess ? me.data.userId : undefined);
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const sharingData = sharing.isSuccess && sharing.isFetchedAfterMount ? sharing.data : undefined;
   const sharingError = me.error ?? sharing.error;
+  const sharingFetchStatus = me.isPaused || sharing.isPaused ? 'paused'
+    : me.isFetching || sharing.isFetching ? 'fetching' : 'idle';
+  const refreshSharing = () => {
+    const refetch = me.isError || me.isPaused ? me.refetch : sharing.refetch;
+    return refetch({ cancelRefetch: false });
+  };
   const sharingNeedsSignIn = sharingError instanceof ApiError && sharingError.status === 403;
-  const tabs = sharingData || sharingNeedsSignIn
-    ? [...TAB_ITEMS, { to: '/account/sharing', label: 'Team sharing' } as const]
-    : TAB_ITEMS;
+  const tabs = TAB_ITEMS.map(({ to, key }) => ({ to, label: t[key] }));
+  const visibleTabs = sharingData || sharingNeedsSignIn
+    ? [...tabs, { to: '/account/sharing', label: sharingText.title } as const]
+    : tabs;
 
   return (
     <div className="space-y-6">
       {/* ── Header ────────────────────────────────────────────────── */}
       <div className="space-y-1">
-        <h2 className="text-2xl font-bold tracking-tight">Account</h2>
+        <h2 className="text-2xl font-bold tracking-tight">{t.account}</h2>
         {me.isPending && (
           <div className="h-4 w-40 rounded bg-muted animate-pulse" aria-hidden="true" />
         )}
         {me.isError && (
           <p className="text-xs text-destructive" role="alert">
-            Could not load account details — please refresh.
+            {t.layoutLoadFailed}
           </p>
         )}
-        {me.data && (
+        {me.isSuccess && me.fetchStatus === 'idle' && (
           <p className="text-muted-foreground text-sm">
             {me.data.displayName ?? me.data.primaryEmail}
           </p>
@@ -97,10 +106,10 @@ export function AccountLayout() {
 
       {/* ── Section tab navigation ────────────────────────────────── */}
       <nav
-        aria-label="Account sections"
+        aria-label={t.sections}
         className="flex flex-wrap gap-1 border-b border-border/40"
       >
-        {tabs.map(({ to, label }) => {
+        {visibleTabs.map(({ to, label }) => {
           const isCurrentPage = pathname === to;
           const isActive = isCurrentPage || pathname.startsWith(to + '/')
             || (to === '/account/sharing' && pathname === '/account/services');
@@ -124,7 +133,7 @@ export function AccountLayout() {
 
       {/* ── Section content ───────────────────────────────────────── */}
       <OrganizationSharingContext.Provider value={{
-        data: sharingData, error: sharingError, refresh: me.isError ? me.refetch : sharing.refetch,
+        data: sharingData, error: sharingError, fetchStatus: sharingFetchStatus, refresh: refreshSharing,
       }}>
         <Outlet />
       </OrganizationSharingContext.Provider>
@@ -139,19 +148,20 @@ export function AccountLayout() {
 
 /** Renders ProfileSection; fetches me via useMe. */
 export function AccountProfileRoute() {
+  const t = useMessages(accountNavMessages);
   const me = useMe();
   useLinkErrorToast();
 
   if (me.isPending) {
     return (
-      <div className="text-sm text-muted-foreground py-4">Loading…</div>
+      <div className="text-sm text-muted-foreground py-4">{t.loading}</div>
     );
   }
 
   if (me.isError || !me.data) {
     return (
       <div className="text-sm text-destructive py-4" role="alert">
-        Could not load your account details. Please refresh.
+        {t.detailsLoadFailed}
       </div>
     );
   }
@@ -161,18 +171,19 @@ export function AccountProfileRoute() {
 
 /** Renders SecuritySection; fetches me via useMe. */
 export function AccountSecurityRoute() {
+  const t = useMessages(accountNavMessages);
   const me = useMe();
 
   if (me.isPending) {
     return (
-      <div className="text-sm text-muted-foreground py-4">Loading…</div>
+      <div className="text-sm text-muted-foreground py-4">{t.loading}</div>
     );
   }
 
   if (me.isError || !me.data) {
     return (
       <div className="text-sm text-destructive py-4" role="alert">
-        Could not load your account details. Please refresh.
+        {t.detailsLoadFailed}
       </div>
     );
   }

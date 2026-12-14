@@ -1,3 +1,5 @@
+import { useMessages } from '@/i18n';
+import { shell } from '@/i18n/shell';
 import type { QueryState } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { queryKeys } from '@/lib/queryKeys';
@@ -18,6 +20,7 @@ function selectUnauth(state: QueryState | undefined): boolean {
  * (`app-shell.test.tsx`) verifies the gate-banner pairing.
  */
 export function AuthBanner() {
+  const t = useMessages(shell);
   const unauth = useQueryCacheSelector(queryKeys.space.all, selectUnauth);
   if (!unauth) return null;
   return (
@@ -25,9 +28,9 @@ export function AuthBanner() {
       role="alert"
       className="border-b border-destructive/30 bg-destructive/10 text-destructive px-6 py-2 text-sm flex items-center gap-2"
     >
-      Not authenticated.{' '}
+      {t.unauthenticated}{' '}
       <Link to="/signin" className="underline underline-offset-2 hover:opacity-80 font-medium">
-        Sign in
+        {t.signIn}
       </Link>
     </div>
   );

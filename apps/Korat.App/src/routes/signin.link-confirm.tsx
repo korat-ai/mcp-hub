@@ -1,6 +1,9 @@
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { Button } from '@/components/ui/button'
 import { usePendingLink, useConfirmPendingLink, useCancelPendingLink } from '@/hooks/usePendingLink'
+import { useMessages } from '@/i18n'
+import { signinMessages } from '@/i18n/signin'
+import { ApiError } from '@/lib/api'
 
 export const Route = createFileRoute('/signin/link-confirm')({
   component: LinkConfirmPage,
@@ -9,35 +12,48 @@ export const Route = createFileRoute('/signin/link-confirm')({
 /** Exported for test harness — allows mounting LinkConfirmPage in a minimal router. */
 export { LinkConfirmPage }
 
+function isUnavailableLink(error: unknown): boolean {
+  if (!(error instanceof ApiError) || error.status !== 400) return false
+  try {
+    const code = (JSON.parse(error.body) as { error?: unknown } | null)?.error
+    return code === 'expired' || code === 'no-pending-link'
+  } catch {
+    return false
+  }
+}
+
 function LinkConfirmPage() {
+  const t = useMessages(signinMessages)
   const navigate = useNavigate()
   const pending = usePendingLink()
   const confirm = useConfirmPendingLink()
   const cancel = useCancelPendingLink()
 
-  if (pending.isLoading) {
+  // A previous successful read can remain cached after a failed or paused recheck.
+  // Never show the previous account details or confirmation during that interval.
+  if (pending.isFetching) {
     return (
       <div className="flex min-h-screen items-center justify-center p-6">
-        <p className="text-muted-foreground text-sm">Loading…</p>
+        <p role="status" className="text-muted-foreground text-sm">{t.linkLoading}</p>
       </div>
     )
   }
 
-  if (!pending.data) {
-    // No pending-link cookie / 404 — redirect user to sign in
+  const expired = isUnavailableLink(confirm.error)
+  if (!pending.isSuccess || pending.isPaused || !pending.data || expired) {
+    const loadFailed = pending.isPaused || (pending.isError &&
+      !(pending.error instanceof ApiError && pending.error.status === 404))
     return (
       <div className="flex min-h-screen items-center justify-center p-6">
         <div className="w-full max-w-md text-center space-y-4">
-          <h1 className="text-2xl font-semibold">Nothing to confirm</h1>
-          <p className="text-muted-foreground text-sm">
-            There is no pending account link request. Please sign in again.
+          <h1 className="text-2xl font-semibold">{loadFailed ? t.linkLoadFailed : t.nothingToConfirm}</h1>
+          <p role={expired || loadFailed ? 'alert' : undefined} className="text-muted-foreground text-sm">
+            {expired ? t.linkExpired : loadFailed ? t.linkLoadFailedHint : t.noPendingLink}
           </p>
-          <Button
-            variant="outline"
-            onClick={() => void navigate({ to: '/signin' })}
-          >
-            Back to sign in
-          </Button>
+          <Button variant="outline" onClick={() => void navigate({ to: '/signin' })}>{t.backToSignIn}</Button>
+          {loadFailed && (
+            <Button onClick={() => void pending.refetch()} disabled={pending.isFetching}>{t.retry}</Button>
+          )}
         </div>
       </div>
     )
@@ -61,25 +77,24 @@ function LinkConfirmPage() {
     <div className="flex min-h-screen items-center justify-center p-6">
       <div className="w-full max-w-md space-y-6">
         <div className="space-y-2 text-center">
-          <h1 className="text-2xl font-bold tracking-tight">Link your accounts</h1>
+          <h1 className="text-2xl font-bold tracking-tight">{t.linkAccounts}</h1>
           <p className="text-muted-foreground text-sm">
-            You previously signed in with a different provider. Link your accounts to
-            use either method to sign in.
+            {t.linkDescription}
           </p>
         </div>
 
         <div className="rounded-lg border border-border bg-muted/40 p-4 space-y-1 text-sm">
           <div className="flex justify-between">
-            <span className="text-muted-foreground">New provider</span>
+            <span className="text-muted-foreground">{t.newProvider}</span>
             <span className="font-medium capitalize">{provider}</span>
           </div>
           <div className="flex justify-between">
-            <span className="text-muted-foreground">Email</span>
+            <span className="text-muted-foreground">{t.email}</span>
             <span className="font-medium">{email}</span>
           </div>
           {displayName && (
             <div className="flex justify-between">
-              <span className="text-muted-foreground">Name</span>
+              <span className="text-muted-foreground">{t.name}</span>
               <span className="font-medium">{displayName}</span>
             </div>
           )}
@@ -91,7 +106,7 @@ function LinkConfirmPage() {
             onClick={handleConfirm}
             disabled={confirm.isPending || cancel.isPending}
           >
-            {confirm.isPending ? 'Linking…' : 'Yes, link my accounts'}
+            {confirm.isPending ? t.linking : t.confirmLink}
           </Button>
           <Button
             variant="outline"
@@ -99,18 +114,18 @@ function LinkConfirmPage() {
             onClick={handleCancel}
             disabled={confirm.isPending || cancel.isPending}
           >
-            {cancel.isPending ? 'Cancelling…' : 'Cancel'}
+            {cancel.isPending ? t.cancelling : t.cancel}
           </Button>
         </div>
 
         {confirm.isError && (
           <p className="text-xs text-destructive text-center" role="alert">
-            We couldn't link your accounts. Please try again.
+            {t.linkFailed}
           </p>
         )}
         {cancel.isError && (
           <p className="text-xs text-destructive text-center" role="alert">
-            We couldn't cancel the request. Please try again.
+            {t.cancelFailed}
           </p>
         )}
       </div>

@@ -1,3 +1,5 @@
+import { formatMessage, useLocale, useMessages } from '@/i18n';
+import { shell } from '@/i18n/shell';
 /**
  * MobileTabBar — fixed bottom tab bar, visible only at <720px.
  *
@@ -11,34 +13,37 @@ import { useSpace } from '@/hooks/useSpace';
 import { Badge } from '@/components/ui/badge';
 
 const TAB_ITEMS = [
-  { to: '/',         label: 'Overview', icon: LayoutGrid },
-  { to: '/catalog',  label: 'Catalog',  icon: LibraryBig },
-  { to: '/servers',  label: 'Servers',  icon: Server },
-  { to: '/grants',   label: 'Access',   icon: Shield },
-  { to: '/sessions', label: 'Activity', icon: Activity },
-  { to: '/nodes',    label: 'Runtimes', icon: Cpu },
+  { to: '/',         label: 'overview', icon: LayoutGrid },
+  { to: '/catalog',  label: 'catalog',  icon: LibraryBig },
+  { to: '/servers',  label: 'shortServers',  icon: Server },
+  { to: '/grants',   label: 'access',   icon: Shield },
+  { to: '/sessions', label: 'activity', icon: Activity },
+  { to: '/nodes',    label: 'runtimes', icon: Cpu },
 ] as const;
 
 function PendingBadge() {
+  const t = useMessages(shell);
+  const locale = useLocale();
   const { data } = useSpace();
   const count = data?.pendingAccessRequests?.length ?? 0;
   if (count === 0) return null;
   return (
     <Badge
       className="absolute -top-1 -right-1 h-4 min-w-4 px-1 text-[10px] font-bold leading-none"
-      aria-label={`${count} pending access requests`}
+      aria-label={formatMessage(t.requests, { number: count.toLocaleString(locale) })}
     >
-      {count}
+      {count.toLocaleString(locale)}
     </Badge>
   );
 }
 
 export function MobileTabBar() {
+  const t = useMessages(shell);
   const pathname = useRouterState({ select: (s) => s.location.pathname });
 
   return (
     <nav
-      aria-label="Mobile navigation"
+      aria-label={t.mobileNav}
       // Visible only below 720px. Matches the spec breakpoint exactly.
       className="fixed bottom-0 inset-x-0 z-50 min-[720px]:hidden bg-card border-t border-border/40"
     >
@@ -53,7 +58,7 @@ export function MobileTabBar() {
               key={to}
               to={to}
               className={cn(
-                'relative flex flex-1 flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-colors no-underline hover:no-underline',
+                'relative flex min-w-0 flex-1 flex-col items-center justify-center gap-0.5 text-[9px] min-[380px]:text-[10px] font-medium transition-colors no-underline hover:no-underline',
                 isActive ? 'text-primary' : 'text-muted-foreground hover:text-foreground',
               )}
               aria-current={isActive ? 'page' : undefined}
@@ -62,7 +67,7 @@ export function MobileTabBar() {
                 <Icon className="size-5" aria-hidden="true" />
                 {to === '/' && <PendingBadge />}
               </span>
-              <span>{label}</span>
+              <span className="max-w-full text-center leading-tight wrap-anywhere">{t[label]}</span>
             </Link>
           );
         })}

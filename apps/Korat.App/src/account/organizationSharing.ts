@@ -1,7 +1,8 @@
 import { createContext, useContext } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import type { FetchStatus } from '@tanstack/react-query';
 import { api, ApiError } from '@/lib/api';
-import type { OrganizationSharingDto, SharedServiceMode, SharingInvitationDto } from '@/types/api';
+import type { OrganizationSharingDto, SharingInvitationDto } from '@/types/api';
 
 export function normalizeAccountId(value: string): string | undefined {
   const trimmed = value.trim();
@@ -42,6 +43,7 @@ export function useOrganizationSharing(accountId: string | undefined) {
 export const OrganizationSharingContext = createContext<{
   data: OrganizationSharingDto | undefined;
   error: Error | null;
+  fetchStatus: FetchStatus;
   refresh: () => Promise<unknown>;
 } | null>(null);
 
@@ -50,8 +52,3 @@ export function useOrganizationSharingPage() {
   if (!state) throw new Error('Team sharing requires the Account layout');
   return state;
 }
-
-export const serviceModeLabel: Record<SharedServiceMode, string> = {
-  anonymousHttp: 'Anonymous HTTP',
-  localProfile: 'Local execution profile',
-};

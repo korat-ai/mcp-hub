@@ -1,3 +1,6 @@
+import { useMessages } from '@/i18n';
+import { shell } from '@/i18n/shell';
+import { LanguagePicker } from './LanguagePicker';
 import type { ReactNode } from 'react';
 import { useState } from 'react';
 import {
@@ -24,23 +27,23 @@ import { agentPlatformEnabled } from '@/lib/features';
 import { resolveSpaceLabel } from './space-label';
 
 const CORE_NAV_ITEMS = [
-  { to: '/', label: 'Overview', icon: LayoutGrid },
-  { to: '/catalog', label: 'Catalog', icon: LibraryBig },
-  { to: '/servers', label: 'MCP servers', icon: Server },
-  { to: '/grants', label: 'Access', icon: Shield },
-  { to: '/sessions', label: 'Activity', icon: Activity },
-  { to: '/nodes', label: 'Runtimes', icon: Cpu },
+  { to: '/', label: 'overview', icon: LayoutGrid },
+  { to: '/catalog', label: 'catalog', icon: LibraryBig },
+  { to: '/servers', label: 'servers', icon: Server },
+  { to: '/grants', label: 'access', icon: Shield },
+  { to: '/sessions', label: 'activity', icon: Activity },
+  { to: '/nodes', label: 'runtimes', icon: Cpu },
 ] as const;
 
 const AGENT_PLATFORM_NAV_ITEMS = [
-  { to: '/inference', label: 'Inference', icon: BrainCircuit },
-  { to: '/agents', label: 'Agents', icon: Bot },
-  { to: '/channels', label: 'Channels', icon: MessageCircle },
-  { to: '/rooms', label: 'Rooms', icon: Users },
+  { to: '/inference', label: 'inference', icon: BrainCircuit },
+  { to: '/agents', label: 'agents', icon: Bot },
+  { to: '/channels', label: 'channels', icon: MessageCircle },
+  { to: '/rooms', label: 'rooms', icon: Users },
 ] as const;
 
 const AUXILIARY_ROUTE_ITEMS = [
-  { to: '/connected-apps', label: 'Access' },
+  { to: '/connected-apps', label: 'access' },
 ] as const;
 
 const NAV_ITEMS = agentPlatformEnabled
@@ -55,18 +58,19 @@ const ALL_ROUTE_ITEMS = [
 ] as const;
 
 // Fix M8: single source of truth — derived from NAV_ITEMS
-const TITLE_MAP: Record<string, string> = Object.fromEntries(
+type TitleKey = typeof ALL_ROUTE_ITEMS[number]['label'] | 'approve';
+const TITLE_MAP: Readonly<Record<string, TitleKey>> = Object.fromEntries(
   ALL_ROUTE_ITEMS.map((i) => [i.to, i.label]),
 );
 
-function resolveTitle(pathname: string): string {
-  if (pathname.startsWith('/approve')) return 'Approve';
+function resolveTitle(pathname: string): TitleKey | undefined {
+  if (pathname.startsWith('/approve')) return 'approve';
   if (TITLE_MAP[pathname]) return TITLE_MAP[pathname];
   // Detail routes (e.g. /inference/$pointId, /nodes/$name, /servers/$serverId)
   // are drilled into from a nav item but aren't themselves nav entries —
   // fall back to the parent nav item's label instead of the generic "Korat".
   const parent = ALL_ROUTE_ITEMS.find((i) => i.to !== '/' && pathname.startsWith(`${i.to}/`));
-  return parent?.label ?? 'Korat';
+  return parent?.label;
 }
 
 /** Inline brand mark — shared by desktop sidebar and mobile top bar. */
@@ -91,14 +95,16 @@ function BrandMark() {
 // Fix I1: scoped router subscription — only this component re-renders on navigation
 function PageTitle() {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
-  const title = resolveTitle(pathname);
+  const t = useMessages(shell);
+  const titleKey = resolveTitle(pathname);
+  const title = titleKey ? t[titleKey] : 'Korat';
   const displaySubpath = `/app${pathname === '/' ? '' : pathname}`;
   return (
     <div className="flex items-baseline gap-3 flex-1 min-w-0">
       <h1 className="text-[15px] font-semibold leading-none tracking-tight truncate">
         {title}
       </h1>
-      <span className="font-mono text-[11px] text-muted-foreground truncate">
+      <span className="hidden min-[1080px]:inline font-mono text-[11px] text-muted-foreground truncate">
         {displaySubpath}
       </span>
     </div>
@@ -112,13 +118,14 @@ function PageTitle() {
  * AppShell doesn't re-render on every /api/space poll.
  */
 function SidebarNav() {
+  const t = useMessages(shell);
   const { data: space } = useSpace();
   const pendingCount = space?.pendingAccessRequests?.length ?? 0;
   return (
     // Fix M5b: aria-label="Main" for landmark navigation
-    <nav aria-label="Main" className="flex flex-col gap-0.5 px-3 py-1">
+    <nav aria-label={t.main} className="flex flex-col gap-0.5 px-3 py-1">
       {NAV_ITEMS.map((item) => (
-        <NavLink key={item.to} {...item} badge={item.to === '/' ? pendingCount : undefined} />
+        <NavLink key={item.to} {...item} label={t[item.label]} badge={item.to === '/' ? pendingCount : undefined} />
       ))}
     </nav>
   );
@@ -126,16 +133,18 @@ function SidebarNav() {
 
 /** Renders the "SPACE / {name}" section at the bottom of the sidebar. */
 function SpaceFooter() {
-  const { data: space } = useSpace();
-  const { data: me } = useMe();
+  const t = useMessages(shell);
+  const spaceQuery = useSpace();
+  const identity = useMe();
   // Don't show the Space block to unauthenticated visitors (e.g. on /app/signin) —
   // without a user it would otherwise fall back to the meaningless "default" label.
-  if (!me) return null;
-  const label = resolveSpaceLabel(space?.displayName, me?.displayName, me?.primaryEmail);
+  if (!identity.isSuccess || identity.isPaused || !identity.data || spaceQuery.isPaused || spaceQuery.isError) return null;
+  const me = identity.data;
+  const label = resolveSpaceLabel(spaceQuery.data?.displayName, me.displayName, me.primaryEmail, t.spaceOf);
   return (
     <div className="border-t border-border/40 px-[18px] py-3 flex flex-col gap-0.5">
       <span className="text-[10px] font-semibold uppercase tracking-widest text-muted-foreground">
-        Space
+        {t.space}
       </span>
       <span className="text-[13px] font-medium leading-snug">{label}</span>
     </div>
@@ -153,14 +162,16 @@ interface AppShellProps {
 
 /** Compact top bar shown only on mobile (<720px): brand + dark-mode toggle slot. */
 function MobileTopBar({ actions }: { actions?: ReactNode }) {
+  const t = useMessages(shell);
   return (
     <header
-      aria-label="Mobile top bar"
-      className="min-[720px]:hidden h-14 flex items-center px-4 border-b border-border/40 bg-card gap-3 shrink-0"
+      aria-label={t.mobileHeader}
+      className="min-[720px]:hidden h-14 flex items-center px-2 min-[390px]:px-4 border-b border-border/40 bg-card gap-1 min-[390px]:gap-2 shrink-0"
     >
       <BrandMark />
       {/* Push actions to the right */}
       <div className="flex-1" />
+      <LanguagePicker />
       {actions}
     </header>
   );
@@ -172,6 +183,7 @@ export function AppShell({ children, headerActions, mobileHeaderActions, banner 
   // display toggle (no persistence), mirrors shell.jsx's Header panelLeft
   // button. Only reachable on desktop (the toggle lives in the desktop-only
   // header); the mobile tab bar has no equivalent rail to collapse.
+  const t = useMessages(shell);
   const [sidebarOpen, setSidebarOpen] = useState(true);
 
   return (
@@ -209,16 +221,17 @@ export function AppShell({ children, headerActions, mobileHeaderActions, banner 
         {/* Desktop card wrapper */}
         <div className="min-[720px]:bg-card min-[720px]:rounded-xl min-[720px]:shadow-sm min-[720px]:overflow-hidden flex flex-col min-[720px]:h-[calc(100vh-2.5rem)]">
           {/* ── Desktop header (title/breadcrumb/sync/user-menu) ── */}
-          <header className="hidden min-[720px]:flex h-14 items-center px-6 border-b border-border/40 gap-4">
+          <header className="hidden min-[720px]:flex h-14 items-center px-2 min-[1080px]:px-6 border-b border-border/40 gap-1 min-[1080px]:gap-4">
             <Button
               variant="ghost"
               size="icon"
-              aria-label={sidebarOpen ? 'Hide sidebar' : 'Show sidebar'}
+              aria-label={sidebarOpen ? t.hide : t.show}
               onClick={() => setSidebarOpen((open) => !open)}
             >
               <PanelLeft className="size-4" aria-hidden="true" />
             </Button>
             <PageTitle />
+            <LanguagePicker />
             {headerActions}
           </header>
 

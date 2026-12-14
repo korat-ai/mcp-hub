@@ -1,6 +1,8 @@
 import { createFileRoute, Link, Outlet, useSearch } from '@tanstack/react-router'
 import { useState } from 'react'
 import { useMagicLinkRequest } from '@/hooks/useMagicLinkRequest'
+import { formatMessage, useLocale } from '@/i18n'
+import { signinMessages } from '@/i18n/signin'
 
 type SigninSearch = { returnUrl?: string; error?: string }
 
@@ -31,24 +33,31 @@ function providerHref(provider: string, returnUrl?: string) {
   return `/signin/${provider}${qs ? `?${qs}` : ''}`
 }
 
-const ERROR_MESSAGES: Record<string, string> = {
-  unverified_email:
-    "We couldn't find a verified email on your account. Your identity provider (GitHub/Google) only shares your primary email if it's verified — verify your primary email with the provider, then sign in again.",
-  github: "GitHub sign-in didn't complete. Please try again.",
-  google: "Google sign-in didn't complete. Please try again.",
-}
-
-function getErrorMessage(error: string | undefined): string | null {
-  if (!error) return null
-  return ERROR_MESSAGES[error] ?? "Sign-in didn't complete. Please try again."
+function getErrorMessage(error: string | undefined, t: typeof signinMessages.en): string | null {
+  switch (error) {
+    case undefined:
+    case '':
+      return null
+    case 'unverified_email':
+      return t.unverifiedEmail
+    case 'github':
+      return t.githubFailed
+    case 'google':
+      return t.googleFailed
+    default:
+      return t.signInFailed
+  }
 }
 
 function SignInPage() {
   const { returnUrl, error } = useSearch({ from: '/signin' })
+  const locale = useLocale()
+  const t = signinMessages[locale]
   const [email, setEmail] = useState('')
-  const [submitted, setSubmitted] = useState(false)
+  const [emailError, setEmailError] = useState<'emailRequired' | 'emailInvalid'>()
+  const [submittedEmail, setSubmittedEmail] = useState<string>()
 
-  const errorMessage = getErrorMessage(error)
+  const errorMessage = getErrorMessage(error, t)
 
   const magicLink = useMagicLinkRequest()
 
@@ -60,30 +69,35 @@ function SignInPage() {
     // the server; surface a retry hint on transport failure instead.
     magicLink.mutate(
       { email },
-      { onSuccess: () => setSubmitted(true) },
+      { onSuccess: () => setSubmittedEmail(email) },
     )
   }
 
-  if (submitted) {
+  if (submittedEmail !== undefined) {
     return (
       <div className="flex min-h-screen items-center justify-center p-6">
         <div className="w-full max-w-md space-y-5 text-center">
-          <h1 className="text-2xl font-semibold">Check your email</h1>
+          <h1 className="text-2xl font-semibold">{t.checkEmail}</h1>
           <p className="text-muted-foreground">
-            If it's registered, a sign-in link is on its way to{' '}
-            <span className="font-medium text-foreground break-all">{email}</span>.
+            {t.emailSentTo}{' '}
+            <span className="font-medium text-foreground break-all">{submittedEmail}</span>.
           </p>
-          <div className="rounded-md border border-border/60 bg-muted/40 px-4 py-3 text-left text-sm text-muted-foreground space-y-1.5">
-            <p>• The link is valid for <span className="font-medium text-foreground">1 hour</span> and can be used once.</p>
-            <p>• No email? <span className="font-medium text-foreground">Check your spam / junk folder</span> — the first one often lands there.</p>
-            <p>• Wrong address? Go back and try again.</p>
-          </div>
+          <ul className="list-disc space-y-1.5 rounded-md border border-border/60 bg-muted/40 py-3 pr-4 pl-8 text-left text-sm text-muted-foreground">
+            <li>
+              {t.validityBefore}{' '}
+              <span className="font-medium text-foreground">
+                {formatMessage(t.validityDuration, { count: new Intl.NumberFormat(locale).format(1) })}
+              </span>{' '}{t.validityAfter}
+            </li>
+            <li>{t.spamBefore}{' '}<span className="font-medium text-foreground">{t.spamAction}</span>{t.spamAfter}</li>
+            <li>{t.wrongAddress}</li>
+          </ul>
           <button
             type="button"
-            onClick={() => setSubmitted(false)}
+            onClick={() => setSubmittedEmail(undefined)}
             className="text-sm underline underline-offset-2 text-muted-foreground hover:text-foreground"
           >
-            ← Use a different email
+            <span aria-hidden="true">←</span> {t.differentEmail}
           </button>
         </div>
       </div>
@@ -95,9 +109,9 @@ function SignInPage() {
     <div className="flex min-h-screen items-center justify-center p-6">
       <div className="w-full max-w-md space-y-8">
         <div className="space-y-2 text-center">
-          <h1 className="text-3xl font-bold tracking-tight">Sign in to Korat</h1>
+          <h1 className="text-3xl font-bold tracking-tight">{t.signInTitle}</h1>
           <p className="text-muted-foreground text-sm">
-            Use a provider or a magic link below.
+            {t.intro}
           </p>
         </div>
 
@@ -119,7 +133,7 @@ function SignInPage() {
             <svg viewBox="0 0 16 16" className="size-4 fill-current" aria-hidden="true">
               <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.69 7.69 0 0 1 2-.27c.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z" />
             </svg>
-            Continue with GitHub
+            {t.github}
           </a>
 
           <a
@@ -144,7 +158,7 @@ function SignInPage() {
                 d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"
               />
             </svg>
-            Continue with Google
+            {t.google}
           </a>
         </div>
 
@@ -153,7 +167,7 @@ function SignInPage() {
             <span className="w-full border-t border-border" />
           </div>
           <div className="relative flex justify-center text-xs uppercase">
-            <span className="bg-background px-2 text-muted-foreground">Or continue with email</span>
+            <span className="bg-background px-2 text-muted-foreground">{t.orEmail}</span>
           </div>
         </div>
 
@@ -161,37 +175,48 @@ function SignInPage() {
         <form onSubmit={handleMagicLink} className="space-y-3">
           <div className="space-y-1.5">
             <label htmlFor="email" className="block text-sm font-medium">
-              Email address
+              {t.emailAddress}
             </label>
             <input
               id="email"
               type="email"
               required
               value={email}
-              onChange={(e) => setEmail(e.target.value)}
+              onChange={(e) => {
+                setEmail(e.target.value)
+                setEmailError(undefined)
+              }}
+              onInvalid={(event) => {
+                event.preventDefault()
+                setEmailError(event.currentTarget.validity.valueMissing ? 'emailRequired' : 'emailInvalid')
+                event.currentTarget.focus()
+              }}
+              aria-invalid={emailError !== undefined}
+              aria-describedby={emailError ? 'signin-email-error' : undefined}
               placeholder="you@example.com"
               className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring"
             />
+            {emailError && <p id="signin-email-error" role="alert" className="text-xs text-destructive">{t[emailError]}</p>}
           </div>
           <button
             type="submit"
             disabled={magicLink.isPending}
             className="w-full rounded-md bg-primary px-4 py-2.5 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50 transition-colors"
           >
-            {magicLink.isPending ? 'Sending...' : 'Send sign-in link'}
+            {magicLink.isPending ? t.sending : t.sendLink}
           </button>
-          {magicLink.isError && (
+          {magicLink.isError && !emailError && (
             <p className="text-xs text-destructive" role="alert">
-              Something went wrong sending your link. Please try again.
+              {t.sendFailed}
             </p>
           )}
         </form>
 
         {returnUrl && (
           <p className="text-center text-xs text-muted-foreground">
-            You'll be redirected back after signing in.{' '}
+            {t.returnAfter}{' '}
             <Link to="/" className="underline underline-offset-2 hover:text-foreground">
-              Go to home
+              {t.home}
             </Link>
           </p>
         )}

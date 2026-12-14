@@ -1,53 +1,64 @@
 import { useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import type { FetchStatus } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { ArrowLeft, LibraryBig, RefreshCw, ShieldCheck } from 'lucide-react';
 import { ConfirmDialog } from '@/components/domain/ConfirmDialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
+import { formatMessage, useMessages } from '@/i18n';
+import { publicationMessages } from '@/i18n/publication';
+import type { PublicationMessageKey } from '@/i18n/publication';
+import { sharingMessages } from '@/i18n/sharing';
 import { api, ApiError } from '@/lib/api';
 import type { SharingOperationIdentity } from '@/types/api';
 import { useMe } from './hooks';
-import { normalizeAccountId, serviceModeLabel } from './organizationSharing';
+import { SharingReadPaused } from './OrganizationSharingSection';
+import { normalizeAccountId } from './organizationSharing';
 import { AssignServiceRoles, ServiceVersionDetails, SharedServiceWorkCard } from './SharedServiceWorkflow';
 import type { ServiceCommand, ServiceConfirmation } from './SharedServiceWorkflow';
 
 const RETURN_URL = encodeURIComponent('/app/account/services');
 
 const statusMessages = {
-  assign: 'Service roles assigned.',
-  submit: 'Service submitted for review.',
-  approve: 'Service approved for the recipient’s catalog.',
-  reject: 'Service rejected.',
-  withdraw: 'Service withdrawn.',
-};
+  assign: 'rolesAssigned',
+  submit: 'serviceSubmitted',
+  approve: 'serviceApproved',
+  reject: 'serviceRejected',
+  withdraw: 'serviceWithdrawn',
+} satisfies Record<ServiceCommand['action'], PublicationMessageKey>;
 
 type ServiceOperation = { command: ServiceCommand; identity: SharingOperationIdentity };
-type Feedback = { kind: 'error' | 'status'; text: string };
+type Feedback = { kind: 'error' | 'status'; message: PublicationMessageKey };
 
 export function SharedServicesSection() {
+  const t = useMessages(publicationMessages);
+  const sharingText = useMessages(sharingMessages);
   const me = useMe();
   const accountId = me.isSuccess && me.data ? normalizeAccountId(me.data.userId) : undefined;
+  const refreshAccount = () => me.refetch({ cancelRefetch: false });
 
   return (
     <section className="min-w-0 max-w-4xl space-y-6" aria-labelledby="shared-services-heading">
       <header className="space-y-2">
         <Link to="/account/sharing" className="inline-flex min-h-8 items-center gap-2 rounded text-sm text-primary underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-ring">
-          <ArrowLeft aria-hidden="true" className="size-4" /> Back to Team sharing
+          <ArrowLeft aria-hidden="true" className="size-4" /> {t.backToSharing}
         </Link>
         <h3 id="shared-services-heading" className="flex items-center gap-2 text-xl font-semibold tracking-tight">
-          <LibraryBig aria-hidden="true" className="size-5 text-primary" /> Services
+          <LibraryBig aria-hidden="true" className="size-5 text-primary" /> {sharingText.services}
         </h3>
-        <p className="text-sm text-muted-foreground">Review services for a teammate and browse services shared with you.</p>
+        <p className="text-sm text-muted-foreground">{t.servicesIntro}</p>
       </header>
-      {accountId ? <ServicesForAccount key={accountId} accountId={accountId} checkingAccount={me.isFetching} /> : (
-        me.isPending ? <p role="status" className="text-sm text-muted-foreground">Checking your account…</p> : (
+      {accountId ? <ServicesForAccount key={accountId} accountId={accountId}
+        accountFetchStatus={me.fetchStatus} refreshAccount={refreshAccount} /> : (
+        me.isPaused ? <SharingReadPaused onRetry={refreshAccount} /> :
+        me.isPending ? <p role="status" className="text-sm text-muted-foreground">{t.checkingAccount}</p> : (
           <div className="space-y-3">
             <ServiceLoadError error={me.error} />
             {!(me.error instanceof ApiError && [401, 403].includes(me.error.status)) && (
-              <Button type="button" variant="outline" className="min-h-10" disabled={me.isFetching} onClick={() => void me.refetch()}>
-                <RefreshCw aria-hidden="true" /> Refresh services
+              <Button type="button" variant="outline" className="min-h-10" disabled={me.isFetching} onClick={() => void refreshAccount()}>
+                <RefreshCw aria-hidden="true" /> {t.refresh}
               </Button>
             )}
           </div>
@@ -58,14 +69,16 @@ export function SharedServicesSection() {
 }
 
 function ServiceLoadError({ error }: { error: unknown }) {
+  const t = useMessages(publicationMessages);
+  const sharingText = useMessages(sharingMessages);
   const status = error instanceof ApiError ? error.status : undefined;
   if (status === 401 || status === 403) {
     return (
       <Card>
         <CardContent className="space-y-3">
-          <p role="alert">Sign in again with your organization SSO to view Services.</p>
+          <p role="alert">{t.signInForServices}</p>
           <Button asChild className="min-h-10">
-            <a href={`/signin/korat?returnUrl=${RETURN_URL}`}>Continue with SSO</a>
+            <a href={`/signin/korat?returnUrl=${RETURN_URL}`}>{sharingText.continueSso}</a>
           </Button>
         </CardContent>
       </Card>
@@ -73,12 +86,18 @@ function ServiceLoadError({ error }: { error: unknown }) {
   }
   return (
     <p role="alert" className="text-sm text-destructive">
-      {status === 404 ? 'The service catalog is unavailable here.' : 'Could not load Services. Refresh and try again.'}
+      {status === 404 ? t.catalogUnavailable : t.loadFailed}
     </p>
   );
 }
 
-function ServicesForAccount({ accountId, checkingAccount }: { accountId: string; checkingAccount: boolean }) {
+function ServicesForAccount({ accountId, accountFetchStatus, refreshAccount }: {
+  accountId: string;
+  accountFetchStatus: FetchStatus;
+  refreshAccount: () => Promise<unknown>;
+}) {
+  const t = useMessages(publicationMessages);
+  const sharingText = useMessages(sharingMessages);
   const query = useQuery({
     queryKey: ['organization-sharing-services', accountId],
     queryFn: async ({ signal }) => {
@@ -105,9 +124,15 @@ function ServicesForAccount({ accountId, checkingAccount }: { accountId: string;
   const feedbackRegion = useRef<HTMLDivElement>(null);
   const confirmationTrigger = useRef<HTMLElement | null>(null);
   const data = query.isSuccess && query.isFetchedAfterMount ? query.data : undefined;
-  const refreshing = query.isFetching || checkingAccount;
-  const ready = Boolean(data) && !refreshing && !busy;
+  const paused = query.isPaused || accountFetchStatus === 'paused';
+  const refreshing = query.isFetching || accountFetchStatus === 'fetching';
+  const ready = Boolean(data) && !paused && !refreshing && !busy;
+
+  // A pending confirmation was created before the current verification.
+  if ((paused || refreshing || query.isError) && confirmation) setConfirmation(undefined);
+
   const activeConfirmation = ready && confirmation?.revision === query.dataUpdatedAt ? confirmation.value : undefined;
+  const confirmationAction = activeConfirmation?.command.action;
 
   function requestConfirmation(value: ServiceConfirmation) {
     if (!ready || running.current || retry) return;
@@ -131,7 +156,7 @@ function ServicesForAccount({ accountId, checkingAccount }: { accountId: string;
       }
       setRetry(undefined);
       const refreshed = await query.refetch();
-      if (refreshed.isSuccess) setFeedback({ kind: 'status', text: statusMessages[command.action] });
+      if (refreshed.isSuccess) setFeedback({ kind: 'status', message: statusMessages[command.action] });
     } catch (error) {
       const status = error instanceof ApiError ? error.status : undefined;
       if (status === 401 || status === 403) {
@@ -139,17 +164,15 @@ function ServicesForAccount({ accountId, checkingAccount }: { accountId: string;
         setSessionError(new ApiError(status, 'Sign in again'));
       } else if (status === 404 || status === 409) {
         setRetry(undefined);
-        const text = operation.command.action === 'assign' && status === 409
-          ? 'This change conflicts with the current state. Check the updated roles and service. Withdraw an existing assignment before replacing it.'
-          : 'This service or its roles have changed or are unavailable. Check the updated details and try again.';
-        setFeedback({ kind: 'error', text });
+        const message = operation.command.action === 'assign' && status === 409 ? 'rolesConflict' : 'serviceChanged';
+        setFeedback({ kind: 'error', message });
         await query.refetch();
       } else if (status === 400) {
         setRetry(undefined);
-        setFeedback({ kind: 'error', text: 'Check the service and assigned roles, then try again.' });
+        setFeedback({ kind: 'error', message: 'invalidRoles' });
       } else {
         setRetry(operation);
-        setFeedback({ kind: 'error', text: 'Could not confirm the result. Retry action to check or complete the original request.' });
+        setFeedback({ kind: 'error', message: 'ambiguousResult' });
       }
     } finally {
       running.current = false;
@@ -161,6 +184,10 @@ function ServicesForAccount({ accountId, checkingAccount }: { accountId: string;
   if (loadError instanceof ApiError && (loadError.status === 401 || loadError.status === 403)) {
     return <ServiceLoadError error={loadError} />;
   }
+  if (paused) {
+    const onRetry = accountFetchStatus === 'paused' ? refreshAccount : () => query.refetch({ cancelRefetch: false });
+    return <SharingReadPaused onRetry={onRetry} />;
+  }
 
   return (
     <>
@@ -171,18 +198,18 @@ function ServicesForAccount({ accountId, checkingAccount }: { accountId: string;
             if (!retry) setFeedback(undefined);
             void query.refetch();
           }}>
-          <RefreshCw aria-hidden="true" /> Refresh services
+          <RefreshCw aria-hidden="true" /> {t.refresh}
         </Button>
         <div ref={feedbackRegion} tabIndex={-1} className="min-w-0 text-sm focus:outline-none">
           {busy || refreshing ? (
-            <p role="status" className="text-muted-foreground">{busy ? 'Updating services…' : 'Loading services…'}</p>
+            <p role="status" className="text-muted-foreground">{busy ? t.updating : t.loading}</p>
           ) : feedback && (
-            <p role={feedback.kind === 'error' ? 'alert' : 'status'} className={feedback.kind === 'error' ? 'text-destructive' : ''}>{feedback.text}</p>
+            <p role={feedback.kind === 'error' ? 'alert' : 'status'} className={feedback.kind === 'error' ? 'text-destructive' : ''}>{t[feedback.message]}</p>
           )}
         </div>
         {retry && (
           <Button type="button" className="min-h-10" disabled={!ready} onClick={() => void execute(retry)}>
-            Retry action
+            {sharingText.retry}
           </Button>
         )}
       </div>
@@ -192,9 +219,9 @@ function ServicesForAccount({ accountId, checkingAccount }: { accountId: string;
           <section aria-labelledby="service-catalog-heading" className="space-y-3">
             <div className="space-y-1">
               <h4 id="service-catalog-heading" className="flex items-center gap-2 font-semibold">
-                <ShieldCheck aria-hidden="true" className="size-4 text-primary" /> Your catalog
+                <ShieldCheck aria-hidden="true" className="size-4 text-primary" /> {t.yourCatalog}
               </h4>
-              <p className="text-sm text-muted-foreground">Catalog approval lets you see a service summary. Using its tools requires separate access.</p>
+              <p className="text-sm text-muted-foreground">{t.catalogExplanation}</p>
             </div>
             {data.catalog.length ? (
               <ul className="grid gap-3 min-[880px]:grid-cols-2">
@@ -204,18 +231,18 @@ function ServicesForAccount({ accountId, checkingAccount }: { accountId: string;
                       <CardContent className="space-y-2">
                         <h5 className="font-medium wrap-anywhere">{item.name}</h5>
                         <p className="text-muted-foreground wrap-anywhere">{item.spaceName}</p>
-                        <Badge variant="secondary">{serviceModeLabel[item.mode]}</Badge>
+                        <Badge variant="secondary">{t[item.mode]}</Badge>
                       </CardContent>
                     </Card>
                   </li>
                 ))}
               </ul>
             ) : (
-              <Card><CardContent className="text-muted-foreground">No approved services have been shared with you.</CardContent></Card>
+              <Card><CardContent className="text-muted-foreground">{t.emptyCatalog}</CardContent></Card>
             )}
           </section>
           <section aria-labelledby="service-workflow-heading" className="space-y-3">
-            <h4 id="service-workflow-heading" className="font-semibold">Review workflow</h4>
+            <h4 id="service-workflow-heading" className="font-semibold">{t.reviewWorkflow}</h4>
             {data.work.length ? (
               <ul className="grid gap-3 min-[880px]:grid-cols-2">
                 {data.work.map((item) => (
@@ -224,11 +251,11 @@ function ServicesForAccount({ accountId, checkingAccount }: { accountId: string;
                   </li>
                 ))}
               </ul>
-            ) : <p className="text-sm text-muted-foreground">You have no services to publish, review or manage.</p>}
+            ) : <p className="text-sm text-muted-foreground">{t.noWork}</p>}
           </section>
           {data.managed.length > 0 && (
             <section aria-labelledby="service-manage-heading" className="space-y-3">
-              <h4 id="service-manage-heading" className="font-semibold">Manage services</h4>
+              <h4 id="service-manage-heading" className="font-semibold">{t.manageServices}</h4>
               {data.managed.map((space) => (
                 <AssignServiceRoles key={space.bindingId} space={space} accountId={accountId}
                   disabled={!ready || Boolean(retry)} onConfirm={requestConfirmation} />
@@ -237,14 +264,14 @@ function ServicesForAccount({ accountId, checkingAccount }: { accountId: string;
           )}
         </>
       )}
-      {activeConfirmation && (
+      {activeConfirmation && confirmationAction && (
         <ConfirmDialog
           open
           onOpenChange={(open) => { if (!open) setConfirmation(undefined); }}
-          title={activeConfirmation.title}
-          description={activeConfirmation.description}
-          confirmLabel={activeConfirmation.label}
-          destructive={activeConfirmation.command.action === 'reject' || activeConfirmation.command.action === 'withdraw'}
+          title={formatMessage(t[`${confirmationAction}Title`], { name: activeConfirmation.serviceName })}
+          description={t[`${confirmationAction}Description`]}
+          confirmLabel={confirmationAction === 'assign' ? t.assignRoles : t[confirmationAction]}
+          destructive={confirmationAction === 'reject' || confirmationAction === 'withdraw'}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
             if (confirmationTrigger.current?.isConnected) {
@@ -259,7 +286,7 @@ function ServicesForAccount({ accountId, checkingAccount }: { accountId: string;
           }}
         >
           <div className="min-w-0 space-y-2 wrap-anywhere">
-            <p className="text-sm">{activeConfirmation.audience.spaceName} · Recipient</p>
+            <p className="text-sm">{activeConfirmation.audience.spaceName} · {t.recipient}</p>
             {activeConfirmation.audience.name && <p className="text-sm font-medium">{activeConfirmation.audience.name}</p>}
             <code className="block text-xs text-muted-foreground">{activeConfirmation.audience.accountId}</code>
             {activeConfirmation.version && <ServiceVersionDetails {...activeConfirmation.version} />}

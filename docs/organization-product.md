@@ -5,6 +5,10 @@ Proposed scope for [organization sharing](https://github.com/korat-ai/mcp-hub/is
 This document describes acceptance criteria. See the [Orleans design](architecture/README.md)
 for the current baseline, schema changes, rollout and limitations.
 
+All user-facing journeys must support [English, Russian and Spanish](localization.md)
+in both hosted and self-managed installations. Include localization in design
+review and role-based acceptance. Track incomplete surfaces independently.
+
 ## The first useful outcome
 
 A service owner publishes a read-only reference in a project. An employee
