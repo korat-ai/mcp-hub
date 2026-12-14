@@ -8,7 +8,7 @@ import { shell } from '@/i18n/shell';
  * stuck mutation. Wire AbortController.signal into your useMutation and
  * call abort() in onOpenChange(false) if you need true cancellation.
  */
-import type { ReactNode } from 'react';
+import { useRef, type ReactNode } from 'react';
 import {
   Dialog,
   DialogContent,
@@ -28,6 +28,7 @@ interface Props {
   destructive?: boolean;
   onConfirm: () => void;
   onCloseAutoFocus?: (event: Event) => void;
+  focusTitleOnOpen?: boolean;
   isPending?: boolean;
   /** Optional extra content rendered under the description — e.g. a warning block about
    *  dependents (bound channels, agents using this point as their brain). */
@@ -43,19 +44,25 @@ export function ConfirmDialog({
   destructive,
   onConfirm,
   onCloseAutoFocus,
+  focusTitleOnOpen,
   isPending,
   children,
 }: Props) {
   const t = useMessages(shell);
+  const titleRef = useRef<HTMLHeadingElement>(null);
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         className="max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-2xl"
         onCloseAutoFocus={onCloseAutoFocus}
+        onOpenAutoFocus={focusTitleOnOpen ? (event) => {
+          event.preventDefault();
+          titleRef.current?.focus({ preventScroll: true });
+        } : undefined}
         {...(!description ? { 'aria-describedby': undefined } : {})}
       >
         <DialogHeader>
-          <DialogTitle className="pr-7 leading-snug wrap-anywhere">{title}</DialogTitle>
+          <DialogTitle ref={titleRef} tabIndex={focusTitleOnOpen ? -1 : undefined} className="pr-7 leading-snug wrap-anywhere">{title}</DialogTitle>
           {description && <DialogDescription className="wrap-anywhere">{description}</DialogDescription>}
         </DialogHeader>
         {children}

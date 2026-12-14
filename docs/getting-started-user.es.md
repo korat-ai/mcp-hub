@@ -45,6 +45,32 @@ Si no se puede verificar la ficha, el Hub oculta la lista anterior. Elige
 para cargar la lista de nuevo. Si tienes que confirmar tu cuenta, elige
 **Continuar con SSO**.
 
+## Solicita acceso a un servicio al propietario del Espacio
+
+Si tu organización ha habilitado la prueba, empieza en la aplicación
+registrada e inicia sesión con tu cuenta de trabajo. Comprueba la aplicación,
+el propietario del Espacio, la organización, la versión del servicio y los
+permisos solicitados. Si dos fichas tienen el mismo nombre, compara las
+referencias de publicación. Elige una ficha y selecciona **Solicitar acceso
+al servicio**. Si solo puedes guardar el consentimiento, el propietario no
+recibirá ninguna solicitud.
+
+- Como empleado, sigue el enlace del comprobante a **Catálogo → Tus
+  solicitudes de acceso a servicios**. Si se agota el tiempo de espera en la
+  aplicación, consulta el estado antes de volver a intentarlo. Selecciona
+  **Actualizar solicitudes** para ver la última decisión. Puedes elegir
+  **Retirar solicitud** si está pendiente o aprobada, incluso si no tienes
+  un Espacio personal.
+- Como propietario, abre **Acceso → Permisos → Solicitudes de acceso a
+  servicios**. Comprueba el empleado, la aplicación, el servicio y la fecha
+  límite. Si aparece un número de URL de retorno, compáralo con el que ve
+  el empleado. Elige **Aprobar** o **Rechazar** y confirma la decisión.
+
+La solicitud y su aprobación caducan 24 horas después del envío. Si cambia
+el registro de la aplicación, vuelve a empezar desde ella. Esta prueba
+registra la decisión. La aplicación aún no puede conectarse al servicio
+compartido.
+
 ## Comparte una ficha después de la revisión
 
 Si el acceso del equipo está habilitado, abre **Cuenta → Acceso del equipo**.

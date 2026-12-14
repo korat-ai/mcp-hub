@@ -14,10 +14,16 @@ internal sealed record MemberConsentOptions(string? AccountName, IReadOnlyList<R
     public override string ToString() => nameof(MemberConsentOptions);
 }
 
+internal sealed record MemberRequestIntent(string Resource, string RedirectDigest, bool OfflineAccess)
+{
+    public override string ToString() => nameof(MemberRequestIntent);
+}
+
 // Only the validated OAuth handler may construct this command. A null selection
 // denies the entire attempt, including options other than the one on screen.
 internal sealed record MemberConsentCommand(Guid AttemptId, DateTimeOffset ExpiresAt, string ApplicationId,
-    string ClientId, string RequestDigest, string ApplicationVersion, Guid? PublicationId, string? Fingerprint)
+    string ClientId, string RequestDigest, string ApplicationVersion, Guid? PublicationId, string? Fingerprint,
+    MemberRequestIntent? Request = null)
 {
     public override string ToString() => nameof(MemberConsentCommand);
 }
@@ -45,6 +51,7 @@ internal sealed partial class OrganizationPublications
             string.IsNullOrWhiteSpace(command.ApplicationId) || string.IsNullOrWhiteSpace(command.ClientId) ||
             string.IsNullOrWhiteSpace(command.ApplicationVersion) ||
             command.RequestDigest is not { Length: 64 } || !command.RequestDigest.All(char.IsAsciiHexDigit) ||
+            command.Request is { } intent && (command.PublicationId is null || !ValidIntent(intent)) ||
             command.ExpiresAt > caller.ProofExpiresAt)
             throw new SharingRejected(Invalid);
 
@@ -54,12 +61,13 @@ internal sealed partial class OrganizationPublications
         // PostgreSQL stores whole microseconds. A remaining fraction of one
         // cannot be represented by two distinct decision and expiry times.
         var expiresAt = new DateTimeOffset(command.ExpiresAt.UtcTicks / 10 * 10, TimeSpan.Zero);
-        Action mirror;
+        List<Action> mirrors = [];
         var revision = Guid.NewGuid();
         for (var attempt = 0; ; attempt++)
         {
             try
             {
+                mirrors.Clear();
                 await using var db = await factory.CreateDbContextAsync(ct);
                 await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
                 await sharing.ValidatePublicationCallerAsync(db, caller, true, ct);
@@ -69,18 +77,13 @@ internal sealed partial class OrganizationPublications
 
                 // A registration can disappear between the OAuth checks and the
                 // decision, e.g. during DCR cleanup. Never load client secrets.
-                var application = await db.Database.SqlQuery<string>($"""
-                    SELECT "Id" AS "Value" FROM "OpenIddictApplications"
-                    WHERE "Id" = {command.ApplicationId} AND "ClientId" = {command.ClientId}
-                      AND "ConcurrencyToken" = {command.ApplicationVersion} FOR SHARE
-                    """).SingleOrDefaultAsync(ct);
-                if (application is null) throw new SharingRejected(Unavailable);
+                await PinRegistrationAsync(db, command.ApplicationId, command.ClientId, command.ApplicationVersion, ct);
 
                 PublicationAuthority? authority = null;
                 RecipientPublication? selected = null;
                 if (command.PublicationId is { } id)
                 {
-                    authority = await PinRecipientAsync(db, caller, id, ct);
+                    authority = await PinPublicationAsync(db, caller, id, caller.Identity.User.Value, ct);
                     selected = await authority.ForRecipientAsync(caller, ct);
                     if (selected is null || ConsentFingerprint(selected) != command.Fingerprint)
                         throw new SharingRejected(Conflict);
@@ -91,7 +94,7 @@ internal sealed partial class OrganizationPublications
                 var decision = new MemberConsentDecision
                 {
                     AttemptId = command.AttemptId, Revision = revision, AccountId = caller.Identity.User.Value,
-                    LoginId = caller.LoginId, ApplicationId = application, ApplicationVersion = command.ApplicationVersion,
+                    LoginId = caller.LoginId, ApplicationId = command.ApplicationId, ApplicationVersion = command.ApplicationVersion,
                     RequestDigest = command.RequestDigest, DecidedAt = now, ExpiresAt = expiresAt,
                     Approved = selected != null, OrganizationId = selected?.Review.Service.Organization.Value,
                     SpaceId = selected?.Review.Service.Space.Value, BindingId = selected?.Assignment.BindingId,
@@ -99,13 +102,16 @@ internal sealed partial class OrganizationPublications
                     PublicationId = selected?.Listing.Id, CandidateId = selected?.Review.Revision,
                     Fingerprint = command.Fingerprint
                 };
+                if (command.Request is { } request)
+                    await StageRequestAsync(db, chain, mirrors, caller, decision, command.ClientId,
+                        request, authority!, selected!, ct);
                 db.Add(decision);
-                mirror = await chain.StageAsync(db, new AuditEvent(
+                mirrors.Add(await chain.StageAsync(db, new AuditEvent(
                     Action: AuditActions.MemberConsentDecision, TargetType: "member_consent",
                     TargetId: revision.ToString("N"), ActorType: AuditActorTypes.User,
                     ActorId: caller.Identity.User.ToString(), AuthKind: "sso", SpaceId: decision.SpaceId,
                     Outcome: decision.Approved ? AuditOutcomes.Success : AuditOutcomes.Denied,
-                    DetailsJson: AuditDetails.Json(new { publicationId = decision.PublicationId, candidateId = decision.CandidateId })), ct);
+                    DetailsJson: AuditDetails.Json(new { publicationId = decision.PublicationId, candidateId = decision.CandidateId })), ct));
                 await db.SaveChangesAsync(ct);
                 await sharing.ValidatePublicationCallerAsync(db, caller, false, ct);
                 if (expiresAt <= clock.GetUtcNow() || authority?.IsCurrent() == false)
@@ -114,7 +120,7 @@ internal sealed partial class OrganizationPublications
                 break;
             }
             catch (Exception ex) when (ex.GetBaseException() is PostgresException
-                { SqlState: PostgresErrorCodes.UniqueViolation, ConstraintName: "PK_MemberConsentDecisions" })
+                { SqlState: PostgresErrorCodes.UniqueViolation, ConstraintName: "PK_MemberConsentDecisions" or "UX_MemberServiceRequests_Live" })
             {
                 throw new SharingRejected(Conflict);
             }
@@ -125,15 +131,26 @@ internal sealed partial class OrganizationPublications
                 await Task.Delay(Random.Shared.Next(5, 30) * (attempt + 1), ct);
             }
         }
-        mirror();
+        foreach (var mirror in mirrors) mirror();
         return revision;
     }
 
-    private async Task<PublicationAuthority> PinRecipientAsync(KoratDbContext db, SharingActor caller,
-        Guid publicationId, CancellationToken ct)
+    private static async Task PinRegistrationAsync(KoratDbContext db, string applicationId, string clientId,
+        string version, CancellationToken ct)
+    {
+        var application = await db.Database.SqlQuery<string>($"""
+            SELECT "Id" AS "Value" FROM "OpenIddictApplications"
+            WHERE "Id" = {applicationId} AND "ClientId" = {clientId}
+              AND "ConcurrencyToken" = {version} FOR SHARE
+            """).SingleOrDefaultAsync(ct);
+        if (application is null) throw new SharingRejected(Unavailable);
+    }
+
+    private async Task<PublicationAuthority> PinPublicationAsync(KoratDbContext db, SharingActor caller,
+        Guid publicationId, Guid recipientId, CancellationToken ct)
     {
         var row = await db.Set<OrganizationPublication>().AsNoTracking().SingleOrDefaultAsync(p =>
-            p.Id == publicationId && p.RecipientId == caller.Identity.User.Value && p.Approved == true &&
+            p.Id == publicationId && p.RecipientId == recipientId && p.Approved == true &&
             p.WithdrawnAt == null && p.InvalidatedAt == null, ct) ?? throw new SharingRejected(Unavailable);
         var scope = await sharing.PublicationScopeAsync(db, caller, row.BindingId, true, ct)
             ?? throw new SharingRejected(Unavailable);

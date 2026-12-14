@@ -25,8 +25,9 @@ public sealed partial class OrganizationPublicationWebTests
     private const string ConsentOrigin = "https://hub.example.test";
 
     private static Task<WebApplication> StartConsentHostAsync(string connection, bool enabled = true,
-        TimeProvider? clock = null, IDataProtectionProvider? keys = null, bool sharingEnabled = true) =>
-        StartAsync(connection, clock, sharingEnabled: sharingEnabled, configureConsent: builder =>
+        TimeProvider? clock = null, IDataProtectionProvider? keys = null, bool sharingEnabled = true,
+        ICatalogSpaceReader? catalog = null) =>
+        StartAsync(connection, clock, catalog: catalog, sharingEnabled: sharingEnabled, configureConsent: builder =>
         {
             builder.Configuration["Organizations:MemberConsentEnabled"] = enabled.ToString();
             if (keys != null) builder.Services.AddSingleton(keys);

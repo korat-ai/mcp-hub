@@ -4,10 +4,13 @@ import { onlineManager, useQueryClient } from '@tanstack/react-query';
 import { LibraryBig, RefreshCw, Search, X } from 'lucide-react';
 import { useMe } from '@/account/hooks';
 import { normalizeAccountId } from '@/account/organizationSharing';
+import { ServiceRequestsSection } from '@/account/ServiceRequestsSection';
+import { serviceRequestsKey } from '@/account/serviceRequests';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { formatMessage, useLocale, useMessages } from '@/i18n';
 import { catalogMessages } from '@/i18n/catalog';
+import { apiErrorCode } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { catalogEntries, catalogQueryKey, isAuthFailure, sharedListingQueryKey, useCatalog, useSharedListing } from './catalog';
 import type { CatalogEntry, SharedCatalogEntry } from './catalog';
@@ -55,6 +58,7 @@ export function CatalogPage() {
           {me.isPaused ? <CatalogOffline /> : me.isPending ? <CatalogLoading /> : <CatalogLoadError error={me.error} />}
         </>
       )}
+      <ServiceRequestsSection direction="sent" />
     </section>
   );
 }
@@ -104,6 +108,13 @@ function CatalogOffline() {
 
 function CatalogLoadError({ error, listingAuthFailed = false }: { error?: unknown; listingAuthFailed?: boolean }) {
   const t = useMessages(catalogMessages);
+  if (apiErrorCode(error, 403) === 'no_default_space') {
+    return (
+      <div className="rounded-xl border border-border bg-card p-4">
+        <p role="status" className="text-sm text-muted-foreground">{t.noPersonalSpace}</p>
+      </div>
+    );
+  }
   const authRequired = isAuthFailure(error);
   return (
     <div className="space-y-3 rounded-xl border border-border bg-card p-4">
@@ -211,6 +222,7 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
 
   const refresh = useCallback(async () => {
     setSetup(undefined);
+    void client.invalidateQueries({ queryKey: serviceRequestsKey(accountId), exact: true });
     if (!catalogBlocked) {
       if (accountPaused) void onRefreshAccount();
       void refreshCatalog();

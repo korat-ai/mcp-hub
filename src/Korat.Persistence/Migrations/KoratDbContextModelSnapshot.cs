@@ -737,6 +737,188 @@ namespace Korat.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Korat.Persistence.MemberServiceRequest", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<long>("AdministrationEpoch")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("ApplicationId")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("ApplicationVersion")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
+
+                    b.Property<Guid>("AssignmentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("BindingId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("CandidateId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ClientId")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<Guid>("ConsentRevision")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("DecidedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("DecidedBy")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("DefinitionDigest")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<Guid>("EmployeeId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("EmployeeLoginId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ExecutionBinding")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<long>("MemberGeneration")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("Mode")
+                        .IsRequired()
+                        .HasMaxLength(24)
+                        .HasColumnType("character varying(24)");
+
+                    b.Property<bool>("OfflineAccess")
+                        .HasColumnType("boolean");
+
+                    b.Property<Guid>("OrganizationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<long>("OwnerGeneration")
+                        .HasColumnType("bigint");
+
+                    b.Property<Guid>("OwnerId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("OwnerLoginId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("PublicationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("PublisherAssignmentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<long>("PublisherGeneration")
+                        .HasColumnType("bigint");
+
+                    b.Property<Guid>("PublisherId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("PublisherLoginId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("PublisherPermissionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("RedirectDigest")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<DateTimeOffset?>("RegistrationInvalidatedAt")
+                        .IsConcurrencyToken()
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Resource")
+                        .IsRequired()
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
+                    b.Property<Guid?>("ReviewedVersion")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ReviewerAssignmentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<long>("ReviewerGeneration")
+                        .HasColumnType("bigint");
+
+                    b.Property<Guid>("ReviewerId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ReviewerLoginId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ReviewerPermissionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ServerId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<Guid>("SourceRevision")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("SpaceId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<DateTimeOffset>("SubmittedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("Version")
+                        .IsConcurrencyToken()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("WithdrawnAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ApplicationId");
+
+                    b.HasIndex("ConsentRevision")
+                        .IsUnique();
+
+                    b.HasIndex("EmployeeId", "EmployeeLoginId");
+
+                    b.HasIndex("OwnerId", "OwnerLoginId");
+
+                    b.HasIndex("PublicationId", "ClientId", "Resource", "RedirectDigest", "OfflineAccess")
+                        .IsUnique()
+                        .HasDatabaseName("UX_MemberServiceRequests_Live")
+                        .HasFilter("\"Status\" IN ('pending', 'approved') AND \"RegistrationInvalidatedAt\" IS NULL");
+
+                    b.ToTable("MemberServiceRequests", null, t =>
+                        {
+                            t.HasCheckConstraint("MemberRequestLifecycle", "\"ExpiresAt\" = \"SubmittedAt\" + interval '24 hours'\nAND \"Status\" IN ('pending', 'approved', 'denied', 'withdrawn', 'expired')\nAND (\"Status\" = 'withdrawn') = (\"WithdrawnAt\" IS NOT NULL)\nAND (\"WithdrawnAt\" IS NULL OR (\"WithdrawnAt\" >= coalesce(\"DecidedAt\", \"SubmittedAt\") AND \"WithdrawnAt\" < \"ExpiresAt\"))\nAND (\"DecidedAt\" IS NULL) = (\"DecidedBy\" IS NULL)\nAND (\"DecidedAt\" IS NULL) = (\"ReviewedVersion\" IS NULL)\nAND (\"DecidedAt\" IS NULL OR (\"DecidedBy\" = \"OwnerId\" AND \"DecidedAt\" >= \"SubmittedAt\" AND \"DecidedAt\" < \"ExpiresAt\"))\nAND (\"Status\" <> 'pending' OR \"DecidedAt\" IS NULL)\nAND (\"Status\" NOT IN ('approved', 'denied') OR \"DecidedAt\" IS NOT NULL)");
+
+                            t.HasCheckConstraint("MemberRequestTarget", "\"OwnerId\" <> \"EmployeeId\" AND \"MemberGeneration\" > 0 AND \"OwnerGeneration\" > 0\nAND \"PublisherGeneration\" > 0 AND \"ReviewerGeneration\" > 0\nAND \"RedirectDigest\" ~ '^[0-9A-F]{64}$'\nAND \"Mode\" IN ('anonymousHttp', 'localProfile')");
+                        });
+                });
+
             modelBuilder.Entity("Korat.Persistence.NodeRecord", b =>
                 {
                     b.Property<string>("Id")

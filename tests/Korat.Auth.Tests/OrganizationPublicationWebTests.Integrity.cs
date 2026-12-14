@@ -18,7 +18,9 @@ public sealed partial class OrganizationPublicationWebTests
     public Task LocalReviewRequiresOneOperatorProfileForThisBindingNodeAndRevision() =>
         WithFreshDatabaseAsync(async connection =>
         {
-            await using var app = await StartAsync(connection);
+            await using var app = await StartConsentHostAsync(connection);
+            await RegisterConsentClientAsync(app);
+            app.Configuration[RequestSwitch] = "true";
             using var owner = await SignInAsync(app, "owner");
             using var reviewer = await SignInAsync(app, "reviewer");
             using var recipient = await SignInAsync(app, "recipient");
@@ -79,9 +81,13 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Equal(NoContent, await ActAsync(reviewer, id, "approve"));
             Assert.Equal("localProfile", Assert.Single((await ReadServicesAsync(recipient)).Catalog).Mode);
             await AssertListingAsync(db, recipient, id, space, "localProfile");
+            using var browser = ConsentBrowser(app, recipient);
+            await SubmitServiceRequestAsync(browser);
+            var original = Assert.Single((await ReadRequestsAsync(owner)).Received);
+            Assert.Equal("localProfile", original.Mode);
             foreach (var account in new[] { owner, reviewer, recipient })
             {
-                var json = await account.Client.GetStringAsync(Services);
+                var json = await account.Client.GetStringAsync(Services) + await account.Client.GetStringAsync(Requests);
                 Assert.DoesNotContain(server.LaunchCommand, json);
                 Assert.DoesNotContain(server.LaunchArguments, json);
                 Assert.DoesNotContain(profile.ToString(), json);
@@ -93,6 +99,10 @@ public sealed partial class OrganizationPublicationWebTests
             await RegisterAsync(node.Value, source.Revision);
             await AssertListingDeniedAsync(recipient.Client, id);
             Assert.Empty((await ReadServicesAsync(recipient)).Catalog);
+            Assert.Empty((await ReadRequestsAsync(owner)).Received);
+            Assert.Empty((await ReadRequestsAsync(recipient)).Sent);
+            Assert.Equal(NotFound, await ActOnRequestAsync(owner, original, "approve"));
+            await NoCredentialsAsync(db);
             await WithdrawStaleAsync(owner, id);
             var next = await AssignmentAsync(owner, review, audience);
             Assert.NotEqual(assign.ProfileRevision, next.ProfileRevision);

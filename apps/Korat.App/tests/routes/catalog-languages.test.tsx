@@ -64,6 +64,7 @@ function renderCatalog(options: { mobile?: boolean } = {}) {
       userId: accountId, displayName: 'Synthetic User', primaryEmail: 'synthetic@example.test',
     })),
     http.get('/api/version', () => HttpResponse.json({ version: 'test' })),
+    http.get('/api/organization-sharing/service-requests', () => new HttpResponse(null, { status: 404 })),
     http.get(listingPath, () => HttpResponse.json({
       accountId, id: serviceId, name: serviceName, spaceName: sharedSpace, organizationName,
       mode: 'localProfile', revision: '33110000-1111-4111-a111-333333333333', approvedAt,

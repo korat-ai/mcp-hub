@@ -6,7 +6,8 @@ listing for one colleague. A different employee must approve its inclusion in
 that colleague's catalog. The catalog has no button to connect a shared
 listing. Only an owner can obtain credentials or call a tool. A separate
 [employee consent trial](#employee-consent-trial) can record a decision
-for an application that initiates authorization.
+for an application that initiates authorization. The [service request
+trial](#service-request-trial) can also ask the owner to review that choice.
 
 ## Trial with three separate accounts
 
@@ -66,6 +67,41 @@ Keep form data, cookies, authorization URLs and callback parameters out of
 screenshots, logs and issue reports. The
 [application checks](../architecture/member-connection.md#operational-logs)
 do not cover your proxy or log collectors.
+
+## Service request trial
+
+Use an isolated installation and keep the approved listing from step 4.
+Apply the [request migration and rollout steps](../architecture/member-connection.md#request-rollout-and-reversal)
+before enabling this second switch. Use a pre-registered public test client
+with an explicit, exact registered callback. Keep all three sign-ins separate.
+
+1. Start from that client and review the employee form. Compare two services
+   with identical names in different organizations. Choose the intended
+   service and **Request access to this service**. Expect a receipt and one
+   pending row under **Catalog → Your service requests**. Saving consent on
+   a dynamically registered client or cancelling sends nothing to the owner.
+2. In **Access → Permissions → Service access requests**, check that only
+   the named owner sees the row. Compare both people, the app, the service
+   revision, publication, execution mode, resource and scopes. When the app
+   has several callbacks compare the registration-specific number as well.
+   Approve after the original form expires. If the work sign-in has expired,
+   renew it and reopen the queue. The deadline stays fixed at 24 hours from
+   submission.
+3. Refresh as the employee. Check that approval explicitly leaves connection
+   unavailable. Choose **Withdraw request**, confirm, then refresh as the
+   owner. Repeat with a new request and choose **Deny** instead. Verify no
+   new client credentials, grant, consumer or tool session. Check the
+   `organization.member_service_request` audit trail and confirm that the
+   existing owner's authorizations are unchanged.
+4. If a response was lost, refresh the queue before retrying. A changed app
+   registration requires a fresh request from the client. Restarting a node
+   can update even an unchanged registration. Never restore a decision by
+   matching on the public client ID. Check removal of a listing and expired
+   requests separately. No decision may make a missing service reappear.
+
+See the [browser API](../architecture/member-connection.md#request-api)
+for the expected version and status codes. This queue is separate from
+publisher access requests and from publication review.
 
 ## Source identity
 
@@ -128,7 +164,7 @@ stale and inaccessible listings return the same 404. Refresh the catalog
 before choosing another service. The opaque revision identifies a reviewed
 candidate and cannot be used as a connection credential.
 
-All POSTs include the expected `accountId` and a fresh UUID `operationId`.
+All publication management POSTs include the expected `accountId` and a fresh UUID `operationId`.
 Identity comes from the signed-in session. Do not change an operation ID to
 retry a write with an unknown outcome.
 
@@ -161,9 +197,10 @@ Use an isolated PostgreSQL test cluster as described in the team sharing guide.
 
 ```sh
 dotnet test tests/Korat.Auth.Tests --filter 'FullyQualifiedName~OrganizationPublicationWebTests'
-(cd apps/Korat.App && npm test -- tests/routes/account-services.test.tsx)
+(cd apps/Korat.App && npm test -- tests/routes/account-services.test.tsx tests/routes/service-requests.test.tsx)
 ```
 
+First disable the request and consent trials and drain all in-flight writes.
 To stop showing listings, switch off the organization feature on all nodes.
 This stops invitations as well. Disabling the feature preserves decisions.
 Before a schema downgrade, withdraw all publications or detach the bindings,

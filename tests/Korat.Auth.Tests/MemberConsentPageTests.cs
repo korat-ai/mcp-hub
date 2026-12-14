@@ -3,6 +3,7 @@ using System.Text.RegularExpressions;
 using Korat.Cloud.Web;
 using Korat.Cloud.Web.Oauth;
 using Microsoft.AspNetCore.Http;
+using OpenIddict.EntityFrameworkCore.Models;
 
 namespace Korat.Auth.Tests;
 
@@ -18,6 +19,124 @@ public sealed class MemberConsentPageTests
     private static readonly MemberConsentOption Publication = new(
         "fixture-key-a", "Release rollback runbooks", "Payments org", "Operations",
         "anonymousHttp", new(2026, 12, 9, 15, 20, 0, TimeSpan.FromHours(4)), "ab12cd34");
+
+    [Theory]
+    [InlineData("public", false, "http://127.0.0.1:12001/callback", true)]
+    [InlineData("public", true, "http://127.0.0.1:12001/callback", false)]
+    [InlineData("confidential", false, "http://127.0.0.1:12001/callback", false)]
+    [InlineData("public", false, "http://127.0.0.1:12002/callback", false)]
+    [InlineData("public", false, "http://127.0.0.1:12001/Callback", false)]
+    [InlineData("public", false, null, false)]
+    public void OnlyPublicPreRegisteredAppsWithAnExactRedirectCanRequestReview(
+        string type, bool dynamicClient, string? redirect, bool canSend)
+    {
+        var app = new OpenIddictEntityFrameworkCoreApplication
+        {
+            ClientType = type,
+            RedirectUris = """["https://example.test/oauth","http://127.0.0.1:12001/callback"]"""
+        };
+        var consent = Consent(dcr: dynamicClient) with { Application = app };
+        Assert.Equal(MemberRequestMode.Disabled, MemberConsentWorkflow.RequestMode(false, consent, redirect));
+        var mode = MemberConsentWorkflow.RequestMode(true, consent, redirect);
+        Assert.Equal(canSend ? MemberRequestMode.Available : MemberRequestMode.ReceiptOnly, mode);
+        if (!canSend)
+        {
+            var html = MemberConsentPage.Render(Context("en"), consent, new("attempt", "Employee", [Publication], mode),
+                OAuthFields, Antiforgery);
+            Assert.Contains("exact callback URL", html);
+            Assert.Contains("member_confirm", html);
+            Assert.DoesNotContain("member_request", html);
+        }
+        app.RedirectUris = "invalid";
+        Assert.Equal(MemberRequestMode.ReceiptOnly, MemberConsentWorkflow.RequestMode(true, consent, redirect));
+    }
+
+    [Theory]
+    [InlineData("en", "Request access to this service", "Space owner", "Service revision", "24 hours", "catalog")]
+    [InlineData("ru", "Запросить доступ к сервису", "Владелец пространства", "Версия сервиса", "24 часа", "каталоге")]
+    [InlineData("es", "Solicitar acceso al servicio", "Propietario del espacio", "Versión del servicio", "24 horas", "catálogo")]
+    public void RequestPreviewRequiresOneExplicitChoiceAndDescribesTheOwnerAndRevision(
+        string language, string send, string ownerLabel, string revisionLabel, string lifetime, string catalog)
+    {
+        var owner = new string('A', 280) + "<owner & fixture> · 139b6e89";
+        var item = Publication with { Owner = owner, Revision = "10203040", Mode = "localProfile" };
+        var offer = new MemberConsentOffer("protected-attempt", "Employee · fcacc231", [item], MemberRequestMode.Available);
+        var html = MemberConsentPage.Render(Context(language), Consent() with { RequestsOfflineAccess = true },
+            offer, OAuthFields, Antiforgery);
+
+        Assert.Contains($"<bdi>{WebUtility.HtmlEncode(offer.Account)}</bdi>", html);
+        Assert.Contains($"<bdi>{WebUtility.HtmlEncode(owner)}</bdi>", html);
+        Assert.DoesNotContain(owner, html);
+        Assert.Contains(ownerLabel, html);
+        Assert.Contains(revisionLabel, html);
+        Assert.Contains(lifetime, html);
+        Assert.Contains(catalog, html);
+        Assert.Contains("<bdi>synthetic-client</bdi>", html);
+        Assert.Contains("<code>korat:mcp</code>, <code>offline_access</code>", html);
+        Assert.Contains($"<code><bdi>{item.Reference}</bdi></code>", html);
+        Assert.Contains($"<code><bdi>{item.Revision}</bdi></code>", html);
+        var radio = Assert.Single(Regex.Matches(html, """<input type="radio"[^>]+>""")).Value;
+        Assert.Contains(" required", radio);
+        Assert.DoesNotContain(" checked", radio);
+        Assert.Contains("publication-0-owner", radio);
+        Assert.Contains("publication-0-revision", radio);
+        foreach (var id in Regex.Matches(radio, "publication-0-[a-z]+").Select(m => m.Value))
+            Assert.Single(Regex.Matches(html, $""" id="{id}"(?=[ >])"""));
+        Assert.Contains(OAuthFields, html);
+        Assert.Contains($"""name="__RequestVerificationToken" value="{WebUtility.HtmlEncode(Antiforgery)}" """, html);
+        Assert.Single(Regex.Matches(html, """<button type="submit" name="submit" value="member_request" """));
+        Assert.Contains($"""aria-describedby="member-effect">{send}</button>""", html);
+        Assert.Contains("""name="submit" value="member_deny" formnovalidate""", html);
+        Assert.DoesNotContain("member_confirm", html);
+        Assert.DoesNotContain("<script", html);
+        Assert.DoesNotContain("tabindex=", html);
+        Assert.Contains(".option:focus-within", html);
+        Assert.Contains("max-inline-size: 100%", html);
+        Assert.Contains("overflow-wrap: anywhere", html);
+        Assert.Contains("grid-template-columns: auto minmax(0, 1fr)", html);
+    }
+
+    [Theory]
+    [InlineData(null, "12345678")]
+    [InlineData("Owner · 01234567", " ")]
+    public void IncompletePreviewCannotOfferToSend(string? owner, string? revision)
+    {
+        var publication = Publication with { Owner = owner, Revision = revision };
+        var html = MemberConsentPage.Render(Context("en"), Consent(),
+            new("attempt", "Employee", [publication], MemberRequestMode.Available), OAuthFields, Antiforgery);
+
+        Assert.Contains("This request is no longer available", html);
+        Assert.DoesNotContain("<form ", html);
+        Assert.DoesNotContain("member_request", html);
+        Assert.DoesNotContain(Publication.Name, html);
+    }
+
+    [Theory]
+    [InlineData("en", "Unverified app.", "pre-registered", "Request sent. You can close this tab.")]
+    [InlineData("ru", "Непроверенное приложение.", "заранее зарегистрированное", "Запрос отправлен. Вкладку можно закрыть.")]
+    [InlineData("es", "Aplicación sin verificar.", "registrada de antemano", "Solicitud enviada. Puedes cerrar esta pestaña.")]
+    public void DynamicClientsCanOnlySaveConsentAndRequestReceiptsDoNotReflectOAuthData(
+        string language, string warning, string reason, string sent)
+    {
+        var ctx = Context(language);
+        ctx.Request.QueryString = new("?state=private-fixture");
+        var html = MemberConsentPage.Render(ctx, Consent(dcr: true),
+            new("attempt", "Employee", [Publication], MemberRequestMode.ReceiptOnly), OAuthFields, Antiforgery);
+        Assert.Contains(warning, html);
+        Assert.Contains(reason, html);
+        Assert.Contains("""name="submit" value="member_confirm" """, html);
+        Assert.DoesNotContain("member_request", html);
+        Assert.DoesNotContain("publication-0-owner", html);
+        foreach (var submitted in new[] { false, true })
+        {
+            var result = MemberConsentPage.RequestResult(ctx, submitted);
+            Assert.Equal(submitted, result.Contains($"<h1>{sent}</h1>", StringComparison.Ordinal));
+            Assert.Contains("""<a href="/app/catalog">""", result);
+            Assert.DoesNotContain("private-fixture", result);
+            Assert.DoesNotContain("<form ", result);
+            Assert.DoesNotContain("<script", result);
+        }
+    }
 
     [Fact]
     public void MemberAndOwnerFormsPostSeparateChoicesWithOriginalFieldsAndAntiforgery()
@@ -242,7 +361,7 @@ public sealed class MemberConsentPageTests
         var second = Guid.Parse("1234abcd-1111-2222-3333-444444444445");
         var other = Guid.Parse("76543210-1111-2222-3333-444444444445");
 
-        var labels = MemberConsentWorkflow.PublicationReferences([first, other, second]);
+        var labels = MemberConsentWorkflow.PublicationReferences([first, other, second, other]);
         Assert.Equal(first.ToString("N"), labels[first]);
         Assert.Equal(second.ToString("N"), labels[second]);
         Assert.Equal("76543210", labels[other]);

@@ -338,11 +338,14 @@ public sealed partial class OrganizationPublicationWebTests
             await NoCredentialsAsync(db);
         });
 
-    [Fact]
-    public Task ConsentDoesNotChangeOwnedOrFixedSpaceAuthorizationForTheSameApplication() =>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task ConsentDoesNotChangeOwnedOrFixedSpaceAuthorizationForTheSameApplication(bool requestEnabled) =>
         WithFreshDatabaseAsync(async connection =>
         {
             await using var app = await StartConsentHostAsync(connection);
+            app.Configuration[RequestSwitch] = requestEnabled.ToString();
             await RegisterConsentClientAsync(app);
             using var owner = await SignInAsync(app, "owner");
             using var reviewer = await SignInAsync(app, "reviewer");
@@ -368,11 +371,24 @@ public sealed partial class OrganizationPublicationWebTests
             AssertConsentCallback(response, fixedForm.Hidden["state"]);
 
             await using var db = Database(app);
+            if (requestEnabled)
+            {
+                var grants = db.Set<OpenIddictEntityFrameworkCoreAuthorization>().Select(a => new { a.Id, a.Status }).OrderBy(a => a.Id);
+                var tokens = db.Set<OpenIddictEntityFrameworkCoreToken>().Select(a => new { a.Id, a.Status }).OrderBy(a => a.Id);
+                var before = await grants.ToListAsync();
+                var previous = await tokens.ToListAsync();
+                await SubmitServiceRequestAsync(browser);
+                var original = Assert.Single((await ReadRequestsAsync(owner)).Received);
+                Assert.Equal(NoContent, await ActOnRequestAsync(owner, original, "approve"));
+                Assert.Equal(NoContent, await ActOnRequestAsync(member, original, "withdraw"));
+                Assert.Equal(before, await grants.ToListAsync());
+                Assert.Equal(previous, await tokens.ToListAsync());
+            }
             var authorizations = await db.Set<OpenIddictEntityFrameworkCoreAuthorization>().ToListAsync();
             Assert.Equal(2, authorizations.Count);
             Assert.Single(authorizations, a => a.Subject == member.Id.ToString("N") && a.Properties!.Contains(member.PrivateSpaceId));
             Assert.Single(authorizations, a => a.Subject == owner.Id.ToString("N") && a.Properties!.Contains(owner.PrivateSpaceId));
-            Assert.False(await db.Set<MemberConsentDecision>().AnyAsync());
+            Assert.Equal(requestEnabled ? 1 : 0, await db.Set<MemberConsentDecision>().CountAsync());
         });
 
     private static void AssertConsentCallback(HttpResponseMessage response, string state)

@@ -1,0 +1,283 @@
+import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
+import type { ReactNode } from 'react';
+import { onlineManager, useQueryClient } from '@tanstack/react-query';
+import { ChevronDown, RefreshCw } from 'lucide-react';
+import { useMe } from '@/account/hooks';
+import { normalizeAccountId } from '@/account/organizationSharing';
+import { availableActions, requestStatus, serviceRequestsKey, stillReviewable, useServiceRequests } from '@/account/serviceRequests';
+import type { ServiceRequestDirection, ServiceRequestTarget } from '@/account/serviceRequests';
+import { ConfirmDialog } from '@/components/domain/ConfirmDialog';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { useNow } from '@/hooks/useNow';
+import { formatMessage, useMessages } from '@/i18n';
+import { serviceRequestMessages } from '@/i18n/serviceRequests';
+import { api, ApiError } from '@/lib/api';
+import { queryKeys } from '@/lib/queryKeys';
+import { formatTimestamp } from '@/lib/time';
+import type { MeDto, ServiceRequestDto, ServiceRequestsDto } from '@/types/api';
+
+const titles = { approve: 'approveTitle', deny: 'denyTitle', withdraw: 'withdrawTitle' } as const;
+const hints = { approve: 'approveHint', deny: 'denyHint', withdraw: 'withdrawHint' } as const;
+const done = { approve: 'approvalLimit', deny: 'requestDenied', withdraw: 'requestWithdrawn' } as const;
+type Feedback = { kind: 'notice' | 'blocked' | 'success'; message: keyof typeof serviceRequestMessages.en };
+
+const noRequests: readonly ServiceRequestDto[] = [];
+const isOnline = () => onlineManager.isOnline();
+const statusOf = (error: unknown) => error instanceof ApiError ? error.status : undefined;
+const isAuthError = (error: unknown) => statusOf(error) === 401 || statusOf(error) === 403;
+
+export function ServiceRequestsSection({ direction }: { direction: ServiceRequestDirection }) {
+  const me = useMe();
+  const accountId = typeof me.data?.userId === 'string' ? normalizeAccountId(me.data.userId) : undefined;
+  return accountId ? <RequestsForAccount key={accountId} accountId={accountId} direction={direction} me={me} /> : null;
+}
+
+function RequestsForAccount({ accountId, direction, me }: {
+  accountId: string;
+  direction: ServiceRequestDirection;
+  me: ReturnType<typeof useMe>;
+}) {
+  const t = useMessages(serviceRequestMessages);
+  const headingId = useId();
+  const queryClient = useQueryClient();
+  const query = useServiceRequests(accountId, me.isSuccess);
+  const { refetch } = query;
+  const now = useNow(1_000);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const epoch = useRef(0);
+  const running = useRef(false);
+  const [seen, setSeen] = useState(false);
+  const [busy, setBusy] = useState<'refresh' | 'write'>();
+  const [confirmation, setConfirmation] = useState<ServiceRequestTarget>();
+  const [feedback, setFeedback] = useState<Feedback>();
+
+  useEffect(() => () => { epoch.current++; }, []);
+
+  const subscribeOnline = useCallback((notify: () => void) => onlineManager.subscribe(online => {
+    if (!online) {
+      epoch.current++;
+      void queryClient.cancelQueries({ queryKey: serviceRequestsKey(accountId), exact: true });
+    } else {
+      void refetch({ cancelRefetch: false });
+    }
+    notify();
+  }), [accountId, queryClient, refetch]);
+  const online = useSyncExternalStore(subscribeOnline, isOnline);
+  const offline = !online || query.isPaused || me.isPaused;
+  const refreshing = me.isFetching || query.isFetching;
+  const authRequired = isAuthError(me.error) || isAuthError(query.error) || feedback?.message === 'authRequired';
+  const ready = !offline && !refreshing && !busy && !authRequired && feedback?.kind !== 'blocked'
+    && me.isSuccess && query.isSuccess && query.isFetchedAfterMount;
+  const availabilityStatus = statusOf(query.error);
+  const visible = query.isFetchedAfterMount && (query.isSuccess || query.isError && availabilityStatus !== 404);
+  const rows = ready ? query.data[direction] : noRequests;
+  const summaryKey = (row: ServiceRequestDto) =>
+    JSON.stringify([row.name, row.organizationName, row.spaceName, row.clientName]);
+  const nameCounts = new Map<string, number>();
+  for (const row of rows) {
+    const key = summaryKey(row);
+    nameCounts.set(key, (nameCounts.get(key) ?? 0) + 1);
+  }
+  if (!seen && visible) setSeen(true);
+
+  const active = confirmation && stillReviewable(rows, direction, confirmation, now) ? confirmation : undefined;
+  if (confirmation && !active) setConfirmation(undefined);
+
+  function verifiedAccount() {
+    const account = queryClient.getQueryState<MeDto>(queryKeys.auth.me());
+    return account?.status === 'success' && account.fetchStatus === 'idle' && typeof account.data?.userId === 'string'
+      && normalizeAccountId(account.data.userId) === accountId;
+  }
+
+  async function recheck(target?: ServiceRequestTarget) {
+    if (!isOnline() || running.current) return;
+    if (target && (!ready || !verifiedAccount() || !stillReviewable(rows, direction, target, Date.now()))) return;
+    running.current = true;
+    setBusy(target ? 'write' : 'refresh');
+    setConfirmation(undefined);
+    setFeedback(undefined);
+    const operationEpoch = epoch.current;
+    const current = () => isOnline() && epoch.current === operationEpoch;
+    let posting = false;
+
+    try {
+      const account = await me.refetch({ cancelRefetch: false, throwOnError: true });
+      if (!current()) return;
+      if (typeof account.data?.userId !== 'string' || normalizeAccountId(account.data.userId) !== accountId) {
+        throw new ApiError(401, 'Account changed');
+      }
+
+      // Read the current request and work-SSO authority before posting the decision.
+      const latest = await refetch({ throwOnError: true });
+      if (!current() || !target) return;
+      if (!verifiedAccount()) throw new ApiError(401, 'Account changed');
+      const cached = queryClient.getQueryState<ServiceRequestsDto>(serviceRequestsKey(accountId));
+      if (cached?.status !== 'success' || cached.fetchStatus !== 'idle' || cached.data !== latest.data
+        || !latest.data || !stillReviewable(latest.data[direction], direction, target, Date.now(), true)) {
+        setFeedback({ kind: 'notice', message: 'changed' });
+        return;
+      }
+
+      const { request, action } = target;
+      // The server checks the original pending version if approval won a withdrawal race.
+      posting = true;
+      await api.organizationSharing.serviceRequests.update(request.id, action, { accountId, version: request.version });
+      if (!current()) return;
+      setFeedback({ kind: 'success', message: done[action] });
+      await refetch();
+    } catch (error) {
+      if (!current()) return;
+      const status = statusOf(error);
+      if (isAuthError(error)) {
+        setFeedback({ kind: 'blocked', message: 'authRequired' });
+      } else if (status === 404 || status === 409) {
+        setFeedback({ kind: 'notice', message: 'changed' });
+        if (posting) await refetch();
+      } else {
+        setFeedback({ kind: 'blocked', message: posting ? 'writeFailed' : 'loadFailed' });
+      }
+    } finally {
+      running.current = false;
+      setBusy(undefined);
+    }
+  }
+
+  if ((!seen && !visible) || availabilityStatus === 404) return null;
+
+  const showSignIn = !offline && !refreshing && authRequired;
+  const returnUrl = encodeURIComponent(direction === 'sent' ? '/app/catalog' : '/app/grants');
+  const problem = offline ? 'offline' : busy || refreshing ? undefined : authRequired ? 'authRequired'
+    : feedback?.kind === 'blocked' ? feedback.message : query.isError || me.isError ? 'loadFailed' : undefined;
+
+  return (
+    <section aria-labelledby={headingId} className="min-w-0 space-y-3" data-service-requests={direction}>
+      <header className="flex flex-wrap items-center justify-between gap-2">
+        <h3 ref={heading} id={headingId} tabIndex={-1} className="text-lg font-semibold tracking-tight">{t[direction]}</h3>
+        <Button type="button" variant="outline" className="min-h-10"
+          aria-disabled={offline || refreshing || Boolean(busy)} onClick={() => {
+            if (!refreshing) void recheck();
+          }}>
+          <RefreshCw aria-hidden="true" /> {t.refresh}
+        </Button>
+      </header>
+      {problem && <p role="alert" className="text-sm text-destructive">{t[problem]}</p>}
+      {!problem && (busy || refreshing) && (
+        <p role="status" className="text-sm text-muted-foreground">{t[busy === 'write' ? 'saving' : 'checking']}</p>
+      )}
+      {!offline && !busy && feedback?.kind === 'notice' && <p role="alert" className="text-sm">{t[feedback.message]}</p>}
+      {!offline && !busy && feedback?.kind === 'success' && <p role="status" className="text-sm">{t[feedback.message]}</p>}
+      {showSignIn && (
+        <Button asChild variant="outline" className="min-h-10 h-auto whitespace-normal">
+          <a href={`/signin/korat?returnUrl=${returnUrl}`}>{t.signIn}</a>
+        </Button>
+      )}
+      {ready && direction === 'sent' && query.data.registrationChanged && (
+        <p role="status" className="text-sm">{t.registrationChanged}</p>
+      )}
+      {ready && rows.length === 0 && <p className="text-sm text-muted-foreground">{t.empty}</p>}
+      {rows.length > 0 && (
+        <ul className="space-y-2">
+          {rows.map(row => {
+            const status = requestStatus(row, now);
+            return (
+              <li key={row.id} className="overflow-hidden rounded-xl border border-border bg-card">
+                <details data-request-id={row.id} className="group">
+                  <summary className="flex min-h-12 cursor-pointer list-none flex-wrap items-center justify-between gap-2 px-3 py-2.5 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:px-4 [&::-webkit-details-marker]:hidden">
+                    <span className="min-w-0 flex-1 basis-32">
+                      <span className="block text-sm font-semibold wrap-anywhere">{row.name}</span>
+                      <span className="block text-xs text-muted-foreground wrap-anywhere">{row.organizationName} · {row.spaceName} · {row.clientName}</span>
+                      {(nameCounts.get(summaryKey(row)) ?? 0) > 1 && (
+                        <span className="block text-xs text-muted-foreground">{t.requestReference} <Reference id={row.id} /></span>
+                      )}
+                    </span>
+                    <span className="flex items-center gap-2">
+                      <Badge variant={status === 'pending' ? 'secondary' : 'outline'}>{t[status]}</Badge>
+                      <ChevronDown aria-hidden="true" className="size-4 text-muted-foreground group-open:rotate-180" />
+                    </span>
+                  </summary>
+                  <div className="space-y-3 border-t border-border px-3 py-3 sm:px-4">
+                    {status === 'approved' && (
+                      <p className="text-sm text-muted-foreground">{t.connectionUnavailable}</p>
+                    )}
+                    <RequestFacts request={row} />
+                    <div className="flex flex-wrap gap-2">
+                      {availableActions(row, direction, now).map(action => (
+                        <Button key={action} type="button" variant={action === 'approve' ? 'default' : 'outline'}
+                          className="min-h-10 h-auto whitespace-normal" onClick={event => {
+                            if (running.current || !isOnline() || !verifiedAccount()
+                              || !availableActions(row, direction, Date.now()).includes(action)) return;
+                            trigger.current = event.currentTarget;
+                            setConfirmation({ request: row, action });
+                          }}>
+                          {t[action]}
+                        </Button>
+                      ))}
+                    </div>
+                  </div>
+                </details>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      <ConfirmDialog open={Boolean(active)} onOpenChange={open => { if (!open) setConfirmation(undefined); }}
+        title={active ? formatMessage(t[titles[active.action]], { service: active.request.name }) : ''}
+        description={active ? t[hints[active.action]] : undefined}
+        confirmLabel={active ? t[active.action] : ''}
+        destructive={active?.action !== 'approve'}
+        focusTitleOnOpen
+        onConfirm={() => { if (active) void recheck(active); }}
+        onCloseAutoFocus={event => {
+          event.preventDefault();
+          if (trigger.current?.isConnected) trigger.current.focus();
+          else heading.current?.focus();
+        }}>
+        {active && <RequestFacts request={active.request} />}
+      </ConfirmDialog>
+    </section>
+  );
+}
+
+function RequestFacts({ request }: { request: ServiceRequestDto }) {
+  const t = useMessages(serviceRequestMessages);
+  return (
+    <dl className="grid min-w-0 gap-x-5 gap-y-2.5 text-sm min-[480px]:grid-cols-2">
+      <Fact label={t.employee}><Reference id={request.employeeId} label={request.employeeName} /></Fact>
+      <Fact label={t.owner}><Reference id={request.ownerId} label={request.ownerName} /></Fact>
+      <Fact label={t.client}><Reference id={request.clientId} label={request.clientName} /></Fact>
+      {request.callbackNumber != null && <Fact label={t.callbackNumber}>{request.callbackNumber}</Fact>}
+      <Fact label={t.organization}>{request.organizationName}</Fact>
+      <Fact label={t.space}>{request.spaceName}</Fact>
+      <Fact label={t.mode}>{t[request.mode]}</Fact>
+      <Fact label={t.publication}><Reference id={request.publicationId} /></Fact>
+      <Fact label={t.revision}><Reference id={request.revision} /></Fact>
+      <Fact label={t.reviewedAt}><Timestamp date={request.approvedAt} /></Fact>
+      <Fact label={t.submittedAt}><Timestamp date={request.submittedAt} /></Fact>
+      <Fact label={t.expiresAt}><Timestamp date={request.expiresAt} /></Fact>
+      <Fact label={t.scopes}>
+        <Reference id="korat:mcp" />
+        {request.offlineAccess && <Reference id="offline_access" />}
+      </Fact>
+      <Fact label={t.resource}><Reference id={request.resource} /></Fact>
+    </dl>
+  );
+}
+
+function Fact({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="min-w-0">
+      <dt className="text-xs text-muted-foreground">{label}</dt>
+      <dd className="wrap-anywhere">{children}</dd>
+    </div>
+  );
+}
+
+function Reference({ label, id }: { label?: string | null; id: string }) {
+  return <>{label && <span className="block">{label}</span>}<code className="block font-mono text-xs wrap-anywhere">{id}</code></>;
+}
+
+function Timestamp({ date }: { date: string }) {
+  return <time dateTime={date}>{formatTimestamp(date)}</time>;
+}

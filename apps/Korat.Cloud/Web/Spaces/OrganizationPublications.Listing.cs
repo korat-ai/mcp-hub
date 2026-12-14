@@ -14,7 +14,8 @@ internal sealed record PublicationListingDto(Guid AccountId, Guid Id, string Nam
 // One operation's eligibility, never a client authorization. Keep the login,
 // exact assignment, server identity and digest out of the browser projection.
 internal sealed record RecipientPublication(SpaceAssignment Assignment, Guid LoginId, ReviewedPublication Review,
-    PublicationListingDto Listing, string? AccountName, Guid SourceRevision, Guid ExecutionBinding)
+    PublicationListingDto Listing, string? AccountName, Guid SourceRevision, Guid ExecutionBinding,
+    Guid OwnerId = default, string? OwnerName = null)
 {
     public override string ToString() => nameof(RecipientPublication);
 }

@@ -56,7 +56,8 @@ internal static class PersonalCatalogEndpoints
     {
         var account = (UserId)ctx.Items[KoratHttpContextItems.UserIdKey]!;
         var target = await spaces.ResolveDefaultSpaceAsync(account, ct);
-        if (target is not { } current) return Results.StatusCode(StatusCodes.Status403Forbidden);
+        if (target is not { } current)
+            return Results.Json(new { error = "no_default_space" }, statusCode: StatusCodes.Status403Forbidden);
 
         var snapshot = await reader.ReadAsync(current.SpaceId, ct);
         var shared = new SharedCatalogDto("disabled", []);

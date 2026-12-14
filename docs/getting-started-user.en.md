@@ -38,6 +38,28 @@ If verification fails, the Hub hides the old list. Choose **Try again** to
 check the same listing, or **Back to refreshed results** to reload the list.
 If prompted, use **Continue with SSO** to verify your account.
 
+## Ask the Space owner about one service
+
+If your organization has enabled the trial, start in the registered app and
+sign in with your work account. Check the app, Space owner, organization,
+service revision and requested permissions. When two listings have the same
+name, compare the publication references. Select one listing and choose
+**Request access to this service**. If you can only save consent, the owner
+will receive no request.
+
+- As the employee, follow the receipt to **Catalog → Your service requests**.
+  If the app times out, check there before trying again. Choose **Refresh
+  requests** for the latest decision. Use **Withdraw request** to cancel a
+  pending or approved request. You can do this without a personal Space.
+- As the owner, open **Access → Permissions → Service access requests**.
+  Check the employee, app, service and deadline. If a callback number appears,
+  compare it with the employee's screen. Choose **Approve** or **Deny** and
+  confirm.
+
+The request and any approval expire 24 hours after submission. If the app
+registration changes, start again in the app. This trial records a decision.
+The app still cannot connect to the shared service.
+
 ## Share a listing for review
 
 Where team sharing is enabled, open **Account → Team sharing**. The Space

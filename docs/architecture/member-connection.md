@@ -4,7 +4,8 @@
 member's choice of client and service from the owner's permission to use it.
 The [catalog](personal-catalog.md) in [#51](https://github.com/korat-ai/mcp-hub/pull/51)
 supports selection. The [consent stage](https://github.com/korat-ai/mcp-hub/issues/21#issuecomment-7695174981)
-records a decision in the browser. Only Space owners can obtain MCP credentials or
+records a decision in the browser. The optional [owner review](#3-request-owner-review)
+keeps that decision separate from activation. Only Space owners can obtain MCP credentials or
 pass [Space MCP authentication](../../apps/Korat.Cloud/Web/Mcp/Space/SpaceMcpAuth.cs).
 Keep member connections disabled until every serving replica enforces the
 grant and delivery checks below.
@@ -107,6 +108,7 @@ start over in the client. A sign-in redirect would lose the original POST.
 | Form action | Required outcome |
 | --- | --- |
 | `member_confirm` | Require one `korat_publication` from the protected set. Revalidate it, commit the decision and show a localized receipt stating that no connection or access was granted. The browser stays on the site. |
+| `member_request` | On an eligible, separately protected form, commit the consent and one service request together. Link the employee to the catalog. No successful OAuth callback. |
 | `member_deny` | Accept cancellation without a selection. Commit a denial for the whole attempt before returning OAuth `access_denied`. Choosing another row cannot replay that form. |
 | Invalid, stale or repeated submission | Do not save a new approval or fall back to owner authorization. Handle member validation failures locally with a 400, 403 or 409 and no stale listing data. Earlier OAuth validation can reject the request before the form handler runs. |
 
@@ -143,7 +145,7 @@ decision rows. Keep them until all replicas reject the original forms,
 including any clock skew. Set a retention policy for expired decisions and
 audit history before wider use.
 
-A confirmation ends at a browser receipt. The initiating OAuth client can
+A receipt-only confirmation (`member_confirm`) ends at a browser receipt. The initiating OAuth client can
 still be waiting for a callback. This path creates no OpenIddict
 authorization, code, token, service session, owner request or grant.
 The [DCR cleanup job](../../apps/Korat.Cloud/Maintenance/DcrRegistrationReaperService.cs)
@@ -199,20 +201,114 @@ when redeeming a code, refreshing or reconnecting. Preserve signed Space,
 scope and exact audience checks. A revoked client or suspended membership
 cannot refresh. Keep issuance disabled until steps 3 and 4 are enforced.
 
-## 3. Approve one service (proposed)
+## 3. Request owner review
 
-Offer **Request access** only for a currently eligible recipient with a
-verified, consenting client and a working approval path. The
-[policy](../../apps/Korat.Cloud/Mcp/Space/SharedServiceAccess.cs) can return
-`Requestable` even without consent. That value alone cannot enable the action.
-Show the owner the recipient, registered application, Space, service, approved
-candidate, execution mode and requested scope. Require an explicit decision.
+[Issue #21](https://github.com/korat-ai/mcp-hub/issues/21#issuecomment-7696047217)
+adds an optional decision for one employee, application and reviewed service.
+The employee begins in the application at the shared `/mcp` resource. A GET
+creates nothing. A catalog click cannot supply a verified OAuth context.
+The form names the owner and displays the exact permissions. The owner's
+other authorization flows stay separate.
 
-Revalidate the owner and original request in the decision transaction. Persist
-the grant and `MemberGrantBinding` together with the consent revision, reviewed
-publication and approved assignment paths. Record a safe audit event. Reject
-stale or conflicting decisions. Never construct a missing binding during use.
-Denial or expiry leaves execution closed.
+Use `member_request` only for a pre-registered public client with an explicit
+literal registered redirect. If multiple callbacks are registered, number
+them from one within that registration version. Show the matching number in
+the preview, employee row and owner review. Validate against the URI digest
+on the server. The number is a visual aid. Never accept it from the browser.
+An inferred callback, an ephemeral port that differs from the registration
+or a dynamic registration can only produce a consent receipt. Dynamic clients
+with no valid authorization can be reaped before the review ends.
+
+The [workflow](../../apps/Korat.Cloud/Web/Oauth/MemberConsentWorkflow.cs)
+uses a separate protection purpose and the original short deadline. Enabling
+a switch cannot upgrade a receipt or an already opened confirmation form.
+Cancellation denies the attempt and creates no request. On submission the
+[transaction](../../apps/Korat.Cloud/Web/Spaces/OrganizationPublications.Consent.cs)
+writes consent, request and chained audit events together. If the reply is lost,
+refresh the employee queue before starting another attempt.
+
+### Three distinct lifetimes
+
+| Record | Clock and effect |
+| --- | --- |
+| Browser attempt | Up to five minutes and bounded by the original SSO proof. Only the original browser can submit it. |
+| [MemberServiceRequest](../../src/Korat.Persistence/MemberServiceRequest.cs) | 24 hours from submission, including any approval. Normal logout or form expiry leaves review possible. Each read and decision requires the caller's own current SSO proof. |
+| Future activation | Requires a new client flow, state, PKCE, fresh employee consent and live enforcement through delivery. No activation or token exchange exists for these decisions. |
+
+Pin the employee account and linked login, membership generations, organization,
+Space, binding, assignment, owner identity and administration epoch. Also pin
+the publication, candidate, source revision, definition digest, execution
+binding, mode, publisher and reviewer roles. Store the public and internal
+application IDs, version, exact resource, callback digest and whether
+`offline_access` was requested alongside `korat:mcp`. Preserve a unique link
+to the originating receipt. Do not copy browser secrets or the redirect URL.
+
+The [owner review](../../apps/Korat.Cloud/Web/Spaces/OrganizationPublications.Requests.cs)
+uses the owner's own authority to verify the recipient. Rebuild the current
+publication on reads and writes. Loss of a required role, login, reviewed
+profile or source closes the old path. Replacing a registration invalidates
+its requests permanently, including deletion and recreation under the same
+client ID. A database trigger marks affected rows. For a still-eligible
+employee a short-lived flag explains the need to restart. It contains no old
+registration or service data.
+
+Only one pending or approved request can exist for a given publication,
+client, resource, callback digest and scope set. Replays cannot extend the
+deadline. A read projects overdue live rows as expired. A replacement
+submission retires an overdue match and audits the transition in the same
+transaction. An owner can approve or deny a pending row exactly once.
+The employee can withdraw a pending or approved row. When withdrawal races
+approval, accept the original reviewed version for that same row. This
+cannot target a replacement or reverse a denial. Recheck time and authority
+after locks and before commit. Audit failure rolls back all writes.
+
+### Request API
+
+Use a verified organization SSO browser session under
+`/api/organization-sharing/service-requests`. Responses are private and
+non-cacheable. Mixed bearer and browser identity is rejected. Neither route
+requires a personal Space for the employee.
+
+| Request | Response |
+| --- | --- |
+| GET | Current account, sent and received rows and a registration change hint. Omit stale or unrelated rows. Revalidate the account and selected row before a write. |
+| POST `/{id}/approve` or `/{id}/deny` | Bound owner only. Require antiforgery, expected `accountId` and `version` in JSON. Return 204 on success. |
+| POST `/{id}/withdraw` | Bound employee only. Same body and protections. A withdrawn approval stays withdrawn after sign-in. |
+
+Use 400 for malformed commands, 401 or 403 for sign-in problems, 404 for
+absent or unavailable targets and 409 for a stale version, account or
+expired decision. On conflict, rate limiting or an unknown outcome, read
+again before retrying. The audit event `organization.member_service_request`
+identifies the acting account, request, Space, publication, candidate and
+bounded action. Preserve operator evidence for database invalidations.
+
+### Request rollout and reversal
+
+1. Keep `Organizations:MemberRequestsEnabled` off by default. Follow the
+   [consent prerequisites](#rollout-and-rollback), including shared keys,
+   PostgreSQL, linked issuer and configured SSO. Drain writers and snapshot
+   the database. Apply [20261214110338_AddMemberServiceRequests](../../src/Korat.Persistence/Migrations/20261214110338_AddMemberServiceRequests.cs)
+   before deploying the new writers. It adds a table and a trigger on the
+   OpenIddict application registry. Verify the trigger and migration history.
+2. After all replicas run the reviewed version, opt into the
+   [isolated exercise](../operations/reviewed-services.md#service-request-trial)
+   with `Organizations__MemberConsentEnabled=true` and
+   `Organizations__MemberRequestsEnabled=true`. A startup upsert can rotate
+   the registration version. Check this before promising continuity.
+3. Disable requests on all replicas and drain writes for rollback. Existing
+   authorizations and consent-only behavior remain available. Preserve request
+   history and withdrawals. Schema downgrade rejects a nonempty table.
+   Wait for old form attempts to expire before reenabling. Disabling the
+   feature does not revoke a decision. Review validity, retention, queue
+   sizing and backup restoration before broader use.
+
+### Activation remains closed
+
+The next client flow must match the same durable facts and obtain fresh
+consent. Consume any still-current approval once, atomically with the new
+consent binding, grant, audit and `MemberGrantBinding`. Never reconstruct a
+missing binding from the queue. Keep this unavailable until all replicas
+enforce the following runtime checks.
 
 ## 4. Enforce through delivery (proposed)
 
@@ -240,9 +336,10 @@ Include an unrelated Space and two identically named services.
 | --- | --- |
 | Selection | Exercise the catalog on desktop and mobile in EN, RU and ES. Check the signed-in endpoints against PostgreSQL. Verify the Space and candidate. Repeat after account switch, withdrawal, source replacement, assignment loss, suspension and rejoin. Check personal setup still works. |
 | Decision | Submit the rendered form with real antiforgery and PostgreSQL. Switch accounts and sessions, withdraw or replace the selection, revoke an assignment, change roles and cross a deadline. Race two replicas with different choices and try to confirm after denial. Check saved decisions, audit records and absence of credentials and grants. |
+| Service request | Race independent sends across two hosts and opposite owner decisions. Withdraw from a stale pending tab after approval. Advance time across a lock wait, fail the audit and restore a changed registration or publication. Verify current permissions remain unchanged and no request leaks to a namesake. |
 | Owner compatibility | Exercise the shared and fixed URLs with the switch off and on. Verify the owner can still authorize and a member cannot use a fixed URL. Repeat the member POST after disabling the switch. |
 | Future credentials | Use two accounts with the same registered app. Verify distinct consumers, rejected stale exchanges and refresh, and no new grant on consent. |
-| Grant | Check denial, expiry, duplicate decisions and a changed candidate while approval is pending. Verify only the intended client and revision gain access. |
+| Future grant | Check denial, expiry, duplicate decisions and a changed candidate while approval is pending. Verify only the intended client and revision gain access. |
 | Runtime | Record filtered discovery and a known synthetic read separately. Revoke during a pending read. Verify suppressed delivery, rejected subsequent use, invalidated cached routes and an unaffected owner call. Repeat with a surviving approved path. |
 
 Test external browser navigation, SSO return, same-origin retry and language

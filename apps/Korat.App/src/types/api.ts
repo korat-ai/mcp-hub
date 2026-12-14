@@ -246,6 +246,40 @@ export interface SharingOperationIdentity {
 
 export type SharedServiceMode = 'anonymousHttp' | 'localProfile';
 
+export type ServiceRequestStatus = 'pending' | 'approved' | 'denied' | 'withdrawn' | 'expired';
+export type ServiceRequestAction = 'approve' | 'deny' | 'withdraw';
+
+export interface ServiceRequestDto {
+  id: string;
+  version: string;
+  status: ServiceRequestStatus;
+  employeeId: string;
+  employeeName: string | null;
+  ownerId: string;
+  ownerName: string | null;
+  clientId: string;
+  clientName: string;
+  callbackNumber?: number | null;
+  organizationName: string;
+  spaceName: string;
+  publicationId: string;
+  revision: string;
+  name: string;
+  mode: SharedServiceMode;
+  approvedAt: string;
+  resource: string;
+  offlineAccess: boolean;
+  submittedAt: string;
+  expiresAt: string;
+}
+
+export interface ServiceRequestsDto {
+  accountId: string;
+  registrationChanged?: boolean;
+  sent: ServiceRequestDto[];
+  received: ServiceRequestDto[];
+}
+
 export interface SharedServiceSummary {
   id: string;
   spaceName: string;

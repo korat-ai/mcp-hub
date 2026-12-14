@@ -11,6 +11,8 @@ import type {
   PatchNodeRequest,
   PatchedNodeDto,
   SessionDto,
+  ServiceRequestAction,
+  ServiceRequestsDto,
   SharedServiceAction,
   SharedServiceAssignment,
   SharedServiceListing,
@@ -36,6 +38,7 @@ export type { IdValue } from '@/types/api';
 const BASE = '';
 const ORGANIZATION_SHARING_PATH = '/api/organization-sharing';
 const SHARED_SERVICES_PATH = `${ORGANIZATION_SHARING_PATH}/services`;
+const SERVICE_REQUESTS_PATH = `${ORGANIZATION_SHARING_PATH}/service-requests`;
 
 export class ApiError extends Error {
   constructor(public status: number, public body: string) {
@@ -237,6 +240,15 @@ export const api = {
       postSharingCommand(`/spaces/${encodeURIComponent(id)}/invite`, body),
     respond: (id: string, action: 'accept' | 'decline' | 'revoke', body: SharingOperationIdentity) =>
       postSharingCommand(`/invitations/${encodeURIComponent(id)}/${action}`, body),
+    serviceRequests: {
+      list: (signal: AbortSignal) => request<ServiceRequestsDto>(SERVICE_REQUESTS_PATH, {
+        cache: 'no-store', redirect: 'error', expectedStatus: 200, signal,
+      }),
+      update: (id: string, action: ServiceRequestAction, json: { accountId: string; version: string }) =>
+        request<void>(`${SERVICE_REQUESTS_PATH}/${encodeURIComponent(id)}/${action}`, {
+          method: 'POST', json, redirect: 'error', expectedStatus: 204,
+        }),
+    },
     services: {
       list: (signal: AbortSignal) => request<SharedServicesDto>(SHARED_SERVICES_PATH, {
         cache: 'no-store', redirect: 'error', expectedStatus: 200, signal,
