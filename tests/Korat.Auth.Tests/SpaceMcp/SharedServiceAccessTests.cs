@@ -154,6 +154,30 @@ public sealed class SharedServiceAccessTests : TimeProvider, IOrganizationMember
     }
 
     [Fact]
+    public async Task ConsentAndAssignmentUseOneTimeAfterMembershipResolution()
+    {
+        // A mixed-time decision could accept an assignment already expired at the
+        // instant used to accept the consent, or expose a stale catalog entry.
+        var until = now.AddMinutes(1);
+        var pending = Pending(anna, team with { ExpiresAt = until });
+        var advancing = new AdvancingClock(until.AddTicks(-1));
+        var checks = new SharedServiceAccess(this, advancing);
+        var binding = await checks.CaptureApprovalAsync(anna, pending);
+        Assert.NotNull(binding);
+        Assert.Equal(1, advancing.Reads);
+        var decision = await checks.EvaluateAsync(anna, pending with { Binding = binding });
+        Assert.Equal(Hidden, decision.Visibility);
+        Assert.False(decision.MayDispatch);
+        Assert.Equal(2, advancing.Reads);
+    }
+
+    private sealed class AdvancingClock(DateTimeOffset start) : TimeProvider
+    {
+        internal int Reads { get; private set; }
+        public override DateTimeOffset GetUtcNow() => start.AddTicks(Reads++);
+    }
+
+    [Fact]
     public async Task RecheckExpiryAndDirectoryFreshnessWithoutAnyChangeNotifications()
     {
         var access = await Approved(anna, team);

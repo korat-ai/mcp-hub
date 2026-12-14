@@ -63,9 +63,9 @@ internal sealed class SharedServiceAccess(IOrganizationMembershipReader director
     {
         var current = await ReadAsync(client, view, ct);
         if (current is null) return default;
-        var (review, paths) = current.Value;
+        var (review, paths, now) = current.Value;
         var request = new ServiceDecision(ServiceVisibility.Requestable, view.Online, null);
-        if (!MatchesConsentAndGrant(client, view, review, clock.GetUtcNow())) return request;
+        if (!MatchesConsentAndGrant(client, view, review, now)) return request;
 
         var binding = view.Binding;
         if (binding is null || binding.Client != client || binding.Grant != view.Grant!.Id ||
@@ -84,11 +84,11 @@ internal sealed class SharedServiceAccess(IOrganizationMembershipReader director
     {
         var current = await ReadAsync(client, view, ct);
         if (current is not { } eligible || view.Binding is not null ||
-            !MatchesConsentAndGrant(client, view, eligible.Review, clock.GetUtcNow())) return null;
+            !MatchesConsentAndGrant(client, view, eligible.Review, eligible.Now)) return null;
         return new(view.Grant!.Id, client, view.Consent!.Revision, eligible.Review, eligible.Paths);
     }
 
-    private async Task<(ReviewedPublication Review, ImmutableHashSet<AssignmentPath> Paths)?> ReadAsync(
+    private async Task<(ReviewedPublication Review, ImmutableHashSet<AssignmentPath> Paths, DateTimeOffset Now)?> ReadAsync(
         MemberClient client, ServicePolicyView view, CancellationToken ct)
     {
         if (client.Session.Organization.Value == Guid.Empty || client.Session.User.Value == Guid.Empty ||
@@ -127,7 +127,7 @@ internal sealed class SharedServiceAccess(IOrganizationMembershipReader director
             if (generation > 0)
                 paths.Add(new(assignment.Id, assignment.Audience, generation, assignment.ExpiresAt));
         }
-        return paths.Count == 0 ? null : (review, paths.ToImmutable());
+        return paths.Count == 0 ? null : (review, paths.ToImmutable(), now);
     }
 
     private static bool MatchesConsentAndGrant(MemberClient client, ServicePolicyView view,
