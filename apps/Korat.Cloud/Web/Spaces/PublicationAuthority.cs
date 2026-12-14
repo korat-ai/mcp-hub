@@ -80,8 +80,7 @@ internal sealed class PublicationAuthority : IOrganizationMembershipReader, IPub
             string.IsNullOrWhiteSpace(scope.OrganizationName)) return null;
 
         var server = current.Snapshot.Server;
-        var view = await Policy.ReconcileAsync(Review(), Source,
-            new ServicePolicyView(server, null, false, Audience, null, null, null), ct);
+        var view = await ReconcileAsync(ct);
         if (view.Review is not { } review || !await new SharedServiceAccess(this, time)
             .MayRequestAsync(Recipient.Session, server.SpaceId, view, ct)) return null;
 
@@ -90,6 +89,10 @@ internal sealed class PublicationAuthority : IOrganizationMembershipReader, IPub
                 current.Mode, review.Revision, approvedAt.ToUniversalTime()),
             Recipient.DisplayName, row.SourceRevision, row.ExecutionBinding, Owner.AccountId, Owner.DisplayName);
     }
+
+    internal Task<ServicePolicyView> ReconcileAsync(CancellationToken ct) =>
+        Policy.ReconcileAsync(Review(), Source,
+            new ServicePolicyView(current.Snapshot.Server, null, false, Audience, null, null, null), ct);
 
     public bool IsCurrent() => IsCurrent(time.GetUtcNow());
 

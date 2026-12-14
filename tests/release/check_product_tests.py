@@ -16,7 +16,7 @@ SUITES = {
     "Korat.Cloud.ContractTests": ("AccessRequestDefinitionChangeContractTests",),
     "Korat.Persistence.Tests": (
         "DbEnforcedInvariantsTests", "OrganizationDirectoryTests", "McpServerHttpCloudPostgresTests",
-        "SpaceMcpSentinelReaperPostgresTests",
+        "SpaceMcpSentinelReaperPostgresTests", "GrantRepositoryTests", "MemberActivationStorageTests",
     ),
 }
 

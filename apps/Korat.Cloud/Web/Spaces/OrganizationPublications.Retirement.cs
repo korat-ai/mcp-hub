@@ -1,0 +1,116 @@
+using System.Text.Json;
+using Korat.Cloud.Mcp.Space;
+using Korat.Cloud.Security.Audit;
+using Korat.Cloud.Web.Oauth;
+using Korat.Domain;
+using Korat.Persistence;
+using Microsoft.EntityFrameworkCore;
+using OpenIddict.EntityFrameworkCore.Models;
+using static Korat.Persistence.SharingFailure;
+using static OpenIddict.Abstractions.OpenIddictConstants;
+
+namespace Korat.Cloud.Web.Spaces;
+
+internal sealed partial class OrganizationPublications
+{
+    // Called only inside the serializable activation transaction. A new request
+    // can outlive a previous registration or a shorter assignment. Never replace
+    // another live approval or a legacy grant for the same consumer.
+    private async Task RetireExpiredActivationAsync(KoratDbContext db, GrantRecord grant,
+        List<Action> mirrors, SharingActor caller, CancellationToken ct)
+    {
+        if (grant.MemberActivationId is not { } id || audit is not ITransactionalAuditLog chain)
+            throw new SharingRejected(Conflict);
+        var previous = await (from activation in db.Set<MemberActivation>().AsNoTracking()
+                              join request in db.Set<MemberServiceRequest>() on activation.RequestId equals request.Id
+                              where activation.Id == id && activation.GrantId == grant.Id &&
+                                  activation.RevokedAt == null && request.EmployeeId == caller.Identity.User.Value
+                              select new { Activation = activation, Request = request }).SingleOrDefaultAsync(ct)
+            ?? throw new SharingRejected(Conflict);
+        var now = clock.GetUtcNow();
+        var reason = previous.Request.RegistrationInvalidatedAt <= now ? "registration_changed" :
+            previous.Activation.ExpiresAt <= now || previous.Activation.PathExpiresAt <= now ? "expired" : null;
+        if (reason is null) throw new SharingRejected(Conflict);
+        await RetireForRequestAsync(db, chain, previous.Request, mirrors, caller, now, reason, ct);
+        // Flush the update before inserting the replacement into the same
+        // partial unique index. The caller still owns rollback of both writes.
+        await db.SaveChangesAsync(ct);
+    }
+
+    private static async Task RetireForRequestAsync(KoratDbContext db, ITransactionalAuditLog chain,
+        MemberServiceRequest request, List<Action> mirrors, SharingActor caller, DateTimeOffset now,
+        string reason, CancellationToken ct)
+    {
+        var activation = await db.Set<MemberActivation>().SingleOrDefaultAsync(a => a.RequestId == request.Id, ct);
+        if (activation is null || activation.RevokedAt is not null) return;
+        if (request.Status != "approved" || request.Version != activation.ApprovedVersion ||
+            request.EmployeeId != caller.Identity.User.Value || activation.AccountId != request.EmployeeId ||
+            activation.AssignmentId != request.AssignmentId || activation.MemberGeneration != request.MemberGeneration ||
+            activation.ExpiresAt != request.ExpiresAt || activation.IssuedAt > now)
+            throw new SharingRejected(Conflict);
+
+        var grant = await db.Grants.SingleOrDefaultAsync(g =>
+            g.MemberActivationId == activation.Id && g.Id == activation.GrantId, ct);
+        var consumer = SpaceMcpConsumerIdentity.DeriveOAuth(request.ClientId, caller.Identity.User, new(request.SpaceId));
+        if (grant is null || grant.Status != GrantStatus.Active || grant.RevokedAt != null ||
+            grant.SpaceId != request.SpaceId || grant.McpServerId != request.ServerId ||
+            grant.ConsumerId != consumer.Value || grant.ApprovedDefinitionDigest != request.DefinitionDigest ||
+            grant.ApprovedByUserId != request.OwnerId.ToString("N"))
+            throw new SharingRejected(Conflict);
+
+        await RetireAuthorizationAsync(db, request, activation, ct);
+        grant.Status = GrantStatus.Revoked;
+        grant.RevokedAt = now;
+        grant.RevokedByUserId = caller.Identity.User.ToString();
+        activation.Version = Guid.NewGuid();
+        activation.RevokedAt = now;
+        activation.RevocationReason = reason;
+        // This row is also the durable, activation-specific invalidation work
+        // item. Do not signal a whole consumer: other services may share it.
+        mirrors.Add(await chain.StageAsync(db, new AuditEvent(
+            Action: AuditActions.MemberActivationRevoked, TargetType: "member_activation",
+            TargetId: activation.Id.ToString("N"), ActorType: AuditActorTypes.User,
+            ActorId: caller.Identity.User.ToString(), AuthKind: "sso", SpaceId: request.SpaceId,
+            DetailsJson: AuditDetails.Json(new { reason, requestId = request.Id, publicationId = request.PublicationId })), ct));
+    }
+
+    private static async Task RetireAuthorizationAsync(KoratDbContext db, MemberServiceRequest request,
+        MemberActivation activation, CancellationToken ct)
+    {
+        // Never select a token payload or use a subject-wide revocation. A
+        // registration can already have been cleaned up by OpenIddict.
+        var authorization = await db.Set<OpenIddictEntityFrameworkCoreAuthorization>()
+            .SingleOrDefaultAsync(a => a.Id == activation.AuthorizationId, ct);
+        if (authorization is null) return;
+        if (authorization.Subject != request.EmployeeId.ToString("N") ||
+            db.Entry(authorization).Property<string?>("ApplicationId").CurrentValue != request.ApplicationId ||
+            !IsMemberAuthorization(authorization.Properties, activation.Id))
+            throw new SharingRejected(Conflict);
+
+        authorization.Status = Statuses.Revoked;
+        authorization.ConcurrencyToken = Guid.NewGuid().ToString();
+        var concurrency = Guid.NewGuid().ToString();
+        await db.Set<OpenIddictEntityFrameworkCoreToken>()
+            .Where(t => EF.Property<string>(t, "AuthorizationId") == activation.AuthorizationId &&
+                t.Status != Statuses.Revoked)
+            .ExecuteUpdateAsync(update => update.SetProperty(t => t.Status, Statuses.Revoked)
+                .SetProperty(t => t.ConcurrencyToken, concurrency), ct);
+    }
+
+    private static bool IsMemberAuthorization(string? properties, Guid activationId)
+    {
+        if (properties is null) return false;
+        try
+        {
+            using var document = JsonDocument.Parse(properties);
+            var root = document.RootElement;
+            return root.ValueKind == JsonValueKind.Object &&
+                root.TryGetProperty(MemberKindClaim, out var kind) && kind.ValueKind == JsonValueKind.String &&
+                kind.GetString() == MemberKind &&
+                root.TryGetProperty(MemberActivationClaim, out var id) && id.ValueKind == JsonValueKind.String &&
+                id.GetString() == activationId.ToString("N") &&
+                !root.TryGetProperty(KoratOAuthConstants.AuthorizationSpaceProperty, out _);
+        }
+        catch (JsonException) { return false; }
+    }
+}

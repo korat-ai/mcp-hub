@@ -268,7 +268,7 @@ public sealed partial class OrganizationPublicationWebTests
 
     private static Task WithRequestStoreAsync(
         Func<KoratDbContext, OrganizationPublications, SharingActor, SharingActor, MemberConsentCommand, ReviewClock, Task> test,
-        bool directoryExpiry = false) =>
+        bool directoryExpiry = false, bool expectNoCredentials = true, bool secondService = false) =>
         WithFreshDatabaseAsync(async connection =>
         {
             var clock = new ReviewClock();
@@ -286,6 +286,12 @@ public sealed partial class OrganizationPublicationWebTests
             await AddSourceAsync(app, space.SpaceId);
             var id = await SubmitAsync(owner, owner, await AssignmentAsync(owner, review, audience));
             Assert.Equal(NoContent, await ActAsync(reviewer, id, "approve"));
+            if (secondService)
+            {
+                var second = await AddSourceAsync(app, space.SpaceId, name: SourceName + " Status");
+                var anotherId = await SubmitAsync(owner, owner, await AssignmentAsync(owner, review, audience, serverId: second.Id.Value));
+                Assert.Equal(NoContent, await ActAsync(reviewer, anotherId, "approve"));
+            }
             var client = new OpenIddictEntityFrameworkCoreApplication
             {
                 Id = Guid.NewGuid().ToString(), ClientId = ConsentClientId, ClientType = "public",
@@ -303,13 +309,14 @@ public sealed partial class OrganizationPublicationWebTests
             }
             var service = services.GetRequiredService<OrganizationPublications>();
             var member = await Actor(employee);
-            var selected = Assert.Single((await service.ConsentOptionsAsync(member, default)).Publications);
+            var selected = Assert.Single((await service.ConsentOptionsAsync(member, default)).Publications,
+                publication => !secondService || publication.Listing.Id == id);
             var redirectDigest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(ConsentCallback)));
             var command = new MemberConsentCommand(Guid.NewGuid(), clock.Now.AddMinutes(5), client.Id, client.ClientId,
                 new string('B', 64), client.ConcurrencyToken, id, OrganizationPublications.ConsentFingerprint(selected),
                 new(ConsentOrigin + "/mcp", redirectDigest, false));
             await test(db, service, await Actor(owner), member, command, clock);
-            await NoCredentialsAsync(db);
+            if (expectNoCredentials) await NoCredentialsAsync(db);
             Assert.True((await new AuditVerifier(factory).VerifyAsync()).Ok);
         });
 }

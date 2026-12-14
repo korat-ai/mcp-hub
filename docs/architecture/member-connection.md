@@ -270,7 +270,7 @@ attempts and preserve the queue and its audit history.
 | --- | --- |
 | Browser attempt | Up to five minutes and bounded by the original SSO proof. Only the original browser can submit it. |
 | [MemberServiceRequest](../../src/Korat.Persistence/MemberServiceRequest.cs) | 24 hours from submission, including any approval. Normal logout or form expiry leaves review possible. Each read and decision requires the caller's own current SSO proof. |
-| Future activation | Requires a new client flow, state, PKCE, fresh employee consent and live enforcement through delivery. No activation or token exchange exists for these decisions. |
+| Activation | An internal transaction binds a fresh decision to one approval. It cannot extend the original 24 hours or the assignment. The browser, exchange and runtime are still closed to members. |
 
 Pin the employee account and linked login, membership generations, organization,
 Space, binding, assignment, owner identity and administration epoch. Also pin
@@ -339,13 +339,52 @@ bounded action. Preserve operator evidence for database invalidations.
    feature does not revoke a decision. Review validity, retention, queue
    sizing and backup restoration before broader use.
 
-### Activation remains closed
+### Internal activation and withdrawal
 
-The next client flow must match the same durable facts and obtain fresh
-consent. Consume any still-current approval once, atomically with the new
-consent binding, grant, audit and `MemberGrantBinding`. Never reconstruct a
-missing binding from the queue. Keep this unavailable until all replicas
-enforce the following runtime checks.
+Only the [isolated test composition](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ActivationStore.cs)
+calls the [activation writer](../../apps/Korat.Cloud/Web/Spaces/OrganizationPublications.Activation.cs).
+Neither trial switch exposes it. Approval, a return visit and a receipt
+still produce no member credentials, grant or connection.
+
+1. Start one serializable PostgreSQL transaction on a fresh scoped context.
+   Require a new attempt and a fresh request digest for this account and
+   registered application, including after a denial. Verify both the original
+   decision and the live employee, linked SSO login, exact callback, resource,
+   scopes, approved version, service and assignment. The caller must provide
+   a validated command. A future browser adapter must verify new state and
+   PKCE, the session, antiforgery and the protected selection independently.
+2. Lock the approved request after the registration and publication. Touch
+   its database row without changing the version on the employee's card.
+   A concurrent withdrawal with an older snapshot must retry or fail,
+   even if the new activation was invisible to its first read.
+3. Preserve the original receipt. Stage a new consent revision, a permanent
+   [consumption record](../../src/Korat.Persistence/MemberActivation.cs),
+   the exact assignment path, one grant and the existing audit events.
+   Use the public client ID to derive the consumer. Pin the internal
+   application ID on the [OpenIddict authorization](../../apps/Korat.Cloud/Web/Spaces/OrganizationPublications.ActivationAuthorization.cs)
+   in the same EF context. The member kind and opaque activation ID identify
+   this authorization. The owner lookup property is absent. The principal
+   carries the Space. Only explicitly approved offline access is included.
+4. Save, read the linked rows back, recheck authority and deadlines, then
+   commit. Send audit mirrors only after success. A failed or uncertain commit
+   must never yield a client response or cause an automatic second issuance.
+   The internal principal is staged data. No code or token is issued here.
+5. [Withdrawal](../../apps/Korat.Cloud/Web/Spaces/OrganizationPublications.Retirement.cs)
+   retires that activation, grant, authorization and associated token metadata
+   in one transaction. The approved version and the original reviewed version
+   both identify the same request. A late withdrawal cannot affect a new one.
+   A new submission retires an expired matching request. A new activation
+   can retire a conflicting expired path or invalidated registration.
+   A live or ambiguous conflict blocks replacement. Preserve the spent
+   request link after revocation. A revoked row with no
+   `InvalidationCompletedAt` identifies outstanding cleanup for that activation.
+
+An authorization ID is historical. Registry cleanup must not erase the
+record of consumption. Before enabling issuance, require a live authorization
+and application at every use, bind exchange and refresh to the same decision,
+and implement precise session invalidation across replicas. Display spent
+approvals in the inbox and picker. A lost callback must require withdrawal
+and a new request. Never recover a missing binding from the queue.
 
 ## 4. Enforce through delivery (proposed)
 
@@ -376,7 +415,7 @@ Include an unrelated Space and two identically named services.
 | Service request | Race independent sends across two hosts and opposite owner decisions. Withdraw from a stale pending tab after approval. Advance time across a lock wait, fail the audit and restore a changed registration or publication. Verify current permissions remain unchanged and no request leaks to a namesake. |
 | Owner compatibility | Exercise the shared and fixed URLs with the switch off and on. Verify the owner can still authorize and a member cannot use a fixed URL. Repeat the member POST after disabling the switch. |
 | Future credentials | Use two accounts with the same registered app. Verify distinct consumers, rejected stale exchanges and refresh, and no new grant on consent. |
-| Future grant | Check denial, expiry, duplicate decisions and a changed candidate while approval is pending. Verify only the intended client and revision gain access. |
+| Internal grant | Against PostgreSQL, race two attempts and both orders of withdrawal. Read the authorization through a second provider. Exercise cancelled requests, expired paths, changed services, failed saves and failed commits. Verify rollback, owner isolation and migration reversal. |
 | Runtime | Record filtered discovery and a known synthetic read separately. Revoke during a pending read. Verify suppressed delivery, rejected subsequent use, invalidated cached routes and an unaffected owner call. Repeat with a surviving approved path. |
 
 Test external browser navigation, SSO return, same-origin retry and language

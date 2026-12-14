@@ -388,11 +388,18 @@ public sealed class EfMetadataRepository(IDbContextFactory<KoratDbContext> dbCon
         return records.Select(EntityMapping.ToDomain).ToList();
     }
 
+    // The legacy Grant domain type carries no employee authorization binding.
+    // Projecting member rows to it would silently discard that boundary.
+    private static IQueryable<GrantRecord> LegacyGrants(KoratDbContext db) =>
+        db.Grants.Where(g => g.MemberActivationId == null);
+
     public async Task UpsertGrantAsync(Grant grant, CancellationToken cancellationToken = default)
     {
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         var record = EntityMapping.ToRecord(grant);
         var existing = await db.Grants.FindAsync([record.Id], cancellationToken);
+        if (existing?.MemberActivationId is not null)
+            throw new KoratDomainException(KoratErrorCode.AccessDenied);
         if (existing is null)
             db.Grants.Add(record);
         else
@@ -403,7 +410,7 @@ public sealed class EfMetadataRepository(IDbContextFactory<KoratDbContext> dbCon
     public async Task<Grant?> GetGrantAsync(GrantId id, CancellationToken cancellationToken = default)
     {
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
-        var record = await db.Grants.FindAsync([id.Value], cancellationToken);
+        var record = await LegacyGrants(db).SingleOrDefaultAsync(g => g.Id == id.Value, cancellationToken);
         return record is null ? null : EntityMapping.ToDomain(record);
     }
 
@@ -414,7 +421,7 @@ public sealed class EfMetadataRepository(IDbContextFactory<KoratDbContext> dbCon
         CancellationToken cancellationToken = default)
     {
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
-        var record = await db.Grants.FirstOrDefaultAsync(g =>
+        var record = await LegacyGrants(db).FirstOrDefaultAsync(g =>
             g.SpaceId == spaceId.Value &&
             g.ConsumerId == agentClientId.Value &&
             g.McpServerId == mcpServerId.Value &&
@@ -425,7 +432,7 @@ public sealed class EfMetadataRepository(IDbContextFactory<KoratDbContext> dbCon
     public async Task<IReadOnlyList<Grant>> ListGrantsAsync(SpaceId spaceId, CancellationToken cancellationToken = default)
     {
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
-        var records = await db.Grants.Where(g => g.SpaceId == spaceId.Value).ToListAsync(cancellationToken);
+        var records = await LegacyGrants(db).Where(g => g.SpaceId == spaceId.Value).ToListAsync(cancellationToken);
         return records.Select(EntityMapping.ToDomain).ToList();
     }
 
@@ -500,7 +507,7 @@ public sealed class EfMetadataRepository(IDbContextFactory<KoratDbContext> dbCon
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
 
         // FR-007: не больше одного active grant на (space, agent, server).
-        var duplicateActive = await db.Grants.AnyAsync(g =>
+        var duplicateActive = await LegacyGrants(db).AnyAsync(g =>
             g.SpaceId == grant.SpaceId.Value &&
             g.ConsumerId == grant.ConsumerId.Value &&
             g.McpServerId == grant.McpServerId.Value &&

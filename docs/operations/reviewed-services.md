@@ -124,6 +124,32 @@ publisher access requests and from publication review.
 Run the focused tests against an isolated database with
 `dotnet test tests/Korat.Auth.Tests --filter 'FullyQualifiedName~OrganizationPublicationWebTests.RequestReturn|FullyQualifiedName~OrganizationPublicationWebTests.RequestMatches|FullyQualifiedName~MemberConsentPageTests.'`.
 
+## Upgrade before testing this build
+
+Drain writers and back up the database before applying
+[20261214123023_AddMemberActivations](../../src/Korat.Persistence/Migrations/20261214123023_AddMemberActivations.cs)
+after the request migration. Apply it even when the trials are disabled.
+The updated grant repository reads the new column. Verify migration history,
+the deferred reverse key between activations and grants, and the filtered
+active member index. Allow time to build indexes on existing data.
+
+The migration preserves earlier owner grants, including duplicates. The
+new index enforces one active **member** grant per Space, consumer and
+server. Resolve ambiguous existing grants before enabling any future
+issuance. Older binaries cannot distinguish member grants. Upgrade all
+replicas before creating any, including in an isolated trial.
+
+The [internal transaction](../architecture/member-connection.md#internal-activation-and-withdrawal)
+has no activation endpoint. Verify that returning after approval still
+produces no credentials. The release suite exercises the writer in a
+disposable database. Do not insert test activations into a live database.
+
+For rollback, drain traffic and writers first. Only downgrade an empty
+activation history with no tagged grants. The migration refuses to erase
+even revoked history. If history exists, keep compatible readers, disable
+issuance and fix forward. Restoring a snapshot requires reconciling all
+subsequent decisions and revocations before serving traffic again.
+
 ## Source identity
 
 Only published and currently asserted definitions are candidates. A remote

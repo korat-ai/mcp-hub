@@ -150,6 +150,7 @@ internal sealed partial class OrganizationPublications
         if (previous != null)
         {
             if (previous.ExpiresAt > request.SubmittedAt) throw new SharingRejected(Conflict);
+            await RetireForRequestAsync(db, chain, previous, mirrors, caller, request.SubmittedAt, "expired", ct);
             previous.Status = "expired";
             previous.Version = Guid.NewGuid();
             mirrors.Add(await StageRequestAuditAsync(db, chain, previous, caller, "expire", ct));
@@ -198,11 +199,12 @@ internal sealed partial class OrganizationPublications
             throw new InvalidOperationException("Member service requests require transactional audit.");
         var employee = action == "withdraw";
         var account = caller.Identity.User.Value;
-        Action mirror;
+        List<Action> mirrors = [];
         for (var attempt = 0; ; attempt++)
         {
             try
             {
+                mirrors.Clear();
                 await using var db = await factory.CreateDbContextAsync(ct);
                 await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
                 await sharing.ValidatePublicationCallerAsync(db, caller, true, ct);
@@ -221,6 +223,11 @@ internal sealed partial class OrganizationPublications
                     !MatchesPublication(request, authority, selected))
                     throw new SharingRejected(Unavailable);
 
+                // Match activation's lock order. A concurrent writer touches the
+                // request row even when it preserves the withdrawal version.
+                await db.Database.ExecuteSqlAsync($"""
+                    SELECT "Id" FROM "MemberServiceRequests" WHERE "Id" = {request.Id} FOR UPDATE
+                    """, ct);
                 var now = clock.GetUtcNow();
                 if (now < request.SubmittedAt || now >= request.ExpiresAt) throw new SharingRejected(Conflict);
                 if (employee)
@@ -230,6 +237,7 @@ internal sealed partial class OrganizationPublications
                     if (request.Status is not ("pending" or "approved") ||
                         request.Version != version && request.ReviewedVersion != version ||
                         request.DecidedAt > now) throw new SharingRejected(Conflict);
+                    await RetireForRequestAsync(db, chain, request, mirrors, caller, now, "withdrawn", ct);
                     request.Status = "withdrawn";
                     request.WithdrawnAt = now;
                 }
@@ -242,7 +250,7 @@ internal sealed partial class OrganizationPublications
                     request.Status = action == "approve" ? "approved" : "denied";
                 }
                 request.Version = Guid.NewGuid();
-                mirror = await StageRequestAuditAsync(db, chain, request, caller, action, ct);
+                mirrors.Add(await StageRequestAuditAsync(db, chain, request, caller, action, ct));
                 await db.SaveChangesAsync(ct);
                 await sharing.ValidatePublicationCallerAsync(db, caller, false, ct);
                 if (caller.ProofExpiresAt <= clock.GetUtcNow()) throw new SharingRejected(Unauthenticated);
@@ -258,6 +266,6 @@ internal sealed partial class OrganizationPublications
                 await Task.Delay(Random.Shared.Next(5, 30) * (attempt + 1), ct);
             }
         }
-        mirror();
+        foreach (var mirror in mirrors) mirror();
     }
 }

@@ -25,6 +25,8 @@ public static class AuditActions
     public const string OrganizationPublication = "organization.publication";
     public const string MemberServiceRequest = "organization.member_service_request";
     public const string MemberConsentDecision = "organization.member_consent_decision";
+    public const string MemberActivation = "organization.member_activation";
+    public const string MemberActivationRevoked = "organization.member_activation_revoked";
     public const string GrantRevoke          = "grant.revoke";
     public const string McpServerDisable     = "mcp_server.disable";
     public const string McpServerEnable      = "mcp_server.enable";

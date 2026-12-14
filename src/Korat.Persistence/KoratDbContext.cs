@@ -62,6 +62,7 @@ public sealed class KoratDbContext(DbContextOptions<KoratDbContext> options) : D
         OrganizationPublication.Configure(modelBuilder);
         MemberConsentDecision.Configure(modelBuilder);
         MemberServiceRequest.Configure(modelBuilder);
+        MemberActivation.Configure(modelBuilder);
         modelBuilder.Entity<SpaceRecord>(e =>
         {
             e.HasKey(x => x.Id);
@@ -564,6 +565,7 @@ public sealed class AccessRequestRecord
 /// <summary>Таблица grants — выданное разрешение на relay.</summary>
 public sealed class GrantRecord
 {
+    public Guid? MemberActivationId { get; set; }
     public string Id { get; set; } = string.Empty;
     public string SpaceId { get; set; } = string.Empty;
     public string ConsumerId { get; set; } = string.Empty;

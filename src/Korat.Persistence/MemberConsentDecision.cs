@@ -43,7 +43,8 @@ public sealed class MemberConsentDecision
             });
             b.HasKey(x => x.AttemptId);
             b.Property(x => x.AttemptId).ValueGeneratedNever();
-            b.HasIndex(x => x.Revision).IsUnique();
+            b.HasAlternateKey(x => x.Revision);
+            b.HasIndex(x => new { x.AccountId, x.RequestDigest });
             b.Property(x => x.ApplicationVersion).HasMaxLength(50);
             b.Property(x => x.RequestDigest).HasMaxLength(64);
             b.Property(x => x.SpaceId).HasMaxLength(64);
