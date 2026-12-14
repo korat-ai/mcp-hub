@@ -15,7 +15,7 @@ values in other SDKs. Check exact tool name, input schema and read-only hint,
 then compare the returned JSON to `result`. The example returns a static
 document. Its title and marker match the synthetic Runbooks smoke artifacts.
 
-The .NET suite exercises both publisher paths over in-memory MCP messages.
-TypeScript, Python, Go, Rust, Swift and Kotlin implementations remain open.
+The .NET and [Swift](swift/README.md) suites exercise both publisher paths over
+in-memory MCP messages. TypeScript, Python, Go, Rust and Kotlin SDKs remain open.
 A mobile application client and a long-running publisher require separate
 platform and lifecycle tests.
