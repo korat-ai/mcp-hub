@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import type { Ref } from 'react';
-import { onlineManager } from '@tanstack/react-query';
+import type { Ref, RefObject } from 'react';
+import { onlineManager, useQueryClient } from '@tanstack/react-query';
 import { LibraryBig, RefreshCw, Search, X } from 'lucide-react';
 import { useMe } from '@/account/hooks';
 import { normalizeAccountId } from '@/account/organizationSharing';
@@ -8,15 +8,20 @@ import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { formatMessage, useLocale, useMessages } from '@/i18n';
 import { catalogMessages } from '@/i18n/catalog';
-import { ApiError } from '@/lib/api';
 import { cn } from '@/lib/utils';
-import { catalogEntries, useCatalog, useSharedListing } from './catalog';
-import type { CatalogEntry } from './catalog';
+import { catalogEntries, catalogQueryKey, isAuthFailure, sharedListingQueryKey, useCatalog, useSharedListing } from './catalog';
+import type { CatalogEntry, SharedCatalogEntry } from './catalog';
 import { CatalogInspector, CatalogInspectorPlaceholder, CatalogServiceRow, CatalogSetupDialog, CatalogSharedInspector } from './CatalogInspector';
 
 const RETURN_URL = encodeURIComponent('/app/catalog');
 const DESKTOP_CATALOG = '(min-width: 1024px)';
 const COLUMN_LAYOUT = 'grid items-start gap-5 min-[1024px]:grid-cols-[minmax(0,7fr)_minmax(0,5fr)]';
+
+type ListingBlock = { kind: 'auth' | 'unavailable' } | { kind: 'retryable'; entry: SharedCatalogEntry; retrying: boolean };
+
+function stopListingRetry(block: ListingBlock | undefined): ListingBlock | undefined {
+  return block?.kind === 'retryable' && block.retrying ? { ...block, retrying: false } : block;
+}
 
 function subscribeToDesktop(callback: () => void) {
   const media = window.matchMedia(DESKTOP_CATALOG);
@@ -29,13 +34,21 @@ const isOnline = () => onlineManager.isOnline();
 
 export function CatalogPage() {
   const me = useMe();
+  const { refetch: refetchAccount } = me;
+  const focusResultsAfterRefreshRef = useRef(false);
   const accountId = me.isSuccess && typeof me.data?.userId === 'string' ? normalizeAccountId(me.data.userId) : undefined;
+
+  const refreshAccount = useCallback(async () => {
+    const fresh = await refetchAccount();
+    if (fresh.isSuccess && typeof fresh.data?.userId === 'string') return normalizeAccountId(fresh.data.userId);
+    return undefined;
+  }, [refetchAccount]);
 
   return (
     <section aria-labelledby="catalog-heading" className="min-w-0 space-y-5">
       {accountId ? (
         <CatalogForAccount key={accountId} accountId={accountId} checkingAccount={me.isFetching}
-          accountPaused={me.isPaused} onRefreshAccount={() => void me.refetch()} />
+          accountPaused={me.isPaused} onRefreshAccount={refreshAccount} focusResultsAfterRefreshRef={focusResultsAfterRefreshRef} />
       ) : (
         <>
           <CatalogHeader refreshing={me.isFetching} onRefresh={() => { void me.refetch(); }} />
@@ -89,19 +102,19 @@ function CatalogOffline() {
   );
 }
 
-function CatalogLoadError({ error }: { error: unknown }) {
+function CatalogLoadError({ error, listingAuthFailed = false }: { error?: unknown; listingAuthFailed?: boolean }) {
   const t = useMessages(catalogMessages);
-  const status = error instanceof ApiError ? error.status : undefined;
+  const authRequired = isAuthFailure(error);
   return (
     <div className="space-y-3 rounded-xl border border-border bg-card p-4">
       <p role="alert" className="text-sm text-foreground">
-        {status === 401 || status === 403
-          ? t.authRequired
-          : t.loadFailed}
+        {listingAuthFailed ? t.listingAuthRequired : authRequired ? t.authRequired : t.loadFailed}
       </p>
-      {(status === 401 || status === 403) && (
+      {(listingAuthFailed || authRequired) && (
         <Button asChild variant="outline" className="min-h-10">
-          <a href={`/app/signin?returnUrl=${RETURN_URL}`}>{t.signIn}</a>
+          <a href={`${listingAuthFailed ? '/signin/korat' : '/app/signin'}?returnUrl=${RETURN_URL}`}>
+            {listingAuthFailed ? t.continueSso : t.signIn}
+          </a>
         </Button>
       )}
     </div>
@@ -112,22 +125,36 @@ function focusNextFrame(ref: { current: HTMLElement | null }) {
   window.requestAnimationFrame(() => ref.current?.focus());
 }
 
-function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefreshAccount }: {
+function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefreshAccount, focusResultsAfterRefreshRef }: {
   accountId: string;
   checkingAccount: boolean;
   accountPaused: boolean;
-  onRefreshAccount: () => void;
+  onRefreshAccount: () => Promise<string | undefined>;
+  focusResultsAfterRefreshRef: RefObject<boolean>;
 }) {
   const locale = useLocale();
   const t = catalogMessages[locale];
-  const query = useCatalog(accountId);
+  const client = useQueryClient();
+  const [listingBlock, setListingBlock] = useState<ListingBlock>();
+  const catalogBlocked = listingBlock !== undefined;
+  const [verifying, setVerifying] = useState(false);
+  const disconnections = useRef(0);
+  const query = useCatalog(accountId, !catalogBlocked);
   const { refetch: refreshCatalog } = query;
   const desktop = useSyncExternalStore(subscribeToDesktop, desktopMatches);
   const subscribeToOnline = useCallback((notify: () => void) => onlineManager.subscribe((connected) => {
-    // Restart the catalog read before reopening the inspector after a reconnect.
-    if (connected) void refreshCatalog({ cancelRefetch: false });
+    if (!connected) {
+      disconnections.current++;
+      // A reconnect must not reuse a response started before the disconnect, even on the first read.
+      void client.cancelQueries({ queryKey: catalogQueryKey(accountId), exact: true });
+      void client.cancelQueries({ queryKey: sharedListingQueryKey(accountId) });
+      setListingBlock(stopListingRetry);
+    } else if (!catalogBlocked) {
+      // Start the new catalog read before reopening the inspector.
+      void refreshCatalog({ cancelRefetch: false });
+    }
     notify();
-  }), [refreshCatalog]);
+  }), [accountId, client, catalogBlocked, refreshCatalog]);
   const online = useSyncExternalStore(subscribeToOnline, isOnline);
   const [search, setSearch] = useState('');
   const [selected, setSelected] = useState<string | null>();
@@ -138,10 +165,9 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
   const headingRef = useRef<HTMLHeadingElement>(null);
   const rowRef = useRef<HTMLButtonElement>(null);
   const setupTriggerRef = useRef<HTMLButtonElement>(null);
-  const focusResultsAfterRefresh = useRef(false);
   const offline = !online || accountPaused || query.isPaused;
-  const refreshing = query.isFetching || checkingAccount;
-  const data = !offline && !refreshing && query.isSuccess && query.isFetchedAfterMount ? query.data : undefined;
+  const refreshing = query.isFetching || checkingAccount || verifying;
+  const data = !offline && !refreshing && !catalogBlocked && query.isSuccess && query.isFetchedAfterMount ? query.data : undefined;
   const entries = data ? catalogEntries(data) : [];
   const terms = search.normalize().toLocaleLowerCase(locale).trim().split(/\s+/).filter(Boolean);
   const matches = entries.filter(({ name, spaceName }) => {
@@ -152,11 +178,20 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
     ? matches.find(({ kind }) => kind !== 'listing')
     : matches.find(({ key }) => key === selected);
   const showingMobileDetail = mobileOpen && selectedEntry?.key === selected;
-  const sharedEntry = selectedEntry?.kind === 'listing' && (desktop || showingMobileDetail) ? selectedEntry : undefined;
-  const listing = useSharedListing(accountId, sharedEntry, listingVisit, query.dataUpdatedAt);
+  const explicitRetry = !offline && !refreshing && listingBlock?.kind === 'retryable' && listingBlock.retrying ? listingBlock.entry : undefined;
+  const sharedEntry = selectedEntry?.kind === 'listing' && (desktop || showingMobileDetail) ? selectedEntry : explicitRetry;
+  const retryInspectorOpen = explicitRetry !== undefined;
+  const listing = useSharedListing({
+    accountId, entry: sharedEntry, visit: listingVisit, catalogUpdatedAt: query.dataUpdatedAt, refreshOnFocus: retryInspectorOpen,
+    onFailure: (failure, entry) => {
+      setListingBlock(failure === 'retryable' ? { kind: 'retryable', entry, retrying: false } : { kind: failure });
+    },
+  });
+  const { refetch: refreshListing } = listing;
   const checkingListing = listing.isFetching || listing.isPaused || !listing.isFetchedAfterMount;
-  const listingError = checkingListing ? null : listing.error;
-  const listingUnavailable = listingError instanceof ApiError && listingError.status === 404;
+  const blockedInspector = listingBlock?.kind === 'unavailable' || listingBlock?.kind === 'retryable';
+  const listingFailure = listingBlock?.kind === 'unavailable' ? 'unavailable'
+    : listingBlock?.kind === 'retryable' && !listingBlock.retrying ? 'retryable' : undefined;
   const setupEntry = setup?.loadedAt === query.dataUpdatedAt
     ? entries.find((entry) => entry.key === setup.key && entry.kind === 'setup')
     : undefined;
@@ -168,42 +203,78 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
     if (!desktop) focusNextFrame(headingRef);
   }
 
-  const refreshResults = useCallback(() => {
-    setSelected(null);
-    setMobileOpen(false);
-    focusResultsAfterRefresh.current = true;
-    void refreshCatalog();
-  }, [refreshCatalog]);
+  function retryListing() {
+    if (listingBlock?.kind !== 'retryable' || offline) return;
+    setListingVisit((visit) => visit + 1);
+    setListingBlock({ ...listingBlock, retrying: true });
+  }
+
+  const refresh = useCallback(async () => {
+    setSetup(undefined);
+    if (!catalogBlocked) {
+      if (accountPaused) void onRefreshAccount();
+      void refreshCatalog();
+      return;
+    }
+    if (offline || verifying) return;
+
+    focusResultsAfterRefreshRef.current = true;
+    setListingBlock(stopListingRetry);
+    const connection = disconnections.current;
+    const sameConnection = () => connection === disconnections.current && isOnline();
+    setVerifying(true);
+    try {
+      if (await onRefreshAccount() !== accountId || !sameConnection()) return;
+      const key = catalogQueryKey(accountId);
+      const previousReads = client.getQueryState(key)?.dataUpdateCount ?? 0;
+      const fresh = await refreshCatalog();
+      const reads = client.getQueryState(key)?.dataUpdateCount ?? 0;
+      if (fresh.isSuccess && reads > previousReads && sameConnection()) {
+        setSelected(null);
+        setMobileOpen(false);
+        setListingBlock(undefined);
+      } else if (isAuthFailure(fresh.error) && sameConnection()) {
+        setListingBlock({ kind: 'auth' });
+      }
+    } finally {
+      setVerifying(false);
+    }
+  }, [accountId, accountPaused, catalogBlocked, client, focusResultsAfterRefreshRef, offline, onRefreshAccount, refreshCatalog, verifying]);
 
   const backToResults = useCallback(() => {
-    if (listingUnavailable) {
-      refreshResults();
+    if (catalogBlocked) {
+      void refresh();
       return;
     }
     setMobileOpen(false);
     focusNextFrame(rowRef.current?.isConnected ? rowRef : searchRef);
-  }, [listingUnavailable, refreshResults]);
+  }, [catalogBlocked, refresh]);
 
   useEffect(() => {
-    if (data && focusResultsAfterRefresh.current) {
-      focusResultsAfterRefresh.current = false;
+    if (data && focusResultsAfterRefreshRef.current) {
+      focusResultsAfterRefreshRef.current = false;
       focusNextFrame(searchRef);
     }
-  }, [data]);
+  }, [data, focusResultsAfterRefreshRef]);
+
+  useEffect(() => {
+    if (listingFailure && !offline && !refreshing) focusNextFrame(headingRef);
+  }, [listingFailure, offline, refreshing]);
 
   const showingSharedListing = sharedEntry !== undefined;
   useEffect(() => {
     if (!showingSharedListing) return;
     // React Query handles a tab becoming visible. The window can also regain focus while it stays visible.
     function onFocus() {
-      void refreshCatalog({ cancelRefetch: false });
+      if (retryInspectorOpen) void refreshListing({ cancelRefetch: false });
+      else void refreshCatalog({ cancelRefetch: false });
     }
     window.addEventListener('focus', onFocus);
     return () => window.removeEventListener('focus', onFocus);
-  }, [showingSharedListing, refreshCatalog]);
+  }, [showingSharedListing, retryInspectorOpen, refreshListing, refreshCatalog]);
 
   useEffect(() => {
-    if (!data || setupEntry) return;
+    if ((!data && !blockedInspector) || offline || refreshing || setupEntry) return;
 
     function onKey(event: KeyboardEvent) {
       if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
@@ -212,7 +283,7 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
       if (event.key === 'Escape') {
         if (target === searchRef.current) {
           setSearch('');
-        } else if (showingMobileDetail && !desktop) {
+        } else if (blockedInspector || (showingMobileDetail && !desktop)) {
           backToResults();
         }
         return;
@@ -221,31 +292,26 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
         && (target.isContentEditable || target.closest('input, textarea, select')))) return;
 
       event.preventDefault();
-      if (!desktop) {
-        if (listingUnavailable) {
-          refreshResults();
-          return;
-        }
-        setMobileOpen(false);
+      if (blockedInspector) {
+        void refresh();
+        return;
       }
+      if (!desktop) setMobileOpen(false);
       focusNextFrame(searchRef);
     }
 
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [data, setupEntry, showingMobileDetail, desktop, backToResults, listingUnavailable, refreshResults]);
+  }, [data, blockedInspector, offline, refreshing, setupEntry, showingMobileDetail, desktop, backToResults, refresh]);
 
   return (
     <>
-      <CatalogHeader refreshing={refreshing && !offline} onRefresh={() => {
-        setSetup(undefined);
-        if (accountPaused) onRefreshAccount();
-        void refreshCatalog();
-      }} />
-      {offline ? <CatalogOffline /> : refreshing || (!data && !query.error) ? <CatalogLoading refreshing={query.isFetchedAfterMount} /> : (
-        query.error ? <CatalogLoadError error={query.error} /> : data && (
-          <div className={COLUMN_LAYOUT}>
-            <section aria-label={t.results} className={cn('min-w-0 space-y-4', showingMobileDetail && 'hidden min-[1024px]:block')}>
+      <CatalogHeader refreshing={refreshing && !offline} onRefresh={() => { void refresh(); }} />
+      {offline ? <CatalogOffline /> : refreshing || (!data && !query.error && !catalogBlocked) ? <CatalogLoading refreshing={query.isFetchedAfterMount} /> : (
+        listingBlock?.kind === 'auth' ? <CatalogLoadError listingAuthFailed /> :
+        (data || blockedInspector) ? (
+          <div className={blockedInspector ? 'max-w-xl' : COLUMN_LAYOUT}>
+            {data && <section aria-label={t.results} className={cn('min-w-0 space-y-4', showingMobileDetail && 'hidden min-[1024px]:block')}>
               <div className="relative">
                 <Search aria-hidden="true" className="pointer-events-none absolute top-1/2 left-3.5 size-4 -translate-y-1/2 text-muted-foreground" />
                 <input
@@ -283,11 +349,11 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
                 </>
               )}
               {data.shared.status === 'signIn' && <SharedCatalogSignIn />}
-            </section>
-            {sharedEntry ? (
-              <CatalogSharedInspector mobileOpen={showingMobileDetail} headingRef={headingRef} onBack={backToResults}
-                data={!checkingListing && listing.isSuccess ? listing.data : undefined} error={listingError}
-                onRetry={() => void listing.refetch()} onRefreshResults={refreshResults} />
+            </section>}
+            {sharedEntry || blockedInspector ? (
+              <CatalogSharedInspector mobileOpen={showingMobileDetail || blockedInspector} headingRef={headingRef} onBack={backToResults}
+                data={!checkingListing && listing.isSuccess ? listing.data : undefined} failure={listingFailure}
+                onRetry={retryListing} onRefreshResults={blockedInspector ? backToResults : undefined} />
             ) : selectedEntry && selectedEntry.kind !== 'listing' ? (
               <CatalogInspector entry={selectedEntry} mobileOpen={showingMobileDetail}
                 headingRef={headingRef} onBack={backToResults}
@@ -297,7 +363,7 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
                 }} />
             ) : <CatalogInspectorPlaceholder />}
           </div>
-        )
+        ) : <CatalogLoadError error={query.error} />
       )}
       {setupEntry?.kind === 'setup' && (
         <CatalogSetupDialog entry={setupEntry} onClose={() => setSetup(undefined)} onCloseAutoFocus={(event) => {

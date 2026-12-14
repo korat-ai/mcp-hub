@@ -7,7 +7,6 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { formatMessage, useMessages } from '@/i18n';
 import { catalogMessages } from '@/i18n/catalog';
-import { ApiError } from '@/lib/api';
 import { spaceMcpEndpoint } from '@/lib/spaceMcpEndpoint';
 import { formatTimestamp } from '@/lib/time';
 import { cn } from '@/lib/utils';
@@ -131,15 +130,13 @@ export function CatalogInspector({ entry, mobileOpen, headingRef, onBack, onSetu
   );
 }
 
-export function CatalogSharedInspector({ mobileOpen, headingRef, onBack, data, error, onRetry, onRefreshResults }: InspectorNavigation & {
+export function CatalogSharedInspector({ mobileOpen, headingRef, onBack, data, failure, onRetry, onRefreshResults }: InspectorNavigation & {
   data: SharedServiceListing | undefined;
-  error: Error | null;
+  failure?: 'unavailable' | 'retryable';
   onRetry: () => void;
-  onRefreshResults: () => void;
+  onRefreshResults?: () => void;
 }) {
   const t = useMessages(catalogMessages);
-  const status = error instanceof ApiError ? error.status : undefined;
-  const signIn = status === 401 || status === 403;
   const isLocal = data?.mode === 'localProfile';
   const Icon = isLocal ? LaptopMinimal : Globe2;
 
@@ -173,24 +170,21 @@ export function CatalogSharedInspector({ mobileOpen, headingRef, onBack, data, e
             <p className="text-sm text-muted-foreground">{isLocal ? t.listingLocalMode : t.listingRemoteMode}</p>
             <p className="text-sm text-muted-foreground">{t.listingDescription}</p>
           </>
-        ) : error ? (
-          <div className="space-y-3">
-            <p role="alert" className="text-sm">
-              {status === 404 ? t.listingUnavailable : signIn ? t.listingAuthRequired : t.listingFailed}
-            </p>
-            {signIn ? (
-              <Button asChild variant="outline" className="min-h-11">
-                <a href="/signin/korat?returnUrl=%2Fapp%2Fcatalog">{t.continueSso}</a>
-              </Button>
-            ) : status === 404 ? (
+        ) : failure ? (
+          <p role="alert" className="text-sm">{failure === 'unavailable' ? t.listingUnavailable : t.listingFailed}</p>
+        ) : <p role="status" className="text-sm text-muted-foreground">{t.listingChecking}</p>}
+        {(failure === 'retryable' || onRefreshResults) && (
+          <div className="flex flex-wrap gap-3">
+            {failure === 'retryable' && (
+              <Button type="button" variant="outline" className="min-h-11" onClick={onRetry}>{t.listingRetry}</Button>
+            )}
+            {onRefreshResults && (
               <Button type="button" variant="outline" className="min-h-11 h-auto whitespace-normal" onClick={onRefreshResults}>
                 {t.backToRefreshedResults}
               </Button>
-            ) : (
-              <Button type="button" variant="outline" className="min-h-11" onClick={onRetry}>{t.listingRetry}</Button>
             )}
           </div>
-        ) : <p role="status" className="text-sm text-muted-foreground">{t.listingChecking}</p>}
+        )}
       </div>
     </InspectorFrame>
   );

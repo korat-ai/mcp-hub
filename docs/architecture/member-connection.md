@@ -41,6 +41,15 @@ Return 404 for a missing or ineligible listing. Check the response account,
 selected ID and request lifetime before display. Drop late or invalid data,
 clear stale details on logout, offline or interrupted refresh and refresh
 results after withdrawal or replacement. Never select a namesake automatically.
+
+A missing listing can also mean the browser is now signed in as a different
+recipient. On any selection failure, withhold the old results and owned setup
+actions, including keyboard and mobile paths. For a transient error, allow
+retry of that exact ID. For an expired or mismatched identity, offer a fresh
+account check or organization sign-in. Discard interrupted reads, including
+the first load. Never let an older response replace the catalog fetched
+after reconnect.
+
 Explain the approved execution mode in the chosen language. Preserve search
 and keyboard focus on return. Suppress setup, **Connect** and **Request access**
 for shared rows. The read creates no client, consent, request or grant.

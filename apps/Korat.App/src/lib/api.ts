@@ -200,7 +200,7 @@ export const api = {
       .map(normalizeConsumerId<SessionDto>),
   },
   auth: {
-    me: () => request<ProfileResponse>('/api/auth/me').then(normalizeProfile),
+    me: () => request<ProfileResponse>('/api/auth/me', { cache: 'no-store' }).then(normalizeProfile),
     updateMe: (body: { displayName: string }) =>
       request<ProfileResponse>('/api/auth/me', { method: 'PUT', json: body }).then(normalizeProfile),
     sessions: {

@@ -71,6 +71,10 @@ function deferred() {
   return { promise, resolve };
 }
 
+function productionQueryClient() {
+  return new QueryClient({ defaultOptions: { queries: { refetchOnWindowFocus: true, retry: 1, staleTime: 4000 } } });
+}
+
 function renderCatalog({
   account = () => owner, initialEntry = '/app/catalog', mobile = false,
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
@@ -340,23 +344,266 @@ describe('MCP Catalog', () => {
       expect(await details().findByRole('alert')).toHaveTextContent('Could not verify the shared listing.');
       expect(screen.queryByText(organizationName)).toBeNull();
       expect(screen.queryByText(endpoint)).toBeNull();
+      expect(screen.queryByRole('region', { name: 'Catalog results' })).toBeNull();
       await user.click(details().getByRole('button', { name: 'Try again' }));
       expect(await details().findByText(organizationName)).toBeVisible();
+      expect(screen.queryByRole('region', { name: 'Catalog results' })).toBeNull();
       expect(attempts).toBe(2);
     },
   );
 
-  it.each(['different account', 'expired SSO'] as const)('offers organization sign-in after %s and keeps the response private', async (problem) => {
-    server.use(http.get(path, () => HttpResponse.json(fullCatalog())), http.get(listingPath(sameId), () => (
-      problem === 'expired SSO' ? new HttpResponse('private SSO message', { status: 401 }) : HttpResponse.json(listing(sameId, { accountId: colleague }))
-    )));
+  it.each([
+    { kind: 'HTTP failure', response: () => new HttpResponse('private upstream failure', { status: 503 }) },
+    { kind: 'network failure', response: () => HttpResponse.error() },
+    { kind: 'empty response', response: () => new HttpResponse(null, { status: 204 }) },
+    { kind: 'broken JSON', response: () => new HttpResponse('{broken', { headers: { 'Content-Type': 'application/json' } }) },
+  ])('offers a retry and keeps previous results private after $kind', async ({ response }) => {
+    server.use(http.get(path, () => HttpResponse.json(fullCatalog())), http.get(listingPath(sameId), response));
     const { user } = renderCatalog();
     await user.click(await sharedRow());
-    const signIn = await details().findByRole('link', { name: 'Continue with SSO' });
+    expect(await details().findByRole('alert')).toHaveTextContent('Could not verify the shared listing.');
+    expect(details().getByRole('button', { name: 'Try again' })).toBeVisible();
+    expect(details().getByRole('button', { name: 'Back to refreshed results' })).toBeVisible();
+    expect(screen.queryByRole('region', { name: 'Catalog results' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Release Rollback.*Space setup/ })).toBeNull();
+    expect(screen.queryByText('private upstream failure')).toBeNull();
+  });
+
+  it.each([
+    { mobile: false, returnAction: 'Back to refreshed results' },
+    { mobile: true, returnAction: 'Escape' },
+  ])('keeps results hidden through a retry and reloads on $returnAction', async ({ mobile, returnAction }) => {
+    const pending = deferred();
+    let catalogReads = 0;
+    let accountReads = 0;
+    let listingReads = 0;
+    let retrySignal: AbortSignal | undefined;
+    server.use(http.get(path, () => {
+      if (++catalogReads === 1) return HttpResponse.json(fullCatalog());
+      const fresh = emptyCatalog();
+      fresh.owned.services = [{ id: otherId, name: 'Fresh Rollback', mode: 'http', action: 'setup' }];
+      return HttpResponse.json(fresh);
+    }), http.get(listingPath(sameId), async ({ request }) => {
+      if (++listingReads === 1) return new HttpResponse(null, { status: 503 });
+      retrySignal = request.signal;
+      await pending.promise;
+      return HttpResponse.json(listing());
+    }));
+    const { user } = renderCatalog({ mobile, account: () => { accountReads++; return owner; }, client: productionQueryClient() });
+    await user.type(await screen.findByRole('searchbox', { name: 'Search services' }), 'Rollback');
+    await user.click(await sharedRow());
+    expect(await details().findByRole('alert')).toHaveTextContent('Could not verify the shared listing.');
+    await user.click(details().getByRole('button', { name: 'Try again' }));
+    try {
+      await waitFor(() => expect(retrySignal).toBeDefined());
+      expect(await details().findByText('Checking the shared listing…')).toBeVisible();
+      expect(screen.queryByRole('region', { name: 'Catalog results' })).toBeNull();
+      expect(catalogReads).toBe(1);
+      expect(accountReads).toBe(1);
+      if (returnAction === 'Escape') {
+        await user.keyboard('{Escape}');
+        await waitFor(() => expect(retrySignal?.aborted).toBe(true));
+      } else {
+        pending.resolve();
+        expect(await details().findByText(organizationName)).toBeVisible();
+        expect(screen.queryByRole('region', { name: 'Catalog results' })).toBeNull();
+        await user.click(details().getByRole('button', { name: returnAction }));
+      }
+      expect(await screen.findByRole('button', { name: /Fresh Rollback/ })).toBeVisible();
+    } finally {
+      pending.resolve();
+    }
+    const search = screen.getByRole('searchbox', { name: 'Search services' });
+    expect(search).toHaveValue('Rollback');
+    await waitFor(() => expect(search).toHaveFocus());
+    expect(screen.queryByText(organizationName)).toBeNull();
+    expect(screen.queryByRole('button', { name: /Release Rollback/ })).toBeNull();
+    expect(catalogReads).toBe(2);
+    expect(accountReads).toBe(2);
+    expect(listingReads).toBe(2);
+  });
+
+  it.each(['window focus', 'tab visibility'] as const)('rechecks a successful retry on %s without reopening the old catalog', async (event) => {
+    const recheck = deferred();
+    let reads = 0;
+    server.use(http.get(path, () => HttpResponse.json(fullCatalog())), http.get(listingPath(sameId), async () => {
+      if (++reads === 1) return new HttpResponse(null, { status: 503 });
+      if (reads === 2) return HttpResponse.json(listing());
+      await recheck.promise;
+      return new HttpResponse(null, { status: event === 'window focus' ? 404 : 401 });
+    }));
+    const { user } = renderCatalog({ client: productionQueryClient() });
+    await user.click(await sharedRow());
+    await user.click(await details().findByRole('button', { name: 'Try again' }));
+    expect(await details().findByText(organizationName)).toBeVisible();
+    try {
+      if (event === 'window focus') {
+        act(() => window.dispatchEvent(new Event('focus')));
+      } else {
+        act(() => focusManager.setFocused(false));
+        act(() => focusManager.setFocused(true));
+      }
+      await waitFor(() => expect(reads).toBe(3));
+      expect(await details().findByText('Checking the shared listing…')).toBeVisible();
+      expect(screen.queryByText(organizationName)).toBeNull();
+      expect(screen.queryByRole('region', { name: 'Catalog results' })).toBeNull();
+    } finally {
+      recheck.resolve();
+    }
+    if (event === 'window focus') {
+      expect(await details().findByRole('alert')).toHaveTextContent('This shared listing is no longer available.');
+    } else {
+      expect(await screen.findByRole('link', { name: 'Continue with SSO' })).toBeVisible();
+    }
+    expect(screen.queryByRole('region', { name: 'Catalog results' })).toBeNull();
+    expect(screen.queryByText(organizationName)).toBeNull();
+  });
+
+  it.each(['different account', 401, 403] as const)('hides the whole catalog and offers organization sign-in after %s', async (problem) => {
+    let catalogReads = 0;
+    let listingReads = 0;
+    server.use(http.get(path, () => {
+      catalogReads++;
+      return HttpResponse.json(fullCatalog());
+    }), http.get(listingPath(sameId), () => {
+      listingReads++;
+      return typeof problem === 'number'
+        ? new HttpResponse('private SSO message', { status: problem })
+        : HttpResponse.json(listing(sameId, { accountId: colleague }));
+    }));
+    const { user, history } = renderCatalog({ client: productionQueryClient() });
+    await user.click(await sharedRow());
+    const signIn = await screen.findByRole('link', { name: 'Continue with SSO' });
     expect(signIn).toHaveAttribute('href', '/signin/korat?returnUrl=%2Fapp%2Fcatalog');
     expect(screen.queryByText(organizationName)).toBeNull();
     expect(screen.queryByText('private SSO message')).toBeNull();
-    expect(details().queryByRole('button', { name: 'Space connection instructions' })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Catalog results' })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Service details' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Release Rollback.*Space setup/ })).toBeNull();
+    expect(screen.queryByText(endpoint)).toBeNull();
+    expect(history.location.href).toBe('/app/catalog');
+
+    act(() => focusManager.setFocused(false));
+    act(() => focusManager.setFocused(true));
+    act(() => onlineManager.setOnline(false));
+    expect(await screen.findByRole('alert')).toHaveTextContent('You are offline.');
+    act(() => onlineManager.setOnline(true));
+    expect(await screen.findByRole('link', { name: 'Continue with SSO' })).toBeVisible();
+    expect(screen.queryByRole('region', { name: 'Catalog results' })).toBeNull();
+    expect(catalogReads).toBe(1);
+    expect(listingReads).toBe(1);
+  });
+
+  it('unlocks the catalog only after an explicit fresh account read followed by a fresh catalog read', async () => {
+    const accountRead = deferred();
+    const catalogRead = deferred();
+    let catalogReads = 0;
+    let listingReads = 0;
+    let accountReads = 0;
+    server.use(http.get(path, async () => {
+      if (++catalogReads === 1) return HttpResponse.json(fullCatalog());
+      await catalogRead.promise;
+      const recovered = emptyCatalog();
+      recovered.owned.services = [{ id: sameId, name: 'Verified personal service', mode: 'http', action: 'setup' }];
+      return HttpResponse.json(recovered);
+    }), http.get(listingPath(sameId), () => {
+      listingReads++;
+      return new HttpResponse(null, { status: 401 });
+    }));
+    const { user } = renderCatalog({ client: productionQueryClient() });
+    await user.click(await sharedRow());
+    expect(await screen.findByRole('link', { name: 'Continue with SSO' })).toBeVisible();
+    server.use(http.get('/api/auth/me', async ({ request }) => {
+      expect(request.cache).toBe('no-store');
+      accountReads++;
+      await accountRead.promise;
+      return HttpResponse.json({ userId: owner, displayName: 'Verified User', primaryEmail: 'verified@example.test' });
+    }));
+    const refresh = screen.getByRole('button', { name: 'Refresh catalog' });
+    try {
+      await user.click(refresh);
+      await waitFor(() => expect(accountReads).toBe(1));
+      expect(refresh).toBeDisabled();
+      expect(catalogReads).toBe(1);
+      expect(screen.queryByRole('region', { name: 'Catalog results' })).toBeNull();
+      accountRead.resolve();
+      await waitFor(() => expect(catalogReads).toBe(2));
+      expect(screen.queryByRole('region', { name: 'Catalog results' })).toBeNull();
+    } finally {
+      accountRead.resolve();
+      catalogRead.resolve();
+    }
+    expect(await screen.findByRole('button', { name: /Verified personal service/ })).toBeVisible();
+    expect(screen.queryByRole('button', { name: /Release Rollback/ })).toBeNull();
+    expect(listingReads).toBe(1);
+  });
+
+  it('keeps the authorization block when its explicit recovery read is interrupted', async () => {
+    const interrupted = deferred();
+    let reads = 0;
+    let signal: AbortSignal | undefined;
+    server.use(http.get(path, async ({ request }) => {
+      const read = ++reads;
+      if (read === 2) {
+        signal = request.signal;
+        await interrupted.promise;
+      }
+      return HttpResponse.json(read <= 2 ? fullCatalog() : emptyCatalog());
+    }), http.get(listingPath(sameId), () => new HttpResponse(null, { status: 403 })));
+
+    const { user } = renderCatalog({ client: productionQueryClient() });
+    await user.click(await sharedRow());
+    expect(await screen.findByRole('link', { name: 'Continue with SSO' })).toBeVisible();
+    await user.click(screen.getByRole('button', { name: 'Refresh catalog' }));
+    try {
+      await waitFor(() => expect(signal).toBeDefined());
+      act(() => onlineManager.setOnline(false));
+      expect(await screen.findByRole('alert')).toHaveTextContent('You are offline.');
+      expect(signal?.aborted).toBe(true);
+      act(() => onlineManager.setOnline(true));
+      expect(await screen.findByRole('link', { name: 'Continue with SSO' })).toBeVisible();
+      expect(reads).toBe(2);
+      expect(screen.queryByRole('region', { name: 'Catalog results' })).toBeNull();
+    } finally {
+      interrupted.resolve();
+    }
+    await user.click(screen.getByRole('button', { name: 'Refresh catalog' }));
+    expect(await screen.findByText('No services available yet')).toBeVisible();
+    expect(reads).toBe(3);
+  });
+
+  it.each(['initial load', 'refresh'] as const)('cancels a catalog request interrupted during %s and ignores its eventual response', async (phase) => {
+    const held = deferred();
+    const firstRequest = phase === 'initial load' ? 1 : 2;
+    let reads = 0;
+    let heldSignal: AbortSignal | undefined;
+    server.use(http.get(path, async ({ request }) => {
+      const read = ++reads;
+      if (read === firstRequest) {
+        heldSignal = request.signal;
+        await held.promise;
+      }
+      return HttpResponse.json(read <= firstRequest ? fullCatalog() : emptyCatalog());
+    }));
+    const { user } = renderCatalog({ client: productionQueryClient() });
+    if (phase === 'refresh') {
+      await sharedRow();
+      await user.click(screen.getByRole('button', { name: 'Refresh catalog' }));
+    }
+    try {
+      await waitFor(() => expect(heldSignal).toBeDefined());
+      act(() => onlineManager.setOnline(false));
+      expect(await screen.findByRole('alert')).toHaveTextContent('You are offline.');
+      expect(heldSignal?.aborted).toBe(true);
+      expect(screen.queryByRole('region', { name: 'Catalog results' })).toBeNull();
+      act(() => onlineManager.setOnline(true));
+      expect(await screen.findByText('No services available yet')).toBeVisible();
+      expect(reads).toBe(firstRequest + 1);
+    } finally {
+      held.resolve();
+    }
+    expect(screen.queryByRole('button', { name: /Release Rollback.*Space setup/ })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Shared with you' })).toBeNull();
   });
 
   it.each(['account switch', 'sign-out'] as const)('discards a pending refresh on %s even for a publication ID visible to the next account', async (event) => {
@@ -403,7 +650,11 @@ describe('MCP Catalog', () => {
     expect(screen.queryByText('Old account’s late organization')).toBeNull();
   });
 
-  it.each(['button', 'Escape'] as const)('returns to refreshed mobile results after a 404 via %s without opening an owned namesake', async (action) => {
+  it.each([
+    { mobile: true, action: 'Escape' },
+    { mobile: true, action: 'Back to results' },
+    { mobile: false, action: 'Back to refreshed results' },
+  ])('blocks stale results after a 404 and returns via $action', async ({ mobile, action }) => {
     let withdrawn = false;
     const requests: string[] = [];
     server.use(http.get(path, () => {
@@ -416,16 +667,18 @@ describe('MCP Catalog', () => {
       withdrawn = true;
       return new HttpResponse('private missing publication detail', { status: 404 });
     }));
-    const { user } = renderCatalog({ mobile: true });
+    const { user } = renderCatalog({ mobile });
     await user.type(await screen.findByRole('searchbox', { name: 'Search services' }), 'Rollback');
     await user.click(await sharedRow());
     expect(await details().findByRole('alert')).toHaveTextContent('This shared listing is no longer available.');
     expect(screen.queryByText('private missing publication detail')).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Catalog results' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Release Rollback.*Space setup/ })).toBeNull();
     if (action === 'Escape') {
       await waitFor(() => expect(details().getByRole('heading', { name: 'Service details' })).toHaveFocus());
       await user.keyboard('{Escape}');
     } else {
-      await user.click(details().getByRole('button', { name: 'Back to refreshed results' }));
+      await user.click(details().getByRole('button', { name: action }));
     }
     expect(await screen.findByText('1 service found')).toBeVisible();
     const search = screen.getByRole('searchbox', { name: 'Search services' });
@@ -434,6 +687,52 @@ describe('MCP Catalog', () => {
     expect(screen.getByRole('button', { name: /Release Rollback.*Space setup/ })).toHaveAttribute('aria-pressed', 'false');
     expect(screen.queryByRole('region', { name: 'Service details' })).toBeNull();
     expect(requests).toEqual([path, listingPath(sameId), path]);
+  });
+
+  it('reloads for a newly signed-in nonrecipient when a formerly visible shared listing returns 404', async () => {
+    let account = owner;
+    const catalogAccounts: string[] = [];
+    server.use(http.get(path, () => {
+      catalogAccounts.push(account);
+      if (account === owner) return HttpResponse.json(fullCatalog());
+      const next = emptyCatalog(colleague);
+      next.owned.services = [{ id: otherId, name: 'Colleague’s own service', mode: 'http', action: 'setup' }];
+      return HttpResponse.json(next);
+    }), http.get(listingPath(sameId), () => account === owner
+      ? HttpResponse.json(listing()) : new HttpResponse(null, { status: 404 })));
+
+    const { user } = renderCatalog({ account: () => account, client: productionQueryClient() });
+    await user.type(await screen.findByRole('searchbox', { name: 'Search services' }), 'Rollback');
+    const row = await sharedRow();
+    account = colleague;
+    await user.click(row);
+    expect(await details().findByRole('alert')).toHaveTextContent('This shared listing is no longer available.');
+    expect(screen.queryByRole('region', { name: 'Catalog results' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Release Rollback.*Space setup/ })).toBeNull();
+    await user.click(details().getByRole('button', { name: 'Back to refreshed results' }));
+    expect(await screen.findByRole('button', { name: /Colleague’s own service/ })).toBeVisible();
+    const search = screen.getByRole('searchbox', { name: 'Search services' });
+    expect(search).toHaveValue('');
+    await waitFor(() => expect(search).toHaveFocus());
+    expect(screen.queryByRole('button', { name: /Release Rollback/ })).toBeNull();
+    expect(screen.queryByText(endpoint)).toBeNull();
+    expect(catalogAccounts).toEqual([owner, colleague]);
+  });
+
+  it('keeps results blocked when returning from a 404 yields a catalog for a different account', async () => {
+    let catalogReads = 0;
+    server.use(http.get(path, () => HttpResponse.json(++catalogReads === 1
+      ? fullCatalog() : { ...fullCatalog(), accountId: colleague })),
+    http.get(listingPath(sameId), () => new HttpResponse(null, { status: 404 })));
+    const { user } = renderCatalog({ client: productionQueryClient() });
+    await user.click(await sharedRow());
+    expect(await details().findByRole('alert')).toHaveTextContent('This shared listing is no longer available.');
+    await user.click(details().getByRole('button', { name: 'Back to refreshed results' }));
+    expect(await screen.findByRole('link', { name: 'Continue with SSO' })).toBeVisible();
+    expect(screen.queryByRole('region', { name: 'Catalog results' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Release Rollback/ })).toBeNull();
+    expect(screen.queryByText(endpoint)).toBeNull();
+    expect(catalogReads).toBe(2);
   });
 
   it.each(['disabled', 'signIn'] as const)('does not use shared entries while sharing is %s', async (status) => {

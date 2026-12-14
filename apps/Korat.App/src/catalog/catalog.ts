@@ -18,6 +18,11 @@ export type CatalogEntry = CatalogEntryBase & (
 );
 
 export type SharedCatalogEntry = Extract<CatalogEntry, { kind: 'listing' }>;
+export type ListingFailure = 'auth' | 'unavailable' | 'retryable';
+
+export function isAuthFailure(error: unknown): boolean {
+  return error instanceof ApiError && (error.status === 401 || error.status === 403);
+}
 
 const hasText = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0;
 const isGuid = (value: unknown): value is string => typeof value === 'string'
@@ -34,36 +39,56 @@ function isUtcTimestamp(value: unknown): value is string {
   return Number.isFinite(date.getTime()) && date.toISOString().startsWith(value.slice(0, 19));
 }
 
-export function useSharedListing(accountId: string, entry: SharedCatalogEntry | undefined, visit: number, catalogUpdatedAt: number) {
+export const sharedListingQueryKey = (accountId: string) => ['shared-service-listing', accountId] as const;
+
+export function useSharedListing({ accountId, entry, visit, catalogUpdatedAt, refreshOnFocus, onFailure }: {
+  accountId: string;
+  entry: SharedCatalogEntry | undefined;
+  visit: number;
+  catalogUpdatedAt: number;
+  refreshOnFocus: boolean;
+  onFailure: (failure: ListingFailure, entry: SharedCatalogEntry) => void;
+}) {
   const instance = useId();
   return useQuery({
-    queryKey: ['shared-service-listing', accountId, entry?.id, entry?.sharedMode, instance, visit, catalogUpdatedAt],
+    queryKey: [...sharedListingQueryKey(accountId), entry?.id, entry?.sharedMode, instance, visit, catalogUpdatedAt],
     enabled: Boolean(entry),
     queryFn: async ({ signal }) => {
-      if (!entry || !isGuid(entry.id)) throw new Error('Invalid service publication ID');
-      const data = await api.organizationSharing.services.listing(entry.id, signal);
-      if (typeof data?.accountId !== 'string' || normalizeAccountId(data.accountId) !== accountId) {
-        throw new ApiError(401, 'Account changed');
+      if (!entry) throw new Error('No service publication selected');
+      try {
+        if (!isGuid(entry.id)) throw new Error('Invalid service publication ID');
+        const data = await api.organizationSharing.services.listing(entry.id, signal);
+        const actualAccountId = typeof data?.accountId === 'string' ? normalizeAccountId(data.accountId) : undefined;
+        if (!actualAccountId) throw new Error('Invalid service listing account');
+        if (actualAccountId !== accountId) throw new ApiError(401, 'Account changed');
+        if (Object.keys(data).length !== 8 || data.id !== entry.id || data.mode !== entry.sharedMode
+          || !hasText(data.name) || !hasText(data.spaceName) || !hasText(data.organizationName)
+          || !isGuid(data.revision) || !isUtcTimestamp(data.approvedAt)) {
+          throw new Error('Invalid service listing');
+        }
+        return data;
+      } catch (error) {
+        if (!signal.aborted) {
+          const unavailable = error instanceof ApiError && error.status === 404;
+          onFailure(isAuthFailure(error) ? 'auth' : unavailable ? 'unavailable' : 'retryable', entry);
+        }
+        throw error;
       }
-      if (Object.keys(data).length !== 8 || data.id !== entry.id || data.mode !== entry.sharedMode
-        || !hasText(data.name) || !hasText(data.spaceName) || !hasText(data.organizationName)
-        || !isGuid(data.revision) || !isUtcTimestamp(data.approvedAt)) {
-        throw new Error('Invalid service listing');
-      }
-      return data;
     },
     retry: false,
     staleTime: 0,
     gcTime: 0,
-    // The catalog refresh hides the inspector and verifies that the same row still exists first.
-    refetchOnWindowFocus: false,
+    // Normally the catalog refresh verifies the row first. A retry only reopens that exact listing.
+    refetchOnWindowFocus: refreshOnFocus ? 'always' : false,
     refetchOnReconnect: false,
   });
 }
 
-export function useCatalog(accountId: string) {
+export const catalogQueryKey = (accountId: string) => ['catalog', accountId] as const;
+
+export function useCatalog(accountId: string, refreshOnFocus: boolean) {
   return useQuery({
-    queryKey: ['catalog', accountId],
+    queryKey: catalogQueryKey(accountId),
     queryFn: async ({ signal }) => {
       const data = await api.catalog.list(signal);
       if (typeof data?.accountId !== 'string' || normalizeAccountId(data.accountId) !== accountId) {
@@ -92,7 +117,7 @@ export function useCatalog(accountId: string) {
     staleTime: 0,
     gcTime: 0,
     refetchOnMount: 'always',
-    refetchOnWindowFocus: 'always',
+    refetchOnWindowFocus: refreshOnFocus ? 'always' : false,
     refetchOnReconnect: false,
   });
 }
