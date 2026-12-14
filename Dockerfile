@@ -5,11 +5,11 @@
 # :8080 and gRPC (h2c) on :8081, and the ingress in front terminates TLS for both.
 # Pin the exact SDK/runtime patch (not the floating 10.0 major.minor tag) so the image
 # build stays in lockstep with global.json. SDK and runtime use different version schemes:
-# the .NET 10 release metadata pairs SDK 10.0.402 with runtime 10.0.13.
+# the .NET 10 release metadata pairs SDK 10.0.405 with runtime 10.0.16.
 # NuGet audit does not cover assemblies supplied by the shared ASP.NET runtime, so update
 # this pin along with package references when applying security servicing releases.
-ARG DOTNET_SDK_VERSION=10.0.402
-ARG ASPNET_RUNTIME_VERSION=10.0.13
+ARG DOTNET_SDK_VERSION=10.0.405
+ARG ASPNET_RUNTIME_VERSION=10.0.16
 
 FROM mcr.microsoft.com/dotnet/sdk:${DOTNET_SDK_VERSION} AS build
 WORKDIR /src
