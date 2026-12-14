@@ -33,6 +33,8 @@ import { useEffect, useState } from 'react';
 import { useNavigate } from '@tanstack/react-router';
 import { useConfirmEmailChange } from '@/account/hooks';
 import { ApiError } from '@/lib/api';
+import { formatMessage, useMessages } from '@/i18n';
+import { securityMessages } from '@/i18n/security';
 
 // ---------------------------------------------------------------------------
 // Route definition
@@ -64,6 +66,7 @@ function VerifyEmailPage() {
  * `VerifyEmailPage` wrapper above).
  */
 export function VerifyEmailRoute({ token }: { token?: string }) {
+  const t = useMessages(securityMessages);
   const navigate = useNavigate();
   const confirm = useConfirmEmailChange();
   // Capture the initial token value with useState so that history.replaceState
@@ -71,6 +74,7 @@ export function VerifyEmailRoute({ token }: { token?: string }) {
   // token we POST. useState's lazy initializer only runs on the first render,
   // giving us a stable value for both render branching and the confirm effect.
   const [initialToken] = useState(token);
+  const { mutate } = confirm;
 
   // Strip the token from the URL immediately — before any subresource fires —
   // so the raw secret is never sent in a Referer header to analytics / fonts /
@@ -78,17 +82,20 @@ export function VerifyEmailRoute({ token }: { token?: string }) {
   useEffect(() => {
     if (typeof window !== 'undefined' && window.location.search.includes('token=')) {
       const cleanUrl = window.location.pathname + (window.location.hash ?? '');
-      window.history.replaceState(null, '', cleanUrl);
+      window.history.replaceState(window.history.state, '', cleanUrl);
     }
   }, []);
 
-  // Fire the confirmation request once on mount (idempotent — token is
-  // single-use on the server, so a double-submit returns 410).
+  // Wait for StrictMode's synchronous effect replay before starting the single-use request.
+  // The mutation observer must stay subscribed to receive the result.
   useEffect(() => {
     if (!initialToken) return;
-    confirm.mutate({ token: initialToken });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (!cancelled) mutate({ token: initialToken });
+    });
+    return () => { cancelled = true; };
+  }, [initialToken, mutate]);
 
   // Navigate away (replace history) after a successful confirm so the raw
   // ?token= is not retained in the browser history / Referer. replace=true
@@ -111,16 +118,15 @@ export function VerifyEmailRoute({ token }: { token?: string }) {
       <>
         {referrerMeta}
         <div className="max-w-md mx-auto py-12 text-center space-y-4">
-          <h2 className="text-xl font-semibold">Invalid verification link</h2>
+          <h2 className="text-xl font-semibold">{t.verifyInvalidTitle}</h2>
           <p className="text-muted-foreground text-sm">
-            This link is missing the verification token. Please click the link
-            directly from your email.
+            {t.verifyMissingToken}
           </p>
           <a
             href="/app/account/security"
             className="text-sm text-primary underline underline-offset-2"
           >
-            Request a new email change
+            {t.requestNewEmailChange}
           </a>
         </div>
       </>
@@ -133,7 +139,7 @@ export function VerifyEmailRoute({ token }: { token?: string }) {
       <>
         {referrerMeta}
         <div className="max-w-md mx-auto py-12 text-center space-y-4">
-          <p className="text-muted-foreground text-sm">Verifying your email…</p>
+          <p className="text-muted-foreground text-sm">{t.verifying}</p>
         </div>
       </>
     );
@@ -147,16 +153,15 @@ export function VerifyEmailRoute({ token }: { token?: string }) {
         {referrerMeta}
         <div className="max-w-md mx-auto py-12 text-center space-y-4">
           <div className="text-4xl" aria-hidden="true">✓</div>
-          <h2 className="text-xl font-semibold">Email verified and updated</h2>
+          <h2 className="text-xl font-semibold">{t.verifiedTitle}</h2>
           <p className="text-muted-foreground text-sm">
-            Your primary email has been successfully updated
-            {newEmail ? ` to ${newEmail}` : ''}.
+            {newEmail ? formatMessage(t.verifiedEmail, { email: newEmail }) : t.verified}
           </p>
           <a
             href="/app/account/profile"
             className="text-sm text-primary underline underline-offset-2"
           >
-            Go back to your account
+            {t.accountBack}
           </a>
         </div>
       </>
@@ -174,18 +179,16 @@ export function VerifyEmailRoute({ token }: { token?: string }) {
       <div className="max-w-md mx-auto py-12 text-center space-y-4">
         <div className="text-4xl" aria-hidden="true">✗</div>
         <h2 className="text-xl font-semibold">
-          {isExpiredOrUsed ? 'Link expired or already used' : 'Verification failed'}
+          {isExpiredOrUsed ? t.linkExpiredTitle : t.verifyFailedTitle}
         </h2>
         <p className="text-muted-foreground text-sm">
-          {isExpiredOrUsed
-            ? 'This link has expired or has already been used. Please request a new email change.'
-            : 'Something went wrong. Please try again or request a new email change.'}
+          {isExpiredOrUsed ? t.linkExpired : t.verifyFailed}
         </p>
         <a
           href="/app/account/security"
           className="text-sm text-primary underline underline-offset-2"
         >
-          Request a new email change
+          {t.requestNewEmailChange}
         </a>
       </div>
     </>

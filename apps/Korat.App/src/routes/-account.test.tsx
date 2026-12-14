@@ -249,7 +249,19 @@ describe('AccountSecurityRoute', () => {
 // ---------------------------------------------------------------------------
 
 describe('AccountCliRoute', () => {
-  it('renders CliTokensSection (CLI tokens heading)', async () => {
+  it('does not request tokens if the account cannot be verified', async () => {
+    vi.mocked(api.auth.me).mockRejectedValue(new ApiError(403, 'denied'));
+    const list = vi.mocked(api.cli.tokens.list);
+    list.mockClear();
+    render(<QCWrapper qc={makeQC()}><AccountCliRoute /></QCWrapper>);
+
+    expect(await screen.findByRole('alert')).toBeVisible();
+    expect(list).not.toHaveBeenCalled();
+    expect(screen.queryByText(/cli tokens/i)).not.toBeInTheDocument();
+  });
+
+  it('renders CliTokensSection after verifying the account', async () => {
+    vi.mocked(api.auth.me).mockResolvedValue(meData);
     (api.cli.tokens.list as ReturnType<typeof vi.fn>).mockResolvedValue([]);
 
     const qc = makeQC();
@@ -259,7 +271,7 @@ describe('AccountCliRoute', () => {
       </QCWrapper>,
     );
 
-    expect(screen.getByText(/cli tokens/i)).toBeInTheDocument();
+    expect(await screen.findByText(/cli tokens/i)).toBeInTheDocument();
   });
 });
 

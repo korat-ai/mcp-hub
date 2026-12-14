@@ -1,5 +1,7 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { api, ApiError } from '@/lib/api';
+import { api } from '@/lib/api';
+import { getLocale } from '@/i18n';
+import { serversMessages } from '@/i18n/servers';
 import { queryKeys } from '@/lib/queryKeys';
 import { toastReceipt } from '@/lib/toast';
 
@@ -23,13 +25,14 @@ export function useReconnectServer() {
         window.location.href = connect.authorizeUrl;
         return;
       }
-      toastReceipt('bad', 'reconnect failed', connect.error ?? 'unknown error');
+      const t = serversMessages[getLocale()];
+      toastReceipt('bad', t.reconnectFailed, t.oauthRetry);
     },
-    onError: (err, vars) => {
+    onError: (_err, vars) => {
       toastReceipt(
         'bad',
-        'reconnect failed',
-        vars.displayName || (err instanceof ApiError ? err.message : 'unknown error'),
+        serversMessages[getLocale()].reconnectFailed,
+        vars.displayName || serversMessages[getLocale()].server,
       );
     },
   });

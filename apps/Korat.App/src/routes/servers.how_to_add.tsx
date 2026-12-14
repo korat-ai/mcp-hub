@@ -1,4 +1,6 @@
 import { createFileRoute, useNavigate } from '@tanstack/react-router';
+import { useMessages } from '@/i18n';
+import { serversMessages } from '@/i18n/servers';
 import {
   Dialog,
   DialogContent,
@@ -15,6 +17,7 @@ export const Route = createFileRoute('/servers/how_to_add')({
 export { AddMcpServerModal };
 
 function AddMcpServerModal() {
+  const t = useMessages(serversMessages);
   const navigate = useNavigate();
 
   function handleClose(open: boolean) {
@@ -25,9 +28,9 @@ function AddMcpServerModal() {
 
   return (
     <Dialog open onOpenChange={handleClose}>
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>Add an MCP server</DialogTitle>
+          <DialogTitle>{t.addLocalTitle}</DialogTitle>
         </DialogHeader>
         <div className="mt-1">
           <McpServerSetupSteps />

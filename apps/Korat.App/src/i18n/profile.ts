@@ -1,0 +1,40 @@
+import { defineMessages } from '@/i18n';
+
+export const profileMessages = defineMessages({
+  en: {
+    displayName: 'Display name',
+    connectedProviders: 'Connected providers',
+    noProviders: 'No connected providers yet.',
+    connect: 'Connect {provider}',
+    blankName: 'Display name cannot be blank.',
+    invalidName: 'displayName must be non-empty, ≤ 100 characters, and contain no control characters.',
+    saveError: 'Something went wrong. Please try again.',
+    saved: 'Display name updated.',
+    save: 'Save',
+    saving: 'Saving...',
+  },
+  ru: {
+    displayName: 'Отображаемое имя',
+    connectedProviders: 'Подключённые провайдеры',
+    noProviders: 'Подключённых провайдеров пока нет.',
+    connect: 'Подключить {provider}',
+    blankName: 'Введите отображаемое имя.',
+    invalidName: 'Отображаемое имя должно содержать от 1 до 100 символов без управляющих символов.',
+    saveError: 'Что-то пошло не так. Попробуйте ещё раз.',
+    saved: 'Отображаемое имя обновлено.',
+    save: 'Сохранить',
+    saving: 'Сохраняем…',
+  },
+  es: {
+    displayName: 'Nombre para mostrar',
+    connectedProviders: 'Proveedores conectados',
+    noProviders: 'Aún no hay proveedores conectados.',
+    connect: 'Conectar {provider}',
+    blankName: 'Ingresa un nombre para mostrar.',
+    invalidName: 'El nombre para mostrar debe tener entre 1 y 100 caracteres y no puede incluir caracteres de control.',
+    saveError: 'Ocurrió un error. Inténtalo de nuevo.',
+    saved: 'Se actualizó el nombre para mostrar.',
+    save: 'Guardar',
+    saving: 'Guardando…',
+  },
+});

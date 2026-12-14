@@ -3,6 +3,8 @@
  *
  * Placed at /account/cli route. No props — reads data through hooks.
  */
+import { useMessages } from '@/i18n';
+import { cliMessages } from '@/i18n/cli';
 import { CliTokenList } from '@/account/CliTokenList';
 import {
   Card,
@@ -12,10 +14,11 @@ import {
 } from '@/components/ui/card';
 
 export function CliTokensSection() {
+  const t = useMessages(cliMessages);
   return (
     <Card>
       <CardHeader>
-        <CardTitle>CLI tokens</CardTitle>
+        <CardTitle>{t.tokens}</CardTitle>
       </CardHeader>
       <CardContent>
         <CliTokenList />

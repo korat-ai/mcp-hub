@@ -10,22 +10,33 @@
  *    stays open so the user can retry or cancel.
  *  - Empty state rendered when the list is empty.
  */
+import { AccountReadPaused } from '@/account/AccountReadPaused';
 import { useState } from 'react';
 import { useCliTokens, useRevokeCliToken } from '@/account/hooks';
 import { ConfirmRevokeDialog } from '@/account/ConfirmRevokeDialog';
+import { formatMessage, useLocale, useMessages } from '@/i18n';
+import type { Locale } from '@/i18n';
+import { cliMessages } from '@/i18n/cli';
 
 type PendingRevoke = { id: string; name: string };
 
-function formatDate(iso: string | null | undefined): string {
-  if (!iso) return 'Never';
-  return new Date(iso).toLocaleString();
+function formatDate(iso: string, locale: Locale, unknownDate: string): string {
+  const date = new Date(iso);
+  return Number.isNaN(date.getTime()) ? unknownDate : date.toLocaleString(locale);
 }
 
 export function CliTokenList() {
-  const { data: tokens, isLoading, isError } = useCliTokens();
+  const t = useMessages(cliMessages);
+  const locale = useLocale();
+  const { data: tokens, isLoading, isError, isPaused, refetch } = useCliTokens();
   const revoke = useRevokeCliToken();
   const [pending, setPending] = useState<PendingRevoke | null>(null);
-  const [revokeError, setRevokeError] = useState<string | null>(null);
+  const [revokeError, setRevokeError] = useState(false);
+
+  if (pending && (isPaused || isError || !tokens?.some(item => item.id === pending.id))) {
+    setPending(null);
+  }
+  if (isPaused) return <AccountReadPaused onRetry={() => refetch({ cancelRefetch: false })} />;
 
   if (isLoading) {
     return (
@@ -40,7 +51,7 @@ export function CliTokenList() {
   if (isError || !tokens) {
     return (
       <p className="text-sm text-destructive py-2" role="alert">
-        Could not load CLI tokens — please refresh the page.
+        {t.tokensLoadError}
       </p>
     );
   }
@@ -48,13 +59,13 @@ export function CliTokenList() {
   if (tokens.length === 0) {
     return (
       <p className="text-sm text-muted-foreground py-4 text-center">
-        No CLI tokens issued yet.
+        {t.noTokens}
       </p>
     );
   }
 
   function handleRevokeClick(id: string, name: string) {
-    setRevokeError(null);
+    setRevokeError(false);
     setPending({ id, name });
   }
 
@@ -65,11 +76,7 @@ export function CliTokenList() {
       onSuccess: () => {
         setPending(null);
       },
-      onError: (err) => {
-        const msg =
-          err instanceof Error ? err.message : 'Something went wrong. Please try again.';
-        setRevokeError(msg);
-      },
+      onError: () => setRevokeError(true),
     });
   }
 
@@ -81,10 +88,14 @@ export function CliTokenList() {
             <div className="min-w-0 flex-1">
               <p className="truncate text-sm font-medium">{token.name}</p>
               <p className="text-xs text-muted-foreground mt-0.5">
-                Created: {formatDate(token.createdAt)}
+                {formatMessage(t.created, { date: formatDate(token.createdAt, locale, t.unknownDate) })}
                 {' · '}
-                Last used: {formatDate(token.lastUsedAt)}
-                {token.expiresAt ? ` · Expires: ${formatDate(token.expiresAt)}` : ''}
+                {formatMessage(t.lastUsed, {
+                  date: token.lastUsedAt ? formatDate(token.lastUsedAt, locale, t.unknownDate) : t.neverUsed,
+                })}
+                {token.expiresAt && (
+                  <> · {formatMessage(t.expires, { date: formatDate(token.expiresAt, locale, t.unknownDate) })}</>
+                )}
               </p>
             </div>
             <div className="shrink-0">
@@ -92,9 +103,9 @@ export function CliTokenList() {
                 type="button"
                 onClick={() => handleRevokeClick(token.id, token.name)}
                 className="text-xs text-destructive hover:underline focus:outline-none"
-                aria-label={`Revoke token ${token.name}`}
+                aria-label={formatMessage(t.revokeAria, { name: token.name })}
               >
-                Revoke
+                {t.revoke}
               </button>
             </div>
           </li>
@@ -107,15 +118,15 @@ export function CliTokenList() {
           onOpenChange={(open) => {
             if (!open) {
               setPending(null);
-              setRevokeError(null);
+              setRevokeError(false);
             }
           }}
-          title="Revoke CLI token?"
-          body={`This will immediately revoke the token "${pending.name}". Any CLI session using it will lose access.`}
+          title={t.revokeTitle}
+          body={formatMessage(t.revokeDescription, { name: pending.name })}
           onConfirm={handleConfirm}
           pending={revoke.isPending}
-          error={revokeError}
-          confirmLabel="Revoke token"
+          error={revokeError ? t.requestFailed : null}
+          confirmLabel={t.revokeToken}
         />
       )}
     </>

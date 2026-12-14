@@ -1,4 +1,7 @@
 import { createFileRoute, Outlet, Link } from '@tanstack/react-router';
+import { useLocale } from '@/i18n';
+import { runtimesMessages } from '@/i18n/runtimes';
+import { serversMessages } from '@/i18n/servers';
 import { useMemo } from 'react';
 import { Cpu, Plus, ChevronRight } from 'lucide-react';
 import {
@@ -38,15 +41,13 @@ export const Route = createFileRoute('/nodes')({
 // Named export for tests that import the component directly.
 export { NodesPage };
 
-const HEADERS = ['Name', 'Host', 'Status', 'Servers', 'Sessions', 'Last seen', ''];
-
-function AddRuntimeLink() {
+function AddRuntimeLink({ label }: { label: string }) {
   return (
     <div className="flex justify-end">
       <Button size="sm" asChild>
         <Link to="/nodes/how_to_add">
-          <Plus />
-          Add Runtime
+          <Plus aria-hidden="true" />
+          {label}
         </Link>
       </Button>
     </div>
@@ -54,6 +55,10 @@ function AddRuntimeLink() {
 }
 
 function NodesPage() {
+  const locale = useLocale();
+  const t = runtimesMessages[locale];
+  const common = serversMessages[locale];
+  const numbers = new Intl.NumberFormat(locale);
   const atDetail = useAtChildRoute('/nodes/$name');
 
   const space = useSpace();
@@ -73,13 +78,14 @@ function NodesPage() {
 
   if (atDetail) return <Outlet />;
 
-  if (space.isPending) return <TableSkeleton headers={HEADERS} />;
+  if (space.isPaused) return <ErrorState message={common.offlineNotice} onRetry={() => void space.refetch()} />;
+
+  if (space.isPending) return <TableSkeleton headers={[common.name, t.host, common.status, t.servers, common.sessions, common.lastSeen, '']} />;
 
   if (space.isError) {
     return (
       <ErrorState
-        message="Could not load runtimes"
-        detail={`GET /api/space — ${space.error.message}`}
+        message={t.loadListFailed}
         onRetry={() => space.refetch()}
       />
     );
@@ -92,11 +98,11 @@ function NodesPage() {
   if (runtimes.length === 0) {
     return (
       <>
-        <AddRuntimeLink />
+        <AddRuntimeLink label={t.add} />
         <EmptyState
           icon={Cpu}
-          title="No publisher runtimes"
-          hint="Install the CLI and connect a machine that hosts MCP servers."
+          title={t.empty}
+          hint={t.emptyHint}
         />
         {/* Outlet renders the how_to_add child route as a modal overlay when navigated to */}
         <Outlet />
@@ -122,17 +128,19 @@ function NodesPage() {
   // count, so guard rather than let getIdValue(null) throw while scanning every row.
   const serverCountByNode = (nodeId: string) =>
     space.data.mcpServers.filter((m) => m.publisherNodeId != null && getIdValue(m.publisherNodeId) === nodeId).length;
-  const sessionCountByNode = (nodeId: string) =>
-    (sessions.data ?? []).filter((s) => s.publisherNodeId != null && getIdValue(s.publisherNodeId) === nodeId).length;
+  const countLabel = (count: number) => count > 0 ? numbers.format(count) : '—';
+  const sessionCountByNode = (nodeId: string) => sessions.isSuccess && !sessions.isPaused
+    ? sessions.data.filter((s) => s.publisherNodeId != null && getIdValue(s.publisherNodeId) === nodeId).length
+    : 0;
 
   return (
     <div className="flex flex-col gap-4">
-      <AddRuntimeLink />
+      <AddRuntimeLink label={t.add} />
 
       {nameFilter && chipLabel !== undefined && (
         <ActiveFilterChip
           label={chipLabel}
-          dimension="Runtime"
+          dimension={common.runtime}
           onClear={() => navigate({ search: (p) => ({ ...p, name: undefined }) })}
         />
       )}
@@ -140,19 +148,19 @@ function NodesPage() {
       {filteredNodes.length === 0 && nameFilter ? (
         <EmptyState
           icon={Cpu}
-          title="No such runtime"
-          hint="Clear the filter above to see all publisher runtimes."
+          title={t.noMatch}
+          hint={t.noMatchHint}
         />
       ) : (
         <Table>
           <TableHeader>
             <TableRow>
-              <TableHead className="eyebrow">Name</TableHead>
-              <TableHead className="eyebrow">Host</TableHead>
-              <TableHead className="eyebrow">Status</TableHead>
-              <TableHead className="eyebrow text-right">Servers</TableHead>
-              <TableHead className="eyebrow text-right">Sessions</TableHead>
-              <TableHead className="eyebrow text-right">Last seen</TableHead>
+              <TableHead className="eyebrow">{common.name}</TableHead>
+              <TableHead className="eyebrow">{t.host}</TableHead>
+              <TableHead className="eyebrow">{common.status}</TableHead>
+              <TableHead className="eyebrow text-right">{t.servers}</TableHead>
+              <TableHead className="eyebrow text-right">{common.sessions}</TableHead>
+              <TableHead className="eyebrow text-right">{common.lastSeen}</TableHead>
               <TableHead className="eyebrow text-right" />
             </TableRow>
           </TableHeader>
@@ -211,14 +219,14 @@ function NodesPage() {
                   <TableCell>
                     <StatusBadge
                       tone={online ? 'good' : 'idle'}
-                      label={online ? 'Online' : 'Offline'}
+                      label={online ? t.online : t.offline}
                     />
                   </TableCell>
                   <TableCell className="text-right font-mono tabular-nums text-muted-foreground">
-                    {serverCountByNode(nodeId) || '—'}
+                    {countLabel(serverCountByNode(nodeId))}
                   </TableCell>
                   <TableCell className="text-right font-mono tabular-nums text-muted-foreground">
-                    {sessionCountByNode(nodeId) || '—'}
+                    {countLabel(sessionCountByNode(nodeId))}
                   </TableCell>
                   <TableCell className="text-right font-mono text-muted-foreground">
                     {relativeFromNow(n.lastSeenAt, serverNowMs)}

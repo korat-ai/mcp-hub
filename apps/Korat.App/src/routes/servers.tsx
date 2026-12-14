@@ -1,6 +1,8 @@
 import { createFileRoute, Outlet, Link, useNavigate } from '@tanstack/react-router';
+import { formatMessage, useLocale } from '@/i18n';
+import { serversMessages } from '@/i18n/servers';
 import { useMemo } from 'react';
-import { Server, Plus } from 'lucide-react';
+import { ChevronRight, Server, Plus } from 'lucide-react';
 import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from '@/components/ui/table';
@@ -43,9 +45,22 @@ export const Route = createFileRoute('/servers')({
   component: ServersPage,
 });
 
-const HEADERS = ['Name', 'Publisher runtime', 'Status', ''];
+function ServerAddActions({ http, local }: { http: string; local: string }) {
+  return (
+    <div className="flex min-w-0 flex-wrap gap-2">
+      <Button asChild variant="outline" className="h-auto min-h-8 whitespace-normal">
+        <Link to="/servers/new"><Plus aria-hidden="true" /> {http}</Link>
+      </Button>
+      <Button asChild className="h-auto min-h-8 whitespace-normal">
+        <Link to="/servers/how_to_add"><Plus aria-hidden="true" /> {local}</Link>
+      </Button>
+    </div>
+  );
+}
 
 export function ServersPage() {
+  const locale = useLocale();
+  const t = serversMessages[locale];
   const atDetail = useAtChildRoute('/servers/$serverId');
 
   const space = useSpace();
@@ -70,13 +85,14 @@ export function ServersPage() {
 
   if (atDetail) return <Outlet />;
 
-  if (space.isPending) return <TableSkeleton headers={HEADERS} />;
+  if (space.isPaused) return <ErrorState message={t.offlineNotice} onRetry={() => void space.refetch()} />;
+
+  if (space.isPending) return <TableSkeleton headers={[t.name, t.publisherRuntime, t.status, '']} />;
 
   if (space.isError) {
     return (
       <ErrorState
-        message="Could not load servers"
-        detail={`GET /api/space — ${space.error.message}`}
+        message={t.loadListFailed}
         onRetry={() => space.refetch()}
       />
     );
@@ -88,10 +104,11 @@ export function ServersPage() {
     return (
       <div className="flex flex-col gap-4">
         <AgentConnectCard endpoint={endpoint} />
+        <ServerAddActions http={t.addHttp} local={t.add} />
         <EmptyState
           icon={Server}
-          title="No MCP servers"
-          hint="Publish one with `korat mcp add <name> --command &quot;...&quot;`."
+          title={t.empty}
+          hint={formatMessage(t.emptyHint, { command: 'korat mcp add <name> --command "..."' })}
         />
         {/* Outlet renders child routes as modal overlays. */}
         <Outlet />
@@ -124,45 +141,33 @@ export function ServersPage() {
     ? (space.data.mcpServers.find((m) => getIdValue(m.id) === nameFilter)?.displayName ?? shortId(nameFilter))
     : undefined;
 
+  const count = filteredServers.length;
+  const countForms = { one: t.countOne, few: t.countFew, many: t.countMany, other: t.countOther };
+  const plural = new Intl.PluralRules(locale).select(count);
+  const countMessage = plural === 'one' || plural === 'few' || plural === 'many' ? countForms[plural] : countForms.other;
+
   return (
     <div className="flex flex-col gap-4">
       <AgentConnectCard endpoint={endpoint} />
 
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <Badge variant="outline" className="font-mono">
-          {filteredServers.length} {filteredServers.length === 1 ? 'server' : 'servers'}
+          {formatMessage(countMessage, { count: new Intl.NumberFormat(locale).format(count) })}
         </Badge>
-        <div className="flex gap-2">
-          {/* Increment 1 (HTTP MCP direct-to-Space, Task 7): a second, node-free entry point
-              alongside the existing `korat mcp add` instructions modal — registers a
-              cloud-hosted HTTP MCP server directly via the console form (POST /api/mcp-servers,
-              no local node involved). */}
-          <Button asChild variant="outline">
-            <Link to="/servers/new">
-              <Plus />
-              Add HTTP MCP server
-            </Link>
-          </Button>
-          <Button asChild>
-            <Link to="/servers/how_to_add">
-              <Plus />
-              Add MCP server
-            </Link>
-          </Button>
-        </div>
+        <ServerAddActions http={t.addHttp} local={t.add} />
       </div>
 
       {nodeFilter && nodeChipLabel !== undefined && (
         <ActiveFilterChip
           label={nodeChipLabel}
-          dimension="Runtime"
+          dimension={t.runtime}
           onClear={() => navigate({ search: (p) => ({ ...p, node: undefined }) })}
         />
       )}
       {nameFilter && nameChipLabel !== undefined && (
         <ActiveFilterChip
           label={nameChipLabel}
-          dimension="Server"
+          dimension={t.server}
           onClear={() => navigate({ search: (p) => ({ ...p, name: undefined }) })}
         />
       )}
@@ -170,20 +175,20 @@ export function ServersPage() {
       {filteredServers.length === 0 && (nodeFilter || nameFilter) ? (
         <EmptyState
           icon={Server}
-          title="No servers match this filter"
+          title={t.noMatch}
           hint={
             nodeFilter
-              ? `No servers published by ${nodeChipLabel} right now.`
-              : `No server named ${nameChipLabel}.`
+              ? formatMessage(t.noPublisherMatch, { name: nodeChipLabel ?? nodeFilter })
+              : formatMessage(t.noNameMatch, { name: nameChipLabel ?? nameFilter ?? '' })
           }
         />
       ) : (
         <Table>
           <TableHeader>
             <TableRow>
-              <TableHead className="eyebrow">Name</TableHead>
-              <TableHead className="eyebrow">Publisher runtime</TableHead>
-              <TableHead className="eyebrow">Status</TableHead>
+              <TableHead className="eyebrow">{t.name}</TableHead>
+              <TableHead className="eyebrow">{t.publisherRuntime}</TableHead>
+              <TableHead className="eyebrow">{t.status}</TableHead>
               <TableHead className="eyebrow text-right" />
             </TableRow>
           </TableHeader>
@@ -210,11 +215,8 @@ export function ServersPage() {
                   key={serverId}
                   className="cursor-pointer"
                   // Row → detail (parity w/ ServersScreen), mouse-only. Interactive cells
-                  // below stop propagation so their own link/button targets win instead.
-                  // Fable review (#186 MEDIUM-1): the <tr> itself no longer carries
-                  // role="button"/tabIndex/onKeyDown — the Name cell below already contains
-                  // a real <Link> (EntityLink → /grants), which is what gives keyboard and
-                  // screen-reader users a genuine way into this row.
+                  // below stop propagation so their own links and buttons take precedence.
+                  // The final cell includes a focusable link to the same details route.
                   {...rowClickProps(() => navigate({ to: '/servers/$serverId', params: { serverId } }))}
                 >
                   <TableCell onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
@@ -236,9 +238,9 @@ export function ServersPage() {
                       // cloud-terminated, always — no publisher node to link to (there is none).
                       <Badge
                         variant="outline"
-                        title="Cloud-terminated: this server has no e2e encryption — the cloud connects to it directly."
+                        title={t.cloudTerminatedHint}
                       >
-                        Cloud-terminated
+                        {t.cloudTerminated}
                       </Badge>
                     ) : (
                       /* publisherNodeName falls back to 8-char id server-side */
@@ -258,7 +260,7 @@ export function ServersPage() {
                     onClick={(e) => e.stopPropagation()}
                     onKeyDown={(e) => e.stopPropagation()}
                   >
-                    <div className="flex justify-end gap-2">
+                    <div className="flex items-center justify-end gap-2">
                       <ServerActions
                         serverId={serverId}
                         displayName={m.displayName}
@@ -268,6 +270,12 @@ export function ServersPage() {
                         deleteSrv={deleteSrv}
                         reconnect={reconnect}
                       />
+                      <Button asChild variant="ghost" size="icon-sm">
+                        <Link to="/servers/$serverId" params={{ serverId }}
+                          aria-label={formatMessage(t.viewDetails, { name: m.displayName })}>
+                          <ChevronRight aria-hidden="true" />
+                        </Link>
+                      </Button>
                     </div>
                   </TableCell>
                 </TableRow>

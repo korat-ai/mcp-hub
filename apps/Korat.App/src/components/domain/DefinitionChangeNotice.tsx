@@ -1,3 +1,5 @@
+import { useMessages } from '@/i18n';
+import { accessMessages } from '@/i18n/access';
 import { AlertTriangle } from 'lucide-react';
 import type { DefinitionChangeDto } from '@/types/api';
 
@@ -19,6 +21,7 @@ interface Props {
  * comparison trains people to click through the one screen that was supposed to stop them.
  */
 export function DefinitionChangeNotice({ change }: Props) {
+  const t = useMessages(accessMessages);
   const previous = [change.previousCommand, change.previousArguments]
     .filter(Boolean)
     .join(' ')
@@ -35,21 +38,20 @@ export function DefinitionChangeNotice({ change }: Props) {
     >
       <div className="flex items-center gap-1.5 font-semibold text-destructive">
         <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
-        This server's launch command changed since it was last approved
+        {t.changed}
       </div>
       <dl className="mt-1.5 space-y-1">
         <div className="flex gap-2">
-          <dt className="w-16 shrink-0 text-muted-foreground">Was</dt>
+          <dt className="w-16 shrink-0 text-muted-foreground">{t.was}</dt>
           <dd className="font-mono break-all line-through opacity-70">{previous || '—'}</dd>
         </div>
         <div className="flex gap-2">
-          <dt className="w-16 shrink-0 text-muted-foreground">Now</dt>
+          <dt className="w-16 shrink-0 text-muted-foreground">{t.now}</dt>
           <dd className="font-mono break-all">{current || '—'}</dd>
         </div>
       </dl>
       <p className="mt-1.5 text-muted-foreground">
-        Approving grants access to the new command. Korat verifies the command, not the program it
-        runs — if this machine is compromised, the command can be honest and the program not.
+        {t.changeHint}
       </p>
     </div>
   );

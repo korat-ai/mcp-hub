@@ -1,3 +1,5 @@
+import { useMessages, useLocale } from '@/i18n';
+import { accessMessages } from '@/i18n/access';
 import { createFileRoute } from '@tanstack/react-router';
 import { Activity } from 'lucide-react';
 import {
@@ -28,20 +30,21 @@ export const Route = createFileRoute('/sessions')({
   component: SessionsPage,
 });
 
-const HEADERS = ['Session', 'Status', 'Started', 'Ended', 'C→S', 'S→C', 'Close reason'];
-
 export function SessionsPage() {
+  const t = useMessages(accessMessages);
+  const locale = useLocale();
   const sessions = useSessions();
   const { agentName, serverName, node } = Route.useSearch();
   const navigate = Route.useNavigate();
 
-  if (sessions.isPending) return <TableSkeleton headers={HEADERS} />;
+  if (sessions.isPaused) return <ErrorState message={t.offline} onRetry={() => void sessions.refetch()} />;
+
+  if (sessions.isPending) return <TableSkeleton headers={[t.session, t.status, t.started, t.ended, 'C→S', 'S→C', t.closeReason]} />;
 
   if (sessions.isError) {
     return (
       <ErrorState
-        message="Could not load sessions"
-        detail={`GET /api/sessions — ${sessions.error.message}`}
+        message={t.loadSessions}
         onRetry={() => sessions.refetch()}
       />
     );
@@ -51,8 +54,8 @@ export function SessionsPage() {
     return (
       <EmptyState
         icon={Activity}
-        title="No sessions yet"
-        hint="Sessions appear when a consumer connects through an approved permission."
+        title={t.noSessions}
+        hint={t.noSessionsHint}
       />
     );
   }
@@ -79,7 +82,7 @@ export function SessionsPage() {
           ?.publisherNodeName ?? shortId(node))
         : '';
 
-  const filterDimension = agentName ? 'Consumer' : serverName ? 'Server' : node ? 'Runtime' : undefined;
+  const filterDimension = agentName ? t.consumer : serverName ? t.server : node ? t.runtime : undefined;
 
   return (
     <div className="flex flex-col gap-3">
@@ -98,27 +101,27 @@ export function SessionsPage() {
           <span />
         )}
         <Badge variant="outline" className="font-mono text-muted-foreground">
-          {rows.length}
+          {rows.length.toLocaleString(locale)}
         </Badge>
       </div>
 
       {hasFilter && rows.length === 0 ? (
         <EmptyState
           icon={Activity}
-          title="No sessions match this filter"
-          hint="Try clearing the filter to see all sessions."
+          title={t.noSessionResults}
+          hint={t.clearSessions}
         />
       ) : (
         <Table>
           <TableHeader>
             <TableRow>
-              <TableHead className="eyebrow">Session</TableHead>
-              <TableHead className="eyebrow">Status</TableHead>
-              <TableHead className="eyebrow">Started</TableHead>
-              <TableHead className="eyebrow">Ended</TableHead>
+              <TableHead className="eyebrow">{t.session}</TableHead>
+              <TableHead className="eyebrow">{t.status}</TableHead>
+              <TableHead className="eyebrow">{t.started}</TableHead>
+              <TableHead className="eyebrow">{t.ended}</TableHead>
               <TableHead className="eyebrow text-right">C→S</TableHead>
               <TableHead className="eyebrow text-right">S→C</TableHead>
-              <TableHead className="eyebrow">Close reason</TableHead>
+              <TableHead className="eyebrow">{t.closeReason}</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -157,8 +160,8 @@ export function SessionsPage() {
                         {nodeId === null ? (
                           // Finding 16, M5 / spec §11 decision 3: disclosed, always — no
                           // publisher node to link to (this session's server is http_cloud).
-                          <span title="Cloud-terminated: this server has no publisher node.">
-                            cloud-terminated
+                          <span title={t.cloudSessionHint}>
+                            {t.cloudSession}
                           </span>
                         ) : (
                           <EntityLink

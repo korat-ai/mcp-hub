@@ -1,4 +1,6 @@
 import { Terminal } from 'lucide-react';
+import { useMessages } from '@/i18n';
+import { onboardingMessages } from '@/i18n/onboarding';
 import { Card } from '@/components/ui/card';
 import { NodeSetupSteps } from '@/components/domain/NodeSetupSteps';
 
@@ -10,15 +12,15 @@ import { NodeSetupSteps } from '@/components/domain/NodeSetupSteps';
  * `cloudOrigin` identifies the current Hub in the CLI sign-in instructions.
  */
 export function OnboardingEmptyState({ cloudOrigin }: { cloudOrigin: string }) {
+  const t = useMessages(onboardingMessages);
   return (
     <Card className="min-w-0 p-4 sm:p-6 md:p-8">
       <div className="flex items-center gap-2 text-primary">
-        <Terminal className="size-5" />
-        <h2 className="text-base font-semibold">Connect your first runtime</h2>
+        <Terminal aria-hidden="true" className="size-5" />
+        <h2 className="text-base font-semibold">{t.firstRuntime}</h2>
       </div>
       <p className="mt-1.5 max-w-prose text-sm text-muted-foreground">
-        Your Space is empty. Bring a machine online as a Korat publisher runtime — the MCP servers it
-        serves and any access requests will then appear here.
+        {t.firstRuntimeHint}
       </p>
 
       <div className="mt-5 min-w-0">

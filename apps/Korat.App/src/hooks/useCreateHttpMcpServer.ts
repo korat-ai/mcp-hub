@@ -1,5 +1,7 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/lib/api';
+import { getLocale } from '@/i18n';
+import { serversMessages } from '@/i18n/servers';
 import { queryKeys } from '@/lib/queryKeys';
 import { toastReceipt } from '@/lib/toast';
 import type { CreateHttpMcpServerRequest } from '@/types/mcpServers';
@@ -18,7 +20,7 @@ export function useCreateHttpMcpServer() {
     mutationFn: (body: CreateHttpMcpServerRequest) => api.mcpServers.create(body),
     onSuccess: (_created, body) => {
       qc.invalidateQueries({ queryKey: queryKeys.space.all });
-      toastReceipt('good', 'HTTP MCP server created', body.displayName);
+      toastReceipt('good', serversMessages[getLocale()].created, body.displayName);
     },
     // Mirrors useCreateInferencePoint.ts's B3 rationale: create failures are surfaced INLINE by
     // the form; this empty handler suppresses the global mutations.onError toast so a failure

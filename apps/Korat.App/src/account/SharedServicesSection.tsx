@@ -14,7 +14,7 @@ import { sharingMessages } from '@/i18n/sharing';
 import { api, ApiError } from '@/lib/api';
 import type { SharingOperationIdentity } from '@/types/api';
 import { useMe } from './hooks';
-import { SharingReadPaused } from './OrganizationSharingSection';
+import { AccountReadPaused } from '@/account/AccountReadPaused';
 import { normalizeAccountId } from './organizationSharing';
 import { AssignServiceRoles, ServiceVersionDetails, SharedServiceWorkCard } from './SharedServiceWorkflow';
 import type { ServiceCommand, ServiceConfirmation } from './SharedServiceWorkflow';
@@ -52,7 +52,7 @@ export function SharedServicesSection() {
       </header>
       {accountId ? <ServicesForAccount key={accountId} accountId={accountId}
         accountFetchStatus={me.fetchStatus} refreshAccount={refreshAccount} /> : (
-        me.isPaused ? <SharingReadPaused onRetry={refreshAccount} /> :
+        me.isPaused ? <AccountReadPaused onRetry={refreshAccount} /> :
         me.isPending ? <p role="status" className="text-sm text-muted-foreground">{t.checkingAccount}</p> : (
           <div className="space-y-3">
             <ServiceLoadError error={me.error} />
@@ -186,7 +186,7 @@ function ServicesForAccount({ accountId, accountFetchStatus, refreshAccount }: {
   }
   if (paused) {
     const onRetry = accountFetchStatus === 'paused' ? refreshAccount : () => query.refetch({ cancelRefetch: false });
-    return <SharingReadPaused onRetry={onRetry} />;
+    return <AccountReadPaused onRetry={onRetry} />;
   }
 
   return (

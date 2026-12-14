@@ -1,5 +1,7 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { api, ApiError } from '@/lib/api';
+import { accessMessages } from '@/i18n/access';
+import { getLocale } from '@/i18n';
+import { api } from '@/lib/api';
 import { queryKeys } from '@/lib/queryKeys';
 import { toastReceipt } from '@/lib/toast';
 
@@ -17,11 +19,11 @@ export function useRevokeOAuthConsent() {
     mutationFn: ({ consentId }: RevokeArgs) => api.oauthConsents.revoke(consentId),
     onSuccess: (_, vars) => {
       qc.invalidateQueries({ queryKey: queryKeys.oauthConsents.all });
-      toastReceipt('bad', 'access revoked', vars.clientName);
+      toastReceipt('bad', accessMessages[getLocale()].appRevoked, vars.clientName);
     },
-    onError: (err, vars) => {
-      const subject = vars.clientName || (err instanceof ApiError ? err.message : 'unknown error');
-      toastReceipt('bad', 'revoke failed', subject);
+    onError: (_, vars) => {
+      const subject = vars.clientName || accessMessages[getLocale()].unknown;
+      toastReceipt('bad', accessMessages[getLocale()].appFailed, subject);
     },
   });
 }

@@ -1,5 +1,7 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { api, ApiError } from '@/lib/api';
+import { api } from '@/lib/api';
+import { getLocale } from '@/i18n';
+import { serversMessages } from '@/i18n/servers';
 import { queryKeys } from '@/lib/queryKeys';
 import { toastReceipt } from '@/lib/toast';
 
@@ -14,13 +16,13 @@ export function useEnableServer() {
     mutationFn: ({ serverId }: EnableArgs) => api.mcpServers.enable(serverId),
     onSuccess: (_, vars) => {
       qc.invalidateQueries({ queryKey: queryKeys.space.all });
-      toastReceipt('good', 'server enabled', vars.displayName);
+      toastReceipt('good', serversMessages[getLocale()].enabled, vars.displayName);
     },
-    onError: (err, vars) => {
+    onError: (_err, vars) => {
       toastReceipt(
         'bad',
-        'server enable failed',
-        vars.displayName || (err instanceof ApiError ? err.message : 'unknown error'),
+        serversMessages[getLocale()].enableFailed,
+        vars.displayName || serversMessages[getLocale()].server,
       );
     },
   });

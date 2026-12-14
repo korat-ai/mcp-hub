@@ -4,6 +4,8 @@
  * Receives pre-fetched `me` data from the parent (AccountLayout or test
  * harness) so it renders synchronously without its own me-query.
  */
+import { useMessages } from '@/i18n';
+import { securityMessages } from '@/i18n/security';
 import type { MeDto } from '@/types/api';
 import { EmailChangeForm } from '@/account/EmailChangeForm';
 import { SessionsList } from '@/account/SessionsList';
@@ -19,11 +21,12 @@ interface Props {
 }
 
 export function SecuritySection({ me }: Props) {
+  const t = useMessages(securityMessages);
   return (
     <div className="space-y-6">
       <Card>
         <CardHeader>
-          <CardTitle>Change email address</CardTitle>
+          <CardTitle>{t.changeEmail}</CardTitle>
         </CardHeader>
         <CardContent>
           <EmailChangeForm me={me} />
@@ -32,7 +35,7 @@ export function SecuritySection({ me }: Props) {
 
       <Card>
         <CardHeader>
-          <CardTitle>Active sessions</CardTitle>
+          <CardTitle>{t.activeSessions}</CardTitle>
         </CardHeader>
         <CardContent>
           <SessionsList />

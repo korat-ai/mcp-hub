@@ -1,3 +1,5 @@
+import { useMessages, formatMessage } from '@/i18n';
+import { accessMessages } from '@/i18n/access';
 import { ChevronRight } from 'lucide-react';
 import { Link } from '@tanstack/react-router';
 import { Button } from '@/components/ui/button';
@@ -21,6 +23,7 @@ interface Props {
 }
 
 export function AccessRequestCard({ request, onApprove, onDeny, approvePending, denyPending, nowMs }: Props) {
+  const t = useMessages(accessMessages);
   const requestId = getIdValue(request.id);
   const agentId = getIdValue(request.consumerId);
   const serverId = getIdValue(request.mcpServerId);
@@ -71,15 +74,14 @@ export function AccessRequestCard({ request, onApprove, onDeny, approvePending, 
               <>
                 <Badge
                   variant="outline"
-                  title="Cloud-terminated: this server has no e2e encryption — the cloud connects to it directly."
+                  title={t.cloudHint}
                 >
-                  Cloud-terminated
+                  {t.cloud}
                 </Badge>
                 <span className="opacity-50"> · </span>
               </>
             )}
-            {'requested '}
-            {relativeFromNow(request.requestedAt, nowMs)}
+            {formatMessage(t.requestTime, { time: relativeFromNow(request.requestedAt, nowMs) })}
             <span className="font-mono ml-2 opacity-60" title={requestId}>
               · {requestId.slice(0, 8)}
             </span>
@@ -92,7 +94,7 @@ export function AccessRequestCard({ request, onApprove, onDeny, approvePending, 
           <Link
             to="/approve/$requestId"
             params={{ requestId }}
-            aria-label="Open request details"
+            aria-label={t.openRequest}
           >
             <ChevronRight className="size-4" aria-hidden="true" />
           </Link>
@@ -105,19 +107,19 @@ export function AccessRequestCard({ request, onApprove, onDeny, approvePending, 
           onClick={onDeny}
           className="min-[720px]:inline-flex hidden"
         >
-          Deny
+          {t.deny}
         </Button>
         {/* aria-label keeps the accessible name stable as "Approve" while the busy
             label swaps the visible text to "Approving…" — see AccessRequestCard.test.tsx
             which queries buttons by accessible name /approve/i. */}
         <Button
           size="sm"
-          aria-label="Approve"
+          aria-label={t.approve}
           disabled={anyPending}
           onClick={onApprove}
           className="min-[720px]:inline-flex hidden"
         >
-          {approvePending ? 'Approving…' : 'Approve'}
+          {approvePending ? t.approving : t.approve}
         </Button>
       </div>
       {/* Р27: the diff sits ABOVE the buttons and spans the card, not tucked into the metadata
@@ -136,15 +138,15 @@ export function AccessRequestCard({ request, onApprove, onDeny, approvePending, 
           disabled={anyPending}
           onClick={onDeny}
         >
-          Deny
+          {t.deny}
         </Button>
         <Button
           className="flex-1 h-11"
-          aria-label="Approve"
+          aria-label={t.approve}
           disabled={anyPending}
           onClick={onApprove}
         >
-          {approvePending ? 'Approving…' : 'Approve'}
+          {approvePending ? t.approving : t.approve}
         </Button>
       </div>
     </div>

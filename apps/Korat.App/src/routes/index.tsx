@@ -1,3 +1,5 @@
+import { useMessages, useLocale, formatMessage } from '@/i18n';
+import { accessMessages } from '@/i18n/access';
 import { createFileRoute, Link } from '@tanstack/react-router';
 import { useMemo } from 'react';
 import { Inbox, ChevronRight, ChevronDown } from 'lucide-react';
@@ -37,6 +39,7 @@ export function StatCard({
   /** When true, shows a chevron-down instead of chevron-right (scroll affordance vs navigate). */
   scrollIcon?: boolean;
 }) {
+  const locale = useLocale();
   const interactive = to !== undefined || onClick !== undefined;
   const cls =
     'p-4 relative ' +
@@ -46,12 +49,12 @@ export function StatCard({
     <Card className={cls}>
       {/* group-hover:underline only fires under an interactive `group` ancestor (Link/button),
           so the LABEL underlines on hover while the value never does. */}
-      <div className="text-xs font-mono uppercase tracking-wide text-muted-foreground group-hover:underline">
+      <div className="text-xs font-mono uppercase tracking-wide text-muted-foreground wrap-anywhere group-hover:underline">
         {label}
       </div>
-      <div className="flex items-baseline gap-1.5 mt-1">
+      <div className="flex flex-wrap items-baseline gap-1.5 mt-1">
         <span className={'text-2xl font-semibold tabular-nums ' + (accent ? 'text-primary' : '')}>
-          {value}
+          {typeof value === 'number' ? value.toLocaleString(locale) : value}
         </span>
         {sub !== undefined && (
           <span className="font-mono text-[11px] text-muted-foreground">{sub}</span>
@@ -86,6 +89,8 @@ function statValue<TData>(
 }
 
 export function Overview() {
+  const t = useMessages(accessMessages);
+  const locale = useLocale();
   const space = useSpace();
   const nowMs = useNow(8_000);
   const grants = useGrants();
@@ -99,6 +104,8 @@ export function Overview() {
      
     [space.data?.serverTime],
   );
+
+  if (space.isPaused) return <ErrorState message={t.offline} onRetry={() => void space.refetch()} />;
 
   if (space.isPending) {
     return (
@@ -115,8 +122,7 @@ export function Overview() {
   if (space.isError) {
     return (
       <ErrorState
-        message="Could not load space"
-        detail={`GET /api/space — ${space.error.message}`}
+        message={t.loadSpace}
         onRetry={() => space.refetch()}
       />
     );
@@ -159,26 +165,26 @@ export function Overview() {
 
   const statsGrid = (
     <div className="grid grid-cols-2 min-[720px]:grid-cols-5 gap-4">
-      <StatCard label="Runtimes online" value={onlineRuntimes} sub={`of ${runtimes.length}`} to="/nodes" />
-      <StatCard label="MCP servers" value={availableServers} sub={`${availableServers} available`} to="/servers" />
+      <StatCard label={t.runtimesOnline} value={onlineRuntimes} sub={formatMessage(t.of, { count: runtimes.length.toLocaleString(locale) })} to="/nodes" />
+      <StatCard label={t.servers} value={availableServers} sub={formatMessage(t.available, { count: availableServers.toLocaleString(locale) })} to="/servers" />
       <StatCard
-        label="Active permissions"
+        label={t.active}
         value={statValue(grants, (data) => data.filter((g) => g.status === 'Active').length)}
-        sub="across consumers"
+        sub={t.across}
         to="/grants"
       />
       <StatCard
-        label="Open sessions"
+        label={t.open}
         value={statValue(sessions, (data) => data.filter((s) => isOpenSession(s.effectiveStatus)).length)}
-        sub={statValue(sessions, (data) => `${data.length} total`)}
+        sub={statValue(sessions, (data) => formatMessage(t.total, { count: data.length.toLocaleString(locale) }))}
         to="/sessions"
       />
       {/* Pending card is full-width on mobile (col-span-2) to match mockup amber-accented row */}
       <div className="col-span-2 min-[720px]:col-span-1">
         <StatCard
-          label="Pending requests"
+          label={t.requests}
           value={pending.length}
-          sub="awaiting you"
+          sub={t.awaiting}
           accent={pending.length > 0}
           scrollIcon
           onClick={scrollToPending}
@@ -191,9 +197,9 @@ export function Overview() {
     /* #112: target: ring highlights the section when the URL fragment points here */
     <section id="pending-requests" className="scroll-mt-6 target:outline target:outline-2 target:outline-primary/30 target:outline-offset-4 target:rounded-lg transition-all">
       <h2 className="text-sm font-mono uppercase tracking-wide text-muted-foreground mb-3 flex items-center gap-2">
-        Pending access requests
+        {t.pending}
         <span className="inline-flex items-center justify-center rounded-full bg-muted px-1.5 py-0.5 text-[10px] normal-case tracking-normal text-foreground">
-          {pending.length}
+          {pending.length.toLocaleString(locale)}
         </span>
       </h2>
       {/* #113: show live "oldest waiting N ago" hint when there are pending requests */}
@@ -202,17 +208,17 @@ export function Overview() {
           {(() => {
             const oldestIso = new Date(oldestPendingMs).toISOString();
             const rel = relativeFromNow(oldestIso, nowMs);
-            return rel === 'just now'
-              ? 'Requester is waiting now — please review.'
-              : `Waiting since ${rel} — please review.`;
+            return Math.round((nowMs - oldestPendingMs) / 1000) < 5
+              ? t.nowReview
+              : formatMessage(t.waitingReview, { time: rel });
           })()}
         </p>
       )}
       {pending.length === 0 ? (
         <EmptyState
           icon={Inbox}
-          title="No pending access requests"
-          hint="New requests appear here when a consumer tries a server it does not have permission to use."
+          title={t.none}
+          hint={t.noneHint}
         />
       ) : (
         <div className="flex flex-col gap-2">

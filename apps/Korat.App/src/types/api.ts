@@ -336,8 +336,7 @@ export interface MeDto {
   primaryEmail: string;
   /**
    * OAuth providers linked to this account.
-   * The current backend does not project this field yet — treat as optional so
-   * callers handle undefined defensively rather than crashing at `.length`.
+   * Optional for compatibility with earlier responses that omitted providers.
    */
   providers?: ProviderLinkDto[];
   /** Non-null when there is an outstanding unconfirmed email-change request. */

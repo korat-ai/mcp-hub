@@ -1,5 +1,7 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { api, ApiError } from '@/lib/api';
+import { accessMessages } from '@/i18n/access';
+import { getLocale } from '@/i18n';
+import { api } from '@/lib/api';
 import { queryKeys } from '@/lib/queryKeys';
 import { toastReceipt } from '@/lib/toast';
 
@@ -20,16 +22,14 @@ export function useApproveRequest() {
       qc.invalidateQueries({ queryKey: queryKeys.space.all });
       qc.invalidateQueries({ queryKey: queryKeys.grants.all });
       qc.invalidateQueries({ queryKey: queryKeys.accessRequests.byId(vars.requestId) });
-      toastReceipt('good', 'access approved', `${vars.agentLabel} → ${vars.serverLabel}`);
+      toastReceipt('good', accessMessages[getLocale()].approvalSuccess, `${vars.agentLabel} → ${vars.serverLabel}`);
     },
-    onError: (err, vars) => {
+    onError: (_, vars) => {
       const subject =
         vars.agentLabel && vars.serverLabel
           ? `${vars.agentLabel} → ${vars.serverLabel}`
-          : err instanceof ApiError
-            ? err.message
-            : 'unknown error';
-      toastReceipt('bad', 'access approval failed', subject);
+          : accessMessages[getLocale()].unknown;
+      toastReceipt('bad', accessMessages[getLocale()].approvalFailed, subject);
     },
   });
 }

@@ -14,27 +14,41 @@
  *    stays open so the user can retry or cancel.
  *  - A failed sessions load shows an error message instead of pulsing forever.
  */
+import { AccountReadPaused } from '@/account/AccountReadPaused';
 import { useState } from 'react';
 import { useSessions, useRevokeSession, useRevokeOtherSessions } from '@/account/hooks';
 import { ConfirmRevokeDialog } from '@/account/ConfirmRevokeDialog';
 import { Badge } from '@/components/ui/badge';
+import { formatMessage, useLocale, useMessages } from '@/i18n';
+import type { Locale } from '@/i18n';
+import { securityMessages } from '@/i18n/security';
 
-function formatDate(iso: string | null | undefined): string {
-  if (!iso) return 'Unknown';
-  const d = new Date(iso);
-  return isNaN(d.getTime()) ? 'Unknown' : d.toLocaleString();
+function formatDate(iso: string | null | undefined, locale: Locale, unknownDate: string): string {
+  if (!iso) return unknownDate;
+  const date = new Date(iso);
+  return Number.isNaN(date.getTime()) ? unknownDate : date.toLocaleString(locale);
 }
 
 type PendingRevoke = { id: string };
 
 export function SessionsList() {
-  const { data: sessions, isLoading, isError } = useSessions();
+  const t = useMessages(securityMessages);
+  const locale = useLocale();
+  const { data: sessions, isLoading, isError, isPaused, refetch } = useSessions();
   const revoke = useRevokeSession();
   const revokeOthers = useRevokeOtherSessions();
   const [pending, setPending] = useState<PendingRevoke | null>(null);
-  const [revokeError, setRevokeError] = useState<string | null>(null);
+  const [revokeError, setRevokeError] = useState(false);
   const [confirmOthers, setConfirmOthers] = useState(false);
-  const [othersError, setOthersError] = useState<string | null>(null);
+  const [othersError, setOthersError] = useState(false);
+
+  if (pending && (isPaused || isError || !sessions?.some(item => item.id === pending.id && !item.current))) {
+    setPending(null);
+  }
+  if (confirmOthers && (isPaused || isError || !sessions?.some(item => !item.current))) {
+    setConfirmOthers(false);
+  }
+  if (isPaused) return <AccountReadPaused onRetry={() => refetch({ cancelRefetch: false })} />;
 
   if (isLoading) {
     return (
@@ -49,13 +63,13 @@ export function SessionsList() {
   if (isError || !sessions) {
     return (
       <p className="text-sm text-destructive py-2" role="alert">
-        Could not load sessions — please refresh the page.
+        {t.sessionsLoadError}
       </p>
     );
   }
 
   function handleRevokeClick(id: string) {
-    setRevokeError(null);
+    setRevokeError(false);
     setPending({ id });
   }
 
@@ -65,22 +79,14 @@ export function SessionsList() {
       onSuccess: () => {
         setPending(null);
       },
-      onError: (err) => {
-        const msg =
-          err instanceof Error ? err.message : 'Something went wrong. Please try again.';
-        setRevokeError(msg);
-      },
+      onError: () => setRevokeError(true),
     });
   }
 
   function handleConfirmOthers() {
     revokeOthers.mutate(undefined, {
       onSuccess: () => setConfirmOthers(false),
-      onError: (err) => {
-        setOthersError(
-          err instanceof Error ? err.message : 'Something went wrong. Please try again.',
-        );
-      },
+      onError: () => setOthersError(true),
     });
   }
 
@@ -93,25 +99,27 @@ export function SessionsList() {
           <li key={session.id} className="flex items-center justify-between gap-4 px-4 py-3">
             <div className="min-w-0 flex-1">
               <p className="truncate text-sm font-medium">
-                {session.userAgent ?? 'Unknown device'}
+                {session.userAgent ?? t.unknownDevice}
               </p>
               <p className="text-xs text-muted-foreground mt-0.5">
-                Last used: {formatDate(session.lastUsedAt)}
+                {formatMessage(t.lastUsed, { date: formatDate(session.lastUsedAt, locale, t.unknownDate) })}
                 {session.createdFromIp ? ` · ${session.createdFromIp}` : ''}
               </p>
             </div>
             <div className="flex items-center gap-2 shrink-0">
               {session.current && (
-                <Badge variant="secondary">This device</Badge>
+                <Badge variant="secondary">{t.thisDevice}</Badge>
               )}
               {!session.current && (
                 <button
                   type="button"
                   onClick={() => handleRevokeClick(session.id)}
                   className="text-xs text-destructive hover:underline focus:outline-none"
-                  aria-label={`Revoke session for ${session.userAgent ?? 'unknown device'}`}
+                  aria-label={session.userAgent == null
+                    ? t.revokeUnknownAria
+                    : formatMessage(t.revokeAria, { device: session.userAgent })}
                 >
-                  Revoke
+                  {t.revoke}
                 </button>
               )}
             </div>
@@ -124,12 +132,12 @@ export function SessionsList() {
           <button
             type="button"
             onClick={() => {
-              setOthersError(null);
+              setOthersError(false);
               setConfirmOthers(true);
             }}
             className="text-xs text-destructive hover:underline focus:outline-none"
           >
-            Revoke all other sessions
+            {t.revokeOthers}
           </button>
         </div>
       )}
@@ -140,14 +148,14 @@ export function SessionsList() {
           onOpenChange={(open) => {
             if (!open) {
               setConfirmOthers(false);
-              setOthersError(null);
+              setOthersError(false);
             }
           }}
-          title="Revoke all other sessions?"
-          body="This signs out every device except this one. They will need to sign in again."
+          title={t.revokeOthersTitle}
+          body={t.revokeOthersDescription}
           onConfirm={handleConfirmOthers}
           pending={revokeOthers.isPending}
-          error={othersError}
+          error={othersError ? t.requestFailed : null}
         />
       )}
 
@@ -157,14 +165,14 @@ export function SessionsList() {
           onOpenChange={(open) => {
             if (!open) {
               setPending(null);
-              setRevokeError(null);
+              setRevokeError(false);
             }
           }}
-          title="Revoke session?"
-          body="This will immediately revoke the session. The device will be signed out."
+          title={t.revokeSessionTitle}
+          body={t.revokeSessionDescription}
           onConfirm={handleConfirm}
           pending={revoke.isPending}
-          error={revokeError}
+          error={revokeError ? t.requestFailed : null}
         />
       )}
     </>
