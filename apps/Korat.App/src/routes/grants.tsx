@@ -3,6 +3,7 @@ import { accessMessages } from '@/i18n/access';
 import { useState } from 'react';
 import { createFileRoute } from '@tanstack/react-router';
 import { Ban, Shield } from 'lucide-react';
+import { ServiceRequestsSection } from '@/account/ServiceRequestsSection';
 import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from '@/components/ui/table';
@@ -47,8 +48,20 @@ export { GrantsPage };
 
 function GrantsPage() {
   const t = useMessages(accessMessages);
-  const locale = useLocale();
   const grants = useGrants();
+  if (grants.isPaused) return <ErrorState message={t.offline} onRetry={() => void grants.refetch()} />;
+
+  return (
+    <AccessSection>
+      <ServiceRequestsSection direction="received" />
+      <GrantsTable grants={grants} />
+    </AccessSection>
+  );
+}
+
+function GrantsTable({ grants }: { grants: ReturnType<typeof useGrants> }) {
+  const t = useMessages(accessMessages);
+  const locale = useLocale();
   const revoke = useRevokeGrant();
   const [target, setTarget] = useState<GrantDto | null>(null);
   const { server, agent } = Route.useSearch();
@@ -60,36 +73,19 @@ function GrantsPage() {
       && getIdValue(g.consumerId) === getIdValue(target.consumerId) && getIdValue(g.mcpServerId) === getIdValue(target.mcpServerId)))) {
     setTarget(null);
   }
-  if (grants.isPaused) return <ErrorState message={t.offline} onRetry={() => void grants.refetch()} />;
-
   if (grants.isPending) {
-    return (
-      <AccessSection>
-        <TableSkeleton headers={[t.consumer, t.server, t.status, t.granted, '']} />
-      </AccessSection>
-    );
+    return <TableSkeleton headers={[t.consumer, t.server, t.status, t.granted, '']} />;
   }
 
   if (grants.isError) {
     return (
-      <AccessSection>
-        <ErrorState
-          message={t.loadPermissions}
-          onRetry={() => grants.refetch()}
-        />
-      </AccessSection>
+      <ErrorState message={t.loadPermissions} onRetry={() => grants.refetch()} />
     );
   }
 
   if (grants.data.length === 0) {
     return (
-      <AccessSection>
-        <EmptyState
-          icon={Shield}
-          title={t.noGrants}
-          hint={t.noGrantsHint}
-        />
-      </AccessSection>
+      <EmptyState icon={Shield} title={t.noGrants} hint={t.noGrantsHint} />
     );
   }
 
@@ -113,7 +109,7 @@ function GrantsPage() {
   const targetServerName = target?.serverName ?? (targetServerId ? shortId(targetServerId) : '');
 
   return (
-    <AccessSection>
+    <>
       <div className="mb-3 flex items-center justify-between gap-2">
         {(server || agent) ? (
           <ActiveFilterChip
@@ -223,6 +219,6 @@ function GrantsPage() {
           );
         }}
       />
-    </AccessSection>
+    </>
   );
 }

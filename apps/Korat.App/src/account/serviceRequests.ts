@@ -1,0 +1,90 @@
+import { useQuery } from '@tanstack/react-query';
+import { normalizeAccountId } from '@/account/organizationSharing';
+import { api, ApiError } from '@/lib/api';
+import type { ServiceRequestAction, ServiceRequestDto, ServiceRequestStatus } from '@/types/api';
+
+export type ServiceRequestDirection = 'sent' | 'received';
+export type ServiceRequestTarget = { request: ServiceRequestDto; action: ServiceRequestAction };
+
+const statuses: ServiceRequestStatus[] = ['pending', 'approved', 'denied', 'withdrawn', 'expired'];
+function guid(value: unknown) {
+  const id = typeof value === 'string' ? normalizeAccountId(value) : undefined;
+  return id === '00000000-0000-0000-0000-000000000000' ? undefined : id;
+}
+const hasText = (value: unknown) => typeof value === 'string' && value.trim().length > 0;
+
+function isTimestamp(value: unknown) {
+  return typeof value === 'string' && /T.*(?:Z|[+-]\d\d:\d\d)$/.test(value) && Number.isFinite(Date.parse(value));
+}
+
+function validRequest(row: ServiceRequestDto | null, role: ServiceRequestDirection, accountId: string) {
+  return row && guid(row.id) && guid(row.version) && guid(row.publicationId) && guid(row.revision)
+    && guid(row.employeeId) && guid(row.ownerId) && guid(row.employeeId) !== guid(row.ownerId)
+    && guid(role === 'sent' ? row.employeeId : row.ownerId) === accountId
+    && (row.employeeName === null || hasText(row.employeeName)) && (row.ownerName === null || hasText(row.ownerName))
+    && hasText(row.name) && hasText(row.clientId) && hasText(row.clientName) && hasText(row.organizationName)
+    && (row.callbackNumber == null || (Number.isSafeInteger(row.callbackNumber) && row.callbackNumber > 0))
+    && hasText(row.spaceName) && hasText(row.resource) && typeof row.offlineAccess === 'boolean'
+    && (row.mode === 'anonymousHttp' || row.mode === 'localProfile') && statuses.includes(row.status)
+    && isTimestamp(row.approvedAt) && isTimestamp(row.submittedAt) && isTimestamp(row.expiresAt);
+}
+
+export const serviceRequestsKey = (accountId: string) => ['member-service-requests', accountId] as const;
+
+export function useServiceRequests(accountId: string, enabled: boolean) {
+  return useQuery({
+    queryKey: serviceRequestsKey(accountId),
+    enabled,
+    queryFn: async ({ signal }) => {
+      const list = await api.organizationSharing.serviceRequests.list(signal);
+      if (!list || guid(list.accountId) !== accountId) throw new ApiError(401, 'Account changed');
+      if ((list.registrationChanged !== undefined && typeof list.registrationChanged !== 'boolean')
+        || !Array.isArray(list.sent) || !Array.isArray(list.received)
+        || !list.sent.every(row => validRequest(row, 'sent', accountId))
+        || !list.received.every(row => validRequest(row, 'received', accountId))) {
+        throw new Error('Invalid service requests');
+      }
+      const ids = [...list.sent, ...list.received].map(row => guid(row.id));
+      if (new Set(ids).size !== ids.length) throw new Error('Duplicate service requests');
+      return list;
+    },
+    retry: false,
+    gcTime: 0,
+    staleTime: 0,
+    refetchOnMount: 'always',
+    refetchOnReconnect: false,
+    refetchOnWindowFocus: 'always',
+  });
+}
+
+export function requestStatus(row: ServiceRequestDto, now: number): ServiceRequestStatus {
+  return (row.status === 'pending' || row.status === 'approved') && Date.parse(row.expiresAt) <= now
+    ? 'expired' : row.status;
+}
+
+export function availableActions(
+  row: ServiceRequestDto, direction: ServiceRequestDirection, now: number,
+): ServiceRequestAction[] {
+  const status = requestStatus(row, now);
+  if (direction === 'received' && status === 'pending') return ['approve', 'deny'];
+  if (direction === 'sent' && (status === 'pending' || status === 'approved')) return ['withdraw'];
+  return [];
+}
+
+export function stillReviewable(
+  rows: readonly ServiceRequestDto[], direction: ServiceRequestDirection, target: ServiceRequestTarget, now: number,
+  allowConcurrentApproval = false,
+) {
+  const expected = target.request;
+  return rows.some(row => row.id === expected.id
+    && (row.version === expected.version && row.status === expected.status
+      || allowConcurrentApproval && direction === 'sent' && target.action === 'withdraw'
+        && expected.status === 'pending' && row.status === 'approved' && row.version !== expected.version)
+    && row.employeeId === expected.employeeId && row.ownerId === expected.ownerId && row.clientId === expected.clientId
+    && (row.callbackNumber ?? null) === (expected.callbackNumber ?? null)
+    && row.organizationName === expected.organizationName && row.spaceName === expected.spaceName
+    && row.publicationId === expected.publicationId && row.revision === expected.revision && row.mode === expected.mode
+    && row.resource === expected.resource && row.offlineAccess === expected.offlineAccess
+    && row.approvedAt === expected.approvedAt && row.submittedAt === expected.submittedAt && row.expiresAt === expected.expiresAt
+    && availableActions(row, direction, now).includes(target.action));
+}

@@ -1,0 +1,204 @@
+using System.Data;
+using Korat.Cloud.Security.Audit;
+using Korat.Cloud.Web.Oauth;
+using Korat.Persistence;
+using Microsoft.EntityFrameworkCore;
+using Npgsql;
+using static Korat.Persistence.SharingFailure;
+
+namespace Korat.Cloud.Web.Spaces;
+
+internal sealed partial class OrganizationPublications
+{
+    // The shared resource and the exact redirect come from the validated OAuth
+    // request. Reject fixed-Space addresses, credential-bearing URLs and malformed digests.
+    private static bool ValidIntent(MemberRequestIntent intent) =>
+        intent.Resource is { Length: > 0 and <= 512 } && !intent.Resource.Any(char.IsControl) &&
+        Uri.TryCreate(intent.Resource, UriKind.Absolute, out var uri) && uri.Scheme is "https" or "http" &&
+        uri.UserInfo == "" && uri.Query == "" && uri.Fragment == "" && uri.AbsolutePath == "/mcp" &&
+        intent.Resource.EndsWith("/mcp", StringComparison.Ordinal) &&
+        intent.RedirectDigest is { Length: 64 } && intent.RedirectDigest.All(char.IsAsciiHexDigitUpper);
+
+    // Project only registration data needed for review. The DCR marker is
+    // authoritative even for a client ID without the conventional prefix.
+    private sealed record RequestRegistration(string Id, string ClientId, string ConcurrencyToken,
+        string? DisplayName, string RedirectUris)
+    {
+        public bool Matches(MemberServiceRequest request, out int? callbackNumber)
+        {
+            callbackNumber = null;
+            return Id == request.ApplicationId && ClientId == request.ClientId &&
+                ConcurrencyToken == request.ApplicationVersion &&
+                MemberRequestCallback.TryMatch(RedirectUris, request.RedirectDigest, out callbackNumber);
+        }
+
+        public override string ToString() => nameof(RequestRegistration);
+    }
+
+    private static Task<Dictionary<string, RequestRegistration>> RegistrationsAsync(
+        KoratDbContext db, string[] ids, CancellationToken ct) =>
+        db.Database.SqlQuery<RequestRegistration>($"""
+            SELECT "Id", "ClientId", "ConcurrencyToken", "DisplayName", "RedirectUris"
+            FROM "OpenIddictApplications"
+            WHERE "Id" = ANY({ids}) AND "ClientType" = 'public'
+              AND "ClientId" IS NOT NULL AND "ConcurrencyToken" IS NOT NULL AND "RedirectUris" IS NOT NULL
+              AND ("Properties" IS NULL OR (jsonb_typeof("Properties"::jsonb) = 'object'
+                  AND NOT jsonb_exists("Properties"::jsonb, {KoratOAuthConstants.DcrMarkerProperty})))
+            """).ToDictionaryAsync(a => a.Id, ct);
+
+    private static async Task RequireRegistrationAsync(KoratDbContext db, MemberServiceRequest request, CancellationToken ct)
+    {
+        var current = await RegistrationsAsync(db, [request.ApplicationId], ct);
+        if (!current.TryGetValue(request.ApplicationId, out var registration) || !registration.Matches(request, out _))
+            throw new SharingRejected(Unavailable);
+    }
+
+    private static async Task StageRequestAsync(KoratDbContext db, ITransactionalAuditLog chain,
+        List<Action> mirrors, SharingActor caller, MemberConsentDecision decision, string clientId,
+        MemberRequestIntent intent, PublicationAuthority authority, RecipientPublication selected, CancellationToken ct)
+    {
+        var row = authority.Publication;
+        if (authority.Owner.AccountId == authority.Recipient.AccountId || !authority.Recipient.Matches(caller))
+            throw new SharingRejected(Unavailable);
+        var request = new MemberServiceRequest
+        {
+            ConsentRevision = decision.Revision, SubmittedAt = decision.DecidedAt, ExpiresAt = decision.DecidedAt.AddHours(24),
+            EmployeeId = row.RecipientId, EmployeeLoginId = selected.LoginId, MemberGeneration = row.RecipientGeneration,
+            OrganizationId = selected.Review.Service.Organization.Value, SpaceId = selected.Review.Service.Space.Value,
+            BindingId = row.BindingId, AssignmentId = row.RecipientAssignmentId,
+            OwnerId = authority.Owner.AccountId, OwnerLoginId = authority.Owner.LoginId,
+            OwnerGeneration = authority.Owner.Session.Generation, AdministrationEpoch = authority.AdministrationEpoch,
+            ApplicationId = decision.ApplicationId, ClientId = clientId, ApplicationVersion = decision.ApplicationVersion,
+            Resource = intent.Resource, RedirectDigest = intent.RedirectDigest, OfflineAccess = intent.OfflineAccess,
+            PublicationId = row.Id, CandidateId = selected.Review.Revision,
+            ServerId = row.ServerId, SourceRevision = row.SourceRevision, DefinitionDigest = row.DefinitionDigest,
+            ExecutionBinding = row.ExecutionBinding, Mode = row.Mode,
+            PublisherId = row.PublisherId, PublisherLoginId = authority.Publisher.LoginId,
+            PublisherAssignmentId = row.PublisherAssignmentId, PublisherPermissionId = row.PublisherPermissionId,
+            PublisherGeneration = row.PublisherGeneration,
+            ReviewerId = row.ReviewerId, ReviewerLoginId = authority.Reviewer.LoginId,
+            ReviewerAssignmentId = row.ReviewerAssignmentId, ReviewerPermissionId = row.ReviewerPermissionId,
+            ReviewerGeneration = row.ReviewerGeneration
+        };
+        await RequireRegistrationAsync(db, request, ct);
+
+        // Backed by the filtered unique index. Expiry is checked at submission,
+        // not on a timer. Flush the old row before inserting its replacement.
+        var previous = await db.Set<MemberServiceRequest>().SingleOrDefaultAsync(r =>
+            r.PublicationId == request.PublicationId && r.ClientId == clientId && r.Resource == intent.Resource &&
+            r.RedirectDigest == intent.RedirectDigest && r.OfflineAccess == intent.OfflineAccess &&
+            r.RegistrationInvalidatedAt == null && (r.Status == "pending" || r.Status == "approved"), ct);
+        if (previous != null)
+        {
+            if (previous.ExpiresAt > request.SubmittedAt) throw new SharingRejected(Conflict);
+            previous.Status = "expired";
+            previous.Version = Guid.NewGuid();
+            mirrors.Add(await StageRequestAuditAsync(db, chain, previous, caller, "expire", ct));
+            await db.SaveChangesAsync(ct);
+        }
+        db.Add(request);
+        mirrors.Add(await StageRequestAuditAsync(db, chain, request, caller, "submit", ct));
+    }
+
+    private static Task<Action> StageRequestAuditAsync(KoratDbContext db, ITransactionalAuditLog chain,
+        MemberServiceRequest request, SharingActor caller, string action, CancellationToken ct) =>
+        chain.StageAsync(db, new AuditEvent(
+            Action: AuditActions.MemberServiceRequest, TargetType: "member_service_request",
+            TargetId: request.Id.ToString("N"), ActorType: AuditActorTypes.User,
+            ActorId: caller.Identity.User.ToString(), AuthKind: "sso", SpaceId: request.SpaceId,
+            Outcome: action == "deny" ? AuditOutcomes.Denied : AuditOutcomes.Success,
+            DetailsJson: AuditDetails.Json(new { action, publicationId = request.PublicationId, candidateId = request.CandidateId })), ct);
+
+    private static bool MatchesPublication(MemberServiceRequest request, PublicationAuthority authority,
+        RecipientPublication selected)
+    {
+        var row = authority.Publication;
+        return request.OwnerId != request.EmployeeId &&
+            request.EmployeeId == row.RecipientId && request.EmployeeLoginId == selected.LoginId &&
+            request.MemberGeneration == row.RecipientGeneration && request.AssignmentId == row.RecipientAssignmentId &&
+            request.BindingId == row.BindingId && request.OrganizationId == selected.Review.Service.Organization.Value &&
+            request.SpaceId == selected.Review.Service.Space.Value && request.OwnerId == authority.Owner.AccountId &&
+            request.OwnerLoginId == authority.Owner.LoginId && request.OwnerGeneration == authority.Owner.Session.Generation &&
+            request.AdministrationEpoch == authority.AdministrationEpoch && request.PublicationId == row.Id &&
+            request.CandidateId == selected.Review.Revision && request.ServerId == row.ServerId &&
+            request.SourceRevision == row.SourceRevision && request.DefinitionDigest == row.DefinitionDigest &&
+            request.ExecutionBinding == row.ExecutionBinding && request.Mode == row.Mode &&
+            request.PublisherId == row.PublisherId && request.PublisherLoginId == authority.Publisher.LoginId &&
+            request.PublisherAssignmentId == row.PublisherAssignmentId && request.PublisherPermissionId == row.PublisherPermissionId &&
+            request.PublisherGeneration == row.PublisherGeneration &&
+            request.ReviewerId == row.ReviewerId && request.ReviewerLoginId == authority.Reviewer.LoginId &&
+            request.ReviewerAssignmentId == row.ReviewerAssignmentId && request.ReviewerPermissionId == row.ReviewerPermissionId &&
+            request.ReviewerGeneration == row.ReviewerGeneration;
+    }
+
+    internal async Task DecideRequestAsync(SharingActor caller, Guid id, Guid version, string action, CancellationToken ct)
+    {
+        if (id == Guid.Empty || version == Guid.Empty || action is not ("approve" or "deny" or "withdraw"))
+            throw new SharingRejected(Invalid);
+        if (audit is not ITransactionalAuditLog chain)
+            throw new InvalidOperationException("Member service requests require transactional audit.");
+        var employee = action == "withdraw";
+        var account = caller.Identity.User.Value;
+        Action mirror;
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                await using var db = await factory.CreateDbContextAsync(ct);
+                await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+                await sharing.ValidatePublicationCallerAsync(db, caller, true, ct);
+                var request = await db.Set<MemberServiceRequest>().SingleOrDefaultAsync(r =>
+                    r.Id == id && r.RegistrationInvalidatedAt == null && (employee
+                        ? r.EmployeeId == account && r.EmployeeLoginId == caller.LoginId
+                        : r.OwnerId == account && r.OwnerLoginId == caller.LoginId), ct)
+                    ?? throw new SharingRejected(Unavailable);
+
+                await PinRegistrationAsync(db, request.ApplicationId, request.ClientId, request.ApplicationVersion, ct);
+                await RequireRegistrationAsync(db, request, ct);
+                var authority = await PinPublicationAsync(db, caller, request.PublicationId, request.EmployeeId, ct);
+                var selected = employee ? await authority.ForRecipientAsync(caller, ct)
+                    : await authority.ForOwnerReviewAsync(caller, ct);
+                if (selected is null || request.RegistrationInvalidatedAt != null ||
+                    !MatchesPublication(request, authority, selected))
+                    throw new SharingRejected(Unavailable);
+
+                var now = clock.GetUtcNow();
+                if (now < request.SubmittedAt || now >= request.ExpiresAt) throw new SharingRejected(Conflict);
+                if (employee)
+                {
+                    // Withdrawal wins against concurrent approval, without
+                    // accepting arbitrary versions or targeting a later request.
+                    if (request.Status is not ("pending" or "approved") ||
+                        request.Version != version && request.ReviewedVersion != version ||
+                        request.DecidedAt > now) throw new SharingRejected(Conflict);
+                    request.Status = "withdrawn";
+                    request.WithdrawnAt = now;
+                }
+                else
+                {
+                    if (request.Status != "pending" || request.Version != version) throw new SharingRejected(Conflict);
+                    request.ReviewedVersion = version;
+                    request.DecidedBy = account;
+                    request.DecidedAt = now;
+                    request.Status = action == "approve" ? "approved" : "denied";
+                }
+                request.Version = Guid.NewGuid();
+                mirror = await StageRequestAuditAsync(db, chain, request, caller, action, ct);
+                await db.SaveChangesAsync(ct);
+                await sharing.ValidatePublicationCallerAsync(db, caller, false, ct);
+                if (caller.ProofExpiresAt <= clock.GetUtcNow()) throw new SharingRejected(Unauthenticated);
+                if (!authority.IsCurrent() || request.ExpiresAt <= clock.GetUtcNow())
+                    throw new SharingRejected(Conflict);
+                await tx.CommitAsync(ct);
+                break;
+            }
+            catch (Exception ex) when (ex is DbUpdateConcurrencyException || ex.GetBaseException() is PostgresException
+                { SqlState: PostgresErrorCodes.SerializationFailure or PostgresErrorCodes.DeadlockDetected })
+            {
+                if (attempt >= 3) throw new SharingRejected(Busy);
+                await Task.Delay(Random.Shared.Next(5, 30) * (attempt + 1), ct);
+            }
+        }
+        mirror();
+    }
+}

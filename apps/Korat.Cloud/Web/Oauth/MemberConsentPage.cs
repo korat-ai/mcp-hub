@@ -4,12 +4,15 @@ using Korat.Cloud.Web.Auth.Security;
 
 namespace Korat.Cloud.Web.Oauth;
 
+internal enum MemberRequestMode { Disabled, ReceiptOnly, Available }
+
 internal sealed record MemberConsentOption(
     string Key, string Name, string OrganizationName, string SpaceName, string Mode,
-    DateTimeOffset ApprovedAt, string Reference);
+    DateTimeOffset ApprovedAt, string Reference, string? Owner = null, string? Revision = null);
 
 internal sealed record MemberConsentOffer(
-    string Attempt, string Account, IReadOnlyList<MemberConsentOption> Options);
+    string Attempt, string Account, IReadOnlyList<MemberConsentOption> Options,
+    MemberRequestMode RequestMode = MemberRequestMode.Disabled, int? CallbackNumber = null);
 
 internal static class MemberConsentPage
 {
@@ -19,12 +22,21 @@ internal static class MemberConsentPage
     {
         var language = WebLanguage.Resolve(ctx.Request);
         var copy = Copy.For(language);
+        var request = RequestCopy.For(language);
+        var send = offer.RequestMode == MemberRequestMode.Available && !consent.IsDcrClient;
+        if (send && (offer.Options.Count == 0 || offer.Options.Any(option =>
+                string.IsNullOrWhiteSpace(option.Owner) || string.IsNullOrWhiteSpace(option.Revision))))
+            return Result(ctx, false);
         var culture = CultureInfo.GetCultureInfo(language);
         var csrfField = Hidden("__RequestVerificationToken", antiforgeryToken);
         var publications = string.Concat(offer.Options.Select((option, index) =>
-            Publication(option, index, culture, copy)));
-        var unverified = consent.IsDcrClient
-            ? $"""<p class="warning">{copy.Unverified}</p>"""
+            Publication(option, index, culture, copy, send ? request : null)));
+        var warning = consent.IsDcrClient ? copy.Unverified : "";
+        if (!send && offer.RequestMode != MemberRequestMode.Disabled)
+            warning = $"{warning} {request.RegisteredOnly}".TrimStart();
+        var notice = warning.Length == 0 ? "" : $"""<p class="warning">{warning}</p>""";
+        var callback = send && offer.CallbackNumber is { } number
+            ? $$"""<div id="callback-number"><dt>{{request.CallbackNumber}}</dt><dd>{{number}}</dd></div>"""
             : "";
         var requestedScopes = consent.RequestsOfflineAccess
             ? $"""<code>{KoratOAuthConstants.McpScope}</code>, <code>offline_access</code>"""
@@ -37,11 +49,12 @@ internal static class MemberConsentPage
             <h1>{{copy.Heading}}</h1>
             <p class="lede">{{copy.Intro}}</p>
             <section class="context" aria-label="{{Encode(copy.RequestDetails)}}">
-              {{unverified}}
+              {{notice}}
               <dl class="identity">
                 <div class="application"><dt>{{copy.Application}}</dt><dd><bdi>{{Encode(consent.ClientDisplayName)}}</bdi></dd></div>
                 <div><dt>{{copy.Account}}</dt><dd><bdi>{{Encode(offer.Account)}}</bdi></dd></div>
-                <div><dt>{{copy.ClientId}}</dt><dd><bdi>{{Encode(consent.ClientId)}}</bdi></dd></div>
+                <div id="registration-ref"><dt>{{copy.ClientId}}</dt><dd><bdi>{{Encode(consent.ClientId)}}</bdi></dd></div>
+                {{callback}}
                 <div class="request-field"><dt>{{copy.RequestedScopes}}</dt><dd>{{requestedScopes}}</dd></div>
                 <div class="request-field"><dt>{{copy.Resource}}</dt><dd><code><bdi>{{Encode(consent.Resource)}}</bdi></code></dd></div>
               </dl>
@@ -53,15 +66,15 @@ internal static class MemberConsentPage
               {{Hidden("korat_member_attempt", offer.Attempt)}}
               <fieldset aria-describedby="publication-hint request-permissions-note">
                 <legend>{{copy.ChoosePublication}}</legend>
-                <p id="publication-hint" class="hint">{{copy.ChoiceHint}}</p>
+                <p id="publication-hint" class="hint">{{(send ? request.ChoiceHint : copy.ChoiceHint)}}</p>
                 <div class="options">{{publications}}</div>
               </fieldset>
               <div id="member-effect" class="effect">
-                <p><strong>{{copy.MemberEffect}}</strong></p>
-                <p>{{copy.OwnerApproval}}</p>
+                <p><strong>{{(send ? request.Summary : copy.MemberEffect)}}</strong></p>
+                <p>{{(send ? request.Effect : copy.OwnerApproval)}}</p>
               </div>
               <div class="actions">
-                <button type="submit" name="submit" value="member_confirm" class="primary" aria-describedby="member-effect">{{copy.Save}}</button>
+                <button type="submit" name="submit" value="{{(send ? "member_request" : "member_confirm")}}" class="primary" aria-describedby="member-effect">{{(send ? request.Send : copy.Save)}}</button>
                 <button type="submit" name="submit" value="member_deny" formnovalidate>{{copy.Cancel}}</button>
               </div>
             </form>
@@ -77,6 +90,18 @@ internal static class MemberConsentPage
             ? (copy.SavedHeading, copy.SavedBody)
             : (copy.UnavailableHeading, copy.UnavailableBody);
         return Document(language, heading, $"<h1>{heading}</h1><p class=\"lede\">{body}</p>");
+    }
+
+    public static string RequestResult(HttpContext ctx, bool sent)
+    {
+        var language = WebLanguage.Resolve(ctx.Request);
+        var copy = RequestCopy.For(language);
+        var heading = sent ? copy.Sent : copy.Conflict;
+        return Document(language, heading, $$"""
+            <h1>{{heading}}</h1>
+            <p class="lede">{{(sent ? copy.Pending : copy.CheckBeforeRetry)}}</p>
+            <p class="actions"><a href="/app/catalog">{{copy.Catalog}}</a></p>
+            """);
     }
 
     public static string SignInHint(HttpContext ctx, string href)
@@ -100,7 +125,8 @@ internal static class MemberConsentPage
         return $"""<p>{retry}<a href="{Encode(href)}">{copy.SignIn}</a> {copy.SignInReason}</p>""";
     }
 
-    private static string Publication(MemberConsentOption option, int index, CultureInfo culture, Copy copy)
+    private static string Publication(MemberConsentOption option, int index, CultureInfo culture, Copy copy,
+        RequestCopy? request)
     {
         var approvedAt = option.ApprovedAt.UtcDateTime;
         var timestamp = approvedAt.ToString("O", CultureInfo.InvariantCulture);
@@ -112,15 +138,21 @@ internal static class MemberConsentPage
             _ => copy.UnknownMode,
         };
         var id = $"publication-{index}";
+        var approver = request is null ? "" : $$"""
+                <span id="{{id}}-owner">{{request.Owner}} <bdi>{{Encode(option.Owner!)}}</bdi></span>
+                <span id="{{id}}-revision">{{request.Revision}} <code><bdi>{{Encode(option.Revision!)}}</bdi></code></span>
+            """;
+        var previewIds = request is null ? "" : $" {id}-owner {id}-revision";
         return $$"""
             <label class="option">
               <input type="radio" name="korat_publication" value="{{Encode(option.Key)}}" required
-                aria-labelledby="{{id}}-name {{id}}-org {{id}}-space {{id}}-ref"
+                aria-labelledby="{{id}}-name {{id}}-org {{id}}-space {{id}}-ref{{previewIds}}"
                 aria-describedby="{{id}}-time {{id}}-mode">
               <span class="option-details">
                 <bdi id="{{id}}-name" class="publication-name">{{Encode(option.Name)}}</bdi>
                 <span id="{{id}}-org">{{copy.Organization}} <bdi>{{Encode(option.OrganizationName)}}</bdi></span>
                 <span id="{{id}}-space">{{copy.Space}} <bdi>{{Encode(option.SpaceName)}}</bdi></span>
+                {{approver}}
                 <span id="{{id}}-time">{{copy.Approved}} <time datetime="{{timestamp}}">{{visibleDate}}</time></span>
                 <span id="{{id}}-mode">{{mode}}</span>
                 <span id="{{id}}-ref">{{copy.Reference}} <code><bdi>{{Encode(option.Reference)}}</bdi></code></span>
@@ -261,6 +293,57 @@ internal static class MemberConsentPage
         </body>
         </html>
         """;
+
+    private sealed record RequestCopy(
+        string RegisteredOnly, string CallbackNumber, string ChoiceHint, string Owner, string Revision, string Summary, string Effect,
+        string Send, string Sent, string Pending, string Conflict, string CheckBeforeRetry, string Catalog)
+    {
+        public static RequestCopy For(string language) => language switch
+        {
+            WebLanguage.Russian => new(
+                RegisteredOnly: "Для запроса владельцу нужно заранее зарегистрированное публичное приложение с точным адресом возврата. Здесь можно только сохранить согласие.",
+                CallbackNumber: "Номер адреса возврата",
+                ChoiceHint: "Проверьте владельца пространства и версию сервиса. Только этот владелец сможет принять решение.",
+                Owner: "Владелец пространства",
+                Revision: "Версия сервиса",
+                Summary: "Korat сохранит согласие. Владелец увидит указанные выше данные учётной записи и приложения, адрес ресурса, разрешения и сведения о выбранной публикации.",
+                Effect: "Запрос действует 24 часа с момента отправки. Даже после одобрения приложение пока не подключится и не получит токены. Если время ожидания в приложении истечёт, проверьте статус в каталоге.",
+                Send: "Запросить доступ к сервису",
+                Sent: "Запрос отправлен. Вкладку можно закрыть.",
+                Pending: "У владельца пространства есть 24 часа с момента отправки. Подключение пока недоступно.",
+                Conflict: "Новый запрос не отправлен",
+                CheckBeforeRetry: "Сначала проверьте статус в каталоге. Если действующего запроса нет, начните заново из приложения.",
+                Catalog: "Проверить статус в каталоге"),
+            WebLanguage.Spanish => new(
+                RegisteredOnly: "Para consultar al propietario, la aplicación debe ser pública y estar registrada de antemano con esta URL de retorno exacta. Aquí solo puedes guardar tu consentimiento.",
+                CallbackNumber: "Número de URL de retorno",
+                ChoiceHint: "Comprueba el propietario del espacio y la versión del servicio. Solo ese propietario podrá decidir.",
+                Owner: "Propietario del espacio",
+                Revision: "Versión del servicio",
+                Summary: "Korat guardará tu consentimiento. El propietario verá los datos de cuenta y aplicación que aparecen aquí, la dirección del recurso, los permisos y la publicación elegida.",
+                Effect: "La solicitud caduca 24 horas después del envío. Incluso si se aprueba, la aplicación aún no se conectará ni recibirá tokens. Si se agota el tiempo de espera en la aplicación, consulta el estado en el catálogo.",
+                Send: "Solicitar acceso al servicio",
+                Sent: "Solicitud enviada. Puedes cerrar esta pestaña.",
+                Pending: "El propietario del espacio tiene 24 horas desde el envío. La conexión aún no está disponible.",
+                Conflict: "No se envió una nueva solicitud",
+                CheckBeforeRetry: "Consulta el estado en el catálogo. Si no hay ninguna solicitud activa, vuelve a empezar en la aplicación.",
+                Catalog: "Consultar el estado en el catálogo"),
+            _ => new(
+                RegisteredOnly: "Owner review requires a pre-registered public app with this exact callback URL. Here you can only save consent.",
+                CallbackNumber: "Callback number",
+                ChoiceHint: "Check the Space owner and service revision. Only that owner can decide.",
+                Owner: "Space owner",
+                Revision: "Service revision",
+                Summary: "Korat will save your consent. The owner will see the account and app details shown here, the resource URL, requested permissions and the publication you choose.",
+                Effect: "The request expires 24 hours after you send it. Even if approved, the app cannot connect or receive tokens yet. If the app times out, check the status in the catalog.",
+                Send: "Request access to this service",
+                Sent: "Request sent. You can close this tab.",
+                Pending: "The Space owner has 24 hours from submission. Connection is not available yet.",
+                Conflict: "No new request sent",
+                CheckBeforeRetry: "Check the catalog first. If there is no active request, start again in the app.",
+                Catalog: "Check status in the catalog"),
+        };
+    }
 
     private sealed record Copy(
         string Heading, string Intro, string RequestDetails, string Application, string Account, string ClientId,

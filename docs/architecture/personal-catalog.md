@@ -17,7 +17,9 @@ Overview. Publication review stays in Account → Team sharing.
 The shell calls `GET /api/catalog` without a Space, account or search term.
 It is a full-scope, private, non-cacheable read. Personal content comes from
 the Space grain. The service cross-checks the original default Space again
-after the reads. A missing default fails the request. The organization
+after the reads. A missing default returns 403 with `no_default_space`.
+Keep a valid session in place and explain that the personal catalog is
+unavailable. The organization
 projection filters by the approved recipient before building any summary.
 The server rechecks the same publication policy as Team sharing.
 
@@ -27,6 +29,16 @@ A bearer identity never borrows the browser's organization proof.
 A role change, withdrawal or source change is visible on the next read.
 The page drops stale results on a failed refresh or account change. Plain
 text search only filters returned service and Space names in memory.
+
+## Checking a service request
+
+The optional [employee review](member-connection.md#3-request-owner-review)
+section uses its own browser API. The employee can refresh and withdraw
+requests here even if personal setup is unavailable. The owner uses
+**Access → Permissions**. Keep access to the review independent of a failure
+to read existing grants. For an unavailable feature hide the section. For
+a failed first read show recovery. Never treat a failed read as an empty
+queue.
 
 ## Opening an approved listing
 

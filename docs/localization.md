@@ -44,7 +44,7 @@ Never use a language value to select a recipient or authorize an action.
 | Overview, Access and Activity | Requests, approval and denial, definition changes, grants, app consent withdrawal, filters, dates and counters |
 | Servers and runtimes | Registration, setup and download instructions, details, status, connection, actions, notes and copy feedback |
 | Account and CLI authorization in the browser | Profile, sessions, email change, CLI codes and token withdrawal |
-| Server-rendered pages and account emails | Owner consent, optional employee choice and receipt, expired sign-in links, sign-in email, new-address verification and address change alert |
+| Server-rendered pages and account emails | Owner consent, optional employee choice, request preview, confirmation and receipt, expired sign-in links, sign-in email, new-address verification and address change alert |
 | User guides | [English](getting-started-user.en.md), [Русский](getting-started-user.ru.md), [Español](getting-started-user.es.md) |
 | Remaining surfaces | Track standalone downloads, command-line output and in-client help separately in #43 |
 
@@ -96,6 +96,16 @@ The form is rendered on the server. Changing the language in a second
 tab changes the next response, without changing the selected application
 or publication. Do not translate the requested scopes or resource URL.
 Keep the distinction between saving a decision and granting access explicit.
+
+For [service requests](operations/reviewed-services.md#service-request-trial),
+follow the receipt to the catalog. Use separate accounts to approve, withdraw
+and deny. Repeat in all three languages at 320, 390 and 1440 CSS pixels.
+Compare identically named services from different organizations. Verify the
+owner, employee, application, deadline, mode, requested scopes and callback
+number when present. Check the first load after a registration change, SSO
+expiry and a failed read. Include a recipient with no personal Space. Keep
+the same service selected on a language change. A translated approval must
+make clear that the app still cannot connect.
 
 Run `npm run build` and `npm test -- --maxWorkers 4` in `apps/Korat.App`.
 Type checking rejects missing keys. The language tests enumerate dictionaries

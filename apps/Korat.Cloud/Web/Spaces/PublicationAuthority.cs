@@ -14,6 +14,9 @@ internal sealed class PublicationAuthority : IOrganizationMembershipReader, IPub
     private readonly OrganizationPublication row;
     private readonly EligibleSource current;
     private readonly TimeProvider time;
+    public PublicationParticipant Owner => scope.Owner;
+    public long AdministrationEpoch => scope.Directory.Members[Owner.Session.User].AdministrationEpoch;
+    public OrganizationPublication Publication => row;
     public readonly PublicationParticipant Publisher;
     public readonly PublicationParticipant Reviewer;
     public readonly PublicationParticipant Recipient;
@@ -60,9 +63,18 @@ internal sealed class PublicationAuthority : IOrganizationMembershipReader, IPub
 
     // Both catalogs and a fresh selection must pass the same review and
     // assignment checks. Neither management rights nor an invitation suffice.
-    public async Task<RecipientPublication?> ForRecipientAsync(SharingActor caller, CancellationToken ct)
+    public Task<RecipientPublication?> ForRecipientAsync(SharingActor caller, CancellationToken ct) =>
+        Recipient.Matches(caller) ? EligibleRecipientAsync(ct) : Task.FromResult<RecipientPublication?>(null);
+
+    // An owner reviews the employee's eligibility under the owner's own proof.
+    // No employee browser session is loaded, retained or simulated.
+    public Task<RecipientPublication?> ForOwnerReviewAsync(SharingActor caller, CancellationToken ct) =>
+        Owner.Matches(caller) && Owner.AccountId != Recipient.AccountId
+            ? EligibleRecipientAsync(ct) : Task.FromResult<RecipientPublication?>(null);
+
+    private async Task<RecipientPublication?> EligibleRecipientAsync(CancellationToken ct)
     {
-        if (row.Approved != true || row.DecidedAt is not { } approvedAt || !Recipient.Matches(caller) ||
+        if (row.Approved != true || row.DecidedAt is not { } approvedAt ||
             Recipient.AssignmentId is not { } assignment || assignment != row.RecipientAssignmentId ||
             scope.BindingId == Guid.Empty || string.IsNullOrWhiteSpace(scope.SpaceName) ||
             string.IsNullOrWhiteSpace(scope.OrganizationName)) return null;
@@ -76,7 +88,7 @@ internal sealed class PublicationAuthority : IOrganizationMembershipReader, IPub
         return new(new SpaceAssignment(scope.BindingId, assignment, Recipient.Session), Recipient.LoginId, review,
             new(Recipient.AccountId, row.Id, server.DisplayName, scope.SpaceName, scope.OrganizationName,
                 current.Mode, review.Revision, approvedAt.ToUniversalTime()),
-            Recipient.DisplayName, row.SourceRevision, row.ExecutionBinding);
+            Recipient.DisplayName, row.SourceRevision, row.ExecutionBinding, Owner.AccountId, Owner.DisplayName);
     }
 
     public bool IsCurrent()

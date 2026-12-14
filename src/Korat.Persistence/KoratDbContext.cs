@@ -61,6 +61,7 @@ public sealed class KoratDbContext(DbContextOptions<KoratDbContext> options) : D
         SharingBinding.Configure(modelBuilder);
         OrganizationPublication.Configure(modelBuilder);
         MemberConsentDecision.Configure(modelBuilder);
+        MemberServiceRequest.Configure(modelBuilder);
         modelBuilder.Entity<SpaceRecord>(e =>
         {
             e.HasKey(x => x.Id);
