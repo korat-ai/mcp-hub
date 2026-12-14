@@ -16,6 +16,11 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
 import { api } from '@/lib/api';
 import { queryKeys } from '@/lib/queryKeys';
+import { immediateWrite, WriteOfflineError } from '@/lib/immediateWrite';
+import { getLocale } from '@/i18n';
+import { shell } from '@/i18n/shell';
+import { sharingMessages } from '@/i18n/sharing';
+import { toastReceipt } from '@/lib/toast';
 
 // ---------------------------------------------------------------------------
 // useMe — GET /api/auth/me
@@ -35,6 +40,7 @@ export function useMe() {
 export function useUpdateMe() {
   const qc = useQueryClient();
   return useMutation({
+    ...immediateWrite,
     mutationFn: (body: { displayName: string }) => api.auth.updateMe(body),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: queryKeys.auth.me() });
@@ -46,10 +52,11 @@ export function useUpdateMe() {
 // useSessions — GET /api/auth/sessions
 // ---------------------------------------------------------------------------
 
-export function useSessions() {
+export function useSessions(accountId: string) {
   return useQuery({
-    queryKey: queryKeys.auth.sessions(),
+    queryKey: queryKeys.auth.sessionsFor(accountId),
     queryFn: () => api.auth.sessions.list(),
+    gcTime: 0,
   });
 }
 
@@ -65,6 +72,7 @@ export function useSessions() {
 export function useRevokeSession() {
   const qc = useQueryClient();
   return useMutation({
+    ...immediateWrite,
     mutationFn: (id: string) => api.auth.sessions.revoke(id),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: queryKeys.auth.sessions() });
@@ -82,6 +90,7 @@ export function useRevokeSession() {
 export function useRevokeOtherSessions() {
   const qc = useQueryClient();
   return useMutation({
+    ...immediateWrite,
     mutationFn: () => api.auth.sessions.revokeOthers(),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: queryKeys.auth.sessions() });
@@ -98,6 +107,7 @@ export function useRevokeOtherSessions() {
 
 export function useRequestEmailChange() {
   return useMutation({
+    ...immediateWrite,
     mutationFn: (body: { newEmail: string }) => api.auth.email.change(body),
   });
 }
@@ -112,7 +122,10 @@ export function useRequestEmailChange() {
 export function useConfirmEmailChange() {
   const qc = useQueryClient();
   return useMutation({
+    ...immediateWrite,
     mutationFn: (body: { token: string }) => api.auth.email.confirm(body),
+    // The terminal page owns localized failure and recovery guidance.
+    onError: () => undefined,
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: queryKeys.auth.me() });
     },
@@ -123,10 +136,11 @@ export function useConfirmEmailChange() {
 // useCliTokens — GET /api/cli/tokens
 // ---------------------------------------------------------------------------
 
-export function useCliTokens() {
+export function useCliTokens(accountId: string) {
   return useQuery({
-    queryKey: queryKeys.cli.tokens(),
+    queryKey: queryKeys.cli.tokensFor(accountId),
     queryFn: () => api.cli.tokens.list(),
+    gcTime: 0,
   });
 }
 
@@ -137,6 +151,7 @@ export function useCliTokens() {
 export function useRevokeCliToken() {
   const qc = useQueryClient();
   return useMutation({
+    ...immediateWrite,
     mutationFn: (id: string) => api.cli.tokens.revoke(id),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: queryKeys.cli.tokens() });
@@ -155,7 +170,13 @@ export function useSignOut() {
   const qc = useQueryClient();
   const navigate = useNavigate();
   return useMutation({
+    ...immediateWrite,
     mutationFn: () => api.auth.signout(),
+    onError: (error) => {
+      const locale = getLocale();
+      toastReceipt('bad', shell[locale].signOut, error instanceof WriteOfflineError
+        ? sharingMessages[locale].connectionUnavailable : shell[locale].failed);
+    },
     onSuccess: () => {
       qc.clear();
       navigate({ to: '/signin' });

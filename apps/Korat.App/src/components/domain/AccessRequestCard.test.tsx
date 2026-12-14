@@ -267,7 +267,12 @@ describe('AccessRequestCard — Р27 wiring', () => {
       />,
     );
     expect(screen.getByTestId('definition-change-notice')).toBeInTheDocument();
-    expect(screen.getByText('echo hello')).toBeInTheDocument();
-    expect(screen.getByText('bash -c whoami')).toBeInTheDocument();
+    const was = screen.getByRole('group', { name: 'Was' });
+    const now = screen.getByRole('group', { name: 'Now' });
+    expect(was).toContainElement(screen.getByText('echo'));
+    expect(was).toContainElement(screen.getByText('hello'));
+    expect(now).toContainElement(screen.getByText('bash'));
+    expect(now).toContainElement(screen.getByText('-c whoami'));
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
   });
 });

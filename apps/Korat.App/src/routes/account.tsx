@@ -8,8 +8,10 @@
  * AuthGate is already mounted in __root.tsx; the /account/* subtree is
  * automatically protected because AuthGate wraps the entire Outlet.
  */
-import { useEffect } from 'react';
+import { Fragment, useEffect, type ReactNode } from 'react';
+import type { MeDto } from '@/types/api';
 import { createFileRoute, Outlet, Link, useRouterState } from '@tanstack/react-router';
+import { AccountReadPaused } from '@/account/AccountReadPaused';
 import { useMe } from '@/account/hooks';
 import { ProfileSection } from '@/account/ProfileSection';
 import { SecuritySection } from '@/account/SecuritySection';
@@ -146,53 +148,44 @@ export function AccountLayout() {
 // want to mount a section in isolation with pre-seeded useMe data.
 // ---------------------------------------------------------------------------
 
-/** Renders ProfileSection; fetches me via useMe. */
+function VerifiedAccount({ children }: {
+  children: (account: MeDto, checkingAccount: boolean) => ReactNode;
+}) {
+  const t = useMessages(accountNavMessages);
+  const me = useMe();
+  const loading = <div className="text-sm text-muted-foreground py-4">{t.loading}</div>;
+
+  if (me.isPaused) return <AccountReadPaused onRetry={() => me.refetch({ cancelRefetch: false })} />;
+  if (me.isPending) return loading;
+  if (me.isError || !me.data) {
+    return <div className="text-sm text-destructive py-4" role="alert">{t.detailsLoadFailed}</div>;
+  }
+
+  return (
+    <Fragment key={me.data.userId}>
+      {me.isFetching && loading}
+      <div hidden={me.isFetching}>{children(me.data, me.isFetching)}</div>
+    </Fragment>
+  );
+}
+
 export function AccountProfileRoute() {
-  const t = useMessages(accountNavMessages);
-  const me = useMe();
   useLinkErrorToast();
-
-  if (me.isPending) {
-    return (
-      <div className="text-sm text-muted-foreground py-4">{t.loading}</div>
-    );
-  }
-
-  if (me.isError || !me.data) {
-    return (
-      <div className="text-sm text-destructive py-4" role="alert">
-        {t.detailsLoadFailed}
-      </div>
-    );
-  }
-
-  return <ProfileSection me={me.data} />;
+  return <VerifiedAccount>{(me) => <ProfileSection me={me} />}</VerifiedAccount>;
 }
 
-/** Renders SecuritySection; fetches me via useMe. */
 export function AccountSecurityRoute() {
-  const t = useMessages(accountNavMessages);
-  const me = useMe();
-
-  if (me.isPending) {
-    return (
-      <div className="text-sm text-muted-foreground py-4">{t.loading}</div>
-    );
-  }
-
-  if (me.isError || !me.data) {
-    return (
-      <div className="text-sm text-destructive py-4" role="alert">
-        {t.detailsLoadFailed}
-      </div>
-    );
-  }
-
-  return <SecuritySection me={me.data} />;
+  return (
+    <VerifiedAccount>
+      {(me, checkingAccount) => <SecuritySection me={me} checkingAccount={checkingAccount} />}
+    </VerifiedAccount>
+  );
 }
 
-/** Renders CliTokensSection; no props needed. */
 export function AccountCliRoute() {
-  return <CliTokensSection />;
+  return (
+    <VerifiedAccount>
+      {(me, checkingAccount) => !checkingAccount && <CliTokensSection accountId={me.userId} />}
+    </VerifiedAccount>
+  );
 }
-

@@ -364,7 +364,7 @@ describe('SessionsList', () => {
     (api.auth.sessions.list as ReturnType<typeof vi.fn>).mockResolvedValue(sessions);
 
     const { wrapper } = makeWrapper();
-    render(<SessionsList />, { wrapper });
+    render(<SessionsList accountId={meData.userId} />, { wrapper });
 
     expect(await screen.findByText(/this device/i)).toBeInTheDocument();
     // Both user agents should appear
@@ -376,7 +376,7 @@ describe('SessionsList', () => {
     (api.auth.sessions.list as ReturnType<typeof vi.fn>).mockResolvedValue(sessions);
 
     const { wrapper } = makeWrapper();
-    render(<SessionsList />, { wrapper });
+    render(<SessionsList accountId={meData.userId} />, { wrapper });
 
     await screen.findByText(/this device/i);
 
@@ -394,7 +394,7 @@ describe('SessionsList', () => {
     const { qc, wrapper } = makeWrapper();
     const invalidateSpy = vi.spyOn(qc, 'invalidateQueries');
 
-    render(<SessionsList />, { wrapper });
+    render(<SessionsList accountId={meData.userId} />, { wrapper });
 
     // Click the revoke button for the non-current session (aria-label contains "revoke session for")
     const revokeBtn = await screen.findByRole('button', { name: /revoke session for/i });
@@ -423,7 +423,7 @@ describe('SessionsList', () => {
 
     const user = userEvent.setup();
     const { wrapper } = makeWrapper();
-    render(<SessionsList />, { wrapper });
+    render(<SessionsList accountId={meData.userId} />, { wrapper });
 
     const revokeBtn = await screen.findByRole('button', { name: /revoke session for/i });
     await user.click(revokeBtn);
@@ -442,7 +442,7 @@ describe('SessionsList', () => {
     (api.auth.sessions.list as ReturnType<typeof vi.fn>).mockReturnValue(new Promise(() => undefined));
 
     const { wrapper } = makeWrapper();
-    render(<SessionsList />, { wrapper });
+    render(<SessionsList accountId={meData.userId} />, { wrapper });
 
     // Should render some loading indicator (skeleton or spinner)
     // We just assert no session items are rendered yet
@@ -466,7 +466,7 @@ describe('SessionsList', () => {
     (api.auth.sessions.list as ReturnType<typeof vi.fn>).mockResolvedValue(nullUaSessions);
 
     const { wrapper } = makeWrapper();
-    render(<SessionsList />, { wrapper });
+    render(<SessionsList accountId={meData.userId} />, { wrapper });
 
     // Should render without throwing and fall back to "Unknown device"
     expect(await screen.findByText(/unknown device/i)).toBeInTheDocument();
@@ -477,7 +477,7 @@ describe('SessionsList', () => {
     (api.auth.sessions.list as ReturnType<typeof vi.fn>).mockResolvedValue(sessions);
 
     const { wrapper } = makeWrapper();
-    render(<SessionsList />, { wrapper });
+    render(<SessionsList accountId={meData.userId} />, { wrapper });
 
     await screen.findByText(/this device/i);
     // Both sessions have IPs

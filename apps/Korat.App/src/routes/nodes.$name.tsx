@@ -15,6 +15,9 @@
  *                        (matches sessions.tsx's own `?node=` filter join).
  */
 import { createFileRoute, Link, useNavigate } from '@tanstack/react-router';
+import { formatMessage, useLocale, useMessages } from '@/i18n';
+import { runtimesMessages } from '@/i18n/runtimes';
+import { serversMessages } from '@/i18n/servers';
 import { useMemo, useState } from 'react';
 import { Cpu, Server, Activity, StickyNote } from 'lucide-react';
 import { Card } from '@/components/ui/card';
@@ -66,13 +69,15 @@ interface NodeNoteCardProps {
 }
 
 function NodeNoteCard({ node }: NodeNoteCardProps) {
+  const locale = useLocale();
+  const t = runtimesMessages[locale];
   const nodeId = getIdValue(node.id);
   const update = useUpdateNodeNote();
 
   const [prevNodeId, setPrevNodeId] = useState(nodeId);
   const [editing, setEditing] = useState(false);
   const [value, setValue] = useState(node.note ?? '');
-  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [submitError, setSubmitError] = useState<'noteFailed' | 'noteTooLong' | null>(null);
   if (nodeId !== prevNodeId) {
     setPrevNodeId(nodeId);
     setEditing(false);
@@ -100,7 +105,9 @@ function NodeNoteCard({ node }: NodeNoteCardProps) {
       {
         onSuccess: () => setEditing(false),
         onError: (err) =>
-          setSubmitError(err instanceof ApiError ? err.message : 'Could not save the note.'),
+          setSubmitError(err instanceof ApiError && err.status === 400
+            && err.body.includes('note: must be 500 characters or fewer.')
+            ? 'noteTooLong' : 'noteFailed'),
       },
     );
   }
@@ -110,11 +117,11 @@ function NodeNoteCard({ node }: NodeNoteCardProps) {
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 eyebrow">
           <StickyNote className="size-3.5" aria-hidden="true" />
-          <span>Note</span>
+          <span>{t.note}</span>
         </div>
         {!editing && (
           <Button variant="ghost" size="sm" onClick={startEditing}>
-            {node.note ? 'Edit' : 'Add note'}
+            {node.note ? t.edit : t.addNote}
           </Button>
         )}
       </div>
@@ -126,27 +133,27 @@ function NodeNoteCard({ node }: NodeNoteCardProps) {
             onChange={(e) => setValue(e.target.value)}
             maxLength={500}
             rows={3}
-            placeholder="Add a note for this runtime…"
-            aria-label="Runtime note"
+            placeholder={t.notePlaceholder}
+            aria-label={t.noteLabel}
             className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring"
           />
           {submitError && (
             <p role="alert" className="text-xs text-destructive">
-              {submitError}
+              {formatMessage(t[submitError], { count: new Intl.NumberFormat(locale).format(500) })}
             </p>
           )}
           <div className="flex items-center gap-2">
             <Button size="sm" disabled={update.isPending} onClick={handleSave}>
-              {update.isPending ? 'Saving…' : 'Save'}
+              {update.isPending ? t.saving : t.save}
             </Button>
             <Button size="sm" variant="outline" disabled={update.isPending} onClick={cancelEditing}>
-              Cancel
+              {t.cancel}
             </Button>
           </div>
         </div>
       ) : (
         <p className="text-sm text-muted-foreground whitespace-pre-wrap">
-          {node.note ?? 'No note yet.'}
+          {node.note ?? t.emptyNote}
         </p>
       )}
     </Card>
@@ -154,6 +161,8 @@ function NodeNoteCard({ node }: NodeNoteCardProps) {
 }
 
 function NodeDetailPage() {
+  const t = useMessages(runtimesMessages);
+  const common = useMessages(serversMessages);
   const { name: nodeId } = Route.useParams();
   const space = useSpace();
   const sessions = useSessions();
@@ -165,6 +174,8 @@ function NodeDetailPage() {
      
     [space.data?.serverTime],
   );
+
+  if (space.isPaused) return <ErrorState message={common.offlineNotice} onRetry={() => void space.refetch()} />;
 
   if (space.isPending) {
     return (
@@ -179,8 +190,7 @@ function NodeDetailPage() {
   if (space.isError) {
     return (
       <ErrorState
-        message="Could not load runtime"
-        detail={`GET /api/space — ${space.error.message}`}
+        message={t.loadDetailFailed}
         onRetry={() => space.refetch()}
       />
     );
@@ -191,8 +201,8 @@ function NodeDetailPage() {
   if (!node) {
     return (
       <div className="flex flex-col gap-4">
-        <DetailBack to="/nodes" label="Runtimes" />
-        <EmptyState icon={Cpu} title="Runtime not found" hint="It may have disconnected." />
+        <DetailBack to="/nodes" label={t.runtimes} />
+        <EmptyState icon={Cpu} title={t.notFound} hint={t.notFoundHint} />
       </div>
     );
   }
@@ -210,35 +220,35 @@ function NodeDetailPage() {
 
   // Sessions "on this node" — SessionDto.publisherNodeId is the real id of the
   // node that published the server the session went through. Same http_cloud null-guard as above.
-  const nodeSessions = sessions.data?.filter(
+  const nodeSessions = sessions.isSuccess && !sessions.isPaused ? sessions.data.filter(
     (s) => s.publisherNodeId != null && getIdValue(s.publisherNodeId) === nodeId,
-  ) ?? [];
+  ) : [];
 
   return (
     <div className="flex flex-col gap-5">
-      <DetailBack to="/nodes" label="Runtimes" />
+      <DetailBack to="/nodes" label={t.runtimes} />
 
       <div className="flex flex-wrap items-center gap-3">
         <h1 className="text-2xl font-semibold tracking-tight">{node.displayName}</h1>
-        <StatusBadge tone={online ? 'good' : 'idle'} label={online ? 'Online' : 'Offline'} />
+        <StatusBadge tone={online ? 'good' : 'idle'} label={online ? t.online : t.offline} />
       </div>
 
       <Card className="px-4 py-1">
-        <DetailRow label="Host" value={node.hostname ?? shortId(nodeId)} mono />
-        <DetailRow label="OS" value={node.os ?? '—'} mono />
-        <DetailRow label="Arch" value={node.arch ?? '—'} mono />
-        <DetailRow label="CLI version" value={node.cliVersion ?? '—'} mono />
-        <DetailRow label="Status" value={node.status} mono />
-        <DetailRow label="Last seen" value={relativeFromNow(node.lastSeenAt, serverNowMs)} mono />
+        <DetailRow label={t.host} value={node.hostname ?? shortId(nodeId)} mono />
+        <DetailRow label={t.os} value={node.os ?? '—'} mono />
+        <DetailRow label={t.architecture} value={node.arch ?? '—'} mono />
+        <DetailRow label={t.cliVersion} value={node.cliVersion ?? '—'} mono />
+        <DetailRow label={common.status} value={node.status === 'Online' ? t.online : t.offline} mono />
+        <DetailRow label={common.lastSeen} value={relativeFromNow(node.lastSeenAt, serverNowMs)} mono />
       </Card>
 
       <NodeNoteCard node={node} />
 
-      <MiniSection icon={Server} title="MCP servers published" count={servers.length}>
+      <MiniSection icon={Server} title={t.publishedServers} count={servers.length}>
         <Card className="overflow-hidden p-0">
           {servers.length === 0 ? (
             <div className="px-4 py-4 text-center text-xs text-muted-foreground">
-              No servers published from this runtime.
+              {t.noPublishedServers}
             </div>
           ) : (
             servers.map((m) => {
@@ -267,15 +277,17 @@ function NodeDetailPage() {
       </MiniSection>
 
 
-      <MiniSection icon={Activity} title="Sessions" count={nodeSessions.length}>
+      <MiniSection icon={Activity} title={common.sessions} count={nodeSessions.length}>
         <Card className="overflow-hidden p-0">
-          {sessions.isPending ? (
-            <div className="px-4 py-4 text-center text-xs text-muted-foreground">Loading sessions…</div>
+          {sessions.isPaused ? (
+            <div role="status" className="px-4 py-4 text-center text-xs text-muted-foreground">{common.offlineNotice}</div>
+          ) : sessions.isPending ? (
+            <div className="px-4 py-4 text-center text-xs text-muted-foreground">{common.sessionsLoading}</div>
           ) : sessions.isError ? (
-            <div className="px-4 py-4 text-center text-xs text-destructive">Could not load sessions.</div>
+            <div className="px-4 py-4 text-center text-xs text-destructive">{common.sessionsFailed}</div>
           ) : nodeSessions.length === 0 ? (
             <div className="px-4 py-4 text-center text-xs text-muted-foreground">
-              No sessions on this runtime.
+              {t.noSessions}
             </div>
           ) : (
             nodeSessions.map((s) => {
@@ -316,7 +328,7 @@ function NodeDetailPage() {
             search={{ node: nodeId }}
             className="w-fit text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
           >
-            View in MCP servers list →
+            {t.viewServers}
           </Link>
         )}
         {nodeSessions.length > 0 && (
@@ -325,7 +337,7 @@ function NodeDetailPage() {
             search={{ node: nodeId }}
             className="w-fit text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
           >
-            View in sessions list →
+            {t.viewSessions}
           </Link>
         )}
       </div>

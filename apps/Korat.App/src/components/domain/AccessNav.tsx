@@ -1,19 +1,22 @@
+import { useMessages } from '@/i18n';
+import { accessMessages } from '@/i18n/access';
 import type { ReactNode } from 'react';
 import { Link, useRouterState } from '@tanstack/react-router';
 import { cn } from '@/lib/utils';
 
 const ITEMS = [
-  { to: '/grants', label: 'Permissions' },
-  { to: '/connected-apps', label: 'Connected apps' },
+  { to: '/grants', label: 'permissions' },
+  { to: '/connected-apps', label: 'apps' },
 ] as const;
 
 /** Shared navigation for the owner-facing access-control area. */
 export function AccessSection({ children }: { children: ReactNode }) {
+  const t = useMessages(accessMessages);
   const pathname = useRouterState({ select: (state) => state.location.pathname });
 
   return (
     <div className="flex flex-col gap-4">
-      <nav aria-label="Access" className="flex gap-1 border-b border-border/60">
+      <nav aria-label={t.access} className="flex flex-wrap gap-1 border-b border-border/60">
         {ITEMS.map((item) => {
           const active = pathname.startsWith(item.to);
           return (
@@ -28,7 +31,7 @@ export function AccessSection({ children }: { children: ReactNode }) {
                   : 'border-transparent text-muted-foreground hover:text-foreground',
               )}
             >
-              {item.label}
+              {t[item.label]}
             </Link>
           );
         })}

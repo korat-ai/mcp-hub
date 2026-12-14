@@ -1,3 +1,5 @@
+import { useMessages } from '@/i18n';
+import { accessMessages } from '@/i18n/access';
 import { X } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -15,23 +17,24 @@ export function ActiveFilterChip({
   dimension?: string;
   onClear: () => void;
 }) {
+  const t = useMessages(accessMessages);
   return (
     <div className="flex items-center" data-testid="active-filter-chip">
       <Badge variant="outline" className="gap-1.5 font-normal">
         {dimension ? (
           <span className="eyebrow">{dimension}</span>
         ) : (
-          <span className="text-muted-foreground">Filtered by</span>
+          <span className="text-muted-foreground">{t.filter}</span>
         )}
         <span className="font-medium">{label}</span>
         <Button
           variant="ghost"
           size="xs"
           className="ml-1 -mr-1 h-4 px-1"
-          aria-label="Clear filter"
+          aria-label={t.clearLabel}
           onClick={onClear}
         >
-          <X className="size-3" /> clear
+          <X className="size-3" /> {t.clear}
         </Button>
       </Badge>
     </div>

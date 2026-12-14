@@ -1,5 +1,8 @@
+import { immediateWrite, WriteOfflineError } from '@/lib/immediateWrite';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { api, ApiError } from '@/lib/api';
+import { api } from '@/lib/api';
+import { getLocale } from '@/i18n';
+import { serversMessages } from '@/i18n/servers';
 import { queryKeys } from '@/lib/queryKeys';
 import { toastReceipt } from '@/lib/toast';
 
@@ -11,16 +14,17 @@ interface DisableArgs {
 export function useDisableServer() {
   const qc = useQueryClient();
   return useMutation({
+    ...immediateWrite,
     mutationFn: ({ serverId }: DisableArgs) => api.mcpServers.disable(serverId),
     onSuccess: (_, vars) => {
       qc.invalidateQueries({ queryKey: queryKeys.space.all });
-      toastReceipt('bad', 'server disabled', vars.displayName);
+      toastReceipt('bad', serversMessages[getLocale()].disabled, vars.displayName);
     },
-    onError: (err, vars) => {
+    onError: (error, vars) => {
       toastReceipt(
         'bad',
-        'server disable failed',
-        vars.displayName || (err instanceof ApiError ? err.message : 'unknown error'),
+        serversMessages[getLocale()][error instanceof WriteOfflineError ? 'offlineNotice' : 'disableFailed'],
+        vars.displayName || serversMessages[getLocale()].server,
       );
     },
   });

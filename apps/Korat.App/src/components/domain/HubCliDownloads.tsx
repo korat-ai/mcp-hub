@@ -1,4 +1,6 @@
 import { useEffect, useId, useState } from 'react';
+import { useMessages } from '@/i18n';
+import { onboardingMessages } from '@/i18n/onboarding';
 import { Download } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
@@ -15,6 +17,7 @@ type DownloadState =
   | { status: 'available'; catalog: CliCatalog; signal: AbortSignal };
 
 export function HubCliDownloads({ hosted }: { hosted: boolean }) {
+  const t = useMessages(onboardingMessages);
   const id = useId();
   const [state, setState] = useState<DownloadState>({ status: 'loading' });
   const [selection, setSelection] = useState('');
@@ -50,8 +53,8 @@ export function HubCliDownloads({ hosted }: { hosted: boolean }) {
     return (
       <p className="text-xs text-muted-foreground" role="status">
         {state.status === 'loading'
-          ? 'Checking this Hub for CLI packages…'
-          : 'No verified CLI packages are available from this Hub. Ask your Hub administrator for the approved installer.'}
+          ? t.checkingPackages
+          : t.packagesUnavailable}
       </p>
     );
   }
@@ -87,7 +90,7 @@ export function HubCliDownloads({ hosted }: { hosted: boolean }) {
     <div className={`min-w-0 space-y-3 py-1 ${hosted ? 'mt-3 border-t border-border pt-3' : ''}`}>
       <div className="grid min-w-0 gap-2 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
         <div className="min-w-0 space-y-1">
-          <label htmlFor={id} className="block text-xs font-medium">CLI version and platform</label>
+          <label htmlFor={id} className="block text-xs font-medium">{t.cliPlatform}</label>
           <select
             id={id}
             value={selectedName}
@@ -98,7 +101,7 @@ export function HubCliDownloads({ hosted }: { hosted: boolean }) {
             }}
             className="h-9 w-full rounded-md border border-input bg-background px-2 text-sm text-foreground focus-visible:outline-2 focus-visible:outline-ring"
           >
-            {catalog.artifacts.length > 1 && <option value="">Choose a version and platform</option>}
+            {catalog.artifacts.length > 1 && <option value="">{t.choosePlatform}</option>}
             {catalog.artifacts.map((entry) => (
               <option key={getArtifactName(entry)} value={getArtifactName(entry)}>{getArtifactLabel(entry)}</option>
             ))}
@@ -106,7 +109,7 @@ export function HubCliDownloads({ hosted }: { hosted: boolean }) {
         </div>
         <Button type="button" size="sm" disabled={!artifact || pending || !canVerify} onClick={downloadArchive}>
           <Download aria-hidden />
-          {pending ? 'Checking archive…' : 'Download from this Hub'}
+          {pending ? t.checkingArchive : t.downloadArchive}
         </Button>
       </div>
       {artifact && (
@@ -118,23 +121,23 @@ export function HubCliDownloads({ hosted }: { hosted: boolean }) {
       <div className="flex flex-wrap gap-x-4 gap-y-2">
         <button type="button" className="text-xs font-medium text-primary underline underline-offset-2" onClick={() => {
           if (catalogIsFresh()) saveCliDownload(catalog.manifest, 'manifest.json');
-        }}>Download manifest</button>
+        }}>{t.downloadManifest}</button>
         <button type="button" className="text-xs font-medium text-primary underline underline-offset-2" onClick={() => {
           if (catalogIsFresh()) saveCliDownload(catalog.signature, 'manifest.sig');
-        }}>Download signature</button>
+        }}>{t.downloadSignature}</button>
       </div>
       <p className="text-xs text-muted-foreground">
-        Verify the manifest signature (RSA PKCS#1 v1.5 with SHA-256) using the release public key from your Hub administrator before installing.
+        {t.verifySignature}
       </p>
       {artifact && (
         <p className="text-xs text-muted-foreground">
-          After verification, extract the archive, rename <code>{windows ? 'Korat.Cli.exe' : 'Korat.Cli'}</code> to{' '}
-          <code>{windows ? 'korat.exe' : 'korat'}</code>, and put it in a directory on your <code>PATH</code> before signing in.
+          {t.extractRename}{' '}<code>{windows ? 'Korat.Cli.exe' : 'Korat.Cli'}</code>{' '}{t.renameTo}{' '}
+          <code>{windows ? 'korat.exe' : 'korat'}</code>{t.moveToPath}{' '}<code>PATH</code>{' '}{t.beforeSigningIn}
         </p>
       )}
-      {!canVerify && <p className="text-xs text-muted-foreground">Open this Hub over HTTPS to verify and download an archive in your browser.</p>}
+      {!canVerify && <p className="text-xs text-muted-foreground">{t.verificationHttps}</p>}
       {download === 'error' && (
-        <p role="alert" className="text-xs text-destructive">The download is unavailable or failed verification. Refresh to check for a new catalog, then try again.</p>
+        <p role="alert" className="text-xs text-destructive">{t.downloadFailed}</p>
       )}
     </div>
   );

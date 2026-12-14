@@ -1,4 +1,6 @@
 import { createFileRoute, useNavigate } from '@tanstack/react-router';
+import { useMessages } from '@/i18n';
+import { runtimesMessages } from '@/i18n/runtimes';
 import {
   Dialog,
   DialogContent,
@@ -16,6 +18,7 @@ export const Route = createFileRoute('/nodes/how_to_add')({
 export { AddNodeModal };
 
 function AddNodeModal() {
+  const t = useMessages(runtimesMessages);
   const navigate = useNavigate();
 
   function handleClose(open: boolean) {
@@ -28,8 +31,8 @@ function AddNodeModal() {
     <Dialog open onOpenChange={handleClose}>
       <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg">
         <DialogHeader className="pr-8">
-          <DialogTitle>Add a publisher runtime</DialogTitle>
-          <DialogDescription className="sr-only">Install and connect the CLI on a machine that hosts MCP servers.</DialogDescription>
+          <DialogTitle>{t.addPublisher}</DialogTitle>
+          <DialogDescription className="sr-only">{t.addPublisherHint}</DialogDescription>
         </DialogHeader>
         <div className="mt-1 min-w-0">
           <NodeSetupSteps cloudOrigin={window.location.origin} />

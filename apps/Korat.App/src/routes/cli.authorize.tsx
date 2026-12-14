@@ -1,6 +1,8 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { useState } from 'react'
-import { api } from '@/lib/api'
+import { api, ApiError } from '@/lib/api'
+import { useMessages } from '@/i18n'
+import { cliMessages } from '@/i18n/cli'
 
 type CliAuthorizeSearch = { code?: string }
 
@@ -16,18 +18,17 @@ export { CliAuthorizePage }
 
 type PageState = 'idle' | 'approving' | 'denying' | 'approved' | 'denied' | 'error'
 
-const INVALID_CODE_MESSAGE =
-  'This code is no longer valid. It may have expired, already been used, or been mistyped. ' +
-  'Correct the code below or start a new CLI sign-in using the settings for this Hub.'
+type PageError = 'signInRequired' | 'invalidCode' | 'requestFailed'
 
 function CliAuthorizePage() {
+  const t = useMessages(cliMessages)
   const { code: codeFromUrl } = Route.useSearch()
   // codeFromUrl — from ?code= query param (pre-filled, shown statically).
   // userCode — what the user typed manually, or falls back to the URL code on error
   // so the user can correct a garbled link without having to strip the query string.
   const [userCode, setUserCode] = useState('')
   const [state, setState] = useState<PageState>('idle')
-  const [errorMsg, setErrorMsg] = useState<string | null>(null)
+  const [error, setError] = useState<PageError | null>(null)
   // When the URL code returned 404 we fall back to the editable input so the user
   // can correct a truncated/garbled link.
   const [urlCodeFailed, setUrlCodeFailed] = useState(false)
@@ -35,53 +36,25 @@ function CliAuthorizePage() {
   // Resolved code: prefer the URL param (unless it already failed), fall back to manual input.
   const effectiveCode = (codeFromUrl && !urlCodeFailed) ? codeFromUrl : userCode.trim().toUpperCase()
 
-  async function handleApprove() {
-    const trimmed = effectiveCode
-    if (!trimmed) return
-    setState('approving')
-    setErrorMsg(null)
+  async function handleDecision(action: 'approve' | 'deny') {
+    if (!effectiveCode) return
+    setState(action === 'approve' ? 'approving' : 'denying')
+    setError(null)
     try {
-      await api.cli.approve(trimmed)
-      setState('approved')
+      await api.cli[action](effectiveCode)
+      setState(action === 'approve' ? 'approved' : 'denied')
     } catch (err: unknown) {
-      const status = err instanceof Error && 'status' in err ? (err as { status: number }).status : 0
-      if (status === 401) {
-        setErrorMsg('Please sign in to your Korat account first, then reopen this link.')
-      } else if (status === 404) {
-        // 404 from a URL-supplied code could be a garbled/truncated link — reveal the
-        // editable input pre-filled with the attempted code so the user can correct it.
+      if (err instanceof ApiError && err.status === 401) {
+        setError('signInRequired')
+      } else if (err instanceof ApiError && err.status === 404) {
+        // A URL-supplied code can be corrected after a rejected attempt.
         if (codeFromUrl && !urlCodeFailed) {
           setUrlCodeFailed(true)
           setUserCode(codeFromUrl)
         }
-        setErrorMsg(INVALID_CODE_MESSAGE)
+        setError('invalidCode')
       } else {
-        setErrorMsg('Something went wrong. Please try again.')
-      }
-      setState('error')
-    }
-  }
-
-  async function handleDeny() {
-    const trimmed = effectiveCode
-    if (!trimmed) return
-    setState('denying')
-    setErrorMsg(null)
-    try {
-      await api.cli.deny(trimmed)
-      setState('denied')
-    } catch (err: unknown) {
-      const status = err instanceof Error && 'status' in err ? (err as { status: number }).status : 0
-      if (status === 401) {
-        setErrorMsg('Please sign in to your Korat account first, then reopen this link.')
-      } else if (status === 404) {
-        if (codeFromUrl && !urlCodeFailed) {
-          setUrlCodeFailed(true)
-          setUserCode(codeFromUrl)
-        }
-        setErrorMsg(INVALID_CODE_MESSAGE)
-      } else {
-        setErrorMsg('Something went wrong. Please try again.')
+        setError('requestFailed')
       }
       setState('error')
     }
@@ -91,10 +64,9 @@ function CliAuthorizePage() {
     return (
       <div className="flex min-h-screen items-center justify-center p-6">
         <div className="w-full max-w-md text-center space-y-4">
-          <h1 className="text-2xl font-semibold">CLI access authorized</h1>
+          <h1 className="text-2xl font-semibold">{t.approved}</h1>
           <p className="text-muted-foreground text-sm">
-            You have approved the CLI request. You can close this tab and return to
-            your terminal.
+            {t.approvedDescription}
           </p>
         </div>
       </div>
@@ -105,9 +77,9 @@ function CliAuthorizePage() {
     return (
       <div className="flex min-h-screen items-center justify-center p-6">
         <div className="w-full max-w-md text-center space-y-4">
-          <h1 className="text-2xl font-semibold">CLI access denied</h1>
+          <h1 className="text-2xl font-semibold">{t.denied}</h1>
           <p className="text-muted-foreground text-sm">
-            You have denied the CLI request. You can close this tab.
+            {t.deniedDescription}
           </p>
         </div>
       </div>
@@ -120,9 +92,9 @@ function CliAuthorizePage() {
     <div className="flex min-h-screen items-center justify-center p-6">
       <div className="w-full max-w-md space-y-8">
         <div className="space-y-2 text-center">
-          <h1 className="text-2xl font-bold tracking-tight">Authorize CLI access</h1>
+          <h1 className="text-2xl font-bold tracking-tight">{t.authorize}</h1>
           <p className="text-muted-foreground text-sm">
-            A Korat CLI process is requesting access to your account.
+            {t.requestDescription}
           </p>
         </div>
 
@@ -130,16 +102,16 @@ function CliAuthorizePage() {
           {codeFromUrl && !urlCodeFailed ? (
             <>
               <p className="text-sm text-muted-foreground text-center">
-                Confirm the code shown in your terminal:
+                {t.confirmCode}
               </p>
-              <p className="text-center font-mono text-3xl font-bold tracking-widest" aria-label="User code">
+              <p className="text-center font-mono text-3xl font-bold tracking-widest" aria-label={t.userCode}>
                 {codeFromUrl}
               </p>
             </>
           ) : (
             <div className="space-y-1.5">
               <label htmlFor="user-code" className="block text-sm font-medium">
-                {urlCodeFailed ? 'Correct the code shown in your terminal' : 'Enter the code shown in your terminal'}
+                {urlCodeFailed ? t.correctCode : t.enterCode}
               </label>
               <input
                 id="user-code"
@@ -148,15 +120,14 @@ function CliAuthorizePage() {
                 onChange={(e) => setUserCode(e.target.value.toUpperCase())}
                 placeholder="XXXXXXXX"
                 className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm font-mono uppercase tracking-widest placeholder:normal-case placeholder:tracking-normal focus:outline-none focus:ring-2 focus:ring-ring"
-                aria-label="Enter the code shown in your terminal"
               />
             </div>
           )}
         </div>
 
-        {errorMsg && (
+        {error && (
           <p className="text-xs text-destructive text-center" role="alert">
-            {errorMsg}
+            {t[error]}
           </p>
         )}
 
@@ -164,24 +135,23 @@ function CliAuthorizePage() {
           <button
             type="button"
             disabled={busy || !effectiveCode}
-            onClick={handleApprove}
+            onClick={() => void handleDecision('approve')}
             className="w-full rounded-md bg-primary px-4 py-2.5 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50 transition-colors"
           >
-            {state === 'approving' ? 'Approving...' : 'Approve'}
+            {state === 'approving' ? t.approving : t.approve}
           </button>
           <button
             type="button"
             disabled={busy || !effectiveCode}
-            onClick={handleDeny}
+            onClick={() => void handleDecision('deny')}
             className="w-full rounded-md border border-input bg-background px-4 py-2.5 text-sm font-medium hover:bg-muted disabled:opacity-50 transition-colors"
           >
-            {state === 'denying' ? 'Denying...' : 'Deny'}
+            {state === 'denying' ? t.denying : t.deny}
           </button>
         </div>
 
         <p className="text-center text-xs text-muted-foreground">
-          Only approve if you started this CLI sign-in for this Hub from your terminal.
-          This authorizes the CLI to access your Korat account.
+          {t.authorizeWarning}
         </p>
       </div>
     </div>

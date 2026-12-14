@@ -14,13 +14,16 @@ choice is stored under `korat:language` on this browser. It applies to the
 device's current browser profile across accounts on the same origin.
 With storage blocked the choice lasts until the page closes.
 
-| Surface | First delivery |
+| Surface | Coverage |
 | --- | --- |
 | Console header, navigation, version, sync, theme and common dialogs | Local labels, language metadata, keyboard controls and feedback |
 | SPA sign-in, magic link request and account linking | Validation, structured failures, expiry and confirmation |
 | Personal catalog and client setup | Owned and team results, offline, SSO, no results, permission guidance and copy feedback |
 | Account navigation and Team sharing | Invitations, role assignment, submission, approval, rejection and withdrawal |
-| Remaining surfaces | Track dashboard, server and runtime management, grants, activity, account details, server-rendered pages, emails, downloads and help separately in #43 |
+| Overview, Access and Activity | Requests, approval and denial, definition changes, grants, app consent withdrawal, filters, dates and counters |
+| Servers and runtimes | Registration, setup and download instructions, details, status, connection, actions, notes and copy feedback |
+| Account and CLI authorization in the browser | Profile, sessions, email change, CLI codes and token withdrawal |
+| Remaining surfaces | Track [server-rendered pages and mail](https://github.com/korat-ai/mcp-hub/issues/47), standalone downloads, command-line output and help separately in #43 |
 
 ## Implementation and review
 
@@ -32,6 +35,26 @@ names of Spaces and services. Keep technical snippets, commands, URLs,
 identifiers, API inputs and audit facts unchanged. Make decisions by stable
 IDs and status codes. Never authorize by localized text or copy a raw
 server response into an error message.
+
+When a verification pauses or fails, hide the affected stale identity and
+actions. Dismiss pending confirmations when their target disappears. Keep
+the same target and any entered values through a language change. A browser
+email confirmation consumes the link once even under React Strict Mode.
+On the overview a changed server offers a link to a comparison instead of
+a direct approval. Only the owner's pending review carries the two command
+lines. The console reads the detail again on entry before offering actions.
+The server also returns the comparison to the owner on the pending list.
+The general Space overview carries a flag only.
+
+Bind session and CLI token lists to the verified account. A change of
+account discards the old draft and confirmations. A returning publisher or
+a change of server invalidates the delete confirmation. Explicit owner
+decisions and account edits made offline require a new action after
+reconnecting. Avoid queuing them against a potentially different session.
+This client behavior does not replace server-side authorization.
+
+Account responses with `email` and the older `primaryEmail` form both map
+to the same field in the view.
 
 Run `npm run build` and `npm test -- --maxWorkers 4` in `apps/Korat.App`.
 Type checking rejects missing keys. The language tests enumerate dictionaries

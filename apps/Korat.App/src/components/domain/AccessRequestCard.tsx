@@ -1,3 +1,5 @@
+import { useMessages, formatMessage } from '@/i18n';
+import { accessMessages } from '@/i18n/access';
 import { ChevronRight } from 'lucide-react';
 import { Link } from '@tanstack/react-router';
 import { Button } from '@/components/ui/button';
@@ -21,6 +23,7 @@ interface Props {
 }
 
 export function AccessRequestCard({ request, onApprove, onDeny, approvePending, denyPending, nowMs }: Props) {
+  const t = useMessages(accessMessages);
   const requestId = getIdValue(request.id);
   const agentId = getIdValue(request.consumerId);
   const serverId = getIdValue(request.mcpServerId);
@@ -30,6 +33,7 @@ export function AccessRequestCard({ request, onApprove, onDeny, approvePending, 
   // `isPending` used to make Approve mislabel "Approving…" while a Deny was
   // still running.
   const anyPending = approvePending || denyPending;
+  const needsReview = request.hasDefinitionChange || Boolean(request.definitionChange);
 
   return (
     <div className="border border-border/40 rounded-lg bg-card">
@@ -71,15 +75,14 @@ export function AccessRequestCard({ request, onApprove, onDeny, approvePending, 
               <>
                 <Badge
                   variant="outline"
-                  title="Cloud-terminated: this server has no e2e encryption — the cloud connects to it directly."
+                  title={t.cloudHint}
                 >
-                  Cloud-terminated
+                  {t.cloud}
                 </Badge>
                 <span className="opacity-50"> · </span>
               </>
             )}
-            {'requested '}
-            {relativeFromNow(request.requestedAt, nowMs)}
+            {formatMessage(t.requestTime, { time: relativeFromNow(request.requestedAt, nowMs) })}
             <span className="font-mono ml-2 opacity-60" title={requestId}>
               · {requestId.slice(0, 8)}
             </span>
@@ -92,61 +95,53 @@ export function AccessRequestCard({ request, onApprove, onDeny, approvePending, 
           <Link
             to="/approve/$requestId"
             params={{ requestId }}
-            aria-label="Open request details"
+            aria-label={t.openRequest}
           >
             <ChevronRight className="size-4" aria-hidden="true" />
           </Link>
         </Button>
-        {/* Action buttons — on desktop inline (size="sm"), on mobile full-width below */}
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={anyPending}
-          onClick={onDeny}
-          className="min-[720px]:inline-flex hidden"
-        >
-          Deny
-        </Button>
-        {/* aria-label keeps the accessible name stable as "Approve" while the busy
-            label swaps the visible text to "Approving…" — see AccessRequestCard.test.tsx
-            which queries buttons by accessible name /approve/i. */}
-        <Button
-          size="sm"
-          aria-label="Approve"
-          disabled={anyPending}
-          onClick={onApprove}
-          className="min-[720px]:inline-flex hidden"
-        >
-          {approvePending ? 'Approving…' : 'Approve'}
-        </Button>
+        {!needsReview && (
+          <>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={anyPending}
+              onClick={onDeny}
+              className="min-[720px]:inline-flex hidden"
+            >
+              {t.deny}
+            </Button>
+            <Button
+              size="sm"
+              aria-label={t.approve}
+              disabled={anyPending}
+              onClick={onApprove}
+              className="min-[720px]:inline-flex hidden"
+            >
+              {approvePending ? t.approving : t.approve}
+            </Button>
+          </>
+        )}
       </div>
-      {/* Р27: the diff sits ABOVE the buttons and spans the card, not tucked into the metadata
-          line — an owner scanning a list of requests must not be able to approve this one without
-          the change having crossed their field of view. */}
-      {request.definitionChange ? (
-        <div className="px-4 pb-3">
-          <DefinitionChangeNotice change={request.definitionChange} />
+      {needsReview ? (
+        <div className="space-y-3 px-4 pb-3">
+          {request.definitionChange
+            ? <DefinitionChangeNotice change={request.definitionChange} />
+            : <p className="text-sm font-semibold text-destructive">{t.changed}</p>}
+          <Button asChild className="min-h-11 w-full sm:w-auto">
+            <Link to="/approve/$requestId" params={{ requestId }}>{t.compare}</Link>
+          </Button>
         </div>
-      ) : null}
-      {/* Mobile action buttons — stacked full width, comfortable tap targets (h-11 = 44px) */}
-      <div className="min-[720px]:hidden flex gap-2 px-4 pb-3">
-        <Button
-          variant="outline"
-          className="flex-1 h-11"
-          disabled={anyPending}
-          onClick={onDeny}
-        >
-          Deny
-        </Button>
-        <Button
-          className="flex-1 h-11"
-          aria-label="Approve"
-          disabled={anyPending}
-          onClick={onApprove}
-        >
-          {approvePending ? 'Approving…' : 'Approve'}
-        </Button>
-      </div>
+      ) : (
+        <div className="min-[720px]:hidden flex gap-2 px-4 pb-3">
+          <Button variant="outline" className="flex-1 h-11" disabled={anyPending} onClick={onDeny}>
+            {t.deny}
+          </Button>
+          <Button className="flex-1 h-11" aria-label={t.approve} disabled={anyPending} onClick={onApprove}>
+            {approvePending ? t.approving : t.approve}
+          </Button>
+        </div>
+      )}
     </div>
   );
 }

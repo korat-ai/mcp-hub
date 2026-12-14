@@ -1,40 +1,9 @@
-import { useCallback, useState, type ReactNode } from 'react';
-import { Copy } from 'lucide-react';
+import { useState } from 'react';
+import { useMessages } from '@/i18n';
+import { onboardingMessages } from '@/i18n/onboarding';
 import { HubCliDownloads } from '@/components/domain/HubCliDownloads';
-import { Button } from '@/components/ui/button';
-import { toastReceipt } from '@/lib/toast';
+import { CommandLine, Step } from '@/components/domain/McpServerSetupSteps';
 import { cn } from '@/lib/utils';
-
-function CommandLine({ command }: { command: string }) {
-  const copy = useCallback(() => {
-    void navigator.clipboard?.writeText(command);
-    toastReceipt('good', 'Copied', 'command');
-  }, [command]);
-
-  return (
-    <div className="flex items-center gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 font-mono text-xs">
-      <span aria-hidden className="select-none text-muted-foreground">$</span>
-      <code className="min-w-0 flex-1 overflow-x-auto whitespace-pre">{command}</code>
-      <Button type="button" variant="ghost" size="icon-xs" aria-label="Copy command" onClick={copy}>
-        <Copy />
-      </Button>
-    </div>
-  );
-}
-
-function Step({ n, title, children }: { n: number; title: string; children: ReactNode }) {
-  return (
-    <li className="flex gap-3">
-      <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-primary/10 text-xs font-semibold tabular-nums text-primary">
-        {n}
-      </span>
-      <div className="min-w-0 flex-1 space-y-1.5">
-        <div className="text-sm font-medium">{title}</div>
-        {children}
-      </div>
-    </li>
-  );
-}
 
 type OsTab = 'macos' | 'linux' | 'windows';
 
@@ -45,8 +14,9 @@ const OS_TABS: { id: OsTab; label: string }[] = [
 ];
 
 function OsTabs({ value, onChange }: { value: OsTab; onChange: (v: OsTab) => void }) {
+  const t = useMessages(onboardingMessages);
   return (
-    <div className="flex gap-1 rounded-md border border-border bg-muted/30 p-0.5 w-fit">
+    <div role="group" aria-label={t.osOptions} className="flex gap-1 rounded-md border border-border bg-muted/30 p-0.5 w-fit">
       {OS_TABS.map(({ id, label }) => (
         <button
           key={id}
@@ -72,11 +42,12 @@ const DEFAULT_CLOUD = 'https://my.korat.ai';
 const HOSTED_DEV_CLOUD = 'https://my.korat.dev';
 
 function SelfHostedSignIn({ origin }: { origin: string }) {
+  const t = useMessages(onboardingMessages);
   return (
     <>
       <p className="text-xs text-muted-foreground">
-        Ask your Hub administrator for the sign-in provider URL. Set <code>--issuer</code> to that URL
-        and <code>--cloud</code> to this Hub’s URL, <code className="break-all">{origin}</code>.
+        {t.selfHostedBefore}{' '}<code>--issuer</code>{' '}{t.selfHostedBetween}{' '}
+        <code>--cloud</code>{' '}{t.selfHostedAfter}{' '}<code className="break-all">{origin}</code>.
       </p>
       <code className="block select-none rounded-md border border-border bg-muted/40 px-3 py-2 text-xs wrap-anywhere">
         {'korat login --cloud <hub-url> --issuer <sign-in-provider-url>'}
@@ -86,6 +57,7 @@ function SelfHostedSignIn({ origin }: { origin: string }) {
 }
 
 function HostedInstallInstructions() {
+  const t = useMessages(onboardingMessages);
   const [os, setOs] = useState<OsTab>('macos');
   const installUnix = 'curl -fsSL https://get.korat.ai/install.sh | sh';
   const installWindows = 'irm https://get.korat.ai/install.ps1 | iex';
@@ -96,7 +68,7 @@ function HostedInstallInstructions() {
       {os !== 'windows' && <CommandLine command={installUnix} />}
       {os === 'macos' && (
         <p className="text-xs text-muted-foreground">
-          Or with Homebrew:{' '}
+          {t.hostedHomebrew}{' '}
           <code className="font-mono">brew install korat-ai/tap/korat</code>
         </p>
       )}
@@ -104,9 +76,7 @@ function HostedInstallInstructions() {
         <>
           <CommandLine command={installWindows} />
           <p className="text-xs text-primary/90">
-            <span className="font-semibold">Windows CLI is alpha.</span> The native background
-            service (Scheduled Task) and MCP spawning are built but still under active testing —
-            expect rough edges and please report issues.
+            <span className="font-semibold">{t.windowsAlpha}</span> {t.windowsAlphaHint}
           </p>
         </>
       )}
@@ -115,6 +85,7 @@ function HostedInstallInstructions() {
 }
 
 export function NodeSetupSteps({ cloudOrigin }: { cloudOrigin: string }) {
+  const t = useMessages(onboardingMessages);
   const origin = cloudOrigin.replace(/\/+$/, '');
   const hosted = origin === DEFAULT_CLOUD || origin === HOSTED_DEV_CLOUD;
   const serviceInstall = 'korat service install';
@@ -122,35 +93,33 @@ export function NodeSetupSteps({ cloudOrigin }: { cloudOrigin: string }) {
 
   return (
     <ol className="flex min-w-0 flex-col gap-4">
-      <Step n={1} title="Install the CLI">
+      <Step n={1} title={t.installCli}>
         {hosted && <HostedInstallInstructions />}
         <HubCliDownloads hosted={hosted} />
       </Step>
 
-      <Step n={2} title="Sign in (device-flow OAuth)">
+      <Step n={2} title={t.deviceSignIn}>
         {hosted
           ? <CommandLine command={origin === DEFAULT_CLOUD ? 'korat login' : `korat login --cloud ${HOSTED_DEV_CLOUD}`} />
           : <SelfHostedSignIn origin={origin} />}
         <p className="text-xs text-muted-foreground">
-          Approve this device in your browser. The token is saved to{' '}
+          {t.approveDevice}{' '}
           <code className="font-mono">~/.korat/credentials</code>.
         </p>
       </Step>
 
-      <Step n={3} title="Start the background service">
+      <Step n={3} title={t.startService}>
         <CommandLine command={serviceInstall} />
         <p className="text-xs text-muted-foreground">
-          Installs and starts an always-on publisher runtime (launchd on macOS, systemd --user on
-          Linux, a per-user Scheduled Task on Windows) that auto-starts at login. Check status with{' '}
+          {t.startServiceHint}{' '}
           <code className="font-mono">korat service status</code>.
         </p>
       </Step>
 
-      <Step n={4} title="Publish an MCP server">
+      <Step n={4} title={t.publishServer}>
         <CommandLine command={mcpAdd} />
         <p className="text-xs text-muted-foreground">
-          Registers the server locally; the running service serves it automatically. Add
-          as many servers as you like — they all stay online without manual restarts.
+          {t.publishHint}
         </p>
       </Step>
     </ol>

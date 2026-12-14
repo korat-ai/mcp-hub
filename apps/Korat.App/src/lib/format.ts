@@ -1,3 +1,4 @@
+import { getLocale } from '@/i18n';
 import type { SessionEffectiveStatus } from '@/types/api';
 
 /** Truncated ID display length for table cells. Long enough to disambiguate
@@ -24,6 +25,9 @@ export function formatBytes(n: number): string {
   if (n === 0) return '0 B';
   const tier = Math.min(BYTE_UNITS.length - 1, Math.floor(Math.log(n) / Math.log(1024)));
   const value = n / 1024 ** tier;
-  const formatted = tier === 0 ? value : value.toFixed(value < 10 ? 1 : 0);
+  const digits = tier > 0 && value < 10 ? 1 : 0;
+  const formatted = value.toLocaleString(getLocale(), {
+    minimumFractionDigits: digits, maximumFractionDigits: digits, useGrouping: false,
+  });
   return `${formatted} ${BYTE_UNITS[tier]}`;
 }

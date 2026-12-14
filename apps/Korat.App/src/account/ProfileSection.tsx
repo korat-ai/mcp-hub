@@ -4,6 +4,8 @@
  * Receives pre-fetched `me` data from the parent (AccountLayout or test harness)
  * so it renders synchronously without its own query fetch.
  */
+import { useMessages } from '@/i18n';
+import { profileMessages } from '@/i18n/profile';
 import type { MeDto } from '@/types/api';
 import { DisplayNameForm } from '@/account/DisplayNameForm';
 import { ConnectedProviders } from '@/account/ConnectedProviders';
@@ -19,11 +21,12 @@ interface Props {
 }
 
 export function ProfileSection({ me }: Props) {
+  const t = useMessages(profileMessages);
   return (
     <div className="space-y-6">
       <Card>
         <CardHeader>
-          <CardTitle>Display name</CardTitle>
+          <CardTitle>{t.displayName}</CardTitle>
         </CardHeader>
         <CardContent>
           <DisplayNameForm me={me} />
@@ -32,7 +35,7 @@ export function ProfileSection({ me }: Props) {
 
       <Card>
         <CardHeader>
-          <CardTitle>Connected providers</CardTitle>
+          <CardTitle>{t.connectedProviders}</CardTitle>
         </CardHeader>
         <CardContent>
           <ConnectedProviders providers={me.providers} />

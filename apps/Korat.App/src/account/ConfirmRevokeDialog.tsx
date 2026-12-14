@@ -21,6 +21,9 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
+import { useMessages } from '@/i18n';
+import { securityMessages } from '@/i18n/security';
+import { shell } from '@/i18n/shell';
 
 interface Props {
   open: boolean;
@@ -43,8 +46,10 @@ export function ConfirmRevokeDialog({
   onConfirm,
   pending,
   error,
-  confirmLabel = 'Revoke session',
+  confirmLabel,
 }: Props) {
+  const t = useMessages(securityMessages);
+  const common = useMessages(shell);
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent>
@@ -62,14 +67,14 @@ export function ConfirmRevokeDialog({
             variant="outline"
             onClick={() => onOpenChange(false)}
           >
-            Cancel
+            {common.cancel}
           </Button>
           <Button
             variant="destructive"
             onClick={onConfirm}
             disabled={pending}
           >
-            {confirmLabel}
+            {confirmLabel ?? t.revokeSession}
           </Button>
         </DialogFooter>
       </DialogContent>

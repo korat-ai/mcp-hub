@@ -10,53 +10,53 @@
  *    409 "already in use" branch exists here. A verification link is sent only when
  *    the address is genuinely available; otherwise the request is silently absorbed.
  *  - 429 → "Too many requests — try again later."
- *  - Other API errors → generic message from error.message.
+ *  - Other API errors show safe fallback guidance.
  *  - Submit disabled while mutation is pending (no double-submit).
  */
 import { useState } from 'react';
 import type { MeDto } from '@/types/api';
 import { useRequestEmailChange } from '@/account/hooks';
-import { ApiError } from '@/lib/api';
+import { formatMessage, useLocale, useMessages } from '@/i18n';
+import { securityMessages } from '@/i18n/security';
+import { sharingMessages } from '@/i18n/sharing';
+import { WriteOfflineError } from '@/lib/immediateWrite';
+import { ApiError, apiErrorCode } from '@/lib/api';
 
 interface Props {
   me: MeDto;
 }
 
-function mapError(err: unknown): string {
-  if (err instanceof ApiError) {
-    // No 409 branch: the backend returns 202 for both success and email-already-in-use
-    // (anti-enumeration posture). A 409 from this endpoint is unexpected.
-    if (err.status === 429) return 'Too many requests — try again later.';
-    if (err.status === 400) {
-      // Parse structured backend error when available; avoid surfacing raw ApiError string.
-      try {
-        const body = JSON.parse(err.body) as { error?: string };
-        if (body.error === 'same-as-current')
-          return 'That is already your primary email address.';
-      } catch {
-        // non-JSON 400 — fall through to generic message
-      }
-    }
-  }
-  return 'Something went wrong. Please try again.';
+type EmailChangeError = 'missingEmail' | 'invalidEmail' | 'sameEmail' | 'rateLimited' | 'requestFailed' | 'offline';
+
+type EmailChangeView = 'persisted' | 'editing' | { sentTo: string; previousExpiry?: string };
+
+function mapError(err: unknown): EmailChangeError {
+  if (err instanceof WriteOfflineError) return 'offline';
+  if (err instanceof ApiError && err.status === 429) return 'rateLimited';
+  const code = apiErrorCode(err, 400);
+  if (code === 'same-as-current') return 'sameEmail';
+  if (code === 'invalid-email') return 'invalidEmail';
+  return 'requestFailed';
 }
 
 export function EmailChangeForm({ me }: Props) {
+  const t = useMessages(securityMessages);
+  const { connectionUnavailable } = useMessages(sharingMessages);
+  const locale = useLocale();
   const [newEmail, setNewEmail] = useState('');
-  // Local sent state supplements the server-side pendingEmailChange — local state
-  // covers the immediate "just submitted" UX while server state covers page reloads.
-  const [sent, setSent] = useState(false);
-  const [sentTo, setSentTo] = useState('');
-  const [localError, setLocalError] = useState<string | null>(null);
+  const [view, setView] = useState<EmailChangeView>('persisted');
+  const [localError, setLocalError] = useState<EmailChangeError | null>(null);
 
   const request = useRequestEmailChange();
 
-  // Derive the effective "pending" display from either local state (just submitted)
-  // or server-persisted state (page reload). Local takes precedence.
   const serverPending = me.pendingEmailChange;
-  const showPending = sent || !!serverPending;
-  const pendingAddress = sent ? sentTo : serverPending?.newEmail ?? '';
-  const pendingExpiresAt = serverPending?.expiresAt;
+  const sent = typeof view === 'object' ? view : undefined;
+  const pendingAddress = sent?.sentTo ?? (view === 'persisted' ? serverPending?.newEmail : undefined);
+  // A 202 does not supply an expiry. Only show an updated expiry matching the newly requested address.
+  const hasUpdatedExpiry = sent && serverPending
+    && serverPending.newEmail.toLowerCase() === sent.sentTo.toLowerCase()
+    && serverPending.expiresAt !== sent.previousExpiry;
+  const pendingExpiresAt = view === 'persisted' || hasUpdatedExpiry ? serverPending?.expiresAt : undefined;
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -64,11 +64,11 @@ export function EmailChangeForm({ me }: Props) {
 
     const trimmed = newEmail.trim();
     if (!trimmed) {
-      setLocalError('Please enter a new email address.');
+      setLocalError('missingEmail');
       return;
     }
     if (trimmed.toLowerCase() === me.primaryEmail.toLowerCase()) {
-      setLocalError('That is already your primary email address.');
+      setLocalError('sameEmail');
       return;
     }
 
@@ -76,8 +76,7 @@ export function EmailChangeForm({ me }: Props) {
       { newEmail: trimmed },
       {
         onSuccess: () => {
-          setSentTo(trimmed);
-          setSent(true);
+          setView({ sentTo: trimmed, previousExpiry: serverPending?.expiresAt });
           setNewEmail('');
         },
         onError: (err) => {
@@ -87,42 +86,41 @@ export function EmailChangeForm({ me }: Props) {
     );
   }
 
-  const errorMessage = localError;
+  const errorMessage = localError === 'offline' ? connectionUnavailable : localError && t[localError];
 
   return (
     <form onSubmit={handleSubmit} className="space-y-3">
       <p className="text-sm text-muted-foreground">
-        Current email: <span className="font-medium text-foreground">{me.primaryEmail}</span>
+        {t.currentEmail} <span className="font-medium text-foreground">{me.primaryEmail}</span>
       </p>
 
-      {showPending ? (
+      {pendingAddress !== undefined ? (
         <div className="rounded-md bg-muted px-4 py-3 text-sm">
-          <p className="font-medium">Check your inbox</p>
+          <p className="font-medium">{t.checkInbox}</p>
           <p className="text-muted-foreground mt-1">
-            A verification link has been sent to <strong>{pendingAddress}</strong>. Click it to
-            confirm the change.
+            {formatMessage(t.sentTo, { email: pendingAddress })}
           </p>
           {pendingExpiresAt && (
             <p className="text-muted-foreground text-xs mt-1">
-              Link expires at {new Date(pendingExpiresAt).toLocaleTimeString()}.
+              {formatMessage(t.linkExpires, { time: new Date(pendingExpiresAt).toLocaleTimeString(locale) })}
             </p>
           )}
           <p className="text-xs text-amber-600 dark:text-amber-400 mt-1">
-            Requesting a new address will invalidate this link.
+            {t.linkInvalidation}
           </p>
           <button
             type="button"
-            onClick={() => setSent(false)}
+            onClick={() => setView('editing')}
             className="mt-2 text-xs underline underline-offset-2 hover:no-underline"
           >
-            Send to a different address
+            {t.sendDifferentAddress}
           </button>
         </div>
       ) : (
         <>
           <div className="space-y-1.5">
             <label htmlFor="new-email" className="block text-sm font-medium">
-              New email address
+              {t.newEmail}
             </label>
             <input
               id="new-email"
@@ -151,9 +149,9 @@ export function EmailChangeForm({ me }: Props) {
             type="submit"
             disabled={request.isPending}
             className="inline-flex items-center rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50 transition-colors"
-            aria-label="Send verification link"
+            aria-label={t.sendLink}
           >
-            {request.isPending ? 'Sending...' : 'Send verification link'}
+            {request.isPending ? t.sending : t.sendLink}
           </button>
         </>
       )}

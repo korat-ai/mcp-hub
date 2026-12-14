@@ -4,6 +4,8 @@
 // responsible for clearing it after a successful submit — this component never persists or
 // echoes the value anywhere else (no logging, no default value from a "current" secret).
 import { useId, useState } from 'react';
+import { useMessages } from '@/i18n';
+import { serversMessages } from '@/i18n/servers';
 import { Eye, EyeOff } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
@@ -27,6 +29,7 @@ export function SecretInput({
   className,
   ...rest
 }: SecretInputProps) {
+  const t = useMessages(serversMessages);
   const [visible, setVisible] = useState(false);
   const autoId = useId();
   const inputId = id ?? autoId;
@@ -60,11 +63,12 @@ export function SecretInput({
         type="button"
         variant="ghost"
         size="icon-sm"
-        tabIndex={-1}
+        disabled={disabled}
+        aria-controls={inputId}
         onClick={() => setVisible((v) => !v)}
-        aria-label={visible ? 'Hide value' : 'Reveal value'}
+        aria-label={visible ? t.hideSecret : t.revealSecret}
       >
-        {visible ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
+        {visible ? <EyeOff aria-hidden="true" className="size-3.5" /> : <Eye aria-hidden="true" className="size-3.5" />}
       </Button>
     </div>
   );

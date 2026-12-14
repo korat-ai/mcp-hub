@@ -1,4 +1,6 @@
 import { createFileRoute } from '@tanstack/react-router';
+import { getLocale, useMessages } from '@/i18n';
+import { serversMessages } from '@/i18n/servers';
 import { useEffect, useMemo } from 'react';
 import { Server, Shield, Activity } from 'lucide-react';
 import { Card } from '@/components/ui/card';
@@ -51,7 +53,33 @@ export const Route = createFileRoute('/servers/$serverId')({
 /** Exported for test harness — allows mounting ServerDetailPage in a minimal router. */
 export { ServerDetailPage };
 
+function oauthFailureMessage(reason: string | undefined, t: typeof serversMessages.en) {
+  switch (reason) {
+    case 'expired_or_replayed':
+    case 'superseded':
+      return t.oauthExpired;
+    case 'issuer_mismatch':
+    case 'mismatch':
+      return t.oauthProviderMismatch;
+    case 'not_found':
+    case 'not_oauth':
+      return t.oauthServerUnavailable;
+    case 'token_exchange_failed':
+      return t.oauthExchangeFailed;
+    default:
+      return t.oauthRetry;
+  }
+}
+
+const STATUS = {
+  Published: 'published',
+  Disabled: 'disabledStatus',
+  Unavailable: 'unavailable',
+  NeedsReauth: 'needsReauth',
+} as const;
+
 function ServerDetailPage() {
+  const t = useMessages(serversMessages);
   const { serverId } = Route.useParams();
   const space = useSpace();
   const grants = useGrants();
@@ -65,8 +93,9 @@ function ServerDetailPage() {
   const { connected, reason } = Route.useSearch();
   useEffect(() => {
     if (connected === undefined) return; // normal visit — no oauth-callback params to consume
-    if (connected === true) toastReceipt('good', 'server connected', 'OAuth authorization succeeded.');
-    else toastReceipt('bad', 'connection failed', reason ?? 'unknown reason');
+    const receipt = serversMessages[getLocale()];
+    if (connected === true) toastReceipt('good', receipt.serverConnected, receipt.oauthSucceeded);
+    else toastReceipt('bad', receipt.connectionFailed, oauthFailureMessage(reason, receipt));
     // Consume the one-shot callback params: strip them (replace, no history entry) so a hard
     // refresh, a bookmarked/shared ?connected= link, or a StrictMode remount does NOT re-toast —
     // the URL no longer carries the trigger after this first run, making the effect idempotent
@@ -85,6 +114,8 @@ function ServerDetailPage() {
     [space.data?.serverTime],
   );
 
+  if (space.isPaused) return <ErrorState message={t.offlineNotice} onRetry={() => void space.refetch()} />;
+
   if (space.isPending) {
     return (
       <div className="flex flex-col gap-4">
@@ -98,8 +129,7 @@ function ServerDetailPage() {
   if (space.isError) {
     return (
       <ErrorState
-        message="Could not load server"
-        detail={`GET /api/space — ${space.error.message}`}
+        message={t.loadDetailFailed}
         onRetry={() => space.refetch()}
       />
     );
@@ -110,11 +140,11 @@ function ServerDetailPage() {
   if (!server) {
     return (
       <div className="flex flex-col gap-4">
-        <DetailBack to="/servers" label="MCP servers" />
+        <DetailBack to="/servers" label={t.servers} />
         <EmptyState
           icon={Server}
-          title="Server not found"
-          hint="It may have been deleted, or you may not have access to it."
+          title={t.notFound}
+          hint={t.notFoundHint}
         />
       </div>
     );
@@ -136,12 +166,14 @@ function ServerDetailPage() {
   );
   const serverNowMs = nowMs - skewMs;
 
-  const serverGrants = (grants.data ?? []).filter((g) => getIdValue(g.mcpServerId) === serverId);
-  const serverSessions = (sessions.data ?? []).filter((s) => getIdValue(s.mcpServerId) === serverId);
+  const serverGrants = grants.isSuccess && !grants.isPaused
+    ? grants.data.filter((g) => getIdValue(g.mcpServerId) === serverId) : [];
+  const serverSessions = sessions.isSuccess && !sessions.isPaused
+    ? sessions.data.filter((s) => getIdValue(s.mcpServerId) === serverId) : [];
 
   return (
     <div className="flex flex-col gap-5">
-      <DetailBack to="/servers" label="MCP servers" />
+      <DetailBack to="/servers" label={t.servers} />
 
       <div className="flex items-center gap-3 flex-wrap">
         <h1 className="text-2xl font-semibold tracking-tight">{server.displayName}</h1>
@@ -161,16 +193,16 @@ function ServerDetailPage() {
 
       <Card className="px-4 py-1">
         <DetailRow
-          label="Publisher runtime"
+          label={t.publisherRuntime}
           value={(
             server.transport === 'http_cloud' || publisherNodeId === null ? (
               // Finding 16, M5 / spec §11 decision 3: disclosed, always — no publisher node to
               // link to (there is none).
               <Badge
                 variant="outline"
-                title="Cloud-terminated: this server has no e2e encryption — the cloud connects to it directly."
+                title={t.cloudTerminatedHint}
               >
-                Cloud-terminated
+{t.cloudTerminated}
               </Badge>
             ) : (
               <EntityLink
@@ -182,19 +214,21 @@ function ServerDetailPage() {
             )
           )}
         />
-        <DetailRow label="Status" value={server.status} mono />
-        <DetailRow label="Last seen" value={relativeFromNow(server.lastSeenAt, serverNowMs)} mono />
+        <DetailRow label={t.status} value={t[STATUS[server.status]]} mono />
+        <DetailRow label={t.lastSeen} value={relativeFromNow(server.lastSeenAt, serverNowMs)} mono />
       </Card>
 
-      <MiniSection icon={Shield} title="Permissions — who can call this" count={serverGrants.length}>
+      <MiniSection icon={Shield} title={t.permissions} count={serverGrants.length}>
         <Card className="overflow-hidden p-0">
-          {grants.isPending ? (
-            <div className="px-4 py-4 text-center text-xs text-muted-foreground">Loading permissions…</div>
+          {grants.isPaused ? (
+            <div role="status" className="px-4 py-4 text-center text-xs text-muted-foreground">{t.offlineNotice}</div>
+          ) : grants.isPending ? (
+            <div className="px-4 py-4 text-center text-xs text-muted-foreground">{t.permissionsLoading}</div>
           ) : grants.isError ? (
-            <div className="px-4 py-4 text-center text-xs text-destructive">Could not load permissions.</div>
+            <div className="px-4 py-4 text-center text-xs text-destructive">{t.permissionsFailed}</div>
           ) : serverGrants.length === 0 ? (
             <div className="px-4 py-4 text-center text-xs text-muted-foreground">
-              No consumer has access yet.
+              {t.permissionsEmpty}
             </div>
           ) : (
             serverGrants.map((g) => {
@@ -219,15 +253,17 @@ function ServerDetailPage() {
         </Card>
       </MiniSection>
 
-      <MiniSection icon={Activity} title="Sessions" count={serverSessions.length}>
+      <MiniSection icon={Activity} title={t.sessions} count={serverSessions.length}>
         <Card className="overflow-hidden p-0">
-          {sessions.isPending ? (
-            <div className="px-4 py-4 text-center text-xs text-muted-foreground">Loading sessions…</div>
+          {sessions.isPaused ? (
+            <div role="status" className="px-4 py-4 text-center text-xs text-muted-foreground">{t.offlineNotice}</div>
+          ) : sessions.isPending ? (
+            <div className="px-4 py-4 text-center text-xs text-muted-foreground">{t.sessionsLoading}</div>
           ) : sessions.isError ? (
-            <div className="px-4 py-4 text-center text-xs text-destructive">Could not load sessions.</div>
+            <div className="px-4 py-4 text-center text-xs text-destructive">{t.sessionsFailed}</div>
           ) : serverSessions.length === 0 ? (
             <div className="px-4 py-4 text-center text-xs text-muted-foreground">
-              No sessions through this server.
+              {t.sessionsEmpty}
             </div>
           ) : (
             serverSessions.map((s) => {
