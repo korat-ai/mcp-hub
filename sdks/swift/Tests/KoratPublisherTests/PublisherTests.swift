@@ -163,3 +163,71 @@ private actor BlockedCall {
     first.cancel()
     _ = await first.value
 }
+
+private actor UpstreamRecorder {
+    var inputs: [[String:Value]] = []
+    func record(_ input: [String:Value]) { inputs.append(input) }
+}
+
+@Test func adaptedToolsCheckKeysBeforeForwarding() async throws {
+    let f = try Fixture.read()
+    let probe = UpstreamRecorder()
+    let svc = Server(name: "upstream", version: "1", capabilities: .init(tools: .init(listChanged: false)), configuration: .strict)
+    await svc.withMethodHandler(ListTools.self) { _ in .init(tools: [f.tool]) }
+    await svc.withMethodHandler(CallTool.self) { request in
+        await probe.record(request.arguments ?? [:])
+        return .init(content: [.text(text: f.result.title, annotations: nil, _meta: nil)], isError: false)
+    }
+    let pair = await InMemoryTransport.createConnectedPair()
+    try await svc.start(transport: pair.server)
+    let upstream = Client(name: "test", version: "1")
+    _ = try await upstream.connect(transport: pair.client)
+    let selected = try await PublishedTool.select(["get_runbook"], from: upstream)
+    let (session, downstream) = try await start(try #require(selected.first))
+    var extra = f.arguments
+    extra["extra"] = .bool(true)
+    let answer = try await downstream.callTool(name: f.tool.name, arguments: extra)
+    #expect(answer.isError == true)
+    let missing = try await downstream.callTool(name: f.tool.name, arguments: [:])
+    #expect(missing.isError == true)
+    #expect(await probe.inputs.isEmpty)
+    let valid = try await downstream.callTool(name: f.tool.name, arguments: f.arguments)
+    #expect(valid.isError == false)
+    #expect(await probe.inputs == [f.arguments])
+    await downstream.disconnect()
+    await session.stop()
+    await upstream.disconnect()
+    await svc.stop()
+}
+
+private actor DelayedTransport: Transport {
+    nonisolated let logger = InMemoryTransport().logger
+    var connected = false
+    var connecting = false
+    var startNow: CheckedContinuation<Void, Never>?
+    func connect() async throws {
+        connecting = true
+        await withCheckedContinuation { startNow = $0 }
+        connected = true
+    }
+    func finishConnecting() { startNow?.resume() }
+    func disconnect() async { connected = false }
+    func send(_ data: Data) async throws { }
+    func receive() -> AsyncThrowingStream<Data, Swift.Error> { .init { $0.finish() } }
+}
+
+@Test func stopDuringConnectClosesLateTransport() async throws {
+    let f = try Fixture.read()
+    let t = DelayedTransport()
+    let session = try PublisherSession(name: "test", tools: [f.handler()])
+    let startTask = Task { try await session.start(admittedTransport: t) }
+    for _ in 0..<200 {
+        if await t.connecting { break }
+        try await Task.sleep(for: .milliseconds(5))
+    }
+    try #require(await t.connecting)
+    await session.stop()
+    await t.finishConnecting()
+    await #expect(throws: PublisherError.stopped) { try await startTask.value }
+    #expect(await t.connected == false)
+}

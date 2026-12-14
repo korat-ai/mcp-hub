@@ -57,7 +57,9 @@ upstream discovery. The default is four active handlers per session and no
 waiting queue. Catalog, normalized arguments and serialized results are
 bounded to 1 MiB each. The host must bound wire frames before decoding, apply
 deadlines, validate the schema and enforce authorization at the actual service.
-Decoding a DTO and checking top-level keys do not provide complete JSON
+Both paths require an object with explicit properties. They check required and
+unexpected top-level keys before invoking any handler. Dynamic keys are
+unsupported. These checks do not provide complete JSON
 Schema validation. The annotation alone cannot enforce read-only behavior.
 
 ## Reproduce from the repository root

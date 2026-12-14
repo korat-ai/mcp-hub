@@ -5,6 +5,31 @@ public enum PublisherError: Error, Sendable, Equatable {
     case invalidCatalog, invalidInput, invalidOutput, capacity, stopped, upstream
 }
 
+// Both handlers and adapters expose only an explicitly declared set of keys.
+// The actual service still enforces domain and nested JSON schema constraints.
+private struct InputKeys: Sendable {
+    let allowed: Set<String>
+    let required: Set<String>
+
+    init(_ definition: Tool) throws {
+        guard let schema = definition.inputSchema.objectValue, schema["type"]?.stringValue == "object",
+              let properties = schema["properties"]?.objectValue,
+              schema["additionalProperties"] == nil || schema["additionalProperties"] == .bool(false),
+              schema["patternProperties"] == nil, schema["$ref"] == nil,
+              let keys = (schema["required"] ?? .array([])).arrayValue else { throw PublisherError.invalidCatalog }
+        allowed = Set(properties.keys)
+        required = Set(keys.compactMap { $0.stringValue })
+        guard required.count == keys.count, required.isSubset(of: allowed) else {
+            throw PublisherError.invalidCatalog
+        }
+    }
+
+    func validate(_ args: [String: Value]) throws {
+        let keys = Set(args.keys)
+        guard keys.isSubset(of: allowed), required.isSubset(of: keys) else { throw PublisherError.invalidInput }
+    }
+}
+
 /// An explicit tool definition approved by the host. No tool is exposed by discovery alone.
 public struct PublishedTool: Sendable {
     public let definition: Tool
@@ -17,12 +42,10 @@ public struct PublishedTool: Sendable {
         definition: Tool,
         handler: @escaping @Sendable (Input) async throws -> Output
     ) throws {
-        guard let schema = definition.inputSchema.objectValue, schema["type"]?.stringValue == "object",
-              let properties = schema["properties"]?.objectValue else { throw PublisherError.invalidCatalog }
-        let allowed = Set(properties.keys)
+        let keys = try InputKeys(definition)
         self.definition = definition
         self.invoke = { args in
-            guard Set(args.keys).isSubset(of: allowed) else { throw PublisherError.invalidInput }
+            try keys.validate(args)
             let request = try JSONDecoder().decode(Input.self, from: JSONEncoder().encode(args))
             try Task.checkCancellation()
             let output = try await handler(request)
@@ -38,9 +61,12 @@ public struct PublishedTool: Sendable {
 
     // Only this explicit, reviewed tool is adapted. No passthrough of arbitrary tool names,
     // resource links, hidden metadata, or remote errors. Client ownership stays with the host.
-    private init(_ tool: Tool, client: Client) {
+    private init(_ tool: Tool, client: Client) throws {
+        let keys = try InputKeys(tool)
         definition = tool
         invoke = { arguments in
+            try keys.validate(arguments)
+            try Task.checkCancellation()
             let answer = try await client.callTool(name: tool.name, arguments: arguments)
             guard answer.isError != true, !answer.content.isEmpty else { throw PublisherError.upstream }
             let blocks = try answer.content.map { item -> Tool.Content in
@@ -65,7 +91,7 @@ public struct PublishedTool: Sendable {
                 // Publish only the metadata required for the supported text profile.
                 let safe = Tool(name: tool.name, description: tool.description, inputSchema: tool.inputSchema,
                                 annotations: tool.annotations)
-                selected[tool.name] = PublishedTool(safe, client: client)
+                selected[tool.name] = try PublishedTool(safe, client: client)
             }
             guard let next = page.nextCursor else {
                 guard selected.count == names.count else { throw PublisherError.invalidCatalog }
@@ -125,14 +151,19 @@ public actor PublisherSession {
         guard phase == .starting else { throw PublisherError.stopped }
         phase = .serving
         do {
+            try Task.checkCancellation()
             try await server.start(transport: transport)
+            try Task.checkCancellation()
             guard phase == .serving else { throw PublisherError.stopped }
             Task { [weak self, server] in
                 await server.waitUntilCompleted()
                 await self?.stop()
             }
         } catch {
+            // stop() can reset the MCP server's connection while connect() is suspended.
+            // A late completion then needs an explicit disconnect of this very channel.
             await stop()
+            await transport.disconnect()
             throw error
         }
     }
