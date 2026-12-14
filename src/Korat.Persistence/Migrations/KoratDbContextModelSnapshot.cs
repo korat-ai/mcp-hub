@@ -596,6 +596,10 @@ namespace Korat.Persistence.Migrations
                     b.Property<string>("PreviousLaunchCommand")
                         .HasColumnType("text");
 
+                    b.Property<Guid?>("PublicationRevision")
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("uuid");
+
                     b.Property<string>("PublisherNodeId")
                         .IsRequired()
                         .HasColumnType("text");

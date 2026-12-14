@@ -41,6 +41,8 @@ this index, then pick the document that matches what you are about to do.
 
 - [Team sharing pilot](operations/organization-sharing.md) — prerequisites,
   assignment and withdrawal, audit and safe rollback for the opt-in workflow.
+- [Publication source revisions](operations/publication-revisions.md) — source
+  changes, review transactions, credential rotation and migration limits.
 - **[../SECURITY.md](../SECURITY.md)** — supported reporting path and the
   security boundaries maintainers should preserve.
 
