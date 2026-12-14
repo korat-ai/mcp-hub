@@ -66,6 +66,14 @@ internal sealed class PublicationAuthority : IOrganizationMembershipReader, IPub
     public Task<RecipientPublication?> ForRecipientAsync(SharingActor caller, CancellationToken ct) =>
         Recipient.Matches(caller) ? EligibleRecipientAsync(ct) : Task.FromResult<RecipientPublication?>(null);
 
+    public Task<RecipientPublication?> ForBoundRecipientAsync(MemberServiceRequest request, CancellationToken ct) =>
+        request.PublicationId == row.Id && request.BindingId == scope.BindingId &&
+        request.OrganizationId == Recipient.Session.Organization.Value && request.SpaceId == scope.SpaceId &&
+        request.ServerId == row.ServerId && request.AssignmentId == Recipient.AssignmentId &&
+        request.EmployeeId == Recipient.AccountId && request.EmployeeLoginId == Recipient.LoginId &&
+        request.MemberGeneration == Recipient.Session.Generation && Owner.AccountId != Recipient.AccountId
+            ? EligibleRecipientAsync(ct) : Task.FromResult<RecipientPublication?>(null);
+
     // An owner reviews the employee's eligibility under the owner's own proof.
     // No employee browser session is loaded, retained or simulated.
     public Task<RecipientPublication?> ForOwnerReviewAsync(SharingActor caller, CancellationToken ct) =>

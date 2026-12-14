@@ -13,7 +13,7 @@ public sealed partial class OrganizationPublicationWebTests
 {
     private static Task WithActivationStoreAsync(
         Func<KoratDbContext, OrganizationPublications, SharingActor, SharingActor, MemberConsentCommand,
-            ReviewClock, IServiceProvider, IServiceProvider, Task> test, bool secondService = false) =>
+            ReviewClock, IServiceProvider, IServiceProvider, Task> test, bool secondService = false, bool directoryExpiry = false) =>
         WithRequestStoreAsync(async (db, service, owner, member, consent, clock) =>
         {
             // Separate from the HTTP host and from each other. The same registration
@@ -22,7 +22,7 @@ public sealed partial class OrganizationPublicationWebTests
             await using var first = BuildActivationProvider(connection, clock);
             await using var second = BuildActivationProvider(connection, clock);
             await test(db, service, owner, member, consent, clock, first, second);
-        }, expectNoCredentials: false, secondService: secondService);
+        }, directoryExpiry: directoryExpiry, expectNoCredentials: false, secondService: secondService);
 
     private static ServiceProvider BuildActivationProvider(string connection, ReviewClock clock)
     {

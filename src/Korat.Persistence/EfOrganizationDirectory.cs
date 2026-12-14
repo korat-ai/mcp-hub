@@ -53,13 +53,14 @@ public sealed class EfOrganizationDirectory(IDbContextFactory<KoratDbContext> fa
 
     internal static OrganizationDirectory Restore(OrganizationRecord row)
     {
-        var state = JsonSerializer.Deserialize<DirectoryState>(row.StateJson)!;
-        if (state.Configuration.Source.Organization.Value != row.Id || row.PolicyRevision != state.PolicyRevision)
+        var state = JsonSerializer.Deserialize<DirectoryState>(row.StateJson);
+        if (state?.Configuration?.Source is null || state.Configuration.Source.Organization.Value != row.Id ||
+            row.PolicyRevision != state.PolicyRevision)
             throw new InvalidDataException("Directory policy mismatch.");
         var members = row.Members.ToImmutableDictionary(m => m.UserId, m =>
         {
-            var member = JsonSerializer.Deserialize<OrganizationMember>(m.MemberJson)!;
-            if (member.Identity.User != m.UserId || member.Identity.Subject != m.Subject
+            var member = JsonSerializer.Deserialize<OrganizationMember>(m.MemberJson);
+            if (member?.Identity is null || member.Identity.User != m.UserId || member.Identity.Subject != m.Subject
                 || member.Identity.Issuer != state.Configuration.Issuer || member.ObjectId != m.ObjectId)
                 throw new InvalidDataException("Directory identity mismatch.");
             return member;

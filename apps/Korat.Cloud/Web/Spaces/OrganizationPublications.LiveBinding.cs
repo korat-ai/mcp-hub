@@ -1,0 +1,179 @@
+using System.Data;
+using System.Text.Json;
+using Korat.Cloud.Mcp.Space;
+using Korat.Domain;
+using Korat.Domain.Entities;
+using Korat.Persistence;
+using Microsoft.EntityFrameworkCore;
+using Npgsql;
+using OpenIddict.EntityFrameworkCore.Models;
+using static OpenIddict.Abstractions.OpenIddictConstants;
+
+namespace Korat.Cloud.Web.Spaces;
+
+// Server-side expectations narrow the lookup. They do not authenticate a caller.
+internal sealed record MemberBindingKey(Guid ActivationId, string AuthorizationId, Guid AccountId,
+    string ApplicationId, string ClientId, string SpaceId, string ServerId)
+{
+    public override string ToString() => nameof(MemberBindingKey);
+}
+
+// Safe to compare across fresh reads. Include the exact assignment and
+// activation, which are absent from the delivery approval alone.
+internal sealed record LiveMemberBinding(MemberBindingKey Key, Guid ActivationVersion,
+    string ApplicationVersion, string Resource, string RedirectDigest, bool OfflineAccess, Guid BindingId,
+    Guid PublicationId, Guid SourceRevision, Guid ExecutionBinding, string Mode, DeliveryApproval Approval,
+    AssignmentPath Path, DateTimeOffset ExpiresAt)
+{
+    public override string ToString() => nameof(LiveMemberBinding);
+}
+
+internal sealed partial class OrganizationPublications
+{
+    internal async Task<LiveMemberBinding?> ResolveLiveBindingAsync(MemberBindingKey expected, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (expected is null || expected.ActivationId == Guid.Empty || expected.AccountId == Guid.Empty ||
+            string.IsNullOrWhiteSpace(expected.AuthorizationId) || string.IsNullOrWhiteSpace(expected.ApplicationId) ||
+            string.IsNullOrWhiteSpace(expected.ClientId) || string.IsNullOrWhiteSpace(expected.SpaceId) ||
+            string.IsNullOrWhiteSpace(expected.ServerId)) return null;
+
+        var started = clock.GetUtcNow();
+        try
+        {
+            await using var db = await factory.CreateDbContextAsync(ct);
+            await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
+            await db.Database.ExecuteSqlRawAsync("SET TRANSACTION READ ONLY", ct);
+            var current = await ReadBindingAsync(db, expected, started, ct);
+            if (current is null) return null;
+            await tx.CommitAsync(ct);
+
+            // A clock boundary can pass even during the last round trip.
+            // Revocations committed after this snapshot require a new read.
+            ct.ThrowIfCancellationRequested();
+            var (binding, authority, checkedAt) = current.Value;
+            var now = clock.GetUtcNow();
+            return now >= checkedAt && now < binding.ExpiresAt && now < binding.Path.ExpiresAt &&
+                authority.IsCurrent(now) ? binding : null;
+        }
+        catch (Exception ex) when (ex is InvalidDataException or JsonException ||
+            ex is PostgresException { SqlState: PostgresErrorCodes.InvalidTextRepresentation })
+        {
+            // Stored directory or registration data cannot be interpreted.
+            // Infrastructure errors and cancellation still reach the caller.
+            ct.ThrowIfCancellationRequested();
+            return null;
+        }
+    }
+
+    private async Task<(LiveMemberBinding, PublicationAuthority, DateTimeOffset)?> ReadBindingAsync(
+        KoratDbContext db, MemberBindingKey expected, DateTimeOffset started, CancellationToken ct)
+    {
+        // Join by the immutable references, never by the first active grant
+        // or a subject-wide authorization. Do not select any token payload.
+        var query = from a in db.Set<MemberActivation>()
+                    join r in db.Set<MemberServiceRequest>() on a.RequestId equals r.Id
+                    join original in db.Set<MemberConsentDecision>() on r.ConsentRevision equals original.Revision
+                    join fresh in db.Set<MemberConsentDecision>() on a.ConsentRevision equals fresh.Revision
+                    join grant in db.Grants on a.GrantId equals grant.Id
+                    join auth in db.Set<OpenIddictEntityFrameworkCoreAuthorization>() on a.AuthorizationId equals auth.Id
+                    where a.Id == expected.ActivationId && a.AuthorizationId == expected.AuthorizationId &&
+                        a.AccountId == expected.AccountId && a.RevokedAt == null &&
+                        r.EmployeeId == a.AccountId && r.ApplicationId == expected.ApplicationId &&
+                        r.ClientId == expected.ClientId && r.SpaceId == expected.SpaceId && r.ServerId == expected.ServerId &&
+                        grant.MemberActivationId == a.Id && auth.Status == Statuses.Valid &&
+                        auth.Type == AuthorizationTypes.Permanent &&
+                        EF.Property<string>(auth, "ApplicationId") == r.ApplicationId
+                    select new { Activation = a, Request = r, Original = original, Fresh = fresh, Grant = grant,
+                        auth.CreationDate, auth.Subject, auth.Properties, auth.Scopes };
+        var saved = await query.AsNoTracking().SingleOrDefaultAsync(ct);
+        if (saved is null) return null;
+        var activation = saved.Activation;
+        var request = saved.Request;
+        if (activation.Version == Guid.Empty || activation.ApprovedVersion != request.Version ||
+            activation.AssignmentId != request.AssignmentId || activation.MemberGeneration != request.MemberGeneration ||
+            activation.RevocationReason != null || activation.InvalidationCompletedAt != null ||
+            activation.ExpiresAt != request.ExpiresAt || activation.IssuedAt > started ||
+            activation.IssuedAt < request.DecidedAt || started >= activation.ExpiresAt || started >= activation.PathExpiresAt ||
+            saved.CreationDate != activation.IssuedAt.UtcDateTime || saved.Subject != request.EmployeeId.ToString("N") ||
+            saved.Properties != MemberProperties(activation.Id) || saved.Scopes != JsonSerializer.Serialize(MemberScopes(request)) ||
+            !ValidReceipt(saved.Original, request, request.SubmittedAt) ||
+            !ValidReceipt(saved.Fresh, request, activation.IssuedAt) ||
+            saved.Original.AttemptId == saved.Fresh.AttemptId || saved.Original.Revision == saved.Fresh.Revision ||
+            saved.Original.RequestDigest == saved.Fresh.RequestDigest) return null;
+
+        var intent = new MemberRequestIntent(request.Resource, request.RedirectDigest, request.OfflineAccess);
+        if (!ValidIntent(intent) || string.IsNullOrWhiteSpace(request.ApplicationVersion)) return null;
+        var registrations = await RegistrationsAsync(db, [request.ApplicationId], ct);
+        if (!registrations.TryGetValue(request.ApplicationId, out var registration)) return null;
+
+        var scope = await sharing.BoundPublicationScopeAsync(db, request, ct);
+        if (scope is null) return null;
+        var published = await db.Set<OrganizationPublication>().AsNoTracking().SingleOrDefaultAsync(p =>
+            p.Id == request.PublicationId && p.BindingId == scope.BindingId && p.ServerId == request.ServerId &&
+            p.Approved == true && p.WithdrawnAt == null && p.InvalidatedAt == null, ct);
+        if (published is null) return null;
+        var sources = await CatalogSourcesAsync(db, scope, [request.ServerId], ct);
+        var authority = PublicationAuthority.TryCreate(scope, published, sources.GetValueOrDefault(request.ServerId), clock);
+        if (authority is null) return null;
+        var recipient = await authority.ForBoundRecipientAsync(request, ct);
+        var now = clock.GetUtcNow();
+        if (recipient is null || now < started || !authority.IsCurrent(now) ||
+            MatchRequest(request, registration, intent, authority, recipient, now) is not { Approved: true }) return null;
+
+        var result = await EvaluateBindingAsync(expected, request, activation, saved.Grant, authority, recipient, ct);
+        return result is null ? null : (result, authority, now);
+    }
+
+    // The five-minute receipt deadline limits the submission, not subsequent
+    // use. Display labels contribute to the fingerprint and need not stay fixed.
+    private static bool ValidReceipt(MemberConsentDecision decision, MemberServiceRequest request, DateTimeOffset at) =>
+        decision.Approved && decision.AttemptId != Guid.Empty && decision.Revision != Guid.Empty &&
+        decision.DecidedAt == at && decision.ExpiresAt > at && decision.ExpiresAt - at <= TimeSpan.FromMinutes(5) &&
+        decision.RequestDigest is { Length: 64 } && decision.RequestDigest.All(char.IsAsciiHexDigit) &&
+        decision.Fingerprint is { Length: 64 } && decision.Fingerprint.All(char.IsAsciiHexDigitUpper) &&
+        decision.AccountId == request.EmployeeId && decision.LoginId == request.EmployeeLoginId &&
+        decision.ApplicationId == request.ApplicationId && decision.ApplicationVersion == request.ApplicationVersion &&
+        decision.OrganizationId == request.OrganizationId && decision.SpaceId == request.SpaceId &&
+        decision.BindingId == request.BindingId && decision.AssignmentId == request.AssignmentId &&
+        decision.MemberGeneration == request.MemberGeneration && decision.PublicationId == request.PublicationId &&
+        decision.CandidateId == request.CandidateId;
+
+    private async Task<LiveMemberBinding?> EvaluateBindingAsync(MemberBindingKey key, MemberServiceRequest request,
+        MemberActivation activation, GrantRecord row, PublicationAuthority authority, RecipientPublication recipient,
+        CancellationToken ct)
+    {
+        var session = authority.Recipient.Session;
+        var client = new MemberClient(session, recipient.Review.Service.Space, request.ClientId);
+        if (row.Status != GrantStatus.Active || row.RevokedAt != null || row.RevokedByUserId != null ||
+            row.CreatedFromAccessRequestId != null || row.ApprovedByUserId != request.OwnerId.ToString("N") ||
+            row.ApprovedAt != request.DecidedAt || row.SpaceId != request.SpaceId || row.McpServerId != request.ServerId ||
+            row.ConsumerId != client.Consumer.Value || row.ApprovedDefinitionDigest != request.DefinitionDigest) return null;
+
+        var grant = new Grant
+        {
+            Id = new(row.Id), SpaceId = new(row.SpaceId), McpServerId = new(row.McpServerId),
+            ConsumerId = new(row.ConsumerId), Status = row.Status, ApprovedAt = row.ApprovedAt,
+            ApprovedByUserId = authority.Owner.Session.User, ApprovedDefinitionDigest = row.ApprovedDefinitionDigest
+        };
+        // Rebuild only the path captured on issuance. Never enroll today's
+        // audience or create a new grant as part of a read.
+        var path = new AssignmentPath(activation.AssignmentId,
+            new AssignedAccount(session.User, activation.MemberGeneration), activation.MemberGeneration, activation.PathExpiresAt);
+        var binding = new MemberGrantBinding(grant.Id, client, activation.ConsentRevision, recipient.Review, [path]);
+        var view = await authority.ReconcileAsync(ct);
+        if (view.Assignments is not [var assigned] || assigned.Id != path.Id || assigned.Audience != path.Audience ||
+            assigned.ExpiresAt != path.ExpiresAt || view.Review != binding.Publication) return null;
+
+        var decision = await new SharedServiceAccess(authority, clock).EvaluateAsync(client, view with
+        {
+            Consent = new(client, activation.ConsentRevision, activation.ExpiresAt), Grant = grant, Binding = binding
+        }, ct);
+        // Reachability and tool policy are separate admission checks.
+        return decision is { Visibility: ServiceVisibility.Granted, Approval: { } approval }
+            ? new(key, activation.Version, request.ApplicationVersion, request.Resource, request.RedirectDigest,
+                request.OfflineAccess, request.BindingId, request.PublicationId, request.SourceRevision,
+                request.ExecutionBinding, request.Mode, approval, path, activation.ExpiresAt)
+            : null;
+    }
+}

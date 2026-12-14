@@ -386,6 +386,49 @@ and implement precise session invalidation across replicas. Display spent
 approvals in the inbox and picker. A lost callback must require withdrawal
 and a new request. Never recover a missing binding from the queue.
 
+### Check the live binding without a browser
+
+The [internal reader](../../apps/Korat.Cloud/Web/Spaces/OrganizationPublications.LiveBinding.cs)
+answers one question. Does the saved approval still cover this employee,
+application, Space and service? Only tests call the reader at this stage.
+The browser gates and owner checks stay in force.
+
+1. Supply the activation and authorization IDs, account, internal application
+   ID, public client ID, Space and target server. These are constraints on
+   the lookup. A future caller must first authenticate its principal, verify
+   the member kind, issuer, subject, presenter, signed audience, resource and
+   scope, and compare the validated intent with the result. An ID by itself
+   cannot establish identity.
+2. Start a fresh read-only transaction at PostgreSQL
+   [repeatable read](https://www.postgresql.org/docs/16/transaction-iso.html#XACT-REPEATABLE-READ).
+   Join the activation, both receipts, approval, exact grant and current
+   authorization. Check the exact type, properties, scopes and registration.
+   Check short form deadlines at each decision time. Enforce the original
+   request and assignment deadlines at use time. Never refresh a decision
+   just because the employee or application is still known.
+3. [Resolve the directory](../../src/Korat.Persistence/EfOrganizationSharing.Publications.cs)
+   from the stored SSO issuer, active linked accounts and the specific
+   assignment IDs for this publication. Recheck the original owner and
+   administration epoch, membership generations, publisher, reviewer,
+   candidate, execution identity and source revision. Display labels may
+   change. Losing the browser cookie alone leaves this decision unchanged.
+   Closing an assignment and inviting the employee again invalidates it.
+4. Reconstruct only the saved direct account path. Run
+   [the shared policy](../../apps/Korat.Cloud/Mcp/Space/SharedServiceAccess.cs)
+   and require a matching grant. Recheck time and directory freshness after
+   the final database wait. Missing or inconsistent evidence yields no
+   binding. Operational errors and cancellation must stop the operation.
+   Do not fall back to ownership, recreate a grant or retry with a different
+   activation.
+
+The result describes a consistent snapshot. It can already predate a
+concurrent revocation. Never hold this transaction across an upstream
+call. Take a fresh decision before each protected operation and after
+each wait. Compare the entire result, including activation, assignment
+path and execution binding. A matching consumer or service alone is
+insufficient. The reader does not establish connectivity, admit a session,
+verify an OAuth token or invalidate a running stream.
+
 ## 4. Enforce through delivery (proposed)
 
 On discovery, backend admission, dispatch, retry and delivery, rebuild the
@@ -416,6 +459,7 @@ Include an unrelated Space and two identically named services.
 | Owner compatibility | Exercise the shared and fixed URLs with the switch off and on. Verify the owner can still authorize and a member cannot use a fixed URL. Repeat the member POST after disabling the switch. |
 | Future credentials | Use two accounts with the same registered app. Verify distinct consumers, rejected stale exchanges and refresh, and no new grant on consent. |
 | Internal grant | Against PostgreSQL, race two attempts and both orders of withdrawal. Read the authorization through a second provider. Exercise cancelled requests, expired paths, changed services, failed saves and failed commits. Verify rollback, owner isolation and migration reversal. |
+| Live binding | Resolve from another scope with no browser proof. Vary one stored fact or expected identifier at a time. Compare two services for one application before and after withdrawal and re-grant. Confirm no credentials, sessions or storage changes. |
 | Runtime | Record filtered discovery and a known synthetic read separately. Revoke during a pending read. Verify suppressed delivery, rejected subsequent use, invalidated cached routes and an unaffected owner call. Repeat with a surviving approved path. |
 
 Test external browser navigation, SSO return, same-origin retry and language
