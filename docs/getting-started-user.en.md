@@ -5,8 +5,9 @@
 ## Sign in and choose your language
 
 Open `<cloud-url>/app/signin` using the HTTPS address from your operator.
-The available sign-in methods depend on the deployment. New accounts usually
-need an invitation. Use your organization's SSO to see services shared with you.
+The available sign-in methods depend on the deployment. You can register
+without a team invitation. To see listings shared with you, sign in through
+your organization's SSO and accept the team's invitation.
 
 Open the globe menu on the sign-in page or in the console header on desktop
 or mobile. Choose **English**, **Русский**, **Español**, or **Use browser
@@ -82,10 +83,13 @@ Each colleague accepts in their own account.
 ## Manage your account
 
 Open **Account** from the profile icon in the header. Use **Profile** to
-update your display name and check linked sign-in providers. In **Security**,
-use **Revoke session** to end a browser session, or confirm an email change
-with the verification link sent to the new address. In **CLI Tokens**, use
-**Revoke token** to remove a CLI credential.
+update your display name and check linked sign-in providers.
+
+- In **Security**, select **Revoke** next to another browser session and
+  confirm with **Revoke session**. To confirm an email change, follow the
+  verification link sent to the new address.
+- In **CLI Tokens**, select **Revoke** and confirm with **Revoke token**.
+  This action applies only to the selected Hub-issued token listed here.
 
 ## Set up a local publisher
 
@@ -100,8 +104,10 @@ keeping the outer quotes.
 korat login --cloud <cloud-url>
 ```
 
-The CLI opens a page to approve the device. Its token is separate from the
-browser session. Use `korat logout` to remove the local credential.
+The CLI opens a device approval page at your sign-in provider. The provider
+issues a separate credential. `korat logout` removes the local copy only.
+The access token can remain valid until it expires. Manage the sign-in
+session at the provider.
 
 ```bash
 korat mcp add my-server --command "<server launch command>"

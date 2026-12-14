@@ -5,9 +5,9 @@
 ## Inicia sesión y elige el idioma
 
 Abre `<cloud-url>/app/signin` con la dirección HTTPS que te dio el operador.
-Los métodos de inicio de sesión dependen de la instalación. Las cuentas
-nuevas suelen necesitar una invitación. Usa el inicio de sesión único (SSO)
-de tu organización para ver las fichas que han compartido contigo.
+Los métodos de inicio de sesión dependen de la instalación. Puedes crear una
+cuenta sin invitación. Para ver las fichas que han compartido contigo, usa el
+inicio de sesión único (SSO) de tu organización y acepta la invitación del equipo.
 
 Abre el menú con el icono del globo en la pantalla de inicio de sesión o
 en la barra superior de la consola, en la computadora o en el teléfono.
@@ -94,10 +94,13 @@ desde su propia cuenta.
 
 Abre **Cuenta** desde el icono de perfil de la barra superior. En **Perfil**
 puedes actualizar tu nombre visible y revisar los proveedores de inicio de
-sesión vinculados. En **Seguridad**, usa **Cerrar sesión** para cerrar una
-sesión del navegador o confirma el cambio de correo mediante el enlace de
-verificación que se envía a la nueva dirección. En **Tokens de CLI**, usa
-**Revocar token** para retirar una credencial de la CLI.
+sesión vinculados.
+
+- En **Seguridad**, selecciona **Cerrar sesión** junto a la sesión de otro
+  navegador y confirma con **Cerrar sesión**. Para confirmar un cambio de
+  correo, abre el enlace de verificación que se envía a la nueva dirección.
+- En **Tokens de CLI**, selecciona **Revocar** y confirma con **Revocar token**.
+  Esta acción solo revoca el token emitido por el Hub que elegiste en la lista.
 
 ## Configura un publicador local
 
@@ -112,8 +115,10 @@ sin quitar las comillas exteriores.
 korat login --cloud <cloud-url>
 ```
 
-La CLI abre una página para aprobar el dispositivo. Su token es independiente
-de la sesión del navegador. Usa `korat logout` para quitar la credencial local.
+La CLI abre la página de tu proveedor de identidad para autorizar el
+dispositivo. El proveedor emite una credencial independiente. El comando
+`korat logout` solo elimina la copia local. El token de acceso puede seguir
+siendo válido hasta que caduque. Gestiona la sesión con tu proveedor.
 
 ```bash
 korat mcp add my-server --command "<server launch command>"
