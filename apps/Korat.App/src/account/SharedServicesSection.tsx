@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import type { FetchStatus } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { ArrowLeft, LibraryBig, RefreshCw, ShieldCheck } from 'lucide-react';
 import { ConfirmDialog } from '@/components/domain/ConfirmDialog';
@@ -13,6 +14,7 @@ import { sharingMessages } from '@/i18n/sharing';
 import { api, ApiError } from '@/lib/api';
 import type { SharingOperationIdentity } from '@/types/api';
 import { useMe } from './hooks';
+import { SharingReadPaused } from './OrganizationSharingSection';
 import { normalizeAccountId } from './organizationSharing';
 import { AssignServiceRoles, ServiceVersionDetails, SharedServiceWorkCard } from './SharedServiceWorkflow';
 import type { ServiceCommand, ServiceConfirmation } from './SharedServiceWorkflow';
@@ -35,6 +37,7 @@ export function SharedServicesSection() {
   const sharingText = useMessages(sharingMessages);
   const me = useMe();
   const accountId = me.isSuccess && me.data ? normalizeAccountId(me.data.userId) : undefined;
+  const refreshAccount = () => me.refetch({ cancelRefetch: false });
 
   return (
     <section className="min-w-0 max-w-4xl space-y-6" aria-labelledby="shared-services-heading">
@@ -47,12 +50,14 @@ export function SharedServicesSection() {
         </h3>
         <p className="text-sm text-muted-foreground">{t.servicesIntro}</p>
       </header>
-      {accountId ? <ServicesForAccount key={accountId} accountId={accountId} checkingAccount={me.isFetching} /> : (
+      {accountId ? <ServicesForAccount key={accountId} accountId={accountId}
+        accountFetchStatus={me.fetchStatus} refreshAccount={refreshAccount} /> : (
+        me.isPaused ? <SharingReadPaused onRetry={refreshAccount} /> :
         me.isPending ? <p role="status" className="text-sm text-muted-foreground">{t.checkingAccount}</p> : (
           <div className="space-y-3">
             <ServiceLoadError error={me.error} />
             {!(me.error instanceof ApiError && [401, 403].includes(me.error.status)) && (
-              <Button type="button" variant="outline" className="min-h-10" disabled={me.isFetching} onClick={() => void me.refetch()}>
+              <Button type="button" variant="outline" className="min-h-10" disabled={me.isFetching} onClick={() => void refreshAccount()}>
                 <RefreshCw aria-hidden="true" /> {t.refresh}
               </Button>
             )}
@@ -86,7 +91,11 @@ function ServiceLoadError({ error }: { error: unknown }) {
   );
 }
 
-function ServicesForAccount({ accountId, checkingAccount }: { accountId: string; checkingAccount: boolean }) {
+function ServicesForAccount({ accountId, accountFetchStatus, refreshAccount }: {
+  accountId: string;
+  accountFetchStatus: FetchStatus;
+  refreshAccount: () => Promise<unknown>;
+}) {
   const t = useMessages(publicationMessages);
   const sharingText = useMessages(sharingMessages);
   const query = useQuery({
@@ -115,8 +124,13 @@ function ServicesForAccount({ accountId, checkingAccount }: { accountId: string;
   const feedbackRegion = useRef<HTMLDivElement>(null);
   const confirmationTrigger = useRef<HTMLElement | null>(null);
   const data = query.isSuccess && query.isFetchedAfterMount ? query.data : undefined;
-  const refreshing = query.isFetching || checkingAccount;
-  const ready = Boolean(data) && !refreshing && !busy;
+  const paused = query.isPaused || accountFetchStatus === 'paused';
+  const refreshing = query.isFetching || accountFetchStatus === 'fetching';
+  const ready = Boolean(data) && !paused && !refreshing && !busy;
+
+  // A pending confirmation was created before the current verification.
+  if ((paused || refreshing || query.isError) && confirmation) setConfirmation(undefined);
+
   const activeConfirmation = ready && confirmation?.revision === query.dataUpdatedAt ? confirmation.value : undefined;
   const confirmationAction = activeConfirmation?.command.action;
 
@@ -169,6 +183,10 @@ function ServicesForAccount({ accountId, checkingAccount }: { accountId: string;
   const loadError = sessionError ?? query.error;
   if (loadError instanceof ApiError && (loadError.status === 401 || loadError.status === 403)) {
     return <ServiceLoadError error={loadError} />;
+  }
+  if (paused) {
+    const onRetry = accountFetchStatus === 'paused' ? refreshAccount : () => query.refetch({ cancelRefetch: false });
+    return <SharingReadPaused onRetry={onRetry} />;
   }
 
   return (

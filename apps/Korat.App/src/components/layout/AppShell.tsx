@@ -134,12 +134,13 @@ function SidebarNav() {
 /** Renders the "SPACE / {name}" section at the bottom of the sidebar. */
 function SpaceFooter() {
   const t = useMessages(shell);
-  const { data: space } = useSpace();
-  const { data: me } = useMe();
+  const spaceQuery = useSpace();
+  const identity = useMe();
   // Don't show the Space block to unauthenticated visitors (e.g. on /app/signin) —
   // without a user it would otherwise fall back to the meaningless "default" label.
-  if (!me) return null;
-  const label = resolveSpaceLabel(space?.displayName, me?.displayName, me?.primaryEmail, t.spaceOf);
+  if (!identity.isSuccess || identity.isPaused || !identity.data || spaceQuery.isPaused || spaceQuery.isError) return null;
+  const me = identity.data;
+  const label = resolveSpaceLabel(spaceQuery.data?.displayName, me.displayName, me.primaryEmail, t.spaceOf);
   return (
     <div className="border-t border-border/40 px-[18px] py-3 flex flex-col gap-0.5">
       <span className="text-[10px] font-semibold uppercase tracking-widest text-muted-foreground">

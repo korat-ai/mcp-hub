@@ -7,6 +7,8 @@ export function usePendingLink() {
     queryKey: queryKeys.pendingLink.all,
     queryFn: api.auth.pendingLink.read,
     retry: false,
+    refetchOnMount: 'always',
+    gcTime: 0,
   })
 }
 

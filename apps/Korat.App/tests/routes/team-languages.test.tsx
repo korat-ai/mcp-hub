@@ -1,4 +1,4 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRouter, RouterProvider } from '@tanstack/react-router';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -102,6 +102,12 @@ afterEach(() => {
   act(() => setLanguage('auto'));
   vi.restoreAllMocks();
 });
+
+async function pauseRefresh(client: QueryClient, queryKey: readonly unknown[]) {
+  act(() => onlineManager.setOnline(false));
+  act(() => { void client.refetchQueries({ queryKey }); });
+  await waitFor(() => expect(client.getQueryState(queryKey)?.fetchStatus).toBe('paused'));
+}
 
 describe('localized team sharing routes', () => {
   it.each(localized)('updates an open invitation dialog, date, and existing copy feedback in $locale', async (labels) => {
@@ -281,5 +287,144 @@ describe('localized team sharing routes', () => {
       sourceRevision, profileRevision, publisherAssignmentId: null,
       reviewerAssignmentId: 'reviewer-assignment', recipientAssignmentId: 'recipient-assignment',
     }]);
+  });
+
+  it.each(['account', 'invitations'])('hides an invitation and its open confirmation when the %s check is paused', async (source) => {
+    setLanguage('en');
+    const invite: SharingInvitationDto = {
+      id: 'invitation', spaceId: 'space', spaceName, organizationId: 'organization', organizationName,
+      recipientId: recipient, status: 'pending', expiresAt: '2099-03-29T19:42:21.000Z',
+    };
+    server.use(http.get(sharingPath, () => HttpResponse.json(sharing(recipient, { received: [invite] }))));
+    const { client, user } = renderTeam(() => recipient, '/app/account/sharing');
+    await user.click(await screen.findByRole('button', { name: 'Decline' }));
+    expect(screen.getByRole('dialog')).toBeVisible();
+    const accountKey = queryKeys.auth.me();
+    const sharingKey = ['organization-sharing', recipient] as const;
+    const [pausedKey, otherKey] = source === 'account' ? [accountKey, sharingKey] : [sharingKey, accountKey];
+    const previousRead = client.getQueryState(pausedKey)?.dataUpdateCount;
+
+    try {
+      await pauseRefresh(client, pausedKey);
+      act(() => setLanguage('es'));
+      expect(screen.queryByText(spaceName)).not.toBeInTheDocument();
+      expect(screen.queryByText(recipient)).not.toBeInTheDocument();
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Rechazar' })).not.toBeInTheDocument();
+      if (source === 'account') expect(screen.queryByText('Synthetic Account')).not.toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: 'Reintentar' }));
+      expect(client.getQueryState(pausedKey)?.fetchStatus).toBe('paused');
+      expect(client.getQueryState(otherKey)?.fetchStatus).toBe('idle');
+    } finally {
+      act(() => onlineManager.setOnline(true));
+    }
+
+    expect(await screen.findByRole('button', { name: 'Rechazar' })).toBeVisible();
+    expect(client.getQueryState(pausedKey)?.dataUpdateCount).toBeGreaterThan(previousRead ?? 0);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it.each(['account', 'services'])('hides a service and its open approval when the %s check is paused', async (source) => {
+    setLanguage('en');
+    server.use(
+      http.get(sharingPath, () => HttpResponse.json(sharing(reviewer))),
+      http.get(servicesPath, () => HttpResponse.json(services(reviewer, { work: [work({ canDecide: true })] }))),
+    );
+    const { client, user } = renderTeam(() => reviewer, '/app/account/services');
+    await user.click(await screen.findByRole('button', { name: 'Approve' }));
+    expect(screen.getByRole('dialog')).toBeVisible();
+    const accountKey = queryKeys.auth.me();
+    const servicesKey = ['organization-sharing-services', reviewer] as const;
+    const [pausedKey, otherKey] = source === 'account' ? [accountKey, servicesKey] : [servicesKey, accountKey];
+    const previousRead = client.getQueryState(pausedKey)?.dataUpdateCount;
+
+    try {
+      await pauseRefresh(client, pausedKey);
+      act(() => setLanguage('ru'));
+      expect(screen.queryByText(serviceName)).not.toBeInTheDocument();
+      expect(screen.queryByText(sourceRevision)).not.toBeInTheDocument();
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Одобрить' })).not.toBeInTheDocument();
+      if (source === 'account') expect(screen.queryByText('Synthetic Account')).not.toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: 'Повторить' }));
+      expect(client.getQueryState(pausedKey)?.fetchStatus).toBe('paused');
+      expect(client.getQueryState(otherKey)?.fetchStatus).toBe('idle');
+    } finally {
+      act(() => onlineManager.setOnline(true));
+    }
+
+    expect(await screen.findByRole('button', { name: 'Одобрить' })).toBeVisible();
+    expect(client.getQueryState(pausedKey)?.dataUpdateCount).toBeGreaterThan(previousRead ?? 0);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('preserves a completed invitation action through a paused result refresh', async () => {
+    setLanguage('es');
+    const invite: SharingInvitationDto = {
+      id: 'invitation', spaceId: 'space', spaceName, organizationId: 'organization', organizationName,
+      recipientId: recipient, status: 'pending', expiresAt: '2099-03-29T19:42:21.000Z',
+    };
+    let finishAction!: () => void;
+    const waiting = new Promise<void>((resolve) => { finishAction = resolve; });
+    const commands: unknown[] = [];
+    let received = [invite];
+    server.use(
+      http.get(sharingPath, () => HttpResponse.json(sharing(recipient, { received }))),
+      http.post(`${sharingPath}/invitations/${invite.id}/accept`, async ({ request }) => {
+        commands.push(await record(request));
+        await waiting;
+        received = [];
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+    const { client, user } = renderTeam(() => recipient, '/app/account/sharing');
+    const accept = await screen.findByRole('button', { name: 'Aceptar invitación' });
+    await user.click(accept);
+    expect(accept).toBeDisabled();
+    try {
+      await waitFor(() => expect(commands).toHaveLength(1));
+      act(() => onlineManager.setOnline(false));
+      finishAction();
+      await waitFor(() => expect(client.getQueryState(['organization-sharing', recipient])?.fetchStatus).toBe('paused'));
+      const retry = await screen.findByRole('button', { name: 'Reintentar' });
+      expect(screen.queryByText(spaceName)).not.toBeInTheDocument();
+      await user.click(retry);
+    } finally {
+      finishAction();
+      act(() => onlineManager.setOnline(true));
+    }
+
+    expect(await screen.findByText('Invitación aceptada.')).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Aceptar invitación' })).not.toBeInTheDocument();
+    expect(commands).toEqual([{ accountId: recipient, operationId: expect.stringMatching(uuid) }]);
+  });
+
+  it('requires a fresh account read after an account refresh fails', async () => {
+    setLanguage('es');
+    server.use(
+      http.get(sharingPath, () => HttpResponse.json(sharing(reviewer))),
+      http.get(servicesPath, () => HttpResponse.json(services(reviewer, { work: [work({ canDecide: true })] }))),
+    );
+    const { client, user } = renderTeam(() => reviewer, '/app/account/services');
+    await user.click(await screen.findByRole('button', { name: 'Aprobar' }));
+    expect(screen.getByRole('dialog')).toBeVisible();
+    server.use(http.get('/api/auth/me', () => new HttpResponse('Private synthetic detail', { status: 503 })));
+
+    await act(async () => { await client.refetchQueries({ queryKey: queryKeys.auth.me() }); });
+    const retry = await screen.findByRole('button', { name: 'Actualizar servicios' });
+    expect(screen.queryByText('Synthetic Account')).not.toBeInTheDocument();
+    expect(screen.queryByText('Private synthetic detail')).not.toBeInTheDocument();
+    expect(screen.queryByText(serviceName)).not.toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Aprobar' })).not.toBeInTheDocument();
+
+    server.use(http.get('/api/auth/me', () => HttpResponse.json({
+      userId: reviewer, displayName: 'Verified Account', primaryEmail: 'verified@example.test',
+      providers: [], pendingEmailChange: null,
+    })));
+    await user.click(retry);
+    expect(await screen.findByRole('button', { name: 'Aprobar' })).toBeVisible();
+    expect(screen.getByText('Verified Account')).toBeVisible();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 });

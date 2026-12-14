@@ -1,5 +1,6 @@
 import { createContext, useContext } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import type { FetchStatus } from '@tanstack/react-query';
 import { api, ApiError } from '@/lib/api';
 import type { OrganizationSharingDto, SharingInvitationDto } from '@/types/api';
 
@@ -42,6 +43,7 @@ export function useOrganizationSharing(accountId: string | undefined) {
 export const OrganizationSharingContext = createContext<{
   data: OrganizationSharingDto | undefined;
   error: Error | null;
+  fetchStatus: FetchStatus;
   refresh: () => Promise<unknown>;
 } | null>(null);
 

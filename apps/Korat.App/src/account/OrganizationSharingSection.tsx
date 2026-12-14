@@ -24,7 +24,9 @@ const CONFIRMATION_LABELS = {
 
 export function OrganizationSharingSection() {
   const t = useMessages(sharingMessages);
-  const { data, error, refresh } = useOrganizationSharingPage();
+  const { data, error, fetchStatus, refresh } = useOrganizationSharingPage();
+  const loading = fetchStatus === 'fetching' || (!data && !error);
+  const showingData = fetchStatus === 'idle' && !error && Boolean(data);
 
   return (
     <section className="max-w-4xl space-y-6" aria-labelledby="team-sharing-heading">
@@ -37,7 +39,7 @@ export function OrganizationSharingSection() {
           {t.intro}
         </p>
       </header>
-      {data && (
+      {showingData && (
         <Card size="sm">
           <CardContent className="flex flex-wrap items-center justify-between gap-3">
             <p className="text-muted-foreground">{t.servicesIntro}</p>
@@ -47,10 +49,21 @@ export function OrganizationSharingSection() {
           </CardContent>
         </Card>
       )}
-      {error ? <SharingLoadError error={error} refresh={refresh} /> : data ? (
-        <SharingOverview key={data.accountId} overview={data} refresh={refresh} />
-      ) : <p role="status" className="text-sm text-muted-foreground">{t.loading}</p>}
+      {fetchStatus === 'paused' ? <SharingReadPaused onRetry={refresh} />
+        : loading ? <p role="status" className="text-sm text-muted-foreground">{t.loading}</p>
+          : error && <SharingLoadError error={error} refresh={refresh} />}
+      {data && <SharingOverview key={data.accountId} overview={data} refresh={refresh} visible={showingData} />}
     </section>
+  );
+}
+
+export function SharingReadPaused({ onRetry }: { onRetry: () => Promise<unknown> }) {
+  const t = useMessages(sharingMessages);
+  return (
+    <div className="space-y-2">
+      <p role="status" className="text-sm text-muted-foreground">{t.connectionUnavailable}</p>
+      <Button type="button" variant="outline" onClick={() => void onRetry()}>{t.retryConnection}</Button>
+    </div>
   );
 }
 
@@ -127,9 +140,10 @@ function AccountIdCard({ accountId }: { accountId: string }) {
 
 type Operation = { action: SharingAction; identity: SharingOperationIdentity };
 
-function SharingOverview({ overview, refresh }: {
+function SharingOverview({ overview, refresh, visible }: {
   overview: OrganizationSharingDto;
   refresh: () => Promise<unknown>;
+  visible: boolean;
 }) {
   const t = useMessages(sharingMessages);
   const { accountId, organizations, ownedSpaces, sent, received } = overview;
@@ -143,6 +157,9 @@ function SharingOverview({ overview, refresh }: {
   const [signInStatus, setSignInStatus] = useState<401 | 403>();
   const [failure, setFailure] = useState<SharingMessageKey>();
   const [success, setSuccess] = useState<SharingMessageKey>();
+
+  // A pending confirmation was created from the previous read.
+  if (!visible && pendingConfirmation) setPendingConfirmation(undefined);
 
   async function execute(operation: Operation) {
     if (running.current) return;
@@ -198,6 +215,7 @@ function SharingOverview({ overview, refresh }: {
     setBusy(false);
   }
 
+  if (!visible) return null;
   if (signInStatus) return <SharingSignIn status={signInStatus} />;
 
   const actionsDisabled = busy || Boolean(retryOperation);

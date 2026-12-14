@@ -1,4 +1,4 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRouter, RouterProvider } from '@tanstack/react-router';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -30,10 +30,38 @@ function renderSignIn(initialEntry: string = signInPath) {
       </QueryClientProvider>
     </ThemeProvider>,
   );
-  return { user: userEvent.setup(), history, defaultMutationError };
+  return { user: userEvent.setup(), history, defaultMutationError, query };
 }
 
 afterEach(() => act(() => setLanguage('auto')));
+
+it.each([404, 503, 'paused'] as const)('hides a previously loaded identity after a %s link check', async status => {
+  setLanguage('en');
+  let available = true;
+  server.use(http.get(pendingPath, () => available || status === 'paused'
+    ? HttpResponse.json({ provider: 'google', email, displayName }) : new HttpResponse(null, { status })));
+  const { query, user } = renderSignIn(linkPath);
+  expect(await screen.findByText(email)).toBeVisible();
+  try {
+    available = false;
+    if (status === 'paused') act(() => onlineManager.setOnline(false));
+    await act(async () => { await query.refetchQueries({ queryKey: ['pendingLink'] }); });
+    act(() => setLanguage('es'));
+    expect(await screen.findByRole('heading', {
+      name: status === 404 ? 'No hay nada que confirmar' : 'No se pudo cargar la solicitud',
+    })).toBeVisible();
+    expect(screen.queryByText(email)).toBeNull();
+    expect(screen.queryByText(displayName)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Sí, vincular mis cuentas' })).toBeNull();
+    if (status === 503) {
+      available = true;
+      await user.click(screen.getByRole('button', { name: 'Intentar de nuevo' }));
+      expect(await screen.findByText(email)).toBeVisible();
+    }
+  } finally {
+    act(() => onlineManager.setOnline(true));
+  }
+});
 
 const labels = [
   {

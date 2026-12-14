@@ -29,7 +29,9 @@ function LinkConfirmPage() {
   const confirm = useConfirmPendingLink()
   const cancel = useCancelPendingLink()
 
-  if (pending.isLoading) {
+  // A previous successful read can remain cached after a failed or paused recheck.
+  // Never show the previous account details or confirmation during that interval.
+  if (pending.isFetching) {
     return (
       <div className="flex min-h-screen items-center justify-center p-6">
         <p role="status" className="text-muted-foreground text-sm">{t.linkLoading}</p>
@@ -38,8 +40,9 @@ function LinkConfirmPage() {
   }
 
   const expired = isUnavailableLink(confirm.error)
-  if (!pending.data || expired) {
-    const loadFailed = pending.isError && !(pending.error instanceof ApiError && pending.error.status === 404)
+  if (!pending.isSuccess || pending.isPaused || !pending.data || expired) {
+    const loadFailed = pending.isPaused || (pending.isError &&
+      !(pending.error instanceof ApiError && pending.error.status === 404))
     return (
       <div className="flex min-h-screen items-center justify-center p-6">
         <div className="w-full max-w-md text-center space-y-4">

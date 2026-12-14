@@ -72,6 +72,12 @@ export function AccountLayout() {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const sharingData = sharing.isSuccess && sharing.isFetchedAfterMount ? sharing.data : undefined;
   const sharingError = me.error ?? sharing.error;
+  const sharingFetchStatus = me.isPaused || sharing.isPaused ? 'paused'
+    : me.isFetching || sharing.isFetching ? 'fetching' : 'idle';
+  const refreshSharing = () => {
+    const refetch = me.isError || me.isPaused ? me.refetch : sharing.refetch;
+    return refetch({ cancelRefetch: false });
+  };
   const sharingNeedsSignIn = sharingError instanceof ApiError && sharingError.status === 403;
   const tabs = TAB_ITEMS.map(({ to, key }) => ({ to, label: t[key] }));
   const visibleTabs = sharingData || sharingNeedsSignIn
@@ -91,7 +97,7 @@ export function AccountLayout() {
             {t.layoutLoadFailed}
           </p>
         )}
-        {me.data && (
+        {me.isSuccess && me.fetchStatus === 'idle' && (
           <p className="text-muted-foreground text-sm">
             {me.data.displayName ?? me.data.primaryEmail}
           </p>
@@ -127,7 +133,7 @@ export function AccountLayout() {
 
       {/* ── Section content ───────────────────────────────────────── */}
       <OrganizationSharingContext.Provider value={{
-        data: sharingData, error: sharingError, refresh: me.isError ? me.refetch : sharing.refetch,
+        data: sharingData, error: sharingError, fetchStatus: sharingFetchStatus, refresh: refreshSharing,
       }}>
         <Outlet />
       </OrganizationSharingContext.Provider>
