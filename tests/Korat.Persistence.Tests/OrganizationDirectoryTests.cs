@@ -251,7 +251,8 @@ public sealed class OrganizationDirectoryTests
             await migrator.MigrateAsync(baseline);
             await SeedPersonalAccountAsync(factory);
             await AssertPersonalAccountAsync(factory);
-            await migrator.MigrateAsync("20261214061447_AddOrganizationDirectory");
+            await migrator.MigrateAsync();
+            Assert.Contains("20261214061447_AddOrganizationDirectory", await db.Database.GetAppliedMigrationsAsync());
             await ExerciseAsync(factory);
             await VerifyTransactionsAsync(factory);
             await VerifyLastAdminAsync(factory);

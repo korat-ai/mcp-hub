@@ -5,10 +5,14 @@ import type {
   GrantDto,
   IdValue,
   MeDto,
+  OrganizationSharingDto,
   OAuthConsentDto,
   PatchNodeRequest,
   PatchedNodeDto,
   SessionDto,
+  SharingBinding,
+  SharingOperationIdentity,
+  SharingOrganizationChoice,
   SpaceDto,
   VersionDto,
 } from '@/types/api';
@@ -25,6 +29,7 @@ import { attachCsrfHeader } from './csrf';
 export type { IdValue } from '@/types/api';
 
 const BASE = '';
+const ORGANIZATION_SHARING_PATH = '/api/organization-sharing';
 
 export class ApiError extends Error {
   constructor(public status: number, public body: string) {
@@ -181,6 +186,19 @@ export const api = {
       cancel: () => request<void>('/api/auth/pending-link/cancel', { method: 'POST' }),
     },
   },
+  organizationSharing: {
+    overview: (signal: AbortSignal) => request<OrganizationSharingDto>(ORGANIZATION_SHARING_PATH, {
+      cache: 'no-store', signal,
+    }),
+    enable: (id: string, body: SharingOperationIdentity & SharingOrganizationChoice) =>
+      postSharingCommand(`/spaces/${encodeURIComponent(id)}/enable`, body),
+    disable: (id: string, body: SharingOperationIdentity & SharingBinding) =>
+      postSharingCommand(`/spaces/${encodeURIComponent(id)}/disable`, body),
+    invite: (id: string, body: SharingOperationIdentity & SharingBinding & { recipientId: string }) =>
+      postSharingCommand(`/spaces/${encodeURIComponent(id)}/invite`, body),
+    respond: (id: string, action: 'accept' | 'decline' | 'revoke', body: SharingOperationIdentity) =>
+      postSharingCommand(`/invitations/${encodeURIComponent(id)}/${action}`, body),
+  },
   cli: {
     approve: (userCode: string) =>
       request<void>('/api/auth/cli/approve', { method: 'POST', json: { user_code: userCode } }),
@@ -192,3 +210,7 @@ export const api = {
     },
   },
 };
+
+function postSharingCommand(path: string, json: SharingOperationIdentity) {
+  return request<void>(`${ORGANIZATION_SHARING_PATH}${path}`, { method: 'POST', json });
+}

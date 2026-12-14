@@ -430,6 +430,8 @@ if (!string.IsNullOrWhiteSpace(ssoIssuer)
         // и GitHub.
         opts.ClaimActions.MapJsonKey("email_verified", "email_verified");
 
+        opts.Events.OnTokenValidated = OrganizationSsoProof.OnTokenValidatedAsync;
+
         opts.Events.OnRemoteFailure = ctx =>
         {
             var log = ctx.HttpContext.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("KoratSso");
@@ -789,6 +791,8 @@ builder.Services.AddScoped<IMagicLinkService, MagicLinkService>();
 builder.Services.AddSingleton<IPendingLinkService, PendingLinkService>();
 builder.Services.AddSingleton<IOAuthStateProtector, OAuthStateProtector>();
 builder.Services.AddScoped<CanonicalSigninHandler>();
+builder.Services.AddScoped<OrganizationSsoProof>();
+builder.Services.AddScoped<EfOrganizationSharing>();
 builder.Services.AddHttpClient<IEmailSender, ResendEmailSender>();
 builder.Services.AddHttpClient<IEmailChangeEmailSender, ResendEmailChangeEmailSender>();
 builder.Services.AddScoped<IEmailChangeService, EmailChangeService>();
@@ -1381,6 +1385,10 @@ Korat.Cloud.Web.Admin.AdminOpsEndpoints.MapAdminOpsEndpoints(app);
 app.MapPendingLinkEndpoints();
 app.MapSigninInitiationEndpoints();
 app.MapSpaceOverviewEndpoints();
+if (!useInMemoryStore && OrganizationSsoProof.Configured(app.Configuration)
+    && !string.IsNullOrWhiteSpace(ssoIssuer) && !string.IsNullOrWhiteSpace(ssoClientId)
+    && !string.IsNullOrWhiteSpace(ssoClientSecret))
+    app.MapOrganizationSharing();
 app.MapMetaEndpoints();
 await app.MapVerifiedDownloadEndpointsAsync(TimeProvider.System);
 app.MapMcpServerEndpoints();

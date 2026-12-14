@@ -58,6 +58,7 @@ public sealed class KoratDbContext(DbContextOptions<KoratDbContext> options) : D
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         OrganizationRecord.Configure(modelBuilder);
+        SharingBinding.Configure(modelBuilder);
         modelBuilder.Entity<SpaceRecord>(e =>
         {
             e.HasKey(x => x.Id);

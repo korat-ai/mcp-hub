@@ -776,6 +776,10 @@ namespace Korat.Persistence.Migrations
                     b.Property<Guid>("Id")
                         .HasColumnType("uuid");
 
+                    b.Property<string>("DisplayName")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
                     b.Property<long>("PolicyRevision")
                         .IsConcurrencyToken()
                         .HasColumnType("bigint");
@@ -787,6 +791,24 @@ namespace Korat.Persistence.Migrations
                     b.HasKey("Id");
 
                     b.ToTable("Organizations", (string)null);
+                });
+
+            modelBuilder.Entity("Korat.Persistence.OrganizationSsoAuthority", b =>
+                {
+                    b.Property<int>("Id")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Issuer")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("OrganizationSsoAuthority", null, t =>
+                        {
+                            t.HasCheckConstraint("SingleAuthority", "\"Id\" = 1");
+                        });
                 });
 
             modelBuilder.Entity("Korat.Persistence.SessionRecord", b =>
@@ -855,6 +877,122 @@ namespace Korat.Persistence.Migrations
                     b.HasKey("Id");
 
                     b.ToTable("Sessions");
+                });
+
+            modelBuilder.Entity("Korat.Persistence.SharingBinding", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<long>("AdministrationEpoch")
+                        .HasColumnType("bigint");
+
+                    b.Property<DateTimeOffset?>("DetachedAt")
+                        .IsConcurrencyToken()
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("OrganizationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<long>("OwnerGeneration")
+                        .HasColumnType("bigint");
+
+                    b.Property<Guid>("OwnerId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("OwnerLoginId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("SpaceId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("OrganizationId");
+
+                    b.HasIndex("SpaceId")
+                        .IsUnique()
+                        .HasFilter("\"DetachedAt\" IS NULL");
+
+                    b.ToTable("OrganizationSpaceBindings", (string)null);
+                });
+
+            modelBuilder.Entity("Korat.Persistence.SharingChange", b =>
+                {
+                    b.Property<Guid>("ActorId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("OperationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Action")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<Guid>("BindingId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("IntentDigest")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<Guid?>("InvitationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("RecipientId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("RecordedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("ActorId", "OperationId");
+
+                    b.HasIndex("BindingId", "RecordedAt");
+
+                    b.ToTable("OrganizationSharingChanges", (string)null);
+                });
+
+            modelBuilder.Entity("Korat.Persistence.SharingInvitation", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("AcceptedAt")
+                        .IsConcurrencyToken()
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("BindingId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("ClosedAt")
+                        .IsConcurrencyToken()
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<long?>("MemberGeneration")
+                        .HasColumnType("bigint");
+
+                    b.Property<Guid>("RecipientId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("RecipientLoginId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("BindingId", "RecipientId")
+                        .IsUnique()
+                        .HasFilter("\"ClosedAt\" IS NULL");
+
+                    b.HasIndex("RecipientId", "ClosedAt");
+
+                    b.ToTable("OrganizationSpaceInvitations", (string)null);
                 });
 
             modelBuilder.Entity("Korat.Persistence.SpaceEncryptionKeyRecord", b =>
@@ -1224,6 +1362,39 @@ namespace Korat.Persistence.Migrations
                     b.HasOne("Korat.Domain.Auth.User", null)
                         .WithMany()
                         .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Korat.Persistence.SharingBinding", b =>
+                {
+                    b.HasOne("Korat.Persistence.OrganizationRecord", null)
+                        .WithMany()
+                        .HasForeignKey("OrganizationId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Korat.Persistence.SpaceRecord", null)
+                        .WithMany()
+                        .HasForeignKey("SpaceId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Korat.Persistence.SharingChange", b =>
+                {
+                    b.HasOne("Korat.Persistence.SharingBinding", null)
+                        .WithMany()
+                        .HasForeignKey("BindingId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Korat.Persistence.SharingInvitation", b =>
+                {
+                    b.HasOne("Korat.Persistence.SharingBinding", null)
+                        .WithMany()
+                        .HasForeignKey("BindingId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });

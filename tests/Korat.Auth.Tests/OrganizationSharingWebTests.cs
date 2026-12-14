@@ -1,0 +1,412 @@
+using System.Net;
+using System.Net.Http.Json;
+using Korat.Cloud.Security.Audit;
+using Korat.Cloud.Web.Auth;
+using Korat.Cloud.Web.Spaces;
+using Korat.Domain.Auth;
+using Korat.Domain.Organizations;
+using Korat.Persistence;
+using Microsoft.AspNetCore.Antiforgery;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
+using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
+using static Korat.Auth.Tests.TestPostgres;
+using static System.Net.HttpStatusCode;
+
+namespace Korat.Auth.Tests;
+
+// All requests go through the real browser sign-in and sharing endpoints on
+// TestServer. The IdP is synthetic. No live gateway or tool is involved.
+public sealed class OrganizationSharingWebTests
+{
+    private const string Api = "/api/organization-sharing";
+    private const string Prior = "20261214061447_AddOrganizationDirectory";
+    private static string Spaces(string id) => $"{Api}/spaces/{id}";
+    private static string Invite(Guid id) => $"{Api}/invitations/{id}";
+
+    private static async Task<WebApplication> Host(string connection, bool migrate = true, TimeProvider? time = null)
+    {
+        var builder = OrganizationSsoHost.CreateBuilder();
+        if (time != null) builder.Services.AddSingleton(time);
+        builder.Services.AddDbContextFactory<KoratDbContext>(options => options.UseNpgsql(connection));
+        builder.Services.AddHttpContextAccessor();
+        builder.Services.AddSingleton<IAuditLog, AuditLogger>();
+        builder.Services.AddScoped<EfOrganizationSharing>();
+        builder.Services.AddAntiforgery(opts => opts.HeaderName = "X-XSRF-TOKEN");
+        var app = builder.Build();
+        OrganizationSsoHost.Map(app);
+        app.UseAntiforgery();
+        app.MapOrganizationSharing();
+        app.MapGet("/test/csrf", (HttpContext ctx, IAntiforgery csrf) =>
+            Results.Text(csrf.GetAndStoreTokens(ctx).RequestToken!));
+        await using var db = Factory(app).CreateDbContext();
+        await db.GetService<IMigrator>().MigrateAsync(migrate ? null : Prior);
+        await app.StartAsync();
+        return app;
+    }
+
+    private static IDbContextFactory<KoratDbContext> Factory(WebApplication app) =>
+        app.Services.GetRequiredService<IDbContextFactory<KoratDbContext>>();
+
+    private static async Task<HttpClient> Login(WebApplication app, string subject)
+    {
+        var client = await OrganizationSsoHost.SignInAsync(app, subject);
+        using var response = await client.GetAsync("/test/csrf");
+        response.EnsureSuccessStatusCode();
+        var cookies = client.DefaultRequestHeaders.GetValues("Cookie").Single();
+        client.DefaultRequestHeaders.Remove("Cookie");
+        client.DefaultRequestHeaders.Add("Cookie", cookies + "; " + response.Headers.GetValues("Set-Cookie").Single().Split(';')[0]);
+        client.DefaultRequestHeaders.Add("X-XSRF-TOKEN", await response.Content.ReadAsStringAsync());
+        return client;
+    }
+
+    private static async Task<SharingOverview> Overview(HttpClient client)
+    {
+        using var response = await client.GetAsync(Api);
+        Assert.Equal(OK, response.StatusCode);
+        Assert.True(response.Headers.CacheControl?.NoStore);
+        return (await response.Content.ReadFromJsonAsync<SharingOverview>())!;
+    }
+
+    private static async Task<HttpStatusCode> Send(HttpClient client, string path, object body)
+    {
+        using var response = await client.PostAsJsonAsync(path, body);
+        return response.StatusCode;
+    }
+
+    private static object Command(Guid accountId) => new { accountId, operationId = Guid.NewGuid() };
+    private static object Target(Guid accountId, SharingSpace space, Guid recipientId) =>
+        new { accountId, operationId = Guid.NewGuid(), space.OrganizationId, space.BindingId, recipientId };
+
+    private static async Task<SharingSpace> Enable(HttpClient client, SharingOverview before)
+    {
+        var space = Assert.Single(before.OwnedSpaces);
+        var request = new { before.AccountId, operationId = Guid.NewGuid(), organizationName = "Support" };
+        var path = Spaces(space.SpaceId) + "/enable";
+        Assert.Equal(NoContent, await Send(client, path, request));
+        Assert.Equal(NoContent, await Send(client, path, request));
+        Assert.Equal(Conflict, await Send(client, path, request with { organizationName = "Other" }));
+        var after = await Overview(client);
+        Assert.Single(after.Organizations);
+        var enabled = Assert.Single(after.OwnedSpaces);
+        Assert.Equal(space.SpaceId, enabled.SpaceId);
+        Assert.NotNull(enabled.BindingId);
+        Assert.Equal(after.Organizations.Single().Id, enabled.OrganizationId);
+        return enabled;
+    }
+
+    [Fact]
+    public Task OwnerAndRecipientKeepPrivateAccountsAndRevokePrecisely() => WithFreshDatabaseAsync(async connection =>
+    {
+        await using var app = await Host(connection, migrate: false);
+        using var owner = await Login(app, "marina");
+        using var receiver = await Login(app, "anna");
+        using var third = await Login(app, "other");
+        await using var db = Factory(app).CreateDbContext();
+        var migration = db.GetService<IMigrator>();
+        var original = await db.Spaces.AsNoTracking().OrderBy(s => s.Id).ToListAsync();
+        Assert.Equal(3, original.Count);
+        await migration.MigrateAsync();
+        var manager = await Overview(owner);
+        var colleague = await Overview(receiver);
+        var unrelated = await Overview(third);
+        var space = await Enable(owner, manager);
+        var path = Spaces(space.SpaceId);
+        var invitation = Target(manager.AccountId, space, colleague.AccountId);
+        Assert.Equal(NoContent, await Send(owner, path + "/invite", invitation));
+        Assert.Equal(NoContent, await Send(owner, path + "/invite", invitation));
+        var pending = Assert.Single((await Overview(receiver)).Received);
+        Assert.Equal("pending", pending.Status);
+        Assert.Equal(space.SpaceId, pending.SpaceId);
+        Assert.Empty((await Overview(third)).Received);
+        Assert.Equal(NotFound, await Send(third, Invite(pending.Id) + "/accept", Command(unrelated.AccountId)));
+        Assert.Equal(NotFound, await Send(receiver, Invite(pending.Id) + "/revoke", Command(colleague.AccountId)));
+        Assert.Equal(NotFound, await Send(receiver, path + "/invite", Target(colleague.AccountId, space, unrelated.AccountId)));
+        var disable = new { manager.AccountId, operationId = Guid.NewGuid(), space.OrganizationId, space.BindingId };
+        Assert.Equal(Conflict, await Send(owner, path + "/disable", disable));
+        var accept = Command(colleague.AccountId);
+        Assert.Equal(NoContent, await Send(receiver, Invite(pending.Id) + "/accept", accept));
+        Assert.Equal(Conflict, await Send(receiver, Invite(pending.Id) + "/accept", Command(colleague.AccountId)));
+        // A second provider link must not prevent the original owner from
+        // withdrawing an assignment or cause a switch to another subject.
+        db.ExternalLogins.Add(new ExternalLogin
+        {
+            Id = Guid.NewGuid(), UserId = new(manager.AccountId), LinkedAt = DateTimeOffset.UtcNow,
+            ProviderUserId = "another-subject", Provider = LoginProvider.KoratSso, EmailAtLink = "second@example.test", EmailVerified = true
+        });
+        await db.SaveChangesAsync();
+        Assert.Equal("accepted", Assert.Single((await Overview(owner)).Sent).Status);
+        Assert.Equal("accepted", Assert.Single((await Overview(receiver)).Received).Status);
+        Assert.Empty((await Overview(receiver)).Organizations);
+        Assert.Equal(Conflict, await Send(owner, path + "/disable", disable));
+        Assert.Equal(0, await db.Grants.CountAsync());
+        Assert.Equal(0, await db.AgentClients.CountAsync());
+        Assert.Equal(3, await db.SpaceMembers.CountAsync());
+        Assert.Equal(3, await db.Spaces.CountAsync());
+        await Assert.ThrowsAsync<PostgresException>(() => migration.MigrateAsync(Prior));
+
+        var revoke = Command(manager.AccountId);
+        Assert.Equal(NoContent, await Send(owner, Invite(pending.Id) + "/revoke", revoke));
+        Assert.Equal(NoContent, await Send(owner, Invite(pending.Id) + "/revoke", revoke));
+        Assert.Equal(NoContent, await Send(receiver, Invite(pending.Id) + "/accept", accept));
+        Assert.Empty((await Overview(receiver)).Received);
+        Assert.Empty((await Overview(owner)).Sent);
+        Assert.Equal(NoContent, await Send(owner, path + "/disable", disable));
+
+        var again = new { manager.AccountId, operationId = Guid.NewGuid(), space.OrganizationId };
+        Assert.Equal(NoContent, await Send(owner, path + "/enable", again));
+        var next = Assert.Single((await Overview(owner)).OwnedSpaces);
+        Assert.NotEqual(space.BindingId, next.BindingId);
+        Assert.Equal(NotFound, await Send(owner, path + "/invite", Target(manager.AccountId, space, colleague.AccountId)));
+        Assert.Equal(NoContent, await Send(owner, path + "/disable", new
+        {
+            manager.AccountId, operationId = Guid.NewGuid(), next.OrganizationId, next.BindingId
+        }));
+        Assert.True(await db.AuditEvents.CountAsync(e => e.Action == AuditActions.OrganizationSharing) >= 7);
+        foreach (var audit in await db.AuditEvents.AsNoTracking().ToListAsync())
+        {
+            Assert.DoesNotContain("example.test", audit.DetailsJson ?? "");
+            Assert.DoesNotContain("marina", audit.DetailsJson ?? "");
+            Assert.DoesNotContain("anna", audit.DetailsJson ?? "");
+        }
+        await migration.MigrateAsync(Prior);
+        var after = await db.Spaces.AsNoTracking().OrderBy(s => s.Id).ToListAsync();
+        Assert.Equal(original.Select(s => (s.Id, s.OwnerUserId, s.Slug, s.IsDefault, s.DisplayName)),
+            after.Select(s => (s.Id, s.OwnerUserId, s.Slug, s.IsDefault, s.DisplayName)));
+        Assert.Equal(3, await db.SpaceMembers.CountAsync(m => m.Role == SpaceMemberRole.Owner));
+    });
+
+    private static async Task<SharingActor> Actor(WebApplication app, HttpClient client)
+    {
+        await using var scope = app.Services.CreateAsyncScope();
+        var context = new DefaultHttpContext { RequestServices = scope.ServiceProvider };
+        context.Request.Headers.Cookie = client.DefaultRequestHeaders.GetValues("Cookie").Single();
+        return (await scope.ServiceProvider.GetRequiredService<OrganizationSsoProof>().ResolveAsync(context, default))!;
+    }
+
+    [Fact]
+    public Task TwoPendingInvitationsRemainIndependentAfterFirstOrganizationJoin() => WithFreshDatabaseAsync(async connection =>
+    {
+        await using var app = await Host(connection);
+        using var owner = await Login(app, "marina");
+        using var guest = await Login(app, "anna");
+        var manager = await Overview(owner);
+        var colleague = await Overview(guest);
+        var first = await Enable(owner, manager);
+        var factory = Factory(app);
+        await using (var db = factory.CreateDbContext())
+        {
+            var key = manager.AccountId.ToString("N");
+            db.Spaces.Add(new SpaceRecord { Id = "other", DisplayName = "Second", OwnerUserId = key });
+            db.SpaceMembers.Add(new SpaceMemberRecord { UserId = key, SpaceId = "other", Role = SpaceMemberRole.Owner });
+            await db.SaveChangesAsync();
+        }
+        Assert.Equal(NoContent, await Send(owner, Spaces("other") + "/enable",
+            new { manager.AccountId, first.OrganizationId, operationId = Guid.NewGuid() }));
+        var second = (await Overview(owner)).OwnedSpaces.Single(s => s.SpaceId == "other");
+        foreach (var space in new[] { first, second })
+            Assert.Equal(NoContent, await Send(owner, Spaces(space.SpaceId) + "/invite",
+                Target(manager.AccountId, space, colleague.AccountId)));
+        var incoming = (await Overview(guest)).Received;
+        Assert.Equal(2, incoming.Count);
+        var actor = await Actor(app, guest);
+        var store = new EfOrganizationSharing(factory, TimeProvider.System);
+        Assert.Null(await store.ResolveAsync(actor, first.SpaceId));
+        Assert.Equal(NoContent, await Send(guest, Invite(incoming[0].Id) + "/accept", Command(colleague.AccountId)));
+        Assert.Equal(2, (await Overview(guest)).Received.Count);
+        Assert.Equal(NoContent, await Send(guest, Invite(incoming[1].Id) + "/accept", Command(colleague.AccountId)));
+        var path = await store.ResolveAsync(actor, incoming[1].SpaceId);
+        Assert.NotNull(path);
+        Assert.Equal(NoContent, await Send(owner, Invite(incoming[0].Id) + "/revoke", Command(manager.AccountId)));
+        Assert.Null(await store.ResolveAsync(actor, incoming[0].SpaceId));
+        Assert.Equal(path, await store.ResolveAsync(actor, incoming[1].SpaceId));
+        Assert.Equal(incoming[1].Id, Assert.Single((await Overview(guest)).Received).Id);
+    });
+
+    [Fact]
+    public Task RelinkedOwnerMayRetireButCannotReviveOldAssignment() => WithFreshDatabaseAsync(async connection =>
+    {
+        await using var app = await Host(connection);
+        using var owner = await Login(app, "marina");
+        using var guest = await Login(app, "anna");
+        var manager = await Overview(owner);
+        var colleague = await Overview(guest);
+        var space = await Enable(owner, manager);
+        var path = Spaces(space.SpaceId);
+        Assert.Equal(NoContent, await Send(owner, path + "/invite", Target(manager.AccountId, space, colleague.AccountId)));
+        var id = Assert.Single((await Overview(guest)).Received).Id;
+        Assert.Equal(NoContent, await Send(guest, Invite(id) + "/accept", Command(colleague.AccountId)));
+        await using (var db = Factory(app).CreateDbContext())
+        {
+            var login = await db.ExternalLogins.SingleAsync(l => l.ProviderUserId == "marina");
+            db.ExternalLogins.Remove(login);
+            await db.SaveChangesAsync();
+            db.ExternalLogins.Add(login with { Id = Guid.NewGuid() });
+            await db.SaveChangesAsync();
+        }
+        Assert.Equal(Forbidden, (await owner.GetAsync(Api)).StatusCode);
+        using var replacement = await Login(app, "marina");
+        Assert.Empty((await Overview(guest)).Received);
+        var recovery = await Overview(replacement);
+        Assert.True(Assert.Single(recovery.OwnedSpaces).NeedsReset);
+        Assert.Equal(space.BindingId, Assert.Single(recovery.OwnedSpaces).BindingId);
+        Assert.Equal(NotFound, await Send(replacement, path + "/invite", Target(manager.AccountId, space, colleague.AccountId)));
+        Assert.Equal(NoContent, await Send(replacement, Invite(id) + "/revoke", Command(manager.AccountId)));
+        Assert.Equal(NoContent, await Send(replacement, path + "/disable",
+            new { manager.AccountId, operationId = Guid.NewGuid(), space.OrganizationId, space.BindingId }));
+        Assert.Equal(NoContent, await Send(replacement, path + "/enable",
+            new { manager.AccountId, operationId = Guid.NewGuid(), space.OrganizationId }));
+        Assert.Empty((await Overview(guest)).Received);
+    });
+
+    [Fact]
+    public Task ConcurrentAcceptanceAndWithdrawalNeverRestoreTheAssignment() => WithFreshDatabaseAsync(async connection =>
+    {
+        await using var app = await Host(connection);
+        using var owner = await Login(app, "marina");
+        using var guest = await Login(app, "anna");
+        var manager = await Overview(owner);
+        var colleague = await Overview(guest);
+        var space = await Enable(owner, manager);
+        var path = Spaces(space.SpaceId);
+        var actor = await Actor(app, guest);
+        var store = new EfOrganizationSharing(Factory(app), TimeProvider.System);
+        for (var i = 0; i < 3; i++)
+        {
+            var invite = Target(manager.AccountId, space, colleague.AccountId);
+            var sent = await Task.WhenAll(Send(owner, path + "/invite", invite), Send(owner, path + "/invite", invite));
+            Assert.All(sent, x => Assert.Equal(NoContent, x));
+            var id = Assert.Single((await Overview(guest)).Received).Id;
+            var results = await Task.WhenAll(Send(guest, Invite(id) + "/accept", Command(colleague.AccountId)),
+                Send(owner, Invite(id) + "/revoke", Command(manager.AccountId)));
+            Assert.Contains(results[0], new[] { NoContent, Conflict });
+            Assert.Equal(NoContent, results[1]);
+            Assert.Empty((await Overview(guest)).Received);
+            Assert.Null(await store.ResolveAsync(actor, space.SpaceId));
+        }
+    });
+
+    private sealed class Clock : TimeProvider
+    {
+        public DateTimeOffset Now = DateTimeOffset.UtcNow;
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    [Fact]
+    public Task ExpiredOrDeclinedInvitationAllowsNewRequestWithNewId() => WithFreshDatabaseAsync(async connection =>
+    {
+        var clock = new Clock();
+        await using var app = await Host(connection, time: clock);
+        using var owner = await Login(app, "marina");
+        using var guest = await Login(app, "anna");
+        var manager = await Overview(owner);
+        var colleague = await Overview(guest);
+        var space = await Enable(owner, manager);
+        var path = Spaces(space.SpaceId) + "/invite";
+        Assert.Equal(NoContent, await Send(owner, path, Target(manager.AccountId, space, colleague.AccountId)));
+        var expired = Assert.Single((await Overview(guest)).Received);
+        clock.Now = expired.ExpiresAt;
+        using var currentOwner = await Login(app, "marina");
+        using var currentGuest = await Login(app, "anna");
+        Assert.Empty((await Overview(currentGuest)).Received);
+        Assert.Equal(Conflict, await Send(currentGuest, Invite(expired.Id) + "/accept", Command(colleague.AccountId)));
+        Assert.Equal(NoContent, await Send(currentOwner, path, Target(manager.AccountId, space, colleague.AccountId)));
+        var next = Assert.Single((await Overview(currentGuest)).Received);
+        Assert.NotEqual(next.Id, expired.Id);
+        Assert.Equal(NoContent, await Send(currentGuest, Invite(next.Id) + "/decline", Command(colleague.AccountId)));
+        Assert.Equal(Conflict, await Send(currentGuest, Invite(next.Id) + "/accept", Command(colleague.AccountId)));
+        Assert.Equal(NoContent, await Send(currentOwner, path, Target(manager.AccountId, space, colleague.AccountId)));
+        Assert.NotEqual(next.Id, Assert.Single((await Overview(currentGuest)).Received).Id);
+    });
+
+    [Fact]
+    public Task SuspensionAndReentryRequireANewSpaceAssignment() => WithFreshDatabaseAsync(async connection =>
+    {
+        await using var app = await Host(connection);
+        using var owner = await Login(app, "marina");
+        using var guest = await Login(app, "anna");
+        var manager = await Overview(owner);
+        var colleague = await Overview(guest);
+        var space = await Enable(owner, manager);
+        var path = Spaces(space.SpaceId);
+        var factory = Factory(app);
+        var sharing = new EfOrganizationSharing(factory, TimeProvider.System);
+        var directory = new EfOrganizationDirectory(factory, TimeProvider.System);
+        var actor = await Actor(app, guest);
+        var admin = (await directory.SignInAsync(new(space.OrganizationId!.Value), (await Actor(app, owner)).Identity))!;
+
+        async Task<SpaceAssignment> Join()
+        {
+            Assert.Equal(NoContent, await Send(owner, path + "/invite", Target(manager.AccountId, space, colleague.AccountId)));
+            var invite = Assert.Single((await Overview(guest)).Received);
+            Assert.Equal(NoContent, await Send(guest, Invite(invite.Id) + "/accept", Command(colleague.AccountId)));
+            return Assert.IsType<SpaceAssignment>(await sharing.ResolveAsync(actor, space.SpaceId));
+        }
+
+        var original = await Join();
+        var suspended = await directory.ApplyAsync(Guid.NewGuid(),
+            new SetLocalSuspension(admin, original.Member.User, original.Member.Generation, true));
+        Assert.Null(await sharing.ResolveAsync(actor, space.SpaceId));
+        Assert.Empty((await Overview(guest)).Received);
+        await directory.ApplyAsync(Guid.NewGuid(), new SetLocalSuspension(admin, original.Member.User, suspended, false));
+        Assert.Null(await sharing.ResolveAsync(actor, space.SpaceId));
+        Assert.Empty((await Overview(guest)).Received);
+        Assert.Equal(NoContent, await Send(owner, Invite(original.AssignmentId) + "/revoke", Command(manager.AccountId)));
+        var renewed = await Join();
+        Assert.NotEqual(original.Member.Generation, renewed.Member.Generation);
+        Assert.NotEqual(original.AssignmentId, renewed.AssignmentId);
+        Assert.Equal(original.BindingId, renewed.BindingId);
+    });
+
+    [Fact]
+    public Task DatabaseRejectsExpiredProofOrAnotherIssuerWithSameSubject() => WithFreshDatabaseAsync(async connection =>
+    {
+        await using var app = await Host(connection);
+        using var owner = await Login(app, "marina");
+        var account = await Overview(owner);
+        var space = await Enable(owner, account);
+        var factory = Factory(app);
+        var original = await Actor(app, owner);
+        var sharing = new EfOrganizationSharing(factory, TimeProvider.System);
+        var command = new DisableSharing(Guid.NewGuid(), space.SpaceId, space.OrganizationId!.Value, space.BindingId!.Value);
+        foreach (var actor in new[]
+        {
+            original with { ProofExpiresAt = DateTimeOffset.UtcNow },
+            original with { Identity = original.Identity with { Issuer = "https://new.example.test" } },
+            original with { SessionId = Guid.NewGuid() },
+            original with { LoginId = Guid.NewGuid() }
+        })
+        {
+            var ex = await Assert.ThrowsAsync<SharingRejected>(() => sharing.ApplyAsync(actor, command));
+            Assert.Equal(SharingFailure.Unauthenticated, ex.Reason);
+        }
+        Assert.Equal(space.BindingId, Assert.Single((await Overview(owner)).OwnedSpaces).BindingId);
+    });
+
+    [Fact]
+    public Task FailClosedForWrongAccountAndMissingAntiforgery() => WithFreshDatabaseAsync(async connection =>
+    {
+        await using var app = await Host(connection);
+        using var owner = await Login(app, "marina");
+        using var anonymous = app.GetTestClient();
+        Assert.Equal(Unauthorized, (await anonymous.GetAsync(Api)).StatusCode);
+        var before = await Overview(owner);
+        var path = Spaces(Assert.Single(before.OwnedSpaces).SpaceId) + "/enable";
+        var body = new { before.AccountId, operationId = Guid.NewGuid(), organizationName = "Support" };
+        Assert.Equal(Conflict, await Send(owner, path, body with { AccountId = Guid.NewGuid() }));
+        Assert.Equal(BadRequest, await Send(owner, path, body with { organizationName = "   " }));
+        owner.DefaultRequestHeaders.Remove("X-XSRF-TOKEN");
+        Assert.Equal(BadRequest, await Send(owner, path, body));
+        Assert.Empty((await Overview(owner)).Organizations);
+        var cookie = owner.DefaultRequestHeaders.GetValues("Cookie").Single().Split("; ")
+            .Single(x => x.StartsWith(CanonicalSigninHandler.SessionCookieName + "="));
+        owner.DefaultRequestHeaders.Remove("Cookie");
+        owner.DefaultRequestHeaders.Add("Cookie", cookie);
+        Assert.Equal(Forbidden, (await owner.GetAsync(Api)).StatusCode);
+    });
+}

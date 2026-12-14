@@ -10,7 +10,7 @@
  * /api/space never fires a real fetch.
  */
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import {
   createMemoryHistory,
   createRouter,
@@ -191,7 +191,9 @@ describe('RootLayout on / (authenticated route)', () => {
   it('renders the Account link', async () => {
     renderAt('/');
     expect(await screen.findByTestId('home-page')).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /account/i })).toBeInTheDocument();
+    expect(screen.getAllByRole('link', { name: 'Account' }).length).toBeGreaterThan(0);
+    const mobileHeader = screen.getByLabelText('Mobile top bar');
+    expect(await within(mobileHeader).findByRole('link', { name: 'Account' })).toHaveAttribute('href', '/account/profile');
   });
 
   it('renders the Sign out button', async () => {

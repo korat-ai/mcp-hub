@@ -9,6 +9,7 @@ internal sealed class OrganizationRecord
 {
     public Guid Id { get; set; }
     public long PolicyRevision { get; set; }
+    public string? DisplayName { get; set; }
     public required string StateJson { get; set; }
     public List<OrganizationMemberRecord> Members { get; } = [];
 
@@ -20,6 +21,7 @@ internal sealed class OrganizationRecord
             b.HasKey(o => o.Id);
             b.Property(o => o.Id).ValueGeneratedNever();
             b.Property(o => o.PolicyRevision).IsConcurrencyToken();
+            b.Property(o => o.DisplayName).HasMaxLength(100);
             b.Property(o => o.StateJson).HasColumnType("jsonb");
         });
         model.Entity<OrganizationMemberRecord>(b =>

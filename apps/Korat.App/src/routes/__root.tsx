@@ -5,7 +5,7 @@ import { AuthGate } from '@/components/layout/AuthGate';
 import { ThemeToggle } from '@/components/layout/ThemeToggle';
 import { SyncIndicator, SyncDot } from '@/components/layout/SyncIndicator';
 import { AuthBanner } from '@/components/layout/AuthBanner';
-import { UserMenu } from '@/components/UserMenu';
+import { MobileAccountLink, UserMenu } from '@/components/UserMenu';
 
 export const Route = createRootRoute({
   component: RootLayout,
@@ -39,7 +39,7 @@ export function RootLayout() {
             </>
           )
         }
-        mobileHeaderActions={isSignIn ? undefined : <><SyncDot /><ThemeToggle /></>}
+        mobileHeaderActions={isSignIn ? undefined : <><SyncDot /><ThemeToggle /><MobileAccountLink /></>}
         banner={isSignIn ? undefined : <AuthBanner />}
       >
         <AuthGate>

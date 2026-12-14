@@ -76,8 +76,24 @@ describe('authentication in the generated route hierarchy', () => {
     ).toBeInTheDocument()
     await waitFor(() => expect(router.state.location.pathname).toBe('/signin'))
     expect(router.state.location.search).toEqual({
-      returnUrl: '/grants?filter=active',
+      returnUrl: '/app/grants?filter=active',
     })
+  })
+
+  it('returns to team sharing after sign-in without forwarding credentials', async () => {
+    server.use(
+      http.get('/api/space', () => new HttpResponse(null, { status: 401 })),
+      http.get('/api/auth/me', () => new HttpResponse(null, { status: 401 })),
+      http.get('/api/version', () => HttpResponse.json({ version: 'test' })),
+    )
+
+    const router = renderRoute('/app/account/sharing?TOKEN=fixture&code=fixture&state=fixture&invite=fixture#fixture')
+
+    await screen.findByRole('heading', { name: /sign in to korat/i })
+    expect(router.state.location.search).toEqual({ returnUrl: '/app/account/sharing' })
+    expect(screen.getByRole('link', { name: 'Continue with GitHub' })).toHaveAttribute(
+      'href', '/signin/github?returnUrl=%2Fapp%2Faccount%2Fsharing',
+    )
   })
 
   it('confirms a pending link and clears the cached 401 before entering the app', async () => {

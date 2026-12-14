@@ -25,6 +25,7 @@ interface Props {
   confirmLabel: string;
   destructive?: boolean;
   onConfirm: () => void;
+  onCloseAutoFocus?: (event: Event) => void;
   isPending?: boolean;
   /** Optional extra content rendered under the description — e.g. a warning block about
    *  dependents (bound channels, agents using this point as their brain). */
@@ -39,6 +40,7 @@ export function ConfirmDialog({
   confirmLabel,
   destructive,
   onConfirm,
+  onCloseAutoFocus,
   isPending,
   children,
 }: Props) {
@@ -46,6 +48,7 @@ export function ConfirmDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         className="rounded-2xl"
+        onCloseAutoFocus={onCloseAutoFocus}
         {...(!description ? { 'aria-describedby': undefined } : {})}
       >
         <DialogHeader>

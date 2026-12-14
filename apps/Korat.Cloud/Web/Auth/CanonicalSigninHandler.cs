@@ -49,7 +49,11 @@ public sealed class CanonicalSigninHandler(
         ctx.Response.Cookies.Delete(IntermediateSessionCookieName,
             new CookieOptions { Path = "/", Secure = true, HttpOnly = true, SameSite = SameSiteMode.Lax });
 
-    public async Task<IResult> CompleteAsync(HttpContext ctx, CanonicalSigninRequest req, CancellationToken ct)
+    public Task<IResult> CompleteAsync(HttpContext ctx, CanonicalSigninRequest req, CancellationToken ct) =>
+        CompleteAsync(ctx, req, null, ct);
+
+    internal async Task<IResult> CompleteAsync(
+        HttpContext ctx, CanonicalSigninRequest req, OrganizationSsoProof? proof, CancellationToken ct)
     {
         // The intermediate cookie has served its purpose (the finish endpoint already extracted the
         // OAuth claims into `req`); clear it up front so EVERY exit path — success, pending-link
@@ -72,6 +76,7 @@ public sealed class CanonicalSigninHandler(
         var existing = await db.ExternalLogins
             .FirstOrDefaultAsync(x => x.Provider == req.Provider && x.ProviderUserId == req.ProviderUserId, ct);
 
+        var loginId = existing?.Id ?? Guid.NewGuid();
         User? user;
         if (existing is not null)
         {
@@ -140,8 +145,8 @@ public sealed class CanonicalSigninHandler(
             // New signup. Registration is open; Bootstrap:AdminEmail only decides whether the
             // new account is an admin, not whether it may be created at all.
             user = isAdminEmail
-                ? await CreateAdminUserAsync(req, normalisedEmail, ip, uaHash, ct)
-                : await CreateUserAsync(req, normalisedEmail, ct);
+                ? await CreateAdminUserAsync(req, normalisedEmail, ip, uaHash, loginId, ct)
+                : await CreateUserAsync(req, normalisedEmail, loginId, ct);
 
             if (user is null)
             {
@@ -166,6 +171,9 @@ public sealed class CanonicalSigninHandler(
             Path = "/",
             MaxAge = SessionService.SlidingWindow,
         });
+        if (proof is not null && req.Provider == LoginProvider.KoratSso)
+            await proof.IssueAsync(ctx, session, loginId, req.ProviderUserId);
+
         var safeReturn = IsSafeReturnUrl.Check(req.ReturnUrl) ? req.ReturnUrl : "/app/";
         return Results.Redirect(safeReturn);
     }
@@ -246,7 +254,7 @@ public sealed class CanonicalSigninHandler(
     /// Called only when <c>Bootstrap:AdminEmail</c> is configured and the signing-in
     /// email matches it and no existing user/external-login was found for this IdP identity.
     /// </summary>
-    private async Task<User?> CreateAdminUserAsync(CanonicalSigninRequest req, string email, string? ip, string? uaHash, CancellationToken ct)
+    private async Task<User?> CreateAdminUserAsync(CanonicalSigninRequest req, string email, string? ip, string? uaHash, Guid loginId, CancellationToken ct)
     {
         try
         {
@@ -255,7 +263,7 @@ public sealed class CanonicalSigninHandler(
 
             db.ExternalLogins.Add(new ExternalLogin
             {
-                Id = Guid.NewGuid(),
+                Id = loginId,
                 UserId = user.Id,
                 Provider = req.Provider,
                 ProviderUserId = req.ProviderUserId,
@@ -276,7 +284,7 @@ public sealed class CanonicalSigninHandler(
         }
     }
 
-    private async Task<User?> CreateUserAsync(CanonicalSigninRequest req, string email, CancellationToken ct)
+    private async Task<User?> CreateUserAsync(CanonicalSigninRequest req, string email, Guid loginId, CancellationToken ct)
     {
         // Open registration: anyone who reaches /app/signin and proves control of an email
         // address (magic link) or an OAuth identity gets an account and their own Space.
@@ -288,7 +296,7 @@ public sealed class CanonicalSigninHandler(
 
         db.ExternalLogins.Add(new ExternalLogin
         {
-            Id = Guid.NewGuid(),
+            Id = loginId,
             UserId = user.Id,
             Provider = req.Provider,
             ProviderUserId = req.ProviderUserId,

@@ -1,0 +1,166 @@
+using System.Collections.Concurrent;
+using System.IdentityModel.Tokens.Jwt;
+using System.Net;
+using System.Net.Http.Json;
+using System.Security.Claims;
+using System.Security.Cryptography;
+using Korat.Cloud.Web.Auth;
+using Korat.Cloud.Web.Auth.Endpoints;
+using Korat.Cloud.Web.Auth.Security;
+using Korat.Cloud.Web.Auth.Services;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.AspNetCore.WebUtilities;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.IdentityModel.Protocols.OpenIdConnect;
+using Microsoft.IdentityModel.Tokens;
+using Microsoft.Net.Http.Headers;
+
+namespace Korat.Auth.Tests;
+
+/// <summary>Only the identity provider is synthetic. Use the real remote handler, protected
+/// state, nonce, intermediate cookie, canonical finish endpoint and session service in memory.</summary>
+internal static class OrganizationSsoHost
+{
+    public const string Issuer = "https://issuer.example.test";
+    private const string ClientId = "test-browser";
+
+    public static WebApplicationBuilder CreateBuilder()
+    {
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Testing" });
+        builder.WebHost.UseTestServer();
+        builder.Logging.ClearProviders();
+        builder.Configuration.Sources.Clear();
+        builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Organizations:Enabled"] = "true", ["Sso:Issuer"] = Issuer,
+            ["Organizations:LinkedAccountsIssuer"] = Issuer,
+        });
+        var services = builder.Services;
+        services.AddDataProtection().UseEphemeralDataProtectionProvider();
+        services.AddSingleton(TimeProvider.System);
+        services.AddScoped<IOAuthStateProtector, OAuthStateProtector>();
+        services.AddScoped<IPendingLinkService, PendingLinkService>();
+        services.AddScoped<IUserProvisioningService, UserProvisioningService>();
+        services.AddScoped<ISessionService, SessionService>();
+        services.AddScoped<IAuthResolver, BrowserResolver>();
+        services.AddScoped<CanonicalSigninHandler>();
+        services.AddScoped<OrganizationSsoProof>();
+
+        var idp = new TestIdentityProvider();
+        services.AddSingleton(idp);
+        services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
+            .AddCookie(options => options.Cookie.Name = CanonicalSigninHandler.IntermediateSessionCookieName)
+            .AddOpenIdConnect(KoratSsoDefaults.Scheme, options =>
+            {
+                options.Authority = Issuer;
+                options.ClientId = ClientId;
+                options.ClientSecret = "synthetic";
+                options.CallbackPath = "/signin/korat/callback";
+                options.ResponseType = "code";
+                options.UsePkce = true;
+                options.Configuration = new OpenIdConnectConfiguration
+                {
+                    Issuer = Issuer,
+                    AuthorizationEndpoint = Issuer + "/authorize",
+                    TokenEndpoint = Issuer + "/token",
+                    SigningKeys = { idp.Key },
+                };
+                options.BackchannelHttpHandler = idp;
+                options.ClaimActions.MapJsonKey("email_verified", "email_verified");
+                options.Events.OnTokenValidated = OrganizationSsoProof.OnTokenValidatedAsync;
+            });
+        return builder;
+    }
+
+    public static void Map(WebApplication app)
+    {
+        app.UseAuthentication();
+        app.MapSigninInitiationEndpoints();
+    }
+
+    public static async Task<HttpClient> SignInAsync(WebApplication app, string subject)
+    {
+        var client = app.GetTestClient();
+        client.BaseAddress = new Uri("https://hub.example.test");
+        using var challenge = await client.GetAsync("/signin/korat");
+        Assert.Equal(HttpStatusCode.Redirect, challenge.StatusCode);
+        var query = QueryHelpers.ParseQuery(challenge.Headers.Location!.Query);
+        client.DefaultRequestHeaders.Add("Cookie", Cookies(challenge));
+        var code = app.Services.GetRequiredService<TestIdentityProvider>().Issue(subject, query["nonce"].ToString());
+        using var callback = await client.GetAsync(QueryHelpers.AddQueryString("/signin/korat/callback",
+            new Dictionary<string, string?> { ["code"] = code, ["state"] = query["state"].ToString() }));
+        Assert.Equal(HttpStatusCode.Redirect, callback.StatusCode);
+        client.DefaultRequestHeaders.Remove("Cookie");
+        client.DefaultRequestHeaders.Add("Cookie", Cookies(callback));
+        using var finish = await client.GetAsync(callback.Headers.Location);
+        Assert.Equal(HttpStatusCode.Redirect, finish.StatusCode);
+        Assert.Equal("/app/", finish.Headers.Location?.OriginalString);
+        client.DefaultRequestHeaders.Remove("Cookie");
+        client.DefaultRequestHeaders.Add("Cookie", Cookies(finish));
+        var proof = finish.Headers.GetValues("Set-Cookie").Select(value => SetCookieHeaderValue.Parse(value))
+            .SingleOrDefault(cookie => cookie.Name == OrganizationSsoProof.CookieName);
+        if (proof is not null)
+        {
+            Assert.True(proof.Secure && proof.HttpOnly);
+            Assert.Equal(Microsoft.Net.Http.Headers.SameSiteMode.Strict, proof.SameSite);
+            Assert.Equal("/", proof.Path.Value);
+            Assert.False(proof.Domain.HasValue);
+            Assert.NotNull(proof.Expires);
+        }
+        return client;
+    }
+
+    private static string Cookies(HttpResponseMessage response) =>
+        string.Join("; ", response.Headers.GetValues("Set-Cookie").Select(value => SetCookieHeaderValue.Parse(value))
+            .Where(cookie => cookie.Value.HasValue && cookie.Value.Length > 0)
+            .Select(cookie => $"{cookie.Name}={cookie.Value}"));
+
+    private sealed class BrowserResolver(ISessionService sessions) : IAuthResolver
+    {
+        public async Task<ResolvedIdentity?> ResolveAsync(HttpContext ctx, CancellationToken ct) =>
+            Guid.TryParse(ctx.Request.Cookies[CanonicalSigninHandler.SessionCookieName], out var id) &&
+            await sessions.ValidateAndBumpAsync(id, ct) is { } session ? new(session.UserId) : null;
+    }
+
+    private sealed class TestIdentityProvider : HttpMessageHandler
+    {
+        internal readonly SymmetricSecurityKey Key = new(RandomNumberGenerator.GetBytes(64));
+        private readonly ConcurrentDictionary<string, (string Subject, string Nonce)> _codes = new();
+
+        internal string Issue(string subject, string nonce)
+        {
+            var code = Guid.NewGuid().ToString("N");
+            _codes[code] = (subject, nonce);
+            return code;
+        }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            Assert.Equal(Issuer + "/token", request.RequestUri!.AbsoluteUri);
+            var form = QueryHelpers.ParseQuery(await request.Content!.ReadAsStringAsync(ct));
+            Assert.True(_codes.TryRemove(form["code"].ToString(), out var grant));
+            var handler = new JwtSecurityTokenHandler();
+            var token = handler.CreateEncodedJwt(new SecurityTokenDescriptor
+            {
+                Issuer = Issuer, Audience = ClientId,
+                Subject = new ClaimsIdentity([
+                    new Claim("sub", grant.Subject), new Claim("nonce", grant.Nonce),
+                    new Claim("email", grant.Subject + "@example.test"),
+                    new Claim("email_verified", "true", ClaimValueTypes.Boolean),
+                ]),
+                SigningCredentials = new SigningCredentials(Key, SecurityAlgorithms.HmacSha256),
+            });
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = JsonContent.Create(new { id_token = token, access_token = "test-only", token_type = "Bearer" }),
+            };
+        }
+    }
+}
