@@ -1,5 +1,4 @@
 using System.Data;
-using Korat.Cloud.Mcp.Space;
 using Korat.Persistence;
 using Microsoft.EntityFrameworkCore;
 
@@ -48,15 +47,7 @@ internal sealed partial class OrganizationPublications
             if (!manager && rows.Count == 0) continue;
 
             var permitted = manager ? null : rows.Select(p => p.ServerId).Distinct().ToArray();
-            var sources = new Dictionary<string, EligibleSource>(StringComparer.Ordinal);
-            var candidates = await PublicationSourceReader.ReadForCatalogAsync(db, new(scope.SpaceId), permitted, ct);
-            var profiles = candidates.Any(c => c.Server.Transport == "Stdio")
-                ? await ProfilesAsync(db, scope, permitted, null, ct) : null;
-            foreach (var candidate in candidates)
-            {
-                var source = Identify(scope, candidate, profiles);
-                if (source != null) sources.Add(candidate.Server.Id.Value, source);
-            }
+            var sources = await CatalogSourcesAsync(db, scope, permitted, ct);
 
             if (manager)
                 result.Managed.Add(new(id, scope.SpaceName,
@@ -85,15 +76,8 @@ internal sealed partial class OrganizationPublications
                         row.PublisherNode == null ? null : row.ExecutionBinding));
                 }
 
-                if (row.Approved != true || authority is null || !authority.Recipient.Matches(caller)) continue;
-                // An active invitation alone never makes a service visible. Resolve
-                // both the live approval and the exact assignment path on every read.
-                var server = current!.Snapshot.Server;
-                var view = await authority.Policy.ReconcileAsync(authority.Review(), authority.Source,
-                    new ServicePolicyView(server, null, false, authority.Audience, null, null, null), ct);
-                if (await new SharedServiceAccess(authority, clock).MayRequestAsync(
-                    authority.Recipient.Session, server.SpaceId, view, ct))
-                    result.Catalog.Add(new(row.Id, scope.SpaceName, server.DisplayName, current.Mode));
+                if (authority != null && await authority.ForRecipientAsync(caller, ct) is { } resource)
+                    result.Catalog.Add(resource.Listing.ToItem());
             }
         }
 

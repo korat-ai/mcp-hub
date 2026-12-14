@@ -190,6 +190,8 @@ public sealed partial class OrganizationPublicationWebTests
             var original = await SubmitAsync(owner, owner, assign);
             Assert.Equal(NoContent, await ActAsync(reviewer, original, "approve"));
             Assert.Equal(original, Assert.Single((await ReadServicesAsync(recipient)).Catalog).Id);
+            await using var db = Database(app);
+            var originalRevision = await AssertListingAsync(db, recipient, original, space);
 
             var repository = new EfMetadataRepository(app.Services.GetRequiredService<IDbContextFactory<KoratDbContext>>());
             server.RemoteUrl = SourceUrl + "-edited";
@@ -203,6 +205,7 @@ public sealed partial class OrganizationPublicationWebTests
             var restored = await AssignmentAsync(owner, reviewerAssignment, recipientAssignment);
             Assert.NotEqual(assign.SourceRevision, restored.SourceRevision);
             Assert.NotEqual(edited.SourceRevision, restored.SourceRevision);
+            await AssertListingDeniedAsync(recipient.Client, original);
             Assert.Empty((await ReadServicesAsync(recipient)).Catalog);
             // The reviewer who approved the old definition can retire it.
             var staleReview = Assert.Single((await ReadServicesAsync(reviewer)).Work);
@@ -226,11 +229,15 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Empty((await ReadServicesAsync(recipient)).Catalog);
             var replacement = await InviteAsync(owner, space, recipient);
             Assert.NotEqual(recipientAssignment, replacement);
+            await AssertListingDeniedAsync(recipient.Client, fresh);
             Assert.Empty((await ReadServicesAsync(recipient)).Catalog);
             await WithdrawStaleAsync(owner, fresh);
             var next = await SubmitAsync(owner, owner, await AssignmentAsync(owner, reviewerAssignment, replacement));
             Assert.Equal(NoContent, await ActAsync(reviewer, next, "approve"));
             Assert.Equal(next, Assert.Single((await ReadServicesAsync(recipient)).Catalog).Id);
+            Assert.NotEqual(originalRevision, await AssertListingAsync(db, recipient, next, space));
+            await AssertListingDeniedAsync(recipient.Client, original);
+            await AssertListingDeniedAsync(recipient.Client, fresh);
         });
 
     private static async Task<WebApplication> StartAsync(string connection, TimeProvider? clock = null,
@@ -284,10 +291,10 @@ public sealed partial class OrganizationPublicationWebTests
         return new(client, overview.AccountId, Assert.Single(overview.OwnedSpaces).SpaceId);
     }
 
-    private static async Task<SharingSpace> EnableAsync(Account owner)
+    private static async Task<SharingSpace> EnableAsync(Account owner, string organization = "Support")
     {
         Assert.Equal(NoContent, await PostAsync(owner.Client, $"{Sharing}/spaces/{owner.PrivateSpaceId}/enable",
-            new { AccountId = owner.Id, OperationId = Guid.NewGuid(), OrganizationName = "Support" }));
+            new { AccountId = owner.Id, OperationId = Guid.NewGuid(), OrganizationName = organization }));
         return Assert.Single((await owner.Client.GetFromJsonAsync<SharingOverview>(Sharing))!.OwnedSpaces);
     }
 
@@ -295,7 +302,8 @@ public sealed partial class OrganizationPublicationWebTests
     {
         Assert.Equal(NoContent, await PostAsync(owner.Client, $"{Sharing}/spaces/{space.SpaceId}/invite",
             new { AccountId = owner.Id, OperationId = Guid.NewGuid(), space.OrganizationId, space.BindingId, RecipientId = member.Id }));
-        var invitation = Assert.Single((await member.Client.GetFromJsonAsync<SharingOverview>(Sharing))!.Received);
+        var invitation = Assert.Single((await member.Client.GetFromJsonAsync<SharingOverview>(Sharing))!.Received,
+            i => i.SpaceId == space.SpaceId && i.Status == "pending");
         if (accept)
             Assert.Equal(NoContent, await PostAsync(member.Client, $"{Sharing}/invitations/{invitation.Id}/accept",
                 new Operation(member.Id, Guid.NewGuid())));

@@ -29,6 +29,11 @@ variants and falls back to English if none of your browser languages match.
    If prompted, select **Continue with SSO**, then **Refresh catalog** to check
    for a listing. If a search has no matches, try another service or Space name.
 
+Open a shared result to check **Organization**, Space and **Approved at**.
+The Hub verifies the publication again when you open it. If someone has
+withdrawn it, choose **Back to refreshed results**. A service with the
+same name in your own Space is a separate result.
+
 ## Share a listing for review
 
 Where team sharing is enabled, open **Account → Team sharing**. The Space

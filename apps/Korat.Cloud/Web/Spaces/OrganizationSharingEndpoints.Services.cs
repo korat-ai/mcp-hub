@@ -17,6 +17,15 @@ internal static partial class OrganizationSharingEndpoints
         group.MapGet("/services", async (HttpContext ctx, CancellationToken ct) =>
             Results.Ok(await ctx.RequestServices.GetRequiredService<OrganizationPublications>()
                 .OverviewAsync(Caller(ctx), ct)));
+        group.MapGet("/services/{id:guid}/listing", async (HttpContext ctx, Guid id, CancellationToken ct) =>
+        {
+            // This selection is bound exclusively to the browser SSO session.
+            if (ctx.Request.Headers.ContainsKey("Authorization"))
+                return Results.StatusCode(StatusCodes.Status403Forbidden);
+            var resource = await ctx.RequestServices.GetRequiredService<OrganizationPublications>()
+                .ResolveRecipientAsync(Caller(ctx), id, ct);
+            return resource is null ? Results.NotFound() : Results.Ok(resource.Listing);
+        });
         writes.MapPost("/services/assign", (HttpContext ctx, AssignPublication request) =>
             ChangePublicationAsync(ctx, request.AccountId, request.OperationId, "assign", null, request));
         foreach (var action in new[] { "submit", "approve", "reject", "withdraw" })
