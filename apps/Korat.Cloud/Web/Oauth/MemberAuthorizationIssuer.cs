@@ -49,6 +49,15 @@ internal sealed class MemberAuthorizationIssuer(
         internal string? AttemptedTokenId { get; set; }
         internal string? CommittedCode { get; set; }
         internal bool ResponseChecked { get; set; }
+        internal DateTime CodeCreatedUtc { get; set; }
+        internal DateTime CodeExpiresUtc { get; set; }
+
+        // The code may have a much shorter lifetime than the form or grant.
+        // A database wait can cross any of these deadlines.
+        internal bool IsCurrent(DateTimeOffset now) =>
+            CodeCreatedUtc <= now.UtcDateTime && now.UtcDateTime < CodeExpiresUtc &&
+            now < Command.Consent.ExpiresAt && now < Stage.Activation.ExpiresAt &&
+            now < Stage.Activation.PathExpiresAt;
     }
 
     private Pending? pending;
@@ -135,13 +144,18 @@ internal sealed class MemberAuthorizationIssuer(
             context.Response.Code is not { Length: > 0 } code || code != context.AuthorizationCode ||
             await tokens.FindByReferenceIdAsync(code, ct) is not OpenIddictEntityFrameworkCoreToken token ||
             token.Id is null || string.IsNullOrEmpty(token.ReferenceId) || string.IsNullOrEmpty(token.Payload) ||
+            token.CreationDate is not { } created || token.ExpirationDate is not { } expires ||
             db.Entry(token).State != EntityState.Unchanged ||
             !await LinkedCode(db, work, token.Id).AnyAsync(t =>
-                t.ReferenceId == token.ReferenceId && t.Payload == token.Payload, ct))
+                t.ReferenceId == token.ReferenceId && t.Payload == token.Payload &&
+                t.CreationDate == created && t.ExpirationDate == expires, ct))
             throw new SharingRejected(SharingFailure.Conflict);
 
+        work.CodeCreatedUtc = created;
+        work.CodeExpiresUtc = expires;
         await work.Stage.ValidateAsync(ct);
-        if (http.Response.HasStarted || http.Response.Headers.ContainsKey("Location"))
+        if (!work.IsCurrent(context.Options.TimeProvider!.GetUtcNow()) ||
+            http.Response.HasStarted || http.Response.Headers.ContainsKey("Location"))
             throw new SharingRejected(SharingFailure.Conflict);
         ct.ThrowIfCancellationRequested();
         work.AttemptedTokenId = token.Id;
@@ -190,6 +204,7 @@ internal sealed class MemberAuthorizationIssuer(
             if (issuer.pending is not { } work) return ValueTask.CompletedTask;
             if (context.Transaction.GetHttpRequest() != work.Http.Request || work.Http.RequestAborted.IsCancellationRequested ||
                 work.CommittedCode is null || work.CommittedCode != context.Response.Code || context.Response.Error != null ||
+                !work.IsCurrent(context.Options.TimeProvider!.GetUtcNow()) ||
                 context.RedirectUri != work.Http.Request.Form["redirect_uri"] || context.ResponseMode != ResponseModes.Query ||
                 context.Response.State != work.Http.Request.Form["state"] ||
                 context.Response.GetParameters().Keys.Any(key => key is not ("code" or "state" or "iss")))

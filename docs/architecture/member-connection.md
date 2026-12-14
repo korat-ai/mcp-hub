@@ -415,8 +415,13 @@ The [issuer](../../apps/Korat.Cloud/Web/Oauth/MemberAuthorizationIssuer.cs)
 prepares the authorization code in the same scoped PostgreSQL transaction
 as the new consent, grant, authorization and audit. Before commit, compare
 the exact persisted reference and payload to OpenIddict's prepared code and
-check the saved activation and deadlines. A separate response handler checks
-the committed code, client callback and state before allowing the redirect.
+check the saved activation and deadlines. Require matching code creation and
+expiry timestamps in the store. The code must still be valid after the last
+database wait and again immediately before applying the redirect, even when
+its lifetime is shorter than the form's. If it expires before commit, roll
+back the entire attempt. If it expires after commit, preserve consumption
+and suppress the callback. A separate response handler also checks the
+committed code, client callback and state.
 Treat any missing acknowledgement as indeterminate. A bounded second
 connection checks whether the exact activation and code are visible for
 diagnostics only. Never use that read to authorize a callback or replay

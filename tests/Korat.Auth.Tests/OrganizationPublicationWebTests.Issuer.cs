@@ -21,6 +21,9 @@ public sealed partial class OrganizationPublicationWebTests
     [InlineData("NoCommit")]
     [InlineData("Reject")]
     [InlineData("Expired")]
+    [InlineData("CodeExpiredBeforeCommit")]
+    [InlineData("CodeExpiredBeforeResponse")]
+    [InlineData("ChangedCodeDeadline")]
     [InlineData("Cancelled")]
     [InlineData("ChangedCode")]
     [InlineData("ChangedState")]
@@ -41,7 +44,9 @@ public sealed partial class OrganizationPublicationWebTests
             var changed = 0;
             string? code = null;
             var privateUntilCommit = false;
-            var committed = fault is "Lost" or "Unacknowledged" or "ReadFailed" or "ChangedRedirect";
+            var committed = fault is "Lost" or "Unacknowledged" or "ReadFailed" or "ChangedRedirect" or "CodeExpiredBeforeResponse";
+            var deadlineTest = fault is "CodeExpiredBeforeCommit" or "CodeExpiredBeforeResponse";
+            DateTimeOffset? codeDeadline = null;
             var guard = MemberAuthorizationIssuer.GuardDescriptor;
             Assert.True(guard.Order > OpenIddictServerHandlers.Authentication.AttachResponseState.Descriptor.Order);
             Assert.True(guard.Order < OpenIddict.Server.AspNetCore.OpenIddictServerAspNetCoreHandlers
@@ -55,6 +60,7 @@ public sealed partial class OrganizationPublicationWebTests
                 observer: observer, configureServer: options =>
                 {
                     if (fault == "NoCommit") options.RemoveEventHandler(descriptor);
+                    if (deadlineTest) options.SetAuthorizationCodeLifetime(TimeSpan.FromSeconds(2));
                     options.AddEventHandler<ProcessSignInContext>(h => h.SetOrder(descriptor.Order - 1)
                         .UseInlineHandler(async context =>
                         {
@@ -68,6 +74,13 @@ public sealed partial class OrganizationPublicationWebTests
                                 await db.Set<MemberActivation>().CountAsync() == 1 &&
                                 !await read.Set<OpenIddictEntityFrameworkCoreToken>().AnyAsync() &&
                                 !await read.Set<MemberActivation>().AnyAsync();
+                            if (deadlineTest)
+                            {
+                                var saved = await db.Set<OpenIddictEntityFrameworkCoreToken>().AsNoTracking().SingleAsync();
+                                codeDeadline = new DateTimeOffset(saved.ExpirationDate!.Value);
+                                Assert.True(clock.Now < codeDeadline && codeDeadline < clock.Now.AddMinutes(1));
+                                if (fault == "CodeExpiredBeforeCommit") clock.Now = codeDeadline.Value;
+                            }
                             code = context.Response.Code;
                             prepared++;
                             switch (fault)
@@ -77,6 +90,10 @@ public sealed partial class OrganizationPublicationWebTests
                                 case "Cancelled": http.RequestAborted = new CancellationToken(true); break;
                                 case "ChangedState": context.Request.State = "synthetic-replacement"; break;
                                 case "ChangedChallenge": context.Request.CodeChallenge = new string('A', 43); break;
+                                case "ChangedCodeDeadline":
+                                    changed = await db.Set<OpenIddictEntityFrameworkCoreToken>()
+                                        .ExecuteUpdateAsync(set => set.SetProperty(t => t.ExpirationDate, t => t.CreationDate));
+                                    break;
                                 case "ChangedCode":
                                     // Bypass the EF tracker and OpenIddict cache deliberately.
                                     changed = await db.Set<OpenIddictEntityFrameworkCoreToken>()
@@ -84,6 +101,13 @@ public sealed partial class OrganizationPublicationWebTests
                                     break;
                             }
                         }));
+                    if (fault == "CodeExpiredBeforeResponse")
+                        options.AddEventHandler<ApplyAuthorizationResponseContext>(h => h.SetOrder(guard.Order - 1)
+                            .UseInlineHandler(context =>
+                            {
+                                clock.Now = codeDeadline!.Value;
+                                return ValueTask.CompletedTask;
+                            }));
                     if (fault == "ChangedRedirect")
                         options.AddEventHandler<ApplyAuthorizationResponseContext>(h => h.SetOrder(guard.Order - 1)
                             .UseInlineHandler(context =>
@@ -146,7 +170,8 @@ public sealed partial class OrganizationPublicationWebTests
                          fields["korat_member_attempt"], fields["__RequestVerificationToken"] })
                 Assert.False(headers.Contains(value, StringComparison.Ordinal) || body.Contains(value, StringComparison.Ordinal) ||
                     log.Includes(value), "A private authorization value reached the response or logs.");
-            Assert.Equal(fault == "ChangedCode" ? 1 : 0, changed);
+            if (deadlineTest) Assert.Equal(codeDeadline, clock.Now);
+            Assert.Equal(fault is "ChangedCode" or "ChangedCodeDeadline" ? 1 : 0, changed);
             Assert.Equal(fault == "Lost" ? 1 : 0, applied);
             Assert.Equal(fault == "Deferred" || committed ? 1 : 0, observer.Attempts);
             Assert.Equal(committed ? 1 : 0, observer.Commits);
@@ -156,7 +181,7 @@ public sealed partial class OrganizationPublicationWebTests
                 Assert.True(log.Includes(fault == "Unacknowledged" ? "Independent read: visible" : "Independent read: unknown"));
             }
             if (fault == "Deferred") Assert.True(log.Includes("Independent read: not observed"));
-            if (fault is "Lost" or "ChangedRedirect") Assert.True(log.Includes("callback delivery failed"));
+            if (fault is "Lost" or "ChangedRedirect" or "CodeExpiredBeforeResponse") Assert.True(log.Includes("callback delivery failed"));
             await using var after = Database(app);
             Assert.Equal(sessions, await after.AuthSessions.CountAsync());
             Assert.Equal(priorProofs + (committed ? 1 : 0), await after.Set<MemberConsentProof>().CountAsync());
