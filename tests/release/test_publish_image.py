@@ -1,15 +1,19 @@
 """Exercise the release workflow's actual bash gates. Requires Python 3 and PyYAML."""
+from contextlib import ExitStack, redirect_stdout
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import Mock, patch
 
 import yaml
 
-from check_product_tests import check_trx
+from check_product_tests import AUTH_PROJECT, SUITES, check_trx, main
 
 
 WORKFLOW = Path(__file__).resolve().parents[2] / ".github/workflows/publish-image.yml"
@@ -18,6 +22,129 @@ SHA = "0123456789abcdef0123456789abcdef01234567"
 IMAGE = "ghcr.io/korat-ai/mcp-hub"
 MANIFEST = b'{"schemaVersion":2}'
 DIGEST = "sha256:" + hashlib.sha256(MANIFEST).hexdigest()
+
+
+class ProductSuiteTests(unittest.TestCase):
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.results = Path(tmp.name) / "results"
+        self.pg_bin = Path(tmp.name).resolve() / "postgres-bin"
+        self.pg_root = None
+        self.events = []
+        self.auth_env = None
+        self.fail_command = None
+        self.server = Mock()
+        self.server.poll.return_value = None
+        self.server.send_signal.side_effect = lambda _: self.events.append("stop postgres")
+        self.spawn = stack.enter_context(patch("check_product_tests.subprocess.Popen", return_value=self.server))
+        stack.enter_context(patch("check_product_tests.subprocess.run", side_effect=self.run_command))
+        self.check_report = stack.enter_context(patch("check_product_tests.check_trx", side_effect=self.check))
+        stack.enter_context(patch.dict(os.environ, {"KORAT_TEST_POSTGRES": "caller-fixture"}))
+        self.output = stack.enter_context(redirect_stdout(io.StringIO()))
+
+    def run_command(self, command, *, check, env=None, stdout=None):
+        executable = Path(command[0]).name
+        if executable == "initdb":
+            data = command[2]
+            self.pg_root = data.parent
+            self.assertEqual(self.pg_root.stat().st_mode & 0o777, 0o700)
+            self.assertEqual(self.pg_root.parent, Path("/tmp"))
+            self.assertEqual(command[3:], [
+                "--username=postgres", "--encoding=UTF8", "--locale=C", "--auth-local=trust", "--auth-host=reject",
+            ])
+            data.mkdir()
+            (data / "PG_VERSION").write_text("16\n")
+        if executable == "dotnet":
+            project = Path(command[2]).stem
+            self.events.append(project)
+            self.assertTrue(check)
+            self.assertEqual(os.environ["KORAT_TEST_POSTGRES"], "caller-fixture")
+            if project == AUTH_PROJECT:
+                self.auth_env = env
+                self.assertIn(f"FullyQualifiedName~{AUTH_PROJECT}.NatsUrlTests.", command[4].split("|"))
+            else:
+                self.assertIsNone(env)
+                if self.pg_root is not None:
+                    self.assertFalse(self.pg_root.exists())
+        else:
+            self.events.append(executable)
+            self.assertEqual(Path(command[0]).parent, self.pg_bin)
+            self.assertIsNone(env)
+        if executable == self.fail_command:
+            raise subprocess.CalledProcessError(1, command)
+        return subprocess.CompletedProcess(command, 0)
+
+    def check(self, path, required):
+        self.events.append(f"check {path.stem}")
+        if self.pg_root is not None:
+            self.assertFalse(self.pg_root.exists())
+
+    def test_private_database_is_used_only_for_auth_then_cleaned_before_other_suites(self):
+        main(self.results, auth_postgres_bin=self.pg_bin)
+        self.assertEqual(self.events, [
+            "initdb", "pg_isready", AUTH_PROJECT, "stop postgres", f"check {AUTH_PROJECT}",
+            "Korat.Cloud.ContractTests", "check Korat.Cloud.ContractTests",
+            "Korat.Persistence.Tests", "check Korat.Persistence.Tests",
+        ])
+        self.assertEqual(self.auth_env, {
+            **os.environ,
+            "KORAT_TEST_POSTGRES": f"Host={self.pg_root};Port=5432;Username=postgres;Database=postgres",
+        })
+        self.spawn.assert_called_once()
+        self.assertEqual(self.spawn.call_args.args[0], [
+            self.pg_bin / "postgres", "-D", self.pg_root / "data", "-c", "listen_addresses=",
+            "-c", f"unix_socket_directories={self.pg_root}", "-c", "unix_socket_permissions=0700",
+            "-p", "5432",
+        ])
+        self.server.send_signal.assert_called_once_with(signal.SIGINT)
+        self.server.wait.assert_called_once_with(timeout=10)
+        self.assertNotIn(str(self.pg_root), self.output.getvalue())
+        for project in SUITES:
+            self.assertIn(f"Starting {project}", self.output.getvalue())
+            self.assertIn(f"Finished {project} in ", self.output.getvalue())
+
+    def test_no_option_keeps_the_caller_environment(self):
+        main(self.results)
+        self.assertIsNone(self.auth_env)
+        self.spawn.assert_not_called()
+        self.assertEqual(self.check_report.call_count, len(SUITES))
+
+    def test_failed_auth_stops_database_and_blocks_remaining_suites(self):
+        self.fail_command = "dotnet"
+        with self.assertRaises(subprocess.CalledProcessError):
+            main(self.results, auth_postgres_bin=self.pg_bin)
+        self.assertEqual(self.events, ["initdb", "pg_isready", AUTH_PROJECT, "stop postgres"])
+        self.server.wait.assert_called_once_with(timeout=10)
+        self.assertFalse(self.pg_root.exists())
+        self.check_report.assert_not_called()
+        self.assertIn(f"Finished {AUTH_PROJECT} in ", self.output.getvalue())
+
+    def test_failed_postgres_start_stops_database_and_blocks_auth(self):
+        self.server.poll.return_value = 1
+        with self.assertRaisesRegex(RuntimeError, "PostgreSQL exited during startup"):
+            main(self.results, auth_postgres_bin=self.pg_bin)
+        self.assertEqual(self.events, ["initdb", "stop postgres"])
+        self.server.wait.assert_called_once_with(timeout=10)
+        self.assertFalse(self.pg_root.exists())
+        self.check_report.assert_not_called()
+
+    def test_failed_initdb_cleans_partial_cluster(self):
+        self.fail_command = "initdb"
+        with self.assertRaises(subprocess.CalledProcessError):
+            main(self.results, auth_postgres_bin=self.pg_bin)
+        self.assertEqual(self.events, ["initdb"])
+        self.assertFalse(self.pg_root.exists())
+        self.spawn.assert_not_called()
+
+    def test_postgres_shutdown_timeout_kills_and_reaps_before_cleanup(self):
+        self.server.wait.side_effect = [subprocess.TimeoutExpired("postgres", 10), 0]
+        main(self.results, auth_postgres_bin=self.pg_bin)
+        self.server.kill.assert_called_once()
+        self.assertEqual(self.server.wait.call_count, 2)
+        self.assertFalse(self.pg_root.exists())
 
 
 class PublishImageTests(unittest.TestCase):
@@ -160,6 +287,11 @@ esac""")
             self.assertEqual(checkout["with"]["ref"], "${{ github.sha }}")
         self.assertFalse(JOBS["product_tests"].get("continue-on-error"))
         self.assertFalse(any(s.get("continue-on-error") for s in JOBS["product_tests"]["steps"]))
+        product = JOBS["product_tests"]
+        self.assertEqual(product["runs-on"], "ubuntu-24.04")
+        self.assertEqual(product["timeout-minutes"], 50)
+        backend = next(s["run"] for s in product["steps"] if s["name"] == "Test sharing, catalog and persistence")
+        self.assertIn("--auth-postgres-bin /usr/lib/postgresql/16/bin", backend)
 
     def test_required_product_results(self):
         report = self.root / "suite.trx"

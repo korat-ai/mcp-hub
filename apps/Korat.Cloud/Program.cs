@@ -133,11 +133,10 @@ if (clustered)
 // see deploy/korat-nats/README.md §Rollout order.
 var natsUrl = builder.Configuration["NATS_URL"] ?? Environment.GetEnvironmentVariable("NATS_URL");
 var natsNkeySeed = builder.Configuration["NATS_NKEY_SEED"] ?? Environment.GetEnvironmentVariable("NATS_NKEY_SEED");
-var hasNats = !string.IsNullOrWhiteSpace(natsUrl);
-if (hasNats)
+var requireEncryptedBroker = builder.Configuration.GetValue<bool>("Korat:Relay:RequireEncryptedBroker");
+var natsOpts = NatsUrl.ForRelay(natsUrl, "korat-cloud", natsNkeySeed, requireEncryptedBroker);
+if (natsOpts is not null)
 {
-    // Pass nkeySeed when available; NatsUrl.ToOpts falls back to anonymous when null/empty.
-    var natsOpts = NatsUrl.ToOpts(natsUrl!, name: "korat-cloud", nkeySeed: natsNkeySeed);
     builder.Services.AddSingleton<INatsConnection>(_ => new NatsConnection(natsOpts));
     builder.Services.AddSingleton<IRelayBackplane, NatsRelayBackplane>();
 }
