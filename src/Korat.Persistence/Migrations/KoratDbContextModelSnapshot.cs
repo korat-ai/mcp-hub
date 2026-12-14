@@ -758,6 +758,47 @@ namespace Korat.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Korat.Persistence.MemberBackendIntent", b =>
+                {
+                    b.Property<string>("SessionId")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("DefinitionDigest")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<Guid>("ExecutionBinding")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Handle")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<string>("PublisherNodeId")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<string>("Transport")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.HasKey("SessionId");
+
+                    b.HasIndex("Handle", "SessionId");
+
+                    b.ToTable("MemberBackendIntents", null, t =>
+                        {
+                            t.HasCheckConstraint("MemberBackendIntentTarget", "\"SessionId\" COLLATE \"C\" ~ '^[0-9a-f]{32}$'\nAND \"DefinitionDigest\" COLLATE \"C\" ~ '^[0-9a-f]{32}$'\nAND \"ExecutionBinding\" <> '00000000-0000-0000-0000-000000000000'\nAND ((\"Transport\" = 'http_cloud' AND \"PublisherNodeId\" = '')\n    OR (\"Transport\" = 'Stdio' AND \"PublisherNodeId\" COLLATE \"C\" ~ '^[0-9a-fA-F]{32}$'))");
+                        });
+                });
+
             modelBuilder.Entity("Korat.Persistence.MemberConsentDecision", b =>
                 {
                     b.Property<Guid>("AttemptId")
@@ -857,6 +898,48 @@ namespace Korat.Persistence.Migrations
                     b.ToTable("MemberConsentProofs", null, t =>
                         {
                             t.HasCheckConstraint("MemberConsentProofDigests", "\"StateDigest\" COLLATE \"C\" ~ '^[0-9A-F]{64}$'\nAND \"ChallengeDigest\" COLLATE \"C\" ~ '^[0-9A-F]{64}$'");
+                        });
+                });
+
+            modelBuilder.Entity("Korat.Persistence.MemberHandleIntent", b =>
+                {
+                    b.Property<string>("Handle")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<Guid>("ActivationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ActivationVersion")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ConsumerId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("GrantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("Stamp")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.HasKey("Handle");
+
+                    b.HasIndex("ActivationId", "GrantId");
+
+                    b.HasIndex("ActivationId", "Handle");
+
+                    b.ToTable("MemberHandleIntents", null, t =>
+                        {
+                            t.HasCheckConstraint("MemberHandleIntentIdentity", "\"Handle\" COLLATE \"C\" ~ '^[0-9A-F]{32}$'\nAND \"Stamp\" COLLATE \"C\" ~ '^[0-9A-F]{64}$'\nAND \"ActivationVersion\" <> '00000000-0000-0000-0000-000000000000'\nAND btrim(\"ConsumerId\") <> ''");
                         });
                 });
 
@@ -2022,11 +2105,30 @@ namespace Korat.Persistence.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("Korat.Persistence.MemberBackendIntent", b =>
+                {
+                    b.HasOne("Korat.Persistence.MemberHandleIntent", null)
+                        .WithMany()
+                        .HasForeignKey("Handle")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("Korat.Persistence.MemberConsentProof", b =>
                 {
                     b.HasOne("Korat.Persistence.MemberConsentDecision", null)
                         .WithOne()
                         .HasForeignKey("Korat.Persistence.MemberConsentProof", "AttemptId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Korat.Persistence.MemberHandleIntent", b =>
+                {
+                    b.HasOne("Korat.Persistence.MemberActivation", null)
+                        .WithMany()
+                        .HasForeignKey("ActivationId", "GrantId")
+                        .HasPrincipalKey("Id", "GrantId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });

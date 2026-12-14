@@ -64,6 +64,7 @@ public sealed class KoratDbContext(DbContextOptions<KoratDbContext> options) : D
         MemberConsentProof.Configure(modelBuilder);
         MemberServiceRequest.Configure(modelBuilder);
         MemberActivation.Configure(modelBuilder);
+        MemberHandleIntent.Configure(modelBuilder);
         MemberInvalidationProgress.Configure(modelBuilder);
         modelBuilder.Entity<SpaceRecord>(e =>
         {

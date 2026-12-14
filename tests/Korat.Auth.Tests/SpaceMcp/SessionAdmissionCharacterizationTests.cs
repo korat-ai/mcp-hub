@@ -30,7 +30,7 @@ namespace Korat.Auth.Tests.SpaceMcp;
 /// companion end-to-end proof that the gRPC path is BYTE-FOR-BYTE unchanged is
 /// <c>ConnectAccessRequestTests</c> (tests/Korat.Cloud.IntegrationTests), which must stay green.
 /// </summary>
-public class SessionAdmissionCharacterizationTests
+public partial class SessionAdmissionCharacterizationTests
 {
     // ── Shared routing-table plumbing (mirrors SessionTerminatorTests' fakes) ──────────────────
 
@@ -165,6 +165,9 @@ public class SessionAdmissionCharacterizationTests
     private sealed class FakeNodeDirectory
     {
         private readonly Dictionary<string, FakeNodeState> _nodes = new();
+        public int ReadCalls;
+        public int WakeCalls;
+        public Action? OnRead;
         public Func<Task>? BeforeWakeAsync;
         public FakeNodeState GetOrAdd(string id) => _nodes.TryGetValue(id, out var s) ? s : _nodes[id] = new FakeNodeState();
     }
@@ -173,6 +176,8 @@ public class SessionAdmissionCharacterizationTests
     {
         public Task<Node> GetAsync()
         {
+            dir.ReadCalls++;
+            dir.OnRead?.Invoke();
             var s = dir.GetOrAdd(id);
             return Task.FromResult(new Node { Id = new NodeId(id), Status = s.Status, PushToken = s.PushToken, PushPlatform = s.PushPlatform });
         }
@@ -207,6 +212,7 @@ public class SessionAdmissionCharacterizationTests
     {
         public async Task<PushWakeResult> SendWakeAsync(string token, string platform, CancellationToken ct)
         {
+            dir.WakeCalls++;
             if (dir.BeforeWakeAsync is { } beforeWake)
                 await beforeWake();
             dir.GetOrAdd(token).Status = NodeStatus.Online;
@@ -957,6 +963,11 @@ public class SessionAdmissionCharacterizationTests
     [InlineData("node-tofu")]
     [InlineData("wrong-node")]
     [InlineData("no-connection")]
+    [InlineData("no-handle")]
+    [InlineData("empty-handle")]
+    [InlineData("blank-handle")]
+    [InlineData("wrong-handle")]
+    [InlineData("handle-without-member")]
     [InlineData("hosted-agent")]
     [InlineData("wrong-consumer")]
     [InlineData("wrong-space")]
@@ -970,6 +981,11 @@ public class SessionAdmissionCharacterizationTests
             "node-tofu" => f.Principal with { BindPolicy = ConsumerBindPolicy.NodeTofu },
             "wrong-node" => f.Principal with { RequestingNodeId = NodeId.New() },
             "no-connection" => f.Principal with { AgentConnectionId = default },
+            "no-handle" => f.Principal with { MemberHandle = null },
+            "empty-handle" => f.Principal with { MemberHandle = "" },
+            "blank-handle" => f.Principal with { MemberHandle = " ", AgentConnectionId = SpaceMcpConsumerIdentity.SyntheticConnectionId(" ") },
+            "wrong-handle" => f.Principal with { MemberHandle = Convert.ToHexString(Guid.NewGuid().ToByteArray()) },
+            "handle-without-member" => f.Principal with { Member = null },
             "hosted-agent" => f.Principal with { AgentId = "hosted-agent" },
             "wrong-consumer" => f.Principal with { ConsumerId = new ConsumerId("cagg_synthetic_other") },
             "wrong-space" => f.Principal with { ConsumerSpaceId = SpaceId.New() },
@@ -981,6 +997,7 @@ public class SessionAdmissionCharacterizationTests
         AssertMemberDenied(await f.Harness.Admission.AdmitAsync(f.Server.Id, principal, CancellationToken.None));
 
         Assert.Empty(f.Policy.Calls);
+        Assert.Equal(0, f.Policy.ReservationCalls);
         AssertNoMemberWrites(f.Harness);
     }
 
@@ -1032,6 +1049,7 @@ public class SessionAdmissionCharacterizationTests
         AssertMemberDenied(await f.AdmitAsync());
 
         AssertNoMemberWrites(f.Harness);
+        Assert.Equal(0, f.Policy.ReservationCalls);
     }
 
     [Fact]
@@ -1039,8 +1057,9 @@ public class SessionAdmissionCharacterizationTests
     {
         var f = new MemberFixture();
         f.Policy.Failure = new InvalidOperationException("must never resolve member policy for owner");
+        f.Policy.ReservationFailure = new InvalidOperationException("must never reserve member admission for owner");
         var ownerConsumer = SpaceMcpConsumerIdentity.DeriveOAuth(f.Pin.ClientId, f.Grant.ApprovedByUserId, f.Server.SpaceId);
-        var owner = f.Principal with { Member = null, ConsumerId = ownerConsumer };
+        var owner = f.Principal with { Member = null, MemberHandle = null, ConsumerId = ownerConsumer };
         var ownerGrant = NewGrant(f.Server.SpaceId, ownerConsumer, f.Server, f.Grant.ApprovedByUserId);
         f.Harness.Repo.Grant = ownerGrant;
 
@@ -1049,6 +1068,7 @@ public class SessionAdmissionCharacterizationTests
         Assert.Equal(ownerGrant.Id, Assert.Single(f.Harness.GrainClient.Sessions).Value.Opened!.GrantId);
         Assert.Equal(2, f.Harness.Repo.GetActiveGrantCallCount);
         Assert.Empty(f.Policy.Calls);
+        Assert.Equal(0, f.Policy.ReservationCalls);
         Assert.Empty(f.Harness.GrainClient.Spaces);
     }
 
@@ -1142,10 +1162,16 @@ public class SessionAdmissionCharacterizationTests
         var f = new MemberFixture();
         var second = NewServer(f.Server.SpaceId, f.Server.PublisherNodeId);
         var secondGrant = NewGrant(second.SpaceId, f.Principal.ConsumerId, second, f.Grant.ApprovedByUserId);
-        var secondPrincipal = f.Principal with { Member = f.Pin with
+        var secondHandle = Convert.ToHexString(Guid.NewGuid().ToByteArray());
+        var secondPrincipal = f.Principal with
         {
-            ActivationId = Guid.NewGuid(), AuthorizationId = "second-auth", GrantId = secondGrant.Id.Value, ServerId = second.Id.Value,
-        } };
+            Member = f.Pin with
+            {
+                ActivationId = Guid.NewGuid(), AuthorizationId = "second-auth", GrantId = secondGrant.Id.Value, ServerId = second.Id.Value,
+            },
+            MemberHandle = secondHandle,
+            AgentConnectionId = SpaceMcpConsumerIdentity.SyntheticConnectionId(secondHandle),
+        };
         f.Policy.Target = new(second, secondGrant);
         f.Harness.Repo.Server = second;
         var secondOpened = Assert.IsType<AdmissionResult.Opened>(
@@ -1206,6 +1232,8 @@ public class SessionAdmissionCharacterizationTests
         Assert.Empty(harness.GrainClient.Spaces);
         Assert.Empty(harness.GrainClient.Gateways);
         Assert.Empty(harness.GrainClient.Sessions);
+        Assert.Equal(0, harness.NodeDir.ReadCalls);
+        Assert.Equal(0, harness.NodeDir.WakeCalls);
     }
 
     private sealed class MemberFixture
@@ -1226,8 +1254,13 @@ public class SessionAdmissionCharacterizationTests
             Grant = NewGrant(Server.SpaceId, consumer, Server, owner);
             Pin = new MemberServicePin(Guid.NewGuid(), "synthetic-authorization", employee.Value,
                 "synthetic-application", client, Server.SpaceId.Value, Server.Id.Value, Grant.Id.Value, owner.Value, new string('A', 64));
-            Principal = new ConsumerPrincipal(consumer, Server.SpaceId, ConnectionId.New(), SessionAdmission.AggregatorSentinelNodeId,
-                null, ConsumerBindPolicy.ServerMinted) { Member = Pin };
+            var handle = Convert.ToHexString(Guid.NewGuid().ToByteArray());
+            Principal = new ConsumerPrincipal(consumer, Server.SpaceId, SpaceMcpConsumerIdentity.SyntheticConnectionId(handle),
+                SessionAdmission.AggregatorSentinelNodeId, null, ConsumerBindPolicy.ServerMinted)
+            {
+                Member = Pin,
+                MemberHandle = handle,
+            };
             Policy = new FakeMemberPolicy { Target = new(Server, Grant) };
             Harness = new Harness(apnsConfigured, memberPolicy: enablePolicy ? Policy : null);
             Harness.Repo.Server = Server;
@@ -1248,7 +1281,14 @@ public class SessionAdmissionCharacterizationTests
     {
         public MemberServiceTarget? Target;
         public Exception? Failure;
+        public Exception? ReservationFailure;
+        public bool RejectReservation;
+        public Func<Task>? BeforeReservationCommitAsync;
+        public Func<Task>? AfterReservationCommitAsync;
+        public int ReservationCalls;
+        public CancellationToken ReservationToken;
         public List<(MemberServicePin, ConsumerId, SpaceId, McpServerId)> Calls { get; } = [];
+        public List<BackendReservation> Reservations { get; } = [];
 
         public Task<MemberServiceTarget?> ResolveAsync(MemberServicePin pin, ConsumerId consumer, SpaceId space,
             McpServerId server, CancellationToken ct)
@@ -1256,7 +1296,33 @@ public class SessionAdmissionCharacterizationTests
             Calls.Add((pin, consumer, space, server));
             return Failure is { } failure ? Task.FromException<MemberServiceTarget?>(failure) : Task.FromResult(Target);
         }
+
+        public async Task<bool> ReserveBackendAsync(MemberServicePin pin, ConsumerId consumer, string handle, SessionId sessionId,
+            NodeId publisher, string transport, string definitionDigest, CancellationToken ct)
+        {
+            ReservationCalls++;
+            ReservationToken = ct;
+            if (BeforeReservationCommitAsync is { } beforeCommit)
+                await beforeCommit();
+            if (ReservationFailure is { } failure)
+                throw failure;
+            if (RejectReservation || Target is not { } target
+                || pin.SpaceId != target.Server.SpaceId.Value || pin.ServerId != target.Server.Id.Value
+                || pin.GrantId != target.Grant.Id.Value || consumer != target.Grant.ConsumerId
+                || publisher != target.Server.PublisherNodeId || transport != target.Server.Transport
+                || definitionDigest != McpServerDefinition.Digest(target.Server)
+                || Reservations.Exists(r => r.SessionId == sessionId))
+                return false;
+
+            Reservations.Add(new(pin, consumer, handle, sessionId, publisher, transport, definitionDigest));
+            if (AfterReservationCommitAsync is { } afterCommit)
+                await afterCommit();
+            return true;
+        }
     }
+
+    private sealed record BackendReservation(MemberServicePin Pin, ConsumerId Consumer, string Handle, SessionId SessionId,
+        NodeId Publisher, string Transport, string DefinitionDigest);
 
     private sealed class AdmissionBarrier
     {

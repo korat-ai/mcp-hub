@@ -648,6 +648,22 @@ and work already accepted upstream cannot be recalled. A token-specific
 change during execution can suppress the HTTP response while the
 underlying grant remains current.
 
+### Open an approved service
+
+During [initialization](../../apps/Korat.Cloud/Mcp/Space/SpaceMcpAggregatorGrain.cs),
+reserve the employee handle before the first registry call. During
+[admission](../../apps/Korat.Cloud/Gateways/Admission/SessionAdmission.cs),
+reserve a fresh child session ID before looking up or waking a publisher
+or opening the backend. Carry the same ID through open. Both writes
+serialize with withdrawal. A later approval of the same service gets
+separate records. Owner access does not use these reservations.
+
+The [recovery reader](member-opening.md) can reconstruct the original
+target even when the registry and session table are empty. It is an
+internal read path. The runner below still scans its two original sources.
+Apply the [opening migration](../operations/reviewed-services.md#opening-attempts)
+before exercising the isolated employee path.
+
 ### Selective invalidation
 
 On loss of the original approval the session stops serving, drops its
@@ -707,9 +723,10 @@ retrying a target that is already complete.
 ### Before enabling member traffic
 
 Keep issuance, service access and the runner out of deployed composition.
-Require compatible replicas, an admission fence covering opens in flight,
+Require compatible replicas, integration of recorded attempts into
+the runner and rejection of late opens by each receiving peer. Require
 durable confirmation of closure or verified expiry enforced by the peer,
-and failover tests with late opens. Measure cost and latency of repeated
+including failover tests with late opens and legacy sessions. Measure cost and latency of repeated
 policy reads. Exercise the full registered initialization and routing path
 and the real client independently. Apply the
 [revocation rules](access-lifecycle.md#revocation-and-races) to any future

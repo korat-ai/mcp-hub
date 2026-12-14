@@ -35,10 +35,18 @@ public interface IMemberServicePolicy
 {
     Task<MemberServiceTarget?> ResolveAsync(MemberServicePin pin, ConsumerId consumer, SpaceId space,
         McpServerId server, CancellationToken ct);
+
+    // Existing read-only policies cannot start new employee sessions.
+    Task<bool> ReserveHandleAsync(MemberServicePin pin, ConsumerId consumer, string handle, CancellationToken ct)
+        => Task.FromResult(false);
+
+    Task<bool> ReserveBackendAsync(MemberServicePin pin, ConsumerId consumer, string handle, SessionId sessionId,
+        NodeId publisher, string transport, string definitionDigest, CancellationToken ct)
+        => Task.FromResult(false);
 }
 
-// Test composition only. Every read owns its scope, context and read-only
-// snapshot. Never hold a transaction or a principal over a backend wait.
+// Test composition only. Each operation owns its scope and snapshot.
+// Never hold a transaction or a principal over a backend wait.
 internal sealed class MemberServicePolicy(IServiceScopeFactory scopes, TimeProvider clock) : IMemberServicePolicy
 {
     internal async Task<SpaceMcpPrincipal?> AuthorizeAsync(MemberAccessEvidence evidence, CancellationToken ct)
@@ -83,18 +91,40 @@ internal sealed class MemberServicePolicy(IServiceScopeFactory scopes, TimeProvi
         McpServerId server, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        if (pin is null || pin.ActivationId == Guid.Empty || pin.AccountId == Guid.Empty ||
-            pin.OwnerId == Guid.Empty || pin.OwnerId == pin.AccountId ||
-            string.IsNullOrWhiteSpace(pin.AuthorizationId) || string.IsNullOrWhiteSpace(pin.ApplicationId) ||
-            string.IsNullOrWhiteSpace(pin.ClientId) || string.IsNullOrWhiteSpace(pin.SpaceId) ||
-            string.IsNullOrWhiteSpace(pin.ServerId) || string.IsNullOrWhiteSpace(pin.GrantId) ||
-            pin.Stamp is not { Length: 64 } || pin.SpaceId != space.Value || pin.ServerId != server.Value ||
-            consumer != SpaceMcpConsumerIdentity.DeriveOAuth(pin.ClientId, new UserId(pin.AccountId), space))
+        if (!Coherent(pin, consumer) || pin.SpaceId != space.Value || pin.ServerId != server.Value)
             return null;
         var key = new MemberBindingKey(pin.ActivationId, pin.AuthorizationId, pin.AccountId, pin.ApplicationId,
             pin.ClientId, pin.SpaceId, pin.ServerId);
         var current = await ReadAsync(key, null, ct);
         return current != null && Pin(current) == pin ? current.Target : null;
+    }
+
+    private static bool Coherent(MemberServicePin pin, ConsumerId consumer) =>
+        pin is not null && pin.ActivationId != Guid.Empty && pin.AccountId != Guid.Empty &&
+        pin.OwnerId != Guid.Empty && pin.OwnerId != pin.AccountId &&
+        !string.IsNullOrWhiteSpace(pin.AuthorizationId) && !string.IsNullOrWhiteSpace(pin.ApplicationId) &&
+        !string.IsNullOrWhiteSpace(pin.ClientId) && !string.IsNullOrWhiteSpace(pin.SpaceId) &&
+        !string.IsNullOrWhiteSpace(pin.ServerId) && !string.IsNullOrWhiteSpace(pin.GrantId) &&
+        pin.Stamp is { Length: 64 } &&
+        consumer == SpaceMcpConsumerIdentity.DeriveOAuth(pin.ClientId, new UserId(pin.AccountId), new SpaceId(pin.SpaceId));
+
+    public Task<bool> ReserveHandleAsync(MemberServicePin pin, ConsumerId consumer, string handle, CancellationToken ct) =>
+        ReserveAsync(pin, consumer, handle, null, ct);
+
+    public Task<bool> ReserveBackendAsync(MemberServicePin pin, ConsumerId consumer, string handle, SessionId sessionId,
+        NodeId publisher, string transport, string definitionDigest, CancellationToken ct) =>
+        ReserveAsync(pin, consumer, handle, new MemberBackendAttempt(sessionId, publisher, transport, definitionDigest), ct);
+
+    private async Task<bool> ReserveAsync(MemberServicePin pin, ConsumerId consumer, string handle,
+        MemberBackendAttempt? attempt, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (!Coherent(pin, consumer) || handle is not { Length: 32 } || !handle.All(char.IsAsciiHexDigitUpper))
+            return false;
+
+        await using var scope = scopes.CreateAsyncScope();
+        var publications = scope.ServiceProvider.GetRequiredService<OrganizationPublications>();
+        return await publications.ReserveOpeningAsync(pin, consumer, handle, attempt, ct);
     }
 
     private async Task<MemberServiceSnapshot?> ReadAsync(MemberBindingKey? key, MemberAccessEvidence? evidence,
@@ -128,11 +158,17 @@ internal sealed class MemberServicePolicy(IServiceScopeFactory scopes, TimeProvi
             McpServerDefinition.Digest(target.Server) != grant.ApprovedDefinitionDigest)
             return null;
 
-        var stamp = SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
-        {
-            Version = 1, Binding = binding, Audience = account, grant.ApprovedAt, grant.ApprovedByUserId
-        }));
+        var stamp = Stamp(binding, account, grant.ApprovedAt, grant.ApprovedByUserId);
         return new(key.ActivationId, key.AuthorizationId, key.AccountId, key.ApplicationId, key.ClientId,
-            key.SpaceId, key.ServerId, grant.Id.Value, grant.ApprovedByUserId.Value, Convert.ToHexString(stamp));
+            key.SpaceId, key.ServerId, grant.Id.Value, grant.ApprovedByUserId.Value, stamp);
     }
+
+    // Live admission and reconstruction after withdrawal must agree on the
+    // serialized fields, including their order and the version at opening.
+    internal static string Stamp(LiveMemberBinding binding, AssignedAccount account,
+        DateTimeOffset approvedAt, UserId approvedByUserId) =>
+        Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            Version = 1, Binding = binding, Audience = account, ApprovedAt = approvedAt, ApprovedByUserId = approvedByUserId
+        })));
 }

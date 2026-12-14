@@ -224,6 +224,39 @@ work from the beginning, so retries must remain safe. Pending work cannot
 be retired from an empty registry, a timeout or a locally closed row.
 The current application has no scheduled production runner.
 
+## Opening attempts
+
+After `20261214190637_AddMemberInvalidationProgress`, apply
+[the opening migration](../../src/Korat.Persistence/Migrations/20261214210412_AddMemberOpenIntents.cs)
+in the same single migration job. Keep employee issuance, entry and
+recovery disabled. Drain older writers before relying on coverage.
+Verify the migration history, both foreign keys and the preservation
+triggers on `MemberHandleIntents` and `MemberBackendIntents`. Neither
+table is backfilled. Preserve the old session and registry checks.
+
+Each new employee handle adds one row. Each attempt to open a backend
+adds another row, including retries that use a fresh session ID. Budget
+for growth and index space before enabling this path. Protect these IDs
+as operational data. Do not print them in logs or export them as metrics.
+The [reader](../architecture/member-opening.md) returns up to 64 items
+per page. Never replay an open from a reservation or infer shutdown from
+an empty result. An unverifiable target must stay pending.
+
+Use the same disposable PostgreSQL setup and zero-skip requirement as
+[the recovery checks](#recovery-after-selective-withdrawal). Verify both
+commit orders, loss of a reply, absence of session state, replacement of
+a publisher and reapproval of the same employee.
+
+```sh
+dotnet test tests/Korat.Persistence.Tests --filter 'FullyQualifiedName~MemberActivationStorageTests'
+dotnet test tests/Korat.Auth.Tests --filter 'FullyQualifiedName~.ServiceOpening|FullyQualifiedName~.MemberCatalogTests.|FullyQualifiedName~.SessionAdmissionCharacterizationTests.|FullyQualifiedName~.LiveBindingRejectsAReplacedLocalProfile'
+```
+
+For rollback, stop writers and keep the additive schema in place.
+Downgrade takes exclusive locks on both tables and refuses to drop them
+if either has any rows. Restore application compatibility before resuming
+traffic. Never clear recorded attempts to force a downgrade.
+
 ## Source identity
 
 Only published and currently asserted definitions are candidates. A remote

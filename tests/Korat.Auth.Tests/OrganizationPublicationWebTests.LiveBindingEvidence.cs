@@ -262,6 +262,17 @@ public sealed partial class OrganizationPublicationWebTests
 
     [Fact]
     public Task LiveBindingRejectsAReplacedLocalProfileEvenAfterRestoration() =>
+        WithLocalProfileActivationAsync(async (db, second, _, key, profileId, _) =>
+        {
+            var profiles = db.Set<OrganizationPublisherProfile>().Where(p => p.ServerId == key.ServerId);
+            Assert.Equal(1, await profiles.ExecuteUpdateAsync(update => update.SetProperty(p => p.ProfileId, Guid.NewGuid())));
+            Assert.Null(await ResolveLiveBindingForTestAsync(second, key));
+            Assert.Equal(1, await profiles.ExecuteUpdateAsync(update => update.SetProperty(p => p.ProfileId, profileId)));
+            Assert.Null(await ResolveLiveBindingForTestAsync(second, key));
+        });
+
+    private static Task WithLocalProfileActivationAsync(
+        Func<KoratDbContext, IServiceProvider, ReviewClock, MemberBindingKey, Guid, Func<Task>, Task> run) =>
         WithFreshDatabaseAsync(async connection =>
         {
             var clock = new ReviewClock();
@@ -326,11 +337,8 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Equal("localProfile", original.Mode);
             Assert.Equal(request.ExecutionBinding, original.ExecutionBinding);
 
-            var profiles = db.Set<OrganizationPublisherProfile>().Where(p => p.ServerId == server.Id.Value);
-            Assert.Equal(1, await profiles.ExecuteUpdateAsync(update => update.SetProperty(p => p.ProfileId, Guid.NewGuid())));
-            Assert.Null(await ResolveLiveBindingForTestAsync(second, key));
-            Assert.Equal(1, await profiles.ExecuteUpdateAsync(update => update.SetProperty(p => p.ProfileId, profileId)));
-            Assert.Null(await ResolveLiveBindingForTestAsync(second, key));
+            await run(db, second, clock, key, profileId, () =>
+                service.DecideRequestAsync(member, command.RequestId, command.ApprovedVersion, "withdraw", default));
             await AssertNoLiveBindingCredentialsAsync(db);
         });
 }

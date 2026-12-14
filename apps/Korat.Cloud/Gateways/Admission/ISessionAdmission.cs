@@ -57,6 +57,7 @@ public sealed record ConsumerPrincipal(
     string? DisplayName = null)
 {
     internal MemberServicePin? Member { get; init; }
+    internal string? MemberHandle { get; init; }
 }
 
 /// <summary>

@@ -502,12 +502,20 @@ public sealed partial class MemberCatalogTests
         public MemberServicePin Current = pin;
         public bool Throw;
         public Func<Task<MemberServiceTarget?>>? Read;
+        public Func<MemberServicePin, ConsumerId, string, CancellationToken, Task<bool>>? Reserve;
         public List<(MemberServicePin, ConsumerId, SpaceId, McpServerId)> Calls { get; } = [];
+        public List<(MemberServicePin, ConsumerId, string)> Reservations { get; } = [];
         public Task<MemberServiceTarget?> ResolveAsync(MemberServicePin original, ConsumerId consumer, SpaceId space, McpServerId server, CancellationToken ct)
         {
             Calls.Add((original, consumer, space, server));
             if (Throw) throw new InvalidOperationException("private-policy-error");
             return Read?.Invoke() ?? Task.FromResult(original == Current ? target : null);
+        }
+
+        public Task<bool> ReserveHandleAsync(MemberServicePin original, ConsumerId consumer, string handle, CancellationToken ct)
+        {
+            Reservations.Add((original, consumer, handle));
+            return Reserve?.Invoke(original, consumer, handle, ct) ?? Task.FromResult(false);
         }
     }
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "RefreshCatalogAsync")] private static extern Task Refresh(SpaceMcpAggregatorGrain grain, SpaceBackendSession backend, CancellationToken ct);

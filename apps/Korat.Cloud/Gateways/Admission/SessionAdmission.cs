@@ -60,7 +60,10 @@ public sealed class SessionAdmission(
     public async Task<AdmissionResult> AdmitAsync(McpServerId serverId, ConsumerPrincipal principal, CancellationToken cancellationToken)
     {
         var member = principal.Member;
-        if (member is not null && (memberPolicy is null || !MatchesMemberIdentity(member, principal, serverId)))
+        var memberHandle = principal.MemberHandle;
+        if (member is null ? memberHandle is not null
+            : memberPolicy is null || string.IsNullOrWhiteSpace(memberHandle)
+                || !MatchesMemberIdentity(member, memberHandle, principal, serverId))
             return MemberDenied;
 
         var server = await repository.GetMcpServerAsync(serverId, cancellationToken);
@@ -309,8 +312,14 @@ public sealed class SessionAdmission(
             return new AdmissionResult.Denied(KoratError.Message(KoratErrorCode.ServerUnavailable));
         }
 
-        var isHttpCloud = McpServerTransports.IsHttpCloud(memberExecution?.Transport ?? server.Transport);
+        var sessionId = SessionId.New();
+        // Recovery must be able to find this attempt if a wake or open outlives the request.
+        // Wait for the reservation to commit before even contacting a publisher.
+        if (memberExecution is not null && !await ReserveMemberBackendAsync(member!, memberHandle!,
+            agentClientId, sessionId, memberExecution, cancellationToken))
+            return MemberDenied;
 
+        var isHttpCloud = McpServerTransports.IsHttpCloud(memberExecution?.Transport ?? server.Transport);
         if (!isHttpCloud)
         {
             // (b) Publisher node offline: use the EXPLICIT NodeGrain.Status (Online/Offline) — set
@@ -345,6 +354,8 @@ public sealed class SessionAdmission(
                     : null;
                 var woke = await wakeCoordinator.TryWakeAsync(
                     ownerNode, cancellationToken, wakeWaitOverride);
+                if (memberExecution is not null)
+                    cancellationToken.ThrowIfCancellationRequested();
 
                 if (!woke)
                 {
@@ -420,7 +431,6 @@ public sealed class SessionAdmission(
                 return MemberDenied;
         }
 
-        var sessionId = SessionId.New();
         var sessionGrain = clusterClient.GetGrain<ISessionGrain>(sessionId.Value);
 
         // Increment 1: an http_cloud session's "publisher" is NodeId.Empty — there is no relay
@@ -499,9 +509,9 @@ public sealed class SessionAdmission(
         return new AdmissionResult.Opened(sessionId, homeGatewayId, publisherSupportsE2e);
     }
 
-    private static bool MatchesMemberIdentity(MemberServicePin pin, ConsumerPrincipal principal, McpServerId serverId) =>
+    private static bool MatchesMemberIdentity(MemberServicePin pin, string handle, ConsumerPrincipal principal, McpServerId serverId) =>
         principal.BindPolicy == ConsumerBindPolicy.ServerMinted && principal.RequestingNodeId == AggregatorSentinelNodeId
-        && !string.IsNullOrWhiteSpace(principal.AgentConnectionId.Value)
+        && SpaceMcpConsumerIdentity.SyntheticConnectionId(handle) == principal.AgentConnectionId
         && principal.AgentId is null && pin.AccountId != Guid.Empty && pin.ActivationId != Guid.Empty
         && pin.OwnerId != Guid.Empty && pin.OwnerId != pin.AccountId && !string.IsNullOrWhiteSpace(pin.AuthorizationId)
         && !string.IsNullOrWhiteSpace(pin.ApplicationId) && !string.IsNullOrWhiteSpace(pin.ClientId)
@@ -514,6 +524,24 @@ public sealed class SessionAdmission(
     {
         public static MemberExecution From(McpServer server) =>
             new(server.PublisherNodeId, server.Transport, McpServerDefinition.Digest(server));
+    }
+
+    private async Task<bool> ReserveMemberBackendAsync(MemberServicePin pin, string handle, ConsumerId consumer,
+        SessionId sessionId, MemberExecution execution, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        try
+        {
+            var reserved = await memberPolicy!.ReserveBackendAsync(pin, consumer, handle, sessionId,
+                execution.PublisherNodeId, execution.Transport, execution.DefinitionDigest, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            return reserved;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            logger.LogWarning("Unable to reserve employee service admission errorType={ErrorType}", ex.GetType().Name);
+            return false;
+        }
     }
 
     private async Task<Grant?> ResolveMemberGrantAsync(ConsumerPrincipal principal, McpServerId serverId,
