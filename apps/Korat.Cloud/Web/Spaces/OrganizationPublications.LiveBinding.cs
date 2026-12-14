@@ -38,12 +38,21 @@ internal sealed partial class OrganizationPublications
             string.IsNullOrWhiteSpace(expected.ClientId) || string.IsNullOrWhiteSpace(expected.SpaceId) ||
             string.IsNullOrWhiteSpace(expected.ServerId)) return null;
 
+        return await ResolveBindingAsync(expected, null, ct);
+    }
+
+    private async Task<LiveMemberBinding?> ResolveBindingAsync(MemberBindingKey? expected, MemberAccessEvidence? access,
+        CancellationToken ct)
+    {
         var started = clock.GetUtcNow();
         try
         {
             await using var db = await factory.CreateDbContextAsync(ct);
             await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
             await db.Database.ExecuteSqlRawAsync("SET TRANSACTION READ ONLY", ct);
+            if (access is not null)
+                expected = await ReadAccessKeyAsync(db, access, started, ct);
+            if (expected is null) return null;
             var current = await ReadBindingAsync(db, expected, started, ct);
             if (current is null) return null;
             await tx.CommitAsync(ct);
@@ -54,7 +63,7 @@ internal sealed partial class OrganizationPublications
             var (binding, authority, checkedAt) = current.Value;
             var now = clock.GetUtcNow();
             return now >= checkedAt && now < binding.ExpiresAt && now < binding.Path.ExpiresAt &&
-                authority.IsCurrent(now) ? binding : null;
+                (access is null || now < access.ExpiresAt) && authority.IsCurrent(now) ? binding : null;
         }
         catch (Exception ex) when (ex is InvalidDataException or JsonException)
         {
