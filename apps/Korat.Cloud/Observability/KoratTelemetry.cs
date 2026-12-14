@@ -17,9 +17,8 @@ public static class KoratTelemetry
     public static readonly Meter Meter = new(SourceName);
 
     /// <summary>
-    /// Count of MCP <c>tools/call</c> invocations observed on the relay, tagged with
-    /// mcp.server.id / mcp.tool.name / korat.space.id. This is the "which tool of which
-    /// MCP server was called" product signal.
+    /// Aggregate count of MCP <c>tools/call</c> requests observed on the relay.
+    /// Caller attribution and outcomes belong to the Space-MCP completion signal.
     /// </summary>
     public static readonly Counter<long> ToolCalls =
         Meter.CreateCounter<long>("korat.mcp.tool_calls", unit: "calls", description: "MCP tools/call invocations observed on the relay");

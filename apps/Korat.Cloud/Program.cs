@@ -12,6 +12,7 @@ using Korat.Cloud.Web.Auth.Endpoints;
 using Korat.Cloud.Web.Auth.Options;
 using Korat.Cloud.Web.Auth.Security;
 using Korat.Cloud.Web.Auth.Services;
+using Korat.Cloud.Web.Downloads;
 using Korat.Cloud.Web.Spaces;
 using Korat.Cloud.Web.Mcp;
 using Korat.Cloud.Web.Mcp.Space;
@@ -30,9 +31,6 @@ using Orleans.Serialization;
 using NATS.Client.Core;
 using Korat.Cloud.Observability;
 using Korat.Cloud.Push;
-using OpenTelemetry.Metrics;
-using OpenTelemetry.Resources;
-using OpenTelemetry.Trace;
 
 var builder = WebApplication.CreateBuilder(args);
 var isTesting = builder.Environment.IsEnvironment("Testing");
@@ -151,24 +149,7 @@ builder.Services.AddSingleton<ISessionRouteResolver, OrleansSessionRouteResolver
 builder.Services.AddSingleton<IMcpToolCallSink, OpenTelemetryToolCallSink>();
 builder.Services.AddSingleton<McpToolCallInspector>();
 
-// OpenTelemetry — emit MCP tool-call metadata (which tool of which MCP server was called).
-// Send-only: the OTLP exporter is wired only when OTEL_EXPORTER_OTLP_ENDPOINT is set, so the
-// app runs fine with no collector. Instrumentation always emits (cheap no-op when unobserved).
-var otlpEndpoint = builder.Configuration["OTEL_EXPORTER_OTLP_ENDPOINT"]
-    ?? Environment.GetEnvironmentVariable("OTEL_EXPORTER_OTLP_ENDPOINT");
-var hasOtlp = !string.IsNullOrWhiteSpace(otlpEndpoint);
-builder.Services.AddOpenTelemetry()
-    .ConfigureResource(r => r.AddService("korat-cloud"))
-    .WithTracing(t =>
-    {
-        t.AddSource(KoratTelemetry.SourceName);
-        if (hasOtlp) t.AddOtlpExporter();
-    })
-    .WithMetrics(m =>
-    {
-        m.AddMeter(KoratTelemetry.SourceName);
-        if (hasOtlp) m.AddOtlpExporter();
-    });
+SpaceMcpTelemetry.AddCloudTelemetry(builder.Services, builder.Configuration);
 
 // 006-cli-stdio-bridge: gRPC requires HTTP/2. By default Kestrel only negotiates
 // HTTP/2 over TLS — over plain http it advertises HTTP/1.1 and rejects gRPC
@@ -1228,7 +1209,11 @@ static bool IsSpaShellPath(PathString path) =>
     path.Equals("/app", StringComparison.OrdinalIgnoreCase)
     || path.Equals("/app/", StringComparison.OrdinalIgnoreCase)
     || path.Equals("/app/index.html", StringComparison.OrdinalIgnoreCase);
-app.UseWhen(ctx => !IsSpaShellPath(ctx.Request.Path), branch => branch.UseDefaultFiles());
+// Only the verified catalog may serve files under the download prefix.
+static bool IsStaticFilePath(PathString path) => !IsSpaShellPath(path)
+    && !path.StartsWithSegments(VerifiedDownloadEndpoints.RoutePrefix);
+
+app.UseWhen(ctx => IsStaticFilePath(ctx.Request.Path), branch => branch.UseDefaultFiles());
 // SPA static assets: direct file-serving middleware for /app/* requests.
 // UseStaticFiles() alone is insufficient because the default WebRootFileProvider in
 // .NET 10 SDK projects is backed by the StaticWebAssets manifest
@@ -1290,7 +1275,7 @@ app.Use(async (context, next) =>
     }
     await next();
 });
-app.UseWhen(ctx => !IsSpaShellPath(ctx.Request.Path), branch => branch.UseStaticFiles());
+app.UseWhen(ctx => IsStaticFilePath(ctx.Request.Path), branch => branch.UseStaticFiles());
 
 // Auth + rate-limiting middleware runs only for requests that static files did NOT serve.
 // Dynamic API + SPA HTML routes (including /app/signin) run through this protected pipeline.
@@ -1406,6 +1391,7 @@ if (!useInMemoryStore && OrganizationSsoProof.Configured(app.Configuration)
     && !string.IsNullOrWhiteSpace(ssoClientSecret))
     app.MapOrganizationSharing();
 app.MapMetaEndpoints();
+await app.MapVerifiedDownloadEndpointsAsync(TimeProvider.System);
 app.MapMcpServerEndpoints();
 // Increment 2 (HTTP MCP OAuth), Task 4: POST .../{id}/reconnect + GET .../oauth/callback/{serverId}.
 app.MapMcpOAuthEndpoints();

@@ -1,5 +1,6 @@
 import { useCallback, useState, type ReactNode } from 'react';
 import { Copy } from 'lucide-react';
+import { HubCliDownloads } from '@/components/domain/HubCliDownloads';
 import { Button } from '@/components/ui/button';
 import { toastReceipt } from '@/lib/toast';
 import { cn } from '@/lib/utils';
@@ -13,7 +14,7 @@ function CommandLine({ command }: { command: string }) {
   return (
     <div className="flex items-center gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 font-mono text-xs">
       <span aria-hidden className="select-none text-muted-foreground">$</span>
-      <code className="flex-1 overflow-x-auto whitespace-pre">{command}</code>
+      <code className="min-w-0 flex-1 overflow-x-auto whitespace-pre">{command}</code>
       <Button type="button" variant="ghost" size="icon-xs" aria-label="Copy command" onClick={copy}>
         <Copy />
       </Button>
@@ -27,7 +28,7 @@ function Step({ n, title, children }: { n: number; title: string; children: Reac
       <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-primary/10 text-xs font-semibold tabular-nums text-primary">
         {n}
       </span>
-      <div className="flex-1 space-y-1.5">
+      <div className="min-w-0 flex-1 space-y-1.5">
         <div className="text-sm font-medium">{title}</div>
         {children}
       </div>
@@ -66,62 +67,72 @@ function OsTabs({ value, onChange }: { value: OsTab; onChange: (v: OsTab) => voi
   );
 }
 
-// The CLI's built-in default for `korat login --cloud` (apps/Korat.Cli/Commands/LoginCommand.cs).
-// When this console IS that cloud, the flag is redundant — render the bare `korat login`.
+// Match LoginCommand's default Hub. The two hosted consoles use the public CLI's default issuer.
 const DEFAULT_CLOUD = 'https://my.korat.ai';
+const HOSTED_DEV_CLOUD = 'https://my.korat.dev';
 
-/**
- * Presentational list of runtime-setup steps (install → login → service install → mcp add).
- * Used by OnboardingEmptyState and the "Add Runtime" modal.
- */
+function SelfHostedSignIn({ origin }: { origin: string }) {
+  return (
+    <>
+      <p className="text-xs text-muted-foreground">
+        Ask your Hub administrator for the sign-in provider URL. Set <code>--issuer</code> to that URL
+        and <code>--cloud</code> to this Hub’s URL, <code className="break-all">{origin}</code>.
+      </p>
+      <code className="block select-none rounded-md border border-border bg-muted/40 px-3 py-2 text-xs wrap-anywhere">
+        {'korat login --cloud <hub-url> --issuer <sign-in-provider-url>'}
+      </code>
+    </>
+  );
+}
+
+function HostedInstallInstructions() {
+  const [os, setOs] = useState<OsTab>('macos');
+  const installUnix = 'curl -fsSL https://get.korat.ai/install.sh | sh';
+  const installWindows = 'irm https://get.korat.ai/install.ps1 | iex';
+
+  return (
+    <div className="space-y-1.5">
+      <OsTabs value={os} onChange={setOs} />
+      {os !== 'windows' && <CommandLine command={installUnix} />}
+      {os === 'macos' && (
+        <p className="text-xs text-muted-foreground">
+          Or with Homebrew:{' '}
+          <code className="font-mono">brew install korat-ai/tap/korat</code>
+        </p>
+      )}
+      {os === 'windows' && (
+        <>
+          <CommandLine command={installWindows} />
+          <p className="text-xs text-primary/90">
+            <span className="font-semibold">Windows CLI is alpha.</span> The native background
+            service (Scheduled Task) and MCP spawning are built but still under active testing —
+            expect rough edges and please report issues.
+          </p>
+        </>
+      )}
+    </div>
+  );
+}
+
 export function NodeSetupSteps({ cloudOrigin }: { cloudOrigin: string }) {
   const origin = cloudOrigin.replace(/\/+$/, '');
-  const [os, setOs] = useState<OsTab>('macos');
-
-  const installMac = 'curl -fsSL https://get.korat.ai/install.sh | sh';
-  const installLinux = 'curl -fsSL https://get.korat.ai/install.sh | sh';
-  const installWindows = 'irm https://get.korat.ai/install.ps1 | iex';
-  const brewInstall = 'brew install korat-ai/tap/korat';
-
-  const login = origin === DEFAULT_CLOUD ? 'korat login' : `korat login --cloud ${origin}`;
+  const hosted = origin === DEFAULT_CLOUD || origin === HOSTED_DEV_CLOUD;
   const serviceInstall = 'korat service install';
   const mcpAdd = 'korat mcp add <name> --command "..."';
 
   return (
-    <ol className="flex flex-col gap-4">
+    <ol className="flex min-w-0 flex-col gap-4">
       <Step n={1} title="Install the CLI">
-        <OsTabs value={os} onChange={setOs} />
-
-        {os === 'macos' && (
-          <>
-            <CommandLine command={installMac} />
-            <p className="text-xs text-muted-foreground">
-              Or with Homebrew:{' '}
-              <code className="font-mono">{brewInstall}</code>
-            </p>
-          </>
-        )}
-
-        {os === 'linux' && (
-          <CommandLine command={installLinux} />
-        )}
-
-        {os === 'windows' && (
-          <>
-            <CommandLine command={installWindows} />
-            <p className="text-xs text-primary/90">
-              <span className="font-semibold">Windows CLI is alpha.</span> The native background
-              service (Scheduled Task) and MCP spawning are built but still under active testing —
-              expect rough edges and please report issues.
-            </p>
-          </>
-        )}
+        {hosted && <HostedInstallInstructions />}
+        <HubCliDownloads hosted={hosted} />
       </Step>
 
       <Step n={2} title="Sign in (device-flow OAuth)">
-        <CommandLine command={login} />
+        {hosted
+          ? <CommandLine command={origin === DEFAULT_CLOUD ? 'korat login' : `korat login --cloud ${HOSTED_DEV_CLOUD}`} />
+          : <SelfHostedSignIn origin={origin} />}
         <p className="text-xs text-muted-foreground">
-          Opens your browser to approve this device; the token is saved to{' '}
+          Approve this device in your browser. The token is saved to{' '}
           <code className="font-mono">~/.korat/credentials</code>.
         </p>
       </Step>

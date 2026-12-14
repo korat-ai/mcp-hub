@@ -87,6 +87,10 @@ public interface ISpaceMcpAggregatorGrain : IGrainWithStringKey
     [global::Orleans.ResponseTimeout("00:06:00")]
     Task<string?> DispatchAsync(string jsonRpc);
 
+    /// <summary>Dispatches a tool request and returns bounded operational metadata alongside its unchanged response.</summary>
+    [global::Orleans.ResponseTimeout("00:06:00")]
+    Task<SpaceMcpToolCallResult> DispatchToolCallAsync(string jsonRpc);
+
     /// <summary>
     /// Task 8 (GET-SSE <c>list_changed</c> watch, SF-6): long-polls for the next
     /// <c>notifications/tools/list_changed</c>-worthy change. Returns immediately if this
@@ -174,3 +178,27 @@ public interface ISpaceMcpAggregatorGrain : IGrainWithStringKey
 }
 
 public sealed record SpaceMcpNotifications(long Cursor, string[] Messages);
+
+public enum SpaceMcpToolCallReason
+{
+    InternalError,
+    Completed,
+    AccessRequested,
+    AlreadyGranted,
+    SessionRequired,
+    SessionMismatch,
+    NotInitialized,
+    UnresolvedTool,
+    GrantUnavailable,
+    InvalidRequest,
+    BackendUnavailable,
+    BackendError,
+    MalformedBackendResponse,
+}
+
+[GenerateSerializer]
+public sealed record SpaceMcpToolCallResult(
+    [property: Id(0)] string? Response,
+    [property: Id(1)] SpaceMcpToolCallReason Reason,
+    [property: Id(2)] string? ServerId = null,
+    [property: Id(3)] string? ToolId = null);

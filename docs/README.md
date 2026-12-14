@@ -21,6 +21,10 @@ this index, then pick the document that matches what you are about to do.
 
 ## Product framing (read once, then refer back)
 
+- [Organization product contract](organization-product.md) and
+  [Orleans organization design](architecture/README.md) — proposed sharing,
+  review, revocation and self-managed deployment criteria for #13.
+
 - **[mcp-content.md](mcp-content.md)** — aggregated tools, resources, prompts,
   namespaces, notifications, and built-in usage guidance.
 - **[product-brief.md](product-brief.md)** — what Korat is, who it is for, and the "Tailscale for MCP" metaphor.

@@ -78,6 +78,7 @@ export default defineConfig({
     port: 5173,
     proxy: {
       '/api': 'http://localhost:5191',
+      '/downloads/v1': 'http://localhost:5191',
     },
   },
 });

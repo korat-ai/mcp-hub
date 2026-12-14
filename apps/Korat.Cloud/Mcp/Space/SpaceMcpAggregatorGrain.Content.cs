@@ -137,7 +137,7 @@ public sealed partial class SpaceMcpAggregatorGrain
             capability = "completions";
         }
 
-        var backend = await OpenBackendForToolCallAsync(route.ServerId);
+        var (backend, _) = await OpenBackendForToolCallAsync(route.ServerId);
         if (backend is null) return JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable.");
         if (!backend.Supports(capability))
             return capability == "completions" ? EmptyCompletion(msg.Id)
@@ -202,7 +202,7 @@ public sealed partial class SpaceMcpAggregatorGrain
                 if (!existed || FindLiveBackend(route.ServerId) is null)
                     return JsonRpcMessage.Result(msg.Id, "{}");
             }
-            var backend = await OpenBackendForToolCallAsync(route.ServerId);
+            var (backend, _) = await OpenBackendForToolCallAsync(route.ServerId);
             if (backend is null) return JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable.");
             if (!backend.SupportsSubscriptions)
                 return JsonRpcMessage.Error(msg.Id, -32601, "The source server does not support subscriptions.");

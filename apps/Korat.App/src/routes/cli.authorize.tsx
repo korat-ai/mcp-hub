@@ -16,6 +16,10 @@ export { CliAuthorizePage }
 
 type PageState = 'idle' | 'approving' | 'denying' | 'approved' | 'denied' | 'error'
 
+const INVALID_CODE_MESSAGE =
+  'This code is no longer valid. It may have expired, already been used, or been mistyped. ' +
+  'Correct the code below or start a new CLI sign-in using the settings for this Hub.'
+
 function CliAuthorizePage() {
   const { code: codeFromUrl } = Route.useSearch()
   // codeFromUrl — from ?code= query param (pre-filled, shown statically).
@@ -50,10 +54,7 @@ function CliAuthorizePage() {
           setUrlCodeFailed(true)
           setUserCode(codeFromUrl)
         }
-        setErrorMsg(
-          'This code is no longer valid — it may have expired, already been used, or been mistyped. ' +
-          'Correct the code below or return to your terminal and run korat login again.'
-        )
+        setErrorMsg(INVALID_CODE_MESSAGE)
       } else {
         setErrorMsg('Something went wrong. Please try again.')
       }
@@ -78,10 +79,7 @@ function CliAuthorizePage() {
           setUrlCodeFailed(true)
           setUserCode(codeFromUrl)
         }
-        setErrorMsg(
-          'This code is no longer valid — it may have expired, already been used, or been mistyped. ' +
-          'Correct the code below or return to your terminal and run korat login again.'
-        )
+        setErrorMsg(INVALID_CODE_MESSAGE)
       } else {
         setErrorMsg('Something went wrong. Please try again.')
       }
@@ -182,7 +180,7 @@ function CliAuthorizePage() {
         </div>
 
         <p className="text-center text-xs text-muted-foreground">
-          Only approve if you initiated a <code className="font-mono">korat login</code> command.
+          Only approve if you started this CLI sign-in for this Hub from your terminal.
           This authorizes the CLI to access your Korat account.
         </p>
       </div>

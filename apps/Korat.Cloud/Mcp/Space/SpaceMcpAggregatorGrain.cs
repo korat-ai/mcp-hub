@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json.Nodes;
 using Korat.Cloud.Gateways;
 using Korat.Cloud.Gateways.Admission;
@@ -109,7 +111,7 @@ public sealed partial class SpaceMcpAggregatorGrain(
     private readonly Dictionary<string, SpaceBackendSession> _backendsBySlug = new();
     // This grain is [Reentrant]: concurrent calls for one offline tool must share one admission /
     // APNs wake / handshake operation instead of opening duplicate relay sessions and pushes.
-    private readonly Dictionary<string, Task> _backendOpenTasks = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Task<SpaceMcpToolCallReason>> _backendOpenTasks = new(StringComparer.Ordinal);
     private readonly HashSet<string> _takenSlugs = new();
     // A cached catalog keeps its namespace while the publisher is temporarily offline. Without
     // this reservation, two same-name servers reconnecting in the opposite order can silently
@@ -341,16 +343,16 @@ public sealed partial class SpaceMcpAggregatorGrain(
     /// <summary>
     /// Opens at most one relay session per server. The activation is reentrant, so multiple tool
     /// calls can arrive while admission is awaiting a mobile wake; every caller joins the same
-    /// task and observes the resulting live backend.
+    /// task and observes its outcome and any resulting live backend.
     /// </summary>
-    private async Task<SpaceBackendSession?> EnsureBackendOpenAsync(
+    private async Task<(SpaceBackendSession? Backend, SpaceMcpToolCallReason Reason)> EnsureBackendOpenAsync(
         BackendServer server,
         SpaceMcpSessionContext ctx,
         CancellationToken ct)
     {
         var live = FindLiveBackend(server.Id.Value);
         if (live is not null)
-            return live;
+            return (live, SpaceMcpToolCallReason.Completed);
 
         // Release any dead entry's slug/session before a new open computes its namespace.
         var dead = _backendsBySlug.Values
@@ -364,9 +366,10 @@ public sealed partial class SpaceMcpAggregatorGrain(
             _backendOpenTasks[server.Id.Value] = openTask;
         }
 
+        SpaceMcpToolCallReason reason;
         try
         {
-            await openTask;
+            reason = await openTask;
         }
         finally
         {
@@ -377,7 +380,10 @@ public sealed partial class SpaceMcpAggregatorGrain(
             }
         }
 
-        return FindLiveBackend(server.Id.Value);
+        var backend = FindLiveBackend(server.Id.Value);
+        if (backend is null && reason == SpaceMcpToolCallReason.Completed)
+            reason = SpaceMcpToolCallReason.BackendUnavailable;
+        return (backend, reason);
     }
 
     private SpaceBackendSession? FindLiveBackend(string serverId) =>
@@ -405,7 +411,8 @@ public sealed partial class SpaceMcpAggregatorGrain(
             ReleaseReservedSlug(serverId);
     }
 
-    private async Task OpenBackendAsync(BackendServer server, SpaceMcpSessionContext ctx, CancellationToken ct)
+    private async Task<SpaceMcpToolCallReason> OpenBackendAsync(
+        BackendServer server, SpaceMcpSessionContext ctx, CancellationToken ct)
     {
         var principal = new ConsumerPrincipal(
             ctx.ConsumerIdentity,
@@ -427,20 +434,24 @@ public sealed partial class SpaceMcpAggregatorGrain(
             // admission must never propagate out of Task.WhenAll and fail every OTHER backend's
             // open along with it. This backend's tools are simply absent from the catalog.
             logger.LogWarning(ex, "Space-MCP: admission failed/timed-out for backend serverId={ServerId}", server.Id.Value);
-            return;
+            return SpaceMcpToolCallReason.BackendUnavailable;
         }
 
         if (result is not AdmissionResult.Opened opened)
         {
-            // Should not normally happen — discovery only forwarded servers this identity has
-            // an active grant for (the same GetActiveGrantAsync query AdmitAsync itself re-runs).
-            // A denial here means the grant was revoked in the window between discovery and
-            // admission — leave the server absent from the catalog rather than failing the
-            // whole InitializeAsync call over one backend.
+            // Admission rechecks permissions independently of discovery. A missing grant
+            // and an unavailable publisher share the same wire response at the Space boundary.
             logger.LogInformation(
                 "Space-MCP: backend not opened serverId={ServerId} result={ResultType}",
                 server.Id.Value, result.GetType().Name);
-            return;
+            if (result is AdmissionResult.Pending
+                || (result is AdmissionResult.Denied denied
+                    && string.Equals(denied.Reason, KoratError.Message(KoratErrorCode.AccessDenied), StringComparison.Ordinal)))
+            {
+                return SpaceMcpToolCallReason.GrantUnavailable;
+            }
+
+            return SpaceMcpToolCallReason.BackendUnavailable;
         }
 
         // MUST-FIX F1 checkpoint (a) (adversarial review, second pass, BLOCKER): _tornDown may
@@ -464,7 +475,7 @@ public sealed partial class SpaceMcpAggregatorGrain(
                     "Space-MCP: failed to terminate late-opening backend relay session after teardown serverId={ServerId}",
                     server.Id.Value);
             }
-            return;
+            return SpaceMcpToolCallReason.BackendUnavailable;
         }
 
         var slug = ReserveSlug(server);
@@ -502,7 +513,14 @@ public sealed partial class SpaceMcpAggregatorGrain(
             // tearing down itself", which is false in the teardown-race case), and it closes the
             // gap where the relay session is still genuinely open but this activation is already
             // gone.
-            if (_tornDown || !backend.IsAlive || !await IsServerGrantedAsync(backend.ServerId, ct))
+            var handshakeOutcome = SpaceMcpToolCallReason.BackendUnavailable;
+            if (!_tornDown && backend.IsAlive)
+            {
+                handshakeOutcome = await IsServerGrantedAsync(backend.ServerId, ct)
+                    ? SpaceMcpToolCallReason.Completed
+                    : SpaceMcpToolCallReason.GrantUnavailable;
+            }
+            if (handshakeOutcome != SpaceMcpToolCallReason.Completed)
             {
                 if (!backend.IsAlive)
                     logger.LogInformation(
@@ -521,12 +539,13 @@ public sealed partial class SpaceMcpAggregatorGrain(
                         "Space-MCP: failed to terminate backend relay session after handshake serverId={ServerId}",
                         server.Id.Value);
                 }
-                return;
+                return handshakeOutcome;
             }
             _backendsBySlug[slug] = backend;
             _content.SetServer(server.Id.Value, slug, backend.Resources, backend.ResourceTemplates, backend.Prompts);
             _catalog.SetGranted(server.Id.Value, slug, server.DisplayName, tools);
             StartRestoreSubscriptions(backend);
+            return SpaceMcpToolCallReason.Completed;
         }
         catch (Exception ex)
         {
@@ -563,6 +582,7 @@ public sealed partial class SpaceMcpAggregatorGrain(
                     "Space-MCP: failed to terminate hung/handshake-failed backend relay session serverId={ServerId}",
                     server.Id.Value);
             }
+            return SpaceMcpToolCallReason.BackendUnavailable;
         }
     }
 
@@ -824,7 +844,7 @@ public sealed partial class SpaceMcpAggregatorGrain(
                 // Task 6: awaiting a slow backend here never blocks another concurrent call on this
                 // SAME session (e.g. another tools/call, or OnDeliveryAsync demuxing a DIFFERENT
                 // backend's frame) — the grain is [Reentrant].
-                "tools/call" => await HandleToolCallAsync(msg),
+                "tools/call" => (await HandleToolCallAsync(msg, attributeTool: false)).Response,
                 "ping" => JsonRpcMessage.Result(msg.Id, "{}"),
                 "resources/list" => JsonRpcMessage.Result(msg.Id, _content.ResourcesListJson()),
                 "resources/templates/list" => JsonRpcMessage.Result(msg.Id, _content.ResourceTemplatesListJson()),
@@ -847,24 +867,61 @@ public sealed partial class SpaceMcpAggregatorGrain(
         }
     }
 
-    private async Task<string> HandleToolCallAsync(JsonRpcMessage msg)
+    public async Task<SpaceMcpToolCallResult> DispatchToolCallAsync(string jsonRpc)
     {
-        // SF-3: defensive extraction — msg.Params["name"] could be a non-string JSON value from
-        // a malformed/malicious client payload (e.g. {"name":123}); GetValue<string>() throws
-        // InvalidOperationException in that case. Guard with `as JsonValue` + TryGetValue rather
-        // than trusting the shape.
-        var name = msg.Params?["name"] is JsonValue nameValue && nameValue.TryGetValue<string>(out var n)
-            ? n
-            : null;
-        if (string.IsNullOrEmpty(name))
-            return JsonRpcMessage.Error(msg.Id, -32602, "missing tool name");
+        JsonRpcMessage msg;
+        try
+        {
+            msg = JsonRpcMessage.Parse(jsonRpc);
+        }
+        catch
+        {
+            return new(JsonRpcMessage.Error(null, -32700, "Parse error."), SpaceMcpToolCallReason.InvalidRequest);
+        }
 
-        if (!_catalog.TryResolve(name, out var route) || route is null)
-            return JsonRpcMessage.Error(msg.Id, -32601, $"unknown tool: {name}");
+        if (msg.Id is null || msg.IsResponse)
+            return new(null, SpaceMcpToolCallReason.InvalidRequest);
+        if (_tornDown || !_initialized)
+            return new(JsonRpcMessage.Error(msg.Id, -32002, "not initialized"), SpaceMcpToolCallReason.NotInitialized);
+        if (msg.Method != "tools/call")
+            return new(JsonRpcMessage.Error(msg.Id, -32601, "Method not found."), SpaceMcpToolCallReason.InvalidRequest);
 
-        return route.Kind == RouteKind.Tool
-            ? await HandleToolRouteAsync(msg, route)
-            : await HandleRequestAccessRouteAsync(msg, route);
+        return await HandleToolCallAsync(msg, attributeTool: true);
+    }
+
+    private async Task<SpaceMcpToolCallResult> HandleToolCallAsync(JsonRpcMessage msg, bool attributeTool)
+    {
+        ToolRoute? route = null;
+        string? toolId = null;
+        try
+        {
+            // TryGetValue handles a non-string name. The shared error boundary also covers
+            // duplicate properties, which JsonObject can reject when first indexed.
+            var name = msg.Params?["name"] is JsonValue nameValue && nameValue.TryGetValue<string>(out var n)
+                ? n
+                : null;
+            if (string.IsNullOrEmpty(name))
+                return new(JsonRpcMessage.Error(msg.Id, -32602, "missing tool name"), SpaceMcpToolCallReason.InvalidRequest);
+
+            if (!_catalog.TryResolve(name, out route) || route is null)
+                return new(JsonRpcMessage.Error(msg.Id, -32601, $"unknown tool: {name}"), SpaceMcpToolCallReason.UnresolvedTool);
+
+            // A registered name is metadata supplied by the publisher. Keep its raw value out of telemetry.
+            toolId = attributeTool && route.OriginalName is { } originalName
+                ? Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(originalName)))
+                : null;
+
+            var (response, reason) = route.Kind == RouteKind.Tool
+                ? await HandleToolRouteAsync(msg, route)
+                : await HandleRequestAccessRouteAsync(msg, route);
+            return new(response, reason, route.ServerId, toolId);
+        }
+        catch (Exception)
+        {
+            logger.LogWarning("Space-MCP: tools/call failed unexpectedly serverId={ServerId}", route?.ServerId);
+            return new(JsonRpcMessage.Error(msg.Id, -32603, "internal error"),
+                SpaceMcpToolCallReason.InternalError, route?.ServerId, toolId);
+        }
     }
 
     /// <summary>Routes a tools/call to the backend owning <paramref name="route"/>'s server and
@@ -873,16 +930,17 @@ public sealed partial class SpaceMcpAggregatorGrain(
     /// leaks to the client. Port of BackendSessionManager.CallAsync's shape
     /// (apps/Korat.Cli/Mcp/Aggregation/BackendSessionManager.cs:412) + AggregatorMcpServer's
     /// HandleRealToolAsync reframing (apps/Korat.Cli/Mcp/Aggregation/AggregatorMcpServer.cs:173).</summary>
-    private async Task<string> HandleToolRouteAsync(JsonRpcMessage msg, ToolRoute route)
+    private async Task<(string Response, SpaceMcpToolCallReason Reason)> HandleToolRouteAsync(
+        JsonRpcMessage msg, ToolRoute route)
     {
         if (route.ServerId is null || route.OriginalName is null)
-            return JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable.");
+            return (JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable."), SpaceMcpToolCallReason.BackendUnavailable);
 
         // Validate this route's current grant even while its backend is live. If the relay is
         // down, enter shared admission (including APNs wake) without scanning unrelated servers.
-        var backend = await OpenBackendForToolCallAsync(route.ServerId);
+        var (backend, openFailure) = await OpenBackendForToolCallAsync(route.ServerId);
         if (backend is null)
-            return JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable.");
+            return (JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable."), openFailure);
 
         // DeepClone: msg.Params["arguments"] already has a parent (msg's own JSON tree) —
         // System.Text.Json.Nodes throws "The node already has a parent" if a node already
@@ -896,19 +954,18 @@ public sealed partial class SpaceMcpAggregatorGrain(
             backendResp = await backend.SendRequestAsync(
                 "tools/call", @params, CancellationToken.None, SpaceBackendSession.ToolCallTimeout);
         }
-        catch (BackendRequestNotDeliveredException ex)
+        catch (BackendRequestNotDeliveredException)
         {
             // ForwardFrameAsync proved the frame never reached the publisher, so retrying after a
             // fresh admission cannot duplicate a side effect. Timeouts and close-after-delivery
             // failures are deliberately not retried: the backend may already have executed them.
-            logger.LogInformation(ex,
-                "Space-MCP: tools/call frame not delivered; reopening serverId={ServerId} tool={Tool}",
-                route.ServerId, route.OriginalName);
+            logger.LogInformation("Space-MCP: tools/call frame not delivered; reopening serverId={ServerId}",
+                route.ServerId);
             EvictDeadBackendLocal(backend);
 
-            backend = await OpenBackendForToolCallAsync(route.ServerId);
+            (backend, openFailure) = await OpenBackendForToolCallAsync(route.ServerId);
             if (backend is null)
-                return JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable.");
+                return (JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable."), openFailure);
 
             try
             {
@@ -919,25 +976,29 @@ public sealed partial class SpaceMcpAggregatorGrain(
                 backendResp = await backend.SendRequestAsync(
                     "tools/call", retryParams, CancellationToken.None, SpaceBackendSession.ToolCallTimeout);
             }
-            catch (Exception retryEx)
+            catch (Exception)
             {
-                logger.LogWarning(retryEx,
-                    "Space-MCP: tools/call failed after reopen serverId={ServerId} tool={Tool}",
-                    route.ServerId, route.OriginalName);
-                return JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable.");
+                logger.LogWarning("Space-MCP: tools/call failed after reopening serverId={ServerId}", route.ServerId);
+                return (JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable."), SpaceMcpToolCallReason.BackendUnavailable);
             }
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            logger.LogWarning(ex,
-                "Space-MCP: tools/call failed serverId={ServerId} tool={Tool}",
-                route.ServerId, route.OriginalName);
-            return JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable.");
+            logger.LogWarning("Space-MCP: tools/call backend request failed serverId={ServerId}", route.ServerId);
+            return (JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable."), SpaceMcpToolCallReason.BackendUnavailable);
         }
 
-        if (_tornDown || !backend.IsAlive || !await IsServerGrantedAsync(route.ServerId, CancellationToken.None))
-            return JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable.");
+        if (_tornDown || !backend.IsAlive)
+            return (JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable."), SpaceMcpToolCallReason.BackendUnavailable);
+        if (!await IsServerGrantedAsync(route.ServerId, CancellationToken.None))
+            return (JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable."), SpaceMcpToolCallReason.GrantUnavailable);
 
+        return ReframeToolResponse(msg, route.ServerId, backendResp);
+    }
+
+    internal static (string Response, SpaceMcpToolCallReason Reason) ReframeToolResponse(
+        JsonRpcMessage msg, string serverId, JsonRpcMessage backendResp)
+    {
         JsonObject backendJson;
         try
         {
@@ -945,7 +1006,8 @@ public sealed partial class SpaceMcpAggregatorGrain(
         }
         catch
         {
-            return JsonRpcMessage.Error(msg.Id, -32603, "malformed backend response");
+            return (JsonRpcMessage.Error(msg.Id, -32603, "malformed backend response"),
+                SpaceMcpToolCallReason.MalformedBackendResponse);
         }
 
         if (backendJson["error"] is JsonObject err)
@@ -955,13 +1017,29 @@ public sealed partial class SpaceMcpAggregatorGrain(
             // throws in that case. Guard with `as JsonValue` + TryGetValue defaulting to -32603.
             var code = err["code"] is JsonValue codeValue && codeValue.TryGetValue<int>(out var c) ? c : -32603;
             var message = err["message"]?.GetValue<string>() ?? "backend error";
-            return JsonRpcMessage.Error(msg.Id, code, message, err["data"]);
+            return (JsonRpcMessage.Error(msg.Id, code, message, err["data"]), SpaceMcpToolCallReason.BackendError);
         }
 
         if (backendJson["result"] is JsonObject result)
-            return JsonRpcMessage.Result(msg.Id, McpContentCatalog.RewriteResult(route.ServerId, result).ToJsonString());
+        {
+            var response = JsonRpcMessage.Result(msg.Id, McpContentCatalog.RewriteResult(serverId, result).ToJsonString());
 
-        return JsonRpcMessage.Error(msg.Id, -32603, "malformed backend response");
+            // The response is preserved for MCP clients. Classify its envelope for telemetry
+            // without validating tool-specific output schemas or inspecting content values.
+            var hasToolError = false;
+            if (result["content"] is not JsonArray content
+                || content.Any(block => block is not JsonObject item || string.IsNullOrEmpty(StringValue(item["type"])))
+                || (result.TryGetPropertyValue("isError", out var flag)
+                    && (flag is not JsonValue value || !value.TryGetValue(out hasToolError))))
+            {
+                return (response, SpaceMcpToolCallReason.MalformedBackendResponse);
+            }
+
+            return (response, hasToolError ? SpaceMcpToolCallReason.BackendError : SpaceMcpToolCallReason.Completed);
+        }
+
+        return (JsonRpcMessage.Error(msg.Id, -32603, "malformed backend response"),
+            SpaceMcpToolCallReason.MalformedBackendResponse);
     }
 
     /// <summary>
@@ -969,10 +1047,11 @@ public sealed partial class SpaceMcpAggregatorGrain(
     /// then lazily opens its backend. Shared admission repeats grant,
     /// server-assertion, and node-status checks after any wake wait.
     /// </summary>
-    private async Task<SpaceBackendSession?> OpenBackendForToolCallAsync(string serverId)
+    private async Task<(SpaceBackendSession? Backend, SpaceMcpToolCallReason Failure)> OpenBackendForToolCallAsync(
+        string serverId)
     {
         if (_tornDown)
-            return null;
+            return (null, SpaceMcpToolCallReason.NotInitialized);
 
         try
         {
@@ -980,7 +1059,7 @@ public sealed partial class SpaceMcpAggregatorGrain(
             var server = await GetGrantedServerAsync(serverId, cts.Token);
 
             if (_tornDown)
-                return null;
+                return (null, SpaceMcpToolCallReason.NotInitialized);
 
             if (server is null)
             {
@@ -995,29 +1074,28 @@ public sealed partial class SpaceMcpAggregatorGrain(
                     unauthorized.OnClosed("no longer granted");
                     EvictDeadBackendLocal(unauthorized);
                 }
-                return null;
+                return (null, SpaceMcpToolCallReason.GrantUnavailable);
             }
 
             var existing = FindLiveBackend(serverId);
             if (existing is not null)
-                return existing;
+                return (existing, default);
 
             var ctx = new SpaceMcpSessionContext(_consumerIdentity, _spaceId, _owner);
             var descriptor = new BackendServer(server.Id, server.DisplayName, server.IsAsserted, Granted: true);
-            var backend = await EnsureBackendOpenAsync(descriptor, ctx, cts.Token);
+            var (backend, reason) = await EnsureBackendOpenAsync(descriptor, ctx, cts.Token);
             if (backend is not null
                 && !string.Equals(_catalog.ToolsListJson(), _announcedToolsListJson, StringComparison.Ordinal))
             {
                 BumpListChanged();
             }
             AnnounceContentChanges();
-            return backend;
+            return (backend, reason);
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            logger.LogWarning(ex,
-                "Space-MCP: lazy backend discovery failed serverId={ServerId}", serverId);
-            return null;
+            logger.LogWarning("Space-MCP: lazy backend discovery failed serverId={ServerId}", serverId);
+            return (null, SpaceMcpToolCallReason.BackendUnavailable);
         }
     }
 
@@ -1027,20 +1105,23 @@ public sealed partial class SpaceMcpAggregatorGrain(
     /// (taken at InitializeAsync/the periodic re-discovery, Task 8) and an owner approving the
     /// SAME server in between. Caught here and turned into a normal tool-result telling the
     /// caller access is already granted, never a raw 500-shaped JSON-RPC error.</summary>
-    private async Task<string> HandleRequestAccessRouteAsync(JsonRpcMessage msg, ToolRoute route)
+    private async Task<(string Response, SpaceMcpToolCallReason Reason)> HandleRequestAccessRouteAsync(
+        JsonRpcMessage msg, ToolRoute route)
     {
         var serverId = new McpServerId(route.ServerId!);
         try
         {
             var accessRequest = await clusterClient.GetGrain<ISpaceGrain>(_spaceId.Value)
                 .CreateAccessRequestAsync(_consumerIdentity, serverId, SessionAdmission.AggregatorSentinelNodeId);
-            return ToolTextResult(msg.Id,
-                $"Access request created ({accessRequest.Id.Value}); the Space owner must approve it.");
+            return (ToolTextResult(msg.Id,
+                $"Access request created ({accessRequest.Id.Value}); the Space owner must approve it."),
+                SpaceMcpToolCallReason.AccessRequested);
         }
         catch (KoratDomainException ex) when (ex.Code == KoratErrorCode.AccessDenied)
         {
-            return ToolTextResult(msg.Id,
-                $"Access to '{route.Slug}' is already granted; its tools should appear on the next tools/list.");
+            return (ToolTextResult(msg.Id,
+                $"Access to '{route.Slug}' is already granted; its tools should appear on the next tools/list."),
+                SpaceMcpToolCallReason.AlreadyGranted);
         }
     }
 

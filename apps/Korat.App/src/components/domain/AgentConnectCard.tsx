@@ -26,8 +26,7 @@ export function AgentConnectCard({ endpoint }: { endpoint: string }) {
           <CardTitle>Connect an MCP client to this Space</CardTitle>
         </div>
         <CardDescription>
-          Point any MCP client at your whole Space. Every permitted server shows up behind one
-          endpoint — new servers and approvals appear automatically, no reconfig.
+          Use one URL for the servers approved for your client in this Space.
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-2">
@@ -44,7 +43,7 @@ export function AgentConnectCard({ endpoint }: { endpoint: string }) {
             to="/servers/how_to_connect"
             className="text-xs text-muted-foreground hover:text-foreground transition-colors"
           >
-            Details →
+            Setup details for Codex and other clients →
           </Link>
         </div>
       </CardContent>
