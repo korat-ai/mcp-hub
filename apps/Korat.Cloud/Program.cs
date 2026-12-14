@@ -30,9 +30,6 @@ using Orleans.Serialization;
 using NATS.Client.Core;
 using Korat.Cloud.Observability;
 using Korat.Cloud.Push;
-using OpenTelemetry.Metrics;
-using OpenTelemetry.Resources;
-using OpenTelemetry.Trace;
 
 var builder = WebApplication.CreateBuilder(args);
 var isTesting = builder.Environment.IsEnvironment("Testing");
@@ -151,24 +148,7 @@ builder.Services.AddSingleton<ISessionRouteResolver, OrleansSessionRouteResolver
 builder.Services.AddSingleton<IMcpToolCallSink, OpenTelemetryToolCallSink>();
 builder.Services.AddSingleton<McpToolCallInspector>();
 
-// OpenTelemetry — emit MCP tool-call metadata (which tool of which MCP server was called).
-// Send-only: the OTLP exporter is wired only when OTEL_EXPORTER_OTLP_ENDPOINT is set, so the
-// app runs fine with no collector. Instrumentation always emits (cheap no-op when unobserved).
-var otlpEndpoint = builder.Configuration["OTEL_EXPORTER_OTLP_ENDPOINT"]
-    ?? Environment.GetEnvironmentVariable("OTEL_EXPORTER_OTLP_ENDPOINT");
-var hasOtlp = !string.IsNullOrWhiteSpace(otlpEndpoint);
-builder.Services.AddOpenTelemetry()
-    .ConfigureResource(r => r.AddService("korat-cloud"))
-    .WithTracing(t =>
-    {
-        t.AddSource(KoratTelemetry.SourceName);
-        if (hasOtlp) t.AddOtlpExporter();
-    })
-    .WithMetrics(m =>
-    {
-        m.AddMeter(KoratTelemetry.SourceName);
-        if (hasOtlp) m.AddOtlpExporter();
-    });
+SpaceMcpTelemetry.AddCloudTelemetry(builder.Services, builder.Configuration);
 
 // 006-cli-stdio-bridge: gRPC requires HTTP/2. By default Kestrel only negotiates
 // HTTP/2 over TLS — over plain http it advertises HTTP/1.1 and rejects gRPC

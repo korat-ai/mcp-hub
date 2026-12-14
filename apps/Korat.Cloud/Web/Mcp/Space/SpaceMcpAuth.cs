@@ -18,7 +18,10 @@ namespace Korat.Cloud.Web.Mcp.Space;
 /// credential kind (inc-1 scoped token: cliTokenId × Space; OAuth: client_id × owner × Space)
 /// — so the dispatcher/grain layer never branches on how the caller authenticated (SF-4).
 /// </summary>
-public sealed record SpaceMcpPrincipal(UserId Owner, SpaceId SpaceId, ConsumerId ConsumerIdentity);
+public sealed record SpaceMcpPrincipal(UserId Owner, SpaceId SpaceId, ConsumerId ConsumerIdentity)
+{
+    internal string? ApplicationId { get; init; }
+}
 
 /// <summary>
 /// OAuth-only authentication for both MCP addresses. The token audience must be
@@ -156,7 +159,10 @@ public static class SpaceMcpAuth
         }
 
         return new SpaceMcpPrincipal(
-            owner, spaceId.Value, SpaceMcpConsumerIdentity.DeriveOAuth(clientId, owner, spaceId.Value));
+            owner, spaceId.Value, SpaceMcpConsumerIdentity.DeriveOAuth(clientId, owner, spaceId.Value))
+        {
+            ApplicationId = clientId,
+        };
     }
 
     /// <summary>

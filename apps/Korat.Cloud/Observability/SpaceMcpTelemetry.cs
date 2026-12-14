@@ -1,0 +1,110 @@
+using System.Diagnostics;
+using System.Diagnostics.Metrics;
+using Korat.Cloud.Mcp.Space;
+using Korat.Cloud.Web.Mcp.Space;
+using OpenTelemetry.Metrics;
+using OpenTelemetry.Resources;
+using OpenTelemetry.Trace;
+
+namespace Korat.Cloud.Observability;
+
+/// <summary>Opt-in operational signals for authenticated Space-MCP tool requests.</summary>
+public sealed class SpaceMcpTelemetry(bool enabled)
+{
+    internal const string ExportToolOutcomesKey = "Korat:Cloud:SpaceMcp:ExportToolOutcomes";
+    internal const string SourceName = "Korat.Cloud.SpaceMcp";
+    internal const string CallSpanName = "korat.space_mcp.tool.call";
+    internal const string CallsName = "korat.space_mcp.tool.calls";
+    internal const string DurationName = "korat.space_mcp.tool.duration";
+    internal const string OutcomeKey = "korat.outcome";
+    internal const string ReasonKey = "korat.reason";
+
+    private const string Unknown = "unknown";
+    private static readonly ActivitySource Source = new(SourceName);
+    private static readonly Meter Meter = new(SourceName);
+    private static readonly Counter<long> Calls =
+        Meter.CreateCounter<long>(CallsName, "{call}", "Authenticated Space-MCP tool calls.");
+    private static readonly Histogram<double> Duration =
+        Meter.CreateHistogram<double>(DurationName, "s", "Space-MCP tool call handling time after authentication and parsing.");
+
+    internal bool Enabled { get; } = enabled;
+
+    internal static void AddCloudTelemetry(IServiceCollection services, IConfiguration configuration)
+    {
+        var hasCollector = !string.IsNullOrWhiteSpace(configuration["OTEL_EXPORTER_OTLP_ENDPOINT"]);
+        var exportToolOutcomes = hasCollector
+            && bool.TryParse(configuration[ExportToolOutcomesKey], out var requested) && requested;
+        services.AddSingleton(new SpaceMcpTelemetry(exportToolOutcomes));
+        if (!hasCollector)
+            return;
+
+        services.AddOpenTelemetry()
+            .ConfigureResource(resource => resource.AddService("korat-cloud"))
+            .WithTracing(tracing =>
+            {
+                tracing.AddSource(KoratTelemetry.SourceName).AddOtlpExporter();
+                if (exportToolOutcomes)
+                    tracing.AddSource(SourceName);
+            })
+            .WithMetrics(metrics =>
+            {
+                metrics.AddMeter(KoratTelemetry.SourceName).AddOtlpExporter();
+                if (exportToolOutcomes)
+                    metrics.AddMeter(SourceName);
+            });
+    }
+
+    internal void Record(SpaceMcpPrincipal principal, SpaceMcpToolCallReason reason, long started,
+        string? serverId = null, string? toolId = null)
+    {
+        if (!Enabled)
+            return;
+
+        var (outcome, reasonName) = Classify(reason);
+        var elapsed = Stopwatch.GetElapsedTime(started);
+        try
+        {
+            var outcomeTag = new KeyValuePair<string, object?>(OutcomeKey, outcome);
+            Calls.Add(1, outcomeTag);
+            Duration.Record(elapsed.TotalSeconds, outcomeTag);
+            var tags = new ActivityTagsCollection
+            {
+                { OutcomeKey, outcome },
+                { ReasonKey, reasonName },
+                { "korat.space.id", principal.SpaceId.Value },
+                { "korat.caller.user.id", principal.Owner.Value.ToString("D") },
+                { "korat.caller.consumer.id", principal.ConsumerIdentity.Value },
+                { "korat.application.id", principal.ApplicationId ?? Unknown },
+                { "korat.upstream.identity", Unknown },
+                { "mcp.server.id", serverId ?? Unknown },
+                { "mcp.tool.id", toolId ?? Unknown },
+            };
+            using var activity = Source.StartActivity(CallSpanName, ActivityKind.Internal,
+                Activity.Current?.Context ?? default, tags, startTime: DateTimeOffset.UtcNow - elapsed);
+            if (outcome == "failed")
+                activity?.SetStatus(ActivityStatusCode.Error);
+        }
+        catch (Exception)
+        {
+            // A listener or exporter failure must never change the outcome returned by MCP.
+        }
+    }
+
+    private static (string Outcome, string Reason) Classify(SpaceMcpToolCallReason reason) =>
+        reason switch
+        {
+            SpaceMcpToolCallReason.Completed => ("succeeded", "completed"),
+            SpaceMcpToolCallReason.AccessRequested => ("succeeded", "access_requested"),
+            SpaceMcpToolCallReason.AlreadyGranted => ("succeeded", "already_granted"),
+            SpaceMcpToolCallReason.SessionRequired => ("denied", "session_required"),
+            SpaceMcpToolCallReason.SessionMismatch => ("denied", "session_mismatch"),
+            SpaceMcpToolCallReason.NotInitialized => ("denied", "not_initialized"),
+            SpaceMcpToolCallReason.UnresolvedTool => ("denied", "unresolved_tool"),
+            SpaceMcpToolCallReason.GrantUnavailable => ("denied", "grant_unavailable"),
+            SpaceMcpToolCallReason.InvalidRequest => ("failed", "invalid_request"),
+            SpaceMcpToolCallReason.BackendUnavailable => ("failed", "backend_unavailable"),
+            SpaceMcpToolCallReason.BackendError => ("failed", "backend_error"),
+            SpaceMcpToolCallReason.MalformedBackendResponse => ("failed", "malformed_backend_response"),
+            _ => ("failed", "internal_error"),
+        };
+}

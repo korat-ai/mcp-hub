@@ -1,0 +1,61 @@
+# Space-MCP operational telemetry
+
+Korat Cloud exports OpenTelemetry traces and metrics to a customer-managed OTLP collector when `OTEL_EXPORTER_OTLP_ENDPOINT` is set. Enable the Space-MCP completion signal with `Korat__Cloud__SpaceMcp__ExportToolOutcomes=true` on Cloud. The standard dispatch path applies when the flag is off or the collector endpoint is unset. A collector endpoint alone enables the legacy relay signals.
+
+Use the collector endpoint and protocol configured for your deployment. For example, an internal collector with an OTLP/gRPC receiver can be configured as follows.
+
+```sh
+OTEL_EXPORTER_OTLP_ENDPOINT=https://otel-collector.example.invalid:4317
+OTEL_EXPORTER_OTLP_PROTOCOL=grpc
+Korat__Cloud__SpaceMcp__ExportToolOutcomes=true
+```
+
+Supply any required collector credentials through deployment secrets using the exporter's `OTEL_EXPORTER_OTLP_HEADERS` setting. Restart Cloud to apply exporter changes. In a multi-silo deployment, update every silo to the release supporting the additive internal tool outcome RPC before enabling the flag. Before rolling back to an older release, disable the flag on all instances and restart or drain the instances using it. An older silo cannot handle the new RPC. The gateway will return a dispatch failure for a call sent to an older silo. It does not retry that call on the legacy RPC. Both public MCP addresses use the same rollout flag.
+
+## From health to a call
+
+1. Use deployment health checks to establish availability. Inspect the tool call count and duration by outcome to narrow the failure window.
+2. Search the trace store for service `korat-cloud` and span `korat.space_mcp.tool.call` in that window. Filter by outcome and reason, then inspect the span attributes for the authenticated caller and resolved target. Use the trace ID to correlate with any logs that carry the same trace ID.
+3. For alerting, apply the existing metrics stack's thresholds for failure rate or tail latency. Counts and the duration histogram cover the observed outcome even if the corresponding trace was sampled out. Configure application and collector sampling for the degree of per-call attribution you need.
+
+| Metric | Instrument | Dimensions |
+| --- | --- | --- |
+| `korat.space_mcp.tool.calls` | Counter of observed calls | `korat.outcome` |
+| `korat.space_mcp.tool.duration` | Histogram in seconds, from session gating to the server handling result | `korat.outcome` |
+| `korat.mcp.tool_calls` | Legacy relay frame observation counter | None |
+
+The outcome labels are `succeeded`, `denied`, and `failed`. The legacy relay count has no outcome and may include the same logical call or a delivery retry. Queries on its former Space, server, or tool labels should use the Space-MCP traces for attribution.
+
+The structured completion span has the following attributes.
+
+| Attribute | Meaning |
+| --- | --- |
+| `korat.outcome`, `korat.reason` | Bounded classification shown below |
+| `korat.space.id` | Space from the authenticated request |
+| `korat.caller.user.id` | Authenticated OAuth user ID. The current Space-MCP route checks that this user owns the Space. |
+| `korat.caller.consumer.id` | Durable authorization identity derived from the OAuth client, user and Space |
+| `korat.application.id` | Validated OAuth registration ID or `unknown`. A registration can represent a shared client, and the ID does not establish the application product or instance. |
+| `korat.upstream.identity` | `unknown` until a trusted source can establish an effective upstream identity |
+| `mcp.server.id` | Server ID from the resolved catalog route or `unknown` |
+| `mcp.tool.id` | Lowercase SHA-256 of the UTF-8 registered tool name, scoped by server ID, or `unknown`. This is a correlation value and can be matched against a known catalog. |
+
+| Outcome | Reasons |
+| --- | --- |
+| `succeeded` | `completed`, `access_requested`, `already_granted` |
+| `denied` | `session_required`, `session_mismatch`, `not_initialized`, `unresolved_tool`, `grant_unavailable` |
+| `failed` | `invalid_request`, `backend_unavailable`, `backend_error`, `malformed_backend_response`, `internal_error` |
+
+Unresolved tools include unknown names and names hidden by the caller's catalog. A resolved route produces `grant_unavailable` when its authorization check cannot confirm publication, a grant and its approved definition. The backend's JSON-RPC error and an MCP result with `isError: true` both produce `backend_error`. Request-access tools have separate success reasons because they do not invoke an upstream tool.
+
+Keep completion spans and their identifiers in a restricted trace or log destination with customer-defined retention. The signal omits raw session IDs, credentials, arbitrary request IDs, raw tool names, arguments, results and exception text. Legacy relay spans remain a separate signal with Space ID, server ID and relay direction.
+
+## Collector and log integration
+
+- **Prometheus.** Configure the collector's OTLP receiver and Prometheus exporter, then scrape the exporter's endpoint with Prometheus. Use the exported instrument names shown by your collector. The exporter can translate dots, counter suffixes, and units according to its naming configuration. Aggregate replicas by `korat_outcome` for the Space-MCP instruments. [Prometheus exporter configuration](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/main/exporter/prometheusexporter)
+- **Grafana.** Query the Prometheus data source for dashboards or alerts and send the trace pipeline to Tempo with an OTLP exporter. Use Grafana Explore to inspect the completion span and, where available, follow trace-to-logs links. [Grafana telemetry pipelines](https://grafana.com/docs/grafana-cloud/send-data/alloy/collect/opentelemetry-to-lgtm-stack/), [Tempo trace-to-logs configuration](https://grafana.com/docs/grafana/latest/datasources/tempo/configure-tempo-data-source/configure-trace-to-logs/)
+- **Azure Monitor.** Forward the collector's metrics and traces using Azure Monitor's OTLP ingestion instructions for a configured Application Insights resource and managed workspace. Map the workspace and region in the collector, then query metrics in the Azure Monitor workspace and find individual spans in Application Insights. [Azure Monitor OTLP ingestion](https://learn.microsoft.com/azure/azure-monitor/containers/opentelemetry-protocol-ingestion)
+- **Log integration.** The completion record is an OTLP span. To centralize this record in a log store, configure collector-side span-to-log conversion with a filter for `korat.space_mcp.tool.call`, a field allowlist matching the table above, and the trace ID retained as a structured field. For Grafana Alloy, use its span logging connector and Loki trace correlation. Keep user, Space, app, server, tool and trace IDs out of log index labels. Application stdout and error tracking have their own configuration. [Grafana Alloy span logging](https://grafana.com/docs/tempo/latest/set-up-for-tracing/instrument-send/set-up-collector/grafana-alloy/automatic-logging/)
+
+## Coverage
+
+The completion signal covers authenticated, successfully parsed Space-MCP `tools/call` requests that pass the transport header checks. It includes missing or mismatched sessions, route and grant outcomes, backend outcomes, and failures retrieving the binding or dispatching. Duration ends before the HTTP response write. The signal does not classify rate limiting, authentication or transport rejection before body parsing, malformed request bodies, JSON-RPC notifications, discovery, prompts, resources, or direct CLI relay calls. It describes the result returned by the Space boundary and cannot prove whether an upstream operation ran after a timeout.

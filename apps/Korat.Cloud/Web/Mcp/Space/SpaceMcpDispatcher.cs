@@ -1,6 +1,8 @@
+using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using Korat.Cloud.Mcp.Space;
+using Korat.Cloud.Observability;
 using Korat.Cloud.Web.Auth.Options;
 using Korat.Cloud.Web.Auth.Services;
 using Korat.Cloud.Web.Spaces;
@@ -79,7 +81,8 @@ public sealed class SpaceMcpDispatcher(
     SpaceMcpOptions options,
     IOptions<CliOptions> cliOptions,
     OpenIddictValidationService oauthValidation,
-    ILogger<SpaceMcpDispatcher> logger)
+    ILogger<SpaceMcpDispatcher> logger,
+    SpaceMcpTelemetry telemetry)
 {
     /// <summary>MCP protocol versions accepted on the <c>MCP-Protocol-Version</c> header (Global
     /// Constraint "MCP transport"). Independent of <see cref="SpaceMcpAggregatorGrain"/>'s OWN
@@ -167,6 +170,16 @@ public sealed class SpaceMcpDispatcher(
             return;
         }
 
+        await HandleSessionPostAsync(ctx, principal, msg, bodyText, ct);
+    }
+
+    internal async Task HandleSessionPostAsync(
+        HttpContext ctx, SpaceMcpPrincipal principal, JsonRpcMessage msg, string bodyText, CancellationToken ct)
+    {
+        var isToolCall = msg.Method == "tools/call" && msg.IsRequest;
+        var trackCall = telemetry.Enabled && isToolCall;
+        var started = trackCall ? Stopwatch.GetTimestamp() : 0;
+
         // Every non-initialize POST requires an existing session — SF-5: the session id alone is
         // never trusted, so every one of these calls re-derives consumerIdentity from THIS
         // request's own bearer (already done in AuthenticateAndGateAsync above) and re-checks the
@@ -175,27 +188,57 @@ public sealed class SpaceMcpDispatcher(
         if (string.IsNullOrEmpty(sessionHeader))
         {
             ctx.Response.StatusCode = StatusCodes.Status400BadRequest;
+            if (trackCall)
+                telemetry.Record(principal, SpaceMcpToolCallReason.SessionRequired, started);
             return;
         }
 
-        var existingGrain = clusterClient.GetGrain<ISpaceMcpAggregatorGrain>(sessionHeader);
-        var binding = await existingGrain.GetBindingAsync();
-        if (!BindingMatches(binding, consumerIdentity, principal.SpaceId))
+        ISpaceMcpAggregatorGrain existingGrain;
+        SpaceMcpBinding? binding;
+        try
+        {
+            existingGrain = clusterClient.GetGrain<ISpaceMcpAggregatorGrain>(sessionHeader);
+            binding = await existingGrain.GetBindingAsync();
+        }
+        catch (Exception) when (trackCall)
+        {
+            telemetry.Record(principal, SpaceMcpToolCallReason.InternalError, started);
+            throw;
+        }
+
+        if (!BindingMatches(binding, principal.ConsumerIdentity, principal.SpaceId))
         {
             // Unknown, expired, terminated, or bound to a DIFFERENT (consumerIdentity, SpaceId) —
             // all indistinguishable from the caller's point of view, all 404 (SF-5).
             ctx.Response.StatusCode = StatusCodes.Status404NotFound;
+            if (trackCall)
+                telemetry.Record(principal, SpaceMcpToolCallReason.SessionMismatch, started);
             return;
         }
 
         string? result;
         try
         {
-            result = await existingGrain.DispatchAsync(bodyText);
+            if (trackCall)
+            {
+                var call = await existingGrain.DispatchToolCallAsync(bodyText);
+                telemetry.Record(principal, call.Reason, started, call.ServerId, call.ToolId);
+                result = call.Response;
+            }
+            else
+            {
+                result = await existingGrain.DispatchAsync(bodyText);
+            }
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "Space-MCP: DispatchAsync failed unexpectedly sessionId={SessionId}", sessionHeader);
+            if (trackCall)
+                telemetry.Record(principal, SpaceMcpToolCallReason.InternalError, started);
+
+            if (isToolCall)
+                logger.LogError("Space-MCP: tool dispatch failed unexpectedly spaceId={SpaceId}", principal.SpaceId.Value);
+            else
+                logger.LogError(ex, "Space-MCP: DispatchAsync failed unexpectedly sessionId={SessionId}", sessionHeader);
             ctx.Response.StatusCode = StatusCodes.Status500InternalServerError;
             return;
         }
