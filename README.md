@@ -1,5 +1,7 @@
 # Korat MCP Hub
 
+**User guides** · [English](docs/getting-started-user.en.md) · [Русский](docs/getting-started-user.ru.md) · [Español](docs/getting-started-user.es.md)
+
 Korat is a private trust and relay layer for MCP. It lets an MCP client use
 approved MCP servers from another runtime without exposing those servers to the
 public internet or configuring a general-purpose VPN.
@@ -21,6 +23,8 @@ showing real availability, and inspecting relay activity.
 - Publishes local stdio MCP servers from an always-on publisher runtime.
 - Registers cloud-reachable HTTP MCP servers that do not need a publisher
   runtime.
+- Lets people search the catalog by service or Space and distinguish their
+  own servers from listings shared by a team. A listing grants no client access.
 - Gives every MCP client a stable consumer identity.
 - Turns an access request into an explicit, revocable permission.
 - Relays MCP traffic and records session metadata and byte counts, not payloads.
