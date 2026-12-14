@@ -83,14 +83,14 @@ public static class MagicLinkEndpoints
             // internally and never stores the raw value — only the SHA-256 hash at rest.
             var rawToken = ctx.Request.Query["token"].ToString();
             if (string.IsNullOrWhiteSpace(rawToken))
-                return Results.Content(BuildExpiredHtml(), "text/html");
+                return ExpiredLink(ctx);
 
             var ip = ctx.Connection.RemoteIpAddress?.ToString();
             var ua = ctx.Request.Headers.UserAgent.ToString();
             var uaHash = string.IsNullOrEmpty(ua) ? null : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(ua)).AsSpan(0, 16));
 
             var consumed = await magicLink.TryConsumeAsync(rawToken, ip, uaHash, ct);
-            if (consumed is null) return Results.Content(BuildExpiredHtml(), "text/html");
+            if (consumed is null) return ExpiredLink(ctx);
 
             // ProviderUserId for magic-link is the SHA256 hash of the consumed email (hex).
             // Simplified from plan's tautological ternary (SHA256 always produces 32 bytes).
@@ -108,15 +108,44 @@ public static class MagicLinkEndpoints
         return app;
     }
 
-    private static string BuildExpiredHtml() => """
-        <!doctype html>
-        <html><head><meta charset="utf-8"><title>Link expired</title></head>
-        <body style="font-family:system-ui,sans-serif;max-width:480px;margin:48px auto;color:#1c1917">
-          <h1 style="font-size:20px">Link expired or already used</h1>
-          <p style="color:#78716c">Magic links expire 1 hour after they're sent and can only be used once.</p>
-          <p><a href="/app/signin" style="display:inline-block;padding:8px 16px;background:#92400e;color:#fff;text-decoration:none;border-radius:6px">Request a new link</a></p>
-        </body></html>
-        """;
+    internal static IResult ExpiredLink(HttpContext ctx)
+    {
+        ctx.Response.Headers.CacheControl = "no-store";
+        return Results.Content(BuildExpiredHtml(ctx.Request), "text/html; charset=utf-8");
+    }
+
+    private static string BuildExpiredHtml(HttpRequest request)
+    {
+        var language = WebLanguage.Resolve(request);
+        var (title, heading, description, action) = language switch
+        {
+            WebLanguage.Russian => (
+                "Ссылка устарела",
+                "Ссылка устарела или уже использована",
+                "Ссылка для входа действует один час с момента отправки. Ею можно воспользоваться только один раз.",
+                "Запросить новую ссылку"),
+            WebLanguage.Spanish => (
+                "El enlace venció",
+                "El enlace venció o ya se usó",
+                "Los enlaces de acceso vencen una hora después de su envío y solo se pueden usar una vez.",
+                "Solicitar un nuevo enlace"),
+            _ => (
+                "Link expired",
+                "Link expired or already used",
+                "Magic links expire 1 hour after they're sent and can only be used once.",
+                "Request a new link"),
+        };
+
+        return $$"""
+            <!doctype html>
+            <html lang="{{language}}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{{title}}</title></head>
+            <body style="font-family:system-ui,sans-serif;max-width:480px;margin:48px auto;padding:0 16px;color:#1c1917">
+              <h1 style="font-size:20px">{{heading}}</h1>
+              <p style="color:#57534e">{{description}}</p>
+              <p><a href="/app/signin" style="display:inline-block;padding:8px 16px;background:#92400e;color:#fff;text-decoration:none;border-radius:6px">{{action}}</a></p>
+            </body></html>
+            """;
+    }
 
     public sealed record MagicLinkRequest(string Email);
 }

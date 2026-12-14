@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Security.Claims;
 using Korat.Cloud.Security.Audit;
@@ -391,62 +392,116 @@ public static class KoratAuthorizeEndpoints
     /// omitting them would make the POST an invalid_request. All interpolated values are
     /// HTML-encoded (client/space names are owner-controlled strings).
     /// </summary>
-    private static string RenderConsentPage(HttpContext ctx, ConsentRequestContext consent, string antiforgeryToken)
+    internal static string RenderConsentPage(HttpContext ctx, ConsentRequestContext consent, string antiforgeryToken)
     {
+        var language = WebLanguage.Resolve(ctx.Request);
+        var copy = ConsentPageCopy.For(language);
         var hiddenFields = string.Join("\n", ctx.Request.Query.Where(p => p.Key is not ("korat_space" or "submit" or "__RequestVerificationToken")).Select(p =>
             $"<input type=\"hidden\" name=\"{WebUtility.HtmlEncode(p.Key)}\" value=\"{WebUtility.HtmlEncode(p.Value.ToString())}\" />"));
+        var token = WebUtility.HtmlEncode(antiforgeryToken);
         var client = WebUtility.HtmlEncode(consent.ClientDisplayName);
-        var space = consent.FixedSpace is { } fixedSpace
-            ? $"<strong>{WebUtility.HtmlEncode(fixedSpace.DisplayName)}</strong>"
-            : "you select below";
+        var clientDisplay = $"<strong><bdi>{client}</bdi></strong>";
+        var resource = $"<code>{WebUtility.HtmlEncode(consent.Resource)}</code>";
+        const string scope = $"""<span class="scope">{KoratOAuthConstants.McpScope}</span>""";
+        var accessRequest = consent.FixedSpace is { } fixedSpace
+            ? string.Format(CultureInfo.InvariantCulture, copy.FixedRequest, clientDisplay,
+                $"<strong><bdi>{WebUtility.HtmlEncode(fixedSpace.DisplayName)}</bdi></strong>", resource, scope)
+            : string.Format(CultureInfo.InvariantCulture, copy.PickerRequest, clientDisplay, resource, scope);
         var picker = consent.FixedSpace is not null ? "" :
-            "<label for=\"korat-space\">Space</label><select id=\"korat-space\" name=\"korat_space\" required>"
-            + (consent.Choices.Count > 1 ? "<option value=\"\" selected disabled>Select a Space</option>" : "")
+            $"<label for=\"korat-space\">{copy.SpaceLabel}</label><select id=\"korat-space\" name=\"korat_space\" required>"
+            + (consent.Choices.Count > 1 ? $"<option value=\"\" selected disabled>{copy.SpacePlaceholder}</option>" : "")
             + string.Concat(consent.Choices.Select(s =>
                 $"<option value=\"{WebUtility.HtmlEncode(s.Id)}\">{WebUtility.HtmlEncode(s.DisplayName)}</option>"))
             + "</select>";
-        var resource = WebUtility.HtmlEncode(consent.Resource);
         // SF-3: an "unverified / auto-registered" badge for DCR clients — the client_name above
         // is attacker-controlled, so this is the one signal the page can show that is NOT
         // spoofable by the client itself (it is derived from the korat:dcr marker property, set
         // server-side by DcrEndpoints at registration, never from request data).
         var dcrBadge = consent.IsDcrClient
-            ? """<p class="dcr-badge">⚠ Unverified · auto-registered via open client registration (DCR). This app was not manually reviewed by Korat.</p>"""
+            ? $"""<p class="dcr-badge"><span aria-hidden="true">⚠</span> {copy.UnverifiedWarning}</p>"""
             : "";
+        var title = string.Format(CultureInfo.InvariantCulture, copy.Title, client);
         return $$"""
             <!DOCTYPE html>
-            <html lang="en">
+            <html lang="{{language}}">
             <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-            <title>Authorize {{client}} — Korat</title>
+            <title>{{title}}</title>
             <style>
-              body { font-family: system-ui, sans-serif; max-width: 32rem; margin: 4rem auto; padding: 0 1rem; }
-              .card { border: 1px solid #ddd; border-radius: 8px; padding: 1.5rem; }
+              body { font-family: system-ui, sans-serif; max-width: 32rem; margin: clamp(1rem, 8vw, 4rem) auto; padding: 0 1rem; }
+              .card { border: 1px solid #ddd; border-radius: 8px; padding: clamp(1rem, 5vw, 1.5rem); overflow-wrap: anywhere; }
               .scope { font-family: monospace; background: #f4f4f4; padding: 0 .3rem; border-radius: 4px; }
               .dcr-badge { background: #fff4e5; border: 1px solid #e8a33d; border-radius: 6px; padding: .6rem .8rem; font-size: .9rem; }
-              select { display: block; max-width: 100%; margin-top: .4rem; padding: .4rem; }
-              code { overflow-wrap: anywhere; }
-              .actions { display: flex; gap: .75rem; margin-top: 1.5rem; }
-              button { padding: .6rem 1.4rem; border-radius: 6px; border: 1px solid #888; cursor: pointer; }
+              select { display: block; max-width: 100%; min-height: 2.75rem; margin-top: .4rem; padding: .4rem; font: inherit; }
+              .actions { display: flex; flex-wrap: wrap; gap: .75rem; margin-top: 1.5rem; }
+              button { min-height: 2.75rem; padding: .6rem 1.4rem; border-radius: 6px; border: 1px solid #888; cursor: pointer; font: inherit; }
               button[value="allow"] { background: #1a7f37; color: #fff; border-color: #1a7f37; }
+              :focus-visible { outline: 2px solid #2559bd; outline-offset: 2px; }
             </style></head>
-            <body><div class="card">
-            <h1>Authorize access</h1>
+            <body><main class="card">
+            <h1>{{copy.Heading}}</h1>
             {{dcrBadge}}
-            <p><strong>{{client}}</strong> is requesting access to the MCP tools of your Space
-               {{space}} (<code>{{resource}}</code>) with scope
-               <span class="scope">korat:mcp</span>.</p>
-            <p>It will be able to call every MCP tool you have granted (or later grant) to it in
-               this Space. It will NOT get access to your Korat account or identity.</p>
+            <p>{{accessRequest}}</p>
+            <p>{{copy.PermissionDetails}}</p>
             <form method="post" action="/connect/authorize">
             {{picker}}
             {{hiddenFields}}
-            <input type="hidden" name="__RequestVerificationToken" value="{{antiforgeryToken}}" />
+            <input type="hidden" name="__RequestVerificationToken" value="{{token}}" />
             <div class="actions">
-              <button type="submit" name="submit" value="allow">Allow</button>
-              <button type="submit" name="submit" value="deny" formnovalidate>Deny</button>
+              <button type="submit" name="submit" value="allow">{{copy.Allow}}</button>
+              <button type="submit" name="submit" value="deny" formnovalidate>{{copy.Deny}}</button>
             </div>
             </form>
-            </div></body></html>
+            </main></body></html>
             """;
+    }
+
+    private sealed record ConsentPageCopy(
+        string Title,
+        string Heading,
+        string FixedRequest,
+        string PickerRequest,
+        string PermissionDetails,
+        string UnverifiedWarning,
+        string SpaceLabel,
+        string SpacePlaceholder,
+        string Allow,
+        string Deny)
+    {
+        public static ConsentPageCopy For(string language) => language switch
+        {
+            WebLanguage.Russian => new(
+                Title: "Разрешить доступ для {0} — Korat",
+                Heading: "Разрешение на доступ",
+                FixedRequest: "{0} запрашивает доступ к MCP-инструментам пространства {1} ({2}) с разрешением {3}.",
+                PickerRequest: "{0} запрашивает разрешение {2} на доступ к MCP-инструментам пространства, которое вы выберете ниже ({1}).",
+                PermissionDetails: "Приложение сможет вызывать все MCP-инструменты в этом пространстве, к которым вы уже дали или дадите ему доступ. Приложение не получит доступ к вашей учётной записи Korat или данным о вашей личности.",
+                UnverifiedWarning: "Непроверенное приложение. Оно зарегистрировано автоматически через открытую регистрацию клиентов (DCR) и не проходило ручную проверку Korat.",
+                SpaceLabel: "Пространство",
+                SpacePlaceholder: "Выберите пространство",
+                Allow: "Разрешить",
+                Deny: "Отклонить"),
+            WebLanguage.Spanish => new(
+                Title: "Autorizar a {0} — Korat",
+                Heading: "Autorizar acceso",
+                FixedRequest: "{0} solicita acceso a las herramientas MCP de tu espacio {1} ({2}) con el permiso {3}.",
+                PickerRequest: "{0} solicita permiso {2} para acceder a las herramientas MCP del espacio que selecciones abajo ({1}).",
+                PermissionDetails: "La aplicación podrá usar todas las herramientas MCP de este espacio a las que le hayas dado o le des acceso. No tendrá acceso a tu cuenta de Korat ni a tus datos de identidad.",
+                UnverifiedWarning: "Aplicación sin verificar. Se registró automáticamente mediante el registro abierto de clientes (DCR). Korat no la revisó manualmente.",
+                SpaceLabel: "Espacio",
+                SpacePlaceholder: "Selecciona un espacio",
+                Allow: "Permitir",
+                Deny: "Denegar"),
+            _ => new(
+                Title: "Authorize {0} — Korat",
+                Heading: "Authorize access",
+                FixedRequest: "{0} is requesting access to the MCP tools of your Space {1} ({2}) with scope {3}.",
+                PickerRequest: "{0} is requesting access to the MCP tools of the Space you select below ({1}) with scope {2}.",
+                PermissionDetails: "It will be able to call every MCP tool you have granted (or later grant) to it in this Space. It will NOT get access to your Korat account or identity.",
+                UnverifiedWarning: "Unverified · auto-registered via open client registration (DCR). This app was not manually reviewed by Korat.",
+                SpaceLabel: "Space",
+                SpacePlaceholder: "Select a Space",
+                Allow: "Allow",
+                Deny: "Deny"),
+        };
     }
 }

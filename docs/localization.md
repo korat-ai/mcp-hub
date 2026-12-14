@@ -14,6 +14,22 @@ choice is stored under `korat:language` on this browser. It applies to the
 device's current browser profile across accounts on the same origin.
 With storage blocked the choice lasts until the page closes.
 
+On HTTPS the SPA also mirrors a saved manual choice in a host-only
+`__Host-korat-language` cookie (Secure, SameSite=Lax, path /, up to one
+year). This is a presentation preference shared across accounts on that
+host. It contains only `en`, `ru` or `es`. Automatic clears it. Use the same
+host for the console and its auth pages. A reverse proxy must preserve the
+external HTTPS scheme through the existing trusted forwarding configuration.
+
+The consent screen, expired links and account emails use that choice, then
+the highest-quality supported Accept-Language range in request order, then
+English. With cookies blocked, these pages can therefore use a different
+language from a manually selected SPA. An email uses the browser making
+the request that triggers that message. A notification to an old address
+may follow a different browser's language than the original verification
+email. No request context means English. No preference is stored on an account.
+Never use a language value to select a recipient or authorize an action.
+
 | Surface | Coverage |
 | --- | --- |
 | Console header, navigation, version, sync, theme and common dialogs | Local labels, language metadata, keyboard controls and feedback |
@@ -23,7 +39,18 @@ With storage blocked the choice lasts until the page closes.
 | Overview, Access and Activity | Requests, approval and denial, definition changes, grants, app consent withdrawal, filters, dates and counters |
 | Servers and runtimes | Registration, setup and download instructions, details, status, connection, actions, notes and copy feedback |
 | Account and CLI authorization in the browser | Profile, sessions, email change, CLI codes and token withdrawal |
-| Remaining surfaces | Track [server-rendered pages and mail](https://github.com/korat-ai/mcp-hub/issues/47), standalone downloads, command-line output and help separately in #43 |
+| Server-rendered pages and account emails | Consent, expired sign-in links, sign-in email, new-address verification and address change alert |
+| Remaining surfaces | Track standalone downloads, command-line output and help separately in #43 |
+
+## Server presentation checks
+
+Test both Space selection and a preselected Space, the unverified-client
+warning, the original signed-in request fields and the deny action without
+form validation. For each account message compare subject, recipient, HTML,
+plain text, the decoded action URL and expiry. The release run includes
+`WebLanguageTests` with both sender suites. Local checks use an in-memory
+mail handler. They cannot confirm delivery, a provider's rendering or a
+completed OAuth session.
 
 ## Implementation and review
 
