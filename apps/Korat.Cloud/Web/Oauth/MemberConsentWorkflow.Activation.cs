@@ -34,6 +34,11 @@ internal sealed partial class MemberConsentWorkflow
             string.IsNullOrWhiteSpace(request.State) || string.IsNullOrWhiteSpace(request.RedirectUri))
             return false;
 
+        return CanonicalChallenge(challenge);
+    }
+
+    internal static bool CanonicalChallenge(string challenge)
+    {
         try
         {
             var hash = WebEncoders.Base64UrlDecode(challenge);
@@ -46,8 +51,11 @@ internal sealed partial class MemberConsentWorkflow
         request is { CodeChallengeMethod: "S256", CodeChallenge: { Length: > 0 } challenge } &&
             !string.IsNullOrWhiteSpace(request.State)
             ? new(Digest(new { account, applicationId, state = request.State }),
-                Digest(new { account, applicationId, challenge }))
+                ChallengeDigest(account, applicationId, challenge))
             : null;
+
+    internal static string ChallengeDigest(Guid account, string applicationId, string challenge) =>
+        Digest(new { account, applicationId, challenge });
 
     // These reads only decide which buttons to render. Recheck consumption,
     // registration and authority under the write transaction even on a fresh GET.

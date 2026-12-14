@@ -104,6 +104,18 @@ internal sealed class PublicationAuthority : IOrganizationMembershipReader, IPub
 
     public bool IsCurrent() => IsCurrent(time.GetUtcNow());
 
+    internal DateTimeOffset? CurrentUntil(DateTimeOffset now)
+    {
+        if (!IsCurrent(now)) return null;
+        var limit = DateTimeOffset.MaxValue;
+        foreach (var participant in new[] { Owner, Publisher, Reviewer, Recipient })
+        {
+            if (scope.Directory.CurrentUntil(participant.Session, now) is not { } deadline) return null;
+            if (deadline < limit) limit = deadline;
+        }
+        return limit;
+    }
+
     public bool IsCurrent(DateTimeOffset now)
     {
         return scope.Directory.Resolve(scope.Owner.Session, now) is { Administrator: true } &&

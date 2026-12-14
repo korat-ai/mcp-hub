@@ -196,7 +196,7 @@ gives the owner and employee different consumers. The same employee can
 derive the same consumer after rejoining. Neither this identifier nor a
 permanent authorization lookup proves membership continuity.
 
-Bind any future authorization to the exact consent revision. Require a
+Bind each authorization to the exact consent revision. Require a
 current registration, login, membership generation, assignment and review
 when redeeming a code, refreshing or reconnecting. Preserve signed Space,
 scope and exact audience checks. A revoked client or suspended membership
@@ -375,7 +375,8 @@ credentials, grant or connection.
    in one transaction. The approved version and the original reviewed version
    both identify the same request. A late withdrawal cannot affect a new one.
    A new submission retires an expired matching request. A new activation
-   can retire a conflicting expired path or invalidated registration.
+   can retire a conflicting expired path, invalidated registration or an
+   exact assignment permanently closed before the replacement request.
    A live or ambiguous conflict blocks replacement. Preserve the spent
    request link after revocation. A revoked row with no
    `InvalidationCompletedAt` identifies outstanding cleanup for that activation.
@@ -527,12 +528,63 @@ second connection, including renewal where requested. This fixture does
 not expose an HTTP listener or use the product's consent endpoint for
 issuance.
 
-Before enabling the public action, enforce a fresh authority check at
-redemption and rotation, including cached credentials and concurrent
-invalidation on different hosts. Keep the owner
-path separate with positive ownership and authorization evidence. Never
-send a failed member check there. Test the remaining runtime and client
-gates below.
+### Exchange a code and renew access in the isolated host
+
+[Stage 7](https://github.com/korat-ai/mcp-hub/issues/21#issuecomment-7702652780)
+extends only the test issuer. No production switch registers it. Two independent
+ASP.NET Core TestServers share an issuer, ephemeral keys and one PostgreSQL
+database. They use reference tokens and zero refresh reuse leeway. No database
+migration is added for this step.
+
+1. OpenIddict validates the client, grant, callback, S256 and reuse rules.
+   The [input reader](../../apps/Korat.Cloud/Web/Spaces/ExchangeInput.cs)
+   accepts a single validated principal and a single original resource.
+   The registered callback and challenge remain on the private refresh
+   principal. Renewal needs no new browser verifier. Narrowing access to
+   `korat:mcp` leaves the approved offline scope on the rotated refresh token.
+2. Before redemption the [coordinator](../../apps/Korat.Cloud/Web/Oauth/MemberTokenExchange.cs)
+   opens a serializable transaction on the OpenIddict store context.
+   [Current authority](../../apps/Korat.Cloud/Web/Spaces/OrganizationPublications.Exchange.cs)
+   includes the exact input, application and authorization. Lock that input
+   for update and the related authority rows for shared reading through commit.
+   A conflicting change or an uncertain result never restarts this request.
+   Library rejection of an already redeemed token can still invalidate that
+   family outside the transaction.
+3. Members require the original activation, both receipts, proof for the
+   approved callback and challenge, and the complete live binding. A valid
+   OAuth row can outlive employment or an assignment. Check the directory's
+   freshness limit for all four participants even across a database wait.
+   Owners require a separate permanent Space authorization and current Space
+   ownership. Confirm the exact resource or shared address, exclude member
+   activations and preserve the owner's server-granted offline access.
+   A failed member lookup never grants owner access.
+4. Before commit match the redeemed input, returned references, both saved
+   output rows when offline, effective scopes, times and response. Before
+   writing JSON open a separate read-only snapshot, repeat the decision,
+   compare it with the committed result and recheck deadlines. If the outcome
+   is uncertain, withhold the response. After a possible commit, attempt to
+   retire only the new outputs by ID and verify the result independently.
+   Cleanup can remain unknown. Report a refused renewal once without treating
+   a policy change as evidence of theft.
+
+The last check establishes a snapshot, not a guarantee about data already in
+transit. A later revocation still requires runtime admission, session
+invalidation and a fresh decision before delivering each service result.
+
+The [two-host scenarios](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.RenewalFlows.cs)
+include a colleague using the same service and application, and an owner
+using both shared and fixed URLs. After assignment closure, returning
+employees need a new assignment, publication, owner approval and confirmation.
+The obsolete request cannot be withdrawn by the new membership. Only the new
+confirmation retires the now inaccessible grant for that exact closed
+assignment. Old refresh tokens never attach to the replacement.
+
+[Handoff tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ExchangeHandoff.cs)
+observe the database from a second connection before and after commit. They
+exercise the exact expiry boundary, assignment closure and a simulated lost
+commit acknowledgement. The [rotation tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.RenewalRotation.cs)
+also cover concurrent refresh and ordinary replay. These are in-process
+endpoints with synthetic accounts. Live clients and delivery remain separate.
 
 ## 4. Enforce through delivery (proposed)
 
@@ -563,7 +615,7 @@ Include an unrelated Space and two identically named services.
 | Service request | Race independent sends across two hosts and opposite owner decisions. Withdraw from a stale pending tab after approval. Advance time across a lock wait, fail the audit and restore a changed registration or publication. Verify current permissions remain unchanged and no request leaks to a namesake. |
 | Owner compatibility | Exercise the shared and fixed URLs with the switch off and on. Verify the owner can still authorize and a member cannot use a fixed URL. Repeat the member POST after disabling the switch. |
 | Confirmed callback | Exercise GET and POST with two accounts, namesakes, stale tabs, reused state or challenge, rollback and lost acknowledgement. Observe saved rows before headers, then exchange on another host. |
-| Remaining credentials | Verify distinct owner and employee consumers, denial on stale authority even with a warm cache, concurrent exchange and refresh, and no new grant on consent. |
+| Exchange and renewal | Verify distinct owner and employee consumers, denial on stale authority even with a warm cache, concurrent exchange and refresh, and no new grant on consent. |
 | Internal grant | Against PostgreSQL, race two attempts and both orders of withdrawal. Read the authorization through a second provider. Exercise cancelled requests, expired paths, changed services, failed saves and failed commits. Verify rollback, owner isolation and migration reversal. |
 | Live binding | Resolve from another scope with no browser proof. Vary one stored fact or expected identifier at a time. Compare two services for one application before and after withdrawal and re-grant. Confirm no credentials, sessions or storage changes. |
 | Validated access | Exercise reference access, rotation with and without scope reduction, withdrawal before redemption, mismatched live entries and approval deadlines. Verify the second service remains usable. |

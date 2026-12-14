@@ -16,8 +16,8 @@ internal sealed partial class OrganizationPublications
     // Called only inside the serializable activation transaction. A new request
     // can outlive a previous registration or a shorter assignment. Never replace
     // another live approval or a legacy grant for the same consumer.
-    private async Task RetireExpiredActivationAsync(KoratDbContext db, GrantRecord grant,
-        List<Action> mirrors, SharingActor caller, CancellationToken ct)
+    private async Task RetireSupersededActivationAsync(KoratDbContext db, GrantRecord grant,
+        MemberServiceRequest replacement, List<Action> mirrors, SharingActor caller, CancellationToken ct)
     {
         if (grant.MemberActivationId is not { } id || audit is not ITransactionalAuditLog chain)
             throw new SharingRejected(Conflict);
@@ -29,12 +29,37 @@ internal sealed partial class OrganizationPublications
             ?? throw new SharingRejected(Conflict);
         var now = clock.GetUtcNow();
         var reason = previous.Request.RegistrationInvalidatedAt <= now ? "registration_changed" :
-            previous.Activation.ExpiresAt <= now || previous.Activation.PathExpiresAt <= now ? "expired" : null;
+            previous.Activation.ExpiresAt <= now || previous.Activation.PathExpiresAt <= now ? "expired" :
+            await ReplacesClosedAssignmentAsync(db, previous.Request, replacement, previous.Activation.IssuedAt, ct)
+                ? "assignment_closed" : null;
         if (reason is null) throw new SharingRejected(Conflict);
         await RetireForRequestAsync(db, chain, previous.Request, mirrors, caller, now, reason, ct);
         // Flush the update before inserting the replacement into the same
         // partial unique index. The caller still owns rollback of both writes.
         await db.SaveChangesAsync(ct);
+    }
+
+    // An employee can receive a new assignment before the old grant's expiry.
+    // Only a permanently closed, previously accepted assignment is terminal.
+    // A temporary directory failure or a missing row cannot free the slot.
+    private static Task<bool> ReplacesClosedAssignmentAsync(KoratDbContext db, MemberServiceRequest previous,
+        MemberServiceRequest next, DateTimeOffset issuedAt, CancellationToken ct)
+    {
+        if (previous.AssignmentId == next.AssignmentId || previous.PublicationId == next.PublicationId ||
+            previous.EmployeeId != next.EmployeeId || previous.EmployeeLoginId != next.EmployeeLoginId ||
+            previous.OrganizationId != next.OrganizationId || previous.BindingId != next.BindingId ||
+            previous.SpaceId != next.SpaceId || previous.OwnerId != next.OwnerId || previous.ServerId != next.ServerId ||
+            previous.ApplicationId != next.ApplicationId || previous.ClientId != next.ClientId)
+            return Task.FromResult(false);
+
+        return db.Database.SqlQuery<Guid>($"""
+            SELECT "Id" AS "Value" FROM "OrganizationSpaceInvitations"
+            WHERE "Id" = {previous.AssignmentId} AND "BindingId" = {previous.BindingId}
+                AND "RecipientId" = {previous.EmployeeId} AND "RecipientLoginId" = {previous.EmployeeLoginId}
+                AND "MemberGeneration" = {previous.MemberGeneration} AND "AcceptedAt" <= {previous.SubmittedAt}
+                AND "ClosedAt" >= {issuedAt} AND "ClosedAt" <= {next.SubmittedAt}
+            FOR SHARE
+            """).AnyAsync(ct);
     }
 
     private static async Task RetireForRequestAsync(KoratDbContext db, ITransactionalAuditLog chain,

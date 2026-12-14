@@ -8,8 +8,6 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.IdentityModel.Tokens;
-using OpenIddict.Abstractions;
 using OpenIddict.Validation;
 using static Korat.Auth.Tests.TestPostgres;
 using static System.Net.HttpStatusCode;
@@ -30,18 +28,7 @@ public sealed partial class OrganizationPublicationWebTests
             using var signing = RSA.Create(2048);
             using var encryption = RSA.Create(2048);
             var keys = new EphemeralDataProtectionProvider();
-            void Protocol(OpenIddictServerBuilder options)
-            {
-                options.Configure(o =>
-                {
-                    o.SigningCredentials.Clear();
-                    o.EncryptionCredentials.Clear();
-                });
-                options.AddSigningKey(new RsaSecurityKey(signing));
-                options.AddEncryptionKey(new RsaSecurityKey(encryption));
-                options.UseReferenceAccessTokens().UseReferenceRefreshTokens().SetRefreshTokenReuseLeeway(TimeSpan.Zero);
-                options.Services.AddOpenIddict().AddValidation(o => o.UseLocalServer());
-            }
+            void Protocol(OpenIddictServerBuilder options) => ConfigureRenewalProtocol(options, signing, encryption);
 
             await using var a = await StartConsentHostAsync(connection, keys: keys, issuance: true, configureServer: Protocol);
             await using var b = await StartConsentHostAsync(connection, keys: keys, issuance: true, configureServer: Protocol);

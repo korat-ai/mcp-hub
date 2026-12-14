@@ -52,6 +52,17 @@ public sealed class OrganizationDirectory
         && Members.TryGetValue(session.User, out var member) && member.Generation == session.Generation
         && IsCurrent(member, now) ? member : null;
 
+    // Exclusive freshness limit of this snapshot only. A new revision or
+    // suspension can still invalidate the session before that instant.
+    public DateTimeOffset? CurrentUntil(OrganizationSession session, DateTimeOffset now)
+    {
+        if (Resolve(session, now) is not { } member) return null;
+        if (member.ObjectId is null) return DateTimeOffset.MaxValue;
+        var observed = State.LastSnapshot!.Value.ToUniversalTime();
+        return Configuration.MaximumAge >= DateTimeOffset.MaxValue - observed
+            ? DateTimeOffset.MaxValue : observed + Configuration.MaximumAge;
+    }
+
     private bool IsCurrent(OrganizationMember member, DateTimeOffset now) =>
         member.IsActive && (member.ObjectId is null || State.LastSnapshot is { } observed
             && observed <= now && now - observed < Configuration.MaximumAge);
