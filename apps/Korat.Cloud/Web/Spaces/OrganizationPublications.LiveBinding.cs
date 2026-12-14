@@ -28,6 +28,12 @@ internal sealed record LiveMemberBinding(MemberBindingKey Key, Guid ActivationVe
     public override string ToString() => nameof(LiveMemberBinding);
 }
 
+internal sealed record MemberServiceSnapshot(LiveMemberBinding Binding, MemberServiceTarget Target,
+    DateTimeOffset CheckedAt, DateTimeOffset DirectoryUntil)
+{
+    public override string ToString() => nameof(MemberServiceSnapshot);
+}
+
 internal sealed partial class OrganizationPublications
 {
     internal async Task<LiveMemberBinding?> ResolveLiveBindingAsync(MemberBindingKey expected, CancellationToken ct)
@@ -38,12 +44,14 @@ internal sealed partial class OrganizationPublications
             string.IsNullOrWhiteSpace(expected.ClientId) || string.IsNullOrWhiteSpace(expected.SpaceId) ||
             string.IsNullOrWhiteSpace(expected.ServerId)) return null;
 
-        return await ResolveBindingAsync(expected, null, ct);
+        return (await ResolveServiceAsync(expected, null, ct))?.Binding;
     }
 
-    private async Task<LiveMemberBinding?> ResolveBindingAsync(MemberBindingKey? expected, MemberAccessEvidence? access,
+    internal async Task<MemberServiceSnapshot?> ResolveServiceAsync(MemberBindingKey? expected, MemberAccessEvidence? access,
         CancellationToken ct)
     {
+        // Only validated access evidence or a server pin may select the active grant.
+        if ((expected is null) == (access is null)) return null;
         var started = clock.GetUtcNow();
         try
         {
@@ -60,10 +68,11 @@ internal sealed partial class OrganizationPublications
             // A clock boundary can pass even during the last round trip.
             // Revocations committed after this snapshot require a new read.
             ct.ThrowIfCancellationRequested();
-            var (binding, authority, checkedAt) = current.Value;
+            var binding = current.Binding;
             var now = clock.GetUtcNow();
-            return now >= checkedAt && now < binding.ExpiresAt && now < binding.Path.ExpiresAt &&
-                (access is null || now < access.ExpiresAt) && authority.IsCurrent(now) ? binding : null;
+            return now >= current.CheckedAt && now < current.DirectoryUntil &&
+                now < binding.ExpiresAt && now < binding.Path.ExpiresAt &&
+                (access is null || now < access.ExpiresAt) ? current : null;
         }
         catch (Exception ex) when (ex is InvalidDataException or JsonException)
         {
@@ -74,7 +83,7 @@ internal sealed partial class OrganizationPublications
         }
     }
 
-    private async Task<(LiveMemberBinding, PublicationAuthority, DateTimeOffset)?> ReadBindingAsync(
+    private async Task<MemberServiceSnapshot?> ReadBindingAsync(
         KoratDbContext db, MemberBindingKey expected, DateTimeOffset started, CancellationToken ct)
     {
         // Join by the immutable references, never by the first active grant
@@ -151,11 +160,11 @@ internal sealed partial class OrganizationPublications
         if (authority is null) return null;
         var recipient = await authority.ForBoundRecipientAsync(request, ct);
         var now = clock.GetUtcNow();
-        if (recipient is null || now < started || !authority.IsCurrent(now) ||
+        if (recipient is null || now < started || authority.CurrentUntil(now) is not { } directoryUntil ||
             MatchRequest(request, registration, intent, authority, recipient, now) is not { Approved: true }) return null;
 
-        var result = await EvaluateBindingAsync(expected, request, activation, saved.Grant, authority, recipient, ct);
-        return result is null ? null : (result, authority, now);
+        return await EvaluateBindingAsync(expected, request, activation, saved.Grant, authority, recipient,
+            now, directoryUntil, ct);
     }
 
     // The five-minute receipt deadline limits the submission, not subsequent
@@ -172,9 +181,9 @@ internal sealed partial class OrganizationPublications
         decision.MemberGeneration == request.MemberGeneration && decision.PublicationId == request.PublicationId &&
         decision.CandidateId == request.CandidateId;
 
-    private async Task<LiveMemberBinding?> EvaluateBindingAsync(MemberBindingKey key, MemberServiceRequest request,
+    private async Task<MemberServiceSnapshot?> EvaluateBindingAsync(MemberBindingKey key, MemberServiceRequest request,
         MemberActivation activation, GrantRecord row, PublicationAuthority authority, RecipientPublication recipient,
-        CancellationToken ct)
+        DateTimeOffset checkedAt, DateTimeOffset directoryUntil, CancellationToken ct)
     {
         var session = authority.Recipient.Session;
         var client = new MemberClient(session, recipient.Review.Service.Space, request.ClientId);
@@ -204,9 +213,10 @@ internal sealed partial class OrganizationPublications
         }, ct);
         // Reachability and tool policy are separate admission checks.
         return decision is { Visibility: ServiceVisibility.Granted, Approval: { } approval }
-            ? new(key, activation.Version, request.ApplicationVersion, request.Resource, request.RedirectDigest,
+            ? new(new(key, activation.Version, request.ApplicationVersion, request.Resource, request.RedirectDigest,
                 request.OfflineAccess, request.BindingId, request.PublicationId, request.SourceRevision,
-                request.ExecutionBinding, request.Mode, approval, path, activation.ExpiresAt)
+                request.ExecutionBinding, request.Mode, approval, path, activation.ExpiresAt), new(view.Server, grant),
+                checkedAt, directoryUntil)
             : null;
     }
 }

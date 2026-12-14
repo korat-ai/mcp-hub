@@ -55,7 +55,8 @@ public sealed partial class SpaceMcpAggregatorGrain(
     IMetadataRepository repository,
     IGrainFactory grainFactory,
     SessionTerminator terminator,
-    ILogger<SpaceMcpAggregatorGrain> logger)
+    ILogger<SpaceMcpAggregatorGrain> logger,
+    IMemberServicePolicy? memberPolicy = null)
     : Grain, ISpaceMcpAggregatorGrain
 {
     /// <summary>MCP protocol versions this aggregator can echo back on <c>initialize</c> (N4) —
@@ -206,16 +207,42 @@ public sealed partial class SpaceMcpAggregatorGrain(
 
     public Task<string> InitializeAsync(SpaceMcpSessionContext ctx, string clientInitializeJson)
     {
-        // F3 (adversarial review, second pass): memoize the in-flight/completed task itself,
-        // set SYNCHRONOUSLY here before any await — see _initializeTask's own doc comment for
-        // the reentrancy hole this closes. A concurrent second call returns the SAME Task the
-        // first call is already running (or has already completed), never re-entering the body.
-        if (_initializeTask is { } inFlight)
-            return inFlight;
+        if (ctx.Member is not null)
+            throw new InvalidOperationException("Member initialization requires the member RPC.");
+        return BeginInitializeAsync(ctx, clientInitializeJson);
+    }
 
-        var task = InitializeCoreAsync(ctx, clientInitializeJson);
+    public Task<string> InitializeMemberAsync(SpaceMcpSessionContext ctx, MemberServicePin member, string clientInitializeJson,
+        CancellationToken cancellationToken = default)
+    {
+        if (ctx.Member is not null || member is null)
+            throw new InvalidOperationException("Invalid member initialization.");
+        cancellationToken.ThrowIfCancellationRequested();
+        return BeginInitializeAsync(ctx with { Member = member }, clientInitializeJson, cancellationToken);
+    }
+
+    private SpaceMcpSessionContext? _initializeContext;
+
+    private Task<string> BeginInitializeAsync(SpaceMcpSessionContext ctx, string clientInitializeJson, CancellationToken ct = default)
+    {
+        if (_tornDown || _memberInvalidated || _initializeContext is { } original && original != ctx)
+            throw new InvalidOperationException("Session authority cannot change.");
+        _initializeContext = ctx;
+        if (_initializeTask is { } inFlight)
+            return ValidateInitializeResultAsync(inFlight, ctx, ct);
+        var task = InitializeCoreAsync(ctx, clientInitializeJson, ct);
         _initializeTask = task;
-        return AwaitWithResetOnFailureAsync(task);
+        return ValidateInitializeResultAsync(AwaitWithResetOnFailureAsync(task), ctx, ct);
+    }
+
+    private async Task<string> ValidateInitializeResultAsync(Task<string> task, SpaceMcpSessionContext ctx, CancellationToken ct)
+    {
+        var result = await task;
+        ct.ThrowIfCancellationRequested();
+        if (_initializeContext != ctx || ctx.Member is { } pin &&
+            (_tornDown || await ResolveMemberTargetAsync(pin.ServerId, ct) is null))
+            throw new InvalidOperationException("Session authority is unavailable.");
+        return result;
     }
 
     private async Task<string> AwaitWithResetOnFailureAsync(Task<string> task)
@@ -229,11 +256,12 @@ public sealed partial class SpaceMcpAggregatorGrain(
             // Reset so a later retry can re-init instead of wedging every future call on this
             // activation behind a permanently faulted memoized task.
             _initializeTask = null;
+            if (_initializeContext?.Member is not null) InvalidateMemberLocal();
             throw;
         }
     }
 
-    private async Task<string> InitializeCoreAsync(SpaceMcpSessionContext ctx, string clientInitializeJson)
+    private async Task<string> InitializeCoreAsync(SpaceMcpSessionContext ctx, string clientInitializeJson, CancellationToken ct)
     {
         // SF-4: idempotence. The interface doc says "called at most once per grain activation",
         // but nothing enforced that — a second initialize (e.g. a client retry after a slow
@@ -245,12 +273,17 @@ public sealed partial class SpaceMcpAggregatorGrain(
         // is now unreachable via the outer _initializeTask memoization (a genuine second call
         // after completion returns the same completed Task above) — kept as a defensive fallback.
         if (_initialized)
-            return _cachedInitializeResultJson ?? BuildInitializeResultJson(DefaultProtocolVersion);
+            return _cachedInitializeResultJson ?? (ctx.Member is null
+                ? BuildInitializeResultJson(DefaultProtocolVersion)
+                : throw new InvalidOperationException("Incomplete member initialization."));
 
-        _binding = new SpaceMcpBinding(ctx.ConsumerIdentity.Value, ctx.SpaceId.Value);
+        _binding = new SpaceMcpBinding(ctx.ConsumerIdentity.Value, ctx.SpaceId.Value) { Member = ctx.Member };
         _consumerIdentity = ctx.ConsumerIdentity;
         _spaceId = ctx.SpaceId;
         _owner = ctx.Owner;
+        if (ctx.Member is not null && await ResolveMemberTargetAsync(ctx.Member.ServerId, ct) is null)
+            throw new InvalidOperationException("Session authority is unavailable.");
+        if (_tornDown) throw new InvalidOperationException("Session has ended.");
         _syntheticConn = SpaceMcpConsumerIdentity.SyntheticConnectionId(this.GetPrimaryKeyString());
 
         // FIX B (holistic review, should-fix): registry BEFORE delivery leg — deliberate order.
@@ -275,21 +308,27 @@ public sealed partial class SpaceMcpAggregatorGrain(
         // never set) — the client's retry re-enters InitializeCoreAsync from scratch and gets a
         // clean second attempt, exactly like any other failure during initialize (e.g. a backend
         // that never opens).
-        await GrainFactory.GetGrain<ISpaceMcpConsumerSessionsGrain>(ctx.ConsumerIdentity.Value)
-            .RegisterAsync(this.GetPrimaryKeyString());
-
-        // Register the delivery leg BEFORE opening any backend — a backend that replies
-        // immediately after admission must never race an unregistered routing-table slot. Ordered
-        // AFTER the registry registration above (FIX B) — see that comment for why.
-        await routingTable.RegisterAgentStreamAsync(
-            _syntheticConn,
-            new CallbackServerStreamWriter(grainFactory, this.GetPrimaryKeyString(), logger),
-            CancellationToken.None);
-
+        var registry = GrainFactory.GetGrain<ISpaceMcpConsumerSessionsGrain>(ctx.ConsumerIdentity.Value);
+        var handle = this.GetPrimaryKeyString();
+        Task RegisterDelivery() => routingTable.RegisterAgentStreamAsync(_syntheticConn,
+            new CallbackServerStreamWriter(grainFactory, handle, logger), ct);
+        if (ctx.Member is { } pin)
+        {
+            await RegisterMemberPartAsync(pin, delivery: false, () => registry.RegisterAsync(handle),
+                () => registry.UnregisterAsync(handle), ct);
+            await RegisterMemberPartAsync(pin, delivery: true, RegisterDelivery,
+                () => routingTable.UnregisterAgentStreamAsync(_syntheticConn), ct);
+        }
+        else
+        {
+            await registry.RegisterAsync(handle);
+            await RegisterDelivery();
+        }
+        ct.ThrowIfCancellationRequested();
         _initialized = true;
 
-        var servers = await SpaceServerDiscovery.DiscoverAsync(
-            clusterClient, repository, ctx.SpaceId, ctx.ConsumerIdentity, CancellationToken.None);
+        var servers = await DiscoverForSessionAsync(ct);
+        ct.ThrowIfCancellationRequested();
 
         // Task 5 (S9): bounded-concurrency fan-out — MaxConcurrentBackendOpens caps how many
         // backend opens run at once; each is independently bounded by PerBackendTimeout so one
@@ -297,8 +336,15 @@ public sealed partial class SpaceMcpAggregatorGrain(
         // others'. Per-session catalog (SF-9) — this._catalog is never shared across activations.
         using var semaphore = new SemaphoreSlim(MaxConcurrentBackendOpens);
         var grantedServers = servers.Where(s => s.Granted).ToList();
-        var openTasks = grantedServers.Select(server => OpenBackendBoundedAsync(server, ctx, semaphore)).ToList();
+        var openTasks = grantedServers.Select(server => OpenBackendBoundedAsync(server, ctx, semaphore, ct)).ToList();
         await Task.WhenAll(openTasks);
+        ct.ThrowIfCancellationRequested();
+
+        // Preserve successful completion of an owner's already-started fan-out
+        // racing teardown. Do not recreate a catalog or timer on the closed grain.
+        if (_tornDown && ctx.Member is null)
+            return BuildInitializeResultJson(ExtractEchoProtocolVersion(clientInitializeJson));
+        if (_tornDown || _memberInvalidated) throw new InvalidOperationException("Session has ended.");
 
         var ungrantedServers = servers
             .Where(s => !s.Granted)
@@ -312,7 +358,8 @@ public sealed partial class SpaceMcpAggregatorGrain(
         RememberContentSnapshot();
 
         var protocolVersion = ExtractEchoProtocolVersion(clientInitializeJson);
-        _cachedInitializeResultJson = BuildInitializeResultJson(protocolVersion);
+        _cachedInitializeResultJson = Member is null
+            ? BuildInitializeResultJson(protocolVersion) : BuildMemberInitializeResultJson(protocolVersion);
 
         // Task 8: register the backstop reconcile timer AFTER the first fan-out above has already
         // opened everything granted at initialize time — the timer only ever needs to react to
@@ -326,12 +373,14 @@ public sealed partial class SpaceMcpAggregatorGrain(
         return _cachedInitializeResultJson;
     }
 
-    private async Task OpenBackendBoundedAsync(BackendServer server, SpaceMcpSessionContext ctx, SemaphoreSlim semaphore)
+    private async Task OpenBackendBoundedAsync(BackendServer server, SpaceMcpSessionContext ctx, SemaphoreSlim semaphore,
+        CancellationToken ct = default)
     {
-        await semaphore.WaitAsync();
+        await semaphore.WaitAsync(ct);
         try
         {
-            using var cts = new CancellationTokenSource(PerBackendTimeout);
+            using var cts = ct.CanBeCanceled ? CancellationTokenSource.CreateLinkedTokenSource(ct) : new CancellationTokenSource();
+            cts.CancelAfter(PerBackendTimeout);
             await EnsureBackendOpenAsync(server, ctx, cts.Token);
         }
         finally
@@ -350,6 +399,9 @@ public sealed partial class SpaceMcpAggregatorGrain(
         SpaceMcpSessionContext ctx,
         CancellationToken ct)
     {
+        if (_tornDown || ctx.Member != Member
+            || Member is not null && await ResolveMemberTargetAsync(server.Id.Value, ct) is null)
+            return (null, SpaceMcpToolCallReason.GrantUnavailable);
         var live = FindLiveBackend(server.Id.Value);
         if (live is not null)
             return (live, SpaceMcpToolCallReason.Completed);
@@ -421,7 +473,7 @@ public sealed partial class SpaceMcpAggregatorGrain(
             SessionAdmission.AggregatorSentinelNodeId,
             null,
             ConsumerBindPolicy.ServerMinted,
-            "Connected MCP client");
+            "Connected MCP client") { Member = ctx.Member };
 
         AdmissionResult result;
         try
@@ -462,7 +514,8 @@ public sealed partial class SpaceMcpAggregatorGrain(
         // it — otherwise it would be indexed into an already-torn-down activation's dictionaries
         // (nothing wipes them again — TerminateAsync already ran once) and its relay session leaks
         // the publisher-side MCP subprocess + an Active session row forever.
-        if (_tornDown)
+        if (_tornDown || ctx.Member != Member
+            || Member is not null && await ResolveMemberTargetAsync(server.Id.Value, ct) is null)
         {
             try
             {
@@ -480,7 +533,8 @@ public sealed partial class SpaceMcpAggregatorGrain(
 
         var slug = ReserveSlug(server);
         var backend = new SpaceBackendSession(
-            routingTable, SessionAdmission.AggregatorSentinelNodeId, server.Id.Value, slug, opened.SessionId.Value);
+            routingTable, SessionAdmission.AggregatorSentinelNodeId, server.Id.Value, slug, opened.SessionId.Value,
+            Member is null ? null : (method, parameters, token) => AuthorizeMemberSendAsync(server.Id.Value, method, parameters, token));
         backend.Notification += (method, parameters) => OnBackendNotification(backend, method, parameters);
 
         // Index by relay SessionId BEFORE the handshake — OnDeliveryAsync demuxes the backend's
@@ -494,7 +548,7 @@ public sealed partial class SpaceMcpAggregatorGrain(
         {
             await backend.InitializeAsync(ct);
             var tools = await backend.ListToolsAsync(ct);
-            await backend.ListContentAsync(ct);
+            if (Member is null) await backend.ListContentAsync(ct);
             // MUST-FIX F1 checkpoint (b) + N-b (adversarial review): re-check BOTH _tornDown and
             // IsAlive AFTER the handshake awaits return.
             //   - _tornDown: a concurrent TerminateAsync ran to completion WHILE we awaited the
@@ -520,6 +574,7 @@ public sealed partial class SpaceMcpAggregatorGrain(
                     ? SpaceMcpToolCallReason.Completed
                     : SpaceMcpToolCallReason.GrantUnavailable;
             }
+            if (_tornDown || !backend.IsAlive) handshakeOutcome = SpaceMcpToolCallReason.BackendUnavailable;
             if (handshakeOutcome != SpaceMcpToolCallReason.Completed)
             {
                 if (!backend.IsAlive)
@@ -542,7 +597,7 @@ public sealed partial class SpaceMcpAggregatorGrain(
                 return handshakeOutcome;
             }
             _backendsBySlug[slug] = backend;
-            _content.SetServer(server.Id.Value, slug, backend.Resources, backend.ResourceTemplates, backend.Prompts);
+            if (Member is null) _content.SetServer(server.Id.Value, slug, backend.Resources, backend.ResourceTemplates, backend.Prompts);
             _catalog.SetGranted(server.Id.Value, slug, server.DisplayName, tools);
             StartRestoreSubscriptions(backend);
             return SpaceMcpToolCallReason.Completed;
@@ -641,7 +696,7 @@ public sealed partial class SpaceMcpAggregatorGrain(
         IReadOnlyList<BackendServer> servers;
         try
         {
-            servers = await SpaceServerDiscovery.DiscoverAsync(clusterClient, repository, _spaceId, _consumerIdentity, ct);
+            servers = await DiscoverForSessionAsync(ct);
         }
         catch (Exception ex)
         {
@@ -691,7 +746,7 @@ public sealed partial class SpaceMcpAggregatorGrain(
             .ToList();
         if (toOpen.Count > 0)
         {
-            var openCtx = new SpaceMcpSessionContext(_consumerIdentity, _spaceId, _owner);
+            var openCtx = new SpaceMcpSessionContext(_consumerIdentity, _spaceId, _owner) { Member = Member };
             using var semaphore = new SemaphoreSlim(MaxConcurrentBackendOpens);
             var openTasks = toOpen.Select(server => OpenBackendBoundedAsync(server, openCtx, semaphore)).ToList();
             await Task.WhenAll(openTasks);
@@ -806,6 +861,8 @@ public sealed partial class SpaceMcpAggregatorGrain(
 
         try
         {
+            if (Member is not null)
+                return await DispatchMemberAsync(msg);
             if (msg.Method == "initialize")
                 // SF-5(a): the pre-fix code returned the bare cached result with no jsonrpc/id
                 // envelope — not a valid JSON-RPC response on its own. Wrap it under THIS
@@ -886,6 +943,8 @@ public sealed partial class SpaceMcpAggregatorGrain(
         if (msg.Method != "tools/call")
             return new(JsonRpcMessage.Error(msg.Id, -32601, "Method not found."), SpaceMcpToolCallReason.InvalidRequest);
 
+        if (Member is not null && !await PrepareMemberCatalogAsync())
+            return new(JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable."), SpaceMcpToolCallReason.GrantUnavailable);
         return await HandleToolCallAsync(msg, attributeTool: true);
     }
 
@@ -905,6 +964,9 @@ public sealed partial class SpaceMcpAggregatorGrain(
 
             if (!_catalog.TryResolve(name, out route) || route is null)
                 return new(JsonRpcMessage.Error(msg.Id, -32601, $"unknown tool: {name}"), SpaceMcpToolCallReason.UnresolvedTool);
+
+            if (Member is { } pin && (route.Kind != RouteKind.Tool || route.ServerId != pin.ServerId))
+                return new(JsonRpcMessage.Error(msg.Id, -32601, "unknown tool"), SpaceMcpToolCallReason.UnresolvedTool);
 
             // A registered name is metadata supplied by the publisher. Keep its raw value out of telemetry.
             toolId = attributeTool && route.OriginalName is { } originalName
@@ -990,7 +1052,8 @@ public sealed partial class SpaceMcpAggregatorGrain(
 
         if (_tornDown || !backend.IsAlive)
             return (JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable."), SpaceMcpToolCallReason.BackendUnavailable);
-        if (!await IsServerGrantedAsync(route.ServerId, CancellationToken.None))
+        if (!await IsServerGrantedAsync(route.ServerId, CancellationToken.None) || _tornDown || !backend.IsAlive
+            || Member is not null && !IsCurrentBackend(backend))
             return (JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable."), SpaceMcpToolCallReason.GrantUnavailable);
 
         return ReframeToolResponse(msg, route.ServerId, backendResp);
@@ -1081,7 +1144,7 @@ public sealed partial class SpaceMcpAggregatorGrain(
             if (existing is not null)
                 return (existing, default);
 
-            var ctx = new SpaceMcpSessionContext(_consumerIdentity, _spaceId, _owner);
+            var ctx = new SpaceMcpSessionContext(_consumerIdentity, _spaceId, _owner) { Member = Member };
             var descriptor = new BackendServer(server.Id, server.DisplayName, server.IsAsserted, Granted: true);
             var (backend, reason) = await EnsureBackendOpenAsync(descriptor, ctx, cts.Token);
             if (backend is not null
@@ -1146,6 +1209,7 @@ public sealed partial class SpaceMcpAggregatorGrain(
     /// timeout is the expected, common case, not a failure.</summary>
     public async Task<long> NextListChangedAsync(long knownCursor)
     {
+        if (Member is not null) return knownCursor;
         if (_listChangedCursor > knownCursor)
             return _listChangedCursor;
 
@@ -1266,7 +1330,12 @@ public sealed partial class SpaceMcpAggregatorGrain(
         _pendingSubscriptions.Clear();
         _notifications.Clear();
 
-        if (_initialized)
+        if (Member is not null)
+        {
+            await CleanupMemberRegistrationAsync();
+            _initialized = false;
+        }
+        else if (_initialized)
         {
             await routingTable.UnregisterAgentStreamAsync(_syntheticConn);
 
@@ -1312,7 +1381,12 @@ public sealed partial class SpaceMcpAggregatorGrain(
         // first). Deactivation is an involuntary/best-effort path that must never throw;
         // unregistering the leg up front means a slow/failing terminate call below can never
         // race a fresh OnDeliveryAsync re-entering this same (deactivating) activation.
-        if (_initialized)
+        if (Member is not null)
+        {
+            await CleanupMemberRegistrationAsync();
+            _initialized = false;
+        }
+        else if (_initialized)
         {
             await routingTable.UnregisterAgentStreamAsync(_syntheticConn);
 
@@ -1382,7 +1456,7 @@ public sealed partial class SpaceMcpAggregatorGrain(
     // instance with _binding untouched and be wrongly treated as a live session. Gating on
     // _tornDown here makes "DELETE then POST -> 404" hold regardless of Orleans' deactivation
     // timing, without needing TerminateAsync/OnDeactivateAsync themselves to mutate _binding.
-    public Task<SpaceMcpBinding?> GetBindingAsync() => Task.FromResult(_tornDown ? null : _binding);
+    public Task<SpaceMcpBinding?> GetBindingAsync() => Task.FromResult(_tornDown || _memberInvalidated ? null : _binding);
 
     public async Task OnDeliveryAsync(string backendSessionId, byte[] payload, uint enc, string? closeReason)
     {
@@ -1390,6 +1464,18 @@ public sealed partial class SpaceMcpAggregatorGrain(
             // Unknown/already-evicted backend session — nothing to demux to. Not an error: a
             // close event can race this grain's own eviction of the same session.
             return;
+
+        if (Member is not null && closeReason is not null && ShouldInvalidateCatalog(closeReason))
+        {
+            InvalidateMemberLocal();
+            return;
+        }
+        if (Member is not null && closeReason is null)
+        {
+            if (await ResolveMemberTargetAsync(backend.ServerId, CancellationToken.None) is null
+                || _tornDown || !_backendsBySessionId.TryGetValue(backendSessionId, out var current)
+                || !ReferenceEquals(current, backend)) return;
+        }
 
         if (closeReason is not null)
         {

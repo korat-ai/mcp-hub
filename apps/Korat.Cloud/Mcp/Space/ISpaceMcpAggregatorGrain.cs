@@ -10,7 +10,12 @@ namespace Korat.Cloud.Mcp.Space;
 /// <c>ISessionAdmission.AdmitAsync</c> for every backend it opens — the SAME identity every time
 /// for this (CliToken, Space) pair, so grants survive client reconnects.
 /// </summary>
-public sealed record SpaceMcpSessionContext(ConsumerId ConsumerIdentity, SpaceId SpaceId, UserId Owner);
+public sealed record SpaceMcpSessionContext(ConsumerId ConsumerIdentity, SpaceId SpaceId, UserId Owner)
+{
+    // Local only. A separate RPC carries the pin so an older silo cannot
+    // silently deserialize a member request as an owner's initialization.
+    internal MemberServicePin? Member { get; init; }
+}
 
 /// <summary>
 /// Space-MCP (increment 1, Task 4): the durable binding a session was opened with, returned by
@@ -22,7 +27,10 @@ public sealed record SpaceMcpSessionContext(ConsumerId ConsumerIdentity, SpaceId
 /// Plain strings (not <see cref="ConsumerId"/>/<see cref="SpaceId"/>) so this record needs no
 /// extra Orleans surface beyond the value types it already wraps.
 /// </summary>
-public sealed record SpaceMcpBinding(string ConsumerId, string SpaceId);
+public sealed record SpaceMcpBinding(string ConsumerId, string SpaceId)
+{
+    public MemberServicePin? Member { get; init; }
+}
 
 /// <summary>
 /// The Space-MCP aggregator grain — one activation per Streamable-HTTP MCP session
@@ -68,6 +76,11 @@ public interface ISpaceMcpAggregatorGrain : IGrainWithStringKey
     // is an O2-family concern, not this fix's scope — see SpaceMcpDispatcher's own O2 doc comment).
     [global::Orleans.ResponseTimeout("00:03:00")]
     Task<string> InitializeAsync(SpaceMcpSessionContext ctx, string clientInitializeJson);
+
+    /// <summary>Only one approved member service. No fallback to owner initialization.</summary>
+    [global::Orleans.ResponseTimeout("00:03:00")]
+    Task<string> InitializeMemberAsync(SpaceMcpSessionContext ctx, MemberServicePin member, string clientInitializeJson,
+        CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Dispatches one external-client JSON-RPC message (request or notification) against this
@@ -122,6 +135,11 @@ public interface ISpaceMcpAggregatorGrain : IGrainWithStringKey
     // margin.
     [global::Orleans.ResponseTimeout("00:02:00")]
     Task TerminateAsync();
+
+    /// <summary>Compare and start teardown in a single turn. True means a match,
+    /// not durable acknowledgement of every backend close.</summary>
+    [global::Orleans.ResponseTimeout("00:02:00")]
+    Task<bool> TerminateMemberAsync(MemberServicePin expected);
 
     /// <summary>
     /// Returns this session's durable binding (identity + Space it was <see cref="InitializeAsync"/>-ed

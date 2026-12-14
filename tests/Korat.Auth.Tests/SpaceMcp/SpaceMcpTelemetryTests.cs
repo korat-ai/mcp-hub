@@ -32,6 +32,366 @@ public sealed class SpaceMcpTelemetryTests
     private const string PrivateSession = "private-session-id";
 
     [Theory]
+    [InlineData(true, "tools/call")]
+    [InlineData(false, "tools/call")]
+    [InlineData(true, "tools/list")]
+    public async Task MemberDispatch_WithdrawalDuringWaitSuppressesBytesAndSuccess(bool telemetryEnabled, string method)
+    {
+        using var signals = new RecordedSignals();
+        var permitted = true;
+        var member = MemberPrincipal(_ => Task.FromResult(permitted));
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var grain = MemberGrain(member);
+        grain.BeforeDispatch = async () => { entered.SetResult(); await resume.Task.WaitAsync(TimeSpan.FromSeconds(10)); };
+        var request = RequestJson.Replace("tools/call", method, StringComparison.Ordinal);
+        var pending = Submit(Dispatcher(grain, telemetryEnabled), member, request: request);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        permitted = false;
+        resume.SetResult();
+        Assert.Equal((404, ""), await pending);
+        Assert.DoesNotContain(signals.Spans, span => Equals(span[SpaceMcpTelemetry.OutcomeKey], "succeeded"));
+        Assert.DoesNotContain(signals.Measurements, measurement => measurement.Tags.Any(tag => Equals(tag.Value, "succeeded")));
+        Assert.Equal((404, ""), await Submit(Dispatcher(grain, telemetryEnabled), member));
+        Assert.Equal(1, grain.LegacyCalls + grain.ObservedCalls);
+
+        // A separate approval can share the consumer and Space. It still completes independently.
+        var other = member with { Member = member.Member! with { ActivationId = Guid.NewGuid(), GrantId = "other" }, CheckMember = _ => Task.FromResult(true) };
+        var otherGrain = MemberGrain(other);
+        Assert.Equal((200, otherGrain.Result.Response), await Submit(Dispatcher(otherGrain, telemetryEnabled), other));
+        var owner = Principal("owner");
+        var ownerGrain = new TestGrain { Binding = new(owner.ConsumerIdentity.Value, owner.SpaceId.Value), Result = otherGrain.Result };
+        Assert.Equal((200, ownerGrain.Result.Response), await Submit(Dispatcher(ownerGrain, telemetryEnabled), owner));
+    }
+
+    [Fact]
+    public async Task MemberDispatch_FreshDecisionImmediatelyBeforeDeliveryAndActorTelemetry()
+    {
+        using var signals = new RecordedSignals();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var approval = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var checks = 0;
+        var member = MemberPrincipal(async _ => {
+            if (++checks == 2) { entered.SetResult(); return await approval.Task.WaitAsync(TimeSpan.FromSeconds(10)); }
+            return true;
+        });
+        var grain = MemberGrain(member);
+        var ctx = SessionContext();
+        var pending = Dispatcher(grain).HandleSessionPostAsync(ctx, member, JsonRpcMessage.Parse(RequestJson), RequestJson, default);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(0, ctx.Response.Body.Length);
+        Assert.Empty(signals.Spans);
+        approval.SetResult(true);
+        await pending;
+        Assert.True(ctx.Response.Body.Length > 0);
+        var span = Assert.Single(signals.Spans);
+        Assert.Equal(member.Member!.AccountId.ToString("D"), span["korat.caller.user.id"]);
+        Assert.NotEqual(member.Owner.Value.ToString("D"), span["korat.caller.user.id"]);
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task MemberDispatch_RecheckBindingAfterFinalAccessRead(bool initialize, bool replace)
+    {
+        TestGrain? grain = null;
+        var checks = 0;
+        var member = MemberPrincipal(_ =>
+        {
+            if (++checks == 2)
+            {
+                var current = grain!.Binding!;
+                grain.Binding = replace ? current with { Member = current.Member! with { GrantId = "new" } } : null;
+            }
+            return Task.FromResult(true);
+        });
+        grain = MemberGrain(member);
+        var ctx = SessionContext();
+        ctx.Request.Headers.Remove(SessionHeader);
+        var dispatcher = Dispatcher(grain);
+        if (initialize)
+        {
+            const string json = """{"jsonrpc":"2.0","id":1,"method":"initialize"}""";
+            await dispatcher.HandleInitializeAsync(ctx, member, JsonRpcMessage.Parse(json), json, default);
+            Assert.False(ctx.Response.Headers.ContainsKey(SessionHeader));
+        }
+        else
+        {
+            ctx.Request.Headers[SessionHeader] = PrivateSession;
+            await dispatcher.HandleSessionPostAsync(ctx, member, JsonRpcMessage.Parse(RequestJson), RequestJson, default);
+        }
+        Assert.Equal(2, checks);
+        Assert.Equal(404, ctx.Response.StatusCode);
+        Assert.Equal(0, ctx.Response.Body.Length);
+        Assert.Equal(0, grain.Terminations);
+    }
+
+    [Fact]
+    public async Task MemberDispatch_ExpiryDuringFinalBindingLookupSuppressesDelivery()
+    {
+        var deadline = false;
+        var checks = 0;
+        var member = MemberPrincipal(_ => { checks++; return Task.FromResult(true); })
+            with { WithinDeadline = () => !deadline };
+        var grain = MemberGrain(member);
+        grain.OnBinding = () => deadline = checks == 2;
+        Assert.Equal((404, ""), await Submit(Dispatcher(grain), member));
+        Assert.Equal(1, grain.ObservedCalls);
+        Assert.True(deadline);
+    }
+
+    [Fact]
+    public async Task MemberDispatch_ReplacementOrForeignSessionNeverDispatchesOrTerminates()
+    {
+        var member = MemberPrincipal(_ => Task.FromResult(true));
+        var pin = member.Member!;
+        MemberServicePin[] variants = [
+            pin with { ActivationId = Guid.NewGuid() }, pin with { AuthorizationId = "other" },
+            pin with { AccountId = Guid.NewGuid() }, pin with { ApplicationId = "other" },
+            pin with { ClientId = "other" }, pin with { SpaceId = "other" },
+            pin with { ServerId = "other" }, pin with { GrantId = "other" },
+            pin with { OwnerId = Guid.NewGuid() }, pin with { Stamp = "other" }
+        ];
+        foreach (var variant in variants)
+        {
+            var grain = MemberGrain(member);
+            grain.Binding = grain.Binding! with { Member = variant };
+            Assert.Equal((404, ""), await Submit(Dispatcher(grain), member));
+            var ctx = SessionContext();
+            await Dispatcher(grain).HandleSessionDeleteAsync(ctx, member, default);
+            Assert.Equal(404, ctx.Response.StatusCode);
+            Assert.Equal(0, grain.LegacyCalls + grain.ObservedCalls + grain.Terminations);
+        }
+        var ownerGrain = MemberGrain(member);
+        ownerGrain.Binding = ownerGrain.Binding! with { Member = null };
+        Assert.Equal((404, ""), await Submit(Dispatcher(ownerGrain), member));
+        Assert.Equal((404, ""), await Submit(Dispatcher(MemberGrain(member)), member with { Member = null }));
+    }
+
+    [Theory]
+    [InlineData("resources/list")]
+    [InlineData("resources/read")]
+    [InlineData("resources/subscribe")]
+    [InlineData("prompts/list")]
+    [InlineData("prompts/get")]
+    [InlineData("completion/complete")]
+    [InlineData("notifications/cancelled")]
+    public async Task MemberDispatch_UnsupportedMethodsNeverReachGrain(string method)
+    {
+        var member = MemberPrincipal(_ => Task.FromResult(true));
+        var grain = MemberGrain(member);
+        Assert.Equal((400, ""), await Submit(Dispatcher(grain), member, request: RequestJson.Replace("tools/call", method)));
+        Assert.Equal(0, grain.LegacyCalls + grain.ObservedCalls);
+    }
+
+    [Fact]
+    public async Task MemberDispatch_GetDisallowsSseAndDeleteChecksFreshAuthority()
+    {
+        var live = true;
+        var member = MemberPrincipal(_ => Task.FromResult(live));
+        var grain = MemberGrain(member);
+        var ctx = SessionContext();
+        ctx.Request.Headers.Accept = "text/event-stream";
+        await Dispatcher(grain).HandleSessionGetAsync(ctx, member, default);
+        Assert.Equal(405, ctx.Response.StatusCode);
+        Assert.Equal(0, ctx.Response.Body.Length);
+        live = false;
+        ctx = SessionContext();
+        await Dispatcher(grain).HandleSessionDeleteAsync(ctx, member, default);
+        Assert.Equal(404, ctx.Response.StatusCode);
+        Assert.Equal(0, grain.Terminations);
+        live = true;
+        ctx = SessionContext();
+        await Dispatcher(grain).HandleSessionDeleteAsync(ctx, member, default);
+        Assert.Equal(204, ctx.Response.StatusCode);
+        Assert.Equal(1, grain.Terminations);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MemberDispatch_InitializeCleansOnlyItsNewSessionOnWithdrawalOrMissingBinding(bool missingBinding)
+    {
+        var live = true;
+        var member = MemberPrincipal(_ => Task.FromResult(live));
+        var grain = MemberGrain(member);
+        grain.BeforeInitialize = () => { if (missingBinding) grain.Binding = null; else live = false; };
+        var ctx = SessionContext();
+        const string json = """{"jsonrpc":"2.0","id":1,"method":"initialize"}""";
+        await Dispatcher(grain).HandleInitializeAsync(ctx, member, JsonRpcMessage.Parse(json), json, default);
+        Assert.Equal(404, ctx.Response.StatusCode);
+        Assert.False(ctx.Response.Headers.ContainsKey(SessionHeader));
+        Assert.Equal(0, ctx.Response.Body.Length);
+        Assert.Equal(missingBinding ? 0 : 1, grain.Terminations);
+    }
+
+    [Fact]
+    public async Task MemberDispatch_DeleteDoesNotCloseAReplacedSession()
+    {
+        var member = MemberPrincipal(_ => Task.FromResult(true));
+        var grain = MemberGrain(member);
+        grain.BeforeTerminate = () => grain.Binding = grain.Binding! with { Member = member.Member! with { GrantId = "other" } };
+        var ctx = SessionContext();
+        await Dispatcher(grain).HandleSessionDeleteAsync(ctx, member, default);
+        Assert.Equal(404, ctx.Response.StatusCode);
+        Assert.Equal(0, grain.Terminations);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MemberDispatch_CancelDuringRegistrationClosesOnlyTheNewHandleBeforeTheWaitFinishes(bool lateBind)
+    {
+        using var cancel = new CancellationTokenSource();
+        var member = MemberPrincipal(_ => Task.FromResult(true));
+        var grain = MemberGrain(member);
+        var binding = grain.Binding;
+        if (lateBind) grain.Binding = null;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var lateCleanup = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var registration = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        grain.Registration = registration;
+        grain.BeforeInitialize = () => entered.SetResult();
+        var attempts = 0;
+        grain.BeforeTerminate = () => { if (++attempts == 2) lateCleanup.TrySetResult(); };
+        var ctx = SessionContext();
+        ctx.Request.Headers.Remove(SessionHeader);
+        const string json = """{"jsonrpc":"2.0","id":1,"method":"initialize"}""";
+        var pending = Dispatcher(grain).HandleInitializeAsync(ctx, member, JsonRpcMessage.Parse(json), json, cancel.Token);
+        var timeout = TimeSpan.FromSeconds(10);
+        try
+        {
+            await entered.Task.WaitAsync(timeout);
+            cancel.Cancel();
+            await pending.WaitAsync(timeout);
+            Assert.True(grain.RegistrationToken.IsCancellationRequested);
+            Assert.False(registration.Task.IsCompleted);
+            Assert.Equal(1, attempts);
+            Assert.Equal(lateBind ? 0 : 1, grain.Terminations);
+            Assert.Equal(404, ctx.Response.StatusCode);
+            Assert.False(ctx.Response.Headers.ContainsKey(SessionHeader));
+            Assert.Equal(0, ctx.Response.Body.Length);
+            // The first attempt may have run before binding. A replacement must survive.
+            grain.Binding = lateBind ? binding : binding! with { Member = member.Member! with { GrantId = "replacement" } };
+        }
+        finally { registration.TrySetResult("{}"); }
+        await lateCleanup.Task.WaitAsync(timeout);
+        await grain.CompletedTermination.Task.WaitAsync(timeout);
+        Assert.Equal(1, grain.Terminations);
+        Assert.Equal(0, ctx.Response.Body.Length);
+    }
+
+    [Fact]
+    public async Task MemberDispatch_InitializeRejectsForeignBindingWithoutTeardown()
+    {
+        var member = MemberPrincipal(_ => Task.FromResult(true));
+        var grain = MemberGrain(member);
+        grain.BeforeInitialize = () => grain.Binding = grain.Binding! with { Member = member.Member! with { GrantId = "other" } };
+        var ctx = SessionContext();
+        const string json = """{"jsonrpc":"2.0","id":1,"method":"initialize"}""";
+        await Dispatcher(grain).HandleInitializeAsync(ctx, member, JsonRpcMessage.Parse(json), json, default);
+        Assert.Equal(404, ctx.Response.StatusCode);
+        Assert.Equal(0, grain.Terminations);
+        Assert.False(ctx.Response.Headers.ContainsKey(SessionHeader));
+    }
+
+    [Fact]
+    public async Task MemberDispatch_UncertainOrMissingLiveCheckFailsClosed()
+    {
+        var member = MemberPrincipal(_ => throw new InvalidOperationException("private-fault"));
+        var grain = MemberGrain(member);
+        Assert.Equal((404, ""), await Submit(Dispatcher(grain), member));
+        Assert.Equal((404, ""), await Submit(Dispatcher(grain), member with { CheckMember = null }));
+        Assert.Equal(0, grain.LegacyCalls + grain.ObservedCalls);
+    }
+
+    [Fact]
+    public async Task MemberDispatch_InitializeAndAllowedControlMessagesSucceed()
+    {
+        var member = MemberPrincipal(_ => Task.FromResult(true));
+        var grain = MemberGrain(member);
+        var ctx = SessionContext();
+        const string json = """{"jsonrpc":"2.0","id":1,"method":"initialize"}""";
+        await Dispatcher(grain).HandleInitializeAsync(ctx, member, JsonRpcMessage.Parse(json), json, default);
+        Assert.Equal(200, ctx.Response.StatusCode);
+        Assert.True(ctx.Response.Body.Length > 0);
+        Assert.NotEqual(PrivateSession, ctx.Response.Headers[SessionHeader].ToString());
+        Assert.Equal(0, grain.Terminations);
+        Assert.Equal(200, (await Submit(Dispatcher(grain), member, request: RequestJson.Replace("tools/call", "ping"))).Status);
+        grain.Result = grain.Result with { Response = null };
+        Assert.Equal((202, ""), await Submit(Dispatcher(grain), member,
+            request: """{"jsonrpc":"2.0","method":"notifications/initialized"}"""));
+    }
+
+    [Fact]
+    public async Task MemberDispatch_CancellationOrBindingReplacementAfterWaitSuppressesResult()
+    {
+        foreach (var replaceBinding in new[] { false, true })
+        {
+            using var cancellation = new CancellationTokenSource();
+            using var signals = new RecordedSignals();
+            var member = MemberPrincipal(_ => Task.FromResult(true));
+            var grain = MemberGrain(member);
+            grain.BeforeDispatch = () => {
+                if (replaceBinding) grain.Binding = grain.Binding! with { Member = member.Member! with { Stamp = "replacement" } };
+                else cancellation.Cancel();
+                return Task.CompletedTask;
+            };
+            var ctx = SessionContext();
+            await Dispatcher(grain).HandleSessionPostAsync(ctx, member, JsonRpcMessage.Parse(RequestJson), RequestJson, cancellation.Token);
+            Assert.Equal(404, ctx.Response.StatusCode);
+            Assert.Equal(0, ctx.Response.Body.Length);
+            Assert.DoesNotContain(signals.Spans, span => Equals(span[SpaceMcpTelemetry.OutcomeKey], "succeeded"));
+        }
+    }
+
+    [Fact]
+    public async Task MemberDispatch_FailedResponseWriteNeverRecordsSuccess()
+    {
+        using var signals = new RecordedSignals();
+        var member = MemberPrincipal(_ => Task.FromResult(true));
+        var grain = MemberGrain(member);
+        var ctx = SessionContext();
+        ctx.Response.Body = new FailingResponseStream();
+        await Assert.ThrowsAsync<IOException>(() => Dispatcher(grain).HandleSessionPostAsync(ctx, member,
+            JsonRpcMessage.Parse(RequestJson), RequestJson, default));
+        Assert.DoesNotContain(signals.Spans, span => Equals(span[SpaceMcpTelemetry.OutcomeKey], "succeeded"));
+    }
+
+    private sealed class FailingResponseStream : MemoryStream
+    {
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default) =>
+            ValueTask.FromException(new IOException("synthetic transport failure"));
+        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+            Task.FromException(new IOException("synthetic transport failure"));
+    }
+
+    private static SpaceMcpPrincipal MemberPrincipal(Func<CancellationToken, Task<bool>> check)
+    {
+        var owner = Principal("member-app");
+        return owner with {
+            Member = new(Guid.NewGuid(), "authorization", Guid.NewGuid(), "member-app", "client", owner.SpaceId.Value,
+                "server", "grant", owner.Owner.Value, "original-approval-stamp"),
+            CheckMember = check, WithinDeadline = () => true
+        };
+    }
+
+    private static TestGrain MemberGrain(SpaceMcpPrincipal member) => new() {
+        Binding = new(member.ConsumerIdentity.Value, member.SpaceId.Value) { Member = member.Member },
+        Result = new("""{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"Synthetic release rollback runbook"}]}}""", SpaceMcpToolCallReason.Completed)
+    };
+
+    private static DefaultHttpContext SessionContext()
+    {
+        var ctx = new DefaultHttpContext();
+        ctx.Request.Headers[SessionHeader] = PrivateSession;
+        ctx.Response.Body = new MemoryStream();
+        return ctx;
+    }
+
+    [Theory]
     [InlineData(null, null, false)]
     [InlineData(" ", "true", false)]
     [InlineData("http://collector.example.invalid:4317", null, false)]
@@ -392,31 +752,61 @@ public sealed class SpaceMcpTelemetryTests
 
     private sealed class TestGrain : ISpaceMcpAggregatorGrain
     {
-        public SpaceMcpBinding? Binding { get; init; }
+        public SpaceMcpBinding? Binding { get; set; }
         public SpaceMcpToolCallResult Result { get; set; } = null!;
         public Exception? DispatchFault { get; set; }
+        public Func<Task>? BeforeDispatch { get; set; }
+        public Action? BeforeInitialize { get; set; }
+        public Action? BeforeTerminate { get; set; }
+        public int Terminations { get; private set; }
         public int LegacyCalls { get; private set; }
         public int ObservedCalls { get; private set; }
 
-        public Task<SpaceMcpBinding?> GetBindingAsync() => Task.FromResult(Binding);
+        public Action? OnBinding { get; set; }
+        public Task<SpaceMcpBinding?> GetBindingAsync()
+        {
+            OnBinding?.Invoke();
+            return Task.FromResult(Binding);
+        }
 
-        public Task<string?> DispatchAsync(string jsonRpc)
+        public async Task<string?> DispatchAsync(string jsonRpc)
         {
             LegacyCalls++;
-            return Task.FromResult(Result.Response);
+            if (BeforeDispatch is not null) await BeforeDispatch();
+            return Result.Response;
         }
 
-        public Task<SpaceMcpToolCallResult> DispatchToolCallAsync(string jsonRpc)
+        public async Task<SpaceMcpToolCallResult> DispatchToolCallAsync(string jsonRpc)
         {
             ObservedCalls++;
-            return DispatchFault is { } fault ? Task.FromException<SpaceMcpToolCallResult>(fault) : Task.FromResult(Result);
+            if (BeforeDispatch is not null) await BeforeDispatch();
+            if (DispatchFault is { } fault) throw fault;
+            return Result;
         }
 
+        public TaskCompletionSource<string>? Registration { get; set; }
+        public CancellationToken RegistrationToken { get; private set; }
+        public Task<string> InitializeMemberAsync(SpaceMcpSessionContext ctx, MemberServicePin member, string json,
+            CancellationToken cancellationToken = default)
+        {
+            RegistrationToken = cancellationToken;
+            BeforeInitialize?.Invoke();
+            return Registration?.Task ?? Task.FromResult("{}");
+        }
         public Task<string> InitializeAsync(SpaceMcpSessionContext ctx, string json) => throw new NotSupportedException();
         public Task<long> NextListChangedAsync(long knownCursor) => throw new NotSupportedException();
         public Task<SpaceMcpNotifications> NextNotificationsAsync(long knownCursor, CancellationToken ct) =>
             throw new NotSupportedException();
-        public Task TerminateAsync() => throw new NotSupportedException();
+        public TaskCompletionSource CompletedTermination { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Task<bool> TerminateMemberAsync(MemberServicePin expected)
+        {
+            BeforeTerminate?.Invoke();
+            if (Binding?.Member != expected) return Task.FromResult(false);
+            Terminations++;
+            CompletedTermination.TrySetResult();
+            return Task.FromResult(true);
+        }
+        public Task TerminateAsync() { Terminations++; return Task.CompletedTask; }
         public Task OnDeliveryAsync(string sessionId, byte[] payload, uint enc, string? reason) =>
             throw new NotSupportedException();
     }

@@ -9,25 +9,45 @@ using Korat.Domain.Auth;
 using Korat.Domain.Persistence;
 using OpenIddict.Abstractions;
 using OpenIddict.Validation;
+using Microsoft.Extensions.Options;
+using OpenIddict.Server;
 
 namespace Korat.Cloud.Web.Mcp.Space;
 
 /// <summary>
 /// The identity the responder trusts once <see cref="SpaceMcpAuth.AuthenticateAsync"/>
-/// succeeds. Since inc-2a the durable <see cref="ConsumerIdentity"/> is derived HERE — per
-/// credential kind (inc-1 scoped token: cliTokenId × Space; OAuth: client_id × owner × Space)
-/// — so the dispatcher/grain layer never branches on how the caller authenticated (SF-4).
+/// succeeds. The OAuth consumer combines the client ID, caller and Space.
+/// For a member, the caller is the employee. Owner identifies the Space owner.
 /// </summary>
 public sealed record SpaceMcpPrincipal(UserId Owner, SpaceId SpaceId, ConsumerId ConsumerIdentity)
 {
     internal string? ApplicationId { get; init; }
+    internal MemberServicePin? Member { get; init; }
+    internal Func<CancellationToken, Task<bool>>? CheckMember { get; init; }
+    internal Func<bool>? WithinDeadline { get; init; }
+
+    internal async Task<bool> CanDeliverAsync(CancellationToken ct)
+    {
+        if (ct.IsCancellationRequested) return false;
+        if (Member is null) return true;
+        try
+        {
+            return CheckMember is not null && await CheckMember(ct) &&
+                WithinDeadline?.Invoke() == true && !ct.IsCancellationRequested;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
 }
 
 /// <summary>
 /// OAuth-only authentication for both MCP addresses. The token audience must be
 /// the exact address in use. The shared address takes its Space from the signed
 /// consent claim; the per-Space address also requires that its path resolves to
-/// that Space. Both recheck live ownership and preserve per-client grants.
+/// that Space. Owners always require live ownership. Only the shared address
+/// can admit a member against the exact approved service in the isolated host.
 /// </summary>
 public static class SpaceMcpAuth
 {
@@ -115,6 +135,21 @@ public static class SpaceMcpAuth
         var audiences = principal.GetAudiences();
         if (audiences.Length != 1 || !string.Equals(audiences[0], expectedAudience, StringComparison.Ordinal))
             return Unauthorized(ctx, spaceSeg, cliOptions);
+
+        // No owner fallback for a partial, malformed or obsolete member credential.
+        // Only the isolated service composition registers the member policy.
+        if (principal.Claims.Any(c => c.Type is OrganizationPublications.MemberKindClaim or
+                OrganizationPublications.MemberActivationClaim))
+        {
+            if (spaceSeg is null && ctx.RequestServices.GetService<IMemberServicePolicy>() is MemberServicePolicy policy &&
+                ctx.RequestServices.GetService<IOptionsMonitor<OpenIddictServerOptions>>()?.CurrentValue.Issuer is { } issuer &&
+                MemberAccessEvidence.Parse(principal, issuer, expectedAudience) is { } evidence &&
+                await policy.AuthorizeAsync(evidence, ct) is { } employee)
+                return employee;
+
+            ctx.Response.StatusCode = StatusCodes.Status404NotFound;
+            return null;
+        }
 
         var spaceClaim = principal.GetClaim(KoratOAuthConstants.SpaceClaim);
         SpaceId? spaceId;

@@ -64,7 +64,7 @@ internal sealed class SpaceBackendSession
     /// but infinite hangs are bounded.</summary>
     internal static readonly TimeSpan ToolCallTimeout = TimeSpan.FromSeconds(300);
 
-    private readonly SessionRoutingTable _routingTable;
+    private readonly Func<NodeId, RelayFrame, CancellationToken, Task<FrameForwardOutcome>> _forwardFrame;
     private readonly NodeId _senderSentinel;
     private readonly ConcurrentDictionary<string, TaskCompletionSource<JsonRpcMessage>> _pending = new();
 
@@ -74,12 +74,16 @@ internal sealed class SpaceBackendSession
     private readonly Decoder _decoder = Encoding.UTF8.GetDecoder();
     private readonly object _bufferLock = new();
 
+    private readonly Func<string?, JsonObject?, CancellationToken, Task<bool>>? _authorizeSend;
+
     private long _reqId;
     private long _seq;
 
-    public SpaceBackendSession(SessionRoutingTable routingTable, NodeId senderSentinel, string serverId, string slug, string sessionId)
+    public SpaceBackendSession(SessionRoutingTable routingTable, NodeId senderSentinel, string serverId, string slug, string sessionId,
+        Func<string?, JsonObject?, CancellationToken, Task<bool>>? authorizeSend = null)
     {
-        _routingTable = routingTable;
+        _authorizeSend = authorizeSend;
+        _forwardFrame = (sender, frame, ct) => routingTable.ForwardFrameWithOutcomeAsync(sender, frame, ct);
         _senderSentinel = senderSentinel;
         ServerId = serverId;
         Slug = slug;
@@ -137,8 +141,17 @@ internal sealed class SpaceBackendSession
         return SendLineAsync(line, ct);
     }
 
-    private async Task SendLineAsync(string line, CancellationToken ct)
+    private async Task SendLineAsync(string line, CancellationToken ct, bool rejectingRequest = false)
     {
+        if (_authorizeSend is not null)
+        {
+            var message = JsonRpcMessage.Parse(line);
+            // A methodless frame is allowed only for the rejection generated below.
+            if ((message.Method is null && !(rejectingRequest && message.IsResponse)) ||
+                !await _authorizeSend(message.Method, message.Params, ct) || !_isAlive)
+                throw new InvalidOperationException("Session authority is unavailable.");
+        }
+        ct.ThrowIfCancellationRequested();
         var bytes = Encoding.UTF8.GetBytes(line + "\n");
         var seq = (ulong)Interlocked.Increment(ref _seq);
         var frame = new RelayFrame
@@ -153,7 +166,7 @@ internal sealed class SpaceBackendSession
         // route silently left the caller waiting out the full handshake/tool timeout. Use the
         // detailed outcome here: fail fast for every non-delivery, but authorize an automatic
         // retry only when the routing layer proves that no transport attempted the frame.
-        var outcome = await _routingTable.ForwardFrameWithOutcomeAsync(_senderSentinel, frame, ct);
+        var outcome = await _forwardFrame(_senderSentinel, frame, ct);
         if (outcome != FrameForwardOutcome.Delivered)
         {
             OnClosed("backend unreachable");
@@ -228,7 +241,7 @@ internal sealed class SpaceBackendSession
                 // single-consumer stdio client, not for a shared cloud service.
                 var error = JsonRpcMessage.Error(m.Id, -32601,
                     "server-initiated requests are not supported by the Korat aggregator");
-                await SendLineAsync(error, ct);
+                await SendLineAsync(error, ct, rejectingRequest: true);
             }
             // Other notifications are ignored.
         }

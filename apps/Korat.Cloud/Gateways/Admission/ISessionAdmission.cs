@@ -1,3 +1,4 @@
+using Korat.Cloud.Mcp.Space;
 using Korat.Domain;
 
 namespace Korat.Cloud.Gateways.Admission;
@@ -53,7 +54,10 @@ public sealed record ConsumerPrincipal(
     NodeId RequestingNodeId,
     string? AgentId,
     ConsumerBindPolicy BindPolicy,
-    string? DisplayName = null);
+    string? DisplayName = null)
+{
+    internal MemberServicePin? Member { get; init; }
+}
 
 /// <summary>
 /// Outcome of <see cref="ISessionAdmission.AdmitAsync"/>. The caller (the gRPC adapter in
