@@ -166,6 +166,25 @@ even revoked history. If history exists, keep compatible readers, disable
 issuance and fix forward. Restoring a snapshot requires reconciling all
 subsequent decisions and revocations before serving traffic again.
 
+## Isolated member delivery check
+
+The shipped application keeps the owner entry point. The test composition
+exercises [one approved service](../architecture/member-connection.md#4-enforce-one-service-through-delivery-in-isolation)
+with synthetic accounts. Use a disposable test cluster as described in the
+team sharing guide.
+
+```sh
+dotnet test tests/Korat.Auth.Tests --filter 'FullyQualifiedName~OrganizationPublicationWebTests.ServiceEntry|FullyQualifiedName~OrganizationPublicationWebTests.ServiceDelivery|FullyQualifiedName~OrganizationPublicationWebTests.ServiceInvalidation|FullyQualifiedName~SpaceMcp.MemberCatalogTests.|FullyQualifiedName~SpaceMcp.SessionAdmissionCharacterizationTests.|FullyQualifiedName~SpaceMcp.SpaceMcpTelemetryTests.|FullyQualifiedName~SpaceMcp.ConsumerDeliveryLegTests.'
+```
+
+Check discovery separately from a successful synthetic read. After
+withdrawal during a read, expect an empty response and no successful
+delivery. A second approval and an independent owner grant must survive.
+The clock case checks the exact access deadline with a still-current grant.
+Check failure and retry of selective cleanup separately. The test controller
+does not schedule work in production or certify remote session closure.
+Keep pending invalidations visible. Never mark them complete manually.
+
 ## Source identity
 
 Only published and currently asserted definitions are candidates. A remote

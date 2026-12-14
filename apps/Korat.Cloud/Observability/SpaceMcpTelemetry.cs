@@ -72,7 +72,7 @@ public sealed class SpaceMcpTelemetry(bool enabled)
                 { OutcomeKey, outcome },
                 { ReasonKey, reasonName },
                 { "korat.space.id", principal.SpaceId.Value },
-                { "korat.caller.user.id", principal.Owner.Value.ToString("D") },
+                { "korat.caller.user.id", (principal.Member?.AccountId ?? principal.Owner.Value).ToString("D") },
                 { "korat.caller.consumer.id", principal.ConsumerIdentity.Value },
                 { "korat.application.id", principal.ApplicationId ?? Unknown },
                 { "korat.upstream.identity", Unknown },

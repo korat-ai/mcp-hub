@@ -1,8 +1,10 @@
 using Korat.Cloud.Gateways;
 using Korat.Cloud.Gateways.Admission;
+using Korat.Cloud.Mcp.Space;
 using Korat.Cloud.Observability;
 using Korat.Cloud.Push;
 using Korat.Domain;
+using Korat.Domain.Auth;
 using Korat.Domain.Entities;
 using Korat.GrainInterfaces;
 using Korat.Domain.Persistence;
@@ -163,6 +165,7 @@ public class SessionAdmissionCharacterizationTests
     private sealed class FakeNodeDirectory
     {
         private readonly Dictionary<string, FakeNodeState> _nodes = new();
+        public Func<Task>? BeforeWakeAsync;
         public FakeNodeState GetOrAdd(string id) => _nodes.TryGetValue(id, out var s) ? s : _nodes[id] = new FakeNodeState();
     }
 
@@ -202,10 +205,12 @@ public class SessionAdmissionCharacterizationTests
     /// opaque test data, mirrors how a real APNs token would be looked up server-side).</summary>
     private sealed class FakePushWakeSender(FakeNodeDirectory dir) : IPushWakeSender
     {
-        public Task<PushWakeResult> SendWakeAsync(string token, string platform, CancellationToken ct)
+        public async Task<PushWakeResult> SendWakeAsync(string token, string platform, CancellationToken ct)
         {
+            if (dir.BeforeWakeAsync is { } beforeWake)
+                await beforeWake();
             dir.GetOrAdd(token).Status = NodeStatus.Online;
-            return Task.FromResult(PushWakeResult.Sent);
+            return PushWakeResult.Sent;
         }
     }
 
@@ -217,9 +222,14 @@ public class SessionAdmissionCharacterizationTests
     {
         public Consumer State = new() { Id = new ConsumerId(id) };
         public bool ThrowOnGet;
+        public Func<Task>? BeforeGetAsync;
 
-        public Task<Consumer> GetAsync() =>
-            ThrowOnGet ? throw new InvalidOperationException("simulated grain lookup failure") : Task.FromResult(State);
+        public async Task<Consumer> GetAsync()
+        {
+            if (ThrowOnGet) throw new InvalidOperationException("simulated grain lookup failure");
+            if (BeforeGetAsync is { } beforeGet) await beforeGet();
+            return State;
+        }
 
         public Task<Consumer> RegisterAsync(SpaceId spaceId, NodeId nodeId, string displayName)
         {
@@ -295,28 +305,50 @@ public class SessionAdmissionCharacterizationTests
 
     private sealed class FakeGatewayGrain : IGatewayGrain
     {
-        public Task<GatewayId> AssignSessionHomeAsync() => Task.FromResult(new GatewayId("gw-1"));
+        public Func<Task>? BeforeAssignAsync;
+
+        public async Task<GatewayId> AssignSessionHomeAsync()
+        {
+            if (BeforeAssignAsync is { } beforeAssign)
+                await beforeAssign();
+            return new GatewayId("gw-1");
+        }
+
         public Task RegisterAsync() => throw new NotSupportedException();
         public Task HeartbeatAsync() => throw new NotSupportedException();
         public Task<Gateway> GetAsync() => throw new NotSupportedException();
     }
 
-    private sealed class FakeSessionGrain : ISessionGrain
+    private sealed class FakeSessionGrain(string id, Func<RelaySession, Task>? afterOpen) : ISessionGrain
     {
-        public Task<RelaySession> OpenAsync(GrantId grantId, ConsumerId agentClientId, McpServerId mcpServerId,
+        public RelaySession? Opened { get; private set; }
+        public int CloseCalls { get; private set; }
+
+        public async Task<RelaySession> OpenAsync(GrantId grantId, ConsumerId agentClientId, McpServerId mcpServerId,
             NodeId clientNodeId, NodeId publisherNodeId, GatewayId homeGatewayId, SpaceId spaceId, ConnectionId agentConnectionId = default)
-            => Task.FromResult(new RelaySession
+        {
+            var session = new RelaySession
             {
-                Id = SessionId.New(), SpaceId = spaceId, GrantId = grantId, ConsumerId = agentClientId,
+                Id = new SessionId(id), SpaceId = spaceId, GrantId = grantId, ConsumerId = agentClientId,
                 McpServerId = mcpServerId, ClientNodeId = clientNodeId, PublisherNodeId = publisherNodeId,
                 HomeGatewayId = homeGatewayId, Status = SessionStatus.Active, StartedAt = DateTimeOffset.UtcNow,
                 AgentConnectionId = agentConnectionId,
-            });
+            };
+            Opened = session;
+            if (afterOpen is not null)
+                await afterOpen(session);
+            return session;
+        }
 
         public Task RecordBytesAsync(long clientToServer, long serverToClient) => throw new NotSupportedException();
-        public Task CloseAsync(SessionCloseReason reason) => throw new NotSupportedException();
+        public Task CloseAsync(SessionCloseReason reason)
+        {
+            CloseCalls++;
+            StateTransitions.CloseSession(Opened ?? throw new InvalidOperationException("unopened session"), reason, DateTimeOffset.UtcNow);
+            return Task.CompletedTask;
+        }
         public Task RevokeAsync() => throw new NotSupportedException();
-        public Task<RelaySession> GetAsync() => throw new NotSupportedException();
+        public Task<RelaySession> GetAsync() => Task.FromResult(Opened ?? throw new InvalidOperationException("unopened session"));
     }
 
     /// <summary>Minimal IClusterClient — dispatches GetGrain{T}(string) by grain-interface type
@@ -328,6 +360,7 @@ public class SessionAdmissionCharacterizationTests
         public readonly Dictionary<string, FakeSpaceGrain> Spaces = new();
         public readonly Dictionary<string, FakeGatewayGrain> Gateways = new();
         public readonly Dictionary<string, FakeSessionGrain> Sessions = new();
+        public Func<RelaySession, Task>? AfterSessionOpenAsync;
 
         public IServiceProvider ServiceProvider => throw new NotSupportedException();
 
@@ -359,7 +392,7 @@ public class SessionAdmissionCharacterizationTests
             if (typeof(TGrainInterface) == typeof(ISessionGrain))
             {
                 if (!Sessions.TryGetValue(primaryKey, out var g))
-                    Sessions[primaryKey] = g = new FakeSessionGrain();
+                    Sessions[primaryKey] = g = new FakeSessionGrain(primaryKey, AfterSessionOpenAsync);
                 return (TGrainInterface)(object)g;
             }
             throw new NotSupportedException($"Grain type {typeof(TGrainInterface).Name} not supported.");
@@ -399,6 +432,7 @@ public class SessionAdmissionCharacterizationTests
         public readonly FakeNodeDirectory NodeDir = new();
         public readonly FakeGrainClient GrainClient;
         public readonly SessionAdmission Admission;
+        public readonly SessionRoutingTable RoutingTable = NewRoutingTable();
 
         /// <param name="apnsConfigured">True mints a NodeWakeCoordinator with APNs "configured"
         /// (KeyId set) so TryWakeAsync actually attempts a send + poll for an offline node.
@@ -407,7 +441,7 @@ public class SessionAdmissionCharacterizationTests
         /// <param name="wakeWaitSeconds">Overrides ApnsOptions.WakeWaitSeconds (default 12) so a
         /// "node stays offline through the whole wake window" test (SF3) doesn't burn 12 real
         /// seconds per run — only meaningful when <paramref name="apnsConfigured"/> is true.</param>
-        public Harness(bool apnsConfigured = false, int? wakeWaitSeconds = null)
+        public Harness(bool apnsConfigured = false, int? wakeWaitSeconds = null, IMemberServicePolicy? memberPolicy = null)
         {
             GrainClient = new FakeGrainClient(NodeDir);
             var sender = new FakePushWakeSender(NodeDir);
@@ -423,11 +457,15 @@ public class SessionAdmissionCharacterizationTests
             Admission = new SessionAdmission(
                 GrainClient,
                 Repo,
-                NewRoutingTable(),
+                RoutingTable,
                 wake,
                 NewNotifier(),
-                new ConfigurationBuilder().Build(),
-                NullLogger<SessionAdmission>.Instance);
+                new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+                {
+                    ["Korat:Cloud:GatewayId"] = "admission-test-gateway",
+                }).Build(),
+                NullLogger<SessionAdmission>.Instance,
+                memberPolicy);
         }
 
         /// <summary>
@@ -481,15 +519,16 @@ public class SessionAdmissionCharacterizationTests
     /// harness will serve — a hard-coded digest here would make every one of these tests pass
     /// against an admission that never compares anything.
     /// </summary>
-    private static Grant NewGrant(SpaceId spaceId, ConsumerId agentClientId, McpServer server) => new()
+    private static Grant NewGrant(SpaceId spaceId, ConsumerId agentClientId, McpServer server,
+        UserId approvedBy = default, GrantId? id = null) => new()
     {
-        Id = GrantId.New(),
+        Id = id ?? GrantId.New(),
         SpaceId = spaceId,
         ConsumerId = agentClientId,
         McpServerId = server.Id,
         Status = GrantStatus.Active,
         ApprovedDefinitionDigest = McpServerDefinition.Digest(server),
-        ApprovedByUserId = default,
+        ApprovedByUserId = approvedBy,
         ApprovedAt = DateTimeOffset.UtcNow,
     };
 
@@ -879,5 +918,358 @@ public class SessionAdmissionCharacterizationTests
 
         var opened = Assert.IsType<AdmissionResult.Opened>(result);
         Assert.False(opened.PeerSupportsE2e);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Member_OpensAndRoutesOnlyTheApprovedGrant(bool httpCloud)
+    {
+        var f = new MemberFixture(httpCloud: httpCloud);
+        f.Harness.NodeDir.GetOrAdd(f.Server.PublisherNodeId.Value).HasE2eCapability = true;
+
+        var opened = Assert.IsType<AdmissionResult.Opened>(await f.AdmitAsync());
+
+        Assert.False(opened.PeerSupportsE2e);
+        var session = Assert.Single(f.Harness.GrainClient.Sessions).Value.Opened!;
+        Assert.Equal(opened.SessionId, session.Id);
+        Assert.Equal(f.Grant.Id, session.GrantId);
+        Assert.Equal(f.Principal.ConsumerId, session.ConsumerId);
+        Assert.Equal(f.Principal.AgentConnectionId, session.AgentConnectionId);
+        Assert.Equal(f.Server.SpaceId, session.SpaceId);
+        Assert.Equal(f.Server.Id, session.McpServerId);
+        Assert.Equal(SessionAdmission.AggregatorSentinelNodeId, session.ClientNodeId);
+        Assert.Equal(f.Server.PublisherNodeId, session.PublisherNodeId);
+        var route = await f.Harness.RoutingTable.GetRouteAsync(session.Id, CancellationToken.None);
+        Assert.True(route.HasValue);
+        Assert.Equal(f.Server.Id, route.Value.McpServerId);
+        Assert.Equal(f.Principal.AgentConnectionId, route.Value.AgentConnectionId);
+        Assert.Equal(httpCloud, route.Value.IsHttpCloud);
+        Assert.Equal(SessionAdmission.AggregatorSentinelNodeId,
+            f.Harness.GrainClient.AgentClients[f.Principal.ConsumerId.Value].State.NodeId);
+        Assert.NotEmpty(f.Policy.Calls);
+        Assert.All(f.Policy.Calls, call => Assert.Equal((f.Pin, f.Principal.ConsumerId, f.Server.SpaceId, f.Server.Id), call));
+        Assert.Equal(0, f.Harness.Repo.GetActiveGrantCallCount);
+        Assert.Empty(f.Harness.GrainClient.Spaces);
+    }
+
+    [Theory]
+    [InlineData("node-tofu")]
+    [InlineData("wrong-node")]
+    [InlineData("no-connection")]
+    [InlineData("hosted-agent")]
+    [InlineData("wrong-consumer")]
+    [InlineData("wrong-space")]
+    [InlineData("wrong-server")]
+    [InlineData("mixed-owner-and-member")]
+    public async Task Member_IncoherentPrincipalIsRejectedBeforeAnyGrantLookupOrWrite(string mismatch)
+    {
+        var f = new MemberFixture();
+        var principal = mismatch switch
+        {
+            "node-tofu" => f.Principal with { BindPolicy = ConsumerBindPolicy.NodeTofu },
+            "wrong-node" => f.Principal with { RequestingNodeId = NodeId.New() },
+            "no-connection" => f.Principal with { AgentConnectionId = default },
+            "hosted-agent" => f.Principal with { AgentId = "hosted-agent" },
+            "wrong-consumer" => f.Principal with { ConsumerId = new ConsumerId("cagg_synthetic_other") },
+            "wrong-space" => f.Principal with { ConsumerSpaceId = SpaceId.New() },
+            "wrong-server" => f.Principal with { Member = f.Pin with { ServerId = McpServerId.New().Value } },
+            "mixed-owner-and-member" => f.Principal with { Member = f.Pin with { OwnerId = f.Pin.AccountId } },
+            _ => throw new ArgumentOutOfRangeException(nameof(mismatch)),
+        };
+
+        AssertMemberDenied(await f.Harness.Admission.AdmitAsync(f.Server.Id, principal, CancellationToken.None));
+
+        Assert.Empty(f.Policy.Calls);
+        AssertNoMemberWrites(f.Harness);
+    }
+
+    [Theory]
+    [InlineData("no-policy")]
+    [InlineData("no-current-approval")]
+    [InlineData("policy-error")]
+    [InlineData("disabled")]
+    [InlineData("reauth-required")]
+    [InlineData("not-asserted")]
+    [InlineData("replacement-grant")]
+    [InlineData("other-approver")]
+    [InlineData("other-space")]
+    [InlineData("other-server")]
+    [InlineData("other-consumer")]
+    [InlineData("old-definition")]
+    [InlineData("revoked-grant")]
+    public async Task Member_UnavailableOrMismatchedApprovalHasNoFallbackOrWrites(string state)
+    {
+        var f = new MemberFixture(enablePolicy: state != "no-policy");
+        f.Harness.Repo.Grant = NewGrant(f.Server.SpaceId, f.Principal.ConsumerId, f.Server);
+        switch (state)
+        {
+            case "no-current-approval": f.Policy.Target = null; break;
+            case "policy-error": f.Policy.Failure = new InvalidOperationException("synthetic lookup failure"); break;
+            case "disabled": f.Server.Status = McpServerStatus.Disabled; break;
+            case "reauth-required": f.Server.Status = McpServerStatus.NeedsReauth; break;
+            case "not-asserted": f.Server.IsAsserted = false; break;
+            case "replacement-grant":
+                f.Policy.Target = new(f.Server, NewGrant(f.Server.SpaceId, f.Principal.ConsumerId, f.Server, f.Grant.ApprovedByUserId));
+                break;
+            case "other-approver":
+                f.Policy.Target = new(f.Server, NewGrant(f.Server.SpaceId, f.Principal.ConsumerId, f.Server, new UserId(Guid.NewGuid()), f.Grant.Id));
+                break;
+            case "other-space":
+                f.Policy.Target = new(f.Server, NewGrant(SpaceId.New(), f.Principal.ConsumerId, f.Server, f.Grant.ApprovedByUserId, f.Grant.Id));
+                break;
+            case "other-server":
+                f.Policy.Target = new(f.Server, NewGrant(f.Server.SpaceId, f.Principal.ConsumerId,
+                    NewServer(f.Server.SpaceId, f.Server.PublisherNodeId), f.Grant.ApprovedByUserId, f.Grant.Id));
+                break;
+            case "other-consumer":
+                f.Policy.Target = new(f.Server, NewGrant(f.Server.SpaceId, ConsumerId.New(), f.Server, f.Grant.ApprovedByUserId, f.Grant.Id));
+                break;
+            case "old-definition": f.Grant.ApprovedDefinitionDigest = "old"; break;
+            case "revoked-grant": f.Grant.Status = GrantStatus.Revoked; break;
+        }
+
+        AssertMemberDenied(await f.AdmitAsync());
+
+        AssertNoMemberWrites(f.Harness);
+    }
+
+    [Fact]
+    public async Task Owner_ContinuesUsingTheOrdinaryGrantWithMemberPolicyInstalled()
+    {
+        var f = new MemberFixture();
+        f.Policy.Failure = new InvalidOperationException("must never resolve member policy for owner");
+        var ownerConsumer = SpaceMcpConsumerIdentity.DeriveOAuth(f.Pin.ClientId, f.Grant.ApprovedByUserId, f.Server.SpaceId);
+        var owner = f.Principal with { Member = null, ConsumerId = ownerConsumer };
+        var ownerGrant = NewGrant(f.Server.SpaceId, ownerConsumer, f.Server, f.Grant.ApprovedByUserId);
+        f.Harness.Repo.Grant = ownerGrant;
+
+        Assert.IsType<AdmissionResult.Opened>(await f.Harness.Admission.AdmitAsync(f.Server.Id, owner, CancellationToken.None));
+
+        Assert.Equal(ownerGrant.Id, Assert.Single(f.Harness.GrainClient.Sessions).Value.Opened!.GrantId);
+        Assert.Equal(2, f.Harness.Repo.GetActiveGrantCallCount);
+        Assert.Empty(f.Policy.Calls);
+        Assert.Empty(f.Harness.GrainClient.Spaces);
+    }
+
+    [Fact]
+    public async Task Member_WithdrawalDuringConsumerLookupCannotBindTheConsumer()
+    {
+        var f = new MemberFixture();
+        var barrier = new AdmissionBarrier();
+        var consumer = (FakeAgentClientGrain)f.Harness.GrainClient.GetGrain<IConsumerGrain>(f.Principal.ConsumerId.Value);
+        consumer.BeforeGetAsync = barrier.PauseAsync;
+
+        var admission = f.AdmitAsync();
+        try
+        {
+            await barrier.WaitAsync();
+            f.Policy.Target = null;
+        }
+        finally { barrier.Release(); }
+
+        AssertMemberDenied(await admission);
+        Assert.Equal(default, consumer.State.NodeId);
+        Assert.Equal(default, consumer.State.SpaceId);
+        Assert.Empty(f.Harness.GrainClient.Sessions);
+        Assert.Empty(f.Harness.GrainClient.Spaces);
+        Assert.Equal(0, f.Harness.Repo.GetActiveGrantCallCount);
+    }
+
+    [Fact]
+    public async Task Member_WithdrawalDuringPublisherWakeDeniesWithoutOpening()
+    {
+        var f = new MemberFixture(apnsConfigured: true);
+        var node = f.Harness.NodeDir.GetOrAdd(f.Server.PublisherNodeId.Value);
+        node.Status = NodeStatus.Offline;
+        node.PushToken = f.Server.PublisherNodeId.Value;
+        var barrier = new AdmissionBarrier();
+        f.Harness.NodeDir.BeforeWakeAsync = barrier.PauseAsync;
+
+        var admission = f.AdmitAsync();
+        try
+        {
+            await barrier.WaitAsync();
+            f.Policy.Target = null;
+        }
+        finally { barrier.Release(); }
+
+        AssertMemberDenied(await admission);
+        Assert.Equal(NodeStatus.Online, node.Status);
+        Assert.Empty(f.Harness.GrainClient.Sessions);
+        Assert.Empty(f.Harness.GrainClient.Gateways);
+        Assert.Equal(0, f.Harness.Repo.GetActiveGrantCallCount);
+    }
+
+    [Theory]
+    [InlineData("withdrawal")]
+    [InlineData("publisher")]
+    [InlineData("transport")]
+    [InlineData("definition")]
+    public async Task Member_ChangeDuringHomeAssignmentDeniesWithoutOpening(string change)
+    {
+        var f = new MemberFixture();
+        var barrier = new AdmissionBarrier();
+        var gateway = (FakeGatewayGrain)f.Harness.GrainClient.GetGrain<IGatewayGrain>("admission-test-gateway");
+        gateway.BeforeAssignAsync = barrier.PauseAsync;
+
+        var admission = f.AdmitAsync();
+        try
+        {
+            await barrier.WaitAsync();
+            var publisher = change == "publisher" ? NodeId.New() : f.Server.PublisherNodeId;
+            var changed = NewServer(f.Server.SpaceId, publisher, id: f.Server.Id);
+            if (change == "transport") changed.Transport = McpServerTransports.HttpCloud;
+            if (change == "definition") changed.LaunchArguments = "synthetic-change";
+            f.Policy.Target = change == "withdrawal" ? null : new(changed,
+                NewGrant(changed.SpaceId, f.Principal.ConsumerId, changed, f.Grant.ApprovedByUserId, f.Grant.Id));
+        }
+        finally { barrier.Release(); }
+
+        AssertMemberDenied(await admission);
+        Assert.Empty(f.Harness.GrainClient.Sessions);
+        Assert.Empty(f.Harness.GrainClient.Spaces);
+        Assert.Equal(0, f.Harness.Repo.GetActiveGrantCallCount);
+    }
+
+    [Theory]
+    [InlineData("withdrawal")]
+    [InlineData("policy-error")]
+    [InlineData("caller-cancellation")]
+    [InlineData("lost-open-response")]
+    public async Task Member_InterruptedOpenClosesOnlyItsOwnSessionAndNeverPublishesItsRoute(string interruption)
+    {
+        var f = new MemberFixture();
+        var second = NewServer(f.Server.SpaceId, f.Server.PublisherNodeId);
+        var secondGrant = NewGrant(second.SpaceId, f.Principal.ConsumerId, second, f.Grant.ApprovedByUserId);
+        var secondPrincipal = f.Principal with { Member = f.Pin with
+        {
+            ActivationId = Guid.NewGuid(), AuthorizationId = "second-auth", GrantId = secondGrant.Id.Value, ServerId = second.Id.Value,
+        } };
+        f.Policy.Target = new(second, secondGrant);
+        f.Harness.Repo.Server = second;
+        var secondOpened = Assert.IsType<AdmissionResult.Opened>(
+            await f.Harness.Admission.AdmitAsync(second.Id, secondPrincipal, CancellationToken.None));
+        f.Harness.Repo.Server = f.Server;
+        f.Policy.Target = new(f.Server, f.Grant);
+
+        var barrier = new AdmissionBarrier();
+        using var cancellation = new CancellationTokenSource();
+        f.Harness.GrainClient.AfterSessionOpenAsync = async _ =>
+        {
+            await barrier.PauseAsync();
+            if (interruption == "lost-open-response") throw new InvalidOperationException("synthetic lost response");
+        };
+
+        var admission = f.AdmitAsync(cancellation.Token);
+        FakeSessionGrain openedForMember;
+        try
+        {
+            await barrier.WaitAsync();
+            openedForMember = Assert.Single(f.Harness.GrainClient.Sessions.Values, s => s.Opened!.GrantId == f.Grant.Id);
+            Assert.Null(f.Harness.RoutingTable.GetParticipants(openedForMember.Opened!.Id));
+            switch (interruption)
+            {
+                case "withdrawal": f.Policy.Target = null; break;
+                case "policy-error": f.Policy.Failure = new InvalidOperationException("synthetic lookup failure"); break;
+                case "caller-cancellation": cancellation.Cancel(); break;
+            }
+        }
+        finally { barrier.Release(); }
+
+        switch (interruption)
+        {
+            case "caller-cancellation": await Assert.ThrowsAnyAsync<OperationCanceledException>(() => admission); break;
+            case "lost-open-response": await Assert.ThrowsAsync<InvalidOperationException>(() => admission); break;
+            default: AssertMemberDenied(await admission); break;
+        }
+
+        Assert.Equal(1, openedForMember.CloseCalls);
+        Assert.Equal(SessionStatus.Closed, openedForMember.Opened!.Status);
+        Assert.Equal(SessionCloseReason.Revoked, openedForMember.Opened.CloseReason);
+        Assert.Null(f.Harness.RoutingTable.GetParticipants(openedForMember.Opened.Id));
+        var independentSession = f.Harness.GrainClient.Sessions[secondOpened.SessionId.Value];
+        Assert.Equal(SessionStatus.Active, independentSession.Opened!.Status);
+        Assert.Equal(0, independentSession.CloseCalls);
+        Assert.NotNull(f.Harness.RoutingTable.GetParticipants(secondOpened.SessionId));
+        Assert.Empty(f.Harness.GrainClient.Spaces);
+        Assert.Equal(0, f.Harness.Repo.GetActiveGrantCallCount);
+    }
+
+    private static void AssertMemberDenied(AdmissionResult result) =>
+        Assert.Equal(KoratError.Message(KoratErrorCode.AccessDenied), Assert.IsType<AdmissionResult.Denied>(result).Reason);
+
+    private static void AssertNoMemberWrites(Harness harness)
+    {
+        Assert.Equal(0, harness.Repo.GetActiveGrantCallCount);
+        Assert.Empty(harness.GrainClient.AgentClients);
+        Assert.Empty(harness.GrainClient.Spaces);
+        Assert.Empty(harness.GrainClient.Gateways);
+        Assert.Empty(harness.GrainClient.Sessions);
+    }
+
+    private sealed class MemberFixture
+    {
+        public MemberFixture(bool enablePolicy = true, bool apnsConfigured = false, bool httpCloud = false)
+        {
+            Server = NewServer(SpaceId.New(), httpCloud ? new NodeId(string.Empty) : NodeId.New());
+            if (httpCloud)
+            {
+                Server.Transport = McpServerTransports.HttpCloud;
+                Server.AuthMode = McpServerAuthModes.None;
+                Server.RemoteUrl = "https://synthetic.invalid/mcp";
+            }
+            var employee = new UserId(Guid.NewGuid());
+            const string client = "synthetic-client";
+            var consumer = SpaceMcpConsumerIdentity.DeriveOAuth(client, employee, Server.SpaceId);
+            var owner = new UserId(Guid.NewGuid());
+            Grant = NewGrant(Server.SpaceId, consumer, Server, owner);
+            Pin = new MemberServicePin(Guid.NewGuid(), "synthetic-authorization", employee.Value,
+                "synthetic-application", client, Server.SpaceId.Value, Server.Id.Value, Grant.Id.Value, owner.Value, new string('A', 64));
+            Principal = new ConsumerPrincipal(consumer, Server.SpaceId, ConnectionId.New(), SessionAdmission.AggregatorSentinelNodeId,
+                null, ConsumerBindPolicy.ServerMinted) { Member = Pin };
+            Policy = new FakeMemberPolicy { Target = new(Server, Grant) };
+            Harness = new Harness(apnsConfigured, memberPolicy: enablePolicy ? Policy : null);
+            Harness.Repo.Server = Server;
+        }
+
+        public McpServer Server { get; }
+        public Grant Grant { get; }
+        public MemberServicePin Pin { get; }
+        public ConsumerPrincipal Principal { get; }
+        public FakeMemberPolicy Policy { get; }
+        public Harness Harness { get; }
+
+        public Task<AdmissionResult> AdmitAsync(CancellationToken ct = default) =>
+            Harness.Admission.AdmitAsync(Server.Id, Principal, ct);
+    }
+
+    private sealed class FakeMemberPolicy : IMemberServicePolicy
+    {
+        public MemberServiceTarget? Target;
+        public Exception? Failure;
+        public List<(MemberServicePin, ConsumerId, SpaceId, McpServerId)> Calls { get; } = [];
+
+        public Task<MemberServiceTarget?> ResolveAsync(MemberServicePin pin, ConsumerId consumer, SpaceId space,
+            McpServerId server, CancellationToken ct)
+        {
+            Calls.Add((pin, consumer, space, server));
+            return Failure is { } failure ? Task.FromException<MemberServiceTarget?>(failure) : Task.FromResult(Target);
+        }
+    }
+
+    private sealed class AdmissionBarrier
+    {
+        private readonly TaskCompletionSource _entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _released = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task PauseAsync()
+        {
+            _entered.SetResult();
+            return _released.Task;
+        }
+
+        public Task WaitAsync() => _entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        public void Release() => _released.TrySetResult();
     }
 }

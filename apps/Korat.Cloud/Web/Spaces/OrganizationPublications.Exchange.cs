@@ -89,11 +89,9 @@ internal sealed partial class OrganizationPublications
                 input.ClientId, input.SpaceId, request.ServerId);
             var current = await ReadBindingAsync(db, key, observed, ct);
             if (current is null) return null;
-            var (live, publication, checkedAt) = current.Value;
-            if (publication.CurrentUntil(checkedAt) is not { } directoryLimit) return null;
-            binding = live;
-            until = new[] { until, directoryLimit, live.ExpiresAt, live.Path.ExpiresAt }.Min();
-            observed = checkedAt;
+            binding = current.Binding;
+            until = new[] { until, current.DirectoryUntil, binding.ExpiresAt, binding.Path.ExpiresAt }.Min();
+            observed = current.CheckedAt;
         }
         else if (!input.OfflineAccess || !OwnerAuthorization(saved.Properties, saved.Scopes, input.SpaceId) ||
             !await OwnsResourceAsync(db, input, subject, ct))

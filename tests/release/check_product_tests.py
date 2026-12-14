@@ -12,6 +12,8 @@ SUITES = {
         "MemberConsentPageTests", "SentryScrubTests", "AuditChainTests", "AuditDetailsTests",
         "WebLanguageTests", "ResendEmailSenderTests", "ResendEmailChangeEmailSenderTests",
         "PublicationSourceRevisionTests", "SpaceMcp.SharedServiceAccessTests", "SpaceMcp.PublicationReviewTests",
+        "SpaceMcp.SpaceMcpTelemetryTests", "SpaceMcp.ConsumerDeliveryLegTests",
+        "SpaceMcp.SessionAdmissionCharacterizationTests", "SpaceMcp.MemberCatalogTests",
     ),
     "Korat.Cloud.ContractTests": ("AccessRequestDefinitionChangeContractTests",),
     "Korat.Persistence.Tests": (

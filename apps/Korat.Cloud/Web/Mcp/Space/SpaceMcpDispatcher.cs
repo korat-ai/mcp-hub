@@ -99,7 +99,7 @@ public sealed class SpaceMcpDispatcher(
         var gate = await AuthenticateAndGateAsync(ctx, spaceSeg, ct);
         if (gate is null)
             return; // a failure branch already wrote the status code.
-        var (principal, consumerIdentity) = gate.Value;
+        var (principal, _) = gate.Value;
 
         // Global Constraint "MCP transport": Accept must list BOTH application/json and
         // text/event-stream on every POST (inc-1 never actually streams the POST response itself
@@ -128,49 +128,91 @@ public sealed class SpaceMcpDispatcher(
 
         if (msg.Method == "initialize")
         {
-            // N9 (adversarial review, third pass): `initialize` MUST be sent as a JSON-RPC
-            // *request* — an `id` present — never as a notification. The pre-fix code happily
-            // minted a fresh session and wrapped the aggregator's bare result under a literal
-            // `id:null` envelope for a malformed notification-shaped `initialize`, silently
-            // accepting garbage instead of rejecting it.
-            if (msg.Id is null)
-            {
-                ctx.Response.StatusCode = StatusCodes.Status400BadRequest;
-                return;
-            }
-
-            // N5: a client-supplied Mcp-Session-Id header on `initialize` is IGNORED outright —
-            // we never even read it here. A fresh CSPRNG id (>=128-bit, per SF-5) is minted every
-            // time, so a client cannot smuggle a pre-chosen/predictable session id into the
-            // routing table.
-            var sessionId = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
-            var grain = clusterClient.GetGrain<ISpaceMcpAggregatorGrain>(sessionId);
-
-            string bareResult;
-            try
-            {
-                bareResult = await grain.InitializeAsync(
-                    new SpaceMcpSessionContext(consumerIdentity, principal.SpaceId, principal.Owner),
-                    bodyText);
-            }
-            catch (Exception ex)
-            {
-                logger.LogError(ex, "Space-MCP: initialize failed unexpectedly spaceId={SpaceId}", principal.SpaceId.Value);
-                ctx.Response.StatusCode = StatusCodes.Status500InternalServerError;
-                return;
-            }
-
-            // The grain returns the BARE InitializeResult JSON (not a full envelope) — this is
-            // the one place the dispatcher itself builds the {"jsonrpc":"2.0","id":...,"result":...}
-            // wrapper, under the EXTERNAL client's own request id.
-            ctx.Response.Headers[McpSessionIdHeader] = sessionId;
-            ctx.Response.StatusCode = StatusCodes.Status200OK;
-            ctx.Response.ContentType = "application/json";
-            await ctx.Response.WriteAsync(JsonRpcMessage.Result(msg.Id, bareResult), ct);
+            await HandleInitializeAsync(ctx, principal, msg, bodyText, ct);
             return;
         }
 
         await HandleSessionPostAsync(ctx, principal, msg, bodyText, ct);
+    }
+
+    internal async Task HandleInitializeAsync(
+        HttpContext ctx, SpaceMcpPrincipal principal, JsonRpcMessage msg, string bodyText, CancellationToken ct)
+    {
+        if (msg.Id is null)
+        {
+            ctx.Response.StatusCode = StatusCodes.Status400BadRequest;
+            return;
+        }
+        if (principal.Member is not null && !await principal.CanDeliverAsync(ct))
+        {
+            ctx.Response.StatusCode = StatusCodes.Status404NotFound;
+            return;
+        }
+
+        // Never route initialization using a caller-provided session handle.
+        var sessionId = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
+        var grain = clusterClient.GetGrain<ISpaceMcpAggregatorGrain>(sessionId);
+        try
+        {
+            var context = new SpaceMcpSessionContext(principal.ConsumerIdentity, principal.SpaceId, principal.Owner);
+            var bareResult = principal.Member is { } member
+                ? await grain.InitializeMemberAsync(context, member, bodyText)
+                : await grain.InitializeAsync(context, bodyText);
+            if (principal.Member is not null && !await MemberSessionIsCurrentAsync(grain, principal, ct))
+            {
+                await CleanUpNewMemberSessionAsync(grain, principal);
+                ctx.Response.StatusCode = StatusCodes.Status404NotFound;
+                return;
+            }
+            ctx.Response.Headers[McpSessionIdHeader] = sessionId;
+            ctx.Response.StatusCode = StatusCodes.Status200OK;
+            ctx.Response.ContentType = "application/json";
+            await ctx.Response.WriteAsync(JsonRpcMessage.Result(msg.Id, bareResult), ct);
+        }
+        catch (Exception)
+        {
+            if (principal.Member is not null)
+                await CleanUpNewMemberSessionAsync(grain, principal);
+            logger.LogError("Space-MCP: initialize failed unexpectedly spaceId={SpaceId}", principal.SpaceId.Value);
+            if (!ctx.Response.HasStarted)
+            {
+                ctx.Response.Headers.Remove(McpSessionIdHeader);
+                ctx.Response.StatusCode = StatusCodes.Status500InternalServerError;
+            }
+        }
+    }
+
+    private async Task CleanUpNewMemberSessionAsync(ISpaceMcpAggregatorGrain grain, SpaceMcpPrincipal principal)
+    {
+        try
+        {
+            // Compare and start teardown on the grain in the same turn.
+            if (principal.Member is { } expected)
+                await grain.TerminateMemberAsync(expected);
+        }
+        catch (Exception)
+        {
+            logger.LogWarning("Space-MCP: member initialization cleanup incomplete");
+        }
+    }
+
+    private static async Task<bool> MemberSessionIsCurrentAsync(
+        ISpaceMcpAggregatorGrain grain, SpaceMcpPrincipal principal, CancellationToken ct)
+    {
+        if (principal.Member is null)
+            return true;
+        try
+        {
+            // Re-read the handle after the access lookup. A close or replacement can
+            // interleave with that read even while the service approval itself is current.
+            return await principal.CanDeliverAsync(ct)
+                && BindingMatches(await grain.GetBindingAsync(), principal)
+                && principal.WithinDeadline?.Invoke() == true && !ct.IsCancellationRequested;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
     }
 
     internal async Task HandleSessionPostAsync(
@@ -206,7 +248,7 @@ public sealed class SpaceMcpDispatcher(
             throw;
         }
 
-        if (!BindingMatches(binding, principal.ConsumerIdentity, principal.SpaceId))
+        if (!BindingMatches(binding, principal))
         {
             // Unknown, expired, terminated, or bound to a DIFFERENT (consumerIdentity, SpaceId) —
             // all indistinguishable from the caller's point of view, all 404 (SF-5).
@@ -216,13 +258,26 @@ public sealed class SpaceMcpDispatcher(
             return;
         }
 
+        if (!await MemberSessionIsCurrentAsync(existingGrain, principal, ct))
+        {
+            ctx.Response.StatusCode = StatusCodes.Status404NotFound;
+            if (trackCall) telemetry.Record(principal, SpaceMcpToolCallReason.GrantUnavailable, started);
+            return;
+        }
+        if (principal.Member is not null && !MemberMethodAllowed(msg))
+        {
+            ctx.Response.StatusCode = StatusCodes.Status400BadRequest;
+            return;
+        }
+
         string? result;
+        SpaceMcpToolCallResult? observedCall = null;
         try
         {
             if (trackCall)
             {
                 var call = await existingGrain.DispatchToolCallAsync(bodyText);
-                telemetry.Record(principal, call.Reason, started, call.ServerId, call.ToolId);
+                observedCall = call;
                 result = call.Response;
             }
             else
@@ -235,11 +290,18 @@ public sealed class SpaceMcpDispatcher(
             if (trackCall)
                 telemetry.Record(principal, SpaceMcpToolCallReason.InternalError, started);
 
-            if (isToolCall)
+            if (isToolCall || principal.Member is not null)
                 logger.LogError("Space-MCP: tool dispatch failed unexpectedly spaceId={SpaceId}", principal.SpaceId.Value);
             else
                 logger.LogError(ex, "Space-MCP: DispatchAsync failed unexpectedly sessionId={SessionId}", sessionHeader);
             ctx.Response.StatusCode = StatusCodes.Status500InternalServerError;
+            return;
+        }
+
+        if (!await MemberSessionIsCurrentAsync(existingGrain, principal, ct))
+        {
+            ctx.Response.StatusCode = StatusCodes.Status404NotFound;
+            if (trackCall) telemetry.Record(principal, SpaceMcpToolCallReason.GrantUnavailable, started);
             return;
         }
 
@@ -254,6 +316,8 @@ public sealed class SpaceMcpDispatcher(
         ctx.Response.StatusCode = StatusCodes.Status200OK;
         ctx.Response.ContentType = "application/json";
         await ctx.Response.WriteAsync(result, ct);
+        if (observedCall is { } delivered)
+            telemetry.Record(principal, delivered.Reason, started, delivered.ServerId, delivered.ToolId);
     }
 
     public async Task HandleGetAsync(HttpContext ctx, string? spaceSeg, CancellationToken ct)
@@ -261,8 +325,13 @@ public sealed class SpaceMcpDispatcher(
         var gate = await AuthenticateAndGateAsync(ctx, spaceSeg, ct);
         if (gate is null)
             return;
-        var (principal, consumerIdentity) = gate.Value;
+        var (principal, _) = gate.Value;
 
+        await HandleSessionGetAsync(ctx, principal, ct);
+    }
+
+    internal async Task HandleSessionGetAsync(HttpContext ctx, SpaceMcpPrincipal principal, CancellationToken ct)
+    {
         // Global Constraint "MCP transport": GET => text/event-stream, or 405.
         if (!AcceptsEventStream(ctx.Request))
         {
@@ -279,9 +348,16 @@ public sealed class SpaceMcpDispatcher(
 
         var grain = clusterClient.GetGrain<ISpaceMcpAggregatorGrain>(sessionHeader);
         var binding = await grain.GetBindingAsync();
-        if (!BindingMatches(binding, consumerIdentity, principal.SpaceId))
+        if (!BindingMatches(binding, principal))
         {
             ctx.Response.StatusCode = StatusCodes.Status404NotFound;
+            return;
+        }
+
+        if (principal.Member is not null)
+        {
+            ctx.Response.StatusCode = await MemberSessionIsCurrentAsync(grain, principal, ct)
+                ? StatusCodes.Status405MethodNotAllowed : StatusCodes.Status404NotFound;
             return;
         }
 
@@ -314,7 +390,7 @@ public sealed class SpaceMcpDispatcher(
             {
                 break;
             }
-            if (!BindingMatches(currentBinding, consumerIdentity, principal.SpaceId))
+            if (!BindingMatches(currentBinding, principal))
                 break;
 
             SpaceMcpNotifications next;
@@ -334,7 +410,7 @@ public sealed class SpaceMcpDispatcher(
             {
                 try
                 {
-                    if (!BindingMatches(await grain.GetBindingAsync(), consumerIdentity, principal.SpaceId)) break;
+                    if (!BindingMatches(await grain.GetBindingAsync(), principal)) break;
                     foreach (var message in next.Messages)
                         await WriteNotificationEventAsync(ctx.Response, message, ct);
                 }
@@ -371,8 +447,13 @@ public sealed class SpaceMcpDispatcher(
         var gate = await AuthenticateAndGateAsync(ctx, spaceSeg, ct);
         if (gate is null)
             return;
-        var (principal, consumerIdentity) = gate.Value;
+        var (principal, _) = gate.Value;
 
+        await HandleSessionDeleteAsync(ctx, principal, ct);
+    }
+
+    internal async Task HandleSessionDeleteAsync(HttpContext ctx, SpaceMcpPrincipal principal, CancellationToken ct)
+    {
         var sessionHeader = ctx.Request.Headers[McpSessionIdHeader].ToString();
         if (string.IsNullOrEmpty(sessionHeader))
         {
@@ -382,7 +463,7 @@ public sealed class SpaceMcpDispatcher(
 
         var grain = clusterClient.GetGrain<ISpaceMcpAggregatorGrain>(sessionHeader);
         var binding = await grain.GetBindingAsync();
-        if (!BindingMatches(binding, consumerIdentity, principal.SpaceId))
+        if (!BindingMatches(binding, principal))
         {
             // Terminated/unknown session — DELETE is idempotent-looking to the client either way,
             // but the transport spec calls for 404 on an already-gone session (Global Constraint).
@@ -390,7 +471,23 @@ public sealed class SpaceMcpDispatcher(
             return;
         }
 
-        await grain.TerminateAsync();
+        if (!await MemberSessionIsCurrentAsync(grain, principal, ct))
+        {
+            ctx.Response.StatusCode = StatusCodes.Status404NotFound;
+            return;
+        }
+        if (principal.Member is { } expected)
+        {
+            if (!await grain.TerminateMemberAsync(expected))
+            {
+                ctx.Response.StatusCode = StatusCodes.Status404NotFound;
+                return;
+            }
+        }
+        else
+        {
+            await grain.TerminateAsync();
+        }
         ctx.Response.StatusCode = StatusCodes.Status204NoContent;
     }
 
@@ -438,10 +535,15 @@ public sealed class SpaceMcpDispatcher(
         return (principal, principal.ConsumerIdentity);
     }
 
-    private static bool BindingMatches(SpaceMcpBinding? binding, ConsumerId consumerIdentity, SpaceId spaceId) =>
+    private static bool BindingMatches(SpaceMcpBinding? binding, SpaceMcpPrincipal principal) =>
         binding is not null &&
-        binding.ConsumerId == consumerIdentity.Value &&
-        binding.SpaceId == spaceId.Value;
+        binding.ConsumerId == principal.ConsumerIdentity.Value &&
+        binding.SpaceId == principal.SpaceId.Value &&
+        binding.Member == principal.Member;
+
+    private static bool MemberMethodAllowed(JsonRpcMessage message) =>
+        (message.IsRequest && message.Method is "tools/list" or "tools/call" or "ping")
+        || (message.Id is null && message.Method == "notifications/initialized");
 
     private static bool AcceptsJsonAndEventStream(HttpRequest request)
     {

@@ -46,6 +46,7 @@ public sealed partial class SpaceMcpAggregatorGrain
 
     private async Task<McpServer?> GetGrantedServerAsync(string serverId, CancellationToken ct)
     {
+        if (Member is not null) return (await ResolveMemberTargetAsync(serverId, ct))?.Server;
         var id = new McpServerId(serverId);
         var server = await repository.GetMcpServerAsync(id, ct);
         if (_tornDown || server is null || server.SpaceId != _spaceId
@@ -231,6 +232,7 @@ public sealed partial class SpaceMcpAggregatorGrain
 
     private void StartRestoreSubscriptions(SpaceBackendSession backend)
     {
+        if (Member is not null) return;
         if (_tornDown || !backend.IsAlive
             || !_subscriptions.Any(p => p.Key.ServerId == backend.ServerId && p.Value != backend.SessionId)
             || !_restoringSubscriptions.Add(backend.SessionId)) return;
@@ -328,6 +330,7 @@ public sealed partial class SpaceMcpAggregatorGrain
     private void OnBackendNotification(SpaceBackendSession backend, string method, JsonObject? parameters)
     {
         if (_tornDown || !backend.IsAlive) return;
+        if (Member is not null && method != "notifications/tools/list_changed") return;
         if (method is "notifications/tools/list_changed" or "notifications/resources/list_changed" or "notifications/prompts/list_changed")
         {
             _dirtyCatalogs.Add(backend.SessionId);
@@ -367,11 +370,11 @@ public sealed partial class SpaceMcpAggregatorGrain
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeout.CancelAfter(PerBackendTimeout);
             var tools = await backend.ListToolsAsync(timeout.Token);
-            await backend.ListContentAsync(timeout.Token);
+            if (Member is null) await backend.ListContentAsync(timeout.Token);
             var server = await GetGrantedServerAsync(backend.ServerId, timeout.Token);
             // Permission or backend session may have changed while any await was pending.
             if (server is null || !IsCurrentBackend(backend)) return;
-            _content.SetServer(backend.ServerId, backend.Slug, backend.Resources, backend.ResourceTemplates, backend.Prompts);
+            if (Member is null) _content.SetServer(backend.ServerId, backend.Slug, backend.Resources, backend.ResourceTemplates, backend.Prompts);
             _catalog.SetGranted(backend.ServerId, backend.Slug, server.DisplayName, tools);
             if (_catalog.ToolsListJson() != _announcedToolsListJson) BumpListChanged();
             else AnnounceContentChanges();
@@ -405,6 +408,7 @@ public sealed partial class SpaceMcpAggregatorGrain
 
     private void PublishNotification(string method, JsonObject? parameters = null, Subscription? subscription = null)
     {
+        if (Member is not null) return;
         var key = subscription is null ? method : McpContentCatalog.WrapResourceUri(subscription.ServerId, subscription.Uri);
         _notifications[key] = new(++_notificationCursor, JsonRpcMessage.Notification(method, parameters), subscription);
         var signal = _notificationSignal;
@@ -415,6 +419,7 @@ public sealed partial class SpaceMcpAggregatorGrain
     public async Task<SpaceMcpNotifications> NextNotificationsAsync(long knownCursor, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        if (Member is not null) return new(knownCursor, []);
         var after = Math.Max(knownCursor, _deliveredNotificationCursor);
         if (!_tornDown && _notificationCursor <= after)
         {

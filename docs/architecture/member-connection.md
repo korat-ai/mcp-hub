@@ -593,22 +593,90 @@ commit acknowledgement. The [rotation tests](../../tests/Korat.Auth.Tests/Organi
 also cover concurrent refresh and ordinary replay. These are in-process
 endpoints with synthetic accounts. Live clients and delivery remain separate.
 
-## 4. Enforce through delivery (proposed)
+## 4. Enforce one service through delivery in isolation
 
-On discovery, backend admission, dispatch, retry and delivery, rebuild the
-decision from current authority. Preserve ordinary admission and stricter
-tool rules. Filter before exposing names, counts or request options. Cover
-tools, resources, templates, prompts, subscriptions and notifications,
-including cached routes and existing streams. Deny on unknown authority.
+The [service entry tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ServiceEntry.cs)
+register a member policy only in their isolated hosts. The default composition
+still rejects a valid employee credential. No new setting, schema, OAuth
+permission or owner grant lookup is required. The target is a single
+directly assigned service. Per-tool entitlements remain a separate decision.
 
-Capture `DeliveryApproval` at dispatch. After each wait, recheck the same
-grant, client, consent revision and reviewed publication before releasing
-data. A replacement grant cannot receive a pending result. Discard cached
-discovery and close affected sessions and subscriptions on revocation. Apply the
-[revocation rules](access-lifecycle.md#revocation-and-races) even when
-session invalidation is delayed. Revoke only affected bindings. Retain access
-through an independently approved surviving path. A rejoin or recreated
-assignment cannot restore the old path.
+### What one employee can use
+
+1. Validate the shared address, issuer, audience, scope and reference token.
+   A partial member marker, fixed Space URL or missing policy cannot select
+   the owner path. The caller is the employee. Keep the Space owner distinct.
+2. Resolve the access entry, assignment, grant and asserted source together
+   in a fresh read-only snapshot. Two approvals for the same application,
+   account and Space share a consumer ID. The
+   [service pin](../../apps/Korat.Cloud/Mcp/Space/MemberServicePolicy.cs)
+   also identifies the activation, authorization, client registration,
+   service, grant and owner. Its comparison digest covers the binding,
+   concrete assignment, grant approver and approval time. Fresh database
+   reads supply the authority. Neither the digest nor a handle grants access.
+3. Send the pin on a dedicated member initialization method. Keep credentials,
+   token identifiers and the principal on the request side. The member
+   session advertises tools only. Project the approved target before assigning
+   names or opening a connection. Drop other services and request-access
+   entries before listing or resolving tools. Do not offer resources, prompts,
+   subscriptions, the guide or streaming to a member. The owner path retains
+   its existing capabilities.
+4. Recheck eligibility after asynchronous registration and admission, at
+   catalog refresh, before sending or retrying a call and after a response.
+   Bind the execution source and the grant to the opened session. Only
+   confirmed non-delivery allows the existing retry. Keep ordinary grant
+   queries separate and never create a pending request on member failure.
+5. Before returning a handle or a buffered result, read the original access
+   entry again, then compare the current grain binding and check the local
+   deadline, including the earliest directory freshness limit of all four
+   participants. A newer directory snapshot may advance this limit without
+   changing the approved assignment. Drop the response on a failed check.
+   An expired access
+   token can leave the employee's approval valid for a later authorized
+   request. A new approval cannot receive the earlier result. Record a
+   successful tool delivery only after writing its response.
+
+Each read ends before waiting on another service. These decisions do not
+share a distributed transaction across the database, grain and HTTP write.
+A revocation after the last snapshot can race handoff. Bytes already sent
+and work already accepted upstream cannot be recalled. A token-specific
+change during execution can suppress the HTTP response while the
+underlying grant remains current.
+
+### Selective invalidation
+
+On loss of the original approval the session stops serving, drops its
+routes, queued notifications and pending reads and starts cleanup.
+Conditional termination compares the full expected pin in the same
+grain turn as the start of teardown. Terminating every session for the
+consumer would also interrupt independently approved services.
+
+The [isolated sweep](../../apps/Korat.Cloud/Mcp/Space/MemberSessionInvalidation.cs)
+uses a revoked activation with missing completion time as persistent
+work. A caller carries the cursor through pages of activations and saved
+backend sessions, then starts another pass from the beginning to catch
+late records. It also checks the volatile consumer registry. Each close
+targets the matching grant, consumer, Space and service. A timeout, missing
+registry entry, matched termination attempt or locally closed row cannot
+prove remote cleanup. The sweep never writes `InvalidationCompletedAt`.
+
+### Before enabling member traffic
+
+Keep both issuance and the service policy out of the deployed composition.
+Require compatible replicas, a bounded registry scan with restartable
+scheduling, durable confirmation of closure or a verified lease expiry,
+and failover tests with late opens. Measure cost and latency of repeated
+policy reads. Exercise the full registered initialization and routing path
+and the real client independently. Apply the
+[revocation rules](access-lifecycle.md#revocation-and-races) to any future
+content and streaming support before advertising it.
+
+The [delivery tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ServiceDelivery.cs)
+use genuine test consent, token exchange and PostgreSQL. They invoke the
+C# handler directly with an initialized session fixture. A local response
+double supplies the known rollback title and marker. Separate tests cover
+admission and cleanup with doubles. These checks exclude a live backend,
+a running Orleans cluster and a client application.
 
 ## Evidence by stage
 

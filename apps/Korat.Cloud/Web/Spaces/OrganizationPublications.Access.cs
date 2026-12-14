@@ -16,7 +16,7 @@ internal sealed partial class OrganizationPublications
     {
         ct.ThrowIfCancellationRequested();
         var access = MemberAccessEvidence.Parse(validated, trustedIssuer, requestedResource);
-        return access is null ? null : await ResolveBindingAsync(null, access, ct);
+        return access is null ? null : (await ResolveServiceAsync(null, access, ct))?.Binding;
     }
 
     private static async Task<MemberBindingKey?> ReadAccessKeyAsync(KoratDbContext db, MemberAccessEvidence access,
