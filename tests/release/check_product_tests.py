@@ -1,20 +1,28 @@
 """Run release-critical product suites and reject incomplete VSTest reports."""
+from __future__ import annotations
+
+import argparse
 from collections import Counter
+from contextlib import contextmanager, nullcontext
+import os
 from pathlib import Path
+import signal
 import subprocess
-import sys
+import tempfile
+import time
 import xml.etree.ElementTree as ET
 
 
+AUTH_PROJECT = "Korat.Auth.Tests"
 SUITES = {
-    "Korat.Auth.Tests": (
+    AUTH_PROJECT: (
         "OrganizationPublicationWebTests", "OrganizationSharingWebTests", "OrganizationSsoProofTests",
         "MemberConsentPageTests", "SentryScrubTests", "AuditChainTests", "AuditDetailsTests",
         "WebLanguageTests", "ResendEmailSenderTests", "ResendEmailChangeEmailSenderTests",
         "PublicationSourceRevisionTests", "SpaceMcp.SharedServiceAccessTests", "SpaceMcp.PublicationReviewTests",
         "SpaceMcp.SpaceMcpTelemetryTests", "SpaceMcp.ConsumerDeliveryLegTests",
         "SpaceMcp.SessionAdmissionCharacterizationTests", "SpaceMcp.MemberCatalogTests",
-        "SpaceMcp.ConsumerSessionPageTests",
+        "SpaceMcp.ConsumerSessionPageTests", "NatsUrlTests",
     ),
     "Korat.Cloud.ContractTests": ("AccessRequestDefinitionChangeContractTests",),
     "Korat.Persistence.Tests": (
@@ -45,18 +53,86 @@ def check_trx(path: Path, required: set[str]) -> None:
         print(f"{name} passed {count} cases")
 
 
-def main(directory: Path) -> None:
-    directory.mkdir(parents=True, exist_ok=False)
-    for project, classes in SUITES.items():
-        required = {f"{project}.{name}" for name in classes}
-        test_filter = "|".join(f"FullyQualifiedName~{name}." for name in sorted(required))
-        report = f"{project}.trx"
+@contextmanager
+def auth_postgres(bin_directory: Path):
+    bin_directory = bin_directory.resolve()
+    # A short, private directory keeps the socket within the Unix path length limit.
+    with tempfile.TemporaryDirectory(prefix="auth-pg-", dir="/tmp") as temporary:
+        root = Path(temporary)
+        data = root / "data"
         subprocess.run([
-            "dotnet", "test", f"tests/{project}/{project}.csproj", "--filter", test_filter,
-            "--logger", f"trx;LogFileName={report}", "--results-directory", str(directory),
-        ], check=True)
+            bin_directory / "initdb", "-D", data, "--username=postgres",
+            "--encoding=UTF8", "--locale=C", "--auth-local=trust", "--auth-host=reject",
+        ], check=True, stdout=subprocess.DEVNULL)
+        if (data / "PG_VERSION").read_text().strip() != "16":
+            raise RuntimeError("Auth tests require PostgreSQL 16")
+
+        server = subprocess.Popen([
+            bin_directory / "postgres", "-D", data, "-c", "listen_addresses=",
+            "-c", f"unix_socket_directories={root}", "-c", "unix_socket_permissions=0700",
+            "-p", "5432",
+        ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                if (status := server.poll()) is not None:
+                    raise RuntimeError(f"Auth PostgreSQL exited during startup (status {status})")
+                ready = subprocess.run([
+                    bin_directory / "pg_isready", "-h", root, "-p", "5432",
+                    "-U", "postgres", "-d", "postgres", "-t", "1", "-q",
+                ], check=False)
+                if ready.returncode == 0:
+                    break
+                time.sleep(0.1)
+            else:
+                raise RuntimeError("Auth PostgreSQL was not ready within 30 seconds")
+
+            yield f"Host={root};Port=5432;Username=postgres;Database=postgres"
+        finally:
+            server.send_signal(signal.SIGINT)  # PostgreSQL fast shutdown.
+            try:
+                server.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                server.kill()
+                server.wait()
+
+
+def run_suite(directory: Path, project: str, *, auth_postgres_bin: Path | None = None) -> None:
+    required = {f"{project}.{name}" for name in SUITES[project]}
+    test_filter = "|".join(f"FullyQualifiedName~{name}." for name in sorted(required))
+    report = f"{project}.trx"
+    postgres = (
+        auth_postgres(auth_postgres_bin)
+        if project == AUTH_PROJECT and auth_postgres_bin is not None
+        else nullcontext()
+    )
+    print(f"Starting {project}", flush=True)
+    started = time.monotonic()
+    try:
+        with postgres as connection_string:
+            env = (
+                {**os.environ, "KORAT_TEST_POSTGRES": connection_string}
+                if connection_string is not None
+                else None
+            )
+            subprocess.run([
+                "dotnet", "test", f"tests/{project}/{project}.csproj", "--filter", test_filter,
+                "--logger", f"trx;LogFileName={report}", "--results-directory", str(directory),
+            ], check=True, env=env)
         check_trx(directory / report, required)
+    finally:
+        print(f"Finished {project} in {time.monotonic() - started:.1f}s", flush=True)
+
+
+def main(directory: Path, *, auth_postgres_bin: Path | None = None) -> None:
+    directory.mkdir(parents=True, exist_ok=False)
+    for project in SUITES:
+        run_suite(directory, project, auth_postgres_bin=auth_postgres_bin)
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]).resolve())
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("directory", type=Path)
+    parser.add_argument("--auth-postgres-bin", type=Path, help="PostgreSQL 16 bin directory for the Auth suite")
+    args = parser.parse_args()
+    main(args.directory.resolve(), auth_postgres_bin=args.auth_postgres_bin)

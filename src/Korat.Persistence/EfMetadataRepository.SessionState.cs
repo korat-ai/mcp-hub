@@ -141,7 +141,10 @@ public sealed partial class EfMetadataRepository
             {
                 row.Status = SessionStatus.Closed;
                 row.CloseReason = reason;
-                row.EndedAt = DateTimeOffset.UtcNow;
+                // Match PostgreSQL's microsecond precision in the tracked row
+                // so the first result agrees with subsequent reads.
+                var now = DateTimeOffset.UtcNow;
+                row.EndedAt = postgres ? TruncateToMicroseconds(now) : now;
                 await db.SaveChangesAsync(ct);
             }
             else if (!reserved && row.Status == SessionStatus.Closed &&
@@ -157,6 +160,9 @@ public sealed partial class EfMetadataRepository
         if (tx != null) await tx.CommitAsync(ct);
         return row == null ? null : EntityMapping.ToDomain(row);
     }
+
+    internal static DateTimeOffset TruncateToMicroseconds(DateTimeOffset timestamp) =>
+        timestamp.AddTicks(-(timestamp.Ticks % TimeSpan.TicksPerMicrosecond));
 
     // Revocation must not prevent cleanup. Match the historical identity.
     private static Task<bool> MatchesReservationAsync(KoratDbContext db, SessionRecord row, CancellationToken ct) =>

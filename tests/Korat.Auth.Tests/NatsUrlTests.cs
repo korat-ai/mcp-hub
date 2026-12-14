@@ -1,10 +1,11 @@
 using Korat.Cloud;
 using NATS.Client.Core;
+using NATS.NKeys;
 
 namespace Korat.Auth.Tests;
 
 /// <summary>
-/// Unit tests for <see cref="NatsUrl.ToOpts"/> — 009-nats-relay-backplane.
+/// Unit tests for NATS client options and relay selection.
 /// </summary>
 public class NatsUrlTests
 {
@@ -50,5 +51,94 @@ public class NatsUrlTests
 
         Assert.True(opts.RetryOnInitialConnect);
         Assert.Equal(-1, opts.MaxReconnectRetry);
+    }
+
+    [Fact]
+    public void EncryptedRelay_RequiresTlsAndUsesNkeyForAllEndpoints()
+    {
+        using var key = KeyPair.CreatePair(PrefixByte.User);
+        var seed = key.GetSeed();
+
+        var opts = NatsUrl.ForRelay(" TLS://primary.example.test, tls://[2001:db8::1]:4222 ",
+            "test", seed, requireEncryptedBroker: true);
+
+        Assert.NotNull(opts);
+        Assert.Equal("TLS://primary.example.test,tls://[2001:db8::1]:4222", opts.Url);
+        Assert.Equal(TlsMode.Require, opts.TlsOpts.Mode);
+        Assert.False(opts.TlsOpts.InsecureSkipVerify);
+        Assert.Equal(key.GetPublicKey(), opts.AuthOpts.NKey);
+        Assert.True(seed.AsSpan().SequenceEqual(opts.AuthOpts.Seed.AsSpan()));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("  ")]
+    [InlineData("nats://primary.example.test,tls://backup.example.test")]
+    [InlineData("tls://primary.example.test,nats://backup.example.test")]
+    [InlineData("tls://primary.example.test,backup.example.test")]
+    [InlineData("tls://primary.example.test,,tls://backup.example.test")]
+    [InlineData("tls://primary.example.test,  ")]
+    [InlineData("tls://primary.example.test,tls://")]
+    [InlineData("tls://primary.example.test,tls://bad host")]
+    [InlineData("tls://primary.example.test,tls://backup.example.test:65536")]
+    [InlineData("tls://primary.example.test,tls://backup.example.test:0")]
+    [InlineData("tls://primary.example.test,wss://backup.example.test")]
+    [InlineData("nats://synthetic-user:synthetic-password@primary.example.test")]
+    public void EncryptedRelay_RejectsInvalidEndpointListWithoutDisclosingIt(string? url)
+    {
+        using var key = KeyPair.CreatePair(PrefixByte.User);
+
+        var error = Assert.Throws<InvalidOperationException>(() =>
+            NatsUrl.ForRelay(url, "test", key.GetSeed(), requireEncryptedBroker: true));
+
+        Assert.Equal("The encrypted relay requires tls:// NATS endpoints and an NKey seed.", error.Message);
+        Assert.Null(error.InnerException);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("  ")]
+    public void EncryptedRelay_RejectsMissingNkey(string? seed)
+    {
+        var error = Assert.Throws<InvalidOperationException>(() =>
+            NatsUrl.ForRelay("tls://primary.example.test", "test", seed, requireEncryptedBroker: true));
+
+        Assert.Equal("The encrypted relay requires tls:// NATS endpoints and an NKey seed.", error.Message);
+    }
+
+    [Theory]
+    [InlineData("synthetic-invalid-seed")]
+    [InlineData("A")]
+    public void EncryptedRelay_RejectsMalformedNkeyWithoutDisclosingIt(string seed)
+    {
+        var error = Assert.Throws<InvalidOperationException>(() =>
+            NatsUrl.ForRelay("tls://primary.example.test", "test", seed, requireEncryptedBroker: true));
+
+        Assert.Equal("The encrypted relay requires a valid NKey seed.", error.Message);
+        Assert.Null(error.InnerException);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("  ")]
+    public void OptionalBroker_WithoutUrlUsesLocalRelay(string? url)
+    {
+        Assert.Null(NatsUrl.ForRelay(url, "test", nkeySeed: null, requireEncryptedBroker: false));
+    }
+
+    [Fact]
+    public void OptionalBroker_AllowsPlaintextAndAnonymousAuth()
+    {
+        var opts = NatsUrl.ForRelay(" nats://primary.example.test ", "test",
+            nkeySeed: null, requireEncryptedBroker: false);
+
+        Assert.NotNull(opts);
+        Assert.Equal("nats://primary.example.test", opts.Url);
+        Assert.Equal(TlsMode.Disable, opts.TlsOpts.Mode);
+        Assert.True(string.IsNullOrEmpty(opts.AuthOpts.NKey));
+        Assert.True(string.IsNullOrEmpty(opts.AuthOpts.Seed));
     }
 }

@@ -26,6 +26,43 @@ namespace Korat.Cloud;
 /// </summary>
 public static class NatsUrl
 {
+    public static NatsOpts? ForRelay(string? url, string name, string? nkeySeed, bool requireEncryptedBroker)
+    {
+        if (!requireEncryptedBroker)
+        {
+            return string.IsNullOrWhiteSpace(url) ? null : ToOpts(url, name, nkeySeed);
+        }
+
+        const string invalidConfiguration = "The encrypted relay requires tls:// NATS endpoints and an NKey seed.";
+        if (string.IsNullOrWhiteSpace(url) || string.IsNullOrWhiteSpace(nkeySeed))
+        {
+            throw new InvalidOperationException(invalidConfiguration);
+        }
+
+        var endpoints = url.Split(',', StringSplitOptions.TrimEntries);
+        if (endpoints.Any(endpoint =>
+            !endpoint.StartsWith("tls://", StringComparison.OrdinalIgnoreCase)
+            || !Uri.TryCreate(endpoint, UriKind.Absolute, out var address)
+            || !address.IsWellFormedOriginalString()
+            || string.IsNullOrWhiteSpace(address.Host)
+            || address.Port == 0))
+        {
+            throw new InvalidOperationException(invalidConfiguration);
+        }
+
+        try
+        {
+            var opts = ToOpts(string.Join(',', endpoints), name, nkeySeed);
+            // Use the same required TLS mode for every configured server.
+            return opts with { TlsOpts = opts.TlsOpts with { Mode = TlsMode.Require } };
+        }
+        catch (Exception ex) when (ex is NKeysException or ArgumentException or IndexOutOfRangeException)
+        {
+            // The decoder can throw different exceptions for malformed seeds. Report only the setting.
+            throw new InvalidOperationException("The encrypted relay requires a valid NKey seed.");
+        }
+    }
+
     public static NatsOpts ToOpts(string url, string name, string? nkeySeed = null)
     {
         var trimmed = url.Trim();
@@ -39,7 +76,7 @@ public static class NatsUrl
         if (!string.IsNullOrWhiteSpace(nkeySeed))
         {
             var seed = nkeySeed.Trim();
-            var kp = KeyPair.FromSeed(seed);
+            using var kp = KeyPair.FromSeed(seed);
             authOpts = new NatsAuthOpts
             {
                 NKey = kp.GetPublicKey(), // required: server maps pubkey → permission set

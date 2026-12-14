@@ -19,6 +19,17 @@ public sealed class MemberActivationStorageTests
     private const string ReceiptMigration = "20261214213104_AddMemberSessionReceipts";
     private static readonly DateTimeOffset Now = new(2026, 12, 14, 12, 0, 0, TimeSpan.Zero);
 
+    [Theory]
+    [InlineData(9_816_560, 9_816_560)]
+    [InlineData(9_816_568, 9_816_560)]
+    [InlineData(9_999_999, 9_999_990)]
+    public void SessionEndTruncatesToPostgresMicrosecondPrecision(long elapsedTicks, long expectedTicks)
+    {
+        var endedAt = EfMetadataRepository.TruncateToMicroseconds(Now.AddTicks(elapsedTicks));
+
+        Assert.Equal(Now.AddTicks(expectedTicks), endedAt);
+    }
+
     [SkippableFact]
     public Task SessionReceiptMigrationDoesNotInferAcceptanceAndRefusesToLoseAnyReceipt() =>
         WithPostgresAsync(async factory =>

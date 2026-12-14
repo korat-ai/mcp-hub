@@ -51,7 +51,7 @@ jobs:
   product_tests:
     needs: guard
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 50
     permissions:
       contents: read
     steps:
@@ -78,12 +78,16 @@ jobs:
         run: |
           set -eu
           test "$(dotnet --version)" = "$(jq -er .sdk.version global.json)"
-          python3 tests/release/check_product_tests.py "$RUNNER_TEMP/product-results"
+          python3 tests/release/check_product_tests.py "$RUNNER_TEMP/product-results" \
+            --auth-postgres-bin /usr/lib/postgresql/16/bin
 
       - name: Test frontend
         working-directory: apps/Korat.App
         run: |
           set -eu
+          echo "Starting frontend"
+          SECONDS=0
+          trap 'printf "Finished frontend in %ss\n" "$SECONDS"' EXIT
           npm ci
           npm run build
           npm test -- --maxWorkers 4 --passWithNoTests=false

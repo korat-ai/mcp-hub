@@ -161,10 +161,18 @@ public sealed partial class OrganizationPublicationWebTests
             var initial = await cold.GetAsync();
             Assert.Equal(SessionStatus.Closed, initial.Status);
             Assert.Equal(SessionCloseReason.ServiceRestart, initial.CloseReason);
-            await cold.CloseAsync(SessionCloseReason.Abandoned);
+            Assert.NotNull(initial.EndedAt);
             var repo = new EfMetadataRepository(fixture.Databases);
+            var persisted = Assert.IsType<RelaySession>(await repo.GetSessionAsync(id));
+            Assert.Equal((initial.Status, initial.CloseReason, initial.StartedAt, initial.EndedAt),
+                (persisted.Status, persisted.CloseReason, persisted.StartedAt, persisted.EndedAt));
+
+            await cold.CloseAsync(SessionCloseReason.Abandoned);
+            var repeated = await cold.GetAsync();
             var end = Assert.IsType<RelaySession>(await repo.GetSessionAsync(id));
+            Assert.Equal(initial.EndedAt, repeated.EndedAt);
             Assert.Equal(initial.EndedAt, end.EndedAt);
+            Assert.Equal(initial.StartedAt, end.StartedAt);
             Assert.Equal(member ? SessionCloseReason.ServiceRestart : SessionCloseReason.Abandoned, end.CloseReason);
         });
 
