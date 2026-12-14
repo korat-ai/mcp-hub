@@ -45,7 +45,7 @@ The structured completion span has the following attributes.
 | `denied` | `session_required`, `session_mismatch`, `not_initialized`, `unresolved_tool`, `grant_unavailable` |
 | `failed` | `invalid_request`, `backend_unavailable`, `backend_error`, `malformed_backend_response`, `internal_error` |
 
-Unresolved tools include unknown names and names hidden by the caller's catalog. A resolved route produces `grant_unavailable` when its authorization check cannot confirm publication, a grant and its approved definition. The backend's JSON-RPC error and an MCP result with `isError: true` both produce `backend_error`. Request-access tools have separate success reasons because they do not invoke an upstream tool.
+Unresolved tools include unknown names and names hidden by the caller's catalog. A resolved route produces `grant_unavailable` when authorization cannot confirm publication, a grant and its approved definition, or when shared admission subsequently denies access or requests approval. The backend's JSON-RPC error and an MCP result with a valid envelope and `isError: true` both produce `backend_error`. Missing or invalid `content` or a non-boolean `isError` produce `malformed_backend_response` in telemetry while preserving the existing MCP response. Request-access tools have separate success reasons because they do not invoke an upstream tool.
 
 Keep completion spans and their identifiers in a restricted trace or log destination with customer-defined retention. The signal omits raw session IDs, credentials, arbitrary request IDs, raw tool names, arguments, results and exception text. Legacy relay spans remain a separate signal with Space ID, server ID and relay direction.
 

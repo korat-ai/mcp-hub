@@ -3,6 +3,7 @@ using System.Diagnostics.Metrics;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text;
+using Korat.Cloud.Gateways.Admission;
 using Korat.Cloud.Mcp.Space;
 using Korat.Cloud.Observability;
 using Korat.Cloud.Web.Mcp.Space;
@@ -206,12 +207,7 @@ public sealed class SpaceMcpTelemetryTests
             nameof(IMetadataRepository.GetActiveGrantAsync) => MissingGrant(args!),
             _ => throw new NotSupportedException(method.Name),
         });
-        // Seed only session-local state. No silo, relay session or upstream is started.
-        var grain = new SpaceMcpAggregatorGrain(null!, null!, null!, repository, null!, null!,
-            NullLogger<SpaceMcpAggregatorGrain>.Instance);
-        Initialized(grain) = true;
-        Space(grain) = caller.SpaceId;
-        Consumer(grain) = caller.ConsumerIdentity;
+        var grain = InitializedGrain(caller, repository);
         Catalog(grain).SetGranted(server.Id.Value, "runbooks", "Synthetic", [new("runbooks__read", "read", "runbooks", null, null)]);
 
         var result = await grain.DispatchToolCallAsync(RequestJson);
@@ -234,10 +230,80 @@ public sealed class SpaceMcpTelemetryTests
     }
 
     [Theory]
+    [InlineData(true, KoratErrorCode.AccessDenied, SpaceMcpToolCallReason.GrantUnavailable)]
+    [InlineData(false, KoratErrorCode.AccessDenied, SpaceMcpToolCallReason.GrantUnavailable)]
+    [InlineData(false, KoratErrorCode.ServerUnavailable, SpaceMcpToolCallReason.BackendUnavailable)]
+    public async Task LazyAdmissionKeepsAuthorizationOutcomeAfterInitialGrantCheck(
+        bool pending, KoratErrorCode denial, SpaceMcpToolCallReason expected)
+    {
+        var caller = Principal("synthetic-client");
+        var server = new McpServer { Id = McpServerId.New(), SpaceId = caller.SpaceId };
+        var grantReads = 0;
+        var repository = Stub<IMetadataRepository>((method, _) => method.Name switch
+        {
+            nameof(IMetadataRepository.GetMcpServerAsync) => Task.FromResult<McpServer?>(server),
+            nameof(IMetadataRepository.GetActiveGrantAsync) => ReadGrant(),
+            _ => throw new NotSupportedException(method.Name),
+        });
+        AdmissionResult admissionResult = pending
+            ? new AdmissionResult.Pending(AccessRequestId.New())
+            : new AdmissionResult.Denied(KoratError.Message(denial));
+        var admissionCalls = 0;
+        var admission = Stub<ISessionAdmission>((method, args) =>
+        {
+            Assert.Equal(nameof(ISessionAdmission.AdmitAsync), method.Name);
+            Assert.Equal(server.Id, args![0]);
+            Assert.Equal(caller.ConsumerIdentity, Assert.IsType<ConsumerPrincipal>(args[1]).ConsumerId);
+            Assert.Equal(1, grantReads);
+            admissionCalls++;
+            return Task.FromResult(admissionResult);
+        });
+        var grain = InitializedGrain(caller, repository, admission);
+        Catalog(grain).SetGranted(server.Id.Value, "runbooks", "Synthetic", [new("runbooks__read", "read", "runbooks", null, null)]);
+
+        var result = await grain.DispatchToolCallAsync(RequestJson);
+
+        Assert.Equal(1, admissionCalls);
+        Assert.Equal(expected, result.Reason);
+        Assert.Equal(JsonRpcMessage.Error(JsonRpcMessage.Parse(RequestJson).Id, -32000, "Server unavailable."), result.Response);
+
+        Task<Grant?> ReadGrant()
+        {
+            grantReads++;
+            return Task.FromResult<Grant?>(new Grant { ApprovedDefinitionDigest = McpServerDefinition.Digest(server) });
+        }
+    }
+
+    [Fact]
+    public async Task DuplicateToolFieldReturnsTheSameRpcErrorWithTelemetryEnabled()
+    {
+        const string duplicate = """
+            {"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"one","name":"two"}}
+            """;
+        var caller = Principal("synthetic-client");
+        var grain = InitializedGrain(caller);
+        using var signals = new RecordedSignals();
+
+        var ordinary = await Submit(Dispatcher(grain, enabled: false), caller, request: duplicate);
+        var observed = await Submit(Dispatcher(grain), caller, request: duplicate);
+
+        Assert.Equal((200, JsonRpcMessage.Error(JsonRpcMessage.Parse(duplicate).Id, -32603, "internal error")), ordinary);
+        Assert.Equal(ordinary, observed);
+        Assert.Equal("failed", Assert.Single(signals.Spans)[SpaceMcpTelemetry.OutcomeKey]);
+    }
+
+    [Theory]
     [InlineData("""{"id":"backend","result":{"content":[]}}""", SpaceMcpToolCallReason.Completed)]
     [InlineData("""{"id":"backend","result":{"isError":true,"content":[{"type":"text","text":"private-result"}]}}""", SpaceMcpToolCallReason.BackendError)]
     [InlineData("""{"id":"backend","error":{"code":-32001,"message":"private-error","data":{"message":"private-data"}}}""", SpaceMcpToolCallReason.BackendError)]
     [InlineData("""{"id":"backend","result":[] }""", SpaceMcpToolCallReason.MalformedBackendResponse)]
+    [InlineData("""{"id":"backend","result":{}}""", SpaceMcpToolCallReason.MalformedBackendResponse)]
+    [InlineData("""{"id":"backend","result":{"content":"invalid"}}""", SpaceMcpToolCallReason.MalformedBackendResponse)]
+    [InlineData("""{"id":"backend","result":{"content":[],"isError":"true"}}""", SpaceMcpToolCallReason.MalformedBackendResponse)]
+    [InlineData("""{"id":"backend","result":{"content":[],"isError":null}}""", SpaceMcpToolCallReason.MalformedBackendResponse)]
+    [InlineData("""{"id":"backend","result":{"content":[null,42]}}""", SpaceMcpToolCallReason.MalformedBackendResponse)]
+    [InlineData("""{"id":"backend","result":{"content":[{}],"isError":true}}""", SpaceMcpToolCallReason.MalformedBackendResponse)]
+    [InlineData("""{"id":"backend","result":{"content":[],"structuredContent":{"status":"ok"},"isError":false}}""", SpaceMcpToolCallReason.Completed)]
     public void BackendStatusDoesNotAlterTheReframedResult(string json, SpaceMcpToolCallReason expected)
     {
         var msg = JsonRpcMessage.Parse(RequestJson);
@@ -247,13 +313,13 @@ public sealed class SpaceMcpTelemetryTests
         var actual = System.Text.Json.Nodes.JsonNode.Parse(response)!;
         Assert.Equal("2.0", actual["jsonrpc"]!.GetValue<string>());
         Assert.Equal("private-rpc-id", actual["id"]!.GetValue<string>());
-        if (expected == SpaceMcpToolCallReason.MalformedBackendResponse)
+        var backend = System.Text.Json.Nodes.JsonNode.Parse(json)!;
+        if (backend["result"] is System.Text.Json.Nodes.JsonArray)
         {
             Assert.Equal(JsonRpcMessage.Error(msg.Id, -32603, "malformed backend response"), response);
         }
         else
         {
-            var backend = System.Text.Json.Nodes.JsonNode.Parse(json)!;
             Assert.True(System.Text.Json.Nodes.JsonNode.DeepEquals(backend["result"], actual["result"]));
             Assert.True(System.Text.Json.Nodes.JsonNode.DeepEquals(backend["error"], actual["error"]));
         }
@@ -268,6 +334,22 @@ public sealed class SpaceMcpTelemetryTests
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_catalog")]
     private static extern ref AggregateCatalog Catalog(SpaceMcpAggregatorGrain grain);
 
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_binding")]
+    private static extern ref SpaceMcpBinding? Binding(SpaceMcpAggregatorGrain grain);
+
+    private static SpaceMcpAggregatorGrain InitializedGrain(
+        SpaceMcpPrincipal caller, IMetadataRepository? repository = null, ISessionAdmission? admission = null)
+    {
+        // Seed only session-local state. No silo, relay session or upstream is started.
+        var grain = new SpaceMcpAggregatorGrain(admission!, null!, null!, repository!, null!, null!,
+            NullLogger<SpaceMcpAggregatorGrain>.Instance);
+        Initialized(grain) = true;
+        Space(grain) = caller.SpaceId;
+        Consumer(grain) = caller.ConsumerIdentity;
+        Binding(grain) = new(caller.ConsumerIdentity.Value, caller.SpaceId.Value);
+        return grain;
+    }
+
     private static SpaceMcpPrincipal Principal(string? client)
     {
         var space = SpaceId.New();
@@ -278,20 +360,20 @@ public sealed class SpaceMcpTelemetryTests
         };
     }
 
-    private static SpaceMcpDispatcher Dispatcher(TestGrain grain, bool enabled = true) => new(
+    private static SpaceMcpDispatcher Dispatcher(ISpaceMcpAggregatorGrain grain, bool enabled = true) => new(
         null!, null!, null!, Stub<IClusterClient>((method, _) =>
             method.Name == nameof(IClusterClient.GetGrain) ? grain : throw new NotSupportedException(method.Name)),
         new SpaceMcpOptions(), null!, null!, NullLogger<SpaceMcpDispatcher>.Instance, new(enabled));
 
     private static async Task<(int Status, string Body)> Submit(
-        SpaceMcpDispatcher dispatcher, SpaceMcpPrincipal user, string? session = PrivateSession)
+        SpaceMcpDispatcher dispatcher, SpaceMcpPrincipal user, string? session = PrivateSession, string request = RequestJson)
     {
         var ctx = new DefaultHttpContext();
         if (session is not null)
             ctx.Request.Headers[SessionHeader] = session;
         using var body = new MemoryStream();
         ctx.Response.Body = body;
-        await dispatcher.HandleSessionPostAsync(ctx, user, JsonRpcMessage.Parse(RequestJson), RequestJson, CancellationToken.None);
+        await dispatcher.HandleSessionPostAsync(ctx, user, JsonRpcMessage.Parse(request), request, CancellationToken.None);
         return (ctx.Response.StatusCode, Encoding.UTF8.GetString(body.ToArray()));
     }
 
