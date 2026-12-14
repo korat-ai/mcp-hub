@@ -149,6 +149,7 @@ public sealed partial class OrganizationPublicationWebTests
                     """);
             }
             var old = (await CommitActivationAsync(first, member, command)).Activation;
+            var boundary = old.ExpiresAt;
             if (registrationChanged)
             {
                 var version = Guid.NewGuid().ToString();
@@ -157,10 +158,26 @@ public sealed partial class OrganizationPublicationWebTests
                     WHERE "Id" = {consent.ApplicationId}
                     """);
                 consent = consent with { ApplicationVersion = version };
+                // The trigger uses PostgreSQL statement time. The fixture clock
+                // has stood still since setup, which can take longer than 6s.
+                var request = await db.Set<MemberServiceRequest>().AsNoTracking()
+                    .SingleAsync(r => r.Id == old.RequestId);
+                boundary = Assert.IsType<DateTimeOffset>(request.RegistrationInvalidatedAt);
             }
-            clock.Now += TimeSpan.FromSeconds(6);
+
+            // Compare adjacent PostgreSQL instants against the same approved
+            // replacement. A caller behind the registration change must wait.
+            clock.Now = registrationChanged ? boundary.AddTicks(-10) : boundary;
             var next = await ApproveForActivationAsync(db, service, owner, member,
                 FreshActivationConsent(consent, clock), clock);
+            if (registrationChanged)
+            {
+                var early = await Assert.ThrowsAsync<SharingRejected>(() => CommitActivationAsync(second, member, next));
+                Assert.Equal(SharingFailure.Conflict, early.Reason);
+                var current = await db.Grants.AsNoTracking().SingleAsync(g => g.Status == GrantStatus.Active);
+                Assert.Equal(old.Id, current.MemberActivationId);
+                clock.Now = boundary;
+            }
             var replacement = await CommitActivationAsync(second, member, next);
             await AssertRetiredAsync(db, old, registrationChanged ? "registration_changed" : "expired");
             var live = await db.Grants.AsNoTracking().SingleAsync(g => g.Status == GrantStatus.Active);
