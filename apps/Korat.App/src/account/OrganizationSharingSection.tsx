@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
-import { Copy, Users } from 'lucide-react';
+import { Link } from '@tanstack/react-router';
+import { ArrowRight, Copy, Users } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
 import { ConfirmDialog } from '@/components/domain/ConfirmDialog';
@@ -26,6 +27,16 @@ export function OrganizationSharingSection() {
           Invite a colleague to join one of your Spaces. MCP tools require separate access.
         </p>
       </header>
+      {data && (
+        <Card size="sm">
+          <CardContent className="flex flex-wrap items-center justify-between gap-3">
+            <p className="text-muted-foreground">Review services and see what has been shared with you.</p>
+            <Button asChild variant="outline" className="min-h-10">
+              <Link to="/account/services">Services <ArrowRight aria-hidden="true" /></Link>
+            </Button>
+          </CardContent>
+        </Card>
+      )}
       {error ? <SharingLoadError error={error} refresh={refresh} /> : data ? (
         <SharingOverview key={data.accountId} overview={data} refresh={refresh} />
       ) : <p role="status" className="text-sm text-muted-foreground">Loading team sharing…</p>}

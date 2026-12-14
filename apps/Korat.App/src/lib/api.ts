@@ -10,6 +10,9 @@ import type {
   PatchNodeRequest,
   PatchedNodeDto,
   SessionDto,
+  SharedServiceAction,
+  SharedServiceAssignment,
+  SharedServicesDto,
   SharingBinding,
   SharingOperationIdentity,
   SharingOrganizationChoice,
@@ -30,6 +33,7 @@ export type { IdValue } from '@/types/api';
 
 const BASE = '';
 const ORGANIZATION_SHARING_PATH = '/api/organization-sharing';
+const SHARED_SERVICES_PATH = `${ORGANIZATION_SHARING_PATH}/services`;
 
 export class ApiError extends Error {
   constructor(public status: number, public body: string) {
@@ -49,9 +53,9 @@ export function getIdValue(id: IdValue | string): string {
 
 async function request<T>(
   path: string,
-  init?: RequestInit & { json?: unknown },
+  init?: RequestInit & { json?: unknown; expectedStatus?: number },
 ): Promise<T> {
-  const { json, headers: rawHeaders, body, method = 'GET', ...rest } = init ?? {};
+  const { json, expectedStatus, headers: rawHeaders, body, method = 'GET', ...rest } = init ?? {};
   const headers = new Headers(rawHeaders as HeadersInit | undefined);
   if (json !== undefined) headers.set('Content-Type', 'application/json');
   attachCsrfHeader(headers, method.toUpperCase());
@@ -65,6 +69,9 @@ async function request<T>(
   if (!res.ok) {
     const errBody = await res.text().catch(() => '');
     throw new ApiError(res.status, errBody);
+  }
+  if (expectedStatus !== undefined && res.status !== expectedStatus) {
+    throw new Error('Unexpected response status');
   }
   if (res.status === 204) return undefined as T;
   const ct = res.headers.get('content-type') ?? '';
@@ -198,6 +205,15 @@ export const api = {
       postSharingCommand(`/spaces/${encodeURIComponent(id)}/invite`, body),
     respond: (id: string, action: 'accept' | 'decline' | 'revoke', body: SharingOperationIdentity) =>
       postSharingCommand(`/invitations/${encodeURIComponent(id)}/${action}`, body),
+    services: {
+      list: (signal: AbortSignal) => request<SharedServicesDto>(SHARED_SERVICES_PATH, {
+        cache: 'no-store', redirect: 'error', expectedStatus: 200, signal,
+      }),
+      assign: (body: SharingOperationIdentity & SharedServiceAssignment) =>
+        postSharedServiceCommand('/assign', body),
+      update: (id: string, action: SharedServiceAction, body: SharingOperationIdentity) =>
+        postSharedServiceCommand(`/${encodeURIComponent(id)}/${action}`, body),
+    },
   },
   cli: {
     approve: (userCode: string) =>
@@ -213,4 +229,10 @@ export const api = {
 
 function postSharingCommand(path: string, json: SharingOperationIdentity) {
   return request<void>(`${ORGANIZATION_SHARING_PATH}${path}`, { method: 'POST', json });
+}
+
+function postSharedServiceCommand(path: string, json: SharingOperationIdentity) {
+  return request<void>(`${SHARED_SERVICES_PATH}${path}`, {
+    method: 'POST', json, redirect: 'error', expectedStatus: 204,
+  });
 }

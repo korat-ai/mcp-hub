@@ -1,6 +1,6 @@
 # Employee service publication review
 
-This is the policy increment for [#22](https://github.com/korat-ai/mcp-hub/issues/22). It combines the organization membership check from #20 with the shared service policy from #21. It is exercised through both policies by synthetic in-memory tests.
+This is the policy increment for [#22](https://github.com/korat-ai/mcp-hub/issues/22). It combines the organization membership check from #20 with the shared service policy from #21. The [reviewed listings pilot](../operations/reviewed-services.md) persists one identity-bound assignment, candidate, verdict, operation receipt and audit event stream in PostgreSQL. Its web catalog covers an individual audience and two execution modes.
 
 ## Policy
 
@@ -21,7 +21,9 @@ an invalid revision when freshness is unknown. This prevents accepting a mixture
 of revisions during evaluation. A concurrent change after that evaluation still
 requires a transactional write fence and a fresh delivery decision.
 
-The following work is required before this policy can govern live publication.
+The pilot uses a fresh permission ID for each role, a unique candidate per policy, serializable decisions and chained audit in the same database transaction. PostgreSQL issues fresh source and local profile revisions. The projection checks membership again on each catalog read. The reviewer approves inclusion of the listing only.
+
+The following requirements apply when extending this pilot to live agent access.
 
 - Persist a scoped permission grant with a unique ID per continuous authorization, the candidate and decision under a unique revision, and the current candidate and active revision pointers. Persist typed audience fields and a discriminant. Issuing, withdrawing, changing owner or retiring a publication must use a conditional durable write. When any relevant server definition, binding, authority, assignments or policy change supersedes a candidate, advance its generation even if a subsequent edit restores the previous values.
 - In the decision transaction, reread and compare the authenticated membership and role grants, source, assignments and current candidate revision. Include the expected decision state in the atomic write. Commit an audit outbox event with the result so retries after interruption can reread the committed decision and deduplicate the event. Reject mismatched generations. Rollback disables organization publication until this authority is available and reconciled.
@@ -29,4 +31,4 @@ The following work is required before this policy can govern live publication.
 - Reconcile on initial publication, sync and reconnect, HTTP edits, disable/enable and deletion. Respect existing tombstones and preserve a fresh source revision across deletion and recreation. Serve discovery, admission, cached discovery and call, reconnect, in-flight delivery and notification paths from fresh authoritative reads. Pass the reconciled view directly into shared service access checks. Persist any approved consumer grant on its own path. Complete runtime fencing and protocol compatibility in coordination with #16.
 - Show the scoped reviewer a sanitized change summary, effective identity mode, capabilities and audience in #10. Store and route typed transition reasons and scoped identifiers via #15, including denial, withdrawal, suspension and recovery. Verify safe formatting and retention without recording secrets, raw launch arguments, URLs or tool payloads.
 
-The in-memory cases exercise the decision and access policies against synthetic local and HTTP definitions. Durable atomic writes, production permission resolution, identity attestation, audit delivery, routing enforcement and the review UI require separate integration verification.
+The in-memory cases exercise both policies against synthetic local and HTTP definitions. OrganizationPublicationWebTests covers the listing endpoints, membership, competing decisions, rollback and the audit chain with a synthetic issuer and PostgreSQL. The account-services route tests cover the web interaction. External identity attestation, operational audit delivery and runtime enforcement still require separate integration verification.

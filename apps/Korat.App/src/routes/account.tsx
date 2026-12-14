@@ -101,7 +101,9 @@ export function AccountLayout() {
         className="flex flex-wrap gap-1 border-b border-border/40"
       >
         {tabs.map(({ to, label }) => {
-          const isActive = pathname === to || pathname.startsWith(to + '/');
+          const isCurrentPage = pathname === to;
+          const isActive = isCurrentPage || pathname.startsWith(to + '/')
+            || (to === '/account/sharing' && pathname === '/account/services');
           return (
             <Link
               key={to}
@@ -112,7 +114,7 @@ export function AccountLayout() {
                   ? 'border-b-2 border-primary text-foreground'
                   : 'text-muted-foreground hover:text-foreground',
               ].join(' ')}
-              aria-current={isActive ? 'page' : undefined}
+              aria-current={isCurrentPage ? 'page' : isActive ? 'location' : undefined}
             >
               {label}
             </Link>
