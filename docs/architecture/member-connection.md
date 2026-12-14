@@ -656,20 +656,59 @@ Conditional termination compares the full expected pin in the same
 grain turn as the start of teardown. Terminating every session for the
 consumer would also interrupt independently approved services.
 
-The [isolated sweep](../../apps/Korat.Cloud/Mcp/Space/MemberSessionInvalidation.cs)
-uses a revoked activation with missing completion time as persistent
-work. A caller carries the cursor through pages of activations and saved
-backend sessions, then starts another pass from the beginning to catch
-late records. It also checks the volatile consumer registry. Each close
-targets the matching grant, consumer, Space and service. A timeout, missing
-registry entry, matched termination attempt or locally closed row cannot
-prove remote cleanup. The sweep never writes `InvalidationCompletedAt`.
+The [queue](../../apps/Korat.Cloud/Mcp/Space/MemberInvalidationQueue.cs)
+uses two PostgreSQL tables. A trigger records a pending revocation in the
+same transaction as the activation change. The immutable request identifies
+its organization. A schedule orders organizations by due time and ID.
+Within one organization an index orders activations by due time and ID.
+
+1. Claim one due organization with [row locking and SKIP LOCKED](https://www.postgresql.org/docs/16/sql-select.html#SQL-FOR-UPDATE-SHARE).
+   Give one activation a fresh claim ID and move its due time to the
+   claim expiry. Recompute the organization's next turn with a floor of
+   current database time. Commit before asking a session to shut down.
+2. The [runner](../../apps/Korat.Cloud/Mcp/Space/MemberInvalidationRunner.cs)
+   rereads the revoked activation, grant, employee, owner, client, Space,
+   organization and service. The queue grants no authority. Each turn
+   processes one [page](../../apps/Korat.Cloud/Mcp/Space/MemberSessionInvalidation.cs)
+   of up to 64 registry entries **or** persisted sessions. Alternate sources
+   when both have work. Allow ten seconds for a page and thirty for a claim
+   by default. These budgets bound waiting. An operation may outlive a
+   cancelled wait.
+3. Save the attempted prefix under the same claim ID before expiry, using
+   the database clock. Recompute the schedule again. A crash before save
+   makes the page replayable after the claim expires. The older worker
+   cannot replace its successor's progress. Cancellation by the caller
+   abandons the checkpoint. The claim is a scheduling mechanism only.
+
+The registry assigns increasing positions within a generation. Its
+continuation stores numbers and the generation, keeping live handles out
+of the scheduling tables. Fix the last position at the start of each scan.
+A generation change restarts the registry without resetting the database
+cursor. A timeout or generation loss can yield the phase until the next
+pass. The database scan uses its own upper bound and [keyset pagination](https://learn.microsoft.com/ef/core/querying/pagination)
+by session ID in PostgreSQL order. New and late records behind a cursor
+are eligible on the next pass. A finished pass waits one minute by default.
+Even an empty scan cannot confirm that a remote session has stopped.
+
+This scheduling policy assumes a moving database clock, bounded work and
+short lock holds. It allows a second organization to progress despite an
+older backlog. Tied timestamps do not guarantee strict round robin. The
+[isolated database tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ServiceFairness.cs)
+exercise competing schedules. [Restart checks](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ServiceRecovery.cs)
+recreate workers around saved pages. [Competing workers](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ServiceWorkers.cs)
+check expiry after each row lock and a new approval of the same service.
+Neither a locally terminal row nor
+successful conditional teardown proves remote disposal. The runner never
+writes `InvalidationCompletedAt`. A future completion transaction must
+remove the associated progress, update or retire the organization schedule
+and preserve the historical activation. Otherwise the runner would keep
+retrying a target that is already complete.
 
 ### Before enabling member traffic
 
-Keep both issuance and the service policy out of the deployed composition.
-Require compatible replicas, a bounded registry scan with restartable
-scheduling, durable confirmation of closure or a verified lease expiry,
+Keep issuance, service access and the runner out of deployed composition.
+Require compatible replicas, an admission fence covering opens in flight,
+durable confirmation of closure or verified expiry enforced by the peer,
 and failover tests with late opens. Measure cost and latency of repeated
 policy reads. Exercise the full registered initialization and routing path
 and the real client independently. Apply the

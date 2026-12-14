@@ -7,9 +7,6 @@ using Orleans;
 
 namespace Korat.Cloud.Mcp.Space;
 
-// Test composition only: no hosted worker or production registration. A controller
-// must retain Next between bounded pages and start a new pass after reaching null.
-// RevokedAt is the durable work item; volatile registry loss is not completion.
 internal sealed class MemberSessionInvalidation(
     IDbContextFactory<KoratDbContext> databases,
     Func<string, ISpaceMcpConsumerSessionsGrain> consumers,
@@ -22,97 +19,183 @@ internal sealed class MemberSessionInvalidation(
             key => cluster.GetGrain<ISpaceMcpAggregatorGrain>(key),
             (id, ct) => terminator.TerminateSessionAsync(id, SessionCloseReason.Revoked, ct)) { }
 
-    internal sealed record Cursor(DateTimeOffset RevokedAt, Guid ActivationId, string? BackendAfter = null);
-    internal sealed record Result(int Pending, int AggregatorAttempts, int AggregatorMatches,
-        int BackendAttempts, int StoredTerminal, int Unknown, Cursor? Next);
+    internal TimeSpan OperationTimeout { get; init; } = TimeSpan.FromSeconds(3);
 
-    private const int BackendPageSize = 64;
-    internal TimeSpan OperationTimeout { get; init; } = TimeSpan.FromSeconds(5);
-
-    internal async Task<Result> SweepAsync(Cursor? after = null, int pageSize = 16, CancellationToken ct = default)
+    internal sealed class Page(bool backend)
     {
-        ArgumentOutOfRangeException.ThrowIfLessThan(pageSize, 1);
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(pageSize, 100);
-        await using var db = await databases.CreateDbContextAsync(ct);
-        var pending = db.Set<MemberActivation>().AsNoTracking()
-            .Where(a => a.RevokedAt != null && a.InvalidationCompletedAt == null);
-        if (after is not null)
+        public bool Backend { get; } = backend;
+        public int Inspected { get; internal set; }
+        public int AggregatorAttempts { get; internal set; }
+        public int AggregatorMatches { get; internal set; }
+        public int BackendAttempts { get; internal set; }
+        public int StoredTerminal { get; internal set; }
+        public int Unknown { get; internal set; }
+    }
+
+    internal async Task<Page> ProcessAsync(MemberInvalidationProgress item, int limit,
+        CancellationToken deadline, CancellationToken ct)
+    {
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(deadline, ct);
+        var page = new Page(item.RegistryDone || item.BackendNext && !item.BackendDone);
+        item.BackendNext = !page.Backend;
+        try
         {
-            var resume = after.BackendAfter != null;
-            pending = pending.Where(a => a.RevokedAt > after.RevokedAt ||
-                a.RevokedAt == after.RevokedAt && (a.Id.CompareTo(after.ActivationId) > 0 || resume && a.Id == after.ActivationId));
+            var target = await TargetAsync(item, budget.Token);
+            if (target is null)
+            {
+                page.Unknown++;
+                item.RegistryDone = item.BackendDone = true;
+            }
+            else if (page.Backend)
+                await BackendsAsync(item, target, limit, page, budget.Token);
+            else
+                await RegistryAsync(item, target, limit, page, budget.Token);
         }
-        var rows = await pending.OrderBy(a => a.RevokedAt).ThenBy(a => a.Id).Take(pageSize + 1).ToArrayAsync(ct);
-        int seen = 0, attempts = 0, matches = 0, backends = 0, terminal = 0, unknown = 0;
-        Cursor? next = null;
-        foreach (var activation in rows.Take(pageSize))
+        catch (OperationCanceledException) when (budget.IsCancellationRequested && !ct.IsCancellationRequested)
+        {
+            page.Unknown++;
+            // Yield this phase for the rest of the pass. Retain its cursor so
+            // repeated timeouts cannot make the other phase wait forever.
+            if (page.Backend) item.BackendDone = true;
+            else item.RegistryDone = true;
+        }
+        ct.ThrowIfCancellationRequested();
+        return page;
+    }
+
+    private sealed record Target(MemberActivation Activation, MemberServiceRequest Request, string Consumer)
+    {
+        internal bool Matches(SpaceMcpBinding binding) =>
+            binding.ConsumerId == Consumer && binding.SpaceId == Request.SpaceId &&
+            binding.Member is { } pin && pin.ActivationId == Activation.Id &&
+            pin.AuthorizationId == Activation.AuthorizationId && pin.GrantId == Activation.GrantId &&
+            pin.AccountId == Activation.AccountId && pin.ApplicationId == Request.ApplicationId &&
+            pin.ClientId == Request.ClientId && pin.SpaceId == Request.SpaceId &&
+            pin.ServerId == Request.ServerId && pin.OwnerId == Request.OwnerId;
+    }
+
+    private async Task<Target?> TargetAsync(MemberInvalidationProgress item, CancellationToken ct)
+    {
+        // The queue selects work, never authority. Read the immutable grant,
+        // employee and organization association anew on every turn.
+        await using var db = await databases.CreateDbContextAsync(ct);
+        var saved = await (from a in db.Set<MemberActivation>().AsNoTracking()
+                           join r in db.Set<MemberServiceRequest>() on a.RequestId equals r.Id
+                           join g in db.Grants on a.GrantId equals g.Id
+                           where a.Id == item.ActivationId && a.RevokedAt != null && a.InvalidationCompletedAt == null &&
+                               r.OrganizationId == item.OrganizationId && a.AccountId == r.EmployeeId &&
+                               g.MemberActivationId == a.Id && g.Status == GrantStatus.Revoked && g.RevokedAt != null &&
+                               g.SpaceId == r.SpaceId && g.McpServerId == r.ServerId
+                           select new { Activation = a, Request = r, g.ConsumerId, g.ApprovedByUserId })
+            .SingleOrDefaultAsync(ct);
+        if (saved is null || saved.ApprovedByUserId != saved.Request.OwnerId.ToString("N") ||
+            saved.ConsumerId != SpaceMcpConsumerIdentity.DeriveOAuth(saved.Request.ClientId,
+                new UserId(saved.Activation.AccountId), new SpaceId(saved.Request.SpaceId)).Value)
+            return null;
+        return new(saved.Activation, saved.Request, saved.ConsumerId);
+    }
+
+    private async Task RegistryAsync(MemberInvalidationProgress item, Target target,
+        int limit, Page page, CancellationToken ct)
+    {
+        var cursor = item.RegistryGeneration is { } generation
+            ? new ConsumerSessionCursor(generation, item.RegistryAfter, item.RegistryThrough)
+            : null;
+        ConsumerSessionPage sessions;
+        try
+        {
+            sessions = await consumers(target.Consumer).ReadPageAsync(cursor, limit).WaitAsync(OperationTimeout, ct);
+        }
+        catch (Exception) when (!ct.IsCancellationRequested)
+        {
+            page.Unknown++;
+            item.RegistryDone = true; // retry this cursor after the pass
+            return;
+        }
+
+        if (sessions.Generation != item.RegistryGeneration)
+        {
+            // An index activation can disappear independently of a backend.
+            // Yield after this page on generation churn and keep its new cursor.
+            if (cursor is not null) { item.RegistryDone = true; page.Unknown++; }
+            item.RegistryAfter = 0;
+        }
+        item.RegistryGeneration = sessions.Generation;
+        item.RegistryThrough = sessions.Through;
+        foreach (var entry in sessions.Entries)
         {
             ct.ThrowIfCancellationRequested();
-            seen++;
-            next = new(activation.RevokedAt!.Value, activation.Id);
-            var request = await db.Set<MemberServiceRequest>().AsNoTracking()
-                .SingleOrDefaultAsync(r => r.Id == activation.RequestId, ct);
-            var grant = await db.Grants.AsNoTracking().SingleOrDefaultAsync(g =>
-                g.Id == activation.GrantId && g.MemberActivationId == activation.Id, ct);
-            if (request is null || grant is null || activation.AccountId != request.EmployeeId ||
-                grant.SpaceId != request.SpaceId || grant.McpServerId != request.ServerId ||
-                grant.ConsumerId != SpaceMcpConsumerIdentity.DeriveOAuth(request.ClientId,
-                    new UserId(activation.AccountId), new SpaceId(request.SpaceId)).Value ||
-                grant.Status != GrantStatus.Revoked || grant.RevokedAt == null)
-            {
-                unknown++;
-                continue;
-            }
-
-            // A single consumer can contain two member services and owner sessions.
-            // Inspect each current binding, then compare again atomically at teardown.
+            page.Inspected++;
             try
             {
-                var sessions = await consumers(grant.ConsumerId).ListAsync().WaitAsync(OperationTimeout, ct);
-                foreach (var id in sessions)
+                var grain = aggregators(entry.SessionId);
+                var binding = await grain.GetBindingAsync().WaitAsync(OperationTimeout, ct);
+                if (binding is null) page.Unknown++;
+                else if (target.Matches(binding))
                 {
-                    try
-                    {
-                        var grain = aggregators(id);
-                        var binding = await grain.GetBindingAsync().WaitAsync(OperationTimeout, ct);
-                        if (binding is null) { unknown++; continue; }
-                        if (binding.ConsumerId != grant.ConsumerId || binding.SpaceId != request.SpaceId ||
-                            binding.Member is not { } pin || pin.ActivationId != activation.Id ||
-                            pin.AuthorizationId != activation.AuthorizationId || pin.GrantId != activation.GrantId ||
-                            pin.AccountId != activation.AccountId || pin.ApplicationId != request.ApplicationId ||
-                            pin.ClientId != request.ClientId || pin.SpaceId != request.SpaceId ||
-                            pin.ServerId != request.ServerId || pin.OwnerId != request.OwnerId) continue;
-                        attempts++;
-                        if (await grain.TerminateMemberAsync(pin).WaitAsync(OperationTimeout, ct)) matches++;
-                        else unknown++;
-                    }
-                    catch (Exception) when (!ct.IsCancellationRequested) { unknown++; }
+                    ct.ThrowIfCancellationRequested();
+                    page.AggregatorAttempts++;
+                    // The grain compares the full pin again in the same turn
+                    // as teardown. This result says nothing about remote disposal.
+                    if (await grain.TerminateMemberAsync(binding.Member!).WaitAsync(OperationTimeout, ct))
+                        page.AggregatorMatches++;
+                    else page.Unknown++;
                 }
             }
-            catch (Exception) when (!ct.IsCancellationRequested) { unknown++; }
+            catch (Exception) when (!ct.IsCancellationRequested) { page.Unknown++; }
+            finally { item.RegistryAfter = entry.Position; }
+            ct.ThrowIfCancellationRequested();
+        }
+        if (sessions.HasMore) return;
+        item.RegistryDone = true;
+        item.RegistryGeneration = null;
+        item.RegistryAfter = item.RegistryThrough = 0;
+    }
 
-            // Persisted relay rows survive loss of the volatile registry. Exact grant
-            // identity joins them back to this activation without a subject-wide close.
-            var backendQuery = db.Sessions.AsNoTracking().Where(s => s.GrantId == grant.Id &&
-                s.SpaceId == request.SpaceId && s.ConsumerId == grant.ConsumerId && s.McpServerId == request.ServerId);
-            if (after?.ActivationId == activation.Id && after.BackendAfter is { } backendAfter)
-                backendQuery = backendQuery.Where(s => s.Id.CompareTo(backendAfter) > 0);
-            var relay = await backendQuery.OrderBy(s => s.Id).Take(BackendPageSize + 1).ToArrayAsync(ct);
-            foreach (var session in relay.Take(BackendPageSize))
-            {
-                if (session.Status is SessionStatus.Closed or SessionStatus.Failed) { terminal++; continue; }
-                backends++;
-                try { await terminateBackend(new SessionId(session.Id), ct).WaitAsync(OperationTimeout, ct); }
-                catch (Exception) when (!ct.IsCancellationRequested) { unknown++; }
-            }
-            if (relay.Length > BackendPageSize)
-                return new(seen, attempts, matches, backends, terminal, unknown,
-                    next with { BackendAfter = relay[BackendPageSize - 1].Id });
+    private async Task BackendsAsync(MemberInvalidationProgress item, Target target,
+        int limit, Page page, CancellationToken ct)
+    {
+        await using var db = await databases.CreateDbContextAsync(ct);
+        IQueryable<SessionRecord> Matching(IQueryable<SessionRecord> rows) =>
+            rows.AsNoTracking().Where(s => s.GrantId == target.Activation.GrantId &&
+                s.ConsumerId == target.Consumer && s.SpaceId == target.Request.SpaceId &&
+                s.McpServerId == target.Request.ServerId);
+        item.BackendThrough ??= await Matching(db.Sessions).OrderByDescending(s => s.Id)
+            .Select(s => s.Id).FirstOrDefaultAsync(ct);
+        if (item.BackendThrough is not { } through)
+        {
+            item.BackendDone = true;
+            return;
         }
 
-        // Neither TerminateAsync nor persisted Closed acknowledges upstream cleanup.
-        // A backend opening after the snapshot is also possible. Do not write
-        // InvalidationCompletedAt until an authoritative ACK/lease protocol exists.
-        return new(seen, attempts, matches, backends, terminal, unknown, rows.Length > pageSize ? next : null);
+        // Seek in the same PostgreSQL collation as ORDER BY and the index.
+        var range = item.BackendAfter is { } after
+            ? db.Sessions.FromSql($"""SELECT * FROM "Sessions" WHERE "Id" > {after} AND "Id" <= {through}""")
+            : db.Sessions.FromSql($"""SELECT * FROM "Sessions" WHERE "Id" <= {through}""");
+        var rows = await Matching(range).OrderBy(s => s.Id).Take(limit + 1)
+            .Select(s => new { s.Id, s.Status }).ToArrayAsync(ct);
+        foreach (var row in rows.Take(limit))
+        {
+            ct.ThrowIfCancellationRequested();
+            page.Inspected++;
+            if (row.Status is SessionStatus.Closed or SessionStatus.Failed)
+            {
+                page.StoredTerminal++;
+                item.BackendAfter = row.Id;
+            }
+            else
+            {
+                page.BackendAttempts++;
+                using var operation = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                operation.CancelAfter(OperationTimeout);
+                try { await terminateBackend(new SessionId(row.Id), operation.Token).WaitAsync(operation.Token); }
+                catch (Exception) when (!ct.IsCancellationRequested) { page.Unknown++; }
+                finally { item.BackendAfter = row.Id; }
+            }
+            ct.ThrowIfCancellationRequested();
+        }
+        if (rows.Length > limit) return;
+        item.BackendDone = true;
+        item.BackendThrough = item.BackendAfter = null;
     }
 }

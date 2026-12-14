@@ -64,6 +64,7 @@ public sealed class KoratDbContext(DbContextOptions<KoratDbContext> options) : D
         MemberConsentProof.Configure(modelBuilder);
         MemberServiceRequest.Configure(modelBuilder);
         MemberActivation.Configure(modelBuilder);
+        MemberInvalidationProgress.Configure(modelBuilder);
         modelBuilder.Entity<SpaceRecord>(e =>
         {
             e.HasKey(x => x.Id);
@@ -212,6 +213,7 @@ public sealed class KoratDbContext(DbContextOptions<KoratDbContext> options) : D
             e.HasKey(x => x.Id);
             e.Property(x => x.Id).HasMaxLength(64);
             e.Property(x => x.AgentConnectionId).HasMaxLength(64);
+            e.HasIndex(x => new { x.GrantId, x.Id }).IsCreatedConcurrently();
             // Store Status as a string (varchar 32) for consistency with AccessRequestRecord and so
             // that any future filtered index predicate on this column uses a string literal (not int).
             e.Property(x => x.Status)
