@@ -6,7 +6,8 @@ namespace Korat.Cloud.Web.Oauth;
 
 internal enum MemberRequestMode { Disabled, ReceiptOnly, Available }
 
-internal sealed record ExistingMemberRequest(bool Approved, DateTimeOffset ExpiresAt);
+internal sealed record ExistingMemberRequest(
+    bool Approved, DateTimeOffset ExpiresAt, string? ActivationKey = null, bool Consumed = false);
 
 internal sealed record MemberConsentOption(
     string? Key, string Name, string OrganizationName, string SpaceName, string Mode,
@@ -15,7 +16,8 @@ internal sealed record MemberConsentOption(
 
 internal sealed record MemberConsentOffer(
     string Attempt, string Account, IReadOnlyList<MemberConsentOption> Options,
-    MemberRequestMode RequestMode = MemberRequestMode.Disabled, int? CallbackNumber = null);
+    MemberRequestMode RequestMode = MemberRequestMode.Disabled, int? CallbackNumber = null,
+    string? ActivationAttempt = null, bool CanReturnToConnect = false);
 
 internal static class MemberConsentPage
 {
@@ -36,19 +38,44 @@ internal static class MemberConsentPage
         var publications = new List<string>();
         var existingRequests = new List<string>();
         var returning = ExistingRequestCopy.For(language);
+        var activationCopy = ActivationCopy.For(language);
+        var activationAttempt = requestAvailable && !string.IsNullOrWhiteSpace(offer.ActivationAttempt) &&
+            !string.Equals(offer.ActivationAttempt, offer.Attempt, StringComparison.Ordinal) ? offer.ActivationAttempt : null;
+        var uniqueActivationKeys = activationAttempt is null ? null : offer.Options
+            .Select(option => option.Existing?.ActivationKey)
+            .OfType<string>()
+            .GroupBy(key => key, StringComparer.Ordinal)
+            .Where(group => group.Count() == 1)
+            .Select(group => group.Key)
+            .ToHashSet(StringComparer.Ordinal);
+        var hasActivation = false;
         for (var index = 0; index < offer.Options.Count; index++)
         {
             var option = offer.Options[index];
-            var row = Publication(option, index, culture, copy, requestAvailable ? request : null, returning);
+            var activation = "";
+            if (activationAttempt is not null &&
+                option.Existing is { Approved: true, Consumed: false, ActivationKey: { } key } &&
+                !string.IsNullOrWhiteSpace(key) && uniqueActivationKeys!.Contains(key))
+            {
+                activation = ActivationForm(index, consent, offer.Account, copy, activationCopy, hiddenFields, csrfField,
+                    activationAttempt, key);
+                hasActivation = true;
+            }
+            var row = Publication(option, index, culture, copy, requestAvailable ? request : null, returning,
+                activationCopy, activation);
             (option.Existing is null ? publications : existingRequests).Add(row);
         }
 
+        var scopeNote = hasActivation || offer.Options.Any(o => o.Existing?.Consumed == true)
+            ? activationCopy.SingleService : copy.RequestedScopesNote;
         var hasExisting = existingRequests.Count > 0;
         var showChoices = !hasExisting || publications.Count > 0;
         var existing = hasExisting ? ExistingRequests(existingRequests, returning, request.Catalog) : "";
+        var requestChoices = hasActivation || offer.CanReturnToConnect
+            ? request with { Effect = activationCopy.RequestEffect } : request;
         var choices = showChoices
             ? PublicationChoices(publications, hasExisting ? returning.ChooseAnother : copy.ChoosePublication,
-                copy, requestAvailable ? request : null)
+                copy, requestAvailable ? requestChoices : null)
             : "";
         var submit = showChoices ? $$"""
             <button type="submit" name="submit" value="{{(requestAvailable ? "member_request" : "member_confirm")}}" class="primary" aria-describedby="member-effect">{{(requestAvailable ? request.Send : copy.Save)}}</button>
@@ -59,7 +86,8 @@ internal static class MemberConsentPage
         if (!requestAvailable && offer.RequestMode != MemberRequestMode.Disabled)
             warning = $"{warning} {request.RegisteredOnly}".TrimStart();
         var notice = warning.Length == 0 ? "" : $"""<p class="warning">{warning}</p>""";
-        var callback = requestAvailable && offer.CallbackNumber is { } number
+        var callbackNumber = offer.CallbackNumber ?? (hasActivation ? 1 : (int?)null);
+        var callback = requestAvailable && callbackNumber is { } number
             ? $$"""<div id="callback-number"><dt>{{request.CallbackNumber}}</dt><dd>{{number}}</dd></div>"""
             : "";
         var requestedScopes = consent.RequestsOfflineAccess
@@ -82,7 +110,7 @@ internal static class MemberConsentPage
                 <div class="request-field"><dt>{{copy.RequestedScopes}}</dt><dd>{{requestedScopes}}</dd></div>
                 <div class="request-field"><dt>{{copy.Resource}}</dt><dd><code><bdi>{{Encode(consent.Resource)}}</bdi></code></dd></div>
               </dl>
-              <p id="request-permissions-note">{{copy.RequestedScopesNote}}</p>
+              <p id="request-permissions-note">{{scopeNote}}</p>
             </section>
             {{existing}}
             <form id="member-consent" method="post" action="/connect/authorize" autocomplete="off">
@@ -119,15 +147,29 @@ internal static class MemberConsentPage
         return Document(language, heading, $"<h1>{heading}</h1><p class=\"lede\">{body}</p>");
     }
 
-    public static string RequestResult(HttpContext ctx, bool sent)
+    public static string RequestResult(HttpContext ctx, bool sent, bool canReturnToConnect = false)
     {
         var language = WebLanguage.Resolve(ctx.Request);
         var copy = RequestCopy.For(language);
         var heading = sent ? copy.Sent : copy.Conflict;
+        var pending = canReturnToConnect ? ActivationCopy.For(language).RequestEffect : copy.Pending;
         return Document(language, heading, $$"""
             <h1>{{heading}}</h1>
-            <p class="lede">{{(sent ? copy.Pending : copy.CheckBeforeRetry)}}</p>
+            <p class="lede">{{(sent ? pending : copy.CheckBeforeRetry)}}</p>
             <p class="actions"><a href="/app/catalog">{{copy.Catalog}}</a></p>
+            """);
+    }
+
+    // A lost callback and an uncertain commit look the same to the browser.
+    // Never claim success or failure here or invite a blind form resubmission.
+    public static string CheckConnection(HttpContext ctx)
+    {
+        var language = WebLanguage.Resolve(ctx.Request);
+        var copy = ActivationCopy.For(language);
+        return Document(language, copy.CheckHeading, $$"""
+            <h1>{{copy.CheckHeading}}</h1>
+            <p class="lede">{{copy.CheckBeforeRetry}}</p>
+            <p class="actions"><a href="/app/catalog">{{RequestCopy.For(language).Catalog}}</a></p>
             """);
     }
 
@@ -174,7 +216,7 @@ internal static class MemberConsentPage
         """;
 
     private static string Publication(MemberConsentOption option, int index, CultureInfo culture, Copy copy,
-        RequestCopy? request, ExistingRequestCopy returning)
+        RequestCopy? request, ExistingRequestCopy returning, ActivationCopy activationCopy, string activation)
     {
         var mode = option.Mode switch
         {
@@ -201,13 +243,19 @@ internal static class MemberConsentPage
             """;
         if (option.Existing is { } existing)
         {
-            var status = existing.Approved ? "approved" : "pending";
-            var statusText = existing.Approved ? returning.Approved : returning.Pending;
+            var consumed = existing is { Approved: true, Consumed: true };
+            var status = consumed ? "consumed" : existing.Approved ? "approved" : "pending";
+            var statusText = consumed ? activationCopy.Consumed : activation.Length > 0 ? activationCopy.Ready
+                : existing.Approved ? returning.Approved : returning.Pending;
+            var expiryId = activation.Length > 0 ? $" id=\"{id}-expiry\"" : "";
+            var checkApp = consumed ? $"""<p class="request-expiry">{activationCopy.CheckApp}</p>""" : "";
             return $$"""
                 <li class="existing-request" data-request-status="{{status}}">
                   {{details}}
                   <p class="request-status"><strong>{{statusText}}</strong></p>
-                  <p class="request-expiry">{{returning.Expires}} {{UtcTime(existing.ExpiresAt, culture, requestExpiry: true)}}</p>
+                  <p class="request-expiry"{{expiryId}}>{{returning.Expires}} {{UtcTime(existing.ExpiresAt, culture, requestExpiry: true)}}</p>
+                  {{activation}}
+                  {{checkApp}}
                 </li>
                 """;
         }
@@ -220,6 +268,35 @@ internal static class MemberConsentPage
                 aria-describedby="{{id}}-time {{id}}-mode">
               {{details}}
             </label>
+            """;
+    }
+
+    private static string ActivationForm(int index, KoratAuthorizeEndpoints.ConsentRequestContext consent, string account,
+        Copy copy, ActivationCopy activation, string hiddenFields, string csrfField, string attempt, string key)
+    {
+        var id = $"publication-{index}";
+        var offlineId = consent.RequestsOfflineAccess ? $" {id}-offline" : "";
+        var offline = consent.RequestsOfflineAccess
+            ? $$"""<p class="activation-offline" id="{{id}}-offline">{{activation.Offline}}</p>"""
+            : "";
+        return $$"""
+            <form id="{{id}}-activation" class="activation" method="post" action="/connect/authorize" autocomplete="off">
+              {{hiddenFields}}
+              {{csrfField}}
+              {{Hidden("korat_member_attempt", attempt)}}
+              {{Hidden("korat_activation", key)}}
+              <dl class="activation-identity" id="{{id}}-identity">
+                <div><dt>{{copy.Application}}</dt><dd><bdi>{{Encode(consent.ClientDisplayName)}}</bdi></dd></div>
+                <div><dt>{{copy.Account}}</dt><dd><bdi>{{Encode(account)}}</bdi></dd></div>
+              </dl>
+              <p id="{{id}}-effect">{{activation.Effect}}</p>
+              {{offline}}
+              <div class="actions">
+                <button type="submit" name="submit" value="member_activate" class="primary"
+                  aria-labelledby="{{id}}-connect {{id}}-name {{id}}-org {{id}}-space {{id}}-ref"
+                  aria-describedby="{{id}}-identity {{id}}-expiry {{id}}-effect{{offlineId}}"><span id="{{id}}-connect">{{activation.Connect}}</span></button>
+              </div>
+            </form>
             """;
     }
 
@@ -328,7 +405,16 @@ internal static class MemberConsentPage
             .request-status { border-top: 1px solid var(--line); margin-top: .45rem; padding-top: .45rem; font-size: .9rem; }
             .request-expiry, .existing-requests > p { color: var(--muted); font-size: .875rem; }
             .existing-requests > p { margin-top: .45rem; }
-            .existing-requests a { color: var(--accent); text-underline-offset: .15em; }
+            .existing-requests a, .actions a { color: var(--accent); text-underline-offset: .15em; }
+            .existing-request:has(.activation) { border-color: #c9ad89; background: var(--paper); }
+            .activation { margin-top: .65rem; font-size: .875rem; }
+            .activation-identity {
+              display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+              gap: .35rem .75rem; padding: .5rem .65rem; background: var(--quiet); border-radius: .4rem;
+            }
+            .activation p { margin-top: .5rem; }
+            .activation-offline { padding-inline-start: .55rem; border-inline-start: 2px solid var(--accent); }
+            .activation .actions { margin-top: .65rem; }
             .option {
               display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: .65rem;
               border: 1px solid var(--line); border-radius: .6rem; padding: .65rem .75rem; cursor: pointer;
@@ -411,6 +497,48 @@ internal static class MemberConsentPage
                 CancelAttempt: "Cancel this attempt",
                 CancelNote: "Canceling this attempt leaves your existing requests in place.",
                 CatalogNote: "The app may time out. You can check the status or withdraw a request in the catalog."),
+        };
+    }
+
+    private sealed record ActivationCopy(
+        string Ready, string Consumed, string CheckApp, string Effect, string Offline, string Connect, string RequestEffect,
+        string SingleService, string CheckHeading, string CheckBeforeRetry)
+    {
+        public static ActivationCopy For(string language) => language switch
+        {
+            WebLanguage.Russian => new(
+                Ready: "Одобрено. Можно подключить.",
+                Consumed: "Это одобрение уже использовано.",
+                CheckApp: "Проверьте подключение в приложении.",
+                Effect: "Подтвердите доступ приложения к MCP-инструментам этого сервиса до указанного срока. Затем проверьте подключение в приложении.",
+                Offline: "Приложение может продлевать доступ без вашего участия до того же срока.",
+                Connect: "Подключить",
+                SingleService: "Вы даёте приложению доступ только к выбранному сервису. Для каждого сервиса нужно отдельное подтверждение.",
+                CheckHeading: "Проверьте подключение",
+                CheckBeforeRetry: "Возможно, вы уже подтвердили доступ в другой вкладке. Сначала проверьте подключение в приложении и статус заявки в каталоге. Если одобрение использовано, а подключения нет, отзовите заявку в каталоге и отправьте новую из приложения.",
+                RequestEffect: "Заявка действует 24 часа с момента отправки. После одобрения снова начните подключение из того же приложения и подтвердите доступ. Статус можно проверить в каталоге."),
+            WebLanguage.Spanish => new(
+                Ready: "Aprobada. Ya puedes conectar el servicio.",
+                Consumed: "Esta aprobación ya se utilizó.",
+                CheckApp: "Comprueba la conexión en la aplicación.",
+                Effect: "Confirma el acceso de la aplicación a las herramientas MCP de este servicio hasta la fecha y hora indicadas. Después, comprueba la conexión en la aplicación.",
+                Offline: "La aplicación puede renovar el acceso hasta esa fecha y hora sin que tengas que iniciar sesión de nuevo.",
+                Connect: "Conectar",
+                SingleService: "La aplicación solo podrá acceder al servicio que elijas. Confirma cada servicio por separado.",
+                CheckHeading: "Comprueba la conexión",
+                CheckBeforeRetry: "Es posible que ya hayas confirmado el acceso en otra pestaña. Comprueba la conexión en la aplicación y el estado de la solicitud en el catálogo. Si ya se usó la aprobación y no hay conexión, retira la solicitud en el catálogo y envía otra desde la aplicación.",
+                RequestEffect: "La solicitud vence 24 horas después de enviarla. Cuando el propietario la apruebe, vuelve a iniciar la conexión desde la misma aplicación y confirma el acceso. Consulta el estado en el catálogo."),
+            _ => new(
+                Ready: "Approved. Ready to connect.",
+                Consumed: "This approval has already been used.",
+                CheckApp: "Check the connection in your app.",
+                Effect: "Confirm access to this service’s MCP tools for this app, up to the deadline shown. Then check the connection in your app.",
+                Offline: "The app can renew access without you until the same deadline.",
+                Connect: "Connect",
+                SingleService: "The app gets access only to the service you choose. Confirm each service separately.",
+                CheckHeading: "Check your connection",
+                CheckBeforeRetry: "You may have already confirmed access in another tab. Check the connection in the app and the request status in the catalog. If the approval was used but there’s no connection, withdraw the request in the catalog and send a new one from the app.",
+                RequestEffect: "The request expires 24 hours after you send it. If the owner approves it, you’ll still need to confirm access. Start the connection again from the same app. Check the status in the catalog."),
         };
     }
 

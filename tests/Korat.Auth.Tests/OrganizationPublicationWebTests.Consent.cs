@@ -70,7 +70,12 @@ public sealed partial class OrganizationPublicationWebTests
         var html = await response.Content.ReadAsStringAsync();
         var forms = Regex.Matches(html, @"<form\b.*?</form>", RegexOptions.Singleline)
             .Select(m => m.Value).Where(f => formId == null || f.Contains($"id=\"{formId}\"")).ToArray();
-        var inputs = Regex.Matches(Assert.Single(forms), """<input type="(hidden|radio)" name="([^"]+)" value="([^"]*)"[^>]*>""");
+        return ParseConsentForm(Assert.Single(forms));
+    }
+
+    private static PageForm ParseConsentForm(string form)
+    {
+        var inputs = Regex.Matches(form, """<input type="(hidden|radio)" name="([^"]+)" value="([^"]*)"[^>]*>""");
         var hidden = inputs.Where(m => m.Groups[1].Value == "hidden")
             .ToDictionary(m => WebUtility.HtmlDecode(m.Groups[2].Value), m => WebUtility.HtmlDecode(m.Groups[3].Value));
         Assert.True(hidden.ContainsKey("__RequestVerificationToken"));

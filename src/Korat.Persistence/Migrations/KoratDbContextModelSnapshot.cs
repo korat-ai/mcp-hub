@@ -833,6 +833,33 @@ namespace Korat.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Korat.Persistence.MemberConsentProof", b =>
+                {
+                    b.Property<Guid>("AttemptId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ChallengeDigest")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("StateDigest")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.HasKey("AttemptId");
+
+                    b.HasIndex("ChallengeDigest");
+
+                    b.HasIndex("StateDigest");
+
+                    b.ToTable("MemberConsentProofs", null, t =>
+                        {
+                            t.HasCheckConstraint("MemberConsentProofDigests", "\"StateDigest\" COLLATE \"C\" ~ '^[0-9A-F]{64}$'\nAND \"ChallengeDigest\" COLLATE \"C\" ~ '^[0-9A-F]{64}$'");
+                        });
+                });
+
             modelBuilder.Entity("Korat.Persistence.MemberServiceRequest", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1914,6 +1941,15 @@ namespace Korat.Persistence.Migrations
                     b.HasOne("Korat.Persistence.MemberServiceRequest", null)
                         .WithMany()
                         .HasForeignKey("RequestId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Korat.Persistence.MemberConsentProof", b =>
+                {
+                    b.HasOne("Korat.Persistence.MemberConsentDecision", null)
+                        .WithOne()
+                        .HasForeignKey("Korat.Persistence.MemberConsentProof", "AttemptId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });

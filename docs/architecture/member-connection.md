@@ -5,7 +5,7 @@ member's choice of client and service from the owner's permission to use it.
 The [catalog](personal-catalog.md) in [#51](https://github.com/korat-ai/mcp-hub/pull/51)
 supports selection. The [consent stage](https://github.com/korat-ai/mcp-hub/issues/21#issuecomment-7695174981)
 records a decision in the browser. The optional [owner review](#3-request-owner-review)
-keeps that decision separate from activation. Only Space owners can obtain MCP credentials or
+keeps that decision separate from activation. In the shipped host only Space owners can obtain MCP credentials or
 pass [Space MCP authentication](../../apps/Korat.Cloud/Web/Mcp/Space/SpaceMcpAuth.cs).
 Keep member connections disabled until every serving replica enforces the
 grant and delivery checks below.
@@ -109,6 +109,7 @@ start over in the client. A sign-in redirect would lose the original POST.
 | --- | --- |
 | `member_confirm` | Require one `korat_publication` from the protected set. Revalidate it, commit the decision and show a localized receipt stating that no connection or access was granted. The browser stays on the site. |
 | `member_request` | On an eligible, separately protected form, commit the consent and one service request together. Link the employee to the catalog. No successful OAuth callback. |
+| `member_activate` (isolated tests only) | Confirm a single owner's approved version with a separately protected form. Return a code only after committing the complete decision. |
 | `member_deny` | Accept cancellation without a selection. Commit a denial for the whole attempt before returning OAuth `access_denied`. Choosing another row cannot replay that form. |
 | Invalid, stale or repeated submission | Do not save a new approval or fall back to owner authorization. Handle member validation failures locally with a 400, 403 or 409 and no stale listing data. Earlier OAuth validation can reject the request before the form handler runs. |
 
@@ -253,7 +254,7 @@ The catalog URL takes no OAuth parameters.
    the rendered page if the clock has regressed since the decision check.
    Reads do not expire, renew, consume or approve a request.
 4. Show the publication reference, original UTC deadline and status.
-   No selection key is created for a match. Leave other choices unselected.
+   Never issue a new-request selection key for a match. Leave other choices unselected.
    When all publications match, omit the selection instructions and send
    action. Cancel denies only the new attempt. Withdrawal remains an explicit
    operation in the catalog. A later visit reflects a concurrent decision.
@@ -261,8 +262,8 @@ The catalog URL takes no OAuth parameters.
 This display is a snapshot. An open page can go stale. The existing
 serializable submission and live uniqueness constraint remain authoritative
 across replicas. Displayed status, links and form fields confer no access.
-There is no schema change. Revert the UI and lookup together, drain old
-attempts and preserve the queue and its audit history.
+Revert the UI and lookup together, drain old attempts and preserve the
+queue, browser replay evidence and audit history.
 
 ### Three distinct lifetimes
 
@@ -341,18 +342,18 @@ bounded action. Preserve operator evidence for database invalidations.
 
 ### Internal activation and withdrawal
 
-Only the [isolated test composition](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ActivationStore.cs)
-calls the [activation writer](../../apps/Korat.Cloud/Web/Spaces/OrganizationPublications.Activation.cs).
-Neither trial switch exposes it. Approval, a return visit and a receipt
-still produce no member credentials, grant or connection.
+The [isolated consent host](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ConsentHost.cs)
+can compose the [activation writer](../../apps/Korat.Cloud/Web/Spaces/OrganizationPublications.Activation.cs)
+with OpenIddict. Neither trial switch registers the issuer. In the shipped
+host approval, a return visit and a receipt still produce no member
+credentials, grant or connection.
 
 1. Start one serializable PostgreSQL transaction on a fresh scoped context.
    Require a new attempt and a fresh request digest for this account and
    registered application, including after a denial. Verify both the original
    decision and the live employee, linked SSO login, exact callback, resource,
    scopes, approved version, service and assignment. The caller must provide
-   a validated command. A future browser adapter must verify new state and
-   PKCE, the session, antiforgery and the protected selection independently.
+   a validated command. The browser checks below are mandatory.
 2. Lock the approved request after the registration and publication. Touch
    its database row without changing the version on the employee's card.
    A concurrent withdrawal with an older snapshot must retry or fail,
@@ -367,8 +368,8 @@ still produce no member credentials, grant or connection.
    carries the Space. Only explicitly approved offline access is included.
 4. Save, read the linked rows back, recheck authority and deadlines, then
    commit. Send audit mirrors only after success. A failed or uncertain commit
-   must never yield a client response or cause an automatic second issuance.
-   The internal principal is staged data. No code or token is issued here.
+   must never return a code or cause an automatic second issuance. The
+   standalone writer stages a principal. The issuer coordinates code creation.
 5. [Withdrawal](../../apps/Korat.Cloud/Web/Spaces/OrganizationPublications.Retirement.cs)
    retires that activation, grant, authorization and associated token metadata
    in one transaction. The approved version and the original reviewed version
@@ -385,6 +386,59 @@ and application at every use, bind exchange and refresh to the same decision,
 and implement precise session invalidation across replicas. Display spent
 approvals in the inbox and picker. A lost callback must require withdrawal
 and a new request. Never recover a missing binding from the queue.
+
+### Confirm an approved publication in the isolated host
+
+[Returning employees](../../apps/Korat.Cloud/Web/Oauth/MemberConsentWorkflow.Activation.cs)
+use a fresh GET and antiforgery POST at `/connect/authorize`. Require the shared
+resource, a verified public registration with its literal callback, code response
+in the query, nonblank state and a canonical S256 challenge. A separate form for
+each eligible approval shows the client, employee, service, reference, expiry
+and optional renewal. The other choices, cancellation and owner form stay
+separate. There is no automatic selection. The activation attempt and
+`korat_activation` use distinct Data Protection purposes. They share the
+page's attempt ID, so confirming or cancelling spends the page. Bind the option to
+the publication fingerprint, request ID and approved version. Reject mixed
+selections and refuse to copy any protected fields into a retry URL.
+
+Preserve the digest of the complete OAuth request. In addition, when the
+browser supplies state and S256, store separate SHA-256 digests of each
+value scoped to the account and internal registration in
+[`MemberConsentProofs`](../../src/Korat.Persistence/MemberConsentProof.cs).
+This also covers denials. A changed parameter or new form cannot make
+either value fresh. Require evidence for the original request and repeat
+the freshness check inside the serializable write. A receipt from before
+this migration may be read and withdrawn, but cannot be activated. Keep
+these rows with the decisions. Do not log any inputs or form values.
+
+The [issuer](../../apps/Korat.Cloud/Web/Oauth/MemberAuthorizationIssuer.cs)
+prepares the authorization code in the same scoped PostgreSQL transaction
+as the new consent, grant, authorization and audit. Before commit, compare
+the exact persisted reference and payload to OpenIddict's prepared code and
+check the saved activation and deadlines. Require matching code creation and
+expiry timestamps in the store. The code must still be valid after the last
+database wait and again immediately before applying the redirect, even when
+its lifetime is shorter than the form's. If it expires before commit, roll
+back the entire attempt. If it expires after commit, preserve consumption
+and suppress the callback. A separate response handler also checks the
+committed code, client callback and state.
+Treat any missing acknowledgement as indeterminate. A bounded second
+connection checks whether the exact activation and code are visible for
+diagnostics only. Never use that read to authorize a callback or replay
+the transaction. A confirmed commit can survive a lost redirect.
+An interrupted or repeated confirmation returns no OAuth response. Where
+possible the local page directs the employee to check the app and catalog.
+A spent approval never offers the connect action again.
+
+[Fault tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.Issuer.cs)
+include a deferred database failure, a missing commit handler, response loss
+and a simulated loss of the commit acknowledgement. The
+[two-host tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ConfirmationExchange.cs)
+use independent TestServers with shared keys and PostgreSQL. They authorize
+on A, exchange on B, rotate on A when requested and check withdrawal.
+These are synthetic browser identities and normal, sequential exchanges.
+They do not establish live SSO, network-failure recovery, runtime admission
+or safe use through every client or replica.
 
 ### Check the live binding without a browser
 
@@ -473,9 +527,9 @@ second connection, including renewal where requested. This fixture does
 not expose an HTTP listener or use the product's consent endpoint for
 issuance.
 
-Before enabling the public action, commit approval consumption together
-with code creation. Check authority on redemption and rotation across hosts.
-Withhold the response on any failure or uncertain commit. Keep the owner
+Before enabling the public action, enforce a fresh authority check at
+redemption and rotation, including cached credentials and concurrent
+invalidation on different hosts. Keep the owner
 path separate with positive ownership and authorization evidence. Never
 send a failed member check there. Test the remaining runtime and client
 gates below.
@@ -508,7 +562,8 @@ Include an unrelated Space and two identically named services.
 | Decision | Submit the rendered form with real antiforgery and PostgreSQL. Switch accounts and sessions, withdraw or replace the selection, revoke an assignment, change roles and cross a deadline. Race two replicas with different choices and try to confirm after denial. Check saved decisions, audit records and absence of credentials and grants. |
 | Service request | Race independent sends across two hosts and opposite owner decisions. Withdraw from a stale pending tab after approval. Advance time across a lock wait, fail the audit and restore a changed registration or publication. Verify current permissions remain unchanged and no request leaks to a namesake. |
 | Owner compatibility | Exercise the shared and fixed URLs with the switch off and on. Verify the owner can still authorize and a member cannot use a fixed URL. Repeat the member POST after disabling the switch. |
-| Future credentials | Use two accounts with the same registered app. Verify distinct consumers, rejected stale exchanges and refresh, and no new grant on consent. |
+| Confirmed callback | Exercise GET and POST with two accounts, namesakes, stale tabs, reused state or challenge, rollback and lost acknowledgement. Observe saved rows before headers, then exchange on another host. |
+| Remaining credentials | Verify distinct owner and employee consumers, denial on stale authority even with a warm cache, concurrent exchange and refresh, and no new grant on consent. |
 | Internal grant | Against PostgreSQL, race two attempts and both orders of withdrawal. Read the authorization through a second provider. Exercise cancelled requests, expired paths, changed services, failed saves and failed commits. Verify rollback, owner isolation and migration reversal. |
 | Live binding | Resolve from another scope with no browser proof. Vary one stored fact or expected identifier at a time. Compare two services for one application before and after withdrawal and re-grant. Confirm no credentials, sessions or storage changes. |
 | Validated access | Exercise reference access, rotation with and without scope reduction, withdrawal before redemption, mismatched live entries and approval deadlines. Verify the second service remains usable. |

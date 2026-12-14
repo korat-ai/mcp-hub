@@ -83,6 +83,8 @@ public class SentryScrubTests
     [InlineData("state=synthetic-state&scope=read")]
     [InlineData("code_challenge: synthetic-challenge")]
     [InlineData("korat_member_attempt=synthetic-attempt")]
+    [InlineData("korat_activation=synthetic-activation")]
+    [InlineData("{\"korat_activation\":[\"synthetic-first\",\"synthetic-second\"]}")]
     [InlineData("{\"korat_publication\": \"synthetic-choice with spaces\"}")]
     [InlineData("{\"__RequestVerificationToken\":[\"synthetic-one\",\"synthetic-two\"]}")]
     [InlineData("X-XSRF-TOKEN: synthetic-header")]
@@ -128,6 +130,7 @@ public class SentryScrubTests
         {
             ["korat_member_attempt"] = "synthetic-attempt",
             ["korat_publication"] = "synthetic-choice",
+            ["korat_activation"] = "synthetic-activation",
             ["__RequestVerificationToken"] = "synthetic-form-token",
             ["unrecognized_field"] = "synthetic-extra-form-field",
         };

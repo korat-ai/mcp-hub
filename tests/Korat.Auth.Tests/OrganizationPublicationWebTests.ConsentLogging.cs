@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using static Korat.Auth.Tests.TestPostgres;
@@ -62,6 +63,42 @@ public sealed partial class OrganizationPublicationWebTests
             foreach (var cookie in new[] { browser, owner.Client }
                          .SelectMany(c => c.DefaultRequestHeaders.GetValues("Cookie").Single().Split(';')))
                 Assert.False(log.Includes(cookie.Split('=', 2)[1]), "A browser cookie was logged.");
+        });
+
+    [Fact]
+    public Task ConfirmationKeepsProtectedFieldsAndIssuedCodeOutOfApplicationLogs() =>
+        WithFreshDatabaseAsync(async connection =>
+        {
+            await using var app = await StartConsentHostAsync(connection, issuance: true);
+            app.Configuration[RequestSwitch] = "true";
+            await RegisterConsentClientAsync(app);
+            using var owner = await SignInAsync(app, "owner");
+            using var employee = await SignInAsync(app, "employee");
+            using var browser = ConsentBrowser(app, employee);
+            await ApproveConfirmationAsync(app, owner, employee, browser);
+            var log = new ConsentLog();
+            var factory = app.Services.GetRequiredService<ILoggerFactory>();
+            factory.AddProvider(log);
+            factory.CreateLogger("Consent.Test").LogInformation("Confirmation control");
+
+            var fields = (await ConfirmationFormAsync(browser, ConsentUrl())).Submit("member_activate", null);
+            using var invalid = await PostConsentAsync(browser, new Dictionary<string, string>(fields)
+            {
+                ["korat_activation"] = fields["korat_member_attempt"]
+            });
+            Assert.Equal(BadRequest, invalid.StatusCode);
+            using var success = await PostConsentAsync(browser, fields);
+            Assert.Equal(Redirect, success.StatusCode);
+            var code = QueryHelpers.ParseQuery(success.Headers.Location!.Query)["code"];
+            Assert.True(code.Count == 1 && !string.IsNullOrWhiteSpace(code[0]));
+            using var replay = await PostConsentAsync(browser, fields);
+            Assert.Equal(Conflict, replay.StatusCode);
+
+            Assert.True(log.Includes("Confirmation control"));
+            Assert.False(log.Includes(code[0]!), "The authorization code was logged.");
+            foreach (var name in new[] { "korat_member_attempt", "korat_activation",
+                         "__RequestVerificationToken", "state", "code_challenge" })
+                Assert.False(log.Includes(fields[name]), $"Private {name} was logged.");
         });
 
     private sealed class ConsentLog : ILoggerProvider

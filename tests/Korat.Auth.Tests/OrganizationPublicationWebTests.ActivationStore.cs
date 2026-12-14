@@ -43,7 +43,7 @@ public sealed partial class OrganizationPublicationWebTests
         OrganizationPublications service, SharingActor owner, SharingActor member, MemberConsentCommand consent,
         ReviewClock clock)
     {
-        var revision = await service.DecideConsentAsync(member, consent, default);
+        var revision = await service.DecideConsentAsync(member, consent with { Proof = SyntheticRequestProof() }, default);
         var pending = await db.Set<MemberServiceRequest>().AsNoTracking().SingleAsync(r => r.ConsentRevision == revision);
         await service.DecideRequestAsync(owner, pending.Id, pending.Version, "approve", default);
         var approved = await db.Set<MemberServiceRequest>().AsNoTracking().SingleAsync(r => r.Id == pending.Id);
@@ -51,10 +51,14 @@ public sealed partial class OrganizationPublicationWebTests
         return new(approved.Id, approved.Version, FreshActivationConsent(consent, clock));
     }
 
+    private static MemberRequestProof SyntheticRequestProof() =>
+        new(Convert.ToHexString(RandomNumberGenerator.GetBytes(32)), Convert.ToHexString(RandomNumberGenerator.GetBytes(32)));
+
     private static MemberConsentCommand FreshActivationConsent(MemberConsentCommand consent, ReviewClock clock) =>
         consent with
         {
             AttemptId = Guid.NewGuid(),
+            Proof = SyntheticRequestProof(),
             RequestDigest = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)),
             ExpiresAt = clock.Now.AddMinutes(5),
         };

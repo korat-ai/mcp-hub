@@ -6,6 +6,7 @@ using Korat.Cloud.Web.Auth.Security;
 using Korat.Cloud.Web.Spaces;
 using Korat.Domain.Auth;
 using Korat.Persistence;
+using Microsoft.AspNetCore;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Primitives;
@@ -39,10 +40,10 @@ internal static class MemberRequestCallback
 }
 
 /// <summary>
-/// A short-lived employee decision, never a source of OAuth credentials. OpenIddict
-/// validates both requests before entry. Only the owner path may call SignIn.
+/// OpenIddict validates both requests before entry. The shipped service
+/// only records decisions. A separate issuer is composed in tests alone.
 /// </summary>
-internal sealed class MemberConsentWorkflow(
+internal sealed partial class MemberConsentWorkflow(
     OrganizationSsoProof proof, OrganizationPublications publications,
     IDbContextFactory<KoratDbContext> factory, IDataProtectionProvider protection, TimeProvider time)
 {
@@ -57,7 +58,7 @@ internal sealed class MemberConsentWorkflow(
     private static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(5);
     private static readonly HashSet<string> FormOnly = new(StringComparer.OrdinalIgnoreCase)
     {
-        "korat_space", "submit", "__RequestVerificationToken", AttemptKey, ChoiceKey
+        "korat_space", "submit", "__RequestVerificationToken", AttemptKey, ChoiceKey, ActivationKey
     };
 
     private sealed record Attempt(Guid Id, DateTimeOffset ExpiresAt, string Binding);
@@ -77,8 +78,8 @@ internal sealed class MemberConsentWorkflow(
     internal static bool IsFormField(string key) => FormOnly.Contains(key);
 
     internal static bool IsMemberForm(IFormCollection form) =>
-        form.ContainsKey(AttemptKey) || form.ContainsKey(ChoiceKey) ||
-        form["submit"].Any(s => s is Confirm or Request or Deny);
+        form.ContainsKey(AttemptKey) || form.ContainsKey(ChoiceKey) || form.ContainsKey(ActivationKey) ||
+        form["submit"].Any(s => s is Confirm or Request or Deny or Activate);
 
     // The trial pins one literal callback. A valid OAuth request can still
     // have a temporary loopback port or an inferred redirect URI. Preserve
@@ -171,6 +172,9 @@ internal sealed class MemberConsentWorkflow(
         if (preview && available.Publications.Any(p => p.OwnerId == Guid.Empty || p.Listing.Revision == Guid.Empty))
             return Unavailable(ctx);
 
+        var activation = preview
+            ? await ActivationOptionsAsync(ctx, available, user, registration, digest, ct)
+            : null;
         var references = PublicationReferences(available.Publications.Select(p => p.Listing.Id));
         var revisions = preview ? PublicationReferences(available.Publications.Select(p => p.Listing.Revision)) : null;
         var people = preview ? PublicationReferences(available.Publications.Select(p => p.OwnerId).Append(user.Value)) : null;
@@ -182,20 +186,23 @@ internal sealed class MemberConsentWorkflow(
             .Select(resource =>
             {
                 var item = resource.Listing;
-                // An existing request gets no option key. Render only the status
-                // and deadline, keeping request IDs and versions out of the HTML.
+                // An existing request can never be resubmitted as a new request.
+                // The optional confirmation has its own purpose and approved version.
                 var match = available.Matches.GetValueOrDefault(item.Id);
                 var key = match == null ? options.Protect(JsonSerializer.Serialize(
                     new Option(attempt.Id, item.Id, OrganizationPublications.ConsentFingerprint(resource)))) : null;
                 return new MemberConsentOption(key,
                     item.Name, item.OrganizationName, item.SpaceName, item.Mode, item.ApprovedAt, references[item.Id],
                     people == null ? null : Person(resource.OwnerName, people[resource.OwnerId]), revisions?[item.Revision],
-                    match == null ? null : new ExistingMemberRequest(match.Approved, match.ExpiresAt));
+                    match == null ? null : ExistingRequest(activation, match, resource, attempt));
             }).ToArray();
         var account = Person(available.AccountName, people?[user.Value] ??
             (string.IsNullOrWhiteSpace(available.AccountName) ? user.Value.ToString("N") : user.Value.ToString("N")[..8]));
         var protector = preview ? requests : attempts;
-        var offer = new MemberConsentOffer(protector.Protect(JsonSerializer.Serialize(attempt)), account, rows, mode, callbackNumber);
+        var payload = JsonSerializer.Serialize(attempt);
+        var offer = new MemberConsentOffer(protector.Protect(payload), account, rows, mode, callbackNumber,
+            rows.Any(row => row.Existing?.ActivationKey != null) ? activationAttempts.Protect(payload) : null,
+            CanReturnToConnect: activation != null);
         var page = MemberConsentPage.Render(ctx, consent, offer, HiddenFields(ctx), antiforgeryToken);
         // Registration I/O and rendering may cross a deadline. Never turn
         // a timed-out read into an implicit invitation to submit again.
@@ -236,24 +243,30 @@ internal sealed class MemberConsentWorkflow(
         var mode = RequestMode(ctx.RequestServices.GetRequiredService<IConfiguration>().GetValue<bool>(RequestsEnabledKey),
             consent, form["redirect_uri"]);
         var preview = mode == MemberRequestMode.Available;
-        var protector = preview ? requests : attempts;
-        var action = preview ? Request : Confirm;
         if (ctx.Request.QueryString.HasValue || consent.FixedSpace != null || form.ContainsKey("korat_space") ||
-            form["submit"].Count != 1 || (form["submit"][0] != Deny && form["submit"][0] != action) ||
-            form[AttemptKey].Count != 1 || form[ChoiceKey].Count > 1 ||
-            Read<Attempt>(protector, form[AttemptKey][0]) is not { } attempt ||
+            form["submit"].Count != 1 || form[AttemptKey].Count != 1 || form[ChoiceKey].Count > 1)
+            return Unavailable(ctx);
+
+        var action = form["submit"][0];
+        var activate = action == Activate;
+        if (activate != form.ContainsKey(ActivationKey) ||
+            activate && (!preview || form.ContainsKey(ChoiceKey) || form[ActivationKey].Count != 1) ||
+            !activate && action != Deny && action != (preview ? Request : Confirm))
+            return Unavailable(ctx);
+        var protector = activate ? activationAttempts : preview ? requests : attempts;
+        if (Read<Attempt>(protector, form[AttemptKey][0]) is not { } attempt ||
             attempt.ExpiresAt <= time.GetUtcNow())
             return Unavailable(ctx);
 
-        var confirm = form["submit"][0] != Deny;
-        var send = form["submit"][0] == Request;
+        var confirm = action != Deny;
+        var send = action == Request;
         Option? selected = null;
         if (form.ContainsKey(ChoiceKey))
         {
             selected = Read<Option>(options, form[ChoiceKey][0]);
             if (selected == null || selected.AttemptId != attempt.Id) return Unavailable(ctx);
         }
-        if (confirm && selected == null) return Unavailable(ctx);
+        if (confirm && !activate && selected == null) return Unavailable(ctx);
 
         var caller = await proof.ResolveAsync(ctx, ct);
         if (caller == null || caller.Identity.User != user) return Unavailable(ctx, StatusCodes.Status403Forbidden);
@@ -261,6 +274,9 @@ internal sealed class MemberConsentWorkflow(
         var digest = RequestDigest(form);
         if (registration == null || digest == null || attempt.Binding != Bind(caller, consent, registration, digest))
             return Unavailable(ctx, StatusCodes.Status403Forbidden);
+
+        if (activate)
+            return ConfirmActivation(ctx, form, caller, consent, registration, digest, attempt);
 
         MemberRequestIntent? intent = null;
         if (send)
@@ -275,7 +291,7 @@ internal sealed class MemberConsentWorkflow(
         {
             var command = new MemberConsentCommand(attempt.Id, attempt.ExpiresAt, registration.Id, consent.ClientId,
                 digest, registration.Version, confirm ? selected!.PublicationId : null, confirm ? selected!.Fingerprint : null,
-                intent);
+                intent, ProofFor(ctx.GetOpenIddictServerRequest(), caller.Identity.User.Value, registration.Id));
             await publications.DecideConsentAsync(caller, command, ct);
         }
         catch (SharingRejected rejection)
@@ -292,7 +308,9 @@ internal sealed class MemberConsentWorkflow(
 
         // The owner has granted nothing. Never send a successful OAuth redirect
         // until exchange, admission and delivery support member authorization.
-        return Results.Content(send ? MemberConsentPage.RequestResult(ctx, true) : MemberConsentPage.Result(ctx, true),
+        var canReturn = send && ctx.RequestServices.GetService<MemberAuthorizationIssuer>() != null &&
+            CanActivate(ctx.GetOpenIddictServerRequest());
+        return Results.Content(send ? MemberConsentPage.RequestResult(ctx, true, canReturn) : MemberConsentPage.Result(ctx, true),
             "text/html; charset=utf-8");
     }
 
@@ -319,7 +337,7 @@ internal sealed class MemberConsentWorkflow(
 
     // Match the entire OAuth request, including state, redirect, scope,
     // resource and PKCE. Form order and presentation language are immaterial.
-    private static string? RequestDigest(IEnumerable<KeyValuePair<string, StringValues>> fields)
+    internal static string? RequestDigest(IEnumerable<KeyValuePair<string, StringValues>> fields)
     {
         var parameters = fields.Where(p => !IsFormField(p.Key)).OrderBy(p => p.Key, StringComparer.Ordinal).ToArray();
         return parameters.Any(p => p.Value.Count != 1)

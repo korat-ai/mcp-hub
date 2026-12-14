@@ -11,8 +11,8 @@ using static Korat.Persistence.SharingFailure;
 
 namespace Korat.Cloud.Web.Spaces;
 
-// Trusted input for the internal transaction only. A browser adapter would
-// have to validate and bind an entirely new OAuth request and protected form.
+// Trusted input for the internal transaction only. The browser adapter
+// binds a new OAuth request and protected form to the approved version.
 internal sealed record MemberActivationCommand(Guid RequestId, Guid ApprovedVersion, MemberConsentCommand Consent)
 {
     public override string ToString() => nameof(MemberActivationCommand);
@@ -38,7 +38,8 @@ internal sealed partial class OrganizationPublications
 
         var consent = command.Consent;
         if (command.RequestId == Guid.Empty || command.ApprovedVersion == Guid.Empty ||
-            consent.AttemptId == Guid.Empty || consent.PublicationId is not { } publicationId || publicationId == Guid.Empty ||
+            consent.AttemptId == Guid.Empty || consent.Proof == null ||
+            consent.PublicationId is not { } publicationId || publicationId == Guid.Empty ||
             consent.Fingerprint is not { Length: 64 } || consent.RequestDigest is not { Length: 64 } ||
             !consent.RequestDigest.All(char.IsAsciiHexDigitUpper) || consent.Request is not { } intent || !ValidIntent(intent) ||
             string.IsNullOrWhiteSpace(consent.ApplicationId) || string.IsNullOrWhiteSpace(consent.ClientId) ||
@@ -118,6 +119,7 @@ internal sealed partial class OrganizationPublications
             PathExpiresAt = path.ExpiresAt, IssuedAt = issued, ExpiresAt = request.ExpiresAt
         };
         db.Add(decision);
+        db.Add(consent.Proof.ForDecision(decision.AttemptId));
         db.Add(activation);
         db.Add(new GrantRecord
         {
@@ -146,6 +148,9 @@ internal sealed partial class OrganizationPublications
             if (db.Database.CurrentTransaction != tx || db.ChangeTracker.HasChanges())
                 throw new InvalidOperationException("Save and validate activation in the original transaction.");
             var saved = await RequireSavedActivationAsync(db, activation, request, decision, grant, token);
+            if (!await db.Set<MemberConsentProof>().AnyAsync(p => p.AttemptId == decision.AttemptId &&
+                    p.StateDigest == consent.Proof.StateDigest && p.ChallengeDigest == consent.Proof.ChallengeDigest, token))
+                throw new SharingRejected(Conflict);
             await sharing.ValidatePublicationCallerAsync(db, caller, false, token);
             token.ThrowIfCancellationRequested();
             if (CheckApproval(saved) >= activation.PathExpiresAt) throw new SharingRejected(Conflict);
@@ -180,10 +185,12 @@ internal sealed partial class OrganizationPublications
         var receipts = db.Set<MemberConsentDecision>().AsNoTracking();
         // A new form ID alone cannot make the exact same OAuth request
         // fresh. A denial or consent to another target also spent that request.
-        if (await receipts.AnyAsync(d => d.AttemptId == consent.AttemptId ||
+        if (consent.Proof == null || await consent.Proof.SpentAsync(db, ct) ||
+            await receipts.AnyAsync(d => d.AttemptId == consent.AttemptId ||
                 d.AccountId == request.EmployeeId && d.ApplicationId == request.ApplicationId &&
                 d.RequestDigest == consent.RequestDigest, ct) ||
             !await receipts.AnyAsync(d => d.Revision == request.ConsentRevision && d.Approved &&
+                db.Set<MemberConsentProof>().Any(p => p.AttemptId == d.AttemptId) &&
                 d.DecidedAt == request.SubmittedAt &&
                 d.AccountId == request.EmployeeId && d.LoginId == request.EmployeeLoginId &&
                 d.ApplicationId == request.ApplicationId && d.ApplicationVersion == request.ApplicationVersion &&

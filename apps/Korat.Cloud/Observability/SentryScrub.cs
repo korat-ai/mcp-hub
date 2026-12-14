@@ -22,7 +22,7 @@ internal static partial class SentryScrub
 
     private const string AuthorizePath = "/connect/authorize";
     private const string AuthorizationFields =
-        "state|code_challenge|korat_member_attempt|korat_publication|korat_space|__RequestVerificationToken|X-XSRF-TOKEN|RequestVerificationToken";
+        "state|code_challenge|korat_member_attempt|korat_publication|korat_activation|korat_space|__RequestVerificationToken|X-XSRF-TOKEN|RequestVerificationToken";
 
     [GeneratedRegex(@"\A(?:" + AuthorizationFields + @")\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex AuthorizationFieldNameRegex();

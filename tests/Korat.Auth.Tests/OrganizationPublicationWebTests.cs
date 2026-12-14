@@ -243,7 +243,7 @@ public sealed partial class OrganizationPublicationWebTests
     private static async Task<WebApplication> StartAsync(string connection, TimeProvider? clock = null,
         Microsoft.EntityFrameworkCore.Diagnostics.IInterceptor? observer = null,
         ICatalogSpaceReader? catalog = null, bool sharingEnabled = true,
-        Action<WebApplicationBuilder>? configureConsent = null)
+        Action<WebApplicationBuilder>? configureConsent = null, Func<HttpContext, Task>? onStarting = null)
     {
         var builder = OrganizationSsoHost.CreateBuilder();
         if (clock != null) builder.Services.AddSingleton(clock);
@@ -264,6 +264,12 @@ public sealed partial class OrganizationPublicationWebTests
         builder.Services.AddAntiforgery(options => options.HeaderName = CsrfHeader);
         configureConsent?.Invoke(builder);
         var app = builder.Build();
+        if (onStarting != null)
+            app.Use((HttpContext context, RequestDelegate next) =>
+            {
+                context.Response.OnStarting(() => onStarting(context));
+                return next(context);
+            });
         OrganizationSsoHost.Map(app);
         app.UseAntiforgery();
         app.MapOrganizationSharing();

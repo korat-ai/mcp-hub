@@ -13,7 +13,82 @@ public sealed class MemberActivationStorageTests
 {
     private const string Baseline = "20261214110338_AddMemberServiceRequests";
     private const string Migration = "20261214123023_AddMemberActivations";
+    private const string ProofMigration = "20261214141838_AddMemberConsentProofs";
     private static readonly DateTimeOffset Now = new(2026, 12, 14, 12, 0, 0, TimeSpan.Zero);
+
+    [SkippableFact]
+    public Task ProofMigrationPreservesHistoricalReceiptsAndRefusesToDiscardProofs() =>
+        WithPostgresAsync(async factory =>
+        {
+            await using var db = factory.CreateDbContext();
+            var migrator = db.GetService<IMigrator>();
+            await migrator.MigrateAsync(Migration);
+            var request = Request("service");
+            var legacy = Receipt(request, request.ConsentRevision);
+            db.Add(legacy);
+            await db.SaveChangesAsync();
+            db.ChangeTracker.Clear();
+
+            await migrator.MigrateAsync(ProofMigration);
+            await migrator.MigrateAsync(Migration);
+            await migrator.MigrateAsync(ProofMigration);
+            Assert.False(await db.Set<MemberConsentProof>().AnyAsync());
+            var preserved = await db.Set<MemberConsentDecision>().SingleAsync();
+            Assert.Equal(legacy.AttemptId, preserved.AttemptId);
+            Assert.Equal(legacy.Revision, preserved.Revision);
+            Assert.Equal(legacy.RequestDigest, preserved.RequestDigest);
+
+            var current = Receipt(request, Guid.NewGuid());
+            var proof = Proof(current);
+            db.AddRange(current, proof);
+            await db.SaveChangesAsync();
+            var failure = await Assert.ThrowsAsync<PostgresException>(() => migrator.MigrateAsync(Migration));
+            Assert.Contains("Preserve member consent proofs", failure.MessageText);
+            await using var check = factory.CreateDbContext();
+            Assert.Equal(ProofMigration, (await check.Database.GetAppliedMigrationsAsync()).Last());
+            Assert.Equal(2, await check.Set<MemberConsentDecision>().CountAsync());
+            var stored = await check.Set<MemberConsentProof>().SingleAsync();
+            Assert.Equal(current.AttemptId, stored.AttemptId);
+            Assert.Equal(proof.StateDigest, stored.StateDigest);
+            Assert.Equal(proof.ChallengeDigest, stored.ChallengeDigest);
+        });
+
+    [SkippableFact]
+    public Task ProofsRequireOneReceiptAndTwoUppercaseDigestsButAllowRepeatedDigests() =>
+        WithPostgresAsync(async factory =>
+        {
+            await using var db = factory.CreateDbContext();
+            await db.Database.MigrateAsync();
+            var request = Request("service");
+            var first = Receipt(request, request.ConsentRevision);
+            var second = Receipt(request, Guid.NewGuid());
+            db.AddRange(first, Proof(first), second, Proof(second));
+            await db.SaveChangesAsync();
+            Assert.Equal(2, await db.Set<MemberConsentProof>().CountAsync());
+            await RejectAsync(db, """
+                INSERT INTO "MemberConsentProofs" SELECT * FROM "MemberConsentProofs" LIMIT 1
+                """, "PK_MemberConsentProofs");
+            await RejectAsync(db, """
+                UPDATE "MemberConsentProofs" SET "AttemptId" = gen_random_uuid()
+                """, "FK_MemberConsentProofs_MemberConsentDecisions_AttemptId");
+            await RejectAsync(db, """DELETE FROM "MemberConsentDecisions" """,
+                "FK_MemberConsentProofs_MemberConsentDecisions_AttemptId");
+            foreach (var malformed in new[] { null, new string('A', 63), new string('a', 64), new string('G', 64), new string('F', 65) })
+            {
+                var expected = malformed?.Length switch
+                {
+                    null => PostgresErrorCodes.NotNullViolation,
+                    > 64 => PostgresErrorCodes.StringDataRightTruncation,
+                    _ => PostgresErrorCodes.CheckViolation
+                };
+                var state = await Assert.ThrowsAsync<PostgresException>(() => db.Database.ExecuteSqlAsync(
+                    $"""UPDATE "MemberConsentProofs" SET "StateDigest" = {malformed}"""));
+                var challenge = await Assert.ThrowsAsync<PostgresException>(() => db.Database.ExecuteSqlAsync(
+                    $"""UPDATE "MemberConsentProofs" SET "ChallengeDigest" = {malformed}"""));
+                Assert.Equal(expected, state.SqlState);
+                Assert.Equal(expected, challenge.SqlState);
+            }
+        });
 
     [SkippableFact]
     public Task MigrationPreservesOldOwnerDuplicatesAndRefusesToLoseRevokedHistory() =>
@@ -207,6 +282,11 @@ public sealed class MemberActivationStorageTests
         SpaceId = request.SpaceId, BindingId = request.BindingId, AssignmentId = request.AssignmentId,
         MemberGeneration = request.MemberGeneration, PublicationId = request.PublicationId, CandidateId = request.CandidateId,
         Fingerprint = new string('C', 64)
+    };
+
+    private static MemberConsentProof Proof(MemberConsentDecision receipt) => new()
+    {
+        AttemptId = receipt.AttemptId, StateDigest = new string('D', 64), ChallengeDigest = new string('0', 64)
     };
 
     private static MemberActivation Activation(MemberServiceRequest request) => new()

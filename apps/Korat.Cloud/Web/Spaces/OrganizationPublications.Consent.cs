@@ -42,11 +42,27 @@ internal sealed record MemberRequestMatch(Guid Id, Guid Version, bool Approved, 
     public override string ToString() => nameof(MemberRequestMatch);
 }
 
+// Separate, account- and application-scoped hashes let a new authorization
+// reject either reused value even when other OAuth parameters have changed.
+internal sealed record MemberRequestProof(string StateDigest, string ChallengeDigest)
+{
+    public override string ToString() => nameof(MemberRequestProof);
+
+    public MemberConsentProof ForDecision(Guid attempt) => new()
+    {
+        AttemptId = attempt, StateDigest = StateDigest, ChallengeDigest = ChallengeDigest
+    };
+
+    public Task<bool> SpentAsync(KoratDbContext db, CancellationToken ct) =>
+        db.Set<MemberConsentProof>().AnyAsync(p =>
+            p.StateDigest == StateDigest || p.ChallengeDigest == ChallengeDigest, ct);
+}
+
 // Only the validated OAuth handler may construct this command. A null selection
 // denies the entire attempt, including options other than the one on screen.
 internal sealed record MemberConsentCommand(Guid AttemptId, DateTimeOffset ExpiresAt, string ApplicationId,
     string ClientId, string RequestDigest, string ApplicationVersion, Guid? PublicationId, string? Fingerprint,
-    MemberRequestIntent? Request = null)
+    MemberRequestIntent? Request = null, MemberRequestProof? Proof = null)
 {
     public override string ToString() => nameof(MemberConsentCommand);
 }
@@ -149,6 +165,7 @@ internal sealed partial class OrganizationPublications
                     await StageRequestAsync(db, chain, mirrors, caller, decision, command.ClientId,
                         request, authority!, selected!, ct);
                 db.Add(decision);
+                if (command.Proof != null) db.Add(command.Proof.ForDecision(decision.AttemptId));
                 mirrors.Add(await chain.StageAsync(db, new AuditEvent(
                     Action: AuditActions.MemberConsentDecision, TargetType: "member_consent",
                     TargetId: revision.ToString("N"), ActorType: AuditActorTypes.User,
