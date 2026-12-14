@@ -74,8 +74,10 @@ public sealed partial class SpaceMcpAggregatorGrain
     // Capture the exact compensating action even if registration partially succeeds
     // and then throws. Re-arm after an interleaved invalidation: a subscription may
     // have finished installing after the first unregister already ran.
-    private async Task RegisterMemberPartAsync(MemberServicePin pin, bool delivery, Func<Task> register, Func<Task> undo)
+    private async Task RegisterMemberPartAsync(MemberServicePin pin, bool delivery, Func<Task> register, Func<Task> undo,
+        CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
         if (_tornDown || _memberInvalidated || Member != pin)
             throw new InvalidOperationException("Session has ended.");
         void Track()
@@ -86,7 +88,10 @@ public sealed partial class SpaceMcpAggregatorGrain
         Track();
         try
         {
+            // Observe the actual completion before compensating. WaitAsync alone
+            // would miss a registration that installs its entry after cancellation.
             await register();
+            ct.ThrowIfCancellationRequested();
             if (_tornDown || _memberInvalidated || Member != pin)
                 throw new InvalidOperationException("Session has ended.");
         }
@@ -96,7 +101,7 @@ public sealed partial class SpaceMcpAggregatorGrain
             InvalidateMemberLocal();
             throw;
         }
-        if (await ResolveMemberTargetAsync(pin.ServerId, CancellationToken.None) is null)
+        if (await ResolveMemberTargetAsync(pin.ServerId, ct) is null)
             throw new InvalidOperationException("Session has ended.");
     }
 

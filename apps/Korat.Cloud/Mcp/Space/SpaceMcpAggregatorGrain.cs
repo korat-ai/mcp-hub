@@ -212,32 +212,35 @@ public sealed partial class SpaceMcpAggregatorGrain(
         return BeginInitializeAsync(ctx, clientInitializeJson);
     }
 
-    public Task<string> InitializeMemberAsync(SpaceMcpSessionContext ctx, MemberServicePin member, string clientInitializeJson)
+    public Task<string> InitializeMemberAsync(SpaceMcpSessionContext ctx, MemberServicePin member, string clientInitializeJson,
+        CancellationToken cancellationToken = default)
     {
         if (ctx.Member is not null || member is null)
             throw new InvalidOperationException("Invalid member initialization.");
-        return BeginInitializeAsync(ctx with { Member = member }, clientInitializeJson);
+        cancellationToken.ThrowIfCancellationRequested();
+        return BeginInitializeAsync(ctx with { Member = member }, clientInitializeJson, cancellationToken);
     }
 
     private SpaceMcpSessionContext? _initializeContext;
 
-    private Task<string> BeginInitializeAsync(SpaceMcpSessionContext ctx, string clientInitializeJson)
+    private Task<string> BeginInitializeAsync(SpaceMcpSessionContext ctx, string clientInitializeJson, CancellationToken ct = default)
     {
         if (_tornDown || _memberInvalidated || _initializeContext is { } original && original != ctx)
             throw new InvalidOperationException("Session authority cannot change.");
         _initializeContext = ctx;
         if (_initializeTask is { } inFlight)
-            return ValidateInitializeResultAsync(inFlight, ctx);
-        var task = InitializeCoreAsync(ctx, clientInitializeJson);
+            return ValidateInitializeResultAsync(inFlight, ctx, ct);
+        var task = InitializeCoreAsync(ctx, clientInitializeJson, ct);
         _initializeTask = task;
-        return ValidateInitializeResultAsync(AwaitWithResetOnFailureAsync(task), ctx);
+        return ValidateInitializeResultAsync(AwaitWithResetOnFailureAsync(task), ctx, ct);
     }
 
-    private async Task<string> ValidateInitializeResultAsync(Task<string> task, SpaceMcpSessionContext ctx)
+    private async Task<string> ValidateInitializeResultAsync(Task<string> task, SpaceMcpSessionContext ctx, CancellationToken ct)
     {
         var result = await task;
+        ct.ThrowIfCancellationRequested();
         if (_initializeContext != ctx || ctx.Member is { } pin &&
-            (_tornDown || await ResolveMemberTargetAsync(pin.ServerId, CancellationToken.None) is null))
+            (_tornDown || await ResolveMemberTargetAsync(pin.ServerId, ct) is null))
             throw new InvalidOperationException("Session authority is unavailable.");
         return result;
     }
@@ -258,7 +261,7 @@ public sealed partial class SpaceMcpAggregatorGrain(
         }
     }
 
-    private async Task<string> InitializeCoreAsync(SpaceMcpSessionContext ctx, string clientInitializeJson)
+    private async Task<string> InitializeCoreAsync(SpaceMcpSessionContext ctx, string clientInitializeJson, CancellationToken ct)
     {
         // SF-4: idempotence. The interface doc says "called at most once per grain activation",
         // but nothing enforced that — a second initialize (e.g. a client retry after a slow
@@ -278,7 +281,7 @@ public sealed partial class SpaceMcpAggregatorGrain(
         _consumerIdentity = ctx.ConsumerIdentity;
         _spaceId = ctx.SpaceId;
         _owner = ctx.Owner;
-        if (ctx.Member is not null && await ResolveMemberTargetAsync(ctx.Member.ServerId, CancellationToken.None) is null)
+        if (ctx.Member is not null && await ResolveMemberTargetAsync(ctx.Member.ServerId, ct) is null)
             throw new InvalidOperationException("Session authority is unavailable.");
         if (_tornDown) throw new InvalidOperationException("Session has ended.");
         _syntheticConn = SpaceMcpConsumerIdentity.SyntheticConnectionId(this.GetPrimaryKeyString());
@@ -308,22 +311,24 @@ public sealed partial class SpaceMcpAggregatorGrain(
         var registry = GrainFactory.GetGrain<ISpaceMcpConsumerSessionsGrain>(ctx.ConsumerIdentity.Value);
         var handle = this.GetPrimaryKeyString();
         Task RegisterDelivery() => routingTable.RegisterAgentStreamAsync(_syntheticConn,
-            new CallbackServerStreamWriter(grainFactory, handle, logger), CancellationToken.None);
+            new CallbackServerStreamWriter(grainFactory, handle, logger), ct);
         if (ctx.Member is { } pin)
         {
             await RegisterMemberPartAsync(pin, delivery: false, () => registry.RegisterAsync(handle),
-                () => registry.UnregisterAsync(handle));
+                () => registry.UnregisterAsync(handle), ct);
             await RegisterMemberPartAsync(pin, delivery: true, RegisterDelivery,
-                () => routingTable.UnregisterAgentStreamAsync(_syntheticConn));
+                () => routingTable.UnregisterAgentStreamAsync(_syntheticConn), ct);
         }
         else
         {
             await registry.RegisterAsync(handle);
             await RegisterDelivery();
         }
+        ct.ThrowIfCancellationRequested();
         _initialized = true;
 
-        var servers = await DiscoverForSessionAsync(CancellationToken.None);
+        var servers = await DiscoverForSessionAsync(ct);
+        ct.ThrowIfCancellationRequested();
 
         // Task 5 (S9): bounded-concurrency fan-out — MaxConcurrentBackendOpens caps how many
         // backend opens run at once; each is independently bounded by PerBackendTimeout so one
@@ -331,8 +336,9 @@ public sealed partial class SpaceMcpAggregatorGrain(
         // others'. Per-session catalog (SF-9) — this._catalog is never shared across activations.
         using var semaphore = new SemaphoreSlim(MaxConcurrentBackendOpens);
         var grantedServers = servers.Where(s => s.Granted).ToList();
-        var openTasks = grantedServers.Select(server => OpenBackendBoundedAsync(server, ctx, semaphore)).ToList();
+        var openTasks = grantedServers.Select(server => OpenBackendBoundedAsync(server, ctx, semaphore, ct)).ToList();
         await Task.WhenAll(openTasks);
+        ct.ThrowIfCancellationRequested();
 
         // Preserve successful completion of an owner's already-started fan-out
         // racing teardown. Do not recreate a catalog or timer on the closed grain.
@@ -367,12 +373,14 @@ public sealed partial class SpaceMcpAggregatorGrain(
         return _cachedInitializeResultJson;
     }
 
-    private async Task OpenBackendBoundedAsync(BackendServer server, SpaceMcpSessionContext ctx, SemaphoreSlim semaphore)
+    private async Task OpenBackendBoundedAsync(BackendServer server, SpaceMcpSessionContext ctx, SemaphoreSlim semaphore,
+        CancellationToken ct = default)
     {
-        await semaphore.WaitAsync();
+        await semaphore.WaitAsync(ct);
         try
         {
-            using var cts = new CancellationTokenSource(PerBackendTimeout);
+            using var cts = ct.CanBeCanceled ? CancellationTokenSource.CreateLinkedTokenSource(ct) : new CancellationTokenSource();
+            cts.CancelAfter(PerBackendTimeout);
             await EnsureBackendOpenAsync(server, ctx, cts.Token);
         }
         finally

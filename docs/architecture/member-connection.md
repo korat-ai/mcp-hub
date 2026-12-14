@@ -621,7 +621,12 @@ directly assigned service. Per-tool entitlements remain a separate decision.
    entries before listing or resolving tools. Do not offer resources, prompts,
    subscriptions, the guide or streaming to a member. The owner path retains
    its existing capabilities.
-4. Recheck eligibility after asynchronous registration and admission, at
+4. Pass [cooperative cancellation](https://learn.microsoft.com/dotnet/orleans/grains/cancellation-tokens)
+   into the member grain and admission. On an abandoned initialization,
+   interrupt the HTTP wait and request teardown for the exact handle and
+   pin. A registration may install an entry even after cancellation.
+   Compensate again on late completion and reject subsequent work.
+   Recheck eligibility after asynchronous registration and admission, at
    catalog refresh, before sending or retrying a call and after a response.
    Bind the execution source and the grant to the opened session. Only
    confirmed non-delivery allows the existing retry. Keep ordinary grant

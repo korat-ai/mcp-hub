@@ -284,8 +284,45 @@ public sealed partial class MemberCatalogTests
         Assert.False(indexed);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CancelledRegistrationCompensatesAnEntryInstalledAfterCancellation(bool delivery)
+    {
+        var target = Target("service", "Runbooks");
+        var pin = Pin(target);
+        var policy = new Policy(pin, target);
+        var grain = Grain(pin, policy);
+        Initialized(grain) = false;
+        using var cancel = new CancellationTokenSource();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var registered = false;
+        var consumer = false;
+        if (delivery)
+            await RegisterPart(grain, pin, false, () => { consumer = true; return Task.CompletedTask; },
+                () => { consumer = false; return Task.CompletedTask; });
+        var checks = policy.Calls.Count;
+        var registration = RegisterPart(grain, pin, delivery, async () =>
+        {
+            entered.SetResult();
+            await release.Task.WaitAsync(TestTimeout);
+            registered = true;
+        }, () => { registered = false; return Task.CompletedTask; }, cancel.Token);
+        await entered.Task.WaitAsync(TestTimeout);
+        cancel.Cancel();
+        Assert.False(registration.IsCompleted);
+        release.SetResult();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => registration.WaitAsync(TestTimeout));
+        Assert.False(consumer);
+        Assert.False(registered);
+        Assert.Null(await grain.GetBindingAsync());
+        Assert.Equal(checks, policy.Calls.Count);
+    }
+
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "RegisterMemberPartAsync")]
-    private static extern Task RegisterPart(SpaceMcpAggregatorGrain grain, MemberServicePin pin, bool delivery, Func<Task> register, Func<Task> undo);
+    private static extern Task RegisterPart(SpaceMcpAggregatorGrain grain, MemberServicePin pin, bool delivery,
+        Func<Task> register, Func<Task> undo, CancellationToken ct = default);
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "InvalidateMemberLocal")]
     private static extern void Invalidate(SpaceMcpAggregatorGrain grain);
 

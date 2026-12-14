@@ -79,7 +79,8 @@ public interface ISpaceMcpAggregatorGrain : IGrainWithStringKey
 
     /// <summary>Only one approved member service. No fallback to owner initialization.</summary>
     [global::Orleans.ResponseTimeout("00:03:00")]
-    Task<string> InitializeMemberAsync(SpaceMcpSessionContext ctx, MemberServicePin member, string clientInitializeJson);
+    Task<string> InitializeMemberAsync(SpaceMcpSessionContext ctx, MemberServicePin member, string clientInitializeJson,
+        CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Dispatches one external-client JSON-RPC message (request or notification) against this

@@ -239,6 +239,50 @@ public sealed class SpaceMcpTelemetryTests
         Assert.Equal(0, grain.Terminations);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MemberDispatch_CancelDuringRegistrationClosesOnlyTheNewHandleBeforeTheWaitFinishes(bool lateBind)
+    {
+        using var cancel = new CancellationTokenSource();
+        var member = MemberPrincipal(_ => Task.FromResult(true));
+        var grain = MemberGrain(member);
+        var binding = grain.Binding;
+        if (lateBind) grain.Binding = null;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var lateCleanup = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var registration = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        grain.Registration = registration;
+        grain.BeforeInitialize = () => entered.SetResult();
+        var attempts = 0;
+        grain.BeforeTerminate = () => { if (++attempts == 2) lateCleanup.TrySetResult(); };
+        var ctx = SessionContext();
+        ctx.Request.Headers.Remove(SessionHeader);
+        const string json = """{"jsonrpc":"2.0","id":1,"method":"initialize"}""";
+        var pending = Dispatcher(grain).HandleInitializeAsync(ctx, member, JsonRpcMessage.Parse(json), json, cancel.Token);
+        var timeout = TimeSpan.FromSeconds(10);
+        try
+        {
+            await entered.Task.WaitAsync(timeout);
+            cancel.Cancel();
+            await pending.WaitAsync(timeout);
+            Assert.True(grain.RegistrationToken.IsCancellationRequested);
+            Assert.False(registration.Task.IsCompleted);
+            Assert.Equal(1, attempts);
+            Assert.Equal(lateBind ? 0 : 1, grain.Terminations);
+            Assert.Equal(404, ctx.Response.StatusCode);
+            Assert.False(ctx.Response.Headers.ContainsKey(SessionHeader));
+            Assert.Equal(0, ctx.Response.Body.Length);
+            // The first attempt may have run before binding. A replacement must survive.
+            grain.Binding = lateBind ? binding : binding! with { Member = member.Member! with { GrantId = "replacement" } };
+        }
+        finally { registration.TrySetResult("{}"); }
+        await lateCleanup.Task.WaitAsync(timeout);
+        await grain.CompletedTermination.Task.WaitAsync(timeout);
+        Assert.Equal(1, grain.Terminations);
+        Assert.Equal(0, ctx.Response.Body.Length);
+    }
+
     [Fact]
     public async Task MemberDispatch_InitializeRejectsForeignBindingWithoutTeardown()
     {
@@ -740,20 +784,26 @@ public sealed class SpaceMcpTelemetryTests
             return Result;
         }
 
-        public Task<string> InitializeMemberAsync(SpaceMcpSessionContext ctx, MemberServicePin member, string json)
+        public TaskCompletionSource<string>? Registration { get; set; }
+        public CancellationToken RegistrationToken { get; private set; }
+        public Task<string> InitializeMemberAsync(SpaceMcpSessionContext ctx, MemberServicePin member, string json,
+            CancellationToken cancellationToken = default)
         {
+            RegistrationToken = cancellationToken;
             BeforeInitialize?.Invoke();
-            return Task.FromResult("{}");
+            return Registration?.Task ?? Task.FromResult("{}");
         }
         public Task<string> InitializeAsync(SpaceMcpSessionContext ctx, string json) => throw new NotSupportedException();
         public Task<long> NextListChangedAsync(long knownCursor) => throw new NotSupportedException();
         public Task<SpaceMcpNotifications> NextNotificationsAsync(long knownCursor, CancellationToken ct) =>
             throw new NotSupportedException();
+        public TaskCompletionSource CompletedTermination { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public Task<bool> TerminateMemberAsync(MemberServicePin expected)
         {
             BeforeTerminate?.Invoke();
             if (Binding?.Member != expected) return Task.FromResult(false);
             Terminations++;
+            CompletedTermination.TrySetResult();
             return Task.FromResult(true);
         }
         public Task TerminateAsync() { Terminations++; return Task.CompletedTask; }

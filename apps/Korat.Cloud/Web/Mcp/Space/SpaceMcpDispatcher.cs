@@ -152,12 +152,21 @@ public sealed class SpaceMcpDispatcher(
         // Never route initialization using a caller-provided session handle.
         var sessionId = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
         var grain = clusterClient.GetGrain<ISpaceMcpAggregatorGrain>(sessionId);
+        Task<string>? opening = null;
         try
         {
             var context = new SpaceMcpSessionContext(principal.ConsumerIdentity, principal.SpaceId, principal.Owner);
-            var bareResult = principal.Member is { } member
-                ? await grain.InitializeMemberAsync(context, member, bodyText)
-                : await grain.InitializeAsync(context, bodyText);
+            string bareResult;
+            if (principal.Member is { } member)
+            {
+                opening = grain.InitializeMemberAsync(context, member, bodyText, ct);
+                // Interrupt our wait even if a registration ignores cooperative cancellation.
+                bareResult = await opening.WaitAsync(ct);
+            }
+            else
+            {
+                bareResult = await grain.InitializeAsync(context, bodyText);
+            }
             if (principal.Member is not null && !await MemberSessionIsCurrentAsync(grain, principal, ct))
             {
                 await CleanUpNewMemberSessionAsync(grain, principal);
@@ -168,6 +177,18 @@ public sealed class SpaceMcpDispatcher(
             ctx.Response.StatusCode = StatusCodes.Status200OK;
             ctx.Response.ContentType = "application/json";
             await ctx.Response.WriteAsync(JsonRpcMessage.Result(msg.Id, bareResult), ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested && principal.Member is { } pin)
+        {
+            // The RPC can still be waiting for a consumer registration or subscription.
+            // Terminate only this handle + pin now, then observe any late completion.
+            if (opening is not null) _ = ObserveCancelledOpeningAsync(opening, grain, pin);
+            await CleanUpNewMemberSessionAsync(grain, principal);
+            if (!ctx.Response.HasStarted)
+            {
+                ctx.Response.Headers.Remove(McpSessionIdHeader);
+                ctx.Response.StatusCode = StatusCodes.Status404NotFound;
+            }
         }
         catch (Exception)
         {
@@ -180,6 +201,17 @@ public sealed class SpaceMcpDispatcher(
                 ctx.Response.StatusCode = StatusCodes.Status500InternalServerError;
             }
         }
+    }
+
+    private async Task ObserveCancelledOpeningAsync(Task<string> opening, ISpaceMcpAggregatorGrain grain,
+        MemberServicePin pin)
+    {
+        try { await opening; }
+        catch (Exception) { return; } // the grain compensates failed registrations
+        // If termination arrived before the initialization RPC, it could not have
+        // matched a binding. A late success needs a second, conditional attempt.
+        try { await grain.TerminateMemberAsync(pin); }
+        catch (Exception) { logger.LogWarning("Space-MCP: late member initialization cleanup incomplete"); }
     }
 
     private async Task CleanUpNewMemberSessionAsync(ISpaceMcpAggregatorGrain grain, SpaceMcpPrincipal principal)
