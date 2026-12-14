@@ -19,6 +19,13 @@ public sealed class MemberConsentPageTests
     private static readonly MemberConsentOption Publication = new(
         "fixture-key-a", "Release rollback runbooks", "Payments org", "Operations",
         "anonymousHttp", new(2026, 12, 9, 15, 20, 0, TimeSpan.FromHours(4)), "ab12cd34");
+    private static readonly DateTimeOffset RequestDeadline = new DateTimeOffset(2026, 12, 10, 1, 20, 0, TimeSpan.FromHours(4))
+        .AddTicks(1234567);
+    private static readonly MemberConsentOption ReviewablePublication = Publication with
+    {
+        Owner = "On-call <fixture>",
+        Revision = "01234abc",
+    };
 
     [Theory]
     [InlineData("public", false, "http://127.0.0.1:12001/callback", true)]
@@ -109,6 +116,133 @@ public sealed class MemberConsentPageTests
         Assert.DoesNotContain("<form ", html);
         Assert.DoesNotContain("member_request", html);
         Assert.DoesNotContain(Publication.Name, html);
+    }
+
+    [Theory]
+    [InlineData("en", "Waiting for the owner", "Approved. Connection is still unavailable.", "Dec", "Publication approved on", "Request expires on",
+        "Cancel this attempt", "leaves your existing requests in place", "The app may time out", "withdraw a request")]
+    [InlineData("ru", "Ожидает решения владельца", "Одобрено. Подключение пока недоступно.", "дек", "Публикация одобрена", "Заявка действует до",
+        "Отменить эту попытку", "не отзывает отправленные заявки", "может истечь время ожидания", "отозвать заявку")]
+    [InlineData("es", "Pendiente de la decisión del propietario", "Aprobada. La conexión aún no está disponible.", "dic", "Publicación aprobada el", "La solicitud vence el",
+        "Cancelar este intento", "no retira las solicitudes ya enviadas", "agotar su tiempo de espera", "retirar la solicitud")]
+    public void AllExistingRequestsShowOriginalDeadlinesAndOnlyAllowCancelingTheAttempt(
+        string language, string pending, string approved, string month, string publicationApprovalLabel, string deadlineLabel,
+        string cancel, string cancelNote, string timeout, string withdraw)
+    {
+        var first = ReviewablePublication with { Key = null, Existing = new(false, RequestDeadline) };
+        var second = first with
+        {
+            OrganizationName = "Namesake org",
+            SpaceName = "Maintenance",
+            Owner = "Other owner",
+            Reference = "fe98bc76",
+            Revision = "459987bc",
+            Mode = "localProfile",
+            Existing = new(true, RequestDeadline.AddSeconds(1)),
+        };
+        var offer = new MemberConsentOffer("return-attempt", "Employee", [first, second], MemberRequestMode.Available, 2);
+        var consent = Consent() with { RequestsOfflineAccess = true };
+        var html = MemberConsentPage.Render(Context(language), consent, offer, OAuthFields, Antiforgery);
+
+        Assert.Contains($"""<html lang="{language}">""", html);
+        var rows = Regex.Matches(html, """<li [^>]*data-request-status="([^"]+)">(.*?)</li>""", RegexOptions.Singleline);
+        Assert.Collection(rows,
+            row => AssertRequestRow(row, first, "pending", pending, "2026-12-09T21:20:00.1234567Z", "21:20:00"),
+            row => AssertRequestRow(row, second, "approved", approved, "2026-12-09T21:20:01.1234567Z", "21:20:01"));
+
+        Assert.Contains("""id="callback-number">""", html);
+        Assert.Contains($"<code><bdi>{Resource}</bdi></code>", html);
+        Assert.Contains("<code>korat:mcp</code>, <code>offline_access</code>", html);
+        Assert.Contains(OAuthFields, html);
+        Assert.Contains($"""name="__RequestVerificationToken" value="{WebUtility.HtmlEncode(Antiforgery)}" """, html);
+        Assert.Contains("""name="korat_member_attempt" value="return-attempt" """, html);
+        Assert.DoesNotContain("<fieldset", html);
+        Assert.DoesNotContain("publication-hint", html);
+        Assert.DoesNotContain("member-effect", html);
+        Assert.DoesNotContain("korat_publication", html);
+        var button = Assert.Single(Regex.Matches(html, """<button[^>]*>.*?</button>""")).Value;
+        Assert.Equal($"""<button type="submit" name="submit" value="member_deny" formnovalidate aria-describedby="request-cancel-note">{cancel}</button>""", button);
+        Assert.Contains(timeout, html);
+        Assert.Contains(withdraw, html);
+        Assert.Contains(cancelNote, html);
+        Assert.Equal("""<a href="/app/catalog">""", Assert.Single(Regex.Matches(html, """<a href="[^"]*">""")).Value);
+        Assert.DoesNotContain("<script", html);
+
+        void AssertRequestRow(Match row, MemberConsentOption item, string state, string text, string datetime, string time)
+        {
+            Assert.Equal(state, row.Groups[1].Value);
+            var body = row.Groups[2].Value;
+            Assert.Contains($"<strong>{text}</strong>", body);
+            Assert.Contains(item.Name, body);
+            Assert.Contains(item.OrganizationName, body);
+            Assert.Contains(item.SpaceName, body);
+            Assert.Contains($"<bdi>{WebUtility.HtmlEncode(item.Owner)}</bdi>", body);
+            Assert.Contains($"<code><bdi>{item.Revision}</bdi></code>", body);
+            Assert.Contains($"<code><bdi>{item.Reference}</bdi></code>", body);
+            Assert.Contains($"""{publicationApprovalLabel} <time datetime="2026-12-09T11:20:00.0000000Z">""", body);
+            Assert.Contains($"""{deadlineLabel} <time datetime="{datetime}" data-request-expiry>""", body);
+            Assert.Matches($"""data-request-expiry>09 {month}\.? 2026, {time} UTC</time>""", body);
+            Assert.DoesNotContain("<input", body);
+            Assert.DoesNotContain("<button", body);
+            Assert.DoesNotContain("<label", body);
+        }
+    }
+
+    [Theory]
+    [InlineData("en", "Choose another publication")]
+    [InlineData("ru", "Выберите другую публикацию")]
+    [InlineData("es", "Elige otra publicación")]
+    public void MixedOffersSeparateNamesakesAndRequireAnExplicitNewChoice(string language, string legend)
+    {
+        var matched = ReviewablePublication with { Key = null, Existing = new(false, RequestDeadline) };
+        var selectable = ReviewablePublication with { Key = "fresh-key", Reference = "fresh-ref" };
+        var consent = Consent(owned: [new("personal-space", "Personal Space")]);
+        var offer = new MemberConsentOffer("return-attempt", "Employee", [selectable, matched], MemberRequestMode.Available);
+        var html = MemberConsentPage.Render(Context(language), consent, offer, OAuthFields, Antiforgery);
+
+        var existing = Assert.Single(Regex.Matches(html, """<li [^>]*data-request-status="pending">.*?</li>""", RegexOptions.Singleline));
+        Assert.Contains(matched.Reference, existing.Value);
+        Assert.DoesNotContain(selectable.Reference, existing.Value);
+        Assert.DoesNotContain(selectable.Key!, existing.Value);
+        Assert.True(existing.Index < html.IndexOf("<form", StringComparison.Ordinal));
+        Assert.Contains($"<legend>{legend}</legend>", html);
+        var radio = Assert.Single(Regex.Matches(html, """<input type="radio"[^>]*>""")).Value;
+        Assert.Contains("""name="korat_publication" value="fresh-key" required""", radio);
+        Assert.DoesNotContain(" checked", radio);
+        Assert.Contains("publication-0-ref", radio);
+        Assert.Contains("""id="publication-0-ref">""", html);
+        Assert.Contains("""id="publication-1-ref">""", html);
+        Assert.Contains("""<code><bdi>fresh-ref</bdi></code>""", html);
+        Assert.Contains("""name="submit" value="member_request" """, html);
+        Assert.Contains("""name="submit" value="member_deny" formnovalidate""", html);
+        Assert.Contains("""id="owned-consent" method="post" """, html);
+        Assert.Contains("""<option value="personal-space">Personal Space</option>""", html);
+        Assert.Contains("""name="submit" value="allow" """, html);
+        Assert.Single(Regex.Matches(html, """<a href="/app/catalog">"""));
+        Assert.DoesNotContain("<script", html);
+        Assert.DoesNotContain("tabindex=", html);
+    }
+
+    [Theory]
+    [InlineData("ambiguous-key", true, (int)MemberRequestMode.Available, false)]
+    [InlineData("", true, (int)MemberRequestMode.Available, false)]
+    [InlineData(null, false, (int)MemberRequestMode.Available, false)]
+    [InlineData(" ", false, (int)MemberRequestMode.ReceiptOnly, false)]
+    [InlineData(null, true, (int)MemberRequestMode.ReceiptOnly, false)]
+    [InlineData(null, true, (int)MemberRequestMode.Disabled, false)]
+    [InlineData(null, true, (int)MemberRequestMode.Available, true)]
+    public void InvalidKeyAndExistingRequestCombinationsRenderTheUnavailableResult(
+        string? key, bool existing, int mode, bool dcr)
+    {
+        var option = ReviewablePublication with { Key = key, Existing = existing ? new(true, RequestDeadline) : null };
+        var offer = new MemberConsentOffer("attempt", "Employee", [option], (MemberRequestMode)mode);
+        var html = MemberConsentPage.Render(Context("en"), Consent(dcr: dcr), offer, OAuthFields, Antiforgery);
+
+        Assert.Contains("This request is no longer available", html);
+        Assert.DoesNotContain("<form ", html);
+        Assert.DoesNotContain("<li class=\"existing-request\"", html);
+        Assert.DoesNotContain("<a href=", html);
+        Assert.DoesNotContain(option.Name, html);
     }
 
     [Theory]

@@ -107,6 +107,14 @@ expiry and a failed read. Include a recipient with no personal Space. Keep
 the same service selected on a language change. A translated approval must
 make clear that the app still cannot connect.
 
+On a [return from the app](operations/reviewed-services.md#restart-the-client-during-review),
+compare the publication approval time with the original request deadline
+in UTC. Switch the saved language and reopen the form. Keep the same
+publication reference, owner, deadline and decision. Verify the pending and
+approved wording, the route to the catalog and the distinction between
+canceling this attempt and withdrawing a request. Repeat with all listings
+already requested and with one remaining choice.
+
 Run `npm run build` and `npm test -- --maxWorkers 4` in `apps/Korat.App`.
 Type checking rejects missing keys. The language tests enumerate dictionaries
 and verify all placeholder sets. Exercise the route in Chrome at desktop

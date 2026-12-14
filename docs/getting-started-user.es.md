@@ -72,6 +72,14 @@ antes de decidir.
   límite. Si aparece un número de URL de retorno, compáralo con el que ve
   el empleado. Elige **Aprobar** o **Rechazar** y confirma la decisión.
 
+Si vuelves a iniciar la conexión desde la misma aplicación con los mismos
+permisos y la misma URL de retorno, consulta **Tus solicitudes activas**.
+Cada solicitud conserva su fecha límite en UTC. La fecha de aprobación de
+la publicación indica cuándo se revisó el servicio. Consulta el estado de la
+solicitud para saber si el propietario ya respondió. Solo puedes elegir una
+publicación sin solicitud activa. **Cancelar este intento** mantiene las
+solicitudes anteriores. Para retirar una de ellas, ve al catálogo.
+
 La solicitud y su aprobación caducan 24 horas después del envío. Si cambia
 el registro de la aplicación, vuelve a empezar desde ella. Esta prueba
 registra la decisión. La aplicación aún no puede conectarse al servicio
