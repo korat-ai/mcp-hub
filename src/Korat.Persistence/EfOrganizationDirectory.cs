@@ -85,14 +85,6 @@ public sealed class EfOrganizationDirectory(IDbContextFactory<KoratDbContext> fa
                 return previous.PolicyRevision;
             }
             var now = clock.GetUtcNow();
-            if (actor is { } actorId && !await db.Users.AnyAsync(
-                    u => u.Id == new UserId(actorId) && u.Status == UserStatus.Active, ct))
-                throw new ArgumentException("Active account required.");
-
-            if (change is TransferLocalAdministration or SetAdministrator { Enabled: true }
-                && !await db.Users.AnyAsync(u => u.Id == new UserId(target!.Value) && u.Status == UserStatus.Active, ct))
-                throw new ArgumentException("Active administrator account required.");
-
             OrganizationDirectory next;
             if (row is null)
             {
@@ -108,6 +100,17 @@ public sealed class EfOrganizationDirectory(IDbContextFactory<KoratDbContext> fa
                 // Compare-and-swap even on a no-op. A concurrent writer could change the
                 // meaning of a no-op before its durable receipt is committed.
                 db.Entry(row).Property(o => o.PolicyRevision).IsModified = true;
+            }
+
+            // Keep the actor, any appointee and the remaining local admins available
+            // through commit. Connector suspensions must work even without a live admin.
+            await using var transaction = actor != null && db.Database.IsRelational()
+                ? await db.Database.BeginTransactionAsync(ct) : null;
+            if (actor is { } actorId)
+            {
+                var appointee = change is TransferLocalAdministration or SetAdministrator { Enabled: true }
+                    ? target : null;
+                await ValidateAccountsAsync(db, next, actorId, appointee, ct);
             }
 
             var changed = next.PolicyRevision != row.PolicyRevision;
@@ -140,6 +143,7 @@ public sealed class EfOrganizationDirectory(IDbContextFactory<KoratDbContext> fa
             {
                 // One transaction for policy, memberships, receipt and invalidation.
                 await db.SaveChangesAsync(ct);
+                if (transaction != null) await transaction.CommitAsync(ct);
                 return next.PolicyRevision;
             }
             catch (DbUpdateException ex) when (attempt < 2 && (ex is DbUpdateConcurrencyException
@@ -148,6 +152,33 @@ public sealed class EfOrganizationDirectory(IDbContextFactory<KoratDbContext> fa
                 // Retry from a fresh transaction and re-authorize against the winner.
             }
         }
+    }
+
+    private static async Task ValidateAccountsAsync(KoratDbContext db, OrganizationDirectory next,
+        Guid actor, Guid? appointee, CancellationToken ct)
+    {
+        var admins = next.Members.Values.Where(m => m.Administrator && m.IsActive && m.ObjectId == null)
+            .Select(m => m.Identity.User).ToHashSet();
+        var required = new HashSet<UserId>(admins) { new(actor) };
+        if (appointee is { } id) required.Add(new(id));
+
+        IQueryable<User> accounts;
+        if (db.Database.IsRelational())
+        {
+            // A policy revision alone cannot detect a concurrent change to User.Status.
+            // FOR SHARE conflicts with updates to non-key columns and locks in a stable order.
+            var ids = required.Select(u => u.Value).ToArray();
+            accounts = db.Users.FromSql(
+                $"""SELECT * FROM "User" WHERE "Id" = ANY({ids}) ORDER BY "Id" FOR SHARE""");
+        }
+        else
+            accounts = db.Users.Where(u => required.Contains(u.Id));
+
+        var active = await accounts.Where(u => u.Status == UserStatus.Active).Select(u => u.Id).ToListAsync(ct);
+        if (!active.Contains(new UserId(actor)) || appointee is { } target && !active.Contains(new UserId(target)))
+            throw new ArgumentException("Active account required.");
+        if (!admins.Overlaps(active))
+            throw new ArgumentException("Transfer local administration to an active account first.");
     }
 
     public async Task<IReadOnlyList<DirectoryInvalidation>> PendingAsync(OrganizationId organization,

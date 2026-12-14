@@ -113,6 +113,22 @@ public sealed class OrganizationDirectoryTests
         await restarted.AcknowledgeAsync(work);
         Assert.DoesNotContain(work, await repository.PendingAsync(_a.Organization));
         Assert.Single(await repository.PendingAsync(_b.Organization));
+
+        // Rehydrate after each change. The same late suspension with a new operation
+        // ID must not fence a new session or undo an explicit post-rejoin appointment.
+        var otherOwner = (await repository.SignInAsync(_b.Organization, _owner))!;
+        await repository.ApplyAsync(Guid.NewGuid(), new SetAdministrator(otherOwner, other.User, other.Generation, true));
+        await repository.ApplyAsync(Guid.NewGuid(), Snapshot(_b, 3));
+        var delayed = new SuspendDirectoryObject(_b, 2, "employee-1");
+        await repository.ApplyAsync(Guid.NewGuid(), delayed);
+        Assert.Null(await restarted.ResolveAsync(other));
+        var newSession = (await restarted.SignInAsync(_b.Organization, _member))!;
+        Assert.False((await restarted.ResolveAsync(newSession))!.Administrator);
+        var approved = await restarted.ApplyAsync(Guid.NewGuid(),
+            new SetAdministrator(otherOwner, newSession.User, newSession.Generation, true));
+        Assert.Equal(approved, await repository.ApplyAsync(Guid.NewGuid(), delayed));
+        Assert.True((await repository.ResolveAsync(newSession))!.Administrator);
+
         var replacement = new LinkedIdentity(UserId.New(), Issuer, "replacement");
         await using (var db = await factory.CreateDbContextAsync())
         {
@@ -138,6 +154,56 @@ public sealed class OrganizationDirectoryTests
         var factory = fixture.CreateFactory();
         await SeedPersonalAccountAsync(factory);
         await ExerciseAsync(factory);
+    }
+
+    [Fact]
+    public async Task SuspendedLoginDoesNotCountAsSurvivingLocalAdmin()
+    {
+        using var fixture = new PersistenceTestFixture();
+        var factory = fixture.CreateFactory();
+        await SeedPersonalAccountAsync(factory);
+        await VerifyLastAdminAsync(factory);
+    }
+
+    private async Task VerifyLastAdminAsync(IDbContextFactory<KoratDbContext> factory)
+    {
+        var source = new DirectorySource(OrganizationId.New(), Guid.NewGuid());
+        var repo = new EfOrganizationDirectory(factory, TimeProvider.System);
+        await repo.CreateAsync(Guid.NewGuid(), new(source, Issuer, TimeSpan.FromHours(1)), _owner);
+        var owner = (await repo.SignInAsync(source.Organization, _owner))!;
+        await repo.ApplyAsync(Guid.NewGuid(), new TransferLocalAdministration(owner, _member));
+        var current = (await repo.SignInAsync(source.Organization, _member))!;
+        var previous = (await repo.SignInAsync(source.Organization, _owner))!;
+        await repo.ApplyAsync(Guid.NewGuid(), new SetAdministrator(current, previous.User, previous.Generation, true));
+        await using var db = await factory.CreateDbContextAsync();
+        var other = await db.Users.SingleAsync(u => u.Id == previous.User);
+        await using var tx = db.Database.IsRelational() ? await db.Database.BeginTransactionAsync() : null;
+        db.Entry(other).Property(u => u.Status).CurrentValue = UserStatus.Suspended;
+        await db.SaveChangesAsync();
+
+        var demotion = new SetAdministrator(current, current.User, current.Generation, false);
+        var pending = repo.ApplyAsync(Guid.NewGuid(), demotion);
+        if (tx != null)
+        {
+            // Hold an uncommitted account suspension. Wait until the competing governance
+            // write is actually blocked on this transaction, without relying on a sleep.
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            while (!pending.IsCompleted && !await db.Database.SqlQueryRaw<bool>(
+                """SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))) AS "Value" """)
+                .SingleAsync(timeout.Token))
+                await Task.Delay(10, timeout.Token);
+            Assert.False(pending.IsCompleted);
+            await tx.CommitAsync();
+        }
+        await Assert.ThrowsAsync<ArgumentException>(() => pending);
+        await Assert.ThrowsAsync<ArgumentException>(() => repo.ApplyAsync(Guid.NewGuid(),
+            new SetLocalSuspension(current, current.User, current.Generation, true)));
+        Assert.Null(await repo.SignInAsync(source.Organization, _owner));
+        Assert.True((await repo.ResolveAsync(current))!.Administrator);
+        db.Entry(other).Property(u => u.Status).CurrentValue = UserStatus.Active;
+        await db.SaveChangesAsync();
+        await repo.ApplyAsync(Guid.NewGuid(), demotion);
+        Assert.True((await repo.ResolveAsync(previous))!.Administrator);
     }
 
     [SkippableFact]
@@ -188,6 +254,7 @@ public sealed class OrganizationDirectoryTests
             await migrator.MigrateAsync("20261214061447_AddOrganizationDirectory");
             await ExerciseAsync(factory);
             await VerifyTransactionsAsync(factory);
+            await VerifyLastAdminAsync(factory);
             await migrator.MigrateAsync(baseline);
             await AssertPersonalAccountAsync(factory);
             Assert.Equal(baseline, (await db.Database.GetAppliedMigrationsAsync()).Last());

@@ -120,9 +120,22 @@ public sealed class OrganizationDirectory
         Require(change.Source == Configuration.Source && ValidId(change.ObjectId) && change.Revision > 0,
             "Invalid source or suspension.");
         // A later event for B must never cause us to drop an independent suspension for A.
-        if (change.Revision < State.SnapshotRevision
-            || change.Revision <= State.Suspensions.GetValueOrDefault(change.ObjectId)) return this;
+        if (change.Revision <= State.Suspensions.GetValueOrDefault(change.ObjectId)) return this;
         var member = Members.Values.SingleOrDefault(m => m.ObjectId == change.ObjectId);
+        if (change.Revision < State.SnapshotRevision)
+        {
+            // A newer positive snapshot wins on status, but a late suspension can still
+            // disprove continuity. Fence every prior path exactly once, including roles.
+            if (member?.Status != MembershipStatus.Active || change.Revision < member.ActiveSinceRevision)
+                return this;
+            var renewed = member with
+            {
+                ActiveSinceRevision = State.SnapshotRevision, Administrator = false, Generation = Next,
+                DepartmentGeneration = Next,
+                GroupGenerations = member.GroupGenerations.Keys.ToImmutableDictionary(g => g, _ => Next)
+            };
+            return new(State with { PolicyRevision = Next }, Members.SetItem(member.Identity.User, renewed));
+        }
         var members = Members;
         if (member?.Status == MembershipStatus.Active)
             members = members.SetItem(member.Identity.User, Inactivate(member, MembershipStatus.Suspended));
@@ -196,7 +209,10 @@ public sealed class OrganizationDirectory
                 : ImmutableDictionary<Guid, long>.Empty;
             members[user] = new(person.Identity, person.ObjectId, status, prior?.LocallySuspended == true,
                 continuing && prior!.Administrator, generation, department,
-                samePath ? prior!.DepartmentGeneration : Next, edges);
+                samePath ? prior!.DepartmentGeneration : Next, edges)
+            {
+                ActiveSinceRevision = continuing ? prior!.ActiveSinceRevision : snapshot.Revision
+            };
         }
         foreach (var member in Members.Values)
             if (member.ObjectId != null && !seen.Contains(member.Identity.User) && member.Status != MembershipStatus.Removed)
