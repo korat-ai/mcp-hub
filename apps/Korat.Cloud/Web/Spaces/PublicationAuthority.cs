@@ -12,6 +12,7 @@ internal sealed class PublicationAuthority : IOrganizationMembershipReader, IPub
 {
     private readonly PublicationScope scope;
     private readonly OrganizationPublication row;
+    private readonly EligibleSource current;
     private readonly TimeProvider time;
     public readonly PublicationParticipant Publisher;
     public readonly PublicationParticipant Reviewer;
@@ -22,16 +23,17 @@ internal sealed class PublicationAuthority : IOrganizationMembershipReader, IPub
 
     private PublicationAuthority(PublicationScope scope, OrganizationPublication row,
         PublicationParticipant publisher, PublicationParticipant reviewer, PublicationParticipant recipient,
-        PublicationIdentity identity, TimeProvider time)
+        EligibleSource current, TimeProvider time)
     {
         this.scope = scope;
         this.row = row;
+        this.current = current;
         this.time = time;
         Publisher = publisher;
         Reviewer = reviewer;
         Recipient = recipient;
         var service = new SharedService(publisher.Session.Organization, new(scope.SpaceId), new(row.ServerId));
-        Source = new(service, publisher.Session, row.SourceRevision, row.Id, identity);
+        Source = new(service, publisher.Session, row.SourceRevision, row.Id, current.Identity);
         Audience = [new(row.RecipientAssignmentId, service,
             new AssignedAccount(recipient.Session.User, recipient.Session.Generation), DateTimeOffset.MaxValue)];
         Policy = new(this, this);
@@ -52,8 +54,28 @@ internal sealed class PublicationAuthority : IOrganizationMembershipReader, IPub
             scope.Participant(row.RecipientAssignmentId) is not { } recipient || recipient.AccountId != row.RecipientId ||
             recipient.Session.Generation != row.RecipientGeneration)
             return null;
-        var result = new PublicationAuthority(scope, row, publisher, reviewer, recipient, current.Identity, time);
+        var result = new PublicationAuthority(scope, row, publisher, reviewer, recipient, current, time);
         return result.IsCurrent() ? result : null;
+    }
+
+    // Both catalogs and a fresh selection must pass the same review and
+    // assignment checks. Neither management rights nor an invitation suffice.
+    public async Task<RecipientPublication?> ForRecipientAsync(SharingActor caller, CancellationToken ct)
+    {
+        if (row.Approved != true || row.DecidedAt is not { } approvedAt || !Recipient.Matches(caller) ||
+            Recipient.AssignmentId is not { } assignment || assignment != row.RecipientAssignmentId ||
+            scope.BindingId == Guid.Empty || string.IsNullOrWhiteSpace(scope.SpaceName) ||
+            string.IsNullOrWhiteSpace(scope.OrganizationName)) return null;
+
+        var server = current.Snapshot.Server;
+        var view = await Policy.ReconcileAsync(Review(), Source,
+            new ServicePolicyView(server, null, false, Audience, null, null, null), ct);
+        if (view.Review is not { } review || !await new SharedServiceAccess(this, time)
+            .MayRequestAsync(Recipient.Session, server.SpaceId, view, ct)) return null;
+
+        return new(new SpaceAssignment(scope.BindingId, assignment, Recipient.Session), Recipient.LoginId, review,
+            new(Recipient.AccountId, row.Id, server.DisplayName, scope.SpaceName, scope.OrganizationName,
+                current.Mode, review.Revision, approvedAt.ToUniversalTime()));
     }
 
     public bool IsCurrent()

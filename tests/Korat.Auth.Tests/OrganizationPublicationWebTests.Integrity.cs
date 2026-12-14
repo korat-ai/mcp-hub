@@ -78,6 +78,7 @@ public sealed partial class OrganizationPublicationWebTests
             var id = await SubmitAsync(owner, owner, assign);
             Assert.Equal(NoContent, await ActAsync(reviewer, id, "approve"));
             Assert.Equal("localProfile", Assert.Single((await ReadServicesAsync(recipient)).Catalog).Mode);
+            await AssertListingAsync(db, recipient, id, space, "localProfile");
             foreach (var account in new[] { owner, reviewer, recipient })
             {
                 var json = await account.Client.GetStringAsync(Services);
@@ -90,6 +91,7 @@ public sealed partial class OrganizationPublicationWebTests
             await db.Set<OrganizationPublisherProfile>().ExecuteDeleteAsync();
             Assert.Empty((await ReadServicesAsync(recipient)).Catalog);
             await RegisterAsync(node.Value, source.Revision);
+            await AssertListingDeniedAsync(recipient.Client, id);
             Assert.Empty((await ReadServicesAsync(recipient)).Catalog);
             await WithdrawStaleAsync(owner, id);
             var next = await AssignmentAsync(owner, review, audience);

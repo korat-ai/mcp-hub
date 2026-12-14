@@ -12,7 +12,7 @@ Overview. Publication review stays in Account → Team sharing.
 | --- | --- | --- |
 | Owned HTTP service or asserted local service on a live publisher | The signed-in account's default Space and its Orleans grain | Copy setup instructions for that Space. The client must still authenticate and request the appropriate grant. |
 | Owned local service on an unreachable publisher | Same Space, matching publisher identity and current presence | Show the owner's server detail page. |
-| Approved team listing | Current SSO proof, assignment path, source revision, approval and recipient | Read its summary. There is no owner URL, management action or implied permission to use it. |
+| Approved team listing | Current SSO proof, assignment path, source revision, approval and recipient | Open a freshly verified summary showing the organization, Space, execution mode and approval time. There is no owner URL, management action or implied permission to use it. |
 
 The shell calls `GET /api/catalog` without a Space, account or search term.
 It is a full-scope, private, non-cacheable read. Personal content comes from
@@ -27,6 +27,17 @@ A bearer identity never borrows the browser's organization proof.
 A role change, withdrawal or source change is visible on the next read.
 The page drops stale results on a failed refresh or account change. Plain
 text search only filters returned service and Space names in memory.
+
+## Opening an approved listing
+
+Only an explicit selection reads the [current publication](member-connection.md)
+using its opaque ID. A fresh check is required even if the list is still on
+screen. The details endpoint verifies the browser session and the original
+assignment, source and candidate. Treat missing and unavailable entries the
+same. Clear the old details and offer a return to refreshed results, keeping
+the search term in memory. A similarly named service must never take the
+place of the original selection. The approval time is the decision time,
+displayed in the browser's time zone and chosen UI language.
 
 ## Verification and limits
 

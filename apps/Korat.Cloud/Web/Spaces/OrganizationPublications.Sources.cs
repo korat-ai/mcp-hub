@@ -16,6 +16,21 @@ internal sealed record EligibleSource(PublicationSourceSnapshot Snapshot, Public
 
 internal sealed partial class OrganizationPublications
 {
+    private static async Task<Dictionary<string, EligibleSource>> CatalogSourcesAsync(KoratDbContext db,
+        PublicationScope scope, string[]? permitted, CancellationToken ct)
+    {
+        var sources = new Dictionary<string, EligibleSource>(StringComparer.Ordinal);
+        var candidates = await PublicationSourceReader.ReadForCatalogAsync(db, new(scope.SpaceId), permitted, ct);
+        var profiles = candidates.Any(c => c.Server.Transport == "Stdio")
+            ? await ProfilesAsync(db, scope, permitted, null, ct) : null;
+        foreach (var candidate in candidates)
+        {
+            var source = Identify(scope, candidate, profiles);
+            if (source != null) sources.Add(candidate.Server.Id.Value, source);
+        }
+        return sources;
+    }
+
     // Load only opaque activation revisions. Both the authority registry and the
     // node must agree on identity and placement. The SQL locks both on writes.
     private sealed record LocalActivation(string NodeId, Guid SourceRevision, Guid Revision);

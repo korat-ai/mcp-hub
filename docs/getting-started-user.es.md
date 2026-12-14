@@ -34,6 +34,17 @@ del navegador es compatible, la interfaz se muestra en inglés.
    **Actualizar catálogo**. Si la búsqueda no da resultados, prueba con otro
    nombre de servicio o de Espacio.
 
+Abre la ficha compartida y comprueba la organización, el Espacio y la
+**Fecha y hora de aprobación**. El Hub verifica la publicación cada vez que
+abres la ficha. Si la retiraron, selecciona
+**Volver a los resultados actualizados**. Un servicio con el mismo nombre
+en tu propio Espacio es una entrada distinta.
+
+Si no se puede verificar la ficha, el Hub oculta la lista anterior. Elige
+**Volver a intentar** para comprobar la misma ficha o **Volver a los resultados actualizados**
+para cargar la lista de nuevo. Si tienes que confirmar tu cuenta, elige
+**Continuar con SSO**.
+
 ## Comparte una ficha después de la revisión
 
 Si el acceso del equipo está habilitado, abre **Cuenta → Acceso del equipo**.

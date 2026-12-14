@@ -25,14 +25,14 @@ creates a grant, an agent client or a right to call a tool.
    compares the Space, identities and exact version with an independently
    reviewed service record. Choose **Approve** to list the summary or **Reject**
    to keep it hidden. The screen cannot verify a binary or its capabilities.
-4. The recipient chooses **Refresh services**. Only an approved current
-   listing appears under **Your catalog**. It contains a listing ID, Space
-   name, service name and execution mode. Use non-sensitive display labels.
-   The title of a service is visible to this audience even if the source
-   happens to be offline. This never establishes reachability.
+4. The recipient opens **Catalog → Shared with you**. Select the service and
+   check its organization, Space, approval time and execution mode. Use
+   non-sensitive display labels. A listing can remain visible while the source
+   is offline. Viewing a listing does not check reachability.
 5. The owner, an authorized publisher or the approving reviewer can **Withdraw**.
-   Refresh the recipient's page and verify that the listing is gone while
-   unrelated listings remain. Existing browser pixels cannot be recalled.
+   Select the old row from the recipient's open list and verify it is now
+   unavailable. Choose **Back to refreshed results**. Only the unrelated
+   results should remain. A page may still show data from a previous read.
    A rejection is final. Withdraw a rejected or stale policy before replacing
    the same service for the same person.
 
@@ -79,13 +79,23 @@ Do not use an unmigrated schema or a database with triggers disabled.
 
 ## Endpoint contract
 
-All routes share the [fresh SSO proof and CSRF checks](organization-sharing.md).
+All routes require [current organization SSO](organization-sharing.md).
+Writes additionally require an antiforgery token.
 Responses use private no-store caching. The root is
 `/api/organization-sharing/services`. An authenticated GET resolves the current
 account, managed bindings, work items and catalog in one read transaction.
 A work item can carry the three accounts and versions. A stale item conceals
 the current definition. No raw launch command, profile reference, URL or
 credential is part of the API.
+
+The employee list in `GET /api/catalog` includes a four-field summary for
+each approved shared listing. Opening one sends a new
+`GET /api/organization-sharing/services/{id}/listing` using the same browser
+SSO session. Mixing in a bearer credential is rejected. Only the recipient
+can see the [review details](../architecture/member-connection.md). Missing,
+stale and inaccessible listings return the same 404. Refresh the catalog
+before choosing another service. The opaque revision identifies a reviewed
+candidate and cannot be used as a connection credential.
 
 All POSTs include the expected `accountId` and a fresh UUID `operationId`.
 Identity comes from the signed-in session. Do not change an operation ID to

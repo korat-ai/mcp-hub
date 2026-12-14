@@ -12,7 +12,7 @@ public sealed record PublicationParticipant(Guid? AssignmentId, Guid LoginId, Or
     public bool Matches(SharingActor caller) => AccountId == caller.Identity.User.Value && LoginId == caller.LoginId;
 }
 
-public sealed record PublicationScope(Guid BindingId, string SpaceId, string SpaceName,
+public sealed record PublicationScope(Guid BindingId, string SpaceId, string SpaceName, string OrganizationName,
     OrganizationDirectory Directory, PublicationParticipant Owner,
     IReadOnlyDictionary<Guid, PublicationParticipant> Members)
 {
@@ -111,6 +111,6 @@ public sealed partial class EfOrganizationSharing
         }
 
         if (!manager.Matches(caller) && !members.Values.Any(m => m.Matches(caller))) return null;
-        return new(b.Id, b.SpaceId, spaceName, directory, manager, members);
+        return new(b.Id, b.SpaceId, spaceName, row.DisplayName!, directory, manager, members);
     }
 }

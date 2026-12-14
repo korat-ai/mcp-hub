@@ -80,6 +80,7 @@ public sealed partial class OrganizationPublicationWebTests
             await CycleStatusAsync(other.Id);
             Assert.Equal(first, Assert.Single((await ReadServicesAsync(recipient)).Catalog).Id);
             await CycleStatusAsync(reviewer.Id);
+            await AssertListingDeniedAsync(recipient.Client, first);
             Assert.Empty((await ReadServicesAsync(recipient)).Catalog);
             Assert.Empty((await ReadServicesAsync(reviewer)).Work);
             Assert.Equal(NotFound, await ActAsync(reviewer, first, "withdraw"));
@@ -90,6 +91,7 @@ public sealed partial class OrganizationPublicationWebTests
             var original = await login.Select(l => l.ProviderUserId).SingleAsync();
             await login.ExecuteUpdateAsync(x => x.SetProperty(l => l.ProviderUserId, "replacement-subject"));
             await login.ExecuteUpdateAsync(x => x.SetProperty(l => l.ProviderUserId, original));
+            await AssertListingDeniedAsync(recipient.Client, second);
             Assert.Empty((await ReadServicesAsync(recipient)).Catalog);
             await WithdrawStaleAsync(owner, second);
 

@@ -1,7 +1,8 @@
+import { useId } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { normalizeAccountId } from '@/account/organizationSharing';
 import { api, ApiError } from '@/lib/api';
-import type { CatalogDto } from '@/types/api';
+import type { CatalogDto, SharedServiceMode } from '@/types/api';
 
 interface CatalogEntryBase {
   key: string;
@@ -13,14 +14,81 @@ interface CatalogEntryBase {
 export type CatalogEntry = CatalogEntryBase & (
   | { kind: 'setup'; spaceId: string }
   | { kind: 'offline'; serverId: string }
-  | { kind: 'listing' }
+  | { kind: 'listing'; id: string; sharedMode: SharedServiceMode }
 );
 
-const hasText = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0;
+export type SharedCatalogEntry = Extract<CatalogEntry, { kind: 'listing' }>;
+export type ListingFailure = 'auth' | 'unavailable' | 'retryable';
 
-export function useCatalog(accountId: string) {
+export function isAuthFailure(error: unknown): boolean {
+  return error instanceof ApiError && (error.status === 401 || error.status === 403);
+}
+
+const hasText = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0;
+const isGuid = (value: unknown): value is string => typeof value === 'string'
+  && value.length === 36
+  && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value)
+  && value !== '00000000-0000-0000-0000-000000000000';
+
+function isUtcTimestamp(value: unknown): value is string {
+  if (typeof value !== 'string' || value.trim() !== value
+    || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,7})?(?:Z|\+00:00)$/.test(value)) {
+    return false;
+  }
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) && date.toISOString().startsWith(value.slice(0, 19));
+}
+
+export const sharedListingQueryKey = (accountId: string) => ['shared-service-listing', accountId] as const;
+
+export function useSharedListing({ accountId, entry, visit, catalogUpdatedAt, refreshOnFocus, onFailure }: {
+  accountId: string;
+  entry: SharedCatalogEntry | undefined;
+  visit: number;
+  catalogUpdatedAt: number;
+  refreshOnFocus: boolean;
+  onFailure: (failure: ListingFailure, entry: SharedCatalogEntry) => void;
+}) {
+  const instance = useId();
   return useQuery({
-    queryKey: ['catalog', accountId],
+    queryKey: [...sharedListingQueryKey(accountId), entry?.id, entry?.sharedMode, instance, visit, catalogUpdatedAt],
+    enabled: Boolean(entry),
+    queryFn: async ({ signal }) => {
+      if (!entry) throw new Error('No service publication selected');
+      try {
+        if (!isGuid(entry.id)) throw new Error('Invalid service publication ID');
+        const data = await api.organizationSharing.services.listing(entry.id, signal);
+        const actualAccountId = typeof data?.accountId === 'string' ? normalizeAccountId(data.accountId) : undefined;
+        if (!actualAccountId) throw new Error('Invalid service listing account');
+        if (actualAccountId !== accountId) throw new ApiError(401, 'Account changed');
+        if (Object.keys(data).length !== 8 || data.id !== entry.id || data.mode !== entry.sharedMode
+          || !hasText(data.name) || !hasText(data.spaceName) || !hasText(data.organizationName)
+          || !isGuid(data.revision) || !isUtcTimestamp(data.approvedAt)) {
+          throw new Error('Invalid service listing');
+        }
+        return data;
+      } catch (error) {
+        if (!signal.aborted) {
+          const unavailable = error instanceof ApiError && error.status === 404;
+          onFailure(isAuthFailure(error) ? 'auth' : unavailable ? 'unavailable' : 'retryable', entry);
+        }
+        throw error;
+      }
+    },
+    retry: false,
+    staleTime: 0,
+    gcTime: 0,
+    // Normally the catalog refresh verifies the row first. A retry only reopens that exact listing.
+    refetchOnWindowFocus: refreshOnFocus ? 'always' : false,
+    refetchOnReconnect: false,
+  });
+}
+
+export const catalogQueryKey = (accountId: string) => ['catalog', accountId] as const;
+
+export function useCatalog(accountId: string, refreshOnFocus: boolean) {
+  return useQuery({
+    queryKey: catalogQueryKey(accountId),
     queryFn: async ({ signal }) => {
       const data = await api.catalog.list(signal);
       if (typeof data?.accountId !== 'string' || normalizeAccountId(data.accountId) !== accountId) {
@@ -49,8 +117,8 @@ export function useCatalog(accountId: string) {
     staleTime: 0,
     gcTime: 0,
     refetchOnMount: 'always',
-    refetchOnWindowFocus: 'always',
-    refetchOnReconnect: 'always',
+    refetchOnWindowFocus: refreshOnFocus ? 'always' : false,
+    refetchOnReconnect: false,
   });
 }
 
@@ -65,6 +133,7 @@ export function catalogEntries({ owned, shared }: CatalogDto): CatalogEntry[] {
   if (shared.status !== 'ready') return entries;
 
   return entries.concat(shared.services.map(({ id, name, spaceName, mode }) => ({
-    key: `shared:${id}`, name, spaceName, mode: mode === 'localProfile' ? 'local' : 'http', kind: 'listing',
+    key: `shared:${id}`, id, name, spaceName, mode: mode === 'localProfile' ? 'local' : 'http',
+    sharedMode: mode, kind: 'listing',
   })));
 }
