@@ -252,6 +252,26 @@ public sealed class PublicationReviewTests
         Assert.Null(await http.Policy.SubmitAsync(http.Publisher, wrongMode, http.Server, http.Assignments));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ChangedAuthorityDuringReviewCannotReturnAnApprovedRoute(bool suspend)
+    {
+        var fixture = new Fixture(false);
+        var approved = await fixture.DecideAsync(await fixture.SubmitAsync(), Approve);
+        var granted = await fixture.GrantAccessAsync(await fixture.ReconcileAsync(approved));
+        var reads = 0;
+        fixture.BeforePermissionRead = () =>
+        {
+            if (++reads != 2) return;
+            if (suspend) fixture.SuspendPublisher();
+            else fixture.Drop(fixture.Publisher, Publish);
+        };
+
+        Assert.Equal(ServiceVisibility.Hidden, (await fixture.EvaluateAsync(approved, granted)).Visibility);
+        Assert.False((await fixture.EvaluateAsync(approved, granted)).MayDispatch);
+    }
+
     private sealed class Fixture : TimeProvider, IOrganizationMembershipReader, IPublicationPermissions
     {
         private readonly DateTimeOffset now = DateTimeOffset.FromUnixTimeSeconds(1800000000);
@@ -317,11 +337,21 @@ public sealed class PublicationReviewTests
             return Task.FromResult(permissions.TryGetValue((actor, service, permission), out var id) ? (Guid?)id : null);
         }
 
-        public void Permit(OrganizationSession actor, PublicationPermission permission, SharedService? service = null) =>
-            permissions[(actor, service ?? Source.Service, permission)] = Guid.NewGuid();
+        private long permissionsRevision = 1;
+        public Task<AuthorityRevision> RevisionAsync(SharedService service, CancellationToken ct) =>
+            Task.FromResult(service == Source.Service
+                ? new AuthorityRevision(directoryOwner.directory.PolicyRevision, permissionsRevision) : default);
 
-        public void Drop(OrganizationSession actor, PublicationPermission permission) =>
-            permissions.Remove((actor, Source.Service, permission));
+        public void Permit(OrganizationSession actor, PublicationPermission permission, SharedService? service = null)
+        {
+            permissions[(actor, service ?? Source.Service, permission)] = Guid.NewGuid();
+            permissionsRevision++;
+        }
+
+        public void Drop(OrganizationSession actor, PublicationPermission permission)
+        {
+            if (permissions.Remove((actor, Source.Service, permission))) permissionsRevision++;
+        }
 
         public Fixture AddService(bool http, OrganizationSession publisherSession) => new(http, this, publisherSession);
 

@@ -7,10 +7,20 @@ namespace Korat.Cloud.Mcp.Space;
 
 internal enum PublicationPermission { Publish, Review }
 
+// A trusted read of current membership and scoped role state, including global
+// account status. Both components advance monotonically on relevant changes.
+// A missing or indeterminate read cannot establish an approval.
+internal readonly record struct AuthorityRevision(long Directory, long Permissions)
+{
+    public bool Valid => Directory > 0 && Permissions > 0;
+}
+
 // Resolve the current grant for this exact organization, Space, service and membership
 // generation. Return null when absent. A recreated grant must use a new ID.
 internal interface IPublicationPermissions
 {
+    Task<AuthorityRevision> RevisionAsync(SharedService service, CancellationToken ct);
+
     Task<Guid?> ResolveAsync(OrganizationSession actor, SharedService service, PublicationPermission permission,
         CancellationToken ct);
 }
@@ -55,8 +65,12 @@ internal sealed class PublicationReviewPolicy(IOrganizationMembershipReader dire
         var snapshot = Capture(source, server, assignments);
         if (snapshot is null || actor != source.Publisher) return null;
 
+        var before = await permissions.RevisionAsync(source.Service, ct);
+        if (!before.Valid) return null;
         var permission = await ResolvePermissionAsync(actor, source.Service, PublicationPermission.Publish, ct);
-        if (permission is null || !snapshot.Matches(Capture(source, server, assignments))) return null;
+        if (permission is null || before != await permissions.RevisionAsync(source.Service, ct) ||
+            !snapshot.Matches(Capture(source, server, assignments))) return null;
+        ct.ThrowIfCancellationRequested();
 
         return new(new(Guid.NewGuid(), snapshot, permission.Value), null);
     }
@@ -105,12 +119,18 @@ internal sealed class PublicationReviewPolicy(IOrganizationMembershipReader dire
         var source = candidate.Snapshot.Source;
         if (reviewer.User == source.Publisher.User) return null;
 
+        // The publisher's permission can be withdrawn while resolving the
+        // reviewer. A mixed snapshot must never constitute authorization.
+        var before = await permissions.RevisionAsync(source.Service, ct);
+        if (!before.Valid) return null;
         if (await ResolvePermissionAsync(source.Publisher, source.Service, PublicationPermission.Publish, ct)
             != candidate.PublisherPermission)
             return null;
 
         var permission = await ResolvePermissionAsync(reviewer, source.Service, PublicationPermission.Review, ct);
-        return permission is { } revision ? new(reviewer, revision, verdict) : null;
+        if (permission is null || before != await permissions.RevisionAsync(source.Service, ct)) return null;
+        ct.ThrowIfCancellationRequested();
+        return new(reviewer, permission.Value, verdict);
     }
 
     private async Task<Guid?> ResolvePermissionAsync(OrganizationSession actor, SharedService service,

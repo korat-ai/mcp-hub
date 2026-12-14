@@ -14,6 +14,13 @@ Review records carry IDs and the definition digest. Raw arguments, endpoint URLs
 
 ## Integration and recovery
 
+Submission and review compare authority revisions around the permission reads.
+An adapter must resolve both version counters consistently from the same authority,
+including membership, account suspensions and scoped role changes. It must return
+an invalid revision when freshness is unknown. This prevents accepting a mixture
+of revisions during evaluation. A concurrent change after that evaluation still
+requires a transactional write fence and a fresh delivery decision.
+
 The following work is required before this policy can govern live publication.
 
 - Persist a scoped permission grant with a unique ID per continuous authorization, the candidate and decision under a unique revision, and the current candidate and active revision pointers. Persist typed audience fields and a discriminant. Issuing, withdrawing, changing owner or retiring a publication must use a conditional durable write. When any relevant server definition, binding, authority, assignments or policy change supersedes a candidate, advance its generation even if a subsequent edit restores the previous values.
