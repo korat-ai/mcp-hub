@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using System.Text.RegularExpressions;
 using Korat.Persistence;
 using Microsoft.EntityFrameworkCore;
 using OpenIddict.EntityFrameworkCore.Models;
@@ -27,6 +28,10 @@ internal sealed partial class OrganizationPublications
         // require the independent activation marker. The request supplies both
         // unknown IDs, which ReadBindingAsync checks against the authorization,
         // registration, publication and grant in this same snapshot.
+        // OpenIddict 7.5 stores a standard Base64 SHA-256 digest. For 32 bytes
+        // the last sextet has two zero bits and one '=' follows. Check the shape
+        // in SQL only. Provider whitespace tests differ from .NET for Unicode.
+        const string referenceDigest = "^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$";
         var subject = access.AccountId.ToString("N");
         var query = from token in db.Set<OpenIddictEntityFrameworkCoreToken>()
                     join a in db.Set<MemberActivation>() on EF.Property<string>(token, "AuthorizationId") equals a.AuthorizationId
@@ -35,7 +40,8 @@ internal sealed partial class OrganizationPublications
                         token.Type == TokenTypeIdentifiers.AccessToken && token.Status == Statuses.Valid &&
                         token.CreationDate == access.IssuedAt.UtcDateTime &&
                         token.ExpirationDate == access.ExpiresAt.UtcDateTime &&
-                        token.RedemptionDate == null && !string.IsNullOrWhiteSpace(token.ReferenceId) &&
+                        token.RedemptionDate == null && token.ReferenceId != null &&
+                        Regex.IsMatch(EF.Functions.Collate(token.ReferenceId, "C"), referenceDigest) &&
                         EF.Property<string>(token, "ApplicationId") == r.ApplicationId &&
                         a.Id == access.ActivationId && a.AuthorizationId == access.AuthorizationId &&
                         a.AccountId == access.AccountId && r.EmployeeId == a.AccountId &&

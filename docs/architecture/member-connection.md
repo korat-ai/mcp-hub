@@ -452,6 +452,10 @@ never be able to select the other. Only tests call this step so far.
    authorization ID, which validation can restore from storage. The stored
    request determines the application FK and the exact target service. No
    client-supplied target, token payload or reference value is returned.
+   The SQL predicate requires the canonical shape of the
+   [reference digest stored by OpenIddict 7.5](https://github.com/openiddict/openiddict-core/blob/7.5.0/src/OpenIddict.Core/Managers/OpenIddictTokenManager.cs#L1041).
+   This detects missing or malformed storage metadata. Authenticating the
+   presented credential remains the validator's responsibility.
 3. Require both the token and approval to remain usable through the last
    database wait. An access scope restricted to MCP may use an approval
    that also included offline access. An access token cannot add offline

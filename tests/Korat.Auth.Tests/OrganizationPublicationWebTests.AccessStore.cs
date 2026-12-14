@@ -1,5 +1,6 @@
 using System.Data;
 using System.Data.Common;
+using System.Security.Cryptography;
 using Korat.Cloud.Web.Spaces;
 using Korat.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -89,6 +90,36 @@ public sealed partial class OrganizationPublicationWebTests
                 .Where(app => app.Id == key.ApplicationId)
                 .ExecuteUpdateAsync(update => update.SetProperty(app => app.ConcurrencyToken, "replacement")));
             Assert.Null(await ResolveAccessAsync(second, access));
+        });
+
+    [Fact]
+    public Task AccessStoreRejectsMissingOrMalformedReferenceDigestsUnderPostgres() =>
+        WithActivationStoreAsync(async (db, service, owner, member, consent, clock, first, second) =>
+        {
+            var command = await ApproveForActivationAsync(db, service, owner, member, consent, clock);
+            await CommitActivationAsync(first, member, command);
+            var (key, _, _) = await ReadLiveBindingKeyAsync(db, command);
+            var access = await AddAccessMetadataAsync(db, key, clock);
+            var row = db.Set<OpenIddictEntityFrameworkCoreToken>().Where(t => t.Id == access.TokenId);
+            Assert.NotNull(await ResolveAccessAsync(second, access));
+            foreach (var malformed in new[]
+            {
+                "\f", "\u00a0", "\u2028", new string(' ', 44), new string('A', 42) + "B=",
+                new string('A', 42) + "\u2028=", new string('A', 43), new string('A', 43) + "=\n",
+                Convert.ToBase64String(new byte[31]), Convert.ToBase64String(new byte[33])
+            })
+            {
+                Assert.Equal(1, await row.ExecuteUpdateAsync(s => s.SetProperty(t => t.ReferenceId, malformed)));
+                Assert.Null(await ResolveAccessAsync(second, access));
+            }
+            // Both punctuation characters in the standard alphabet are legal.
+            var bytes = Enumerable.Repeat((byte)255, 32).ToArray();
+            bytes[0] = 251;
+            var valid = Convert.ToBase64String(bytes);
+            Assert.Contains('+', valid);
+            Assert.Contains('/', valid);
+            Assert.Equal(1, await row.ExecuteUpdateAsync(s => s.SetProperty(t => t.ReferenceId, valid)));
+            Assert.NotNull(await ResolveAccessAsync(second, access));
         });
 
     [Theory]
@@ -250,7 +281,7 @@ public sealed partial class OrganizationPublicationWebTests
         {
             Id = entry.TokenId, Subject = key.AccountId.ToString("N"), Status = Statuses.Valid,
             Type = TokenTypeIdentifiers.AccessToken, CreationDate = issued.UtcDateTime,
-            ExpirationDate = entry.Expires.UtcDateTime, ReferenceId = Guid.NewGuid().ToString()
+            ExpirationDate = entry.Expires.UtcDateTime, ReferenceId = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32))
         };
         db.Add(row).Property<string>("AuthorizationId").CurrentValue = key.AuthorizationId;
         db.Entry(row).Property<string>("ApplicationId").CurrentValue = key.ApplicationId;
