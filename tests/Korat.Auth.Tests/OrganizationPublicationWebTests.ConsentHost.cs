@@ -8,8 +8,10 @@ using Korat.Domain.Persistence;
 using Korat.Persistence;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.AspNetCore.WebUtilities;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using OpenIddict.Abstractions;
 using Orleans;
@@ -26,8 +28,9 @@ public sealed partial class OrganizationPublicationWebTests
 
     private static Task<WebApplication> StartConsentHostAsync(string connection, bool enabled = true,
         TimeProvider? clock = null, IDataProtectionProvider? keys = null, bool sharingEnabled = true,
-        ICatalogSpaceReader? catalog = null) =>
-        StartAsync(connection, clock, catalog: catalog, sharingEnabled: sharingEnabled, configureConsent: builder =>
+        ICatalogSpaceReader? catalog = null, bool issuance = false, Action<OpenIddictServerBuilder>? configureServer = null,
+        Func<HttpContext, Task>? onStarting = null, IInterceptor? observer = null) =>
+        StartAsync(connection, clock, observer, catalog, sharingEnabled, onStarting: onStarting, configureConsent: builder =>
         {
             builder.Configuration["Organizations:MemberConsentEnabled"] = enabled.ToString();
             if (keys != null) builder.Services.AddSingleton(keys);
@@ -51,6 +54,8 @@ public sealed partial class OrganizationPublicationWebTests
                     options.SetIssuer(new Uri(ConsentOrigin));
                     options.AddEphemeralEncryptionKey().AddEphemeralSigningKey();
                     options.UseAspNetCore().EnableAuthorizationEndpointPassthrough();
+                    if (issuance) MemberAuthorizationIssuer.AddTo(options);
+                    configureServer?.Invoke(options);
                 });
         });
 

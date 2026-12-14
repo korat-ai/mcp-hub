@@ -266,12 +266,15 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.True(result["state"].Single() == state);
             Assert.True(result["code"].Count == 1 && !string.IsNullOrEmpty(result["code"][0]));
             if (beforeExchange is not null) await beforeExchange();
-            return await ExchangeAsync(new()
-            {
-                ["grant_type"] = "authorization_code", ["code"] = result["code"].Single()!,
-                ["code_verifier"] = verifier, ["redirect_uri"] = ConsentCallback
-            }, denied: beforeExchange is not null);
+            return await ExchangeCodeAsync(result["code"].Single()!, verifier, denied: beforeExchange is not null);
         }
+
+        public Task<(string Access, string? Refresh)> ExchangeCodeAsync(string code, string verifier, bool denied = false) =>
+            ExchangeAsync(new()
+            {
+                ["grant_type"] = "authorization_code", ["code"] = code,
+                ["code_verifier"] = verifier, ["redirect_uri"] = ConsentCallback
+            }, denied);
 
         public Task<(string Access, string? Refresh)> RotateAsync(string refresh, bool denied = false)
         {

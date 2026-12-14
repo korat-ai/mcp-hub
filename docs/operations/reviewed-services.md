@@ -139,10 +139,18 @@ server. Resolve ambiguous existing grants before enabling any future
 issuance. Older binaries cannot distinguish member grants. Upgrade all
 replicas before creating any, including in an isolated trial.
 
-The [internal transaction](../architecture/member-connection.md#internal-activation-and-withdrawal)
-has no activation endpoint. Verify that returning after approval still
-produces no credentials. The release suite exercises the writer in a
-disposable database. Do not insert test activations into a live database.
+Then apply [20261214141838_AddMemberConsentProofs](../../src/Korat.Persistence/Migrations/20261214141838_AddMemberConsentProofs.cs)
+before accepting consent traffic on the new build. Check the foreign key
+to the receipt and both digest indexes. Existing receipts have no proof.
+Leave them readable and withdrawable and never backfill guessed values.
+Keep proof records with their receipts. The downgrade requires an empty
+proof table. If any proofs exist, retain the schema and fix forward.
+
+The [confirmation flow](../architecture/member-connection.md#confirm-an-approved-publication-in-the-isolated-host)
+is registered only in isolated tests. Verify that the shipped host still
+shows status without a connect action after approval, even with both trial
+switches enabled. No production setting enables issuance. Do not insert
+test activations into a live database.
 
 For rollback, drain traffic and writers first. Only downgrade an empty
 activation history with no tagged grants. The migration refuses to erase
