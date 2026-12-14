@@ -1,0 +1,121 @@
+# Experimental Rust stdio publisher
+
+Opt-in foreground publisher for a single locally preapproved stdio MCP server.
+The default .NET publisher and the Node Gateway protocol are unchanged.
+
+| Session type | Behavior |
+| --- | --- |
+| Agent peer that completes the existing `e2e-v1` exchange | Eligible to use the configured stdio server after normal gateway admission |
+| Plaintext agent, failed key exchange, or unsupported encryption | Session refused before launching a local process |
+| Cloud-terminated Space MCP, including ChatGPT and other direct Space MCP clients | Unsupported because this path cannot perform the agent-to-publisher E2E exchange |
+| HTTP servers, multiple publications, or a second simultaneous session | Unsupported |
+
+The macOS arm64 build and tests ran on a real host. Linux and Windows are anticipated targets, with group and Job Object teardown respectively. Native builds, tests and measurements on those platforms remain pending. The synthetic gateway exercised the existing wire protocol and the same-scenario .NET reference path. Hosted and self-managed deployment compatibility, access grants and revocation in a running cloud, and Codex or other client UX are unverified.
+
+## Build and run
+
+Build with Rust 1.88 or later, a native toolchain, and `protoc` on PATH
+(or set `PROTOC` before building). Compiler and `protoc` are build-time dependencies only.
+Run from this directory:
+
+```sh
+cargo build --locked --release
+```
+
+Provide a private, local JSON config for a dedicated publisher node. The
+URI is the gRPC HTTPS origin, and `space_id` is the expected default Space
+for the configured Bearer credential. Generate a fresh UUID without dashes
+and a random 32-byte approval key for this node. Keep this config private
+and preserve its approval key between equivalent runs.
+
+```json
+{
+  "gateway": "https://relay.example.invalid",
+  "space_id": "REPLACE_WITH_EXPECTED_SPACE_ID",
+  "node_id": "REPLACE_WITH_32_HEX_DIGITS",
+  "server_name": "Read-only Runbooks",
+  "executable": "/absolute/path/to/approved-runbooks-server",
+  "args": [],
+  "approval_key_hex": "REPLACE_WITH_64_RANDOM_HEX_DIGITS",
+  "approval_revision": "v1"
+}
+```
+
+Supply an existing CLI Bearer token via a protected launcher environment
+variable named `KORAT_RUST_PUBLISHER_BEARER`. The publisher handles no
+enrollment, token storage or refresh. Set optional `ca_certificate` to
+a local PEM CA path for a gateway using a private CA. Otherwise the
+publisher validates TLS against the built-in public root set. Windows
+requires an absolute path to a native `.exe` and uses the `.exe` suffix
+for the publisher binary as well.
+
+```sh
+./target/release/korat-rust-publisher /absolute/path/to/publisher.json
+```
+
+The gateway admits sessions and grants independently. The configuration
+is the local launch authority. It names an operator-vetted MCP executable
+and fixed arguments. Use an actual MCP server trusted to process incoming
+MCP data, especially tool arguments. The fixture in this repository
+has only a synthetic read-only tool. The runtime runs the approved
+process directly with piped stdio and without the parent credential
+environment. Windows receives its local `SystemRoot`. The process
+runs from its executable directory with normal OS permissions. This
+is a process boundary and leaves OS or network sandboxing to the
+operator. Keep the executable, its parent directory, and its dependencies
+under trusted local control.
+
+## Publication identity and lifecycle
+
+- The first message is `NodeHello` with the publisher role and `e2e-v1`.
+  The daemon checks the gateway-resolved Space and waits for the expected
+  single-server `SyncMcpServers` acknowledgement before accepting traffic.
+  Use a dedicated node ID because a sync reconciles the full publication
+  set for that node.
+- The command field carries an opaque, keyed definition fingerprint. The
+  registration name also includes a fingerprint suffix. A change to the
+  canonical path, argument vector, executable bytes, approval key or
+  revision creates a separate registration that needs its own approval.
+  Sync retires the previous definition. The separate registration also
+  covers the case where an owner-disabled server acknowledges an upsert
+  without updating its old definition. Returning to the exact prior
+  definition may reuse that definition's registration and grants. Bump
+  `approval_revision` for changes to dependencies, tool policy or assets
+  outside the executable itself. The relay receives neither launch
+  paths nor arguments nor the approval key.
+- A confirmed key and authenticated frame for that server precede
+  lazy launch. The publisher rechecks the executable before spawning
+  and forwards payloads as byte chunks, preserving MCP newline framing
+  across relay messages. It rejects replayed sequences and applies local
+  1 MiB encrypted-frame and 250 MiB cumulative session limits. Exact
+  framing and CI-independent conformance tests use the repository proto
+  and AES-GCM vectors.
+- The publisher sends 30-second heartbeats. Relay close, process EOF,
+  payload refusal, terminal stream failure, Ctrl-C and Unix SIGTERM
+  close the local child. Stdin closes first, followed by bounded
+  process-group or Windows Job Object cleanup. A deliberately detached
+  descendant on Unix can leave that group. The publisher exits on
+  connection failure. Resuming requires a new invocation and
+  a new admitted session.
+- E2E has the same active-relay trust limit as the existing protocol
+  because the relay mediates ephemeral key exchange. See
+  [wire spec](../../protocol/SPEC.md) and [cryptography](../../protocol/CRYPTO.md).
+
+## Offline verification
+
+After fetching the locked dependencies once, the test needs no external
+network or credentials. It starts a fake TLS gateway on an ephemeral
+loopback port, generates a disposable certificate, runs the normal Rust
+publisher executable with a synthetic Bearer value, and performs a real
+encrypted MCP exchange with the local fixture. It checks authentication
+denial, Space mismatch, registration identity, wrong-server and spoofed
+frames, replay refusal, and subprocess cleanup after close and disconnect.
+
+```sh
+cargo fetch --locked
+cargo test --offline --locked --features synthetic
+cargo clippy --offline --locked --features synthetic --all-targets -- -D warnings
+```
+
+See [measurements and reproduction commands](benchmark/RESULTS.md) for
+the like-for-like local resource comparison.

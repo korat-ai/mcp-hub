@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <!-- The CLI already grants internal access to its tests. -->
+    <AssemblyName>Korat.Cli.Tests</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../../apps/Korat.Cli/Korat.Cli.csproj" />
+  </ItemGroup>
+</Project>
