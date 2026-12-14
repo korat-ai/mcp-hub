@@ -19,7 +19,15 @@ internal sealed record PublicationOverview(Guid AccountId, List<PublicationManag
 
 internal sealed partial class OrganizationPublications
 {
-    public async Task<PublicationOverview> OverviewAsync(SharingActor caller, CancellationToken ct)
+    public Task<PublicationOverview> OverviewAsync(SharingActor caller, CancellationToken ct) =>
+        ReadAsync(caller, false, ct);
+
+    // The employee entry point never needs an inventory of assignments or
+    // management work, even when the employee manages another binding.
+    public async Task<List<PublicationItemDto>> CatalogAsync(SharingActor caller, CancellationToken ct) =>
+        (await ReadAsync(caller, true, ct)).Catalog;
+
+    private async Task<PublicationOverview> ReadAsync(SharingActor caller, bool catalogOnly, CancellationToken ct)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
@@ -30,11 +38,12 @@ internal sealed partial class OrganizationPublications
         {
             var scope = await sharing.PublicationScopeAsync(db, caller, id, false, ct);
             if (scope is null) continue;
-            var manager = scope.Owner.Matches(caller);
+            var manager = !catalogOnly && scope.Owner.Matches(caller);
             var rows = await db.Set<OrganizationPublication>().AsNoTracking()
                 .Where(p => p.BindingId == id && p.WithdrawnAt == null &&
-                    (manager || p.PublisherId == account || (p.ReviewerId == account && p.CandidateId != null)
-                     || (p.RecipientId == account && p.Approved == true)))
+                    ((p.RecipientId == account && p.Approved == true)
+                     || !catalogOnly && (manager || p.PublisherId == account ||
+                         p.ReviewerId == account && p.CandidateId != null)))
                 .OrderBy(p => p.AssignedAt).ThenBy(p => p.Id).ToListAsync(ct);
             if (!manager && rows.Count == 0) continue;
 
@@ -62,8 +71,8 @@ internal sealed partial class OrganizationPublications
                 var authority = PublicationAuthority.TryCreate(scope, row, current, clock);
                 var publisher = authority?.Publisher.Matches(caller) == true;
                 var reviewer = authority?.Reviewer.Matches(caller) == true;
-                var mayWithdraw = CanWithdraw(scope, row, caller, clock.GetUtcNow());
-                if (manager || publisher || mayWithdraw || reviewer && row.CandidateId != null)
+                var mayWithdraw = !catalogOnly && CanWithdraw(scope, row, caller, clock.GetUtcNow());
+                if (!catalogOnly && (manager || publisher || mayWithdraw || reviewer && row.CandidateId != null))
                 {
                     var status = authority is null ? "stale" : row.CandidateId is null ? "assigned"
                         : row.Approved is null ? "pending" : row.Approved.Value ? "approved" : "rejected";

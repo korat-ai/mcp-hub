@@ -2,7 +2,7 @@
  * Unit tests for MobileTabBar.
  *
  * Covers:
- *  - Renders exactly 5 relay tabs (Overview, Servers, Access, Activity, Runtimes).
+ *  - Renders six tabs, including the standalone Catalog.
  *  - Active tab receives aria-current="page".
  *  - Pending badge appears on Overview when there are pending access requests.
  *  - No badge when pending count is 0.
@@ -78,6 +78,11 @@ function renderAt(initialPath: string) {
     path: '/',
     component: () => <div data-testid="home" />,
   });
+  const catalogRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: '/catalog',
+    component: () => <div data-testid="catalog" />,
+  });
   const nodesRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: '/nodes',
@@ -103,6 +108,7 @@ function renderAt(initialPath: string) {
   const router = createRouter({
     routeTree: rootRoute.addChildren([
       homeRoute,
+      catalogRoute,
       nodesRoute,
       serversRoute,
       grantsRoute,
@@ -123,14 +129,14 @@ function renderAt(initialPath: string) {
 // ---------------------------------------------------------------------------
 
 describe('MobileTabBar', () => {
-  it('renders exactly 5 tabs', async () => {
+  it('renders six tabs', async () => {
     mockPendingCount = 0;
     renderAt('/');
     // Wait for the router to settle
     await screen.findByTestId('home');
     const nav = screen.getByRole('navigation', { name: /mobile navigation/i });
     const links = nav.querySelectorAll('a');
-    expect(links).toHaveLength(5);
+    expect(links).toHaveLength(6);
   });
 
   it('uses the relay-focused public labels', async () => {
@@ -140,6 +146,7 @@ describe('MobileTabBar', () => {
     // Tabs use SVG icons + text spans; getAllByText handles multi-element text.
     const nav = screen.getByRole('navigation', { name: /mobile navigation/i });
     expect(nav).toHaveTextContent('Overview');
+    expect(nav).toHaveTextContent('Catalog');
     expect(nav).toHaveTextContent('Servers');
     expect(nav).toHaveTextContent('Access');
     expect(nav).toHaveTextContent('Activity');
@@ -156,6 +163,17 @@ describe('MobileTabBar', () => {
     const spaceLink = links.find((l) => l.getAttribute('href') === '/');
     expect(spaceLink).toBeDefined();
     expect(spaceLink!.getAttribute('aria-current')).toBe('page');
+  });
+
+  it('sets Catalog active and leaves pending access requests on Overview', async () => {
+    mockPendingCount = 3;
+    renderAt('/catalog');
+    await screen.findByTestId('catalog');
+    const catalog = screen.getByRole('link', { name: 'Catalog' });
+    const badge = screen.getByLabelText('3 pending access requests');
+    expect(catalog).toHaveAttribute('aria-current', 'page');
+    expect(catalog).not.toContainElement(badge);
+    expect(screen.getByRole('link', { name: /Overview/ })).toContainElement(badge);
   });
 
   it('Runtimes tab has correct href and Overview does not have aria-current', async () => {

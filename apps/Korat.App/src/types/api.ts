@@ -249,6 +249,26 @@ export interface SharedServiceSummary {
   mode: SharedServiceMode;
 }
 
+export interface CatalogService {
+  id: string;
+  name: string;
+  mode: 'http' | 'local';
+  action: 'setup' | 'offline';
+}
+
+export interface CatalogDto {
+  accountId: string;
+  owned: {
+    spaceId: string;
+    spaceName: string;
+    services: CatalogService[];
+  };
+  shared: {
+    status: 'disabled' | 'signIn' | 'ready';
+    services: SharedServiceSummary[];
+  };
+}
+
 export interface SharedServiceWork extends SharedServiceSummary {
   bindingId: string;
   sourceRevision: string;

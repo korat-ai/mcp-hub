@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { useState } from 'react';
 import {
   LayoutGrid,
+  LibraryBig,
   Cpu,
   Server,
   Shield,
@@ -24,6 +25,7 @@ import { resolveSpaceLabel } from './space-label';
 
 const CORE_NAV_ITEMS = [
   { to: '/', label: 'Overview', icon: LayoutGrid },
+  { to: '/catalog', label: 'Catalog', icon: LibraryBig },
   { to: '/servers', label: 'MCP servers', icon: Server },
   { to: '/grants', label: 'Access', icon: Shield },
   { to: '/sessions', label: 'Activity', icon: Activity },

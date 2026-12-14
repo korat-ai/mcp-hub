@@ -1,10 +1,10 @@
 /**
  * MobileTabBar — fixed bottom tab bar, visible only at <720px.
  *
- * 5 relay-focused tabs: Overview / Servers / Access / Activity / Runtimes.
+ * Overview, catalog and the relay management sections.
  * Overview carries an amber count badge when there are pending access requests.
  */
-import { LayoutGrid, Cpu, Server, Shield, Activity } from 'lucide-react';
+import { LayoutGrid, LibraryBig, Cpu, Server, Shield, Activity } from 'lucide-react';
 import { Link, useRouterState } from '@tanstack/react-router';
 import { cn } from '@/lib/utils';
 import { useSpace } from '@/hooks/useSpace';
@@ -12,6 +12,7 @@ import { Badge } from '@/components/ui/badge';
 
 const TAB_ITEMS = [
   { to: '/',         label: 'Overview', icon: LayoutGrid },
+  { to: '/catalog',  label: 'Catalog',  icon: LibraryBig },
   { to: '/servers',  label: 'Servers',  icon: Server },
   { to: '/grants',   label: 'Access',   icon: Shield },
   { to: '/sessions', label: 'Activity', icon: Activity },

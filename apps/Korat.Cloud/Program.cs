@@ -1103,6 +1103,7 @@ else
 builder.Services.AddScoped<IAuthResolver, PolymorphicAuthResolver>();
 // G3: maps identity-resolved UserId to the user's default SpaceId (design §3.3).
 builder.Services.AddScoped<SpaceResolver>();
+builder.Services.AddScoped<ICatalogSpaceReader, CatalogSpaceReader>();
 
 // SEC-MED: startup guard for CLI device-flow host-header phishing.
 // When Korat:Cli:PublicOrigin is unset in a non-Dev / non-Testing environment,
@@ -1386,10 +1387,11 @@ Korat.Cloud.Web.Admin.AdminOpsEndpoints.MapAdminOpsEndpoints(app);
 app.MapPendingLinkEndpoints();
 app.MapSigninInitiationEndpoints();
 app.MapSpaceOverviewEndpoints();
-if (!useInMemoryStore && OrganizationSsoProof.Configured(app.Configuration)
+var sharingEnabled = !useInMemoryStore && OrganizationSsoProof.Configured(app.Configuration)
     && !string.IsNullOrWhiteSpace(ssoIssuer) && !string.IsNullOrWhiteSpace(ssoClientId)
-    && !string.IsNullOrWhiteSpace(ssoClientSecret))
-    app.MapOrganizationSharing();
+    && !string.IsNullOrWhiteSpace(ssoClientSecret);
+if (sharingEnabled) app.MapOrganizationSharing();
+app.MapPersonalCatalog(sharingEnabled);
 app.MapMetaEndpoints();
 await app.MapVerifiedDownloadEndpointsAsync(TimeProvider.System);
 app.MapMcpServerEndpoints();
