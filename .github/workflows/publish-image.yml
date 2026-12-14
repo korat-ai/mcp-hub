@@ -1,0 +1,250 @@
+name: Publish reviewed image
+
+on:
+  workflow_dispatch:
+    inputs:
+      reviewed_sha:
+        description: Full 40-character commit SHA reviewed on main
+        required: true
+        type: string
+      confirm:
+        description: Type PUBLISH to authorize GHCR publication
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: publish-reviewed-image-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/korat-ai/mcp-hub
+
+jobs:
+  guard:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Validate dispatch
+        env:
+          REVIEWED_SHA: ${{ inputs.reviewed_sha }}
+          CONFIRM: ${{ inputs.confirm }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REPOSITORY" == korat-ai/mcp-hub && "$GITHUB_REF" == refs/heads/main ]] ||
+            { echo "::error::Dispatch from korat-ai/mcp-hub main."; exit 1; }
+          [[ "$REVIEWED_SHA" =~ ^[0-9a-f]{40}$ && "$REVIEWED_SHA" == "$GITHUB_SHA" && "$CONFIRM" == PUBLISH ]] ||
+            { echo "::error::Review the selected main SHA and type PUBLISH."; exit 1; }
+
+      - name: Verify current main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          head=$(gh api repos/korat-ai/mcp-hub/git/ref/heads/main --jq .object.sha)
+          test "$head" = "$GITHUB_SHA" || { echo "::error::main advanced. Review its new head and dispatch again."; exit 1; }
+
+  product_tests:
+    needs: guard
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      contents: read
+    steps:
+      - name: Check out reviewed source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Install reviewed .NET SDK
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
+        with:
+          global-json-file: global.json
+
+      - name: Install Node 24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Test sharing, catalog and persistence
+        run: |
+          set -eu
+          test "$(dotnet --version)" = "$(jq -er .sdk.version global.json)"
+          python3 tests/release/check_product_tests.py "$RUNNER_TEMP/product-results"
+
+      - name: Test frontend
+        working-directory: apps/Korat.App
+        run: |
+          set -eu
+          npm ci
+          npm run build
+          npm test -- --maxWorkers 4 --passWithNoTests=false
+
+  build:
+    needs: guard
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    outputs:
+      archive_id: ${{ steps.upload.outputs.artifact-id }}
+      archive_sha256: ${{ steps.validate.outputs.archive_sha256 }}
+      digest: ${{ steps.validate.outputs.digest }}
+    steps:
+      - name: Check out reviewed source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Build the release Dockerfile
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          docker buildx create --name release-builder --driver docker-container --use
+          docker buildx build --platform linux/amd64 --provenance=false \
+            --file Dockerfile \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --build-arg "GIT_SHA=$GITHUB_SHA" \
+            --build-arg "BUILD_TIMESTAMP=$(git show -s --format=%ct HEAD)" \
+            --output "type=oci,dest=$RUNNER_TEMP/image.tar" .
+
+      - name: Validate image and publish payload
+        id: validate
+        shell: bash
+        run: |
+          set -euo pipefail
+          source="oci-archive:$RUNNER_TEMP/image.tar"
+          skopeo inspect --config "$source" | jq -e --arg sha "$GITHUB_SHA" '
+            .os == "linux" and .architecture == "amd64" and
+            .config.Entrypoint == ["dotnet", "Korat.Cloud.dll"] and
+            .config.Labels["org.opencontainers.image.revision"] == $sha and
+            (.config.Env | index("KORAT_GIT_SHA=" + $sha) != null)'
+          skopeo copy "$source" docker-daemon:reviewed-image:check
+          runtime=$(sed -n 's/^ARG ASPNET_RUNTIME_VERSION=//p' Dockerfile)
+          [[ "$runtime" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          docker run --rm --network none --entrypoint dotnet reviewed-image:check --list-runtimes \
+            | awk -v version="$runtime" '$1 == "Microsoft.AspNetCore.App" && $2 == version { found=1 } END { exit !found }'
+          container=$(docker create reviewed-image:check)
+          trap 'docker rm "$container" >/dev/null' EXIT
+          for file in Korat.Cloud.dll wwwroot/app/index.html; do
+            target="$RUNNER_TEMP/$(basename "$file")"
+            docker cp "$container:/app/$file" "$target"
+            test -s "$target"
+          done
+          digest=$(skopeo inspect --raw "$source" | sha256sum | cut -d ' ' -f1)
+          archive=$(sha256sum "$RUNNER_TEMP/image.tar" | cut -d ' ' -f1)
+          echo "digest=sha256:$digest" >> "$GITHUB_OUTPUT"
+          echo "archive_sha256=$archive" >> "$GITHUB_OUTPUT"
+
+      - name: Transfer validated image
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: reviewed-image-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/image.tar
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  publish:
+    needs: [build, product_tests]
+    if: github.repository == 'korat-ai/mcp-hub' && github.ref == 'refs/heads/main' && github.sha == inputs.reviewed_sha && inputs.confirm == 'PUBLISH'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+      attestations: write
+      id-token: write
+    env:
+      DIGEST: ${{ needs.build.outputs.digest }}
+      ARCHIVE_SHA256: ${{ needs.build.outputs.archive_sha256 }}
+    steps:
+      - name: Fetch validated bytes by artifact ID
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.archive_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/transfer
+          digest-mismatch: error
+
+      - name: Validate transfer
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$ARCHIVE_SHA256" =~ ^[0-9a-f]{64}$ && "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "DOCKER_CONFIG=$RUNNER_TEMP/registry-auth" >> "$GITHUB_ENV"
+          cd "$RUNNER_TEMP/transfer"
+          archive=$(sha256sum image.tar | cut -d ' ' -f1)
+          test "$archive" = "$ARCHIVE_SHA256"
+          actual=$(skopeo inspect --raw oci-archive:image.tar | sha256sum | cut -d ' ' -f1)
+          test "sha256:$actual" = "$DIGEST"
+
+      - name: Publish verified bytes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          install -d -m 700 "$DOCKER_CONFIG"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          head=$(gh api repos/korat-ai/mcp-hub/git/ref/heads/main --jq .object.sha)
+          test "$head" = "$GITHUB_SHA" || { echo "::error::main advanced. Review its new head and dispatch again."; exit 1; }
+          tag="sha-${GITHUB_SHA}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          skopeo copy --preserve-digests --authfile "$DOCKER_CONFIG/config.json" \
+            --digestfile "$RUNNER_TEMP/pushed-digest" "oci-archive:$RUNNER_TEMP/transfer/image.tar" "docker://$IMAGE:$tag"
+          test "$(cat "$RUNNER_TEMP/pushed-digest")" = "$DIGEST"
+          actual=$(skopeo inspect --raw --authfile "$DOCKER_CONFIG/config.json" "docker://$IMAGE@$DIGEST" | sha256sum | cut -d ' ' -f1)
+          test "sha256:$actual" = "$DIGEST"
+
+      - name: Sign image provenance
+        id: attest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ env.DIGEST }}
+          push-to-registry: true
+          create-storage-record: false
+
+      - name: Verify provenance and record release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ATTESTATION_URL: ${{ steps.attest.outputs.attestation-url }}
+          ATTESTATION_BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: |
+          set -eu
+          gh attestation verify "oci://$IMAGE@$DIGEST" --bundle "$ATTESTATION_BUNDLE" --repo "$GITHUB_REPOSITORY" \
+            --source-ref refs/heads/main --source-digest "$GITHUB_SHA" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/publish-image.yml" --deny-self-hosted-runners
+          mkdir "$RUNNER_TEMP/release-record"
+          cp "$ATTESTATION_BUNDLE" "$RUNNER_TEMP/release-record/provenance.jsonl"
+          jq -n --arg image "$IMAGE@$DIGEST" --arg sha "$GITHUB_SHA" --arg archive "$ARCHIVE_SHA256" \
+            --arg run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT" \
+            --arg attestation "$ATTESTATION_URL" \
+            '{image:$image,source_sha:$sha,oci_archive_sha256:$archive,workflow_run:$run,attestation:$attestation}' \
+            > "$RUNNER_TEMP/release-record/release.json"
+
+      - name: Save release record
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-record-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release-record/
+          if-no-files-found: error
+
+      - name: Show verified image
+        run: |
+          printf 'Verified image %s@%s\n\nSource %s\n' "$IMAGE" "$DIGEST" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Remove runner registry credentials
+        if: always()
+        run: rm -f -- "$RUNNER_TEMP/registry-auth/config.json"
