@@ -1,3 +1,4 @@
+import { getLocale } from '@/i18n';
 import { toast } from 'sonner';
 
 export type ToastTone = 'good' | 'bad';
@@ -7,7 +8,7 @@ export type ToastTone = 'good' | 'bad';
  * Tone drives the leading dot color (amber for good, destructive for bad).
  */
 export function toastReceipt(tone: ToastTone, action: string, subject: string): void {
-  const time = new Date().toLocaleTimeString([], {
+  const time = new Date().toLocaleTimeString(getLocale(), {
     hour: '2-digit',
     minute: '2-digit',
     hour12: false,

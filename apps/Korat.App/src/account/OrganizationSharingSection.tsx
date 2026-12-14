@@ -5,6 +5,9 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
 import { ConfirmDialog } from '@/components/domain/ConfirmDialog';
 import { useNow } from '@/hooks/useNow';
+import { formatMessage, useMessages } from '@/i18n';
+import { sharingMessages } from '@/i18n/sharing';
+import type { SharingMessageKey } from '@/i18n/sharing';
 import { api, ApiError } from '@/lib/api';
 import type { OrganizationSharingDto, SharingOperationIdentity } from '@/types/api';
 import { invitationIsExpired, useOrganizationSharingPage } from './organizationSharing';
@@ -12,8 +15,15 @@ import { InvitationDetails, SharingSpaceCard } from './SharingSpaceCard';
 import type { SharingAction } from './SharingSpaceCard';
 
 const RETURN_URL = encodeURIComponent('/app/account/sharing');
+const CONFIRMATION_LABELS = {
+  decline: 'declineInvitation',
+  revoke: 'revokeAssignment',
+  withdraw: 'withdrawInvitation',
+  disable: 'disableSharing',
+} as const;
 
 export function OrganizationSharingSection() {
+  const t = useMessages(sharingMessages);
   const { data, error, refresh } = useOrganizationSharingPage();
 
   return (
@@ -21,25 +31,25 @@ export function OrganizationSharingSection() {
       <header className="space-y-1">
         <h3 id="team-sharing-heading" className="flex items-center gap-2 text-lg font-semibold">
           <Users aria-hidden="true" className="size-5 text-primary" />
-          Team sharing
+          {t.title}
         </h3>
         <p className="text-sm text-muted-foreground">
-          Invite a colleague to join one of your Spaces. MCP tools require separate access.
+          {t.intro}
         </p>
       </header>
       {data && (
         <Card size="sm">
           <CardContent className="flex flex-wrap items-center justify-between gap-3">
-            <p className="text-muted-foreground">Review services and see what has been shared with you.</p>
+            <p className="text-muted-foreground">{t.servicesIntro}</p>
             <Button asChild variant="outline" className="min-h-10">
-              <Link to="/account/services">Services <ArrowRight aria-hidden="true" /></Link>
+              <Link to="/account/services">{t.services} <ArrowRight aria-hidden="true" /></Link>
             </Button>
           </CardContent>
         </Card>
       )}
       {error ? <SharingLoadError error={error} refresh={refresh} /> : data ? (
         <SharingOverview key={data.accountId} overview={data} refresh={refresh} />
-      ) : <p role="status" className="text-sm text-muted-foreground">Loading team sharing…</p>}
+      ) : <p role="status" className="text-sm text-muted-foreground">{t.loading}</p>}
     </section>
   );
 }
@@ -49,18 +59,17 @@ function statusOf(error: unknown) {
 }
 
 function SharingSignIn({ status }: { status: 401 | 403 }) {
+  const t = useMessages(sharingMessages);
   return (
     <Card>
       <CardContent className="space-y-3">
         <p role="status">
-          {status === 403
-            ? 'Sign in again with your organization SSO to manage team sharing.'
-            : 'Sign in to view your team sharing details.'}
+          {status === 403 ? t.signInForManagement : t.signInForSharing}
         </p>
         <Button asChild>
           {status === 403 ? (
-            <a href={`/signin/korat?returnUrl=${RETURN_URL}`}>Continue with SSO</a>
-          ) : <a href={`/app/signin?returnUrl=${RETURN_URL}`}>Sign in</a>}
+            <a href={`/signin/korat?returnUrl=${RETURN_URL}`}>{t.continueSso}</a>
+          ) : <a href={`/app/signin?returnUrl=${RETURN_URL}`}>{t.signIn}</a>}
         </Button>
       </CardContent>
     </Card>
@@ -68,36 +77,38 @@ function SharingSignIn({ status }: { status: 401 | 403 }) {
 }
 
 function SharingLoadError({ error, refresh }: { error: Error; refresh: () => Promise<unknown> }) {
+  const t = useMessages(sharingMessages);
   const status = statusOf(error);
   if (status === 401 || status === 403) return <SharingSignIn status={status} />;
   if (status === 404) {
-    return <p role="status" className="text-sm text-muted-foreground">Team sharing is unavailable here.</p>;
+    return <p role="status" className="text-sm text-muted-foreground">{t.unavailable}</p>;
   }
   return (
     <div className="space-y-2">
-      <p role="alert" className="text-sm text-destructive">Could not load team sharing.</p>
-      <Button variant="outline" onClick={() => void refresh()}>Reload team sharing</Button>
+      <p role="alert" className="text-sm text-destructive">{t.loadFailed}</p>
+      <Button variant="outline" onClick={() => void refresh()}>{t.reloadSharing}</Button>
     </div>
   );
 }
 
 function AccountIdCard({ accountId }: { accountId: string }) {
-  const [copyMessage, setCopyMessage] = useState('');
+  const t = useMessages(sharingMessages);
+  const [copyMessage, setCopyMessage] = useState<'accountIdCopied' | 'copyAccountIdManually'>();
 
   async function copyAccountId() {
     try {
       await navigator.clipboard.writeText(accountId);
-      setCopyMessage('Account ID copied.');
+      setCopyMessage('accountIdCopied');
     } catch {
-      setCopyMessage('Select the account ID to copy it manually.');
+      setCopyMessage('copyAccountIdManually');
     }
   }
 
   return (
     <Card>
       <CardHeader>
-        <h4 className="font-semibold">Your account ID</h4>
-        <p className="text-muted-foreground">Share this ID with the Space owner so they can invite you.</p>
+        <h4 className="font-semibold">{t.yourAccountId}</h4>
+        <p className="text-muted-foreground">{t.shareAccountId}</p>
       </CardHeader>
       <CardContent>
         <div className="flex flex-wrap items-center gap-2">
@@ -105,10 +116,10 @@ function AccountIdCard({ accountId }: { accountId: string }) {
             {accountId}
           </code>
           <Button variant="outline" size="sm" onClick={() => void copyAccountId()}>
-            <Copy aria-hidden="true" /> Copy account ID
+            <Copy aria-hidden="true" /> {t.copyAccountId}
           </Button>
         </div>
-        <p role="status" className="mt-1 text-xs text-muted-foreground">{copyMessage}</p>
+        <p role="status" className="mt-1 text-xs text-muted-foreground">{copyMessage && t[copyMessage]}</p>
       </CardContent>
     </Card>
   );
@@ -120,6 +131,7 @@ function SharingOverview({ overview, refresh }: {
   overview: OrganizationSharingDto;
   refresh: () => Promise<unknown>;
 }) {
+  const t = useMessages(sharingMessages);
   const { accountId, organizations, ownedSpaces, sent, received } = overview;
   const now = useNow(1_000);
   const running = useRef(false);
@@ -129,8 +141,8 @@ function SharingOverview({ overview, refresh }: {
   const [pendingConfirmation, setPendingConfirmation] = useState<SharingAction>();
   const [retryOperation, setRetryOperation] = useState<Operation>();
   const [signInStatus, setSignInStatus] = useState<401 | 403>();
-  const [failure, setFailure] = useState('');
-  const [success, setSuccess] = useState('');
+  const [failure, setFailure] = useState<SharingMessageKey>();
+  const [success, setSuccess] = useState<SharingMessageKey>();
 
   async function execute(operation: Operation) {
     if (running.current) return;
@@ -138,8 +150,8 @@ function SharingOverview({ overview, refresh }: {
     setBusy(true);
     setPendingConfirmation(undefined);
     setRetryOperation(undefined);
-    setSuccess('');
-    setFailure('');
+    setSuccess(undefined);
+    setFailure(undefined);
 
     try {
       await operation.action.run(operation.identity);
@@ -151,12 +163,12 @@ function SharingOverview({ overview, refresh }: {
       if (status === 401 || status === 403) {
         setSignInStatus(status);
       } else if (status === 404 || status === 409) {
-        setFailure('This item has changed or is unavailable. Review the latest details and try again.');
+        setFailure('itemChanged');
         await refresh();
       } else if (status === 400) {
-        setFailure('Check the details you entered. Your request could not be completed.');
+        setFailure('invalidDetails');
       } else {
-        setFailure('Could not confirm the result. Retry this action or reload the latest details.');
+        setFailure('ambiguousResult');
         setRetryOperation(operation);
       }
     } finally {
@@ -182,7 +194,7 @@ function SharingOverview({ overview, refresh }: {
     setBusy(true);
     await refresh();
     setRetryOperation(undefined);
-    setFailure('');
+    setFailure(undefined);
     setBusy(false);
   }
 
@@ -196,25 +208,25 @@ function SharingOverview({ overview, refresh }: {
       <AccountIdCard accountId={accountId} />
       {(failure || success || busy) && (
         <div ref={feedback} tabIndex={-1} className="sticky top-2 z-10 space-y-2 rounded-md border border-border bg-card px-4 py-3 text-sm">
-          {failure ? <p role="alert" className="text-destructive">{failure}</p> : (
-            <p role="status">{busy ? 'Updating team sharing…' : success}</p>
+          {failure ? <p role="alert" className="text-destructive">{t[failure]}</p> : (
+            <p role="status">{busy ? t.updating : success && t[success]}</p>
           )}
           {retryOperation && (
             <div className="flex flex-wrap gap-2">
               <Button size="sm" onClick={() => void execute(retryOperation)} disabled={busy}>
-                Retry action
+                {t.retry}
               </Button>
               <Button variant="outline" size="sm" onClick={() => void discardRetry()} disabled={busy}>
-                Reload details
+                {t.reloadDetails}
               </Button>
             </div>
           )}
         </div>
       )}
       <section aria-labelledby="sharing-incoming" className="space-y-3">
-        <h4 id="sharing-incoming" className="font-semibold">Invitations to you</h4>
+        <h4 id="sharing-incoming" className="font-semibold">{t.invitationsToYou}</h4>
         {received.length === 0 ? (
-          <p className="text-sm text-muted-foreground">You have no invitations or shared Space assignments.</p>
+          <p className="text-sm text-muted-foreground">{t.noIncomingInvitations}</p>
         ) : (
           <Card>
             <CardContent>
@@ -228,18 +240,14 @@ function SharingOverview({ overview, refresh }: {
                           if (invitationIsExpired(invite, Date.now())) return;
                           requestAction({
                             run: (identity) => api.organizationSharing.respond(invite.id, 'accept', identity),
-                            success: 'Invitation accepted.',
+                            success: 'invitationAccepted',
                           });
-                        }}>Accept invitation</Button>
+                        }}>{t.acceptInvitation}</Button>
                         <Button size="sm" variant="outline" disabled={actionsDisabled} onClick={() => requestAction({
                           run: (identity) => api.organizationSharing.respond(invite.id, 'decline', identity),
-                          success: 'Invitation declined.',
-                          confirmation: {
-                            title: `Decline the invitation to ${invite.spaceName}?`,
-                            description: 'The Space owner can send you a new invitation later.',
-                            label: 'Decline invitation',
-                          },
-                        })}>Decline</Button>
+                          success: 'invitationDeclined',
+                          confirmation: { kind: 'decline', name: invite.spaceName },
+                        })}>{t.decline}</Button>
                       </div>
                     )}
                   </li>
@@ -250,9 +258,9 @@ function SharingOverview({ overview, refresh }: {
         )}
       </section>
       <section aria-labelledby="sharing-owned" className="space-y-3">
-        <h4 id="sharing-owned" className="font-semibold">Spaces you own</h4>
+        <h4 id="sharing-owned" className="font-semibold">{t.ownedSpaces}</h4>
         {ownedSpaces.length === 0 ? (
-          <p className="text-sm text-muted-foreground">You don’t own any Spaces.</p>
+          <p className="text-sm text-muted-foreground">{t.noOwnedSpaces}</p>
         ) : ownedSpaces.map((space) => (
           <SharingSpaceCard
             key={`${space.spaceId}:${space.bindingId ?? ''}`}
@@ -270,9 +278,9 @@ function SharingOverview({ overview, refresh }: {
         <ConfirmDialog
           open
           onOpenChange={(open) => { if (!open) setPendingConfirmation(undefined); }}
-          title={confirmation.title}
-          description={confirmation.description}
-          confirmLabel={confirmation.label}
+          title={formatMessage(t[`${confirmation.kind}Title`], { name: confirmation.name })}
+          description={t[`${confirmation.kind}Description`]}
+          confirmLabel={t[CONFIRMATION_LABELS[confirmation.kind]]}
           destructive
           onConfirm={() => {
             confirmationTrigger.current = null;

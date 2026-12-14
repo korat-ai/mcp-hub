@@ -1,3 +1,5 @@
+import { formatMessage, useLocale, useMessages } from '@/i18n';
+import { shell } from '@/i18n/shell';
 import { Link } from '@tanstack/react-router';
 import type { LucideIcon } from 'lucide-react';
 import { cn } from '@/lib/utils';
@@ -16,6 +18,8 @@ interface NavLinkProps {
 }
 
 export function NavLink({ to, label, icon: Icon, badge }: NavLinkProps) {
+  const t = useMessages(shell);
+  const locale = useLocale();
   return (
     <Link
       to={to}
@@ -38,9 +42,9 @@ export function NavLink({ to, label, icon: Icon, badge }: NavLinkProps) {
       {typeof badge === 'number' && badge > 0 && (
         <Badge
           className="h-[18px] min-w-[18px] shrink-0 px-1 font-mono text-[10px] font-semibold leading-none"
-          aria-label={`${badge} pending`}
+          aria-label={formatMessage(t.pending, { number: badge.toLocaleString(locale) })}
         >
-          {badge}
+          {badge.toLocaleString(locale)}
         </Badge>
       )}
     </Link>

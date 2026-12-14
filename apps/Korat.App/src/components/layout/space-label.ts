@@ -1,3 +1,5 @@
+import { formatMessage } from '@/i18n';
+
 /**
  * Derives the sidebar space label from stored space name and user display name.
  *
@@ -11,6 +13,7 @@ export function resolveSpaceLabel(
   storedName: string | null | undefined,
   displayName: string | null | undefined,
   primaryEmail?: string | null | undefined,
+  template = "{name}'s space",
 ): string {
   const name = storedName ?? '';
   if (name.toLowerCase() !== 'default') {
@@ -21,5 +24,5 @@ export function resolveSpaceLabel(
   const friendly = displayName?.trim()
     || primaryEmail?.split('@')[0]?.trim()
     || null;
-  return friendly ? `${friendly}'s space` : name;
+  return friendly ? formatMessage(template, { name: friendly }) : name;
 }

@@ -1,3 +1,5 @@
+import { useMessages } from '@/i18n';
+import { shell } from '@/i18n/shell';
 /**
  * Controlled confirm dialog for destructive actions.
  *
@@ -44,6 +46,7 @@ export function ConfirmDialog({
   isPending,
   children,
 }: Props) {
+  const t = useMessages(shell);
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
@@ -64,7 +67,7 @@ export function ConfirmDialog({
             // Callers reacting to a long-running confirm should treat
             // onOpenChange(false) as an abort signal for their useMutation.
           >
-            Cancel
+            {t.cancel}
           </Button>
           <Button
             variant={destructive ? 'destructive' : 'default'}

@@ -1,3 +1,5 @@
+import { useMessages } from '@/i18n';
+import { shell } from '@/i18n/shell';
 import * as React from "react"
 import { Dialog as DialogPrimitive } from "radix-ui"
 
@@ -21,6 +23,11 @@ function DialogPortal({
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Portal>) {
   return <DialogPrimitive.Portal data-slot="dialog-portal" {...props} />
+}
+
+function CloseLabel() {
+  const t = useMessages(shell)
+  return <>{t.close}</>
 }
 
 function DialogClose({
@@ -74,7 +81,7 @@ function DialogContent({
             >
               <XIcon
               />
-              <span className="sr-only">Close</span>
+              <span className="sr-only"><CloseLabel /></span>
             </Button>
           </DialogPrimitive.Close>
         )}
@@ -113,7 +120,7 @@ function DialogFooter({
       {children}
       {showCloseButton && (
         <DialogPrimitive.Close asChild>
-          <Button variant="outline">Close</Button>
+          <Button variant="outline"><CloseLabel /></Button>
         </DialogPrimitive.Close>
       )}
     </div>

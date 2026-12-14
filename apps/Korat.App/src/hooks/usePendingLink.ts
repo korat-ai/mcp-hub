@@ -14,6 +14,8 @@ export function useConfirmPendingLink() {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: api.auth.pendingLink.confirm,
+    // The confirmation page presents a localized error inline.
+    onError: () => undefined,
     onSuccess: () => {
       // After confirm the pending cookie is gone server-side: removeQueries (not
       // invalidate) so an unmounting LinkConfirmPage doesn't trigger a guaranteed
@@ -33,6 +35,8 @@ export function useCancelPendingLink() {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: api.auth.pendingLink.cancel,
+    // The confirmation page presents a localized error inline.
+    onError: () => undefined,
     onSuccess: () => {
       // Cookie deleted server-side; cache entry would 404 on refetch.
       qc.removeQueries({ queryKey: queryKeys.pendingLink.all })

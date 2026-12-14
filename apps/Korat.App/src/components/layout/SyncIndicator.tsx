@@ -1,15 +1,20 @@
+import { formatMessage, useLocale, type Locale } from '@/i18n';
+import { shell } from '@/i18n/shell';
 import { useEffect, useState } from 'react';
 import { useLastSynced } from '@/hooks/useLastSynced';
 import { POLL_FRESH_THRESHOLD_MS } from '@/lib/polling';
 
-function formatSecondsAgo(updatedAtMs: number | null, nowMs: number): string {
-  if (!updatedAtMs) return 'syncing…';
+function formatSecondsAgo(updatedAtMs: number | null, nowMs: number, locale: Locale): string {
+  const t = shell[locale];
+  if (!updatedAtMs) return t.syncing;
   const sec = Math.max(0, Math.floor((nowMs - updatedAtMs) / 1000));
-  if (sec < 5) return 'synced just now';
-  return `synced ${sec}s ago`;
+  if (sec < 5) return t.synced;
+  return formatMessage(t.seconds, { number: sec.toLocaleString(locale) });
 }
 
 export function SyncIndicator() {
+  const locale = useLocale();
+  const t = shell[locale];
   const sync = useLastSynced();
   const [now, setNow] = useState(() => Date.now());
 
@@ -27,7 +32,7 @@ export function SyncIndicator() {
         className="inline-flex items-center gap-1.5 h-[26px] rounded-full border border-destructive/30 px-2.5 text-xs font-mono text-destructive"
       >
         <span aria-hidden="true" className="inline-block size-1.5 rounded-full bg-destructive" />
-        offline
+        {t.offline}
       </span>
     );
   }
@@ -44,7 +49,7 @@ export function SyncIndicator() {
           (fresh ? 'bg-primary animate-pulse' : 'bg-muted-foreground/40')
         }
       />
-      <span>{formatSecondsAgo(sync.updatedAt, now)}</span>
+      <span className="max-[980px]:sr-only">{formatSecondsAgo(sync.updatedAt, now, locale)}</span>
     </div>
   );
 }
@@ -54,6 +59,8 @@ export function SyncIndicator() {
  * no text, with an accessible label so screen readers know the sync state.
  */
 export function SyncDot() {
+  const locale = useLocale();
+  const t = shell[locale];
   const sync = useLastSynced();
   const [now, setNow] = useState(() => Date.now());
 
@@ -66,15 +73,15 @@ export function SyncDot() {
     return (
       <span
         role="status"
-        aria-label="offline"
-        title="offline"
+        aria-label={t.offline}
+        title={t.offline}
         className="inline-block size-2 rounded-full bg-destructive"
       />
     );
   }
 
   const fresh = sync.status === 'live' && now - sync.updatedAt < POLL_FRESH_THRESHOLD_MS;
-  const label = formatSecondsAgo(sync.updatedAt, now);
+  const label = formatSecondsAgo(sync.updatedAt, now, locale);
 
   return (
     <span
