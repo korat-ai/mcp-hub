@@ -58,11 +58,7 @@ internal sealed partial class OrganizationPublications
         if (lockRows)
         {
             await PinRegistrationAsync(db, saved.Id, input.ClientId, saved.ConcurrencyToken, ct);
-            await db.Database.ExecuteSqlAsync($"""
-                SELECT "Id" FROM "Spaces" WHERE "Id" = {input.SpaceId} FOR SHARE;
-                SELECT "UserId" FROM "SpaceMembers" WHERE "SpaceId" = {input.SpaceId} AND "Role" = 'Owner'
-                ORDER BY "UserId" FOR SHARE
-                """, ct);
+            await PinExchangeSpaceAsync(db, input.SpaceId, ct);
         }
 
         LiveMemberBinding? binding = null;

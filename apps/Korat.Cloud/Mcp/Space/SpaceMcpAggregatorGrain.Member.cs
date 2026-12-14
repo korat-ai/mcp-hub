@@ -71,6 +71,28 @@ public sealed partial class SpaceMcpAggregatorGrain
         _ = CleanupMemberRegistrationAsync();
     }
 
+    private async Task ReserveMemberHandleAsync(MemberServicePin pin, string handle, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var reserved = false;
+        try
+        {
+            if (memberPolicy is not null)
+                reserved = await memberPolicy.ReserveHandleAsync(pin, _consumerIdentity, handle, ct);
+        }
+        catch (Exception)
+        {
+            // A failed or uncertain commit gives this activation no permission to register.
+        }
+
+        ct.ThrowIfCancellationRequested();
+        // Withdrawal can commit between the handle write and its acknowledgement.
+        // A reservation records work to reconcile, it cannot renew authority.
+        if (!reserved || _tornDown || _memberInvalidated || Member != pin ||
+            await ResolveMemberTargetAsync(pin.ServerId, ct) is null)
+            throw new InvalidOperationException("Session authority is unavailable.");
+    }
+
     // Capture the exact compensating action even if registration partially succeeds
     // and then throws. Re-arm after an interleaved invalidation: a subscription may
     // have finished installing after the first unregister already ran.

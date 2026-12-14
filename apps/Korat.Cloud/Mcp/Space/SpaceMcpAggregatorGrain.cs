@@ -22,8 +22,8 @@ namespace Korat.Cloud.Mcp.Space;
 /// <see cref="NextListChangedAsync"/>, or <see cref="OnDeliveryAsync"/> demuxing another
 /// backend's response — from making progress on this grain's single-threaded turn.
 ///
-/// <see cref="InitializeAsync"/>: registers the in-process delivery leg FIRST (so the
-/// routing-table slot is live before any backend can respond), then discovers the Space's
+/// Initialization reserves the member handle, when applicable, before registering the session
+/// and its delivery leg. With the routing-table slot live, it discovers the Space's
 /// Published MCP servers, opens a backend relay session for each GRANTED one via
 /// <c>ISessionAdmission.AdmitAsync</c> with <c>ConsumerBindPolicy.ServerMinted</c> — Task 5:
 /// concurrently, bounded by <see cref="MaxConcurrentBackendOpens"/> and independently timed out
@@ -284,7 +284,10 @@ public sealed partial class SpaceMcpAggregatorGrain(
         if (ctx.Member is not null && await ResolveMemberTargetAsync(ctx.Member.ServerId, ct) is null)
             throw new InvalidOperationException("Session authority is unavailable.");
         if (_tornDown) throw new InvalidOperationException("Session has ended.");
-        _syntheticConn = SpaceMcpConsumerIdentity.SyntheticConnectionId(this.GetPrimaryKeyString());
+        var handle = this.GetPrimaryKeyString();
+        _syntheticConn = SpaceMcpConsumerIdentity.SyntheticConnectionId(handle);
+        if (ctx.Member is { } member)
+            await ReserveMemberHandleAsync(member, handle, ct);
 
         // FIX B (holistic review, should-fix): registry BEFORE delivery leg — deliberate order.
         // RegisterAsync is a pure HashSet.Add with no dependency on the delivery leg being live;
@@ -304,12 +307,9 @@ public sealed partial class SpaceMcpAggregatorGrain(
         // Task 7 (inc-2a, SF-6/SF-1): index this session under its consumer identity so a
         // consent revoke can find and terminate it — BEFORE flipping _initialized (fail-CLOSED,
         // plan-review correction SF-1). Registering here means a registration failure aborts init
-        // (this await throws, AwaitWithResetOnFailureAsync resets _initializeTask, _initialized is
-        // never set) — the client's retry re-enters InitializeCoreAsync from scratch and gets a
-        // clean second attempt, exactly like any other failure during initialize (e.g. a backend
-        // that never opens).
+        // (_initialized stays false). The owner can retry initialization. A failed member
+        // initialization invalidates the activation and requires a fresh handle.
         var registry = GrainFactory.GetGrain<ISpaceMcpConsumerSessionsGrain>(ctx.ConsumerIdentity.Value);
-        var handle = this.GetPrimaryKeyString();
         Task RegisterDelivery() => routingTable.RegisterAgentStreamAsync(_syntheticConn,
             new CallbackServerStreamWriter(grainFactory, handle, logger), ct);
         if (ctx.Member is { } pin)
@@ -473,7 +473,11 @@ public sealed partial class SpaceMcpAggregatorGrain(
             SessionAdmission.AggregatorSentinelNodeId,
             null,
             ConsumerBindPolicy.ServerMinted,
-            "Connected MCP client") { Member = ctx.Member };
+            "Connected MCP client")
+        {
+            Member = ctx.Member,
+            MemberHandle = ctx.Member is null ? null : this.GetPrimaryKeyString(),
+        };
 
         AdmissionResult result;
         try

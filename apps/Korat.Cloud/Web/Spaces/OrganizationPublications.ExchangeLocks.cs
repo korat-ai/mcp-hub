@@ -5,6 +5,13 @@ namespace Korat.Cloud.Web.Spaces;
 
 internal sealed partial class OrganizationPublications
 {
+    private static Task PinExchangeSpaceAsync(KoratDbContext db, string spaceId, CancellationToken ct) =>
+        db.Database.ExecuteSqlAsync($"""
+            SELECT "Id" FROM "Spaces" WHERE "Id" = {spaceId} FOR SHARE;
+            SELECT "UserId" FROM "SpaceMembers" WHERE "SpaceId" = {spaceId} AND "Role" = 'Owner'
+            ORDER BY "UserId" FOR SHARE
+            """, ct);
+
     // Follow withdrawal's order after registration and Space ownership: the
     // directory and exact participants, publication/source, then the request.
     // The authorization and input token are acquired only after this fence.

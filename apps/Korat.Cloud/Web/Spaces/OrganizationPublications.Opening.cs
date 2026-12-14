@@ -1,0 +1,119 @@
+using System.Data;
+using System.Text.Json;
+using Korat.Cloud.Mcp.Space;
+using Korat.Domain;
+using Korat.Persistence;
+using Microsoft.EntityFrameworkCore;
+using Npgsql;
+
+namespace Korat.Cloud.Web.Spaces;
+
+internal sealed record MemberBackendAttempt(SessionId Session, NodeId Publisher, string Transport, string Digest)
+{
+    public override string ToString() => nameof(MemberBackendAttempt);
+}
+
+internal sealed partial class OrganizationPublications
+{
+    // A handle must be visible to withdrawal before registration. A separate
+    // child must exist before each possible publisher wake and backend open.
+    // A lost commit reply leaves evidence for recovery, never permission to send.
+    internal async Task<bool> ReserveOpeningAsync(MemberServicePin pin, ConsumerId consumer, string handle,
+        MemberBackendAttempt? backend, CancellationToken ct)
+    {
+        if (backend is not null &&
+            (backend.Session.Value is not { Length: 32 } id || !id.All(char.IsAsciiHexDigitLower)))
+            return false;
+
+        var key = new MemberBindingKey(pin.ActivationId, pin.AuthorizationId, pin.AccountId, pin.ApplicationId,
+            pin.ClientId, pin.SpaceId, pin.ServerId);
+        var started = clock.GetUtcNow();
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                await using var db = await factory.CreateDbContextAsync(ct);
+                if (!db.Database.IsNpgsql()) return false;
+                await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+                var current = await PinOpeningAsync(db, key, started, ct);
+                if (current is null || MemberServicePolicy.Pin(current) != pin ||
+                    current.Target.Grant.ConsumerId != consumer) return false;
+
+                var binding = current.Binding;
+                if (backend is null)
+                {
+                    db.Set<MemberHandleIntent>().Add(new()
+                    {
+                        Handle = handle, ActivationId = pin.ActivationId, GrantId = pin.GrantId,
+                        ConsumerId = consumer.Value, Stamp = pin.Stamp,
+                        ActivationVersion = binding.ActivationVersion, CreatedAt = current.CheckedAt
+                    });
+                }
+                else
+                {
+                    var server = current.Target.Server;
+                    if (server.Transport != backend.Transport || server.PublisherNodeId != backend.Publisher ||
+                        current.Target.Grant.ApprovedDefinitionDigest != backend.Digest ||
+                        !await db.Set<MemberHandleIntent>().AnyAsync(h => h.Handle == handle &&
+                            h.ActivationId == pin.ActivationId && h.GrantId == pin.GrantId &&
+                            h.ActivationVersion == binding.ActivationVersion && h.Stamp == pin.Stamp &&
+                            h.ConsumerId == consumer.Value && h.CreatedAt <= current.CheckedAt, ct) ||
+                        await db.Sessions.AnyAsync(s => s.Id == backend.Session.Value, ct)) return false;
+                    db.Set<MemberBackendIntent>().Add(new()
+                    {
+                        Handle = handle, SessionId = backend.Session.Value, ExecutionBinding = binding.ExecutionBinding,
+                        Transport = server.Transport, DefinitionDigest = backend.Digest,
+                        PublisherNodeId = server.Transport == McpServerTransports.HttpCloud ? "" : server.PublisherNodeId.Value,
+                        CreatedAt = current.CheckedAt
+                    });
+                }
+
+                await db.SaveChangesAsync(ct);
+                // A row or index lock can delay the insert. Roll back a stale
+                // reservation before commit, and check again after that wait.
+                var ready = clock.GetUtcNow();
+                var until = new[] { current.DirectoryUntil, binding.Path.ExpiresAt, binding.ExpiresAt }.Min();
+                if (ready < current.CheckedAt || ready >= until) return false;
+                await tx.CommitAsync(ct);
+                ct.ThrowIfCancellationRequested();
+                var now = clock.GetUtcNow();
+                return now >= ready && now < until;
+            }
+            catch (Exception ex) when (ex.GetBaseException() is PostgresException
+                { SqlState: PostgresErrorCodes.DeadlockDetected or PostgresErrorCodes.SerializationFailure })
+            {
+                // Retry only known rollbacks with the same client-generated
+                // keys. No open, wake or registration has been dispatched yet.
+                if (attempt >= 3) return false;
+                await Task.Delay(Random.Shared.Next(5, 30) * (attempt + 1), ct);
+            }
+            catch (Exception ex) when (ex is SharingRejected or InvalidDataException or JsonException ||
+                ex.GetBaseException() is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
+            {
+                ct.ThrowIfCancellationRequested();
+                return false;
+            }
+        }
+    }
+
+    private async Task<MemberServiceSnapshot?> PinOpeningAsync(KoratDbContext db, MemberBindingKey key,
+        DateTimeOffset started, CancellationToken ct)
+    {
+        var request = await (from a in db.Set<MemberActivation>()
+                             join r in db.Set<MemberServiceRequest>() on a.RequestId equals r.Id
+                             where a.Id == key.ActivationId && a.AccountId == key.AccountId &&
+                                 a.AuthorizationId == key.AuthorizationId && a.RevokedAt == null &&
+                                 r.ApplicationId == key.ApplicationId && r.ClientId == key.ClientId &&
+                                 r.SpaceId == key.SpaceId && r.ServerId == key.ServerId
+                             select r).AsNoTracking().SingleOrDefaultAsync(ct);
+        if (request is null) return null;
+
+        await PinRegistrationAsync(db, request.ApplicationId, request.ClientId, request.ApplicationVersion, ct);
+        await PinExchangeSpaceAsync(db, request.SpaceId, ct);
+        await PinExchangeMemberAsync(db, request, key.ActivationId, ct);
+        await db.Database.ExecuteSqlAsync($"""
+            SELECT "Id" FROM "OpenIddictAuthorizations" WHERE "Id" = {key.AuthorizationId} FOR SHARE
+            """, ct);
+        return await ReadBindingAsync(db, key, started, ct);
+    }
+}

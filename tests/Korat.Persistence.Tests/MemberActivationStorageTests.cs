@@ -14,7 +14,129 @@ public sealed class MemberActivationStorageTests
     private const string Baseline = "20261214110338_AddMemberServiceRequests";
     private const string Migration = "20261214123023_AddMemberActivations";
     private const string ProofMigration = "20261214141838_AddMemberConsentProofs";
+    private const string RecoveryMigration = "20261214190637_AddMemberInvalidationProgress";
+    private const string OpeningMigration = "20261214210412_AddMemberOpenIntents";
     private static readonly DateTimeOffset Now = new(2026, 12, 14, 12, 0, 0, TimeSpan.Zero);
+
+    [SkippableFact]
+    public Task OpeningMigrationReappliesWithoutInventingAttemptsAndPreservesChildlessHandles() =>
+        WithPostgresAsync(async factory =>
+        {
+            await using var db = factory.CreateDbContext();
+            var migrator = db.GetService<IMigrator>();
+            await migrator.MigrateAsync(RecoveryMigration);
+            var active = AddActivation(db, "active");
+            var retired = AddActivation(db, "retired", revoked: true);
+            await db.SaveChangesAsync();
+
+            // Exercise the deployable SQL, including the custom trigger and its rollback.
+            await db.Database.OpenConnectionAsync();
+            await using (var command = db.Database.GetDbConnection().CreateCommand())
+            {
+                command.CommandText = migrator.GenerateScript(RecoveryMigration, OpeningMigration);
+                await command.ExecuteNonQueryAsync();
+                command.CommandText = migrator.GenerateScript(OpeningMigration, RecoveryMigration);
+                await command.ExecuteNonQueryAsync();
+            }
+            await db.Database.CloseConnectionAsync();
+            Assert.Equal(RecoveryMigration, (await db.Database.GetAppliedMigrationsAsync()).Last());
+            await migrator.MigrateAsync(OpeningMigration);
+            Assert.False(await db.Set<MemberHandleIntent>().AnyAsync());
+            Assert.False(await db.Set<MemberBackendIntent>().AnyAsync());
+            Assert.Equal(retired.Activation.Id,
+                await db.Set<MemberInvalidationProgress>().Select(x => x.ActivationId).SingleAsync());
+
+            var handle = HandleIntent(active.Activation, 'A');
+            db.Add(handle);
+            await db.SaveChangesAsync();
+            var error = await Assert.ThrowsAsync<PostgresException>(() => migrator.MigrateAsync(RecoveryMigration));
+            Assert.Contains("Preserve member opening attempts", error.MessageText);
+            await using var check = factory.CreateDbContext();
+            Assert.Equal(OpeningMigration, (await check.Database.GetAppliedMigrationsAsync()).Last());
+            Assert.Equal(handle.Handle, await check.Set<MemberHandleIntent>().Select(x => x.Handle).SingleAsync());
+            Assert.False(await check.Set<MemberBackendIntent>().AnyAsync());
+        });
+
+    [SkippableFact]
+    public Task OpeningAttemptsRequireTheExactGrantAndParentAndCannotBeReboundOrErased() =>
+        WithPostgresAsync(async factory =>
+        {
+            await using var db = factory.CreateDbContext();
+            await db.Database.MigrateAsync();
+            var first = AddActivation(db, "first");
+            var second = AddActivation(db, "second");
+            var handle = HandleIntent(first.Activation, 'A');
+            var other = HandleIntent(second.Activation, 'B');
+            var session = SessionId.New().Value;
+            db.AddRange(handle, other, BackendIntent(handle.Handle, session),
+                BackendIntent(handle.Handle, SessionId.New().Value),
+                BackendIntent(other.Handle, SessionId.New().Value, "Stdio", NodeId.New().Value));
+            await db.SaveChangesAsync();
+            Assert.False(await db.Sessions.AnyAsync());
+
+            async Task RejectInsertAsync(object row, string constraint)
+            {
+                await using var writer = factory.CreateDbContext();
+                writer.Add(row);
+                var error = await Assert.ThrowsAsync<DbUpdateException>(() => writer.SaveChangesAsync());
+                Assert.Equal(constraint, Assert.IsType<PostgresException>(error.InnerException).ConstraintName);
+            }
+
+            await RejectInsertAsync(HandleIntent(first.Activation, 'C', second.Activation.GrantId),
+                "FK_MemberHandleIntents_MemberActivations_ActivationId_GrantId");
+            await RejectInsertAsync(BackendIntent(new string('C', 32), SessionId.New().Value),
+                "FK_MemberBackendIntents_MemberHandleIntents_Handle");
+            await RejectInsertAsync(HandleIntent(second.Activation, 'A'), "PK_MemberHandleIntents");
+            await RejectInsertAsync(BackendIntent(other.Handle, session), "PK_MemberBackendIntents");
+            await RejectInsertAsync(HandleIntent(first.Activation, 'a'), "MemberHandleIntentIdentity");
+            await RejectInsertAsync(BackendIntent(handle.Handle, new string('F', 32)), "MemberBackendIntentTarget");
+            await RejectInsertAsync(BackendIntent(handle.Handle, SessionId.New().Value, "Stdio"),
+                "MemberBackendIntentTarget");
+            await RejectInsertAsync(BackendIntent(handle.Handle, SessionId.New().Value, "http_cloud", NodeId.New().Value),
+                "MemberBackendIntentTarget");
+
+            await RejectAsync(db, """UPDATE "MemberHandleIntents" SET "Stamp" = repeat('F', 64)""",
+                "MemberOpenIntentAppendOnly");
+            await RejectAsync(db, """UPDATE "MemberBackendIntents" SET "Handle" = repeat('B', 32)""",
+                "MemberOpenIntentAppendOnly");
+            await RejectAsync(db, """DELETE FROM "MemberBackendIntents" """, "MemberOpenIntentAppendOnly");
+            await RejectAsync(db, """DELETE FROM "MemberHandleIntents" """, "MemberOpenIntentAppendOnly");
+            await RejectAsync(db, """TRUNCATE "MemberHandleIntents" CASCADE""", "MemberOpenIntentAppendOnly");
+
+            Revoke(first.Activation, first.Grant);
+            first.Activation.Version = Guid.NewGuid();
+            await db.SaveChangesAsync();
+            await RejectInsertAsync(HandleIntent(second.Activation, 'A'), "PK_MemberHandleIntents");
+            await RejectInsertAsync(BackendIntent(other.Handle, session), "PK_MemberBackendIntents");
+            var failure = await Assert.ThrowsAsync<PostgresException>(() =>
+                db.GetService<IMigrator>().MigrateAsync(RecoveryMigration));
+            Assert.Contains("Preserve member opening attempts", failure.MessageText);
+            await using var check = factory.CreateDbContext();
+            var original = await check.Set<MemberHandleIntent>().SingleAsync(x => x.ActivationId == first.Activation.Id);
+            Assert.Equal(handle.Stamp, original.Stamp);
+            Assert.Equal(handle.ActivationVersion, original.ActivationVersion);
+            Assert.NotEqual(first.Activation.Version, original.ActivationVersion);
+            Assert.Equal(2, await check.Set<MemberBackendIntent>().CountAsync(x => x.Handle == original.Handle));
+            Assert.Equal(original.Handle, await check.Set<MemberBackendIntent>()
+                .Where(x => x.SessionId == session).Select(x => x.Handle).SingleAsync());
+            Assert.Equal(first.Activation.Id,
+                await check.Set<MemberInvalidationProgress>().Select(x => x.ActivationId).SingleAsync());
+        });
+
+    private static MemberHandleIntent HandleIntent(MemberActivation activation, char digit, string? grant = null) =>
+        new()
+        {
+            Handle = new string(digit, 32), ActivationId = activation.Id, GrantId = grant ?? activation.GrantId,
+            ActivationVersion = activation.Version, Stamp = new string('D', 64), ConsumerId = "consumer", CreatedAt = Now
+        };
+
+    private static MemberBackendIntent BackendIntent(string handle, string session, string transport = "http_cloud",
+        string publisher = "") => new()
+    {
+        Handle = handle, SessionId = session, ExecutionBinding = Guid.NewGuid(), Transport = transport,
+        DefinitionDigest = McpServerDefinition.Digest(transport, "", "", null, null, null),
+        PublisherNodeId = publisher, CreatedAt = Now
+    };
 
     [SkippableFact]
     public Task ProofMigrationPreservesHistoricalReceiptsAndRefusesToDiscardProofs() =>
@@ -356,10 +478,13 @@ public sealed class MemberActivationStorageTests
                 JOIN pg_class t ON t.oid = i.indrelid
                 CROSS JOIN LATERAL unnest(i.indkey) WITH ORDINALITY AS k(attnum, n)
                 JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum
-                WHERE t.relname IN ('Sessions', 'MemberInvalidationSchedules', 'MemberInvalidationProgress')
+                WHERE t.relname IN ('Sessions', 'MemberInvalidationSchedules', 'MemberInvalidationProgress',
+                    'MemberHandleIntents', 'MemberBackendIntents')
                     AND i.indisvalid AND i.indisready AND i.indpred IS NULL
                 GROUP BY t.relname, i.indexrelid
                 """).ToListAsync();
+            Assert.Contains("MemberHandleIntents:ActivationId,Handle", indexes);
+            Assert.Contains("MemberBackendIntents:Handle,SessionId", indexes);
             Assert.Contains("Sessions:GrantId,Id", indexes);
             Assert.Contains("MemberInvalidationSchedules:DueAt,OrganizationId", indexes);
             Assert.Contains("MemberInvalidationProgress:OrganizationId,DueAt,ActivationId", indexes);
