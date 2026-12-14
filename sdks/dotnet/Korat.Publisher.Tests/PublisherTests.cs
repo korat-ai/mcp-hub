@@ -157,7 +157,11 @@ public sealed class PublisherTests
         var endpoint = new PublisherBuilder()
             .AddHandler<EchoRequest, string>(tool, async (_, ct) =>
             {
-                using var registration = ct.Register(() => observedCancellation.TrySetResult());
+                using var registration = ct.Register(() =>
+                {
+                    observedCancellation.TrySetResult();
+                    release.Task.GetAwaiter().GetResult();
+                });
                 entered.SetResult();
                 await release.Task;
                 return "late result";

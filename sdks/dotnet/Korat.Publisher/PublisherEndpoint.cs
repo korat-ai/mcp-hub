@@ -82,14 +82,19 @@ public sealed class PublisherEndpoint
         var pending = Task.Run(() => InvokeAsync(tool, request, deadline, callToken), CancellationToken.None);
         try
         {
-            var result = await pending.WaitAsync(callToken).ConfigureAwait(false);
-            callToken.ThrowIfCancellationRequested();
-            return result;
+            // Keep the response deadline independent of callbacks registered by the handler.
+            var result = await pending.WaitAsync(_callTimeout, cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!callToken.IsCancellationRequested)
+                return result;
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        catch (TimeoutException)
         {
-            return ToolError("Publisher tool call timed out.");
+            // The worker retains its slot and receives cancellation from its own deadline.
         }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        return ToolError("Publisher tool call timed out.");
     }
 
     private async Task<CallToolResult> InvokeAsync(
