@@ -1,0 +1,32 @@
+# Employee service publication review
+
+This is the policy increment for [#22](https://github.com/korat-ai/mcp-hub/issues/22). It combines the organization membership check from #20 with the shared service policy from #21. It is exercised through both policies by synthetic in-memory tests.
+
+## Policy
+
+Submitter and reviewer must be active members of the same organization with live, explicit permissions scoped to the target Space and service. The reviewer must be a different account from the publisher. The current membership generation and the ID of each scoped permission bind the decision to continuous authority. Revoking and reissuing a permission requires a fresh review, as does a departure and rejoin.
+
+A pending candidate captures the service and publisher, definition revision and digest, effective execution identity binding, policy revision, and exact assignment set. Assignment order is immaterial. Membership, group and department eligibility and expiration are checked by the access policy. An identical authorized decision replay returns the existing immutable decision. Conflicting verdicts and decisions against a superseded candidate are rejected. Reconciliation contributes a review revision to the service policy view when the current state agrees with the approved decision. A separate consent and grant binding are still required for a call.
+
+A different definition or execution identity, an edit to the assignment set, or a new policy revision requires a new review and grant. A new definition revision also prevents an old approval from returning after the bytes are restored. Credential rotation can preserve a verified effective principal binding. If a resolver cannot prove the binding, it supplies no source. Offline status is carried into the service policy, which may show an eligible service while dispatch stays blocked. Disabled, soft-retired and absent services are hidden. Ordinary personal publishing continues through its existing policy.
+
+Review records carry IDs and the definition digest. Raw arguments, endpoint URLs, credentials, masked secret hints and free-text audit fields are excluded. The digest pins the existing transport configuration fields. Executable contents, credential ownership and endpoint behavior require separate verification. Definitions with the delimiter reserved by the existing digest are ineligible for central review.
+
+## Integration and recovery
+
+Submission and review compare authority revisions around the permission reads.
+An adapter must resolve both version counters consistently from the same authority,
+including membership, account suspensions and scoped role changes. It must return
+an invalid revision when freshness is unknown. This prevents accepting a mixture
+of revisions during evaluation. A concurrent change after that evaluation still
+requires a transactional write fence and a fresh delivery decision.
+
+The following work is required before this policy can govern live publication.
+
+- Persist a scoped permission grant with a unique ID per continuous authorization, the candidate and decision under a unique revision, and the current candidate and active revision pointers. Persist typed audience fields and a discriminant. Issuing, withdrawing, changing owner or retiring a publication must use a conditional durable write. When any relevant server definition, binding, authority, assignments or policy change supersedes a candidate, advance its generation even if a subsequent edit restores the previous values.
+- In the decision transaction, reread and compare the authenticated membership and role grants, source, assignments and current candidate revision. Include the expected decision state in the atomic write. Commit an audit outbox event with the result so retries after interruption can reread the committed decision and deduplicate the event. Reject mismatched generations. Rollback disables organization publication until this authority is available and reconciled.
+- Populate the source from authoritative Space ownership and a verified stdio execution profile or remote HTTP principal. A local profile binds the effective execution context to the authenticated publisher node. An HTTP binding represents anonymous execution or the resolved downstream principal. The caller must be unable to supply either as proof. Keep ownership transfer explicit after departure. Issue a replacement candidate and new grants for the successor.
+- Reconcile on initial publication, sync and reconnect, HTTP edits, disable/enable and deletion. Respect existing tombstones and preserve a fresh source revision across deletion and recreation. Serve discovery, admission, cached discovery and call, reconnect, in-flight delivery and notification paths from fresh authoritative reads. Pass the reconciled view directly into shared service access checks. Persist any approved consumer grant on its own path. Complete runtime fencing and protocol compatibility in coordination with #16.
+- Show the scoped reviewer a sanitized change summary, effective identity mode, capabilities and audience in #10. Store and route typed transition reasons and scoped identifiers via #15, including denial, withdrawal, suspension and recovery. Verify safe formatting and retention without recording secrets, raw launch arguments, URLs or tool payloads.
+
+The in-memory cases exercise the decision and access policies against synthetic local and HTTP definitions. Durable atomic writes, production permission resolution, identity attestation, audit delivery, routing enforcement and the review UI require separate integration verification.
