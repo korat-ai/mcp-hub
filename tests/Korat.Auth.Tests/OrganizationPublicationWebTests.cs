@@ -234,7 +234,8 @@ public sealed partial class OrganizationPublicationWebTests
         });
 
     private static async Task<WebApplication> StartAsync(string connection, TimeProvider? clock = null,
-        Microsoft.EntityFrameworkCore.Diagnostics.IInterceptor? observer = null)
+        Microsoft.EntityFrameworkCore.Diagnostics.IInterceptor? observer = null,
+        ICatalogSpaceReader? catalog = null, bool sharingEnabled = true)
     {
         var builder = OrganizationSsoHost.CreateBuilder();
         if (clock != null) builder.Services.AddSingleton(clock);
@@ -247,11 +248,17 @@ public sealed partial class OrganizationPublicationWebTests
         builder.Services.AddSingleton<IAuditLog, AuditLogger>();
         builder.Services.AddScoped<EfOrganizationSharing>();
         builder.Services.AddScoped<OrganizationPublications>();
+        if (catalog is not null)
+        {
+            builder.Services.AddScoped<SpaceResolver>();
+            builder.Services.AddSingleton(catalog);
+        }
         builder.Services.AddAntiforgery(options => options.HeaderName = CsrfHeader);
         var app = builder.Build();
         OrganizationSsoHost.Map(app);
         app.UseAntiforgery();
         app.MapOrganizationSharing();
+        if (catalog is not null) app.MapPersonalCatalog(sharingEnabled);
         app.MapGet("/test/csrf", (HttpContext context, IAntiforgery csrf) =>
             Results.Text(csrf.GetAndStoreTokens(context).RequestToken!));
         await using var db = Database(app);

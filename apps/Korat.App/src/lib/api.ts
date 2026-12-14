@@ -1,6 +1,7 @@
 import type {
   AccessRequestDto,
   ApproveAccessRequestResponseDto,
+  CatalogDto,
   CliTokenDto,
   GrantDto,
   IdValue,
@@ -100,6 +101,11 @@ export const api = {
   },
   space: {
     get: () => request<SpaceDto>('/api/space'),
+  },
+  catalog: {
+    list: (signal: AbortSignal) => request<CatalogDto>('/api/catalog', {
+      cache: 'no-store', redirect: 'error', expectedStatus: 200, signal,
+    }),
   },
   nodes: {
     // node-visibility-doctor (2026-07-02): the only mutable field is the owner note (null
