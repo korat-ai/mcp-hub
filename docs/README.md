@@ -1,11 +1,14 @@
 # Korat MCP Hub — Documentation Index
 
-**Audience**: new contributors, operators, and reviewers landing in this repo for the first time.
+## Using a Hub
 
-Korat is an application-layer trust and relay network for MCP servers. Read
-this index, then pick the document that matches what you are about to do.
+[English](getting-started-user.en.md) · [Русский](getting-started-user.ru.md) · [Español](getting-started-user.es.md)
 
-## Start here
+The user guides cover finding a service, connecting a client, reviewing
+permissions and revoking access. For language selection on the console,
+consent prompts and email, see [Languages in Hub](localization.md).
+
+## For contributors, operators and reviewers
 
 - **[../README.md](../README.md)** — current product model, quick start, default
   console surface, and license.

@@ -1,0 +1,133 @@
+# Cómo usar Korat MCP Hub
+
+[English](getting-started-user.en.md) · [Русский](getting-started-user.ru.md)
+
+## Inicia sesión y elige el idioma
+
+Abre `<cloud-url>/app/signin` con la dirección HTTPS que te dio el operador.
+Los métodos de inicio de sesión dependen de la instalación. Las cuentas
+nuevas suelen necesitar una invitación. Usa el inicio de sesión único (SSO)
+de tu organización para ver las fichas que han compartido contigo.
+
+Abre el menú con el icono del globo en la pantalla de inicio de sesión o
+en la barra superior de la consola, en la computadora o en el teléfono.
+Elige **English**, **Русский**, **Español** o **Usar el idioma del navegador**.
+La elección manual se guarda en este navegador. Al cambiar el idioma,
+se conservan tu cuenta, la página abierta y tus permisos. El modo
+automático reconoce las variantes regionales. Si ninguno de los idiomas
+del navegador es compatible, la interfaz se muestra en inglés.
+
+## Encuentra el servicio que buscas
+
+1. Abre **Catálogo**. Busca por nombre del servicio o del Espacio y selecciona
+   un resultado para ver sus detalles. Si hay nombres repetidos, comprueba
+   el nombre del Espacio y la sección en la que aparece el resultado.
+2. En **Tus servicios**, el estado **Conexión al Espacio** indica que puedes
+   ver las instrucciones para conectar tu Espacio. Si un servicio local
+   muestra **Publicador sin conexión**, restablece la conexión del nodo
+   publicador antes de usar el servicio.
+3. En **Compartidos contigo**, el estado **Solo ficha del catálogo** indica que
+   puedes ver el resumen aprobado. La ficha no incluye datos de conexión ni
+   concede permiso para usar herramientas. En el sistema actual de acceso
+   compartido, solo el propietario puede conectar un cliente MCP a su Espacio.
+   Si aparece **Continuar con SSO**, elige esa opción y luego selecciona
+   **Actualizar catálogo**. Si la búsqueda no da resultados, prueba con otro
+   nombre de servicio o de Espacio.
+
+## Comparte una ficha después de la revisión
+
+Si el acceso del equipo está habilitado, abre **Cuenta → Acceso del equipo**.
+El propietario del Espacio con permisos de administrador de la organización
+invita a sus colegas por ID de cuenta. Cada persona acepta la invitación
+desde su propia cuenta.
+
+1. En **Servicios**, selecciona **Asignar roles** y elige un servicio apto.
+   Elige una cuenta distinta para cada rol, **Publicador**, **Revisor** y
+   **Destinatario**. El propietario puede actuar como publicador.
+2. El publicador selecciona **Enviar a revisión**. El revisor asignado
+   comprueba el Espacio, la versión del servicio y las personas asignadas.
+   Luego selecciona **Aprobar** o **Rechazar**. La aprobación agrega el resumen
+   al catálogo del destinatario.
+3. El propietario, un publicador autorizado o el revisor que aprobó la ficha
+   puede seleccionar **Retirar**. Esto cierra la asignación de roles y quita
+   la ficha del catálogo del destinatario. Para ver el cambio, el destinatario
+   puede seleccionar **Actualizar catálogo**.
+
+## Conecta un cliente a tu Espacio
+
+1. Como propietario, abre **Instrucciones para conectar el Espacio** desde un
+   resultado compatible en **Tus servicios**. También puedes abrir
+   **Servidores MCP → Conecta un cliente MCP a este Espacio**. Copia la URL del
+   Espacio y agrégala a Codex u otro cliente MCP como servidor remoto
+   **Streamable HTTP** con OAuth. Los clientes que solo admiten stdio no
+   pueden conectarse directamente.
+
+   ```text
+   https://<cloud-host>/mcp/<space>
+   ```
+
+2. Inicia OAuth en el cliente. En **Autorizar acceso**, comprueba la aplicación
+   y el Espacio antes de elegir **Permitir** o **Denegar**. El consentimiento
+   conecta la aplicación al Espacio. La aplicación solo puede usar herramientas
+   de los servidores a los que se le haya concedido acceso por separado.
+3. En el cliente, usa `request-access__<server>` cuando esté disponible.
+   Después de que el propietario apruebe la solicitud, usa una herramienta
+   conocida de solo lectura y comprueba el resultado.
+
+## Revisa y revoca el acceso
+
+- En **Resumen → Solicitudes de acceso pendientes**, abre la solicitud.
+  Comprueba el cliente y el servidor, y selecciona **Permitir acceso** o
+  **Rechazar**. Si el resumen muestra **Comparar comandos**, compara
+  los comandos anterior y actual y sus argumentos en el detalle de la
+  solicitud. Comprueba el nuevo programa en el equipo publicador antes de
+  volver a aprobar el acceso.
+- En **Acceso → Permisos**, selecciona **Revocar** para el cliente y el servidor
+  correspondientes. Esto bloquea las sesiones nuevas y cierra las que usan
+  ese permiso.
+- En **Acceso → Aplicaciones conectadas**, selecciona **Revocar** y confirma con
+  **Revocar acceso** para quitar el acceso OAuth de la aplicación a ese
+  Espacio y cerrar sus sesiones. Para quitar una ficha del catálogo, usa
+  **Retirar** en **Acceso del equipo → Servicios**.
+
+## Administra tu cuenta
+
+Abre **Cuenta** desde el icono de perfil de la barra superior. En **Perfil**
+puedes actualizar tu nombre visible y revisar los proveedores de inicio de
+sesión vinculados. En **Seguridad**, usa **Cerrar sesión** para cerrar una
+sesión del navegador o confirma el cambio de correo mediante el enlace de
+verificación que se envía a la nueva dirección. En **Tokens de CLI**, usa
+**Revocar token** para retirar una credencial de la CLI.
+
+## Configura un publicador local
+
+Ejecuta estos comandos en el equipo que publicará el servidor MCP local.
+Los clientes MCP remotos se conectan con la URL del Espacio.
+
+Sustituye `<cloud-url>` por la dirección HTTPS del Hub. Reemplaza
+`<server launch command>` por el comando que inicia tu servidor MCP
+sin quitar las comillas exteriores.
+
+```bash
+korat login --cloud <cloud-url>
+```
+
+La CLI abre una página para aprobar el dispositivo. Su token es independiente
+de la sesión del navegador. Usa `korat logout` para quitar la credencial local.
+
+```bash
+korat mcp add my-server --command "<server launch command>"
+korat up
+```
+
+El comando `korat up` ejecuta el publicador en la terminal. Si la CLI está
+instalada, puedes usar `korat service install` para ejecutarlo en segundo
+plano. Consulta la disponibilidad con estos comandos.
+
+```bash
+korat status
+korat runtimes
+korat mcp list --ids
+```
+
+Para ejecutar el Hub desde el código fuente, consulta [Getting started](getting-started.md).

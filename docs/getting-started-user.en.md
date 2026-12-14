@@ -1,45 +1,116 @@
 # Using Korat MCP Hub
 
-This guide assumes an operator has deployed Korat and given you its HTTPS URL.
-Contributors running it locally should use [getting-started.md](getting-started.md).
+[Русский](getting-started-user.ru.md) · [Español](getting-started-user.es.md)
 
-## Sign in
+## Sign in and choose your language
 
-Open `<cloud-url>/app/signin`. A deployment can enable GitHub, Google, or
-email magic-link sign-in. New accounts normally need an invite; the configured
-bootstrap administrator does not.
+Open `<cloud-url>/app/signin` using the HTTPS address from your operator.
+The available sign-in methods depend on the deployment. New accounts usually
+need an invitation. Use your organization's SSO to see services shared with you.
 
-The default console contains:
+Open the globe menu on the sign-in page or in the console header on desktop
+or mobile. Choose **English**, **Русский**, **Español**, or **Use browser
+language**. A manual choice belongs to this browser and leaves your account,
+current page, and permissions as they are. Automatic mode recognizes regional
+variants and falls back to English if none of your browser languages match.
 
-- **Overview** — relay health and counts;
-- **MCP servers** — published local and registered HTTP servers;
-- **Access** — pending requests, permissions, and connected OAuth clients;
-- **Activity** — active and historical relay sessions;
-- **Runtimes** — live publisher transport endpoints.
+## Find the right service
 
-Hosted agents, inference, channels, and rooms are optional deployment modules
-and are not part of the default MCP relay navigation.
+1. Open **Catalog**. Search by service or Space name, then select a result to
+   see its details. When names match, check the Space name and which section
+   contains the result.
+2. Under **Your services**, **Space setup** leads to connection instructions
+   for the Space you own. If a local service shows **Publisher offline**,
+   restore its publisher runtime before trying the service.
+3. Under **Shared with you**, **Listing only** means you can view the approved
+   summary. It gives you no connection details or tool access. In the current
+   sharing workflow, only the Space owner can connect an MCP client to it.
+   If prompted, select **Continue with SSO**, then **Refresh catalog** to check
+   for a listing. If a search has no matches, try another service or Space name.
 
-## Authenticate the CLI
+## Share a listing for review
+
+Where team sharing is enabled, open **Account → Team sharing**. The Space
+owner with organization administrator rights invites colleagues by account ID.
+Each colleague accepts in their own account.
+
+1. In **Services**, choose **Assign roles** and select an eligible service.
+   Use different accounts for **Publisher**, **Reviewer**, and **Recipient**.
+   The owner can be the publisher.
+2. The publisher selects **Submit for review**. The designated reviewer
+   checks the Space, service version, and people, then selects **Approve** or
+   **Reject**. Approval adds the summary to the recipient's catalog.
+3. The owner, an authorized publisher, or the reviewer who approved the
+   listing can select **Withdraw**. This closes the role assignment and removes
+   the summary from the recipient's catalog. The recipient can select
+   **Refresh catalog** to see the change.
+
+## Connect a client to your Space
+
+1. As the Space owner, open **Space connection instructions** from an eligible
+   result in **Your services**. You can also use **MCP servers → Connect an MCP
+   client to this Space**. Copy the Space URL and add it to Codex or another
+   MCP client as a remote **Streamable HTTP** server with OAuth. A client
+   limited to stdio cannot connect directly.
+
+   ```text
+   https://<cloud-host>/mcp/<space>
+   ```
+
+2. Start OAuth in the client. On **Authorize access**, check the application
+   and Space before choosing **Allow** or **Deny**. Consent connects the
+   application to the Space. The application can call tools only on servers
+   for which it has a separate permission.
+3. In the client, use `request-access__<server>` when offered. After the
+   owner approves, invoke a known read-only tool in the client and check its
+   result to confirm that it works.
+
+## Review and revoke access
+
+- In **Overview → Pending access requests**, open the request. Check the client
+  and server, then choose **Allow access** or **Deny**. If the overview shows
+  **Compare commands**, compare the previous and current command and arguments
+  in the request details. Check the new program on the publisher's machine before
+  approving it again.
+- In **Access → Permissions**, choose **Revoke** for the specific client and
+  server. This blocks new sessions and closes sessions using that permission.
+- In **Access → Connected apps**, choose **Revoke** and confirm with
+  **Revoke access** to disconnect the application's OAuth access to the Space
+  and close its sessions. To remove a catalog listing, use **Withdraw** in
+  **Team sharing → Services**.
+
+## Manage your account
+
+Open **Account** from the profile icon in the header. Use **Profile** to
+update your display name and check linked sign-in providers. In **Security**,
+use **Revoke session** to end a browser session, or confirm an email change
+with the verification link sent to the new address. In **CLI Tokens**, use
+**Revoke token** to remove a CLI credential.
+
+## Set up a local publisher
+
+Use these commands on the machine that will publish the local MCP server.
+Remote MCP clients connect using the Space URL.
+
+Replace `<cloud-url>` with the Hub HTTPS address. Replace
+`<server launch command>` with the command that starts your MCP server,
+keeping the outer quotes.
 
 ```bash
 korat login --cloud <cloud-url>
 ```
 
-The CLI opens a device-approval page. Its revocable token is separate from the
+The CLI opens a page to approve the device. Its token is separate from the
 browser session. Use `korat logout` to remove the local credential.
-
-## Publish a local MCP server
 
 ```bash
 korat mcp add my-server --command "<server launch command>"
 korat up
 ```
 
-`korat up` is the foreground publisher runtime. An installed CLI can use
-`korat service install` for an always-on background publisher.
-
-Inspect effective heartbeat-derived availability with:
+`korat up` runs the publisher in the foreground. An installed CLI can use
+`korat service install` to run it in the background. Check availability with
+these commands.
 
 ```bash
 korat status
@@ -47,21 +118,4 @@ korat runtimes
 korat mcp list --ids
 ```
 
-## Connect an MCP client
-
-In **MCP servers → Connect an MCP client to this Space**, copy the Space URL
-and add it as a remote **Streamable HTTP** MCP server in your client:
-
-```text
-https://<cloud-host>/mcp/<space>
-```
-
-Complete OAuth in the client and approve tool access in the console. Each
-OAuth client has its own permissions and can be revoked separately. The Korat
-CLI is needed only on machines publishing local servers, not to consume them.
-A client that only supports stdio cannot connect directly to this endpoint.
-
-## Account security
-
-Use **Account** to review browser sessions, connected sign-in providers, and CLI
-tokens. Revoke any credential you do not recognize.
+To run the Hub itself from source, see [Getting started](getting-started.md).

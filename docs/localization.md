@@ -24,10 +24,15 @@ external HTTPS scheme through the existing trusted forwarding configuration.
 The consent screen, expired links and account emails use that choice, then
 the highest-quality supported Accept-Language range in request order, then
 English. With cookies blocked, these pages can therefore use a different
-language from a manually selected SPA. An email uses the browser making
-the request that triggers that message. A notification to an old address
-may follow a different browser's language than the original verification
-email. No request context means English. No preference is stored on an account.
+language from a manually selected SPA. If storage permissions change, the
+UI can clear a writable cookie even while local storage is blocked. A
+previous local setting may return on reload when the browser restores
+storage access.
+
+Each email follows the browser making the request that triggers the
+message. A notification to an old address may use a different language
+than the original verification email. Without a request context the
+language defaults to English. No preference is stored on an account.
 Never use a language value to select a recipient or authorize an action.
 
 | Surface | Coverage |
@@ -40,7 +45,8 @@ Never use a language value to select a recipient or authorize an action.
 | Servers and runtimes | Registration, setup and download instructions, details, status, connection, actions, notes and copy feedback |
 | Account and CLI authorization in the browser | Profile, sessions, email change, CLI codes and token withdrawal |
 | Server-rendered pages and account emails | Consent, expired sign-in links, sign-in email, new-address verification and address change alert |
-| Remaining surfaces | Track standalone downloads, command-line output and help separately in #43 |
+| User guides | [English](getting-started-user.en.md), [Русский](getting-started-user.ru.md), [Español](getting-started-user.es.md) |
+| Remaining surfaces | Track standalone downloads, command-line output and in-client help separately in #43 |
 
 ## Server presentation checks
 
@@ -71,7 +77,8 @@ On the overview a changed server offers a link to a comparison instead of
 a direct approval. Only the owner's pending review carries the two command
 lines. The console reads the detail again on entry before offering actions.
 The server also returns the comparison to the owner on the pending list.
-The general Space overview carries a flag only.
+The general Space overview carries a flag only. In the detail view, keep
+the command and its arguments in distinct fields with their original spacing.
 
 Bind session and CLI token lists to the verified account. A change of
 account discards the old draft and confirmations. A returning publisher or
