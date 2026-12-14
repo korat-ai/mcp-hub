@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Korat.Domain.Auth;
 using Korat.Domain.Organizations;
 using Microsoft.EntityFrameworkCore;
@@ -59,13 +60,17 @@ public sealed partial class EfOrganizationSharing
             ? scope : null;
     }
 
-    // Only for a request read from storage in this transaction. A live binding
+    // Only for a request and publication read in this transaction. A live binding
     // relies on the installation's existing SSO pin, never a browser session.
     public async Task<PublicationScope?> BoundPublicationScopeAsync(KoratDbContext db, MemberServiceRequest request,
-        CancellationToken ct)
+        OrganizationPublication publication, CancellationToken ct)
     {
         if (db.Database.CurrentTransaction is null)
             throw new InvalidOperationException("Publication membership requires a transaction.");
+        if (publication.Id != request.PublicationId || publication.BindingId != request.BindingId ||
+            publication.AssignedAt > request.SubmittedAt || publication.RecipientAssignmentId != request.AssignmentId ||
+            publication.ReviewerAssignmentId != request.ReviewerAssignmentId ||
+            publication.PublisherAssignmentId != request.PublisherAssignmentId) return null;
         var issuer = await db.Set<OrganizationSsoAuthority>().AsNoTracking().Where(a => a.Id == 1)
             .Select(a => a.Issuer).SingleOrDefaultAsync(ct);
         if (string.IsNullOrWhiteSpace(issuer)) return null;
@@ -75,13 +80,15 @@ public sealed partial class EfOrganizationSharing
             x.OwnerGeneration == request.OwnerGeneration && x.AdministrationEpoch == request.AdministrationEpoch, ct);
         if (b is null || b.OwnerId == request.EmployeeId) return null;
 
-        var scope = await BuildPublicationScopeAsync(db, b, issuer, false, request, ct);
-        return scope?.Participant(request.AssignmentId) is { } member && member.LoginId == request.EmployeeLoginId &&
+        var scope = await BuildPublicationScopeAsync(db, b, issuer, false, publication, ct);
+        if (scope?.Participant(publication.ReviewerAssignmentId) is null ||
+            scope.Participant(publication.PublisherAssignmentId) is null) return null;
+        return scope.Participant(request.AssignmentId) is { } member && member.LoginId == request.EmployeeLoginId &&
             member.AccountId == request.EmployeeId && member.Session.Generation == request.MemberGeneration ? scope : null;
     }
 
     private async Task<PublicationScope?> BuildPublicationScopeAsync(KoratDbContext db, SharingBinding b,
-        string issuer, bool forUpdate, MemberServiceRequest? bound, CancellationToken ct)
+        string issuer, bool forUpdate, OrganizationPublication? bound, CancellationToken ct)
     {
         if (forUpdate)
         {
@@ -105,10 +112,10 @@ public sealed partial class EfOrganizationSharing
         var accepted = db.Set<SharingInvitation>().AsNoTracking().Where(i =>
             i.BindingId == b.Id && i.ClosedAt == null && i.AcceptedAt != null);
         // The invitation deadline applied at acceptance. A valid assignment
-        // must already have existed when the employee submitted the request.
+        // must already have existed when the owner assigned the publication.
         if (bound is not null)
-            accepted = accepted.Where(i => i.AcceptedAt < i.ExpiresAt && i.AcceptedAt <= bound.SubmittedAt &&
-                (i.Id == bound.PublisherAssignmentId || i.Id == bound.ReviewerAssignmentId || i.Id == bound.AssignmentId));
+            accepted = accepted.Where(i => i.AcceptedAt < i.ExpiresAt && i.AcceptedAt <= bound.AssignedAt &&
+                (i.Id == bound.PublisherAssignmentId || i.Id == bound.ReviewerAssignmentId || i.Id == bound.RecipientAssignmentId));
         var invitations = await accepted.ToListAsync(ct);
         var links = invitations.Select(i => i.RecipientLoginId).Append(b.OwnerLoginId).Distinct().ToArray();
         if (forUpdate)
@@ -129,6 +136,21 @@ public sealed partial class EfOrganizationSharing
             .SingleOrDefaultAsync(o => o.Id == b.OrganizationId && o.DisplayName != null, ct);
         if (row is null) return null;
         var directory = EfOrganizationDirectory.Restore(row);
+        if (bound is not null)
+        {
+            // A missing epoch deserializes as zero, indistinguishable from an
+            // original administrator. Only the owner must prove this epoch.
+            var managerRow = row.Members.SingleOrDefault(m => m.UserId == owner.UserId);
+            if (managerRow is null) return null;
+            using var json = JsonDocument.Parse(managerRow.MemberJson);
+            if (!json.RootElement.TryGetProperty(nameof(OrganizationMember.AdministrationEpoch), out _)) return null;
+
+            // A stale member copy must not override a connector suspension.
+            // A strictly newer authoritative snapshot supersedes the event.
+            if (directory.Members.Values.Any(m => m.ObjectId is { } id &&
+                directory.State.Suspensions.TryGetValue(id, out var revision) &&
+                revision >= directory.State.SnapshotRevision)) return null;
+        }
         var now = clock.GetUtcNow();
         if (!IsManager(b, directory, new(owner.UserId, issuer, owner.ProviderUserId), owner.Id, now))
             return null;

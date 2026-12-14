@@ -81,6 +81,11 @@ internal sealed partial class OrganizationPublications
                         r.EmployeeId == a.AccountId && r.ApplicationId == expected.ApplicationId &&
                         r.ClientId == expected.ClientId && r.SpaceId == expected.SpaceId && r.ServerId == expected.ServerId &&
                         r.Status == "approved" && r.RegistrationInvalidatedAt == null && r.WithdrawnAt == null &&
+                        // The two unique indexes cover one role each. A receipt
+                        // cannot be both an original and an activation decision,
+                        // even for a retired grant or a different scope set.
+                        !db.Set<MemberServiceRequest>().Any(x => x.ConsentRevision == a.ConsentRevision) &&
+                        !db.Set<MemberActivation>().Any(x => x.ConsentRevision == r.ConsentRevision) &&
                         // Check the stored spelling before EF's permissive enum conversion.
                         grant.MemberActivationId == a.Id && grant.Status == GrantStatus.Active &&
                         auth.Status == Statuses.Valid &&
@@ -123,15 +128,15 @@ internal sealed partial class OrganizationPublications
         }
         if (!registrations.TryGetValue(request.ApplicationId, out var registration)) return null;
 
-        var scope = await sharing.BoundPublicationScopeAsync(db, request, ct);
-        if (scope is null) return null;
         var published = await db.Set<OrganizationPublication>().AsNoTracking().SingleOrDefaultAsync(p =>
-            p.Id == request.PublicationId && p.BindingId == scope.BindingId && p.ServerId == request.ServerId &&
+            p.Id == request.PublicationId && p.BindingId == request.BindingId && p.ServerId == request.ServerId &&
             p.Approved == true && p.WithdrawnAt == null && p.InvalidatedAt == null, ct);
         // An approval cannot cover a service assigned, published or reviewed
         // after the employee asked for it. Precision ties are normal.
         if (published is not { SubmittedAt: { } submitted, DecidedAt: { } reviewed } ||
             published.AssignedAt > submitted || submitted > reviewed || reviewed > request.SubmittedAt) return null;
+        var scope = await sharing.BoundPublicationScopeAsync(db, request, published, ct);
+        if (scope is null) return null;
         var sources = await CatalogSourcesAsync(db, scope, [request.ServerId], ct);
         var authority = PublicationAuthority.TryCreate(scope, published, sources.GetValueOrDefault(request.ServerId), clock);
         if (authority is null) return null;

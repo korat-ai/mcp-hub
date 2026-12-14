@@ -94,16 +94,26 @@ public sealed partial class OrganizationPublicationWebTests
             await using var db = Database(app);
             var saved = db.Set<MemberServiceRequest>().AsNoTracking();
             var outside = await saved.SingleAsync();
-            await Assert.ThrowsAsync<InvalidOperationException>(() => sharing.BoundPublicationScopeAsync(db, outside, default));
+            var publications = db.Set<OrganizationPublication>().AsNoTracking();
+            var outsidePublication = await publications.SingleAsync();
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                sharing.BoundPublicationScopeAsync(db, outside, outsidePublication, default));
             await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead);
-            var bound = await sharing.BoundPublicationScopeAsync(db, await saved.SingleAsync(), default);
+            var bound = await sharing.BoundPublicationScopeAsync(db, await saved.SingleAsync(),
+                await publications.SingleAsync(), default);
             Assert.NotNull(bound);
             Assert.Equal(owner.Id, bound.Owner.AccountId);
             Assert.Equal(new[] { author, review, recipient }.Order(), bound.Members.Keys.Order());
             Assert.Equal(new[] { owner.Id, publisher.Id, reviewer.Id, employee.Id }.Order(),
                 bound.Directory.Members.Keys.Select(user => user.Value).Order());
             Assert.Empty(db.ChangeTracker.Entries());
-            await tx.CommitAsync();
+            Assert.Equal(1, await db.Database.ExecuteSqlAsync($"""
+                UPDATE "OrganizationSpaceInvitations" SET "AcceptedAt" = "AcceptedAt" + interval '1 minute'
+                WHERE "Id" = {author}
+                """));
+            Assert.Null(await sharing.BoundPublicationScopeAsync(db, await saved.SingleAsync(),
+                await publications.SingleAsync(), default));
+            await tx.RollbackAsync();
         });
 
     private static async Task<LiveMemberBinding?> ReadDirectoryBindingAsync(IServiceProvider provider,
@@ -149,6 +159,7 @@ public sealed partial class OrganizationPublicationWebTests
     [InlineData("closed")]
     [InlineData("future-acceptance")]
     [InlineData("late-acceptance")]
+    [InlineData("assigned-before-membership")]
     [InlineData("owner-transfer")]
     [InlineData("two-owners")]
     [InlineData("admin-epoch")]
@@ -195,6 +206,12 @@ public sealed partial class OrganizationPublicationWebTests
                         UPDATE "OrganizationSpaceInvitations" SET "ExpiresAt" = "AcceptedAt" WHERE "Id" = {r.ReviewerAssignmentId}
                         """);
                     break;
+                case "assigned-before-membership":
+                    Assert.Equal(1, await db.Database.ExecuteSqlAsync($"""
+                        UPDATE "OrganizationPublications" SET "AssignedAt" = "AssignedAt" - interval '1 day'
+                        WHERE "Id" = {r.PublicationId}
+                        """));
+                    break;
                 case "owner-transfer":
                     await db.Database.ExecuteSqlAsync($"""
                         UPDATE "Spaces" SET "IsDefault" = false, "OwnerUserId" = {r.EmployeeId.ToString("N")}
@@ -217,6 +234,13 @@ public sealed partial class OrganizationPublicationWebTests
                     Assert.NotNull(current);
                     Assert.True(current.Administrator);
                     Assert.NotEqual(r.AdministrationEpoch, current.AdministrationEpoch);
+                    Assert.Null(await ReadDirectoryBindingAsync(second, activation, r));
+                    Assert.Equal(0, r.AdministrationEpoch);
+                    Assert.Equal(1, await db.Database.ExecuteSqlAsync($"""
+                        UPDATE "OrganizationMembers" SET "MemberJson" = "MemberJson" - 'AdministrationEpoch'
+                        WHERE "OrganizationId" = {r.OrganizationId} AND "UserId" = {r.OwnerId}
+                        AND ("MemberJson" ->> 'AdministrationEpoch')::bigint > 0
+                        """));
                     break;
                 case "reviewer-permission":
                     await db.Database.ExecuteSqlAsync($"""
@@ -239,8 +263,10 @@ public sealed partial class OrganizationPublicationWebTests
                 Assert.Equal(0, await db.Database.SqlQueryRaw<int>("""SELECT count(*)::int AS "Value" FROM "OrganizationSsoAuthority" """).SingleAsync());
         });
 
-    [Fact]
-    public Task LiveDirectoryExpiryRemovalAndRejoinNeverRestoreAnOldGeneration() =>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task LiveDirectoryExpiryRemovalOrSuspensionAndRejoinNeverRestoreAnOldGeneration(bool suspended) =>
         WithActivationStoreAsync(async (db, service, owner, member, consent, clock, first, second) =>
         {
             var command = await ApproveForActivationAsync(db, service, owner, member, consent, clock);
@@ -250,7 +276,8 @@ public sealed partial class OrganizationPublicationWebTests
             var sharing = new EfOrganizationSharing(factory, clock);
             await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead);
             var r = await db.Set<MemberServiceRequest>().AsNoTracking().SingleAsync();
-            var scope = await sharing.BoundPublicationScopeAsync(db, r, default);
+            var publication = await db.Set<OrganizationPublication>().AsNoTracking().SingleAsync();
+            var scope = await sharing.BoundPublicationScopeAsync(db, r, publication, default);
             Assert.NotNull(scope);
             var source = scope.Directory.Configuration.Source;
             var reviewer = new DirectoryPerson("r", scope.Directory.Members[new(r.ReviewerId)].Identity, null, [], true);
@@ -265,7 +292,25 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Null(await ReadDirectoryBindingAsync(second, activation, r));
             await Import(2, true);
             Assert.NotNull(await ReadDirectoryBindingAsync(second, activation, r));
-            await Import(3, false);
+            if (suspended)
+            {
+                Task<string> EmployeeJson() => db.Database.SqlQuery<string>($"""
+                    SELECT "MemberJson"::text AS "Value" FROM "OrganizationMembers"
+                    WHERE "OrganizationId" = {r.OrganizationId} AND "UserId" = {r.EmployeeId}
+                    """).SingleAsync();
+                Task<int> ReplaceEmployee(string json) => db.Database.ExecuteSqlAsync($"""
+                    UPDATE "OrganizationMembers" SET "MemberJson" = {json}::jsonb
+                    WHERE "OrganizationId" = {r.OrganizationId} AND "UserId" = {r.EmployeeId}
+                    """);
+                var active = await EmployeeJson();
+                await directory.ApplyAsync(Guid.NewGuid(), new SuspendDirectoryObject(source, 3, employee.ObjectId));
+                var inactive = await EmployeeJson();
+                Assert.NotEqual(active, inactive);
+                Assert.Equal(1, await ReplaceEmployee(active));
+                Assert.Null(await ReadDirectoryBindingAsync(second, activation, r));
+                Assert.Equal(1, await ReplaceEmployee(inactive));
+            }
+            else await Import(3, false);
             Assert.Null(await directory.SignInAsync(source.Organization, member.Identity));
             Assert.Null(await ReadDirectoryBindingAsync(second, activation, r));
             await Import(4, true);

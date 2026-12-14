@@ -141,6 +141,43 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Equal(before, await CaptureLiveBindingStoreAsync(db));
         });
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task LiveBindingNeverAcceptsOneReceiptInBothRoles(bool retiredActivation) =>
+        WithActivationStoreAsync(async (db, service, owner, member, consent, clock, first, second) =>
+        {
+            // Both decisions have the same employee, application, publication
+            // and timestamp. Only their roles and requested scopes differ.
+            var one = await ApproveForActivationAsync(db, service, owner, member, consent, clock);
+            var issued = (await CommitActivationAsync(first, member, one)).Activation;
+            var another = FreshActivationConsent(consent, clock) with
+            {
+                Request = consent.Request! with { OfflineAccess = true }
+            };
+            var two = await ApproveForActivationAsync(db, service, owner, member, another, clock);
+            if (retiredActivation)
+            {
+                await service.DecideRequestAsync(member, one.RequestId, one.ApprovedVersion, "withdraw", default);
+                await CommitActivationAsync(first, member, two);
+            }
+            var (key, _, _) = await ReadLiveBindingKeyAsync(db, retiredActivation ? two : one);
+            Assert.NotNull(await ResolveLiveBindingForTestAsync(second, key));
+
+            if (retiredActivation)
+                Assert.Equal(1, await db.Database.ExecuteSqlAsync($"""
+                    UPDATE "MemberServiceRequests" SET "ConsentRevision" = {issued.ConsentRevision}
+                    WHERE "Id" = {two.RequestId}
+                    """));
+            else
+                Assert.Equal(1, await db.Database.ExecuteSqlAsync($"""
+                    UPDATE "MemberActivations" SET "ConsentRevision" =
+                        (SELECT "ConsentRevision" FROM "MemberServiceRequests" WHERE "Id" = {two.RequestId})
+                    WHERE "Id" = {issued.Id}
+                    """));
+            Assert.Null(await ResolveLiveBindingForTestAsync(second, key));
+        });
+
     [Fact]
     public Task LiveBindingRequiresAnExactActiveStatusInStorage() =>
         WithActivationStoreAsync(async (db, service, owner, member, consent, clock, first, second) =>
