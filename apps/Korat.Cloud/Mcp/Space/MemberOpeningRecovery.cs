@@ -25,11 +25,14 @@ internal sealed class MemberOpeningRecovery(IDbContextFactory<KoratDbContext> da
     }
 
     internal enum Admission { Unknown, Blocked, RequiresTransport }
+    internal enum PublisherStop { Pending, Confirmed }
 
     internal sealed record Item(string Handle, MemberServicePin Pin, ConsumerId Consumer,
         Guid ActivationVersion, MemberBackendIntent? Backend)
     {
         internal Admission Evidence { get; init; } = Admission.Unknown;
+        // Independent of admission and any outstanding gateway or consumer writes.
+        internal PublisherStop? LocalStop { get; init; }
         // An inconsistent child can advance the seek position, never identify
         // a receiver or acquire a receipt. Its parent may still be verified.
         internal string? DisputedSessionId { get; init; }
@@ -225,8 +228,10 @@ internal sealed class MemberOpeningRecovery(IDbContextFactory<KoratDbContext> da
         var history = await (from r in db.Set<MemberSessionReceipt>()
                              join session in db.Sessions on r.SessionId equals session.Id into sessions
                              from s in sessions.DefaultIfEmpty()
+                             join stop in db.Set<MemberPublisherStop>() on r.SessionId equals stop.SessionId into stops
+                             from p in stops.DefaultIfEmpty()
                              where ids.Contains(r.SessionId)
-                             select new { r.SessionId, r.Sealed, Session = s })
+                             select new { r.SessionId, r.Sealed, Session = s, Stop = p })
             .AsNoTracking().ToDictionaryAsync(x => x.SessionId, ct);
         for (var i = 0; i < items.Count; i++)
         {
@@ -236,13 +241,30 @@ internal sealed class MemberOpeningRecovery(IDbContextFactory<KoratDbContext> da
 
             var evidence = entry.Session switch
             {
-                null when entry.Sealed => Admission.Blocked,
+                // A persisted installation is evidence of a prior admission.
+                // Its missing session cannot be interpreted as a blocked open.
+                null when entry.Sealed && entry.Stop is null => Admission.Blocked,
                 { } s when s.GrantId == item.Pin.GrantId && s.ConsumerId == item.Consumer.Value &&
                     s.SpaceId == item.Pin.SpaceId && s.McpServerId == item.Pin.ServerId &&
                     MatchesAdmission(s, backend, entry.Sealed) => Admission.RequiresTransport,
                 _ => Admission.Unknown
             };
-            items[i] = item with { Evidence = evidence };
+            PublisherStop? local = null;
+            if (entry.Stop is { } stop)
+            {
+                if (evidence != Admission.RequiresTransport || backend.Transport != "Stdio" ||
+                    stop.SessionId != backend.SessionId || stop.Handle != item.Handle ||
+                    stop.SpaceId != item.Pin.SpaceId || stop.ServerId != item.Pin.ServerId ||
+                    stop.ConsumerId != item.Consumer.Value || stop.GrantId != item.Pin.GrantId ||
+                    stop.ActivationId != item.Pin.ActivationId || stop.ActivationVersion != item.ActivationVersion ||
+                    stop.ExecutionBinding != backend.ExecutionBinding || stop.DefinitionDigest != backend.DefinitionDigest ||
+                    stop.PublisherNodeId != backend.PublisherNodeId ||
+                    stop.Epoch == Guid.Empty || stop.LeaseId == Guid.Empty)
+                    evidence = Admission.Unknown;
+                else
+                    local = stop.ConfirmedAt is null ? PublisherStop.Pending : PublisherStop.Confirmed;
+            }
+            items[i] = item with { Evidence = evidence, LocalStop = local };
         }
         return history.Values.Count(x => x.Sealed);
     }

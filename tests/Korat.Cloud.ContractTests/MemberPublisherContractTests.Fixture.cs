@@ -43,6 +43,8 @@ public sealed partial class MemberPublisherContractTests
         public SessionRoutingTable Table { get; }
         public Wire<GatewayToNodeMessage> ToPublisher { get; } = new(GatewayToNodeMessage.Parser);
         public Wire<NodeToGatewayMessage> FromPublisher { get; } = new(NodeToGatewayMessage.Parser);
+        public Wire<NodeToGatewayMessage> StopReceipts { get; } = new(NodeToGatewayMessage.Parser);
+        public StopStore Stops { get; } = new();
         public PublisherWriter PublisherWriter { get; }
         public int ToSenderCount => _toSender.WrittenCount;
         public ConcurrentQueue<RecordingProcess> Processes { get; } = new();
@@ -86,10 +88,11 @@ public sealed partial class MemberPublisherContractTests
             Epoch = await RegisterPublisherAsync(PublisherWriter);
         }
 
+        private MemberPublisherRegistration Registration() => new(Space, this, Stops,
+            session => _sessions[session], () => Task.FromResult(CurrentOnCluster), GatewayClock);
+
         public Task<Guid> RegisterPublisherAsync(PublisherWriter writer) =>
-            Table.RegisterStreamAsync(Publisher, writer, default,
-                new MemberPublisherRegistration(Space, this, session => _sessions[session],
-                    () => Task.FromResult(CurrentOnCluster), GatewayClock));
+            Table.RegisterStreamAsync(Publisher, writer, default, Registration());
 
         public async Task ReplacePublisherWithLegacyAsync() =>
             Epoch = await Table.RegisterStreamAsync(Publisher, new PublisherWriter(ToPublisher), default);
@@ -110,7 +113,7 @@ public sealed partial class MemberPublisherContractTests
             return session;
         }
 
-        public MemberPublisherInbox CreateInbox() => new(Table, Publisher, Epoch, HandlePublisherCloseAsync,
+        public MemberPublisherInbox CreateInbox() => new(Table, Publisher, Epoch, Registration(), HandlePublisherCloseAsync,
             NullLogger<MemberPublisherInbox>.Instance, default);
 
         public Task<FrameForwardOutcome> SendAsync(SessionId session, ulong sequence, ByteString payload, bool member)
@@ -234,6 +237,10 @@ public sealed partial class MemberPublisherContractTests
 
         public Task SendMemberLeaseCheckAsync(MemberLeaseCheck check, CancellationToken cancellationToken) =>
             FromPublisher.WriteAsync(new() { MemberLeaseCheck = check }, cancellationToken);
+
+        // Observe the two independent notices without assuming their order.
+        public Task SendMemberPublisherStoppedAsync(MemberPublisherStopped stopped, CancellationToken cancellationToken) =>
+            StopReceipts.WriteAsync(new() { MemberPublisherStopped = stopped }, cancellationToken);
 
         public Task SendMemberOutputAsync(MemberOutput output, Action beforeWrite, CancellationToken cancellationToken)
         {

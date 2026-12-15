@@ -123,11 +123,12 @@ public sealed partial class OrganizationPublicationWebTests
         private readonly MeterListener _listener = new();
         private readonly List<(long Count, KeyValuePair<string, object?>[] Tags)> _seen = [];
 
-        internal RecoveryMeasurements(bool throwAfterRecord = false)
+        internal RecoveryMeasurements(bool throwAfterRecord = false,
+            string name = "korat.member.recovery.turns")
         {
             _listener.InstrumentPublished = (instrument, listener) =>
             {
-                if (instrument.Meter.Name == "Korat.Cloud.Relay" && instrument.Name == "korat.member.recovery.turns")
+                if (instrument.Meter.Name == "Korat.Cloud.Relay" && instrument.Name == name)
                     listener.EnableMeasurementEvents(instrument);
             };
             _listener.SetMeasurementEventCallback<long>((_, count, tags, _) =>

@@ -1,4 +1,5 @@
 using Korat.Domain;
+using Korat.Domain.Persistence;
 using Korat.Relay.V1;
 
 namespace Korat.Cloud.Gateways;
@@ -6,7 +7,8 @@ namespace Korat.Cloud.Gateways;
 // Only the gateway's reader mutates the lists. A blocked consumer must not
 // hold up renewal challenges, heartbeats, or an unrelated owner's reply.
 internal sealed class MemberPublisherInbox(SessionRoutingTable routes, NodeId publisher, Guid epoch,
-    Func<CloseSession, CancellationToken, Task> close, ILogger logger, CancellationToken disconnected)
+    MemberPublisherRegistration registration, Func<CloseSession, CancellationToken, Task> close,
+    ILogger logger, CancellationToken disconnected)
     : IAsyncDisposable
 {
     private const int Capacity = 32;
@@ -14,10 +16,31 @@ internal sealed class MemberPublisherInbox(SessionRoutingTable routes, NodeId pu
     private sealed record Pending(string Session, Task Done, int Bytes, bool Closing);
     private readonly List<Pending> _outputs = [];
     private readonly List<Task> _renewals = [];
+    // One burst can cover every installation on a stream. Keep storage
+    // separate from renewal and data budgets, and bound concurrent writes.
+    private const int StopCapacity = 256;
+    private readonly Dictionary<(string Session, Guid Lease), Task> _stops = [];
+    private readonly SemaphoreSlim _stopWriters = new(4, 4);
     private readonly CancellationTokenSource _stop = CancellationTokenSource.CreateLinkedTokenSource(disconnected);
 
     internal bool TryHandle(NodeToGatewayMessage message)
     {
+        if (message.MemberPublisherStopped is { } stopped)
+        {
+            // Capture the original authenticated registration. The ordinary
+            // close can already have removed the route and the live lease.
+            if (!_stop.IsCancellationRequested && Canonical(stopped.SessionId, out _) &&
+                Canonical(stopped.LeaseId, out var lease))
+            {
+                foreach (var pair in _stops.Where(p => p.Value.IsCompleted).ToArray())
+                    _stops.Remove(pair.Key);
+                var key = (stopped.SessionId, lease);
+                if (_stops.Count < StopCapacity && !_stops.ContainsKey(key))
+                    _stops.Add(key, RecordStopAsync(stopped.SessionId, lease));
+            }
+            return true;
+        }
+
         _outputs.RemoveAll(item => item.Done.IsCompleted);
         _renewals.RemoveAll(item => item.IsCompleted);
         if (message.MemberLeaseCheck is { } check)
@@ -94,7 +117,33 @@ internal sealed class MemberPublisherInbox(SessionRoutingTable routes, NodeId pu
             logger.LogWarning("Member response stopped errorType={Type}", ex.GetType().Name);
     }
 
-    internal Task DrainAsync() => Task.WhenAll(_renewals.Concat(_outputs.Select(item => item.Done)));
+    private static bool Canonical(string value, out Guid id) =>
+        Guid.TryParseExact(value, "N", out id) && id != Guid.Empty && id.ToString("N") == value;
+
+    private async Task RecordStopAsync(string session, Guid lease)
+    {
+        // Never wait on the duplex reader. An accepted receipt can finish
+        // after a disconnect, but cannot move to the replacement stream.
+        using var budget = new CancellationTokenSource(MemberDispatchProtocol.Lifetime);
+        await Task.Yield();
+        try
+        {
+            await _stopWriters.WaitAsync(budget.Token);
+            try
+            {
+                await registration.Stops.ConfirmPublisherStopAsync(new(session), registration.Space, publisher,
+                    epoch, lease, budget.Token);
+            }
+            finally { _stopWriters.Release(); }
+        }
+        catch (Exception ex)
+        {
+            // Never cancel another session or treat storage failure as proof.
+            logger.LogWarning("Publisher stop receipt not stored errorType={Type}", ex.GetType().Name);
+        }
+    }
+
+    internal Task DrainAsync() => Task.WhenAll(_renewals.Concat(_outputs.Select(item => item.Done)).Concat(_stops.Values));
 
     public async ValueTask DisposeAsync()
     {
@@ -104,6 +153,10 @@ internal sealed class MemberPublisherInbox(SessionRoutingTable routes, NodeId pu
             logger.LogWarning("Member cancellation callback failed errorType={Type}", ex.GetType().Name);
         }
         try { await DrainAsync(); }
-        finally { _stop.Dispose(); }
+        finally
+        {
+            _stopWriters.Dispose();
+            _stop.Dispose();
+        }
     }
 }

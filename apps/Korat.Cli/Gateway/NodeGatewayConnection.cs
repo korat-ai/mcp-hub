@@ -420,6 +420,11 @@ internal sealed class NodeGatewayConnection : IAsyncDisposable, Korat.Cli.Mcp.Ag
             ? WriteAsync(new NodeToGatewayMessage { MemberOutput = output }, cancellationToken, beforeWrite)
             : throw new InvalidOperationException("Member dispatch is disabled.");
 
+    public Task SendMemberPublisherStoppedAsync(MemberPublisherStopped stopped, CancellationToken cancellationToken)
+        => MemberDispatchEnabled
+            ? WriteAsync(new NodeToGatewayMessage { MemberPublisherStopped = stopped }, cancellationToken)
+            : throw new InvalidOperationException("Member dispatch is disabled.");
+
     private async Task WriteAsync(NodeToGatewayMessage message, CancellationToken cancellationToken,
         Action? beforeWrite = null)
     {
@@ -436,9 +441,12 @@ internal sealed class NodeGatewayConnection : IAsyncDisposable, Korat.Cli.Mcp.Ag
                 beforeWrite();
                 cancellationToken.ThrowIfCancellationRequested();
             }
+            if (message.PayloadCase == NodeToGatewayMessage.PayloadOneofCase.MemberPublisherStopped)
+                Disconnected.ThrowIfCancellationRequested();
             if (message.PayloadCase is NodeToGatewayMessage.PayloadOneofCase.MemberDispatchCheck
                 or NodeToGatewayMessage.PayloadOneofCase.MemberLeaseCheck
                 or NodeToGatewayMessage.PayloadOneofCase.MemberOutput
+                or NodeToGatewayMessage.PayloadOneofCase.MemberPublisherStopped
                 or NodeToGatewayMessage.PayloadOneofCase.CloseSession)
                 await _call.RequestStream.WriteAsync(message);
             else

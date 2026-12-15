@@ -283,6 +283,23 @@ legacy record is inferred to have a confirmed open or close.
 dotnet test tests/Korat.Auth.Tests --filter 'FullyQualifiedName~.ServiceSessionReceiver|FullyQualifiedName~.ServiceSessionOrder|FullyQualifiedName~.SessionRoutingTableTests.|FullyQualifiedName~.SessionTerminatorTests.'
 ```
 
+## Local publisher stop receipts
+
+After session decisions, apply
+[AddMemberPublisherStops](../../src/Korat.Persistence/Migrations/20261215130702_AddMemberPublisherStops.cs)
+with member traffic disabled. Verify the foreign key and the two triggers.
+The table starts empty. No older session receives a synthetic confirmation.
+Keep the table when rolling the application back. The schema downgrade
+refuses to discard a single pending or confirmed record.
+
+All serving gateways need the new schema before enabling this path.
+An earlier member-capable publisher can still handle inputs, but cannot
+return the new receipt. Until the publisher has been upgraded, expect
+pending entries. A missing acknowledgement after a lost connection or
+failed write also stays pending. Use the [recovery metrics](telemetry.md#member-session-recovery)
+and the [publisher stop contract](../architecture/member-publisher-stop.md)
+to distinguish local exit from end-to-end closure.
+
 ## Source identity
 
 Only published and currently asserted definitions are candidates. A remote

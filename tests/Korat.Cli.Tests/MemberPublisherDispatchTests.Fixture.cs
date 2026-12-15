@@ -37,6 +37,7 @@ public sealed partial class MemberPublisherDispatchTests
                 launch: useTestChild ? null : spec =>
                 {
                     BeforeLaunch?.Invoke();
+                    if (ReturnNullOnLaunch) return null!;
                     var process = new RecordingProcess(spec, _writes.Writer, () => Interlocked.Increment(ref _writeCount));
                     Processes.Enqueue(process);
                     AfterLaunch?.Invoke(process);
@@ -47,6 +48,7 @@ public sealed partial class MemberPublisherDispatchTests
         }
 
         public ConcurrentQueue<RecordingProcess> Processes { get; } = new();
+        public ConcurrentQueue<MemberPublisherStopped> StopAttempts { get; } = new();
         public SessionBridge Bridge { get; }
         public ManualClock Clock { get; } = new();
         public int ChecksSent => Volatile.Read(ref _checksSent);
@@ -54,7 +56,9 @@ public sealed partial class MemberPublisherDispatchTests
         public IOException? CheckFailure { get; set; }
         public IOException? LeaseCheckFailure { get; set; }
         public Func<string, Task>? CloseCompletion { get; set; }
+        public Func<Task>? StopCompletion { get; set; }
         public Func<Action, Task>? WriteMemberOutput { get; set; }
+        public bool ReturnNullOnLaunch { get; set; }
         public Action? BeforeLaunch { get; set; }
         public Action<RecordingProcess>? AfterLaunch { get; set; }
         public Action<MemberDispatchCheck>? BeforeCheck { get; set; }
@@ -78,11 +82,11 @@ public sealed partial class MemberPublisherDispatchTests
 
         public void Disconnect() => _disconnected.Cancel();
 
-        public async Task AllowAsync(MemberDispatchOffer offer)
+        public async Task AllowAsync(MemberDispatchOffer offer, bool requestStopReceipt = false)
         {
             var pending = OfferAsync(offer);
             var check = await NextCheckAsync(offer);
-            Decide(Allow(check, FirstRequest));
+            Decide(Allow(check, FirstRequest, requestStopReceipt));
             await pending.WaitAsync(TestDeadline);
             Assert.Equal(FirstRequest, await NextWriteAsync());
         }
@@ -157,6 +161,12 @@ public sealed partial class MemberPublisherDispatchTests
             cancellationToken.ThrowIfCancellationRequested();
             Write();
             return Task.CompletedTask;
+        }
+
+        public Task SendMemberPublisherStoppedAsync(MemberPublisherStopped stopped, CancellationToken cancellationToken)
+        {
+            StopAttempts.Enqueue(stopped.Clone());
+            return StopCompletion?.Invoke() ?? Task.CompletedTask;
         }
 
         public Task SendCloseSessionAsync(string sessionId, string reason, CancellationToken cancellationToken = default)

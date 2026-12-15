@@ -9,7 +9,7 @@ using UserId = Korat.Domain.Auth.UserId;
 
 namespace Korat.Persistence.Tests;
 
-public sealed class MemberActivationStorageTests
+public sealed partial class MemberActivationStorageTests
 {
     private const string Baseline = "20261214110338_AddMemberServiceRequests";
     private const string Migration = "20261214123023_AddMemberActivations";
@@ -118,7 +118,8 @@ public sealed class MemberActivationStorageTests
             }
             await RejectAsync(db, """UPDATE "MemberSessionReceipts" SET "Sealed" = false""", "MemberSessionReceiptMonotone");
             await RejectAsync(db, """DELETE FROM "MemberSessionReceipts" """, "MemberSessionReceiptMonotone");
-            await RejectAsync(db, """TRUNCATE "MemberSessionReceipts" """, "MemberSessionReceiptMonotone");
+            // Reach the receipt guard even with a dependent publisher stop table.
+            await RejectAsync(db, """TRUNCATE "MemberSessionReceipts" CASCADE""", "MemberSessionReceiptMonotone");
             await using var check = factory.CreateDbContext();
             var receipts = await check.Set<MemberSessionReceipt>().ToDictionaryAsync(r => r.SessionId);
             Assert.Equal(2, receipts.Count);
@@ -704,7 +705,8 @@ public sealed class MemberActivationStorageTests
         Assert.Equal(expected, failure.ConstraintName);
     }
 
-    private static MemberServiceRequest Request(string service, Guid? organizationId = null)
+    private static MemberServiceRequest Request(string service, Guid? organizationId = null,
+        MemberBackendIntent? local = null)
     {
         var owner = Guid.NewGuid();
         return new()
@@ -714,8 +716,9 @@ public sealed class MemberActivationStorageTests
             EmployeeId = Guid.NewGuid(), EmployeeLoginId = Guid.NewGuid(), OrganizationId = organizationId ?? Guid.NewGuid(),
             BindingId = Guid.NewGuid(), AssignmentId = Guid.NewGuid(), SpaceId = "space", ServerId = service,
             MemberGeneration = 1, OwnerGeneration = 1, PublisherGeneration = 1, ReviewerGeneration = 1,
-            PublicationId = Guid.NewGuid(), CandidateId = Guid.NewGuid(), DefinitionDigest = "digest",
-            Mode = "anonymousHttp", ClientId = "client", ApplicationId = "app", ApplicationVersion = "v1",
+            PublicationId = Guid.NewGuid(), CandidateId = Guid.NewGuid(), DefinitionDigest = local?.DefinitionDigest ?? "digest",
+            ExecutionBinding = local?.ExecutionBinding ?? Guid.Empty, Mode = local == null ? "anonymousHttp" : "localProfile",
+            ClientId = "client", ApplicationId = "app", ApplicationVersion = "v1",
             Resource = "https://example.invalid/mcp", RedirectDigest = new string('A', 64)
         };
     }

@@ -23,6 +23,7 @@ public sealed partial class OrganizationPublicationWebTests
         Assert.Equal(FrameForwardOutcome.Delivered, await pending);
         var decision = Assert.IsType<MemberDispatchDecision>((await publisher.Next()).MemberDispatchDecision);
         Assert.True(decision.Allowed);
+        Assert.Equal(sequence == 1, decision.RequestStopReceipt);
         Assert.Equal((offer, check.Challenge, PublisherInput(s, sequence).Ciphertext),
             (decision.Offer, decision.Challenge, decision.Payload));
         return offer;

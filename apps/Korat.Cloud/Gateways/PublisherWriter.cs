@@ -39,6 +39,7 @@ internal sealed class PublisherWriter(IServerStreamWriter<GatewayToNodeMessage> 
         {
             decision.Allowed = allowed;
             decision.Payload = allowed ? payload : ByteString.Empty;
+            decision.RequestStopReceipt = allowed && decision.Offer?.SequenceNumber == 1;
             return new() { MemberDispatchDecision = decision };
         }, ct);
 

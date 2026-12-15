@@ -574,11 +574,13 @@ public sealed partial class MemberPublisherDispatchTests
         SequenceNumber = offer.SequenceNumber + 1
     };
 
-    private static MemberDispatchDecision Allow(MemberDispatchCheck check, ByteString data) => new()
+    private static MemberDispatchDecision Allow(MemberDispatchCheck check, ByteString data,
+        bool requestStopReceipt = false) => new()
     {
         Offer = check.Offer.Clone(),
         Challenge = check.Challenge,
         Allowed = true,
+        RequestStopReceipt = requestStopReceipt,
         Payload = data
     };
 

@@ -18,6 +18,8 @@ internal sealed class MemberInvalidationService(IServiceScopeFactory scopes, Tim
     private static readonly TimeSpan Busy = TimeSpan.FromMilliseconds(100);
     private static readonly Counter<long> Turns = KoratTelemetry.Meter.CreateCounter<long>(
         "korat.member.recovery.turns", "{turn}", "Scheduled employee session recovery attempts.");
+    private static readonly Counter<long> PublisherStops = KoratTelemetry.Meter.CreateCounter<long>(
+        "korat.member.recovery.publisher.stops", "{observation}", "Local publisher stop records seen on saved recovery pages.");
 
     internal static void Register(IServiceCollection services, IConfiguration configuration)
     {
@@ -64,6 +66,8 @@ internal sealed class MemberInvalidationService(IServiceScopeFactory scopes, Tim
                 // A saved checkpoint allows the next organization to run.
                 // No turn, even an empty pass, proves remote shutdown.
                 delay = Busy;
+                RecordPublisherStops(turn.Page.PendingPublisherStops, "pending");
+                RecordPublisherStops(turn.Page.ConfirmedPublisherStops, "confirmed");
                 Record(turn.Page.Unknown > 0 ? "uncertain" : "checkpointed");
             }
             catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
@@ -80,5 +84,12 @@ internal sealed class MemberInvalidationService(IServiceScopeFactory scopes, Tim
     {
         try { Turns.Add(1, new KeyValuePair<string, object?>("korat.outcome", outcome)); }
         catch (Exception) { /* A failing meter listener must not interrupt recovery. */ }
+    }
+
+    private static void RecordPublisherStops(int count, string outcome)
+    {
+        if (count == 0) return;
+        try { PublisherStops.Add(count, new KeyValuePair<string, object?>("korat.outcome", outcome)); }
+        catch (Exception) { /* Recovery must continue even when the exporter fails. */ }
     }
 }
