@@ -29,6 +29,13 @@ public partial class SessionRoutingTableTests
         await receiver.RegisterAgentStreamAsync(Colleague, colleague, default);
 
         var oldFrame = await PublishAsync(sender, backplane, Employee, Frame("old notification"));
+        var oldError = await PublishAsync(sender, backplane, Employee, new GatewayToNodeMessage
+        {
+            PayloadLimitExceeded = new PayloadLimitExceeded
+            {
+                SessionId = "backend-session", LimitName = "per_message_limit", LimitBytes = 1024
+            }
+        });
         var oldClose = await PublishAsync(sender, backplane, Employee,
             new GatewayToNodeMessage { CloseSession = new CloseSession { SessionId = "backend-session", Reason = "Revoked" } });
 
@@ -36,8 +43,10 @@ public partial class SessionRoutingTableTests
         await receiver.RegisterAgentStreamAsync(Employee, replacement, default);
 
         await oldFrame.DeliverAsync();
+        await oldError.DeliverAsync();
         await oldClose.DeliverAsync();
         await oldFrame.DeliverAsync();
+        await oldError.DeliverAsync();
 
         var newFrame = await PublishAsync(sender, backplane, Employee, Frame("current notification"));
         var ownerFrame = await PublishAsync(sender, backplane, Owner, Frame("owner response"));
@@ -268,6 +277,57 @@ public partial class SessionRoutingTableTests
         Assert.Equal(0, backplane.Subscriptions[1].Disposals);
         Assert.True(await receiver.SendToConnectionAsync(Employee, Frame("current write"), default));
         Assert.Equal(Frame("current write"), Assert.Single(replacement.Written));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TableShutdown_WaitsForRetiredRegistration(bool pendingSubscription)
+    {
+        var backplane = new SerializedConnectionBackplane();
+        var receiver = NewTable(backplane);
+        var release = pendingSubscription
+            ? backplane.DelayNextRegistration()
+            : new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var original = receiver.BeginAgentStreamRegistration(Employee, new RecordingWriter
+        {
+            BeforeWrite = _ =>
+            {
+                entered.TrySetResult();
+                return release.Task.WaitAsync(Deadline);
+            }
+        }, default);
+        Task? write = null;
+        Task? shutdown = null;
+        try
+        {
+            if (!pendingSubscription)
+            {
+                await original.Registered.WaitAsync(Deadline);
+                write = receiver.SendToConnectionAsync(Employee, Frame("in flight"), default);
+                await entered.Task.WaitAsync(Deadline);
+            }
+            var next = receiver.BeginAgentStreamRegistration(Employee, new RecordingWriter(), default);
+            await next.Registered.WaitAsync(Deadline);
+            Assert.False(original.IsActive);
+            Assert.True(next.IsActive);
+            shutdown = receiver.DisposeAsync().AsTask();
+            await next.Cleanup.WaitAsync(Deadline);
+            Assert.False(original.Cleanup.IsCompleted);
+            Assert.False(shutdown.IsCompleted);
+            Assert.Throws<ObjectDisposedException>(() =>
+                receiver.BeginAgentStreamRegistration(Employee, new RecordingWriter(), default));
+        }
+        finally
+        {
+            release.TrySetResult();
+            await (shutdown ?? receiver.DisposeAsync().AsTask()).WaitAsync(Deadline);
+        }
+        Assert.True(original.Cleanup.IsCompletedSuccessfully);
+        if (write is not null) await write.WaitAsync(Deadline);
+        Assert.Equal(2, backplane.Subscriptions.Count);
+        Assert.All(backplane.Subscriptions, subscription => Assert.Equal(1, subscription.Disposals));
     }
 
     [Fact]

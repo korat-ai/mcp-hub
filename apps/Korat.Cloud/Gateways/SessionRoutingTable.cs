@@ -91,6 +91,9 @@ public sealed class SessionRoutingTable : IAsyncDisposable
     // attempts under a reused synthetic ConnectionId and owns that attempt's subscription.
     private readonly ConcurrentDictionary<ConnectionId, AgentStreamEntry> _agentStreamsByConnection = new();
     private readonly Lock _agentRegistrationGate = new();
+    // Includes retired entries until their pending subscribe, disposal and admitted write settle.
+    // The address map alone cannot tell host shutdown about a replaced writer.
+    private readonly HashSet<AgentStreamEntry> _agentRegistrations = [];
     private readonly AsyncLocal<AgentStreamEntry?> _agentCallback = new();
     private bool _agentRegistrationsClosed;
 
@@ -172,7 +175,7 @@ public sealed class SessionRoutingTable : IAsyncDisposable
         lock (_agentRegistrationGate)
         {
             _agentRegistrationsClosed = true;
-            agents = _agentStreamsByConnection.Values.ToArray();
+            agents = _agentRegistrations.ToArray();
             _agentStreamsByConnection.Clear();
         }
         foreach (var entry in agents)
@@ -191,7 +194,7 @@ public sealed class SessionRoutingTable : IAsyncDisposable
 
         foreach (var entry in agents)
         {
-            try { await entry.Cleanup.Task; } catch { /* best-effort */ }
+            try { await entry.Cleanup.Task.ConfigureAwait(false); } catch { /* best-effort */ }
         }
     }
 
@@ -341,6 +344,7 @@ public sealed class SessionRoutingTable : IAsyncDisposable
             ObjectDisposedException.ThrowIf(_agentRegistrationsClosed, this);
             cancellationToken.ThrowIfCancellationRequested();
             _agentStreamsByConnection.TryGetValue(connectionId, out previous);
+            _agentRegistrations.Add(entry);
             _agentStreamsByConnection[connectionId] = entry;
         }
 
@@ -357,7 +361,8 @@ public sealed class SessionRoutingTable : IAsyncDisposable
         try
         {
             var subscription = await _backplane.SubscribeConnectionAsync(
-                entry.Connection, (message, ct) => OnAgentMessageAsync(entry, message, ct), cancellationToken);
+                entry.Connection, (message, ct) => OnAgentMessageAsync(entry, message, ct), cancellationToken)
+                .ConfigureAwait(false);
             lock (_agentRegistrationGate)
             {
                 if (!cancellationToken.IsCancellationRequested && IsCurrentAgentRegistration(entry))
@@ -368,7 +373,7 @@ public sealed class SessionRoutingTable : IAsyncDisposable
                 }
             }
             // A closed or canceled attempt owns its late subscription until disposal.
-            await subscription.DisposeAsync();
+            await subscription.DisposeAsync().ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
             entry.Registered.SetResult();
         }
@@ -441,14 +446,14 @@ public sealed class SessionRoutingTable : IAsyncDisposable
     }
 
     private static async Task DisposeSubscriptionAsync(IAsyncDisposable subscription) =>
-        await subscription.DisposeAsync();
+        await subscription.DisposeAsync().ConfigureAwait(false);
 
     private async Task ObserveAgentCleanupAsync(AgentStreamEntry entry, Task disposal, Task write)
     {
         var cleanup = Task.WhenAll(entry.Registered.Task, disposal, write);
         try
         {
-            await cleanup;
+            await cleanup.ConfigureAwait(false);
             entry.Cleanup.SetResult();
         }
         catch (OperationCanceledException ex) when (cleanup.IsCanceled)
@@ -462,6 +467,10 @@ public sealed class SessionRoutingTable : IAsyncDisposable
             _ = entry.Cleanup.Task.Exception;
             _logger.LogDebug("Agent registration cleanup failed connId={ConnectionId} errorType={ErrorType}",
                 entry.Connection.Value, ex.GetType().Name);
+        }
+        finally
+        {
+            lock (_agentRegistrationGate) _agentRegistrations.Remove(entry);
         }
     }
 
