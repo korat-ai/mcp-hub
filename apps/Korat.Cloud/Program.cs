@@ -15,18 +15,14 @@ using Korat.Cloud.Web.Auth.Services;
 using Korat.Cloud.Web.Downloads;
 using Korat.Cloud.Web.Spaces;
 using Korat.Cloud.Web.Mcp;
-using Korat.Cloud.Web.Mcp.Space;
 using Korat.Cloud.Web.Meta;
 using Korat.Cloud.Web.Oauth;
-using Microsoft.AspNetCore.Authentication;
-using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.DataProtection;
 using Korat.Domain;
 using Korat.Domain.Entities;
 using Korat.Domain.Persistence;
 using Korat.Persistence;
 using Microsoft.EntityFrameworkCore;
-using OpenIddict.Abstractions;
 using Orleans.Serialization;
 using NATS.Client.Core;
 using Korat.Cloud.Observability;
@@ -211,9 +207,6 @@ builder.Services.Configure<GitHubAuthOptions>(
 builder.Services.Configure<GoogleAuthOptions>(
     builder.Configuration.GetSection(GoogleAuthOptions.SectionName));
 
-builder.Services.Configure<CliOptions>(
-    builder.Configuration.GetSection(CliOptions.SectionName));
-
 builder.Services.Configure<BootstrapOptions>(
     builder.Configuration.GetSection(BootstrapOptions.SectionName));
 
@@ -346,133 +339,6 @@ else if (!string.IsNullOrWhiteSpace(dpKeyPath))
         dpBuilder.ProtectKeysWithCertificate(dpProtectionCert);
 }
 
-var authBuilder = builder.Services.AddAuthentication(opts =>
-    {
-        opts.DefaultScheme = CookieAuthenticationDefaults.AuthenticationScheme;
-        opts.DefaultChallengeScheme = CookieAuthenticationDefaults.AuthenticationScheme;
-    })
-    .AddCookie(opts =>
-    {
-        // Ephemeral cookie bridging the OAuth callback to CanonicalSigninHandler (Task 14).
-        // The final long-lived session cookie '__Host-korat_session' is set by Task 14's flow.
-        opts.Cookie.Name = Korat.Cloud.Web.Auth.CanonicalSigninHandler.IntermediateSessionCookieName;
-        opts.Cookie.HttpOnly = true;
-        opts.Cookie.SecurePolicy = CookieSecurePolicy.Always;
-        opts.Cookie.SameSite = SameSiteMode.Lax;
-        opts.Cookie.Path = "/";
-        opts.LoginPath = "/app/signin";
-        opts.ExpireTimeSpan = TimeSpan.FromMinutes(10);
-    });
-
-// Gate each external OAuth handler on the presence of its credentials.
-// In dev / testing the credentials are typically absent (no secrets in repo), so we skip
-// registration — OAuthOptions.Validate() would throw "Provide ClientId" on the first
-// request if we registered with an empty ClientId. The prod security property is preserved
-// by the SEC-HIGH-3 / SEC-HIGH-4 startup guards above, which throw before any request
-// reaches the middleware when running in a non-Dev / non-Testing environment with missing
-// credentials.
-var githubClientId = builder.Configuration["GitHubAuth:ClientId"];
-var githubClientSecret = builder.Configuration["GitHubAuth:ClientSecret"];
-if (!string.IsNullOrEmpty(githubClientId) && !string.IsNullOrEmpty(githubClientSecret))
-{
-    authBuilder.AddGitHubOAuth(opts =>
-    {
-        opts.ClientId = githubClientId;
-        opts.ClientSecret = githubClientSecret;
-        // TODO(SP4-hardening): tighten Action<OAuthOptions> contract to Action<GitHubAuthOptions>
-        // so callers can't accidentally clobber Events.OnCreatingTicket or Scope list.
-        // Today the only caller is this lambda; future callers might silently break email verification.
-    });
-}
-
-// ── Вход через провайдер входа Korat ────────────────────────────────────────
-// Тот же шов, что у GitHub и Google: обработчик кладёт результат в промежуточную cookie,
-// а решение «кто это и что с ним делать» принимает CanonicalSigninHandler. Так вход через
-// SSO получает ровно те же связывание, заведение учётки с пространством по умолчанию и
-// экран подтверждения привязки, что и остальные способы, — а не свою копию всего этого.
-//
-// Клиента и секрет отдельно от Sso:Issuer: издатель нужен и валидатору токенов, который
-// работает без всякого клиента, — он только проверяет чужие подписи.
-var ssoIssuer = builder.Configuration["Sso:Issuer"];
-var ssoClientId = builder.Configuration["Sso:ClientId"];
-var ssoClientSecret = builder.Configuration["Sso:ClientSecret"];
-if (!string.IsNullOrWhiteSpace(ssoIssuer)
-    && !string.IsNullOrWhiteSpace(ssoClientId)
-    && !string.IsNullOrWhiteSpace(ssoClientSecret))
-{
-    authBuilder.AddOpenIdConnect(Korat.Cloud.Web.Auth.KoratSsoDefaults.Scheme, opts =>
-    {
-        opts.Authority = ssoIssuer;
-        opts.ClientId = ssoClientId;
-        opts.ClientSecret = ssoClientSecret;
-        opts.CallbackPath = "/signin/korat/callback";
-        opts.ResponseType = "code";
-        opts.UsePkce = true;
-        opts.SaveTokens = false;
-        opts.GetClaimsFromUserInfoEndpoint = false;
-
-        opts.Scope.Clear();
-        opts.Scope.Add("openid");
-        opts.Scope.Add("email");
-        opts.Scope.Add("profile");
-
-        // Как у остальных провайдеров: возврат — межсайтовый переход верхнего уровня,
-        // и при значении по умолчанию correlation-cookie не приходит обратно.
-        opts.CorrelationCookie.SameSite = SameSiteMode.None;
-        opts.CorrelationCookie.SecurePolicy = CookieSecurePolicy.Always;
-        opts.NonceCookie.SameSite = SameSiteMode.None;
-        opts.NonceCookie.SecurePolicy = CookieSecurePolicy.Always;
-
-        // email_verified приходит в токене личности, но в утверждения принципала штатно
-        // не переносится. Без него любой вход через SSO считался бы неподтверждённым и
-        // не мог бы присоединиться к учётке — то же место, на котором спотыкались Google
-        // и GitHub.
-        opts.ClaimActions.MapJsonKey("email_verified", "email_verified");
-
-        opts.Events.OnTokenValidated = OrganizationSsoProof.OnTokenValidatedAsync;
-
-        opts.Events.OnRemoteFailure = ctx =>
-        {
-            var log = ctx.HttpContext.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("KoratSso");
-            log.LogWarning("Korat SSO federation failed: {Failure}", ctx.Failure?.Message);
-            ctx.Response.Redirect("/app/signin?error=sso");
-            ctx.HandleResponse();
-            return Task.CompletedTask;
-        };
-    });
-}
-
-var googleClientId = builder.Configuration["GoogleAuth:ClientId"];
-var googleClientSecret = builder.Configuration["GoogleAuth:ClientSecret"];
-if (!string.IsNullOrEmpty(googleClientId) && !string.IsNullOrEmpty(googleClientSecret))
-{
-    authBuilder.AddGoogle(opts =>
-    {
-        opts.ClientId = googleClientId;
-        opts.ClientSecret = googleClientSecret;
-        opts.CallbackPath = "/signin/google/callback";
-        opts.UsePkce = true;
-        // Correlation cookie must survive Google's cross-site redirect back to the callback.
-        opts.CorrelationCookie.SameSite = SameSiteMode.None;
-        opts.CorrelationCookie.SecurePolicy = CookieSecurePolicy.Always;
-        opts.SaveTokens = false;
-        opts.Scope.Add("openid");
-        opts.Scope.Add("email");
-        opts.Scope.Add("profile");
-        // Native email_verified claim from Google's OIDC ID token — map onto principal so
-        // CanonicalSigninHandler (Task 14) can read it identically to the GitHub-handler-set claim.
-        opts.ClaimActions.MapJsonKey("email_verified", "email_verified");
-        opts.Events.OnRemoteFailure = ctx =>
-        {
-            var log = ctx.HttpContext.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("GoogleOAuth");
-            log.LogWarning("Google federation failed: {Failure}", ctx.Failure?.Message);
-            ctx.Response.Redirect("/app/signin?error=google");
-            ctx.HandleResponse();
-            return Task.CompletedTask;
-        };
-    });
-}
-
 // Serialize all enums as their string names across every HTTP endpoint so the
 // TS client receives "Disabled" / "Active" / "Closed" instead of raw integers.
 // Fixes previously-silent mismatches in vanilla JS comparisons (e.g. server.status === 'Disabled').
@@ -554,246 +420,12 @@ if (!builder.Environment.IsDevelopment() && !isTesting && !openIddictHasKey)
         "invalidate every JWT on restart.");
 }
 
-// ACTIVE since inc-2a (Space-MCP OAuth AS; decision history below): the OpenIddict server
-// configured below now serves /connect/authorize + /connect/token for the pre-registered
-// Space-MCP client (spec §Pillar C). Today's cookie-session / CLI-bearer auth
-// (PolymorphicAuthResolver) is UNCHANGED — this is a NEW, additional inbound auth surface.
-// The identity-provider side (openid/email/profile clients) remains future work — nothing
-// here narrows it ([[project_openiddict_keep]]): this scaffolding is the foundation for
-// Korat becoming its own OpenID Connect provider (authorization-code flow, signing-key
-// infra, and the OpenIddict{Applications,Authorizations,Scopes,Tokens} tables are already
-// in place). Decision: keep (2026-06-02); activate for Space-MCP inc-2a (2026-07-11).
-//
-// DataProtection persistence is already configured above (lines ~195–214): on Fly,
-// keys are stored in the DataProtectionKeys Postgres table via DbContextXmlRepository;
-// off Fly, keys are persisted to the filesystem path in Korat:DataProtectionKeyPath.
-builder.Services.AddOpenIddict()
-    .AddCore(opts =>
-    {
-        opts.UseEntityFrameworkCore(ef =>
-        {
-            ef.UseDbContext<KoratDbContext>();
-            // Space-MCP inc-2b (Task 6): the EF Core InMemory provider (Testing env only) does
-            // NOT support EF Core's bulk ExecuteDelete/ExecuteUpdate — verified via decompile:
-            // OpenIddict 7.5.0's net10.0-targeted EF Core application/authorization stores use
-            // ExecuteDeleteAsync by default (OpenIddictEntityFrameworkCoreOptions.
-            // DisableBulkOperations == false), which throws InvalidOperationException against
-            // UseInMemoryDatabase. IOpenIddictApplicationManager.DeleteAsync (the DCR
-            // TTL-reaper's hard-delete, Task 6) is the first caller in this codebase to exercise
-            // that path — prior code only used TryRevokeAsync (an UPDATE). Postgres
-            // (non-Testing) supports bulk delete natively, so this fallback to the row-by-row
-            // Remove()+SaveChangesAsync() path is Testing-only; production keeps the faster
-            // bulk-delete path unchanged.
-            if (useInMemoryStore)
-                ef.DisableBulkOperations();
-        });
-    })
-    .AddServer(opts =>
-    {
-        // Sub-project 1 scaffolding, ACTIVATED by Space-MCP inc-2a (spec §Pillar C):
-        // authorization-code + PKCE + refresh for the per-Space MCP surface. The identity-
-        // provider side (openid/email/profile clients) remains future work — nothing here
-        // narrows it ([[project_openiddict_keep]]).
-        opts.AllowAuthorizationCodeFlow();
-        opts.AllowRefreshTokenFlow();                     // SF-7: long-lived MCP connections
-        opts.RequireProofKeyForCodeExchange();            // OAuth 2.1 / MCP 2025-06-18: PKCE always
+// Preserve the existing owner paths. Approval alone never enables employee entry.
+var spaceWebEntry = SpaceWebEntry.Register(builder, useInMemoryStore,
+    OpenIddictSigningKey.Resolve(builder.Configuration));
 
-        // Space-MCP inc-2b (Task 1): S256-only PKCE. OpenIddict 7.5.0 seeds
-        // OpenIddictServerOptions.CodeChallengeMethods with { "plain", "S256" } (verified
-        // grounding #4); removing "plain" narrows BOTH the RFC 8414 advertisement
-        // (Discovery.AttachCodeChallengeMethods reads this set) AND the authorization-request
-        // validator (ValidateProofKeyForCodeExchangeParameters rejects a plain — or a
-        // method-less — code_challenge once "plain" is gone). MCP 2025-06-18 / OAuth 2.1
-        // mandate S256; the live-dev smoke caught the default advertising "plain".
-        // PostConfigure (OpenIddictServerConfiguration) never re-touches this set, so the
-        // removal is final.
-        opts.Configure(serverOptions =>
-            serverOptions.CodeChallengeMethods.Remove(OpenIddictConstants.CodeChallengeMethods.Plain));
-
-        opts.SetAuthorizationEndpointUris("/connect/authorize")
-            .SetTokenEndpointUris("/connect/token");
-
-        // Inc-2a dynamic per-Space audience (RFC 8707, BLOCKER-1): the audience is the exact
-        // per-Space /mcp/{spaceSeg} URL, which cannot be statically RegisterAudiences/
-        // RegisterResources'd — disable 7.x's static validation; the consent handler
-        // (KoratAuthorizeEndpoints) is the SINGLE writer of identity.SetResources(...), and
-        // the load-bearing audience==path-Space check runs at the resource server
-        // (SpaceMcpAuth, Task 6) on every request.
-        opts.DisableAudienceValidation();
-        opts.DisableResourceValidation();
-
-        // Task 3 build-time correction (the plan's "verified grounding" #2 claim that
-        // IgnoreAudiencePermissions()/IgnoreResourcePermissions() are "NOT needed" does not
-        // hold under actual runtime behavior — TDD caught it): DisableResourceValidation/
-        // DisableAudienceValidation above only turn off the STATIC RegisterAudiences/
-        // RegisterResources allow-list. OpenIddict ALSO runs a SEPARATE, always-on
-        // per-CLIENT permission check (ValidateResourcePermissions at /connect/authorize,
-        // ValidateResourcePermissions + ValidateAudiencePermissions at /connect/token) that
-        // rejects any "resource"/audience the client was never explicitly granted an
-        // "rsrc:"/"aud:" permission for (ID2192/ID2191) — and a per-Space resource URL can
-        // never be statically granted (there are unboundedly many Spaces). Without ignoring
-        // these, EVERY authorize/token request carrying a resource parameter is rejected
-        // before this app's code ever runs — the whole inc-2a flow is undeliverable. This
-        // does NOT weaken BLOCKER-1: the load-bearing per-Space checks are the consent
-        // handler's owner-owns-Space check (Task 3) and the resource server's
-        // audience==path-Space + consent-Space==path-Space checks (Task 6), neither of which
-        // this client-level permission system replaces — it is a coarser, static per-client
-        // allow-list orthogonal to the dynamic per-Space authorization this plan implements.
-        // Scope permissions (scp:) are DELIBERATELY left enabled — that check is what makes
-        // the pre-registered client's korat:mcp-only registration bite at the OpenIddict layer.
-        opts.IgnoreResourcePermissions();
-        opts.IgnoreAudiencePermissions();
-
-        // SF-6: reference (DB-backed) access + refresh tokens — a console consent-revoke
-        // kills them IMMEDIATELY (next /mcp request 401s), instead of self-contained JWTs
-        // living out their lifetime. Per-request DB read is cost-parity with the inc-1
-        // CliToken path (ValidateWithScopeAsync also hits the DB every request).
-        opts.UseReferenceAccessTokens();
-        opts.UseReferenceRefreshTokens();
-        opts.SetAccessTokenLifetime(TimeSpan.FromHours(1));
-        opts.SetRefreshTokenLifetime(TimeSpan.FromDays(14));
-        // Strict rotation: rolling refresh tokens are the OpenIddict default; zero reuse
-        // leeway means ANY replay of a rotated refresh token trips reuse detection and
-        // revokes the authorization's whole token chain (tested in Task 5). MCP clients are
-        // single-holder; a tripped client simply re-runs the 401→OAuth flow.
-        opts.SetRefreshTokenReuseLeeway(TimeSpan.Zero);
-
-        // Single fixed signing key from configuration (rotation deferred to issue #3).
-        // For Sub-project 1 scaffolding the same cert is used for both signing and encryption;
-        // splitting into separate certs is a #3 production-hardening item.
-        // Key source resolved by OpenIddictSigningKey.Resolve(): SigningKeyPath takes
-        // precedence over SigningKeyBase64 (Fly secret). See SEC-HIGH-2 guard above.
-        var signingCert = OpenIddictSigningKey.Resolve(builder.Configuration);
-        if (signingCert is not null)
-        {
-            opts.AddSigningCertificate(signingCert);
-            opts.AddEncryptionCertificate(signingCert);
-        }
-        else
-        {
-            // Dev / test path: ephemeral keys regenerated each boot. Prod is guarded above.
-            opts.AddDevelopmentSigningCertificate();
-            opts.AddDevelopmentEncryptionCertificate();
-        }
-
-        // Preserve registered scopes and request validation. This issuer exposes MCP, not
-        // identity claims: do not advertise scopes that its MCP clients cannot request.
-        // ChatGPT includes advertised OIDC scopes in its OAuth request by default.
-        opts.RegisterScopes(
-            OpenIddictConstants.Scopes.OpenId,
-            OpenIddictConstants.Scopes.Email,
-            OpenIddictConstants.Scopes.Profile,
-            OpenIddictConstants.Scopes.OfflineAccess,
-            Korat.Cloud.Web.Oauth.KoratOAuthConstants.McpScope);
-        opts.AddEventHandler<OpenIddict.Server.OpenIddictServerEvents.HandleConfigurationRequestContext>(handler =>
-            handler.UseInlineHandler(context =>
-            {
-                context.Scopes.IntersectWith(new[]
-                {
-                    Korat.Cloud.Web.Oauth.KoratOAuthConstants.McpScope,
-                    OpenIddictConstants.Scopes.OfflineAccess,
-                });
-                return default;
-            }).SetOrder(OpenIddict.Server.OpenIddictServerHandlers.Discovery.AttachScopes.Descriptor.Order + 500));
-
-        // Pin the issuer to the canonical public origin when configured (Fly deploys always
-        // set Korat:Cli:PublicOrigin — the SEC-MED guard below enforces it). Off-config
-        // (dev/tests) the issuer derives from the request host, matching
-        // McpOAuthConnectActionBuilder.ResolveOrigin's fallback.
-        var openIddictIssuer = builder.Configuration["Korat:Cli:PublicOrigin"];
-        if (!string.IsNullOrWhiteSpace(openIddictIssuer))
-            opts.SetIssuer(new Uri(openIddictIssuer, UriKind.Absolute));
-
-        // Space-MCP inc-2b (Task 2): advertise the RFC 7591 registration_endpoint in the RFC 8414
-        // AS-metadata document so a DCR-capable MCP client auto-discovers /connect/register.
-        // OpenIddict has no built-in registration endpoint, so we inject it via the discovery
-        // pipeline's Metadata bag (verified grounding #5). Gated on the DCR kill switch: when
-        // disabled, the field is omitted (and the endpoint 404s), so discovery and enforcement
-        // stay consistent. Built from context.Issuer so it matches every other endpoint URL in
-        // the same document byte-for-byte.
-        {
-            var dcrEnabled = (builder.Configuration.GetSection("Korat:Cloud:SpaceMcpDcr")
-                .Get<Korat.Cloud.Web.Oauth.SpaceMcpDcrOptions>() ?? new Korat.Cloud.Web.Oauth.SpaceMcpDcrOptions()).Enabled;
-            if (dcrEnabled)
-            {
-                // Plan-review correction N4: an explicit .SetOrder(...) below is REQUIRED, not
-                // cosmetic. Without it, a custom-added handler defaults to Order=0 (verified by
-                // decompiling OpenIddictServerHandlerDescriptor.Builder — the private _order
-                // field's default). OpenIddict's own built-in Discovery handlers for this SAME
-                // context run at Order ~2.1 BILLION (AttachIssuer = 2_147_383_647, stepping
-                // +1000 per handler up to AttachAdditionalMetadata = 2_147_396_647 — verified via
-                // a throwaway net10.0 probe against the installed 7.5.0 package). Ascending order
-                // runs first, so an unordered handler at 0 would run BEFORE AttachIssuer
-                // populates context.Issuer, silently skipping the `if (context.Issuer is { }
-                // issuer)` guard below and omitting registration_endpoint from every response.
-                // Ordering after the LAST built-in attach handler guarantees Issuer (and
-                // everything else in the document) is already populated when this handler runs.
-                // Р31: refresh-token reuse detection — see RefreshTokenReuseDetector for what the
-                // resulting audit record does and does not prove.
-                opts.AddEventHandler(Korat.Cloud.Web.Oauth.RefreshTokenReuseDetector.Descriptor);
-
-                opts.AddEventHandler<OpenIddict.Server.OpenIddictServerEvents.HandleConfigurationRequestContext>(handler =>
-                    handler.UseInlineHandler(context =>
-                    {
-                        if (context.Issuer is { } issuer)
-                            // Literal "registration_endpoint": OpenIddict 7.5.0 ships NO DCR, so
-                            // OpenIddictConstants.Metadata has NO RegistrationEndpoint constant
-                            // (verified against the decompiled constants). The wire key is the
-                            // RFC 7591/8414 standard string, pinned by the test's EndsWith assertion.
-                            context.Metadata["registration_endpoint"] =
-                                new OpenIddict.Abstractions.OpenIddictParameter(
-                                    new Uri(issuer, Korat.Cloud.Web.Oauth.KoratOAuthConstants.RegistrationEndpointPath).AbsoluteUri);
-                        return default;
-                    }).SetOrder(OpenIddict.Server.OpenIddictServerHandlers.Discovery.AttachAdditionalMetadata.Descriptor.Order + 1000));
-            }
-        }
-
-        var openIddictAspNetCore = opts.UseAspNetCore();
-        // Inc-2a: /connect/authorize flows through to KoratAuthorizeEndpoints' minimal-API
-        // consent handler (Task 3). The TOKEN endpoint stays passthrough-FREE: OpenIddict's
-        // built-in Exchange.AttachPrincipal reuses the code/refresh principal (verified
-        // grounding #3), and the consent identity is already complete.
-        openIddictAspNetCore.EnableAuthorizationEndpointPassthrough();
-        if (builder.Environment.IsDevelopment() || isTesting)
-        {
-            // The integration-test HttpClient (and local Kestrel) runs plain HTTP; OpenIddict
-            // rejects non-HTTPS endpoints by default. Prod stays HTTPS-only (flag not set).
-            openIddictAspNetCore.DisableTransportSecurityRequirement();
-        }
-    })
-    .AddValidation(opts =>
-    {
-        // Inc-2a resource-server side (spec §Pillar C "UseLocalServer"): shares the local
-        // server's signing/encryption credentials + EF token stores, so reference access
-        // tokens validate (and die on revocation) in-process. Consumed DIRECTLY via
-        // OpenIddictValidationService.ValidateAccessTokenAsync in SpaceMcpAuth (Task 6) —
-        // no ASP.NET authentication-scheme registration (this app does manual auth;
-        // UseAspNetCore() is deliberately omitted). No AddAudiences(): the audience check is
-        // dynamic per-Space and OURS (BLOCKER-1), not a static allow-list.
-        opts.UseLocalServer();
-    });
-
-builder.Services.AddSingleton<IMetadataRepository, EfMetadataRepository>();
-
-// Auth services (Tasks 4-8 implementations + Task 14 canonical handler + Task 9 security utils).
-builder.Services.AddScoped<IUserProvisioningService, UserProvisioningService>();
-builder.Services.AddScoped<ISessionService, SessionService>();
-builder.Services.AddScoped<ICliTokenService, CliTokenService>();
-// Проверка токенов, выданных провайдером входа. Singleton: держит кеш ключей JWKS и
-// обновляет его сам, поэтому создавать его на запрос значило бы ходить за документом
-// обнаружения на каждое обращение.
-builder.Services.AddSingleton<ISsoTokenValidator, SsoTokenValidator>();
-// Связь «субъект SSO → человек здесь». Scoped: ходит в базу через KoratDbContext.
-builder.Services.AddScoped<ISsoIdentityResolver, SsoIdentityResolver>();
 builder.Services.AddScoped<IDeviceCodeStore, GrainDeviceCodeStore>();
 builder.Services.AddScoped<IMagicLinkService, MagicLinkService>();
-builder.Services.AddSingleton<IPendingLinkService, PendingLinkService>();
-builder.Services.AddSingleton<IOAuthStateProtector, OAuthStateProtector>();
-builder.Services.AddScoped<CanonicalSigninHandler>();
-builder.Services.AddScoped<OrganizationSsoProof>();
-builder.Services.AddScoped<EfOrganizationSharing>();
-builder.Services.AddScoped<OrganizationPublications>();
-builder.Services.AddScoped<MemberConsentWorkflow>();
 builder.Services.AddHttpClient<IEmailSender, ResendEmailSender>();
 builder.Services.AddHttpClient<IEmailChangeEmailSender, ResendEmailChangeEmailSender>();
 builder.Services.AddScoped<IEmailChangeService, EmailChangeService>();
@@ -814,30 +446,6 @@ if (!builder.Environment.IsDevelopment() && !isTesting
         "Without them no verification emails (magic-link, email-change) are sent. " +
         "Set Resend__ApiKey and Resend__FromEmail on the host.");
 }
-
-// Shared cookie policy for the SPA, sign-in and browser OAuth forms.
-builder.Services.AddBrowserAuthorizationProtection();
-
-// Forwarded headers are accepted only from explicitly configured proxy addresses.
-// All consumers use the resulting Scheme/RemoteIpAddress, never raw client headers.
-var trustForwardedIp = builder.Services.AddKoratForwardedHeaders(builder.Configuration);
-
-// Space-MCP inc-2b (Task 4) + registration-flood-DoS hardening item 3: thread the DCR per-IP
-// permit (SpaceMcpDcrOptions.RegisterRateLimitPerMinute) AND the per-subnet permit
-// (RegisterSubnetRateLimitPerMinute) into the rate-limiter registration so isolated test hosts
-// can dial either via config (WithWebHostBuilder + ConfigureAppConfiguration) — same pattern as
-// every other DCR bound. NOTE (see DcrBoundsTests.PerIpRateLimit_Exceeded_Returns429's "Reality
-// note"): this is an EAGER read against builder.Configuration, executed BEFORE builder.Build()
-// runs — a WithWebHostBuilder ConfigureAppConfiguration override never reaches it, because that
-// override is only merged into configuration when Build() executes, after this line has already
-// run. Both permits below inherit that same, already-accepted limitation.
-var spaceMcpDcrRateLimitOptions =
-    builder.Configuration.GetSection("Korat:Cloud:SpaceMcpDcr").Get<Korat.Cloud.Web.Oauth.SpaceMcpDcrOptions>()
-        ?? new Korat.Cloud.Web.Oauth.SpaceMcpDcrOptions();
-var dcrRegisterPerMinute = spaceMcpDcrRateLimitOptions.RegisterRateLimitPerMinute;
-var dcrRegisterSubnetPerMinute = spaceMcpDcrRateLimitOptions.RegisterSubnetRateLimitPerMinute;
-builder.Services.AddKoratRateLimiting(
-    trustForwardedIp, builder.Environment.IsEnvironment("Testing"), dcrRegisterPerMinute, dcrRegisterSubnetPerMinute);
 
 // 005-mvp-relay-minimal: in-process registry that routes RelayFrames between agent and
 // publisher nodes for the lifetime of a session. Singleton because both NodeGatewayService
@@ -868,7 +476,6 @@ builder.Services.Configure<Korat.Cloud.Push.AccessRequestNotifyOptions>(
 builder.Services.AddSingleton<Korat.Cloud.Push.IAccessRequestGrainLocator, Korat.Cloud.Push.ClusterAccessRequestGrainLocator>();
 builder.Services.AddSingleton<Korat.Cloud.Push.AccessRequestNotifier>();
 
-builder.Services.AddScoped<Korat.Cloud.Web.Spaces.SpaceSlugService>();
 builder.Services.AddSingleton<Korat.Cloud.Web.Spaces.SsrfGuardedHttpClientFactory>();
 // IOutboundHttpClientFactory: seam over the SSRF-guarded factory (PointInvoker testability).
 builder.Services.AddSingleton<Korat.Domain.IOutboundHttpClientFactory>(
@@ -878,19 +485,7 @@ builder.Services.AddSingleton<Korat.Domain.IOutboundHttpClientFactory>(
 builder.Services.AddSingleton<ISsrfDnsResolver, SystemSsrfDnsResolver>();
 builder.Services.AddMemoryCache();
 
-// ── Space-MCP: endpoint, OAuth client config, DCR bounds ────────────────────
-// SpaceMcpOptions binds "Korat:Cloud:SpaceMcp:AllowedOrigins" (Origin allow-list, S3) as a plain
-// singleton record rather than a full IOptions<T> ceremony.
-builder.Services.AddSingleton(
-    builder.Configuration.GetSection("Korat:Cloud:SpaceMcp").Get<SpaceMcpOptions>()
-        ?? new SpaceMcpOptions());
-// The Streamable-HTTP responder (POST/GET/DELETE /mcp/{spaceSeg}). Scoped: it depends on the
-// same scoped SpaceSlugService/ICliTokenService per-request lifetime.
-builder.Services.AddScoped<SpaceMcpDispatcher>();
-// The pre-registered MCP OAuth client config. Same plain-singleton binding style as above.
-builder.Services.AddSingleton(
-    builder.Configuration.GetSection("Korat:Cloud:SpaceMcpOAuth").Get<SpaceMcpOAuthOptions>()
-        ?? new SpaceMcpOAuthOptions());
+// ── Space-MCP: DCR bounds ─────────────────────────────────────────────────
 // DCR bounds. Registered as a FACTORY (not an eagerly-evaluated `builder.Configuration.Get<T>()`
 // expression like the plain singletons above) so it resolves against the DI-registered
 // IConfiguration — the fully-merged configuration — rather than a snapshot of
@@ -1083,11 +678,6 @@ else
     }
 }
 
-builder.Services.AddScoped<IAuthResolver, PolymorphicAuthResolver>();
-// G3: maps identity-resolved UserId to the user's default SpaceId (design §3.3).
-builder.Services.AddScoped<SpaceResolver>();
-builder.Services.AddScoped<ICatalogSpaceReader, CatalogSpaceReader>();
-
 // SEC-MED: startup guard for CLI device-flow host-header phishing.
 // When Korat:Cli:PublicOrigin is unset in a non-Dev / non-Testing environment,
 // /api/auth/cli/device-code builds verification_uri from the client-supplied Host header.
@@ -1174,7 +764,7 @@ app.Use(async (context, next) =>
 // X-Forwarded-For / X-Forwarded-Proto before any auth or rate-limit middleware
 // inspects them. MUST run before UseRateLimiter, UseAuthentication, and any
 // middleware that reads ctx.Connection.RemoteIpAddress or ctx.Request.Scheme.
-if (trustForwardedIp)
+if (spaceWebEntry.TrustForwardedIp)
 {
     app.UseForwardedHeaders();
 }
@@ -1309,9 +899,7 @@ app.Use(async (ctx, next) =>
     }
     await next();
 });
-app.UseAuthentication();
-app.UseAntiforgery();
-app.UseRateLimiter();
+SpaceWebEntry.UseAuthorizationPipeline(app);
 app.MapGet("/", () => Results.Redirect("/app"));
 
 // Antiforgery for the SPA. GetAndStoreTokens sets the COOKIE token in __Secure-korat_xsrf
@@ -1368,13 +956,8 @@ Korat.Cloud.Web.HealthEndpoints.MapKoratHealth(app);
 // 032 C2: admin ops — envelope rewrap / crypto-shred / audit verify+query (IsAdmin-gated).
 Korat.Cloud.Web.Admin.AdminOpsEndpoints.MapAdminOpsEndpoints(app);
 app.MapPendingLinkEndpoints();
-app.MapSigninInitiationEndpoints();
+spaceWebEntry.Map(app);
 app.MapSpaceOverviewEndpoints();
-var sharingEnabled = !useInMemoryStore && OrganizationSsoProof.Configured(app.Configuration)
-    && !string.IsNullOrWhiteSpace(ssoIssuer) && !string.IsNullOrWhiteSpace(ssoClientId)
-    && !string.IsNullOrWhiteSpace(ssoClientSecret);
-if (sharingEnabled) app.MapOrganizationSharing();
-app.MapPersonalCatalog(sharingEnabled);
 app.MapMetaEndpoints();
 await app.MapVerifiedDownloadEndpointsAsync(TimeProvider.System);
 app.MapMcpServerEndpoints();
@@ -1387,10 +970,6 @@ app.MapGrantEndpoints();
 app.MapSessionEndpoints();
 app.MapCliDeviceEndpoints();
 app.MapCliTokenManagementEndpoints();
-// Space-MCP increment 1, Task 7: POST/GET/DELETE /mcp/{spaceSeg} Streamable-HTTP responder.
-// Anonymous at ASP.NET level — SpaceMcpDispatcher
-// (via SpaceMcpAuth) validates the Bearer inside the handler on every request.
-app.MapSpaceMcpEndpoints();
 // Space-MCP inc-2a (Task 2): RFC 9728 protected-resource metadata, path-scoped per Space —
 // anonymous, DB-free/anti-enumeration (see ProtectedResourceMetadataEndpoints' class doc).
 app.MapProtectedResourceMetadataEndpoints();
@@ -1398,8 +977,6 @@ app.MapProtectedResourceMetadataEndpoints();
 // per protocol; per-IP rate-limited + row-capped + body/redirect-count/name-length-capped +
 // redirect-URI-policed + korat:mcp-only.
 app.MapDcrEndpoints();
-// OpenIddict validates both GET and POST before the browser consent handler.
-app.MapKoratAuthorizeEndpoints(sharingEnabled);
 // Space-MCP inc-2a (Task 8): owner console — list/revoke OAuth consents (token death +
 // SF-6 live-session teardown + audit).
 app.MapOAuthConsentEndpoints();

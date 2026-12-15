@@ -10,6 +10,7 @@ using Korat.Cloud.Web.Auth.Security;
 using Korat.Cloud.Web.Auth.Services;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Authentication.OpenIdConnect;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http;
@@ -29,11 +30,11 @@ namespace Korat.Auth.Tests;
 internal static class OrganizationSsoHost
 {
     public const string Issuer = "https://issuer.example.test";
-    private const string ClientId = "test-browser";
+    internal const string ClientId = "test-browser";
 
-    public static WebApplicationBuilder CreateBuilder()
+    internal static WebApplicationBuilder CreateProviderBuilder(string environment = "Testing")
     {
-        var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Testing" });
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = environment });
         builder.WebHost.UseTestServer();
         builder.Logging.ClearProviders();
         builder.Configuration.Sources.Clear();
@@ -42,6 +43,29 @@ internal static class OrganizationSsoHost
             ["Organizations:Enabled"] = "true", ["Sso:Issuer"] = Issuer,
             ["Organizations:LinkedAccountsIssuer"] = Issuer,
         });
+        return builder;
+    }
+
+    internal static void UseSyntheticProvider(WebApplicationBuilder builder)
+    {
+        var idp = new TestIdentityProvider();
+        builder.Services.AddSingleton(idp);
+        builder.Services.Configure<OpenIdConnectOptions>(KoratSsoDefaults.Scheme, options =>
+        {
+            options.Configuration = new OpenIdConnectConfiguration
+            {
+                Issuer = Issuer,
+                AuthorizationEndpoint = Issuer + "/authorize",
+                TokenEndpoint = Issuer + "/token",
+                SigningKeys = { idp.Key },
+            };
+            options.BackchannelHttpHandler = idp;
+        });
+    }
+
+    public static WebApplicationBuilder CreateBuilder()
+    {
+        var builder = CreateProviderBuilder();
         var services = builder.Services;
         services.AddDataProtection().UseEphemeralDataProtectionProvider();
         services.AddSingleton(TimeProvider.System);
@@ -53,8 +77,6 @@ internal static class OrganizationSsoHost
         services.AddScoped<CanonicalSigninHandler>();
         services.AddScoped<OrganizationSsoProof>();
 
-        var idp = new TestIdentityProvider();
-        services.AddSingleton(idp);
         services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
             .AddCookie(options => options.Cookie.Name = CanonicalSigninHandler.IntermediateSessionCookieName)
             .AddOpenIdConnect(KoratSsoDefaults.Scheme, options =>
@@ -65,17 +87,10 @@ internal static class OrganizationSsoHost
                 options.CallbackPath = "/signin/korat/callback";
                 options.ResponseType = "code";
                 options.UsePkce = true;
-                options.Configuration = new OpenIdConnectConfiguration
-                {
-                    Issuer = Issuer,
-                    AuthorizationEndpoint = Issuer + "/authorize",
-                    TokenEndpoint = Issuer + "/token",
-                    SigningKeys = { idp.Key },
-                };
-                options.BackchannelHttpHandler = idp;
                 options.ClaimActions.MapJsonKey("email_verified", "email_verified");
                 options.Events.OnTokenValidated = OrganizationSsoProof.OnTokenValidatedAsync;
             });
+        UseSyntheticProvider(builder);
         return builder;
     }
 
