@@ -274,6 +274,12 @@ public sealed partial class OrganizationPublicationWebTests
     private static Task WithLocalProfileActivationAsync(
         Func<KoratDbContext, IServiceProvider, ReviewClock, MemberBindingKey, Guid, Func<Task>, Task> run,
         SessionId? expectedClosed = null) =>
+        WithLocalProfileApprovalsAsync((db, services, clock, key, profileId, withdraw, _) =>
+            run(db, services, clock, key, profileId, withdraw), expectedClosed is { } id ? [id] : []);
+
+    private static Task WithLocalProfileApprovalsAsync(
+        Func<KoratDbContext, IServiceProvider, ReviewClock, MemberBindingKey, Guid, Func<Task>,
+            Func<Task<MemberBindingKey>>, Task> run, params SessionId[] expectedClosed) =>
         WithFreshDatabaseAsync(async connection =>
         {
             var clock = new ReviewClock();
@@ -338,8 +344,16 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Equal("localProfile", original.Mode);
             Assert.Equal(request.ExecutionBinding, original.ExecutionBinding);
 
+            async Task<MemberBindingKey> Reapprove()
+            {
+                var replacement = await ApproveForActivationAsync(db, service, await Actor(owner), member,
+                    FreshActivationConsent(consent, clock), clock);
+                await CommitActivationAsync(first, member, replacement);
+                return (await ReadLiveBindingKeyAsync(db, replacement)).Key;
+            }
             await run(db, second, clock, key, profileId, () =>
-                service.DecideRequestAsync(member, command.RequestId, command.ApprovedVersion, "withdraw", default));
+                service.DecideRequestAsync(member, command.RequestId, command.ApprovedVersion, "withdraw", default),
+                Reapprove);
             await AssertNoLiveBindingCredentialsAsync(db, expectedClosed);
         });
 }

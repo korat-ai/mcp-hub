@@ -29,6 +29,8 @@ message NodeToGatewayMessage {
     E2eKeyOffer   e2e_key_offer   = 13; // agent → cloud → publisher: initiate ECDH
     E2eKeyAnswer  e2e_key_answer  = 14; // publisher → cloud → agent: respond with own pubkey + confirm
     E2eKeyConfirm e2e_key_confirm = 15;
+    // A publisher answers one offer on its authenticated stream.
+    MemberDispatchCheck member_dispatch_check = 18;
   }
 
   // Номера 9, 10, 11, 16, 17 занимала агент-платформа (publish/unpublish/sync inference
@@ -54,11 +56,46 @@ message GatewayToNodeMessage {
     E2eKeyAnswer     e2e_key_answer     = 14; // cloud → agent: forward publisher's answer
     E2eKeyConfirm    e2e_key_confirm    = 15; // cloud → publisher: forward agent's confirm
     E2eNotSupported  e2e_not_supported  = 16; // cloud → agent: publisher node lacks e2e-v1
+    // Separate oneof cases ensure that older publishers never interpret
+    // employee work as an ordinary Frame. Forward is inter-gateway only.
+    MemberForward member_forward = 17;
+    MemberDispatchOffer member_dispatch_offer = 18;
+    MemberDispatchDecision member_dispatch_decision = 19;
   }
 
   // Номера 10, 11, 12 занимала агент-платформа (publish_inference_point_ack,
   // inference_request, inference_cancel). См. пояснение выше.
   reserved 10, 11, 12;
+}
+
+// No command, arguments, employee identity or credentials on the offer.
+// The gateway holding the stream keeps the payload until the check passes.
+message MemberForward {
+  string space_id = 1;
+  string agent_connection_id = 2;
+  RelayFrame frame = 3;
+  string publisher_node_id = 4;
+}
+
+message MemberDispatchOffer {
+  string offer_id = 1;
+  string session_id = 2;
+  string mcp_server_id = 3;
+  uint64 sequence_number = 4;
+}
+
+message MemberDispatchCheck {
+  MemberDispatchOffer offer = 1;
+  string challenge = 2;
+  string profile_id = 3;
+  string definition_digest = 4;
+}
+
+message MemberDispatchDecision {
+  MemberDispatchOffer offer = 1;
+  string challenge = 2;
+  bool allowed = 3;
+  bytes payload = 4;
 }
 
 message NodeHello {

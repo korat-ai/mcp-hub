@@ -314,6 +314,17 @@ registrations. Provisioning is a trusted operator assertion. The Hub cannot
 detect an unreported change to the executable, OS identity or remote behavior.
 Keep stdio out of the catalog when these checks are unavailable.
 
+The [local publisher protocol](../architecture/member-opening.md#check-access-at-a-local-publisher)
+is an internal test path. The installation operator must bind the local
+server entry to the matching profile and service using `MemberProfileId`
+and `MemberServerId`. Each is a nonzero identifier in 32 lowercase hex
+digits. The name, profile and server each identify a single local entry.
+Use the exact reviewed command and arguments that survive tokenization and
+joining with one space. Quoted arguments and Windows command wrappers are
+unsupported. Windows requires a direct executable ending in `.exe`.
+An older publisher or a missing binding cannot receive employee input.
+This does not enable employee access or install a publisher on any machine.
+
 The migration installs [row triggers](https://www.postgresql.org/docs/16/sql-createtrigger.html)
 for account status, SSO link continuity, ownership and publisher node changes.
 A lost identity or owner makes affected decisions stale even after restoration.

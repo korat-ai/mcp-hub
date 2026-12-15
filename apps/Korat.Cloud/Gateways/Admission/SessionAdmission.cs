@@ -479,7 +479,8 @@ public sealed class SessionAdmission(
         // enforces the same limits it tells the node about.
         var advertizedPolicy = new PayloadLimitPolicy();
         routingTable.OpenSession(sessionId, principal.RequestingNodeId, effectivePublisherNodeId, serverId, server.SpaceId,
-            principal.AgentConnectionId, advertizedPolicy, isHttpCloud: isHttpCloud);
+            principal.AgentConnectionId, advertizedPolicy, isHttpCloud: isHttpCloud,
+            isMemberPublisher: memberExecution is not null && !isHttpCloud);
 
         // 031-relay-confidentiality: stamp advisory peer_supports_e2e flag on SessionOpened so the
         // agent can decide whether to attempt a handshake immediately. This is ADVISORY — the agent

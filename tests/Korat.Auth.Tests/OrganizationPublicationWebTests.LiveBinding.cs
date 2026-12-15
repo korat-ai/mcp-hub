@@ -152,19 +152,13 @@ public sealed partial class OrganizationPublicationWebTests
             ) AS versions
             """).OrderBy(value => value).ToArrayAsync();
 
-    private static async Task AssertNoLiveBindingCredentialsAsync(KoratDbContext db, SessionId? expectedClosed = null)
+    private static async Task AssertNoLiveBindingCredentialsAsync(KoratDbContext db, params SessionId[] expectedClosed)
     {
         Assert.False(await db.Set<OpenIddictEntityFrameworkCoreToken>().AnyAsync());
-        if (expectedClosed is { } id)
-        {
-            var closed = await db.Sessions.AsNoTracking().SingleAsync();
-            Assert.Equal((id.Value, SessionStatus.Closed, SessionCloseReason.Revoked),
-                (closed.Id, closed.Status, closed.CloseReason));
-        }
-        else
-        {
-            Assert.False(await db.Sessions.AnyAsync());
-        }
+        var closed = await db.Sessions.AsNoTracking().ToListAsync();
+        Assert.Equal(expectedClosed.Select(id => id.Value).Order(), closed.Select(s => s.Id).Order());
+        Assert.All(closed, s => Assert.Equal((SessionStatus.Closed, SessionCloseReason.Revoked),
+            (s.Status, s.CloseReason)));
         Assert.False(await db.AccessRequests.AnyAsync());
         Assert.False(await db.AgentClients.AnyAsync());
     }

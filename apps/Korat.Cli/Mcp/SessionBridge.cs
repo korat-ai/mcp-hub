@@ -1,15 +1,11 @@
 using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using Google.Protobuf;
+using Korat.Cli.Commands;
 using Korat.Protocol;
 using Korat.Relay.V1;
 
 namespace Korat.Cli.Mcp;
-
-/// <summary>
-/// Specifies which MCP server to spawn when a new session opens on the publisher side.
-/// </summary>
-internal sealed record McpServerSpec(string DisplayName, string LaunchCommand, string LaunchArguments);
 
 /// <summary>
 /// Lazily spawns one <see cref="McpServerProcess"/> per relay session and wires
@@ -37,7 +33,7 @@ internal sealed record McpServerSpec(string DisplayName, string LaunchCommand, s
 ///   - Outbound frames carry server-to-client direction and an incrementing sequence
 ///     per session.
 /// </summary>
-internal sealed class SessionBridge : IAsyncDisposable
+internal sealed partial class SessionBridge : IAsyncDisposable
 {
     private readonly ISessionBridgeGateway _gateway;
 
@@ -71,10 +67,15 @@ internal sealed class SessionBridge : IAsyncDisposable
 
     private volatile bool _disposed;
 
-    public SessionBridge(ISessionBridgeGateway gateway, IReadOnlyDictionary<string, McpServerSpec> routingMap)
+    public SessionBridge(ISessionBridgeGateway gateway, IReadOnlyDictionary<string, McpServerSpec> routingMap,
+        Func<McpServerSpec, IMcpServerProcess>? launch = null, TimeProvider? clock = null,
+        Func<IReadOnlyList<LocalMcpServer>>? readServers = null)
     {
         _gateway = gateway;
-        _routingMap = routingMap;
+        _routingMap = new Dictionary<string, McpServerSpec>(routingMap);
+        _launch = launch;
+        _clock = clock ?? TimeProvider.System;
+        _readServers = readServers;
     }
 
     /// <summary>
@@ -86,15 +87,24 @@ internal sealed class SessionBridge : IAsyncDisposable
     }
 
     /// <summary>Total number of live subprocess-backed sessions.</summary>
-    public int ActiveSessionCount => _sessions.Count;
+    public int ActiveSessionCount
+    {
+        get { lock (_memberGate) return _sessions.Count + _members.Values.Count(m => m.Context != null); }
+    }
 
     /// <summary>
-    /// Atomically replaces the routing map with a new snapshot. Existing sessions
-    /// (already resolved to a spec) are not affected — their cached spec remains valid.
+    /// Ordinary sessions retain their cached spec. A removed or replaced member
+    /// launch binding is terminal, including while a dispatch decision is pending.
     /// </summary>
     public void UpdateRoutingMap(IReadOnlyDictionary<string, McpServerSpec> newMap)
     {
-        _routingMap = newMap;
+        lock (_memberGate)
+        {
+            _routingMap = new Dictionary<string, McpServerSpec>(newMap);
+            foreach (var (id, member) in _members.ToArray())
+                if (!IsCurrentRoute(member.Spec))
+                    _ = EndMemberLocked(id);
+        }
     }
 
     // ── 031: E2E publisher-side handshake ────────────────────────────────────────────────────────
@@ -192,12 +202,14 @@ internal sealed class SessionBridge : IAsyncDisposable
             TaskCreationOptions.RunContinuationsAsynchronously);
 
         var pending = new E2ePendingConfirm(cipher, expectedAgentTag, confirmSignal);
-        if (!_e2eConfirmPending.TryAdd(sessionId, pending))
+        lock (_memberGate)
         {
-            Console.Error.WriteLine(
-                $"[e2e] Race on E2eKeyOffer registration for session {sessionId}.");
-            cipher.Dispose();
-            return;
+            if (_disposed || _closed.Contains(sessionId) || _members.ContainsKey(sessionId) ||
+                !_e2eConfirmPending.TryAdd(sessionId, pending))
+            {
+                cipher.Dispose();
+                return;
+            }
         }
 
         // Send the answer.
@@ -310,21 +322,23 @@ internal sealed class SessionBridge : IAsyncDisposable
     {
         if (_disposed) return;
 
-        // Resolve spec: prefer cache (subsequent frames), fall back to routing map (first frame).
-        if (!_sessionSpecs.TryGetValue(sessionId, out var spec))
+        McpServerSpec capturedSpec;
+        lock (_memberGate)
         {
-            if (string.IsNullOrEmpty(mcpServerId) || !_routingMap.TryGetValue(mcpServerId, out spec))
+            // A member session can never enter the ordinary lazy-launch path.
+            if (_closed.Contains(sessionId) || _members.ContainsKey(sessionId)) return;
+            if (!_sessionSpecs.TryGetValue(sessionId, out var spec))
             {
-                Console.Error.WriteLine(
-                    $"[bridge] session={sessionId} unknown mcp_server_id='{mcpServerId}' — dropping session.");
-                return;
+                if (string.IsNullOrEmpty(mcpServerId) || !_routingMap.TryGetValue(mcpServerId, out spec))
+                {
+                    Console.Error.WriteLine(
+                        $"[bridge] session={sessionId} unknown mcp_server_id='{mcpServerId}' — dropping session.");
+                    return;
+                }
+                _sessionSpecs[sessionId] = spec;
             }
-            // Cache the resolved spec for this session so later frames route without
-            // a routing-map lookup even if mcp_server_id is empty.
-            _sessionSpecs[sessionId] = spec;
+            capturedSpec = spec;
         }
-
-        var capturedSpec = spec;
 
         // cli-m4: validate enc/cipher BEFORE materializing the subprocess.
         // A forged/mismatched frame must NOT spawn a subprocess before being rejected.
@@ -422,7 +436,9 @@ internal sealed class SessionBridge : IAsyncDisposable
         Console.WriteLine(
             $"[bridge] spawning MCP server '{spec.DisplayName}' for session {sessionId}");
 
-        var process = new McpServerProcess(spec.LaunchCommand, spec.LaunchArguments);
+        var process = _launch is null
+            ? new McpServerProcess(spec.LaunchCommand, spec.LaunchArguments)
+            : _launch(spec);
         var ctx = new SessionContext(sessionId, process);
         ctx.PumpTask = Task.Run(() => StdoutToFramePumpAsync(ctx));
         return ctx;
@@ -478,7 +494,20 @@ internal sealed class SessionBridge : IAsyncDisposable
 
     public async Task CloseSessionAsync(string sessionId)
     {
-        _sessionSpecs.TryRemove(sessionId, out _);
+        Task? memberClose = null;
+        lock (_memberGate)
+        {
+            if (_members.ContainsKey(sessionId))
+                memberClose = EndMemberLocked(sessionId);
+            else
+                RememberClosed(sessionId);
+            _sessionSpecs.TryRemove(sessionId, out _);
+        }
+        if (memberClose is not null)
+        {
+            await memberClose;
+            return;
+        }
         // MAJOR-1: pending record holds a pre-built cipher; cancel the signal so the
         // detached HandleE2eKeyOfferAsync unblocks, and dispose the unused cipher.
         if (_e2eConfirmPending.TryRemove(sessionId, out var pending))
@@ -506,21 +535,31 @@ internal sealed class SessionBridge : IAsyncDisposable
 
     public async Task ShutdownAllAsync()
     {
+        Task[] closing;
+        lock (_memberGate)
+        {
+            foreach (var id in _members.Keys.ToArray()) _ = EndMemberLocked(id);
+            closing = _closing.ToArray();
+        }
+        await Task.WhenAll(closing);
         foreach (var key in _sessions.Keys.ToArray())
             await CloseSessionAsync(key);
     }
 
     public async ValueTask DisposeAsync()
     {
-        if (_disposed) return;
-        _disposed = true;
+        lock (_memberGate)
+        {
+            if (_disposed) return;
+            _disposed = true;
+        }
         await ShutdownAllAsync();
     }
 
-    private sealed class SessionContext(string sessionId, McpServerProcess process)
+    private sealed class SessionContext(string sessionId, IMcpServerProcess process)
     {
         public string SessionId { get; } = sessionId;
-        public McpServerProcess Process { get; } = process;
+        public IMcpServerProcess Process { get; } = process;
         public ulong NextSequence;
         public Task? PumpTask;
     }

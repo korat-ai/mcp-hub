@@ -48,6 +48,7 @@ internal sealed class ConnectionContext
     /// so we need a stable per-stream id that survives the full lifetime of the gRPC stream.
     /// </summary>
     public ConnectionId ConnectionId { get; set; }
+    public IPublisherRegistrationGrain? PublisherRegistration { get; set; }
 
     /// <summary>
     /// 022: role of this node (Agent / Publisher), parsed from Hello.NodeKind in HandleHelloAsync.
@@ -92,6 +93,12 @@ public sealed class NodeGatewayService(
     // property backed by configuration rather than a field so it is re-read per request if needed).
     private GatewayId StableGatewayId =>
         new(configuration["Korat:Cloud:GatewayId"] ?? Environment.MachineName);
+
+    internal static bool SupportsPublisherChecks(ConnectionContext conn, NodeHello hello,
+        IMemberPublisherAuthority authority) =>
+        conn.HelloReceived && conn.BearerUserId is { } user && user != Guid.Empty &&
+        conn.NodeKind == NodeKind.Publisher && hello.NodeKind == "publisher" &&
+        hello.Capabilities.Contains(MemberDispatchProtocol.Capability) && authority.PublisherChecksEnabled;
 
     /// <summary>
     /// F8: write a single AccessDenied envelope to the node stream. Centralizes the
@@ -212,7 +219,20 @@ public sealed class NodeGatewayService(
                                 // Returns the epoch that identifies THIS specific stream registration.
                                 // The epoch is used in the finally block to implement compare-and-remove
                                 // so a reconnecting node's old teardown path does not evict the new stream.
-                                streamEpoch = await routingTable.RegisterStreamAsync(conn.NodeId, responseStream, context.CancellationToken);
+                                MemberPublisherRegistration? registration = null;
+                                if (conn.PublisherRegistration is { } presence &&
+                                    repository is IMemberPublisherAuthority authority &&
+                                    SupportsPublisherChecks(conn, message.Hello, authority))
+                                {
+                                    // Heartbeats and publication replies share the same physical writer.
+                                    responseStream = new PublisherWriter(responseStream);
+                                    var connection = conn.ConnectionId;
+                                    registration = new(conn.SpaceId, authority,
+                                        id => clusterClient.GetGrain<IPublisherSessionGrain>(id),
+                                        () => presence.IsCurrentAsync(connection));
+                                }
+                                streamEpoch = await routingTable.RegisterStreamAsync(conn.NodeId, responseStream,
+                                    context.CancellationToken, registration);
                             }
                         }
                         else
@@ -222,6 +242,10 @@ public sealed class NodeGatewayService(
                             // remains false (HandleHelloAsync did not set it on the rejection path).
                             return;
                         }
+                        break;
+                    case NodeToGatewayMessage.PayloadOneofCase.MemberDispatchCheck:
+                        if (conn.NodeKind == NodeKind.Publisher)
+                            routingTable.AnswerPublisherOffer(conn.NodeId, streamEpoch, message.MemberDispatchCheck);
                         break;
                     case NodeToGatewayMessage.PayloadOneofCase.Heartbeat:
                         // ARCH-HIGH-1: bind heartbeat attribution to the Hello-authenticated
@@ -291,7 +315,10 @@ public sealed class NodeGatewayService(
                         // the session, evict the routing entry, close the SessionGrain,
                         // and forward CloseSession to the peer so it can tear down its
                         // subprocess (publisher) or terminate the agent call.
-                        await HandleCloseSessionAsync(message.CloseSession, conn, context.CancellationToken);
+                        if (conn.NodeKind == NodeKind.Publisher)
+                            routingTable.CancelPublisherOffer(conn.NodeId, message.CloseSession.SessionId, streamEpoch);
+                        await HandleCloseSessionAsync(message.CloseSession, conn, routingTable,
+                            id => clusterClient.GetGrain<ISessionGrain>(id), logger, context.CancellationToken);
                         break;
                     // 031: E2E key exchange — relay-mediated ECDH. The cloud validates that the sender
                     // is a participant of the session and forwards the message to the peer unchanged.
@@ -402,6 +429,21 @@ public sealed class NodeGatewayService(
                     // Returns true when THIS stream was the active one (epoch matched), false when
                     // a newer stream has taken over.
                     var wasActiveStream = await routingTable.UnregisterStreamAsync(conn.NodeId, streamEpoch);
+                    if (wasActiveStream && conn.PublisherRegistration is { } presence)
+                    {
+                        // A replacement can be on another gateway. A local
+                        // unregister is insufficient authority to close it.
+                        try
+                        {
+                            wasActiveStream = await presence.DisconnectIfCurrentAsync(conn.ConnectionId)
+                                .WaitAsync(TimeSpan.FromSeconds(2));
+                        }
+                        catch (Exception ex)
+                        {
+                            wasActiveStream = false;
+                            logger.LogWarning("Publisher disconnect unconfirmed errorType={Type}", ex.GetType().Name);
+                        }
+                    }
 
                     // ARCH-CRITICAL-1: evict any sessions in which this publisher node participates
                     // so SessionRoutingTable._routes does not grow monotonically. Close the
@@ -438,7 +480,7 @@ public sealed class NodeGatewayService(
                     // active registration (UnregisterStreamAsync returned true). If the node has
                     // already reconnected and issued a new epoch, the online mark set by the new
                     // Hello must not be overwritten by this old stream's teardown.
-                    if (wasActiveStream)
+                    if (wasActiveStream && conn.PublisherRegistration is null)
                     {
                         try
                         {
@@ -464,9 +506,12 @@ public sealed class NodeGatewayService(
     /// actually a participant of the session, drops the routing entry, closes the SessionGrain,
     /// and forwards CloseSession to the peer so it can tear down its side.
     /// </summary>
-    private async Task HandleCloseSessionAsync(
+    internal static async Task HandleCloseSessionAsync(
         CloseSession message,
         ConnectionContext conn,
+        SessionRoutingTable routingTable,
+        Func<string, ISessionGrain> session,
+        ILogger<NodeGatewayService> logger,
         CancellationToken cancellationToken)
     {
         if (string.IsNullOrEmpty(message.SessionId))
@@ -504,14 +549,22 @@ public sealed class NodeGatewayService(
             var peer = agent == conn.NodeId ? publisher : agent;
             try
             {
-                await routingTable.SendToNodeAsync(peer, new GatewayToNodeMessage
+                // The Space aggregator listens on its connection, never on the
+                // shared sentinel node. A local refusal can follow an allowed
+                // handoff, while the original request is still awaiting a reply.
+                var memberClose = participants.IsMemberPublisher && publisher == conn.NodeId;
+                var notice = new GatewayToNodeMessage
                 {
                     CloseSession = new CloseSession
                     {
                         SessionId = message.SessionId,
-                        Reason = message.Reason
+                        Reason = memberClose ? "member-closed" : message.Reason
                     }
-                }, cancellationToken);
+                };
+                if (memberClose)
+                    await routingTable.SendToConnectionAsync(participants.AgentConnectionId, notice, cancellationToken);
+                else
+                    await routingTable.SendToNodeAsync(peer, notice, cancellationToken);
             }
             catch (Exception ex)
             {
@@ -524,8 +577,7 @@ public sealed class NodeGatewayService(
         try
         {
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-            await clusterClient.GetGrain<ISessionGrain>(sessionId.Value)
-                .CloseAsync(SessionCloseReason.Completed)
+            await session(sessionId.Value).CloseAsync(SessionCloseReason.Completed)
                 .WaitAsync(cts.Token);
         }
         catch (Exception ex)
@@ -654,12 +706,19 @@ public sealed class NodeGatewayService(
         // B3-review (low): the four fields are client-controlled and refreshed on every hello —
         // truncate to the varchar(256) DB cap so a hostile/buggy CLI can't persist multi-megabyte
         // strings (bounded otherwise only by the gRPC max message size).
-        var node = await nodeGrain.ConnectAsync(
-            conn.SpaceId, hello.DisplayName, gatewayId, nodeKind, capabilities,
-            hostname: NormalizeHostMetadata(hello.Hostname),
-            os: NormalizeHostMetadata(hello.Os),
-            arch: NormalizeHostMetadata(hello.Arch),
-            cliVersion: NormalizeHostMetadata(hello.CliVersion));
+        var host = NormalizeHostMetadata(hello.Hostname);
+        var os = NormalizeHostMetadata(hello.Os);
+        var arch = NormalizeHostMetadata(hello.Arch);
+        var version = NormalizeHostMetadata(hello.CliVersion);
+        // Every publisher replaces the prior registration, including
+        // legacy clients which cannot accept employee work.
+        if (nodeKind == NodeKind.Publisher && repository is IMemberPublisherAuthority { PublisherChecksEnabled: true })
+            conn.PublisherRegistration = clusterClient.GetGrain<IPublisherRegistrationGrain>(hello.NodeId);
+        var node = conn.PublisherRegistration is { } presence
+            ? await presence.ConnectPublisherAsync(conn.ConnectionId, conn.SpaceId, hello.DisplayName,
+                gatewayId, capabilities, host, os, arch, version)
+            : await nodeGrain.ConnectAsync(conn.SpaceId, hello.DisplayName, gatewayId, nodeKind,
+                capabilities, host, os, arch, version);
         // Use conn.SpaceId (authoritative) rather than hello.SpaceId: for Bearer callers
         // hello.SpaceId may be empty, and conn.SpaceId was resolved server-side above.
         var spaceGrain = clusterClient.GetGrain<ISpaceGrain>(conn.SpaceId.Value);
@@ -715,8 +774,12 @@ public sealed class NodeGatewayService(
         }
 
         // G2: use stable gateway id for heartbeat attribution as well.
-        var nodeGrain = clusterClient.GetGrain<INodeGrain>(attributedNodeId);
-        await nodeGrain.HeartbeatAsync(StableGatewayId);
+        if (conn.PublisherRegistration is { } presence)
+        {
+            if (!await presence.HeartbeatIfCurrentAsync(conn.ConnectionId, StableGatewayId))
+                throw new RpcException(new Status(StatusCode.FailedPrecondition, "Publisher registration changed."));
+        }
+        else await clusterClient.GetGrain<INodeGrain>(attributedNodeId).HeartbeatAsync(StableGatewayId);
         await responseStream.WriteAsync(new GatewayToNodeMessage
         {
             HeartbeatAck = new HeartbeatAck

@@ -108,9 +108,9 @@ employee receipts.
 
 A receipt records a local decision only. The runner still has to consume
 the attempt list and obtain durable evidence for each receiver. A process
-can stop after commit before the caller sends close. A frame already on its
-way to a local publisher still needs an independent check at execution.
-The HTTP boundary is described below. A sealed row, an empty registry, a transport cancellation
+can stop after commit before the caller sends close. A request can already be
+in flight to an HTTP endpoint or local publisher. Both handoffs are described
+below. A sealed row, an empty registry, a transport cancellation
 and a lost response are all insufficient to set `InvalidationCompletedAt`.
 Test peer shutdown or enforced expiry across real failover before enabling
 this path. Keep the existing owner path independent.
@@ -188,6 +188,61 @@ atomically with the remote request. Connection-pool waits and packets already
 handed to the transport are outside this check. [Cancellation is cooperative](https://learn.microsoft.com/dotnet/orleans/grains/cancellation-tokens#behavioral-notes-and-limitations).
 An open SSE stream needs separate delivery checks and termination or enforced
 expiry. A denied retry cannot establish remote shutdown or complete invalidation.
-Local publisher startup, cross-host recovery, durable close evidence and real
-client verification remain separate acceptance work. Employee ingress stays
-disabled.
+Cross-host recovery, durable close evidence and real client verification
+remain separate acceptance work. Employee ingress stays disabled.
+
+## Check access at a local publisher
+
+A grant lets an employee use one reviewed service on one verified machine.
+An operator binds the [local profile](../operations/reviewed-services.md#source-identity)
+to the catalog entry. The employee's agent supplies neither a command nor
+a profile. The normal owner path still supports existing publishers.
+
+1. The [gateway](../../apps/Korat.Cloud/Gateways/NodeGatewayService.cs)
+   accepts this protocol only on an authenticated publisher connection with
+   `member-dispatch-v1` and an installed policy. A reconnect replaces the
+   node's active registration. Old heartbeats and disconnects cannot renew
+   or remove the replacement when both gateways use this policy. The
+   registration is volatile. Reactivating the node requires a new hello,
+   even if the stored capabilities match.
+2. The sender waits for the previous handoff on this session, rereads
+   authority and assigns the sequence. A remote gateway receives employee
+   work on a separate broker subject. Both paths require a current connection
+   and a [single claim](../../src/Korat.Grains/SessionGrain.cs) in sequence
+   on the same stream. A lost reply consumes that claim. The first offer
+   identifies the attempt and contains no request bytes.
+3. The [publisher](../../apps/Korat.Cli/Mcp/SessionBridge.MemberDispatch.cs)
+   matches its local definition and sends a fresh challenge, profile ID and
+   definition digest. The [database check](../../src/Korat.Persistence/EfMetadataRepository.PublisherDispatch.cs)
+   matches the original unsealed receipt, session, grant, service revision,
+   execution profile revision, identities, assignments and remaining lifetime.
+   It repeats the eligibility query after commit. The gateway rechecks the
+   connection, [serializes writes](https://learn.microsoft.com/aspnet/core/grpc/services?view=aspnetcore-10.0#multi-threading-with-grpc-streaming-methods)
+   and retries the read once on writer contention. Only an allowed decision
+   carries bytes. A broker publish alone cannot confirm receipt or execution.
+4. Both command modes match the pending challenge once. They reread the
+   local configuration before launch and before writing each input. A
+   monotonic clock and wall clock limit the round trip to five seconds
+   from the publisher challenge. Expiry, withdrawal observed during the
+   checks or an uncertain write ends the attempt. No legacy retry follows.
+   The host drains the member process's diagnostics without printing them.
+   If the profile disappears after approval the publisher sends a close.
+   The gateway forwards this notice to the requesting Space connection.
+   Notification is best effort, so it cannot serve as proof of shutdown.
+
+The [database cases](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ServicePublisherDispatch.cs)
+use temporary PostgreSQL. The [contract cases](../../tests/Korat.Cloud.ContractTests/MemberPublisherContractTests.cs)
+serialize the messages and use the real command handlers with a recording
+process. The [local cases](../../tests/Korat.Cli.Tests/MemberPublisherDispatchTests.cs)
+exercise deadlines, configuration changes and delayed decisions.
+[Registration tests](../../tests/Korat.Cloud.ContractTests/PublisherRegistrationTests.cs)
+use distinct [Orleans references](https://learn.microsoft.com/dotnet/orleans/grains/grain-references)
+in a test cluster with in-memory metadata.
+
+The last read and the OS call cannot be atomic. A request already handed
+to the transport or process may finish after withdrawal. These checks do
+not establish executable identity, actual process termination, delivery
+over a live broker or gRPC connection, or a result in Codex. The signed
+Hub image does not distribute a new CLI. Keep the employee entry point
+disabled pending those trials, a uniform gateway rollout, cross-host
+recovery, response checks and durable evidence of shutdown or enforced expiry.

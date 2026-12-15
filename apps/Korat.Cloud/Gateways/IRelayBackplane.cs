@@ -3,6 +3,14 @@ using Korat.Domain;
 
 namespace Korat.Cloud.Gateways;
 
+// Older gateways forward unknown protobuf fields. Keep employee work off
+// their generic node inbox entirely, even during a rolling upgrade.
+internal interface IMemberBackplane
+{
+    Task<IAsyncDisposable> SubscribeMemberAsync(NodeId publisher,
+        Func<MemberForward, CancellationToken, Task> receive, CancellationToken ct);
+}
+
 /// <summary>
 /// 009-nats-relay-backplane: cross-machine transport for relay messages. Lets a frame
 /// reach a node connected to a DIFFERENT machine. The in-process fast path

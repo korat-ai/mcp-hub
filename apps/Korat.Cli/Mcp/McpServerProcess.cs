@@ -3,6 +3,18 @@ using System.Threading.Channels;
 
 namespace Korat.Cli.Mcp;
 
+internal interface IMcpServerProcess : IAsyncDisposable
+{
+    ChannelReader<byte[]> StdoutChunks { get; }
+    Task WriteStdinAsync(ReadOnlyMemory<byte> bytes, CancellationToken cancellationToken);
+
+    Task WriteCheckedAsync(ReadOnlyMemory<byte> bytes, CancellationToken ct, Action beforeWrite)
+    {
+        beforeWrite();
+        return WriteStdinAsync(bytes, ct);
+    }
+}
+
 /// <summary>
 /// One MCP-server subprocess plus two byte-pumps:
 ///   stdin  ← <see cref="WriteStdinAsync"/> (frames arriving from the agent)
@@ -11,7 +23,7 @@ namespace Korat.Cli.Mcp;
 /// Lifetime is tied to a single relay session. <see cref="ShutdownAsync"/> closes stdin
 /// to signal end-of-input, waits briefly, then kills the process if it has not exited.
 /// </summary>
-internal sealed class McpServerProcess : IAsyncDisposable
+internal sealed class McpServerProcess : IMcpServerProcess
 {
     private readonly Process _process;
     private readonly Channel<byte[]> _stdoutChannel =
@@ -25,7 +37,7 @@ internal sealed class McpServerProcess : IAsyncDisposable
     /// stdin/stdout pipes are open — there is no readiness handshake (we don't speak
     /// MCP framing yet).
     /// </summary>
-    public McpServerProcess(string launchCommand, string launchArguments)
+    public McpServerProcess(string launchCommand, string launchArguments, Action? beforeStart = null)
     {
         if (string.IsNullOrWhiteSpace(launchCommand))
             throw new ArgumentException("launchCommand must not be empty.", nameof(launchCommand));
@@ -142,27 +154,38 @@ internal sealed class McpServerProcess : IAsyncDisposable
         }
 
         _process = new Process { StartInfo = psi };
-        if (!_process.Start())
-            throw new InvalidOperationException($"Failed to start subprocess: {launchCommand} {launchArguments}");
+        try
+        {
+            beforeStart?.Invoke();
+            if (!_process.Start())
+                throw new InvalidOperationException("Failed to start MCP subprocess.");
+        }
+        catch
+        {
+            _process.Dispose();
+            _pumpCts.Dispose();
+            throw;
+        }
 
         _stdoutPumpTask = Task.Run(StdoutPumpAsync);
 
-        // Surface stderr to the host's stderr so the operator can see what their MCP
-        // server is logging — but never the payload (stdout). MCP servers commonly
-        // emit diagnostics on stderr.
+        // Only the ordinary owner path writes diagnostics to the operator's console.
+        // A member's server may echo employee input on stderr, including partial lines.
         _ = Task.Run(async () =>
         {
-            try
-            {
-                var stderr = _process.StandardError;
-                string? line;
-                while ((line = await stderr.ReadLineAsync()) is not null)
-                {
-                    Console.Error.WriteLine($"[mcp] {line}");
-                }
-            }
+            try { await DrainDiagnosticsAsync(_process.StandardError, Console.Error, member: beforeStart is not null); }
             catch { /* best-effort */ }
         });
+    }
+
+    internal static async Task DrainDiagnosticsAsync(StreamReader input, TextWriter output, bool member)
+    {
+        if (member)
+        {
+            await input.BaseStream.CopyToAsync(Stream.Null);
+            return;
+        }
+        while (await input.ReadLineAsync() is { } line) output.WriteLine($"[mcp] {line}");
     }
 
     /// <summary>
@@ -210,12 +233,16 @@ internal sealed class McpServerProcess : IAsyncDisposable
     public ChannelReader<byte[]> StdoutChunks => _stdoutChannel.Reader;
 
     /// <summary>Writes <paramref name="bytes"/> to the subprocess's stdin and flushes.</summary>
-    public async Task WriteStdinAsync(ReadOnlyMemory<byte> bytes, CancellationToken cancellationToken)
+    public Task WriteStdinAsync(ReadOnlyMemory<byte> bytes, CancellationToken cancellationToken)
+        => WriteCheckedAsync(bytes, cancellationToken, static () => { });
+
+    public async Task WriteCheckedAsync(ReadOnlyMemory<byte> bytes, CancellationToken cancellationToken, Action beforeWrite)
     {
         if (_disposed || _process.HasExited)
             throw new InvalidOperationException("MCP server subprocess has exited.");
 
         var stdin = _process.StandardInput.BaseStream;
+        beforeWrite();
         await stdin.WriteAsync(bytes, cancellationToken);
         await stdin.FlushAsync(cancellationToken);
     }

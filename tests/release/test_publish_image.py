@@ -88,6 +88,8 @@ class ProductSuiteTests(unittest.TestCase):
         main(self.results, auth_postgres_bin=self.pg_bin)
         self.assertEqual(self.events, [
             "initdb", "pg_isready", AUTH_PROJECT, "stop postgres", f"check {AUTH_PROJECT}",
+            "Korat.Cli.Tests", "check Korat.Cli.Tests",
+            "Korat.Protocol.Tests", "check Korat.Protocol.Tests",
             "Korat.Cloud.ContractTests", "check Korat.Cloud.ContractTests",
             "Korat.Persistence.Tests", "check Korat.Persistence.Tests",
         ])
@@ -295,6 +297,12 @@ esac""")
         self.assertEqual(product["timeout-minutes"], 50)
         backend = next(s["run"] for s in product["steps"] if s["name"] == "Test sharing, catalog and persistence")
         self.assertIn("--auth-postgres-bin /usr/lib/postgresql/16/bin", backend)
+        self.assertIn("MemberPublisherDispatchTests", SUITES["Korat.Cli.Tests"])
+        self.assertIn("SessionBridgeRoutingTests", SUITES["Korat.Cli.Tests"])
+        self.assertIn("RelayFrameLegacyCompatTests", SUITES["Korat.Protocol.Tests"])
+        self.assertIn("MemberPublisherContractTests", SUITES["Korat.Cloud.ContractTests"])
+        self.assertIn("PublisherRegistrationTests", SUITES["Korat.Cloud.ContractTests"])
+        self.assertIn("SessionRoutingTableTests", SUITES[AUTH_PROJECT])
 
     def test_required_product_results(self):
         report = self.root / "suite.trx"
