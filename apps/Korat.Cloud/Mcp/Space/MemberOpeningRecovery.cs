@@ -4,11 +4,12 @@ using Korat.Domain;
 using Korat.Domain.Auth;
 using Korat.Persistence;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 
 namespace Korat.Cloud.Mcp.Space;
 
-// Evidence for a future conditional shutdown. Reading a reservation can
-// neither authorize a dispatch nor establish what the peer has received.
+// A reservation can identify the original attempted open. It cannot
+// authorize dispatch or establish what the peer has received.
 internal sealed class MemberOpeningRecovery(IDbContextFactory<KoratDbContext> databases)
 {
     private const int Limit = 64;
@@ -26,14 +27,55 @@ internal sealed class MemberOpeningRecovery(IDbContextFactory<KoratDbContext> da
     internal sealed record Item(string Handle, MemberServicePin Pin, ConsumerId Consumer,
         Guid ActivationVersion, MemberBackendIntent? Backend)
     {
+        internal string Checkpoint => Handle + Backend?.SessionId;
         public override string ToString() => nameof(Item);
     }
 
-    internal sealed record Page(IReadOnlyList<Item> Items, Cursor? Next);
+    internal sealed record Page(IReadOnlyList<Item> Items, Cursor? Next)
+    {
+        internal int Skipped { get; init; }
+        internal int Sealed { get; init; }
+        internal string? Checkpoint => Next is Position p ? p.Handle + p.SessionId : null;
+    }
 
     // null is unresolved, distinct from a verified withdrawal with no opens.
-    internal async Task<Page?> ReadAsync(Guid organizationId, Guid activationId, string grantId,
-        Cursor? cursor = null, CancellationToken ct = default)
+    internal Task<Page?> ReadAsync(Guid organizationId, Guid activationId, string grantId,
+        Cursor? cursor = null, CancellationToken ct = default) =>
+        ScanAsync(organizationId, activationId, grantId, cursor, Limit, seal: false, ct);
+
+    // Only the durable worker resumes a database position. Both components
+    // have fixed lengths and alphabets enforced by the intent tables.
+    internal async Task<Page?> SealMissingAsync(MemberInvalidationProgress item, string grantId,
+        int limit, CancellationToken ct)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(limit, Limit);
+        if (item.BackendThrough != null || item.BackendAfter is not { } key) return null;
+        Position? after = null;
+        if (key.Length != 0)
+        {
+            if (key.Length is not (32 or 64) ||
+                key.AsSpan(0, 32).ContainsAnyExcept("0123456789ABCDEF") ||
+                key.AsSpan(32).ContainsAnyExcept("0123456789abcdef")) return null;
+            after = new(item.OrganizationId, item.ActivationId, grantId, key[..32],
+                key.Length == 64 ? key[32..] : null);
+        }
+        try
+        {
+            return await ScanAsync(item.OrganizationId, item.ActivationId, grantId, after, limit, seal: true, ct);
+        }
+        catch (PostgresException ex) when (ex.SqlState is PostgresErrorCodes.SerializationFailure
+            or PostgresErrorCodes.DeadlockDetected)
+        {
+            // A competing admission or close committed outside this snapshot.
+            // Revisit the session scan with a fresh view of the winning row.
+            ct.ThrowIfCancellationRequested();
+            return null;
+        }
+    }
+
+    private async Task<Page?> ScanAsync(Guid organizationId, Guid activationId, string grantId,
+        Cursor? cursor, int limit, bool seal, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         var after = cursor as Position;
@@ -104,27 +146,48 @@ internal sealed class MemberOpeningRecovery(IDbContextFactory<KoratDbContext> da
                               (h.Handle != previous || b != null)
                           orderby h.Handle, b.SessionId
                           select new { Handle = h, Backend = b })
-            .AsNoTracking().Take(Limit + 1).ToArrayAsync(ct);
-        await tx.CommitAsync(ct);
+            .AsNoTracking().Take(limit + 1).ToArrayAsync(ct);
 
-        var items = new List<Item>(Limit);
-        foreach (var row in rows.Take(Limit))
+        var items = new List<Item>(limit);
+        foreach (var row in rows.Take(limit))
         {
             var h = row.Handle;
-            if (h.ConsumerId != target.ConsumerId ||
+            var pin = OriginalPin(activation, request, client, target.ApprovedAt, h.ActivationVersion);
+            if (pin.Stamp != h.Stamp || h.ConsumerId != target.ConsumerId ||
                 row.Backend is { } b && (b.ExecutionBinding != request.ExecutionBinding ||
                     b.DefinitionDigest != request.DefinitionDigest || b.CreatedAt < h.CreatedAt ||
                     b.Transport != transport || b.PublisherNodeId != (target.PublisherNode ?? "")))
-                return null;
-
-            var pin = OriginalPin(activation, request, client, target.ApprovedAt, h.ActivationVersion);
-            if (pin.Stamp != h.Stamp) return null;
+            {
+                if (!seal) return null;
+                // Keep the bad entry pending without stranding later peers.
+                continue;
+            }
             items.Add(new(h.Handle, pin, client.Consumer, h.ActivationVersion, row.Backend));
         }
-        var next = rows.Length > Limit
-            ? new Position(organizationId, activationId, grantId, items[^1].Handle, items[^1].Backend?.SessionId)
+        var next = rows.Length > limit
+            ? new Position(organizationId, activationId, grantId, rows[limit - 1].Handle.Handle,
+                rows[limit - 1].Backend?.SessionId)
             : null;
-        return new(items, next);
+        var sealedCount = seal ? await SealUnopenedAsync(db, items, ct) : 0;
+        await tx.CommitAsync(ct);
+        return new(items, next) { Skipped = Math.Min(rows.Length, limit) - items.Count, Sealed = sealedCount };
+    }
+
+    // Only verified children from this repeatable-read snapshot are eligible.
+    // Admission commits a receipt and session together. Never update a receipt
+    // it won, or turn an active row terminal ahead of transport cleanup.
+    private static async Task<int> SealUnopenedAsync(KoratDbContext db, List<Item> items, CancellationToken ct)
+    {
+        var ids = items.Where(i => i.Backend != null).Select(i => i.Backend!.SessionId).ToArray();
+        if (ids.Length == 0) return 0;
+        await db.Database.ExecuteSqlAsync($"""
+            INSERT INTO "MemberSessionReceipts" ("SessionId", "Sealed")
+            SELECT b."SessionId", TRUE FROM "MemberBackendIntents" b
+            WHERE b."SessionId" = ANY ({ids})
+              AND NOT EXISTS (SELECT 1 FROM "Sessions" s WHERE s."Id" = b."SessionId")
+            ON CONFLICT ("SessionId") DO NOTHING
+            """, ct);
+        return await db.Set<MemberSessionReceipt>().CountAsync(r => ids.Contains(r.SessionId) && r.Sealed, ct);
     }
 
     // Retirement rotates the activation version. Recreate the opening stamp
