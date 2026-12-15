@@ -227,16 +227,26 @@ public sealed partial class MemberCatalogTests
     // The registration callback can observe a production reservation implementation from a separate connection.
     internal static SpaceMcpAggregatorGrain OpeningFixture(
         IMemberServicePolicy policy, string handle, SessionRoutingTable routingTable, Func<string, Task> register,
-        ISessionAdmission? admission = null)
+        ISessionAdmission? admission = null, Func<string, Task>? unregister = null)
     {
         var registry = OpeningStub<ISpaceMcpConsumerSessionsGrain>((method, args) => method.Name switch
         {
             nameof(ISpaceMcpConsumerSessionsGrain.RegisterAsync) => register(Assert.IsType<string>(args![0])),
-            nameof(ISpaceMcpConsumerSessionsGrain.UnregisterAsync) => Task.CompletedTask,
+            nameof(ISpaceMcpConsumerSessionsGrain.UnregisterAsync) =>
+                unregister?.Invoke(Assert.IsType<string>(args![0])) ?? Task.CompletedTask,
             _ => throw new NotSupportedException(method.Name),
         });
-        var factory = OpeningStub<IGrainFactory>((method, _) =>
-            method.Name == nameof(IGrainFactory.GetGrain) ? registry : throw new NotSupportedException(method.Name));
+        SpaceMcpAggregatorGrain? grain = null;
+        var factory = OpeningStub<IGrainFactory>((method, args) =>
+        {
+            if (method.Name != nameof(IGrainFactory.GetGrain)) throw new NotSupportedException(method.Name);
+            if (method.GetGenericArguments().SingleOrDefault() == typeof(ISpaceMcpAggregatorGrain))
+            {
+                Assert.Equal(handle, Assert.IsType<string>(args![0]));
+                return grain;
+            }
+            return registry;
+        });
         var timer = OpeningStub<IGrainTimer>((method, _) =>
             method.Name == nameof(IDisposable.Dispose) ? null : throw new NotSupportedException(method.Name));
         var timers = OpeningStub<ITimerRegistry>((method, _) =>
@@ -254,24 +264,29 @@ public sealed partial class MemberCatalogTests
         admission ??= OpeningStub<ISessionAdmission>((method, _) => method.Name == nameof(ISessionAdmission.AdmitAsync)
             ? Task.FromResult<AdmissionResult>(new AdmissionResult.Denied("synthetic-test"))
             : throw new NotSupportedException(method.Name));
-        var grain = new SpaceMcpAggregatorGrain(admission, routingTable, null!, null!, factory, null!,
+        grain = new SpaceMcpAggregatorGrain(admission, routingTable, null!, null!, factory, null!,
             NullLogger<SpaceMcpAggregatorGrain>.Instance, policy);
         SetOpeningGrainContext(grain, context);
         OpeningRuntime(grain) = runtime;
         return grain;
     }
 
-    private static SessionRoutingTable OpeningRoutingTable(Action<ConnectionId>? subscribed = null)
+    private static SessionRoutingTable OpeningRoutingTable(Action<ConnectionId>? subscribed = null,
+        Func<Func<GatewayToNodeMessage, CancellationToken, Task>, Task<IAsyncDisposable>>? subscribe = null)
     {
         var inner = new NullRelayBackplane();
         var backplane = OpeningStub<IRelayBackplane>((method, args) =>
         {
-            Assert.Equal(nameof(IRelayBackplane.SubscribeConnectionAsync), method.Name);
             var connection = Assert.IsType<ConnectionId>(args![0]);
+            if (method.Name == nameof(IRelayBackplane.PublishToConnectionAsync))
+                return inner.PublishToConnectionAsync(connection, Assert.IsType<GatewayToNodeMessage>(args[1]),
+                    Assert.IsType<CancellationToken>(args[2]));
+
+            Assert.Equal(nameof(IRelayBackplane.SubscribeConnectionAsync), method.Name);
             subscribed?.Invoke(connection);
-            return inner.SubscribeConnectionAsync(connection,
-                Assert.IsType<Func<GatewayToNodeMessage, CancellationToken, Task>>(args[1]),
-                Assert.IsType<CancellationToken>(args[2]));
+            var callback = Assert.IsType<Func<GatewayToNodeMessage, CancellationToken, Task>>(args[1]);
+            return subscribe?.Invoke(callback) ??
+                inner.SubscribeConnectionAsync(connection, callback, Assert.IsType<CancellationToken>(args[2]));
         });
         return new SessionRoutingTable(backplane, null!, null!, null!, null!, NullLogger<SessionRoutingTable>.Instance);
     }

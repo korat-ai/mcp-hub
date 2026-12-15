@@ -243,51 +243,29 @@ public sealed partial class MemberCatalogTests
         Assert.Empty(Pending(backend));
     }
 
-    [Theory]
-    [InlineData(false, false)]
-    [InlineData(true, false)]
-    [InlineData(true, true)]
-    public async Task FailedMemberRegistrationCleansPartialEffectsEvenBeforeInitialization(bool delivery, bool invalidateDuringWait)
+    [Fact]
+    public async Task FailedMemberConsumerRegistrationCleansPartialEffectsEvenBeforeInitialization()
     {
         var target = Target("service", "Runbooks");
         var pin = Pin(target);
         var grain = Grain(pin, new Policy(pin, target));
         Initialized(grain) = false;
-        bool indexed = false, installed = false;
+        var indexed = false;
         Task RemoveIndex() { indexed = false; return Task.CompletedTask; }
-        Task RemoveDelivery() { installed = false; return Task.CompletedTask; }
         Task RegisterIndex()
         {
             indexed = true;
-            return delivery ? Task.CompletedTask : Task.FromException(new InvalidOperationException("lost reply"));
+            return Task.FromException(new InvalidOperationException("lost reply"));
         }
-        if (delivery)
-        {
-            await RegisterPart(grain, pin, false, RegisterIndex, RemoveIndex);
-            Assert.True(indexed);
-            Task Install()
-            {
-                if (invalidateDuringWait) Invalidate(grain);
-                installed = true;
-                return invalidateDuringWait ? Task.CompletedTask : Task.FromException(new InvalidOperationException("subscription failed"));
-            }
-            await Assert.ThrowsAsync<InvalidOperationException>(() => RegisterPart(grain, pin, true, Install, RemoveDelivery));
-        }
-        else
-        {
-            await Assert.ThrowsAsync<InvalidOperationException>(() => RegisterPart(grain, pin, false, RegisterIndex, RemoveIndex));
-        }
+        await Assert.ThrowsAsync<InvalidOperationException>(() => RegisterConsumer(grain, pin, RegisterIndex, RemoveIndex));
         Assert.False(indexed);
-        Assert.False(installed);
         Assert.Null(await grain.GetBindingAsync());
-        await Assert.ThrowsAsync<InvalidOperationException>(() => RegisterPart(grain, pin, false, RegisterIndex, RemoveIndex));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => RegisterConsumer(grain, pin, RegisterIndex, RemoveIndex));
         Assert.False(indexed);
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task CancelledRegistrationCompensatesAnEntryInstalledAfterCancellation(bool delivery)
+    [Fact]
+    public async Task CancelledConsumerRegistrationCompensatesAnEntryInstalledAfterCancellation()
     {
         var target = Target("service", "Runbooks");
         var pin = Pin(target);
@@ -298,12 +276,8 @@ public sealed partial class MemberCatalogTests
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var registered = false;
-        var consumer = false;
-        if (delivery)
-            await RegisterPart(grain, pin, false, () => { consumer = true; return Task.CompletedTask; },
-                () => { consumer = false; return Task.CompletedTask; });
         var checks = policy.Calls.Count;
-        var registration = RegisterPart(grain, pin, delivery, async () =>
+        var registration = RegisterConsumer(grain, pin, async () =>
         {
             entered.SetResult();
             await release.Task.WaitAsync(TestTimeout);
@@ -314,14 +288,13 @@ public sealed partial class MemberCatalogTests
         Assert.False(registration.IsCompleted);
         release.SetResult();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => registration.WaitAsync(TestTimeout));
-        Assert.False(consumer);
         Assert.False(registered);
         Assert.Null(await grain.GetBindingAsync());
         Assert.Equal(checks, policy.Calls.Count);
     }
 
-    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "RegisterMemberPartAsync")]
-    private static extern Task RegisterPart(SpaceMcpAggregatorGrain grain, MemberServicePin pin, bool delivery,
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "RegisterMemberConsumerAsync")]
+    private static extern Task RegisterConsumer(SpaceMcpAggregatorGrain grain, MemberServicePin pin,
         Func<Task> register, Func<Task> undo, CancellationToken ct = default);
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "InvalidateMemberLocal")]
     private static extern void Invalidate(SpaceMcpAggregatorGrain grain);

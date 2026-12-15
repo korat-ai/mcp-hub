@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using Korat.Cloud.Gateways;
 using Korat.Domain;
 using Korat.Domain.Auth;
 using Korat.Mcp;
@@ -12,7 +13,12 @@ public sealed partial class SpaceMcpAggregatorGrain
     // another approval is issued. The client must initialize a fresh session with its new pin.
     private bool _memberInvalidated;
     private Func<Task>? _memberDropConsumer;
-    private Func<Task>? _memberDropDelivery;
+    // Keep the exact registration even after Close. Its Cleanup can wait for OnDeliveryAsync
+    // itself, so only observers outside the grain callback should ever await it.
+    private SessionRoutingTable.AgentStreamRegistration? _memberDelivery;
+
+    private bool HasActiveMemberDelivery(MemberServicePin pin) =>
+        !_tornDown && !_memberInvalidated && Member == pin && _memberDelivery is { IsActive: true };
 
     private async Task<MemberServiceTarget?> ResolveMemberTargetAsync(string serverId, CancellationToken ct)
     {
@@ -32,6 +38,8 @@ public sealed partial class SpaceMcpAggregatorGrain
             // Do not expose policy exceptions or fall back to legacy/owner grants.
         }
         if (ct.IsCancellationRequested || _tornDown || _memberInvalidated || Member != pin
+            // Initial authorization and registry setup precede delivery registration.
+            || _memberDelivery is { IsActive: false }
             || target is null || target.Server.Id.Value != pin.ServerId || target.Server.SpaceId != _spaceId
             || target.Server.Status != McpServerStatus.Published
             || target.Grant.Id.Value != pin.GrantId || target.Grant.SpaceId != _spaceId
@@ -48,6 +56,7 @@ public sealed partial class SpaceMcpAggregatorGrain
     private void InvalidateMemberLocal()
     {
         _memberInvalidated = true;
+        _memberDelivery?.Close();
         _reconcileTimer?.Dispose();
         _reconcileTimer = null;
         _cursorBump.TrySetResult();
@@ -68,7 +77,7 @@ public sealed partial class SpaceMcpAggregatorGrain
         _dirtyCatalogs.Clear();
         foreach (var backend in backends)
             _ = TerminateBackendBestEffortAsync(backend, SessionCloseReason.Revoked);
-        _ = CleanupMemberRegistrationAsync();
+        _ = CleanupMemberConsumerAsync();
     }
 
     private async Task ReserveMemberHandleAsync(MemberServicePin pin, string handle, CancellationToken ct)
@@ -94,20 +103,15 @@ public sealed partial class SpaceMcpAggregatorGrain
     }
 
     // Capture the exact compensating action even if registration partially succeeds
-    // and then throws. Re-arm after an interleaved invalidation: a subscription may
-    // have finished installing after the first unregister already ran.
-    private async Task RegisterMemberPartAsync(MemberServicePin pin, bool delivery, Func<Task> register, Func<Task> undo,
+    // and then throws. Re-arm after an interleaved invalidation: the consumer index
+    // entry may have been added after the first unregister already ran.
+    private async Task RegisterMemberConsumerAsync(MemberServicePin pin, Func<Task> register, Func<Task> undo,
         CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         if (_tornDown || _memberInvalidated || Member != pin)
             throw new InvalidOperationException("Session has ended.");
-        void Track()
-        {
-            if (delivery) _memberDropDelivery = undo;
-            else _memberDropConsumer = undo;
-        }
-        Track();
+        _memberDropConsumer = undo;
         try
         {
             // Observe the actual completion before compensating. WaitAsync alone
@@ -119,7 +123,7 @@ public sealed partial class SpaceMcpAggregatorGrain
         }
         catch
         {
-            Track();
+            _memberDropConsumer = undo;
             InvalidateMemberLocal();
             throw;
         }
@@ -127,17 +131,10 @@ public sealed partial class SpaceMcpAggregatorGrain
             throw new InvalidOperationException("Session has ended.");
     }
 
-    private async Task CleanupMemberRegistrationAsync()
+    private async Task CleanupMemberConsumerAsync()
     {
-        var delivery = _memberDropDelivery;
         var consumer = _memberDropConsumer;
-        _memberDropDelivery = null;
         _memberDropConsumer = null;
-        if (delivery is not null)
-        {
-            try { await delivery(); }
-            catch (Exception) { logger.LogWarning("Space-MCP: member delivery registration cleanup failed."); }
-        }
         if (consumer is not null)
         {
             try { await consumer(); }
