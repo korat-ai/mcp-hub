@@ -264,6 +264,22 @@ public sealed class SessionRoutingTable : IAsyncDisposable
             entry.Member?.Answer(check);
     }
 
+    internal Task<bool> RenewPublisherLeaseAsync(NodeId publisher, Guid epoch,
+        MemberLeaseCheck check, CancellationToken ct) =>
+        _streamsByNode.TryGetValue(publisher, out var entry) && entry.Epoch == epoch && entry.Member is { } member
+            ? member.RenewAsync(check, ct)
+            : Task.FromResult(false);
+
+    internal async Task<bool> ForwardMemberOutputAsync(NodeId publisher, Guid epoch,
+        MemberOutput output, CancellationToken ct)
+    {
+        if (output.Frame is not { } frame || frame.SessionId.Length == 0 ||
+            !_streamsByNode.TryGetValue(publisher, out var entry) || entry.Epoch != epoch ||
+            entry.Member is not { } member) return false;
+        return await ForwardFrameCoreAsync(publisher, frame, ct, false, member, output.LeaseId)
+            == FrameForwardOutcome.Delivered;
+    }
+
     /// <summary>
     /// Unregister a publisher node's stream writer and tear down its backplane subscription —
     /// but only if the stored epoch matches <paramref name="epoch"/>. A mismatch means a newer
@@ -638,7 +654,7 @@ public sealed class SessionRoutingTable : IAsyncDisposable
     public async Task<bool> SendToNodeAsync(NodeId nodeId, GatewayToNodeMessage message, CancellationToken cancellationToken)
     {
         if (message.MemberForward is not null || message.MemberDispatchOffer is not null ||
-            message.MemberDispatchDecision is not null) return false;
+            message.MemberDispatchDecision is not null || message.MemberLeaseDecision is not null) return false;
         var local = await WriteLocalAsync(nodeId, message, cancellationToken);
         if (local.HasValue)
             return local.Value;
@@ -688,20 +704,27 @@ public sealed class SessionRoutingTable : IAsyncDisposable
     /// and is therefore safe to retry. A failed local gRPC write or NATS publish is ambiguous: the
     /// peer may have accepted the frame before the failure became observable.
     /// </summary>
-    internal async Task<FrameForwardOutcome> ForwardFrameWithOutcomeAsync(
+    internal Task<FrameForwardOutcome> ForwardFrameWithOutcomeAsync(
         NodeId senderNode,
         RelayFrame frame,
         CancellationToken cancellationToken,
-        bool memberAuthorized = false)
+        bool memberAuthorized = false) =>
+        ForwardFrameCoreAsync(senderNode, frame, cancellationToken, memberAuthorized, null, "");
+
+    private async Task<FrameForwardOutcome> ForwardFrameCoreAsync(NodeId senderNode, RelayFrame frame,
+        CancellationToken cancellationToken, bool memberAuthorized, MemberPublisherStream? outputSource,
+        string leaseId)
     {
         var sessionId = new SessionId(frame.SessionId);
         var route = await GetRouteAsync(sessionId, cancellationToken);
         if (route is not { } r)
             return FrameForwardOutcome.PeerUnavailable;
 
+        Func<CancellationToken, Task<bool>>? authorizeOutput = null;
         bool isClientToServer;
         if (r.Agent == senderNode)
         {
+            if (outputSource is not null) return FrameForwardOutcome.Rejected;
             // The public frame entry point never supplies member authority.
             // A lost marker on either side cannot demote a local request.
             if (!r.IsHttpCloud && (r.IsMemberPublisher != memberAuthorized ||
@@ -712,6 +735,12 @@ public sealed class SessionRoutingTable : IAsyncDisposable
         }
         else if (r.Publisher == senderNode && !memberAuthorized)
         {
+            if (r.IsMemberPublisher != (outputSource is not null)) return FrameForwardOutcome.Rejected;
+            if (outputSource is not null)
+            {
+                authorizeOutput = outputSource.PrepareOutput(r, leaseId, frame);
+                if (authorizeOutput is null) return FrameForwardOutcome.Rejected;
+            }
             // Publisher → agent direction: route by AgentConnectionId (022).
             isClientToServer = false;
         }
@@ -838,9 +867,12 @@ public sealed class SessionRoutingTable : IAsyncDisposable
         {
             // Publisher → agent: route by ConnectionId (022).
             var message = new GatewayToNodeMessage { Frame = frame };
-            var localConn = await WriteLocalToConnectionAsync(r.AgentConnectionId, message, cancellationToken);
+            var localConn = await WriteLocalToConnectionAsync(r.AgentConnectionId, message, cancellationToken,
+                authorizeOutput);
             if (localConn.HasValue)
                 return localConn.Value ? FrameForwardOutcome.Delivered : FrameForwardOutcome.DeliveryUnknown;
+            if (authorizeOutput is not null && !await authorizeOutput(cancellationToken))
+                return FrameForwardOutcome.Rejected;
             var published = await _backplane.PublishToConnectionAsync(
                 r.AgentConnectionId, message, cancellationToken);
             return ClassifyBackplaneResult(published);
@@ -1102,7 +1134,8 @@ public sealed class SessionRoutingTable : IAsyncDisposable
             return null;
         if (message.MemberForward is { } work)
             return entry.Member is not null && await entry.Member.DispatchAsync(work, cancellationToken);
-        if (message.MemberDispatchOffer is not null || message.MemberDispatchDecision is not null)
+        if (message.MemberDispatchOffer is not null || message.MemberDispatchDecision is not null ||
+            message.MemberLeaseDecision is not null)
             return false;
         if (message.CloseSession is { } close) entry.Member?.Cancel(close.SessionId);
 
@@ -1139,7 +1172,8 @@ public sealed class SessionRoutingTable : IAsyncDisposable
     /// Returns null when the connection has no local stream (caller should try the backplane),
     /// true on success, false when the local write failed.
     /// </summary>
-    private async Task<bool?> WriteLocalToConnectionAsync(ConnectionId connectionId, GatewayToNodeMessage message, CancellationToken cancellationToken)
+    private async Task<bool?> WriteLocalToConnectionAsync(ConnectionId connectionId, GatewayToNodeMessage message,
+        CancellationToken cancellationToken, Func<CancellationToken, Task<bool>>? authorize = null)
     {
         if (!_agentStreamsByConnection.TryGetValue(connectionId, out var entry))
             return null;
@@ -1147,6 +1181,9 @@ public sealed class SessionRoutingTable : IAsyncDisposable
         await entry.Lock.WaitAsync(cancellationToken);
         try
         {
+            if (authorize is not null && (!await authorize(cancellationToken) ||
+                !_agentStreamsByConnection.TryGetValue(connectionId, out var current) || current != entry))
+                return false;
             await entry.Writer.WriteAsync(message, cancellationToken);
             return true;
         }

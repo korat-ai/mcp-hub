@@ -18,9 +18,19 @@ internal sealed partial class SessionBridge
     private readonly Func<McpServerSpec, IMcpServerProcess>? _launch;
     private readonly TimeProvider _clock;
 
-    private sealed class MemberSession(McpServerSpec spec)
+    private sealed class MemberSession(McpServerSpec spec, MemberDispatchOffer first,
+        CancellationToken dispatcher, CancellationToken disconnected)
     {
         public McpServerSpec Spec { get; } = spec;
+        public string Id { get; } = first.SessionId;
+        public string LeaseId { get; } = first.OfferId;
+        public CancellationTokenSource Stream { get; } =
+            CancellationTokenSource.CreateLinkedTokenSource(dispatcher, disconnected);
+        public ChallengeWindow? Lease;
+        public ITimer? Expiry;
+        public ITimer? Renew;
+        public Renewal? Renewal;
+        public ulong RenewalSequence;
         public SessionContext? Context;
         public ulong Sequence;
         public string? LastOfferId;
@@ -34,6 +44,7 @@ internal sealed partial class SessionBridge
     {
         public MemberDispatchOffer Offer { get; } = offer.Clone();
         public string? Challenge;
+        public ChallengeWindow? Window;
         public TaskCompletionSource<ReadOnlyMemory<byte>> Reply { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
@@ -66,7 +77,13 @@ internal sealed partial class SessionBridge
                 offer.SequenceNumber == 0 || offer.SequenceNumber != (member?.Sequence ?? 0) + 1)
                 return EndMemberLocked(id);
 
-            if (member is null) _members.Add(id, member = new MemberSession(spec));
+            if (member is null)
+            {
+                _members.Add(id, member = new MemberSession(spec, offer, ct, _gateway.Disconnected));
+                // Outlive the first dispatch worker, including completely idle sessions.
+                member.Stream.Token.Register(() => EndMember(member));
+                if (member.Closing is not null) return member.Closing;
+            }
             var attempt = new Attempt(offer);
             member.Pending = attempt;
             member.Sequence = offer.SequenceNumber;
@@ -98,6 +115,15 @@ internal sealed partial class SessionBridge
                 _ = EndMemberLocked(id);
                 return;
             }
+            if (pending.Offer.SequenceNumber == 1)
+            {
+                try { InstallLeaseLocked(member, pending.Window!); }
+                catch
+                {
+                    _ = EndMemberLocked(id);
+                    return;
+                }
+            }
             member.Pending = null;
             pending.Reply.TrySetResult(decision.Payload.Memory);
         }
@@ -110,32 +136,30 @@ internal sealed partial class SessionBridge
         try
         {
             await previous;
-            if (!spec.IsProvisioned(_readServers!())) throw new InvalidOperationException();
-
-            var started = _clock.GetTimestamp();
-            var utc = _clock.GetUtcNow();
+            RequireProfile(member);
             using var timeout = new CancellationTokenSource(MemberDispatchProtocol.Lifetime, _clock);
-            using var linked = CancellationTokenSource.CreateLinkedTokenSource(
-                timeout.Token, ct, _gateway.Disconnected, member.Stop.Token);
+            // Never run process callbacks inline on a stream-disconnect callback.
+            // Seal the member first. EndMemberLocked cancels the worker asynchronously.
+            using var dispatchStop = ct.Register(() => EndMember(member));
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, member.Stop.Token);
             var token = linked.Token;
 
-            // Called under the same gate as close, route replacement and disposal. Check
-            // elapsed and UTC time independently: suspend may stop the monotonic clock.
-            void RequireLive()
+            // Renewal can keep a running process alive but can never extend
+            // the separate decision permitting this particular start/write.
+            void RequireInput()
             {
-                var elapsed = _clock.GetElapsedTime(started);
-                var wall = _clock.GetUtcNow() - utc;
-                if (_disposed || !_members.TryGetValue(id, out var current) || current != member ||
-                    !IsCurrentRoute(spec) || token.IsCancellationRequested ||
-                    elapsed < TimeSpan.Zero || elapsed >= MemberDispatchProtocol.Lifetime ||
-                    wall < TimeSpan.Zero || wall >= MemberDispatchProtocol.Lifetime)
-                    throw new OperationCanceledException();
+                RequireProfile(member);
+                lock (_memberGate)
+                    if (!IsLiveLocked(member) || member.Lease is null || token.IsCancellationRequested ||
+                        attempt.Window!.Elapsed >= MemberDispatchProtocol.Lifetime)
+                        throw new OperationCanceledException();
             }
 
             MemberDispatchCheck check;
             lock (_memberGate)
             {
-                RequireLive();
+                if (!IsLiveLocked(member) || token.IsCancellationRequested) throw new OperationCanceledException();
+                attempt.Window = new ChallengeWindow(_clock);
                 attempt.Challenge = Guid.NewGuid().ToString("N");
                 check = new MemberDispatchCheck
                 {
@@ -150,25 +174,27 @@ internal sealed partial class SessionBridge
 
             if (member.Context is null)
             {
-                if (!spec.IsProvisioned(_readServers())) throw new InvalidOperationException();
+                RequireInput();
+                var process = _launch is null
+                    ? new McpServerProcess(spec.LaunchCommand, spec.LaunchArguments, RequireInput)
+                    : _launch(spec);
                 lock (_memberGate)
                 {
-                    RequireLive();
-                    var process = _launch is null
-                        ? new McpServerProcess(spec.LaunchCommand, spec.LaunchArguments, RequireLive)
-                        : _launch(spec);
-                    var context = member.Context = new SessionContext(id, process);
-                    context.PumpTask = Task.Run(() => StdoutToFramePumpAsync(context));
+                    if (member.Closing is null)
+                    {
+                        var context = member.Context = new SessionContext(id, process);
+                        context.PumpTask = Task.Run(() => PumpMemberAsync(member, context));
+                    }
+                }
+                // Start can race a close. A late process never joins the session.
+                if (member.Context is null)
+                {
+                    await process.DisposeAsync();
+                    return;
                 }
             }
 
-            if (!spec.IsProvisioned(_readServers())) throw new InvalidOperationException();
-            Task write;
-            lock (_memberGate)
-            {
-                write = member.Context.Process.WriteCheckedAsync(bytes, token, RequireLive);
-            }
-            await write.WaitAsync(token);
+            await member.Context.Process.WriteCheckedAsync(bytes, token, RequireInput).WaitAsync(token);
         }
         catch
         {
@@ -191,28 +217,47 @@ internal sealed partial class SessionBridge
         _members.Remove(id, out var member);
         RememberClosed(id);
         if (member is null && _closing.Count >= MaxSessions) return Task.CompletedTask;
-        var close = Task.Run(async () =>
+        var notification = Task.Run(async () =>
         {
-            if (member is not null)
-            {
-                try { await member.Stop.CancelAsync(); }
-                catch { /* a faulty cancellation callback cannot skip teardown */ }
-                member.Stop.Dispose();
-            }
             try
             {
                 using var timeout = new CancellationTokenSource(MemberDispatchProtocol.Lifetime);
                 await _gateway.SendCloseSessionAsync(id, "member-closed", timeout.Token).WaitAsync(timeout.Token);
             }
             catch { /* best effort */ }
-            if (member?.Context is { } ctx)
-            {
-                try { await ctx.Process.DisposeAsync(); }
-                catch { /* best effort */ }
-            }
         });
-        if (member is not null) member.Closing = close;
-        _closing.Add(close);
-        return close;
+        if (member is null)
+        {
+            _closing.Add(notification);
+            return notification;
+        }
+
+        member.Lease = null;
+        member.Expiry?.Dispose();
+        member.Renew?.Dispose();
+        // CancelAsync marks the token immediately but runs callbacks asynchronously.
+        // Neither those callbacks nor a blocked gateway close may hold up disposal.
+        var callbacks = member.Stop.CancelAsync();
+        var disposeStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var close = Task.Run(async () =>
+        {
+            try
+            {
+                var disposal = member.Context?.Process.DisposeAsync() ?? ValueTask.CompletedTask;
+                disposeStarted.TrySetResult();
+                await disposal;
+            }
+            catch { /* best effort */ }
+            finally { disposeStarted.TrySetResult(); }
+            try { await callbacks; }
+            catch { /* a faulty cancellation callback cannot skip teardown */ }
+            member.Stop.Dispose();
+            member.Stream.Dispose();
+        });
+        // Keep the receive loop available to process other members' decisions
+        // during a child's exit grace period. ShutdownAllAsync tracks the full close.
+        member.Closing = disposeStarted.Task;
+        _closing.Add(Task.WhenAll(close, notification));
+        return member.Closing;
     }
 }

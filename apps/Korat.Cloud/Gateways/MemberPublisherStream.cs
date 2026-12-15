@@ -6,17 +6,17 @@ using Korat.Relay.V1;
 namespace Korat.Cloud.Gateways;
 
 internal sealed record MemberPublisherRegistration(SpaceId Space, IMemberPublisherAuthority Authority,
-    Func<string, IPublisherSessionGrain> Session, Func<Task<bool>> IsCurrent);
+    Func<string, IPublisherSessionGrain> Session, Func<Task<bool>> IsCurrent, TimeProvider? Clock = null);
 
 // No pending item or decision survives a stream replacement.
-internal sealed class MemberPublisherStream(NodeId publisher, Guid epoch, PublisherWriter writer,
+internal sealed partial class MemberPublisherStream(NodeId publisher, Guid epoch, PublisherWriter writer,
     MemberPublisherRegistration registration, Func<bool> current, CancellationToken disconnected,
     ILogger logger)
 {
     private sealed class Pending(MemberDispatchOffer offer)
     {
         public MemberDispatchOffer Offer { get; } = offer;
-        public TaskCompletionSource<MemberDispatchCheck> Reply { get; } =
+        public TaskCompletionSource<(MemberDispatchCheck Check, Window Start)> Reply { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         public CancellationTokenSource Stop { get; } = new();
     }
@@ -31,14 +31,18 @@ internal sealed class MemberPublisherStream(NodeId publisher, Guid epoch, Publis
             return;
         lock (_gate)
             if (_pending.TryGetValue(offer.SessionId, out var pending) && pending.Offer.Equals(offer))
-                pending.Reply.TrySetResult(check);
+                pending.Reply.TrySetResult((check, Now()));
     }
 
     internal void Cancel(string? session = null)
     {
         lock (_gate)
+        {
+            if (session is null) _leases.Clear();
+            else _leases.Remove(session);
             foreach (var (id, pending) in _pending)
-                if (session is null || id == session) pending.Stop.Cancel();
+                if (session is null || id == session) _ = pending.Stop.CancelAsync();
+        }
     }
 
     private static bool Canonical(string value) =>
@@ -68,35 +72,35 @@ internal sealed class MemberPublisherStream(NodeId publisher, Guid epoch, Publis
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct, pending.Stop.Token, disconnected);
         budget.CancelAfter(MemberDispatchProtocol.Lifetime);
         var token = budget.Token;
-        bool Live() => !token.IsCancellationRequested && current();
+        bool Live() => !token.IsCancellationRequested && !pending.Stop.IsCancellationRequested && current();
+        bool claimed = false, delivered = false;
         try
         {
             // Consume before sending even an offer. A lost answer cannot
             // trigger a second attempt on another stream or gateway.
             if (!Live() || !await registration.IsCurrent().WaitAsync(token) ||
                 !await registration.Session(offer.SessionId)
-                .ClaimPublisherFrameAsync(connection, publisher, epoch, offer.SequenceNumber).WaitAsync(token) ||
-                !await writer.WriteWhenAsync(new() { MemberDispatchOffer = offer }, Live, token))
+                .ClaimPublisherFrameAsync(connection, publisher, epoch, offer.SequenceNumber).WaitAsync(token))
                 return false;
-            var check = await pending.Reply.Task.WaitAsync(token);
+            claimed = true;
+            if (!await writer.WriteWhenAsync(new() { MemberDispatchOffer = offer }, Live, token))
+                return false;
+            var (check, start) = await pending.Reply.Task.WaitAsync(token);
+            var binding = new Binding(new(offer.SessionId), connection, new(offer.McpServerId),
+                Guid.ParseExact(check.ProfileId, "N"), check.DefinitionDigest);
             var decision = new MemberDispatchDecision { Offer = offer, Challenge = check.Challenge };
-            return await writer.DecideAsync(decision, frame.Ciphertext, Live, Authorize, token);
+            delivered = await writer.DecideAsync(decision, frame.Ciphertext, Live, Authorize, token);
+            return delivered;
 
             async Task<Func<bool>?> Authorize(CancellationToken timeout)
             {
-                try
+                var valid = await ReadAuthorityAsync(binding, timeout);
+                if (valid is null) return null;
+                return () =>
                 {
-                    var valid = await registration.Authority.CheckPublisherDispatchAsync(new(offer.SessionId), connection,
-                        registration.Space, new(offer.McpServerId), publisher, Guid.ParseExact(check.ProfileId, "N"),
-                        check.DefinitionDigest, timeout).WaitAsync(timeout);
-                    // The local stream can still exist after a reconnect to another silo.
-                    return valid is not null && await registration.IsCurrent().WaitAsync(timeout) ? valid : null;
-                }
-                catch (Exception ex) when (!timeout.IsCancellationRequested)
-                {
-                    logger.LogWarning("Publisher authority unavailable errorType={Type}", ex.GetType().Name);
-                    return null;
-                }
+                    lock (_gate)
+                        return Live() && valid() && AcceptInputLocked(offer, binding, start);
+                };
             }
         }
         catch (OperationCanceledException) { return false; }
@@ -107,7 +111,11 @@ internal sealed class MemberPublisherStream(NodeId publisher, Guid epoch, Publis
         }
         finally
         {
-            lock (_gate) _pending.Remove(offer.SessionId);
+            lock (_gate)
+            {
+                _pending.Remove(offer.SessionId);
+                if (claimed && !delivered) _leases.Remove(offer.SessionId);
+            }
             pending.Stop.Dispose();
         }
     }

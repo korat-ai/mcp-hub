@@ -410,16 +410,35 @@ internal sealed class NodeGatewayConnection : IAsyncDisposable, Korat.Cli.Mcp.Ag
             ? WriteAsync(new NodeToGatewayMessage { MemberDispatchCheck = check }, cancellationToken)
             : throw new InvalidOperationException("Member dispatch is disabled.");
 
-    private async Task WriteAsync(NodeToGatewayMessage message, CancellationToken cancellationToken)
+    public Task SendMemberLeaseCheckAsync(MemberLeaseCheck check, CancellationToken cancellationToken)
+        => MemberDispatchEnabled
+            ? WriteAsync(new NodeToGatewayMessage { MemberLeaseCheck = check }, cancellationToken)
+            : throw new InvalidOperationException("Member dispatch is disabled.");
+
+    public Task SendMemberOutputAsync(MemberOutput output, Action beforeWrite, CancellationToken cancellationToken)
+        => MemberDispatchEnabled
+            ? WriteAsync(new NodeToGatewayMessage { MemberOutput = output }, cancellationToken, beforeWrite)
+            : throw new InvalidOperationException("Member dispatch is disabled.");
+
+    private async Task WriteAsync(NodeToGatewayMessage message, CancellationToken cancellationToken,
+        Action? beforeWrite = null)
     {
         await _writeLock.WaitAsync(cancellationToken);
         try
         {
             // Cancelling an in-flight gRPC write can abort the entire duplex call.
-            // A member timeout must only abandon its own check/close, leaving owners
-            // connected. The stream still owns the write lock until the write finishes.
+            // Abandon only the waiting member. Once submitted, the stream owns
+            // the write lock until the write finishes, even if the session ends.
             cancellationToken.ThrowIfCancellationRequested();
+            if (message.PayloadCase == NodeToGatewayMessage.PayloadOneofCase.MemberOutput)
+            {
+                ArgumentNullException.ThrowIfNull(beforeWrite);
+                beforeWrite();
+                cancellationToken.ThrowIfCancellationRequested();
+            }
             if (message.PayloadCase is NodeToGatewayMessage.PayloadOneofCase.MemberDispatchCheck
+                or NodeToGatewayMessage.PayloadOneofCase.MemberLeaseCheck
+                or NodeToGatewayMessage.PayloadOneofCase.MemberOutput
                 or NodeToGatewayMessage.PayloadOneofCase.CloseSession)
                 await _call.RequestStream.WriteAsync(message);
             else

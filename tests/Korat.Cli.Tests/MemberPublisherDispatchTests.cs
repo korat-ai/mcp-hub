@@ -62,10 +62,13 @@ public sealed partial class MemberPublisherDispatchTests
         Assert.Equal(Arguments, process.Spec.LaunchArguments);
 
         process.Emit(SyntheticReply);
-        var response = await fixture.NextReplyAsync();
+        var output = await fixture.NextMemberOutputAsync();
+        Assert.Equal(first.OfferId, output.LeaseId);
+        var response = output.Frame;
         Assert.Equal(first.SessionId, response.SessionId);
         Assert.Equal("server_to_client", response.Direction);
         Assert.Equal(SyntheticReply, response.Ciphertext);
+        fixture.AssertNoReplies();
 
         await fixture.DispatchAsync(serviceMode, new() { MemberDispatchOffer = second }).WaitAsync(TestDeadline);
         var secondCheck = await fixture.NextCheckAsync(second);
@@ -430,6 +433,7 @@ public sealed partial class MemberPublisherDispatchTests
     [Fact]
     public void Capability_requires_a_unique_canonical_local_profile_on_a_publisher()
     {
+        Assert.Equal("member-dispatch-v2", MemberDispatchProtocol.Capability);
         var identity = new LocalIdentity { McpServers = [Local()] };
         Assert.True(NodeGatewayConnection.SupportsMemberDispatch(identity, "publisher"));
         Assert.False(NodeGatewayConnection.SupportsMemberDispatch(identity, "agent"));
