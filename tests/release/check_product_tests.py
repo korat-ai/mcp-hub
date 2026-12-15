@@ -22,7 +22,7 @@ SUITES = {
         "PublicationSourceRevisionTests", "SpaceMcp.SharedServiceAccessTests", "SpaceMcp.PublicationReviewTests",
         "SpaceMcp.SpaceMcpTelemetryTests", "SpaceMcp.ConsumerDeliveryLegTests",
         "SpaceMcp.SessionAdmissionCharacterizationTests", "SpaceMcp.MemberCatalogTests",
-        "SpaceMcp.ConsumerSessionPageTests", "NatsUrlTests",
+        "SpaceMcp.ConsumerSessionPageTests", "NatsUrlTests", "HttpDispatchTests",
     ),
     "Korat.Cloud.ContractTests": ("AccessRequestDefinitionChangeContractTests",),
     "Korat.Persistence.Tests": (

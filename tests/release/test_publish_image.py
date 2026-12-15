@@ -65,7 +65,8 @@ class ProductSuiteTests(unittest.TestCase):
             self.assertEqual(os.environ["KORAT_TEST_POSTGRES"], "caller-fixture")
             if project == AUTH_PROJECT:
                 self.auth_env = env
-                self.assertIn(f"FullyQualifiedName~{AUTH_PROJECT}.NatsUrlTests.", command[4].split("|"))
+                for name in ("NatsUrlTests", "HttpDispatchTests", "OrganizationPublicationWebTests"):
+                    self.assertIn(f"FullyQualifiedName~{AUTH_PROJECT}.{name}.", command[4].split("|"))
             else:
                 self.assertIsNone(env)
                 if self.pg_root is not None:

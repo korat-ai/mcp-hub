@@ -6,7 +6,7 @@ using Microsoft.EntityFrameworkCore;
 namespace Korat.Persistence;
 
 public sealed partial class EfMetadataRepository(IDbContextFactory<KoratDbContext> dbContextFactory,
-    IMemberSessionAuthority? memberSessions = null) : IMetadataRepository, ISessionStateStore
+    IMemberSessionAuthority? memberSessions = null) : IMetadataRepository, ISessionStateStore, IHttpDispatchAuthority
 {
     public async Task EnsureCreatedAsync(CancellationToken cancellationToken = default)
     {

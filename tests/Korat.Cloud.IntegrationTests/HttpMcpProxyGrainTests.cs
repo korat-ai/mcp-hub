@@ -193,8 +193,6 @@ public sealed class HttpMcpProxyGrainTests(KoratIntegrationFixture fixture) : IC
         });
         var (server, session, connection, writer) = await SetUpConsumerSessionAsync(stub.Url, McpServerAuthModes.None, null);
         var sessionGrain = fixture.ClusterClient.GetGrain<ISessionGrain>(session.Value);
-        await sessionGrain.OpenAsync(GrantId.New(), ConsumerId.New(), server.Id, NodeId.New(),
-            new NodeId(string.Empty), new GatewayId("test"), server.SpaceId, connection);
         var proxy = fixture.ClusterClient.GetGrain<IHttpMcpProxyGrain>(server.Id.Value);
         try
         {
@@ -846,30 +844,9 @@ public sealed class HttpMcpProxyGrainTests(KoratIntegrationFixture fixture) : IC
     }
 
     /// <summary>
-    /// Finding 16, M2: after a successful PATCH, the NEXT dispatched frame must be served by a
-    /// grain activation that reloaded the config, not the stale one cached at first activation.
-    ///
-    /// Reality-over-plan deviation (flagged for lead review): the plan's literal scenario PATCHes
-    /// `remoteUrl` to a second in-process stub and asserts the second dispatch reaches the NEW
-    /// url. That scenario is untestable through the REAL PATCH endpoint in this repo: PATCH's
-    /// `remoteUrl` field unconditionally runs `SsrfGuard.ValidateUrl` (`Endpoints.cs:298`, same
-    /// gate as POST at `:216`) — HTTPS-only, port in {443,8443} only, no environment/AllowPrivateNetworks
-    /// escape hatch (that escape hatch only exists on the CONNECT-time `SsrfGuardedHttpClientFactory`,
-    /// not this registration-time static check). An in-process loopback Kestrel stub is `http://127.0.0.1:<random-port>`
-    /// — it can never pass that check, so `client.PatchAsJsonAsync(..., new { remoteUrl = newStub.Url })`
-    /// always 400s here regardless of whether Finding 16 M2's eviction fix is correct. Making it
-    /// pass would require either weakening SsrfGuard (unacceptable — Global Constraints/Crux
-    /// Finding 6 require reusing it verbatim) or standing up a trusted-cert HTTPS listener on a
-    /// fixed 443/8443 port purely for this one test (disproportionate, security-adjacent
-    /// complexity for a Task-4 grain test). Instead, this test proves the IDENTICAL staleness
-    /// invariant via `authMode`/`authHeaderName` — a PATCH field that reaches the same
-    /// unconditional `EvictAsync()` call (Endpoints.cs, right after `UpdateHttpCloudConfigAsync`)
-    /// without ever touching `SsrfGuard.ValidateUrl` (that check is gated on `body.RemoteUrl is
-    /// not null`, and this PATCH omits RemoteUrl entirely). The stub's own URL never changes, so
-    /// the ONLY way the second dispatch's observed behavior can differ from the first is if the
-    /// grain actually reloaded `AuthMode`/`AuthHeaderName` from Postgres — i.e., if it were served
-    /// by a STALE (pre-PATCH) cached activation, dispatch 2 would behave IDENTICALLY to dispatch 1
-    /// (AuthMode still "none", stub hit normally, real success response).
+    /// PATCH must evict the active proxy. Switching to header auth without a secret
+    /// makes the reloaded activation reject the request at the configuration check.
+    /// A stale destination would also fail the dispatch policy, with a different error.
     /// </summary>
     [Fact]
     public async Task PatchAuthMode_EvictsGrain_NextDispatchUsesReloadedConfig()
@@ -916,21 +893,22 @@ public sealed class HttpMcpProxyGrainTests(KoratIntegrationFixture fixture) : IC
             new { authMode = McpServerAuthModes.Header, authHeaderName = "X-Test-Auth" });
         Assert.Equal(System.Net.HttpStatusCode.OK, patchResp.StatusCode);
 
-        // Second dispatch, a NEW consumer session — a freshly-reactivated grain (post-EvictAsync)
-        // must have reloaded AuthMode="header" with no secret configured, so BuildResponseAsync's
-        // authRequiredButMissing guard fires BEFORE ever calling upstream: a JSON-RPC error, and
-        // the stub's hit count must NOT increase. A STALE (un-evicted) activation would still
-        // think AuthMode="none" and dispatch normally, incrementing `hits` again — that's exactly
-        // the bug this test would catch if Endpoints.cs's EvictAsync() call were missing/removed.
-        var (sessionId2, connectionId2, writer2) = await OpenConsumerConnectionAsync(server);
+        // Approve the changed definition for the next consumer. Checking only the
+        // upstream count would allow a stale worker's authorization denial to pass.
+        var repository = fixture.Services.GetRequiredService<Korat.Domain.Persistence.IMetadataRepository>();
+        var updated = Assert.IsType<McpServer>(await repository.GetMcpServerAsync(server.Id));
+        Assert.Equal(McpServerAuthModes.Header, updated.AuthMode);
+        Assert.Equal("X-Test-Auth", updated.AuthHeaderName);
+        var (sessionId2, connectionId2, writer2) = await OpenConsumerConnectionAsync(updated);
         await proxy.DispatchFrameAsync(
             Encoding.UTF8.GetBytes("""{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{}}"""),
             connectionId2, sessionId2, default);
         var pushed = await writer2.ReadNextAsync(PushTimeout);
         var responseJson = JsonSerializer.Deserialize<JsonElement>(pushed.Frame.Ciphertext.ToByteArray());
 
-        Assert.True(responseJson.TryGetProperty("error", out _));
-        Assert.Equal(1, hits); // stub got NO additional hits — the reloaded grain never called upstream.
+        Assert.True(responseJson.TryGetProperty("error", out var error));
+        Assert.Equal("Server configuration error.", error.GetProperty("message").GetString());
+        Assert.Equal(1, hits);
     }
 
     /// <summary>
@@ -1083,10 +1061,8 @@ public sealed class HttpMcpProxyGrainTests(KoratIntegrationFixture fixture) : IC
     }
 
     /// <summary>
-    /// Registers a fake agent connection stream directly with SessionRoutingTable and seeds an
-    /// http_cloud route for a synthetic session — enough to observe HttpMcpProxyGrain's one-way
-    /// push in isolation, without the full RequestSession/gRPC-stream/access-grant machinery
-    /// (Task 5's HttpCloudMcpRoutingIntegrationTests already covers that end-to-end).
+    /// Commits a synthetic grant and HTTP session, then registers the test stream and route
+    /// directly. HttpCloudMcpRoutingIntegrationTests covers the full gRPC admission flow.
     /// </summary>
     private async Task<(SessionId SessionId, ConnectionId ConnectionId, FakeAgentStreamWriter Writer)> OpenConsumerConnectionAsync(Domain.Entities.McpServer server)
     {
@@ -1095,8 +1071,9 @@ public sealed class HttpMcpProxyGrainTests(KoratIntegrationFixture fixture) : IC
         var sessionId = SessionId.New();
         var writer = new FakeAgentStreamWriter();
 
+        var node = await fixture.OpenHttpProxySessionAsync(server, sessionId, connectionId);
         await routingTable.RegisterAgentStreamAsync(connectionId, writer, default);
-        routingTable.OpenSession(sessionId, NodeId.New(), new NodeId(string.Empty), server.Id, server.SpaceId,
+        routingTable.OpenSession(sessionId, node, new NodeId(string.Empty), server.Id, server.SpaceId,
             connectionId, payloadPolicy: null, isHttpCloud: true);
 
         return (sessionId, connectionId, writer);
