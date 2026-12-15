@@ -1,4 +1,6 @@
+using System.Runtime.CompilerServices;
 using Google.Protobuf;
+using Korat.Cloud.Gateways;
 using Korat.Cloud.Gateways.Admission;
 using Korat.Cloud.Mcp.Space;
 using Korat.Mcp;
@@ -191,13 +193,20 @@ public sealed partial class MemberCatalogTests
         Assert.Equal(1, disposed.Disposals);
     }
 
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_delivery")]
+    private static extern ref SessionRoutingTable.AgentStreamRegistration? Delivery(SpaceMcpAggregatorGrain grain);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "TryBindBackend")]
+    private static extern bool BindOpeningBackend(SpaceMcpAggregatorGrain grain,
+        SessionRoutingTable.AgentStreamRegistration delivery, SpaceBackendSession backend);
+
     private const string OpeningBackendSession = "synthetic-delivery-backend";
 
     private static TaskCompletionSource<JsonRpcMessage> AddOpeningPendingReply(SpaceMcpAggregatorGrain grain, string serverId)
     {
         var backend = new SpaceBackendSession(null!, SessionAdmission.AggregatorSentinelNodeId, serverId, "runbooks",
             OpeningBackendSession);
-        Backends(grain).Add(backend.SessionId, backend);
+        Assert.True(BindOpeningBackend(grain, Assert.IsType<SessionRoutingTable.AgentStreamRegistration>(Delivery(grain)), backend));
         BySlug(grain).Add(backend.Slug, backend);
         var pending = new TaskCompletionSource<JsonRpcMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
         Pending(backend)["1"] = pending;

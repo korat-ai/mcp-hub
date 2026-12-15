@@ -78,14 +78,10 @@ public static class SpaceMcpConsumerIdentity
     }
 
     /// <summary>
-    /// The synthetic <see cref="ConnectionId"/> the aggregator grain registers its in-process
-    /// delivery leg under (Task 3's <c>CallbackServerStreamWriter</c> via
-    /// <c>SessionRoutingTable.RegisterAgentStreamAsync</c>) — one per Mcp-Session-Id, so each
-    /// grain activation gets its own routing-table slot with no risk of colliding with a real
-    /// gRPC bridge's ConnectionId (those are minted as bare GUID "N" strings; this one carries
-    /// the same disjoint "cagg-" marker as the ConsumerId namespace above, hyphen not
-    /// underscore only because ConnectionId has no reserved-prefix guard to match against —
-    /// uniqueness here comes from embedding the session id itself, not from the marker).
+    /// Address used by <c>SessionRoutingTable.BeginSpaceStreamRegistration</c> for
+    /// one Mcp-Session-Id. The prefix separates these addresses from the bare GUIDs
+    /// issued to gRPC bridges. Activations at the same address have separate
+    /// registrations and bind their own backend sessions.
     /// </summary>
     public static ConnectionId SyntheticConnectionId(string mcpSessionId) =>
         new(ConnectionId.AggregatorPrefix + mcpSessionId);

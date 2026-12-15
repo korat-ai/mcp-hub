@@ -121,6 +121,11 @@ public sealed partial class SpaceMcpAggregatorGrain(
 
     private bool _initialized;
     private ConnectionId _syntheticConn;
+    // Keep the exact registration even after Close. Its Cleanup can wait for OnDeliveryAsync
+    // itself, so only observers outside the grain callback should ever await it.
+    private SessionRoutingTable.AgentStreamRegistration? _delivery;
+
+    private Func<Task>? _ownerDropConsumer;
     private SpaceMcpBinding? _binding;
     private string? _cachedInitializeResultJson;
 
@@ -248,8 +253,9 @@ public sealed partial class SpaceMcpAggregatorGrain(
         {
             // Reset so a later retry can re-init instead of wedging every future call on this
             // activation behind a permanently faulted memoized task.
-            _initializeTask = null;
             if (_initializeContext?.Member is not null) InvalidateMemberLocal();
+            else if (!_initialized) await CleanupOwnerRegistrationAsync();
+            _initializeTask = null;
             throw;
         }
     }
@@ -286,24 +292,27 @@ public sealed partial class SpaceMcpAggregatorGrain(
             ct.ThrowIfCancellationRequested();
             if (_tornDown || _memberInvalidated || Member != pin)
                 throw new InvalidOperationException("Session has ended.");
-
-            // A reentrant teardown must be able to close this attempt even while subscribe
-            // is pending. Registered also succeeds for a superseded, disposed subscription.
-            _memberDelivery = routingTable.BeginAgentStreamRegistration(_syntheticConn,
-                new CallbackServerStreamWriter(grainFactory, handle, logger), ct);
-            await _memberDelivery.Registered;
-            ct.ThrowIfCancellationRequested();
-            // The policy check itself can yield to teardown or replacement.
-            if (!HasActiveMemberDelivery(pin) || await ResolveMemberTargetAsync(pin.ServerId, ct) is null
-                || !HasActiveMemberDelivery(pin))
-                throw new InvalidOperationException("Session has ended.");
         }
         else
         {
             await registry.RegisterAsync(handle);
-            await routingTable.RegisterAgentStreamAsync(_syntheticConn,
-                new CallbackServerStreamWriter(grainFactory, handle, logger), ct);
+            // A teardown during registration cannot see a not-yet-installed index entry.
+            // Arm compensation before checking teardown so failed setup also removes it.
+            _ownerDropConsumer = () => registry.UnregisterAsync(handle);
+            if (_tornDown) throw new InvalidOperationException("Session has ended.");
         }
+
+        // Both kinds of Space session use the same synthetic address namespace. Capture the
+        // exact, initially empty receiver before subscribe can yield to teardown or replacement.
+        var delivery = _delivery = routingTable.BeginSpaceStreamRegistration(_syntheticConn,
+            new CallbackServerStreamWriter(grainFactory, handle, logger), ct);
+        await delivery.Registered;
+        ct.ThrowIfCancellationRequested();
+        // Registered also succeeds for a superseded, disposed subscription. Policy can yield again.
+        if (_tornDown || !delivery.IsActive || ctx.Member is { } currentPin &&
+            (!HasActiveMemberDelivery(currentPin) || await ResolveMemberTargetAsync(currentPin.ServerId, ct) is null
+                || !HasActiveMemberDelivery(currentPin)))
+            throw new InvalidOperationException("Session has ended.");
         ct.ThrowIfCancellationRequested();
         _initialized = true;
 
@@ -443,6 +452,28 @@ public sealed partial class SpaceMcpAggregatorGrain(
             ReleaseReservedSlug(serverId);
     }
 
+    // Always carry the registration selected before admission across the await. A new
+    // activation at the same connection address must never inherit an earlier admission.
+    private bool TryBindBackend(SessionRoutingTable.AgentStreamRegistration delivery, SpaceBackendSession backend)
+    {
+        if (_tornDown || _memberInvalidated || !ReferenceEquals(_delivery, delivery)
+            || string.IsNullOrWhiteSpace(backend.SessionId) || _backendsBySessionId.ContainsKey(backend.SessionId)
+            || !delivery.TryBindBackend(backend.SessionId)) return false;
+        // Index in the same grain turn, before the handshake needs to receive its own replies.
+        _backendsBySessionId.Add(backend.SessionId, backend);
+        return true;
+    }
+
+    private void RemoveBackendLocal(SpaceBackendSession backend)
+    {
+        if (!_backendsBySessionId.TryGetValue(backend.SessionId, out var current) || !ReferenceEquals(current, backend))
+            return;
+        _delivery?.UnbindBackend(backend.SessionId);
+        _backendsBySessionId.Remove(backend.SessionId);
+        if (_backendsBySlug.TryGetValue(backend.Slug, out current) && ReferenceEquals(current, backend))
+            _backendsBySlug.Remove(backend.Slug);
+    }
+
     private async Task<SpaceMcpToolCallReason> OpenBackendAsync(
         BackendServer server, SpaceMcpSessionContext ctx, CancellationToken ct)
     {
@@ -451,6 +482,8 @@ public sealed partial class SpaceMcpAggregatorGrain(
             InvalidateMemberLocal();
             return SpaceMcpToolCallReason.GrantUnavailable;
         }
+        if (_delivery is not { IsActive: true } delivery)
+            return SpaceMcpToolCallReason.BackendUnavailable;
         var principal = new ConsumerPrincipal(
             ctx.ConsumerIdentity,
             ctx.SpaceId,
@@ -495,138 +528,76 @@ public sealed partial class SpaceMcpAggregatorGrain(
             return SpaceMcpToolCallReason.BackendUnavailable;
         }
 
-        // MUST-FIX F1 checkpoint (a) (adversarial review, second pass, BLOCKER): _tornDown may
-        // have flipped true WHILE we were inside admission.AdmitAsync above (node-wake can take
-        // seconds) — TerminateAsync's own _backendsBySessionId snapshot cannot have included this
-        // backend (it isn't in ANY grain dictionary yet), so its teardown loop never touched this
-        // just-opened relay session. Terminate it here, BEFORE ever indexing/handshaking/cataloging
-        // it — otherwise it would be indexed into an already-torn-down activation's dictionaries
-        // (nothing wipes them again — TerminateAsync already ran once) and its relay session leaks
-        // the publisher-side MCP subprocess + an Active session row forever.
-        if (_tornDown || ctx.Member != Member
-            || Member is not null && await ResolveMemberTargetAsync(server.Id.Value, ct) is null)
-        {
-            try
-            {
-                await terminator.TerminateSessionAsync(
-                    new SessionId(opened.SessionId.Value), SessionCloseReason.ServerUnavailable, CancellationToken.None);
-            }
-            catch (Exception ex)
-            {
-                logger.LogWarning(ex,
-                    "Space-MCP: failed to terminate late-opening backend relay session after teardown serverId={ServerId}",
-                    server.Id.Value);
-            }
-            return SpaceMcpToolCallReason.BackendUnavailable;
-        }
-
-        var slug = ReserveSlug(server);
-        var backend = new SpaceBackendSession(
-            routingTable, SessionAdmission.AggregatorSentinelNodeId, server.Id.Value, slug, opened.SessionId.Value,
-            Member is null ? null : (method, parameters, token) => AuthorizeMemberSendAsync(server.Id.Value, method, parameters, token));
-        backend.Notification += (method, parameters) => OnBackendNotification(backend, method, parameters);
-
-        // Index by relay SessionId BEFORE the handshake — OnDeliveryAsync demuxes the backend's
-        // OWN "initialize"/"tools/list" replies by looking this table up by SessionId. Indexing
-        // only AFTER InitializeAsync/ListToolsAsync return would be a chicken-and-egg deadlock:
-        // the reply that InitializeAsync is awaiting can never be demuxed to a backend session
-        // that isn't in the table yet, so every handshake would hang until PerBackendTimeout.
-        _backendsBySessionId[opened.SessionId.Value] = backend;
-
+        // An admission may finish after teardown's snapshot of live backends. From here on,
+        // every unsuccessful open must also terminate the relay, even on cancellation.
+        var sessionId = opened.SessionId.Value;
+        if (string.IsNullOrWhiteSpace(sessionId)) return SpaceMcpToolCallReason.BackendUnavailable;
+        SpaceBackendSession? backend = null;
+        var cataloged = false;
         try
         {
+            if (_tornDown || ctx.Member != Member
+                || Member is not null && await ResolveMemberTargetAsync(server.Id.Value, ct) is null
+                || ct.IsCancellationRequested)
+                return SpaceMcpToolCallReason.BackendUnavailable;
+
+            var slug = ReserveSlug(server);
+            backend = new SpaceBackendSession(
+                routingTable, SessionAdmission.AggregatorSentinelNodeId, server.Id.Value, slug, sessionId,
+                Member is null ? null : (method, parameters, token) => AuthorizeMemberSendAsync(server.Id.Value, method, parameters, token));
+            backend.Notification += (method, parameters) => OnBackendNotification(backend, method, parameters);
+            if (!TryBindBackend(delivery, backend)) return SpaceMcpToolCallReason.BackendUnavailable;
+
             await backend.InitializeAsync(ct);
             var tools = await backend.ListToolsAsync(ct);
             if (Member is null) await backend.ListContentAsync(ct);
-            // MUST-FIX F1 checkpoint (b) + N-b (adversarial review): re-check BOTH _tornDown and
-            // IsAlive AFTER the handshake awaits return.
-            //   - _tornDown: a concurrent TerminateAsync ran to completion WHILE we awaited the
-            //     handshake above. The handshake may have succeeded perfectly cleanly (IsAlive
-            //     still true) — that tells us nothing about whether the AGGREGATOR itself is
-            //     still alive. Never catalog a backend for an activation that has already torn
-            //     down.
-            //   - !IsAlive: a CloseSession delivered mid-handshake (OnDeliveryAsync, reentrant on
-            //     this same activation) already faulted this backend via OnClosed. Cataloging it
-            //     as granted here would advertise tools for a backend that is already known-dead.
-            // Either way the outcome is identical: drop it locally and terminate the relay session.
-            // F1 part 2: terminate UNCONDITIONALLY on this path now (not only when _tornDown) —
-            // TerminateSessionAsync is idempotent (a no-op for an already-closed/unknown session),
-            // so this is harmless in the ordinary publisher-initiated-close case the IsAlive branch
-            // was originally written for (that branch assumed "closed ⇒ the other side already
-            // tearing down itself", which is false in the teardown-race case), and it closes the
-            // gap where the relay session is still genuinely open but this activation is already
-            // gone.
-            var handshakeOutcome = SpaceMcpToolCallReason.BackendUnavailable;
-            if (!_tornDown && backend.IsAlive)
-            {
-                handshakeOutcome = await IsServerGrantedAsync(backend.ServerId, ct)
-                    ? SpaceMcpToolCallReason.Completed
-                    : SpaceMcpToolCallReason.GrantUnavailable;
-            }
-            if (_tornDown || !backend.IsAlive) handshakeOutcome = SpaceMcpToolCallReason.BackendUnavailable;
-            if (handshakeOutcome != SpaceMcpToolCallReason.Completed)
-            {
-                if (!backend.IsAlive)
-                    logger.LogInformation(
-                        "Space-MCP: backend closed during its own handshake, not cataloging serverId={ServerId}",
-                        server.Id.Value);
-                _backendsBySessionId.Remove(opened.SessionId.Value);
-                ReleaseReservedSlugIfUncataloged(server.Id.Value);
-                try
-                {
-                    await terminator.TerminateSessionAsync(
-                        new SessionId(opened.SessionId.Value), SessionCloseReason.ServerUnavailable, CancellationToken.None);
-                }
-                catch (Exception ex)
-                {
-                    logger.LogWarning(ex,
-                        "Space-MCP: failed to terminate backend relay session after handshake serverId={ServerId}",
-                        server.Id.Value);
-                }
-                return handshakeOutcome;
-            }
+
+            // A close, replacement or teardown can interleave with the handshake or final grant check.
+            if (!IsCurrentBackend(backend)) return SpaceMcpToolCallReason.BackendUnavailable;
+            var granted = await IsServerGrantedAsync(backend.ServerId, ct);
+            if (!IsCurrentBackend(backend) || !delivery.IsActive || ct.IsCancellationRequested)
+                return SpaceMcpToolCallReason.BackendUnavailable;
+            if (!granted) return SpaceMcpToolCallReason.GrantUnavailable;
+
             _backendsBySlug[slug] = backend;
             if (Member is null) _content.SetServer(server.Id.Value, slug, backend.Resources, backend.ResourceTemplates, backend.Prompts);
             _catalog.SetGranted(server.Id.Value, slug, server.DisplayName, tools);
             StartRestoreSubscriptions(backend);
+            cataloged = true;
             return SpaceMcpToolCallReason.Completed;
         }
         catch (Exception ex)
         {
-            // A hung backend (e.g. never answers tools/list) throws OperationCanceledException
-            // once PerBackendTimeout elapses — caught here too, same reasoning as the admission
-            // catch above: this backend's tools are simply absent; every OTHER concurrent open
-            // must complete normally.
             logger.LogWarning(ex, "Space-MCP: backend open failed/timed-out serverId={ServerId}", server.Id.Value);
-            _backendsBySessionId.Remove(opened.SessionId.Value);
-            ReleaseReservedSlugIfUncataloged(server.Id.Value);
-            backend.OnClosed("handshake failed or timed out");
-
-            // MUST-FIX 1 (S4 BLOCKER rework): an admitted-but-hung backend must have its
-            // PUBLISHER-side relay session torn down too, not merely marked locally dead —
-            // otherwise it leaks a live publisher-side MCP subprocess forever (same leak
-            // TerminateAsync/OnDeactivateAsync close below, just reached via the
-            // handshake-timeout path instead). Deliberately CancellationToken.None, NOT `ct`:
-            // this catch is most commonly entered BECAUSE `ct` (the per-backend timeout token)
-            // just fired, so passing it through would make TerminateSessionAsync's own
-            // repository read throw immediately and skip the very teardown it exists to
-            // perform. Best-effort/wrapped — one backend's termination failure must never fail
-            // the whole concurrent InitializeAsync fan-out (Task.WhenAll).
-            try
-            {
-                // Korat.Domain.SessionCloseReason has no "Failed" member — ServerUnavailable is
-                // the closest fit (mirrors HandleToolRouteAsync's "-32000, Server unavailable."
-                // for the same "backend didn't respond in time" family of failure).
-                await terminator.TerminateSessionAsync(
-                    new SessionId(opened.SessionId.Value), SessionCloseReason.ServerUnavailable, CancellationToken.None);
-            }
-            catch (Exception termEx)
-            {
-                logger.LogWarning(termEx,
-                    "Space-MCP: failed to terminate hung/handshake-failed backend relay session serverId={ServerId}",
-                    server.Id.Value);
-            }
             return SpaceMcpToolCallReason.BackendUnavailable;
+        }
+        finally
+        {
+            if (!cataloged)
+            {
+                if (backend is not null)
+                {
+                    RemoveBackendLocal(backend);
+                    backend.OnClosed("backend open failed or timed out");
+                    ReleaseReservedSlugIfUncataloged(server.Id.Value);
+                }
+
+                // Admission mints unique IDs. If it repeats a live one, terminating by ID
+                // would close the incumbent. A distinct failed open always needs real teardown.
+                if (!_backendsBySessionId.ContainsKey(sessionId))
+                {
+                    try
+                    {
+                        await terminator.TerminateSessionAsync(
+                            opened.SessionId, SessionCloseReason.ServerUnavailable, CancellationToken.None);
+                    }
+                    catch (Exception ex)
+                    {
+                        logger.LogWarning(ex, "Space-MCP: failed to terminate backend after unsuccessful open serverId={ServerId}",
+                            server.Id.Value);
+                    }
+                }
+            }
         }
     }
 
@@ -675,7 +646,7 @@ public sealed partial class SpaceMcpAggregatorGrain(
     /// (<c>.ToList()</c>/<c>.ToHashSet()</c>) before any await, and <see cref="_tornDown"/> is
     /// re-checked after the one await that can race a concurrent <see cref="TerminateAsync"/>
     /// (discovery itself) — opens beyond that point are safe by construction because
-    /// <see cref="OpenBackendAsync"/>'s own checkpoints (a)/(b) already handle a
+    /// <see cref="OpenBackendAsync"/>'s pre- and post-handshake checks already handle a
     /// <see cref="_tornDown"/> flip landing mid-open.</summary>
     private async Task ReconcileAsync(CancellationToken ct)
     {
@@ -776,8 +747,7 @@ public sealed partial class SpaceMcpAggregatorGrain(
             // between this snapshot and now. Only tear down OUR OWN snapshot's entry.
             if (_backendsBySlug.TryGetValue(backend.Slug, out var current) && ReferenceEquals(current, backend))
             {
-                _backendsBySlug.Remove(backend.Slug);
-                _backendsBySessionId.Remove(backend.SessionId);
+                RemoveBackendLocal(backend);
                 ReleaseReservedSlug(backend.ServerId);
                 _catalog.RemoveGranted(backend.ServerId);
                 RemoveContent(backend.ServerId);
@@ -1244,13 +1214,35 @@ public sealed partial class SpaceMcpAggregatorGrain(
         old.TrySetResult();
     }
 
+    private async Task CleanupOwnerRegistrationAsync()
+    {
+        // Consume the index action before yielding. DELETE and deactivation can both run.
+        var unregister = _ownerDropConsumer;
+        _ownerDropConsumer = null;
+        if (_delivery is { } delivery)
+        {
+            try { await delivery.CloseAsync(); }
+            catch (Exception ex)
+            {
+                // Cleanup retains the failure. Continue with the index and abandoned relays.
+                logger.LogWarning(ex, "Space-MCP: failed to dispose owner delivery subscription");
+            }
+        }
+        if (unregister is null) return;
+        try { await unregister(); }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Space-MCP: failed to unregister session from consumer index");
+        }
+    }
+
     public async Task TerminateAsync()
     {
         // MUST-FIX F1 (adversarial review, second pass, BLOCKER): flip this BEFORE anything else,
         // including any await — see _tornDown's own doc comment for the teardown-vs-fanout race
         // this closes (OpenBackendAsync's two checkpoints gate on it).
         _tornDown = true;
-        _memberDelivery?.Close();
+        if (Member is not null) _delivery?.Close();
 
         // N7 (adversarial review, third pass): wake any GET-SSE stream already blocked in
         // NextListChangedAsync's long-poll RIGHT NOW, rather than making it wait out up to a full
@@ -1274,7 +1266,7 @@ public sealed partial class SpaceMcpAggregatorGrain(
         // publisher-side MCP subprocess on every DELETE. Terminate each opened backend's relay
         // session FIRST (each call is itself best-effort/never-throwing internally, but the loop
         // is defensively wrapped too so one backend's DB/routing failure never skips the rest),
-        // THEN clear local backend state and unregister the owner delivery leg. The member
+        // THEN seal the owner delivery leg before clearing local backend state. The member
         // delivery leg was sealed above, before any backend wait.
         // Snapshot (.ToList) before awaiting inside the loop: this grain is [Reentrant], so the
         // TerminateSessionAsync await below yields the turn — a queued OnDeliveryAsync close-path
@@ -1310,6 +1302,9 @@ public sealed partial class SpaceMcpAggregatorGrain(
             }
         }
 
+        // Close synchronously before removing the local index. Finish inbox disposal
+        // outside that turn so pending callbacks see a sealed, torn-down activation.
+        var ownerCleanup = Member is null ? CleanupOwnerRegistrationAsync() : null;
         foreach (var backend in _backendsBySessionId.Values)
             backend.OnClosed("terminated");
         _backendsBySessionId.Clear();
@@ -1321,30 +1316,9 @@ public sealed partial class SpaceMcpAggregatorGrain(
         _pendingSubscriptions.Clear();
         _notifications.Clear();
 
-        if (Member is not null)
-        {
-            await CleanupMemberConsumerAsync();
-            _initialized = false;
-        }
-        else if (_initialized)
-        {
-            await routingTable.UnregisterAgentStreamAsync(_syntheticConn);
-
-            // Task 7 (inc-2a): drop this session from the consumer index (best-effort — teardown
-            // must never be blocked or faulted by a registry hiccup; the registry itself is
-            // volatile and self-heals on next silo restart even if this never runs).
-            try
-            {
-                await GrainFactory.GetGrain<ISpaceMcpConsumerSessionsGrain>(_consumerIdentity.Value)
-                    .UnregisterAsync(this.GetPrimaryKeyString());
-            }
-            catch (Exception ex)
-            {
-                logger.LogWarning(ex, "Space-MCP: failed to unregister session from consumer index");
-            }
-
-            _initialized = false;
-        }
+        if (ownerCleanup is not null) await ownerCleanup;
+        else await CleanupMemberConsumerAsync();
+        _initialized = false;
 
         DeactivateOnIdle();
     }
@@ -1354,10 +1328,10 @@ public sealed partial class SpaceMcpAggregatorGrain(
         // MUST-FIX F1 (adversarial review, second pass, BLOCKER): flip this BEFORE anything else
         // — see _tornDown's own doc comment. OnDeactivateAsync is a perfectly legitimate path for
         // a backend fan-out to still be resuming through when the client abandons a session
-        // (never sends DELETE) instead of calling TerminateAsync; OpenBackendAsync's checkpoints
-        // (a)/(b) gate on this flag too, not only TerminateAsync's own.
+        // (never sends DELETE) instead of calling TerminateAsync. OpenBackendAsync checks this
+        // flag after admission and before cataloging.
         _tornDown = true;
-        _memberDelivery?.Close();
+        if (Member is not null) _delivery?.Close();
 
         // Task 8: same reasoning as TerminateAsync — dispose the backstop reconcile timer up
         // front so an abandoned-session deactivation (no DELETE ever sent) cannot leave a timer
@@ -1373,41 +1347,12 @@ public sealed partial class SpaceMcpAggregatorGrain(
         // Deactivation is an involuntary/best-effort path that must never throw;
         // unregistering the leg up front means a slow/failing terminate call below can never
         // race a fresh OnDeliveryAsync re-entering this same (deactivating) activation.
-        if (Member is not null)
-        {
-            await CleanupMemberConsumerAsync();
-            _initialized = false;
-        }
-        else if (_initialized)
-        {
-            await routingTable.UnregisterAgentStreamAsync(_syntheticConn);
+        if (Member is not null) await CleanupMemberConsumerAsync();
+        else await CleanupOwnerRegistrationAsync();
+        _initialized = false;
 
-            // Task 7 (inc-2a): drop this session from the consumer index (best-effort — teardown
-            // must never be blocked or faulted by a registry hiccup; the registry itself is
-            // volatile and self-heals on next silo restart even if this never runs).
-            try
-            {
-                await GrainFactory.GetGrain<ISpaceMcpConsumerSessionsGrain>(_consumerIdentity.Value)
-                    .UnregisterAsync(this.GetPrimaryKeyString());
-            }
-            catch (Exception ex)
-            {
-                logger.LogWarning(ex, "Space-MCP: failed to unregister session from consumer index");
-            }
-
-            _initialized = false;
-        }
-
-        // MUST-FIX F1 part 3 rework (adversarial review, second pass): terminate whatever remains
-        // in _backendsBySessionId UNCONDITIONALLY — no longer gated on `if (_initialized)` above.
-        // Only the owner delivery-leg unregister stays gated on _initialized (unregistering twice would
-        // be wrong); termination itself must run even when _initialized was already false by the
-        // time we got here (e.g. TerminateAsync already ran once on this activation, and a
-        // late-resuming OpenBackendAsync re-added an entry afterward — checkpoints (a)/(b) are the
-        // PRIMARY fix for that specific race, but this loop is the backstop for any entry that
-        // reaches here regardless of how). SessionCloseReason.Abandoned (not Completed) — this is
-        // the involuntary/no-DELETE path, source-agnostic ghost reconciliation, same semantics as
-        // the session reaper's own Abandoned close.
+        // Terminate any remaining backends even if DELETE already ran. Registration
+        // cleanup is idempotent and independent from this last check for abandoned sessions.
         // Snapshot (.ToList) before awaiting inside the loop — same [Reentrant] hazard as
         // TerminateAsync: a queued OnDeliveryAsync close-path Removing from _backendsBySessionId
         // during the await below would otherwise throw "Collection was modified" mid-enumeration.
@@ -1478,8 +1423,7 @@ public sealed partial class SpaceMcpAggregatorGrain(
             // repository read + grain CloseAsync call for an already-closing/closed session).
             // Only this grain's LOCAL bookkeeping is evicted.
             backend.OnClosed(closeReason);
-            _backendsBySessionId.Remove(backendSessionId);
-            _backendsBySlug.Remove(backend.Slug);
+            RemoveBackendLocal(backend);
             // A relay session closing does not normally change the server's tool definitions.
             // Keep them cached so a later tools/call can wake/reopen the publisher. Revocation
             // and explicit disable are authorization/catalog changes, so those still evict and
@@ -1538,11 +1482,7 @@ public sealed partial class SpaceMcpAggregatorGrain(
     /// reintroducing an await here without noticing the invariant this comment documents.</summary>
     private void EvictDeadBackendLocal(SpaceBackendSession backend)
     {
-        if (_backendsBySlug.TryGetValue(backend.Slug, out var current) && ReferenceEquals(current, backend))
-        {
-            _backendsBySlug.Remove(backend.Slug);
-            _backendsBySessionId.Remove(backend.SessionId);
-        }
+        RemoveBackendLocal(backend);
 
         // Best-effort terminate the relay session — fired-and-forgotten (NOT awaited): unlike the
         // OnDeliveryAsync close-path above (which deliberately skips terminating — the publisher

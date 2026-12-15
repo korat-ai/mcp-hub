@@ -3,7 +3,9 @@ using System.Runtime.CompilerServices;
 using Korat.Cloud.Gateways;
 using Korat.Cloud.Gateways.Admission;
 using Korat.Cloud.Mcp.Space;
+using Korat.Cloud.Observability;
 using Korat.Domain;
+using Korat.Domain.Persistence;
 using Korat.Relay.V1;
 using Microsoft.Extensions.Logging.Abstractions;
 using Orleans;
@@ -226,8 +228,9 @@ public sealed partial class MemberCatalogTests
     // Real initialization on a synthetic Orleans activation with local registry and admission doubles.
     // The registration callback can observe a production reservation implementation from a separate connection.
     internal static SpaceMcpAggregatorGrain OpeningFixture(
-        IMemberServicePolicy policy, string handle, SessionRoutingTable routingTable, Func<string, Task> register,
-        ISessionAdmission? admission = null, Func<string, Task>? unregister = null)
+        IMemberServicePolicy? policy, string handle, SessionRoutingTable routingTable, Func<string, Task> register,
+        ISessionAdmission? admission = null, Func<string, Task>? unregister = null,
+        SessionTerminator? terminator = null, IClusterClient? cluster = null, IMetadataRepository? repository = null)
     {
         var registry = OpeningStub<ISpaceMcpConsumerSessionsGrain>((method, args) => method.Name switch
         {
@@ -264,14 +267,14 @@ public sealed partial class MemberCatalogTests
         admission ??= OpeningStub<ISessionAdmission>((method, _) => method.Name == nameof(ISessionAdmission.AdmitAsync)
             ? Task.FromResult<AdmissionResult>(new AdmissionResult.Denied("synthetic-test"))
             : throw new NotSupportedException(method.Name));
-        grain = new SpaceMcpAggregatorGrain(admission, routingTable, null!, null!, factory, null!,
+        grain = new SpaceMcpAggregatorGrain(admission, routingTable, cluster!, repository!, factory, terminator!,
             NullLogger<SpaceMcpAggregatorGrain>.Instance, policy);
         SetOpeningGrainContext(grain, context);
         OpeningRuntime(grain) = runtime;
         return grain;
     }
 
-    private static SessionRoutingTable OpeningRoutingTable(Action<ConnectionId>? subscribed = null,
+    internal static SessionRoutingTable OpeningRoutingTable(Action<ConnectionId>? subscribed = null,
         Func<Func<GatewayToNodeMessage, CancellationToken, Task>, Task<IAsyncDisposable>>? subscribe = null)
     {
         var inner = new NullRelayBackplane();
@@ -288,7 +291,9 @@ public sealed partial class MemberCatalogTests
             return subscribe?.Invoke(callback) ??
                 inner.SubscribeConnectionAsync(connection, callback, Assert.IsType<CancellationToken>(args[2]));
         });
-        return new SessionRoutingTable(backplane, null!, null!, null!, null!, NullLogger<SessionRoutingTable>.Instance);
+        var inspector = new McpToolCallInspector(OpeningStub<IMcpToolCallSink>((_, _) => null),
+            NullLogger<McpToolCallInspector>.Instance);
+        return new SessionRoutingTable(backplane, null!, inspector, null!, null!, NullLogger<SessionRoutingTable>.Instance);
     }
 
     private static T OpeningStub<T>(Func<MethodInfo, object?[]?, object?> handler) where T : class

@@ -1,5 +1,4 @@
 using System.Text.Json.Nodes;
-using Korat.Cloud.Gateways;
 using Korat.Domain;
 using Korat.Domain.Auth;
 using Korat.Mcp;
@@ -13,12 +12,9 @@ public sealed partial class SpaceMcpAggregatorGrain
     // another approval is issued. The client must initialize a fresh session with its new pin.
     private bool _memberInvalidated;
     private Func<Task>? _memberDropConsumer;
-    // Keep the exact registration even after Close. Its Cleanup can wait for OnDeliveryAsync
-    // itself, so only observers outside the grain callback should ever await it.
-    private SessionRoutingTable.AgentStreamRegistration? _memberDelivery;
 
     private bool HasActiveMemberDelivery(MemberServicePin pin) =>
-        !_tornDown && !_memberInvalidated && Member == pin && _memberDelivery is { IsActive: true };
+        !_tornDown && !_memberInvalidated && Member == pin && _delivery is { IsActive: true };
 
     private async Task<MemberServiceTarget?> ResolveMemberTargetAsync(string serverId, CancellationToken ct)
     {
@@ -39,7 +35,7 @@ public sealed partial class SpaceMcpAggregatorGrain
         }
         if (ct.IsCancellationRequested || _tornDown || _memberInvalidated || Member != pin
             // Initial authorization and registry setup precede delivery registration.
-            || _memberDelivery is { IsActive: false }
+            || _delivery is { IsActive: false }
             || target is null || target.Server.Id.Value != pin.ServerId || target.Server.SpaceId != _spaceId
             || target.Server.Status != McpServerStatus.Published
             || target.Grant.Id.Value != pin.GrantId || target.Grant.SpaceId != _spaceId
@@ -56,7 +52,7 @@ public sealed partial class SpaceMcpAggregatorGrain
     private void InvalidateMemberLocal()
     {
         _memberInvalidated = true;
-        _memberDelivery?.Close();
+        _delivery?.Close();
         _reconcileTimer?.Dispose();
         _reconcileTimer = null;
         _cursorBump.TrySetResult();

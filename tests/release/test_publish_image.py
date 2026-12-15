@@ -321,6 +321,7 @@ esac""")
         self.assertIn("MemberPublisherContractTests", SUITES["Korat.Cloud.ContractTests"])
         self.assertIn("PublisherRegistrationTests", SUITES["Korat.Cloud.ContractTests"])
         self.assertIn("SessionRoutingTableTests", SUITES[AUTH_PROJECT])
+        self.assertIn("NatsRecipientIntegrationTests", SUITES[AUTH_PROJECT])
 
     def test_required_product_results(self):
         report = self.root / "suite.trx"
