@@ -65,16 +65,21 @@ public sealed partial class MemberActivationStorageTests
             Assert.Equal(2, await db.Set<MemberBackendIntent>().CountAsync());
             Assert.Equal(id, await db.Sessions.Select(x => x.Id).SingleAsync());
 
-            db.Add(new MemberSessionReceipt { SessionId = id });
-            await db.SaveChangesAsync();
+            await AddOriginalSessionReceiptAsync(db, id);
             var error = await Assert.ThrowsAsync<PostgresException>(() => migrator.MigrateAsync(OpeningMigration));
             Assert.Contains("Preserve member session receipts", error.MessageText);
             await using var check = factory.CreateDbContext();
             Assert.Equal(ReceiptMigration, (await check.Database.GetAppliedMigrationsAsync()).Last());
-            var preserved = await check.Set<MemberSessionReceipt>().SingleAsync();
+            var preserved = await check.Set<MemberSessionReceipt>().Select(r => new { r.SessionId, r.Sealed }).SingleAsync();
             Assert.Equal(id, preserved.SessionId);
             Assert.False(preserved.Sealed);
         });
+
+    // Exercise the original two-column contract before the HTTP execution migration.
+    private static async Task AddOriginalSessionReceiptAsync(KoratDbContext db, string id) =>
+        Assert.Equal(1, await db.Database.ExecuteSqlAsync($"""
+            INSERT INTO "MemberSessionReceipts" ("SessionId", "Sealed") VALUES ({id}, FALSE)
+            """));
 
     [SkippableFact]
     public Task SessionReceiptsRequireAReservedIdAndRemainSealedInEitherDeliveryOrder() =>
