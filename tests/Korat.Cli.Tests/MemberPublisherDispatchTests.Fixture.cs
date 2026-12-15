@@ -24,16 +24,19 @@ public sealed partial class MemberPublisherDispatchTests
         private int _writeCount;
         private IReadOnlyList<LocalMcpServer> _locals;
 
-        public Fixture(string arguments = Arguments)
+        public Fixture(string arguments = Arguments, bool useTestChild = false)
         {
-            _locals = [Local(arguments)];
+            var local = Local(arguments);
+            if (useTestChild) local.LaunchCommand = PublisherProcessExitTests.ChildPath;
+            _locals = [local];
             Bridge = new SessionBridge(this,
                 new Dictionary<string, McpServerSpec>
                 {
-                    [ServerId] = new("runbooks-fixture", Command, arguments, ProfileId, ServerId)
+                    [ServerId] = McpServerSpec.FromLocal(local)
                 },
-                launch: spec =>
+                launch: useTestChild ? null : spec =>
                 {
+                    BeforeLaunch?.Invoke();
                     var process = new RecordingProcess(spec, _writes.Writer, () => Interlocked.Increment(ref _writeCount));
                     Processes.Enqueue(process);
                     AfterLaunch?.Invoke(process);
@@ -52,6 +55,7 @@ public sealed partial class MemberPublisherDispatchTests
         public IOException? LeaseCheckFailure { get; set; }
         public Func<string, Task>? CloseCompletion { get; set; }
         public Func<Action, Task>? WriteMemberOutput { get; set; }
+        public Action? BeforeLaunch { get; set; }
         public Action<RecordingProcess>? AfterLaunch { get; set; }
         public Action<MemberDispatchCheck>? BeforeCheck { get; set; }
         public CancellationToken Disconnected => _disconnected.Token;
@@ -104,8 +108,10 @@ public sealed partial class MemberPublisherDispatchTests
 
         public Task<ByteString> NextWriteAsync() => _writes.Reader.ReadAsync().AsTask().WaitAsync(TestDeadline);
         public Task<RelayFrame> NextReplyAsync() => _replies.Reader.ReadAsync().AsTask().WaitAsync(TestDeadline);
-        public Task<MemberOutput> NextMemberOutputAsync() =>
-            _memberOutputs.Reader.ReadAsync().AsTask().WaitAsync(TestDeadline);
+        public Task<MemberOutput> NextMemberOutputAsync(CancellationToken cancellationToken = default) =>
+            cancellationToken.CanBeCanceled
+                ? _memberOutputs.Reader.ReadAsync(cancellationToken).AsTask()
+                : _memberOutputs.Reader.ReadAsync().AsTask().WaitAsync(TestDeadline);
         public Task<MemberLeaseCheck> NextLeaseCheckAsync() =>
             _leaseChecks.Reader.ReadAsync().AsTask().WaitAsync(TestDeadline);
         public Task<string> NextClosedAsync() => _closed.Reader.ReadAsync().AsTask().WaitAsync(TestDeadline);
@@ -182,9 +188,15 @@ public sealed partial class MemberPublisherDispatchTests
 
         public async ValueTask DisposeAsync()
         {
-            _disconnected.Cancel();
-            await Bridge.DisposeAsync();
-            _disconnected.Dispose();
+            try
+            {
+                _disconnected.Cancel();
+                await Bridge.DisposeAsync();
+            }
+            finally
+            {
+                _disconnected.Dispose();
+            }
         }
     }
 
@@ -199,6 +211,7 @@ public sealed partial class MemberPublisherDispatchTests
         public ChannelReader<byte[]> StdoutChunks => _output.Reader;
         public Task WriteCompletion { get; set; } = Task.CompletedTask;
         public Action<CancellationToken>? OnStdinWrite { get; set; }
+        public Func<Task>? OnDispose { get; set; }
         public Task Disposed => _disposed.Task;
 
         public void Emit(ByteString output) => Assert.True(_output.Writer.TryWrite(output.ToByteArray()));
@@ -215,12 +228,19 @@ public sealed partial class MemberPublisherDispatchTests
             return WriteCompletion;
         }
 
-        public ValueTask DisposeAsync()
+        public async ValueTask DisposeAsync()
         {
             Interlocked.Increment(ref _disposeCount);
-            _output.Writer.TryComplete();
-            _disposed.TrySetResult();
-            return ValueTask.CompletedTask;
+            try
+            {
+                if (OnDispose is { } dispose)
+                    await dispose();
+            }
+            finally
+            {
+                _output.Writer.TryComplete();
+                _disposed.TrySetResult();
+            }
         }
     }
 

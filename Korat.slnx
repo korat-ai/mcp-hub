@@ -21,4 +21,7 @@
     <Project Path="tests/Korat.Persistence.Tests/Korat.Persistence.Tests.csproj" />
     <Project Path="tests/Korat.Protocol.Tests/Korat.Protocol.Tests.csproj" />
   </Folder>
+  <Folder Name="/tests/Fixtures/">
+    <Project Path="tests/Fixtures/PublisherTestChild/PublisherTestChild.csproj" />
+  </Folder>
 </Solution>

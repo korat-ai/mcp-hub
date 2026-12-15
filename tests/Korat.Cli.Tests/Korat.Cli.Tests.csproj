@@ -24,6 +24,7 @@
          types out of this test assembly's compile surface. -->
     <ProjectReference Include="..\..\apps\Korat.Demo.EchoMcp\Korat.Demo.EchoMcp.csproj"
                       ReferenceOutputAssembly="false" />
+    <ProjectReference Include="..\Fixtures\PublisherTestChild\PublisherTestChild.csproj" />
   </ItemGroup>
 
 </Project>

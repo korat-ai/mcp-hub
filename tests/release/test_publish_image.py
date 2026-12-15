@@ -116,6 +116,24 @@ class ProductSuiteTests(unittest.TestCase):
         self.spawn.assert_not_called()
         self.assertEqual(self.check_report.call_count, len(SUITES))
 
+    def test_selecting_cli_runs_only_cli_and_requires_all_publisher_classes(self):
+        project = "Korat.Cli.Tests"
+        required = {
+            f"{project}.MemberPublisherDispatchTests",
+            f"{project}.SessionBridgeRoutingTests",
+            f"{project}.ResolvedSpaceIdTests",
+            f"{project}.PublisherProcessExitTests",
+        }
+        with patch("check_product_tests.subprocess.run") as run:
+            main(self.results, project=project)
+        self.spawn.assert_not_called()
+        run.assert_called_once_with([
+            "dotnet", "test", f"tests/{project}/{project}.csproj", "--filter",
+            "|".join(f"FullyQualifiedName~{name}." for name in sorted(required)),
+            "--logger", f"trx;LogFileName={project}.trx", "--results-directory", str(self.results),
+        ], check=True, env=None)
+        self.check_report.assert_called_once_with(self.results / f"{project}.trx", required)
+
     def test_failed_auth_stops_database_and_blocks_remaining_suites(self):
         self.fail_command = "dotnet"
         with self.assertRaises(subprocess.CalledProcessError):
@@ -308,7 +326,7 @@ esac""")
         report = self.root / "suite.trx"
         required = {"Example.AuthTests", "Example.PersistenceTests"}
         definitions = "".join(
-            f'<UnitTest id="{name}"><TestMethod className="{name}" /></UnitTest>'
+            f'<UnitTest id="{name}"><TestMethod className="{name}, Example.Tests" /></UnitTest>'
             for name in sorted(required)
         )
         def write(results):

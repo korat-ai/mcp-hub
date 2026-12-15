@@ -14,6 +14,9 @@ internal sealed partial class SessionBridge
     private readonly Dictionary<string, MemberSession> _members = new();
     private readonly HashSet<string> _closed = new();
     private readonly HashSet<Task> _closing = new();
+    // Keep the outcome when completed tasks leave the bounded set. Do not
+    // retain exceptions containing local program details.
+    private volatile bool _exitUnconfirmed;
     private readonly Func<IReadOnlyList<LocalMcpServer>>? _readServers;
     private readonly Func<McpServerSpec, IMcpServerProcess>? _launch;
     private readonly TimeProvider _clock;
@@ -35,7 +38,8 @@ internal sealed partial class SessionBridge
         public ulong Sequence;
         public string? LastOfferId;
         public Task Tail = Task.CompletedTask;
-        public Task? Closing;
+        public bool Closed;
+        public TaskCompletionSource<IMcpServerProcess?>? Launch;
         public Attempt? Pending;
         public CancellationTokenSource Stop { get; } = new();
     }
@@ -75,14 +79,17 @@ internal sealed partial class SessionBridge
                 (member is null && (_members.Count + _closing.Count >= MaxSessions || _closed.Count + _members.Count >= MaxClosed)) ||
                 (member is not null && (member.Spec != spec || member.Pending is not null || member.LastOfferId == offer.OfferId)) ||
                 offer.SequenceNumber == 0 || offer.SequenceNumber != (member?.Sequence ?? 0) + 1)
-                return EndMemberLocked(id);
+            {
+                EndMemberLocked(id);
+                return Task.CompletedTask;
+            }
 
             if (member is null)
             {
                 _members.Add(id, member = new MemberSession(spec, offer, ct, _gateway.Disconnected));
                 // Outlive the first dispatch worker, including completely idle sessions.
                 member.Stream.Token.Register(() => EndMember(member));
-                if (member.Closing is not null) return member.Closing;
+                if (member.Closed) return Task.CompletedTask;
             }
             var attempt = new Attempt(offer);
             member.Pending = attempt;
@@ -105,14 +112,14 @@ internal sealed partial class SessionBridge
                 // An otherwise recognizable reply with a missing/wrong session is
                 // uncertain. Burn its challenge; it cannot be corrected and retried.
                 var original = _members.FirstOrDefault(p => p.Value.Pending?.Challenge == decision.Challenge);
-                if (original.Key is not null) _ = EndMemberLocked(original.Key);
+                if (original.Key is not null) EndMemberLocked(original.Key);
                 return;
             }
             var pending = member.Pending;
             if (pending?.Challenge is null || decision.Challenge != pending.Challenge ||
                 !pending.Offer.Equals(decision.Offer) || !decision.Allowed || decision.Payload.IsEmpty)
             {
-                _ = EndMemberLocked(id);
+                EndMemberLocked(id);
                 return;
             }
             if (pending.Offer.SequenceNumber == 1)
@@ -120,7 +127,7 @@ internal sealed partial class SessionBridge
                 try { InstallLeaseLocked(member, pending.Window!); }
                 catch
                 {
-                    _ = EndMemberLocked(id);
+                    EndMemberLocked(id);
                     return;
                 }
             }
@@ -175,22 +182,34 @@ internal sealed partial class SessionBridge
             if (member.Context is null)
             {
                 RequireInput();
-                var process = _launch is null
-                    ? new McpServerProcess(spec.LaunchCommand, spec.LaunchArguments, RequireInput)
-                    : _launch(spec);
+                // A close either prevents this launch or owns its eventual result.
+                // Do not launch under the gate or wait for a whole dispatch tail
+                // that can itself be waiting on cancellation.
+                TaskCompletionSource<IMcpServerProcess?> launch;
                 lock (_memberGate)
                 {
-                    if (member.Closing is null)
-                    {
-                        var context = member.Context = new SessionContext(id, process);
-                        context.PumpTask = Task.Run(() => PumpMemberAsync(member, context));
-                    }
+                    if (!IsLiveLocked(member) || token.IsCancellationRequested)
+                        throw new OperationCanceledException();
+                    member.Launch = launch = new(TaskCreationOptions.RunContinuationsAsynchronously);
                 }
-                // Start can race a close. A late process never joins the session.
-                if (member.Context is null)
+                IMcpServerProcess? process = null;
+                try
                 {
-                    await process.DisposeAsync();
-                    return;
+                    process = _launch is null
+                        ? new McpServerProcess(spec.LaunchCommand, spec.LaunchArguments, RequireInput)
+                        : _launch(spec);
+                }
+                finally
+                {
+                    launch.SetResult(process);
+                }
+                lock (_memberGate)
+                {
+                    if (member.Closed) return;
+                    if (!IsLiveLocked(member) || token.IsCancellationRequested)
+                        throw new OperationCanceledException();
+                    var context = member.Context = new SessionContext(id, process);
+                    context.PumpTask = Task.Run(() => PumpMemberAsync(member, context));
                 }
             }
 
@@ -200,10 +219,7 @@ internal sealed partial class SessionBridge
         {
             // A failed send, uncertain reply or partially written input is terminal.
             // Never retry this attempt, log local commands or fall back to a legacy frame.
-            Task close;
-            lock (_memberGate)
-                close = member.Closing ?? EndMemberLocked(id);
-            await close;
+            EndMember(member);
         }
     }
 
@@ -212,11 +228,11 @@ internal sealed partial class SessionBridge
         if (_closed.Count + _members.Count < MaxClosed && McpServerSpec.IsId(id)) _closed.Add(id);
     }
 
-    private Task EndMemberLocked(string id)
+    private void EndMemberLocked(string id)
     {
         _members.Remove(id, out var member);
         RememberClosed(id);
-        if (member is null && _closing.Count >= MaxSessions) return Task.CompletedTask;
+        if (member is null && _closing.Count >= MaxSessions) return;
         var notification = Task.Run(async () =>
         {
             try
@@ -229,35 +245,32 @@ internal sealed partial class SessionBridge
         if (member is null)
         {
             _closing.Add(notification);
-            return notification;
+            return;
         }
 
+        member.Closed = true;
         member.Lease = null;
         member.Expiry?.Dispose();
         member.Renew?.Dispose();
         // CancelAsync marks the token immediately but runs callbacks asynchronously.
         // Neither those callbacks nor a blocked gateway close may hold up disposal.
         var callbacks = member.Stop.CancelAsync();
-        var disposeStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var launch = member.Launch?.Task;
         var close = Task.Run(async () =>
         {
             try
             {
-                var disposal = member.Context?.Process.DisposeAsync() ?? ValueTask.CompletedTask;
-                disposeStarted.TrySetResult();
-                await disposal;
+                if (launch is not null && await launch is { } process)
+                    await process.DisposeAsync();
             }
-            catch { /* best effort */ }
-            finally { disposeStarted.TrySetResult(); }
+            catch { _exitUnconfirmed = true; }
             try { await callbacks; }
             catch { /* a faulty cancellation callback cannot skip teardown */ }
             member.Stop.Dispose();
             member.Stream.Dispose();
         });
-        // Keep the receive loop available to process other members' decisions
-        // during a child's exit grace period. ShutdownAllAsync tracks the full close.
-        member.Closing = disposeStarted.Task;
+        // The receive loop may continue before even the synchronous part of
+        // disposal. Only a full drain waits for the local outcome.
         _closing.Add(Task.WhenAll(close, notification));
-        return member.Closing;
     }
 }

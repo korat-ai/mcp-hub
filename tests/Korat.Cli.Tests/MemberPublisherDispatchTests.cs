@@ -78,6 +78,7 @@ public sealed partial class MemberPublisherDispatchTests
         await fixture.DispatchAsync(serviceMode, new() { MemberDispatchDecision = Allow(secondCheck, SecondRequest) });
         Assert.Equal(SecondRequest, await fixture.NextWriteAsync());
         await fixture.DispatchAsync(serviceMode, new() { CloseSession = new() { SessionId = first.SessionId } });
+        await process.Disposed.WaitAsync(TestDeadline);
         Assert.Equal(1, process.DisposeCount);
 
         await fixture.OfferAsync(second.Clone()).WaitAsync(TestDeadline);
@@ -253,7 +254,9 @@ public sealed partial class MemberPublisherDispatchTests
         await pending.WaitAsync(TestDeadline);
 
         fixture.AssertEffects(launches: 1, writes: 0);
-        Assert.Equal(1, Assert.Single(fixture.Processes).DisposeCount);
+        var process = Assert.Single(fixture.Processes);
+        await process.Disposed.WaitAsync(TestDeadline);
+        Assert.Equal(1, process.DisposeCount);
     }
 
     [Fact]

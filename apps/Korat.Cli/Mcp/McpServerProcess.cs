@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Threading.Channels;
 
@@ -25,12 +26,21 @@ internal interface IMcpServerProcess : IAsyncDisposable
 /// </summary>
 internal sealed class McpServerProcess : IMcpServerProcess
 {
+    private static readonly TimeSpan DefaultGracePeriod = TimeSpan.FromSeconds(3);
+    private static readonly TimeSpan ForcedExitTimeout = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan PipeCleanupTimeout = TimeSpan.FromSeconds(2);
+
     private readonly Process _process;
+    private readonly StreamWriter _stdin;
+    private readonly StreamReader _stdout;
+    private readonly StreamReader _stderr;
     private readonly Channel<byte[]> _stdoutChannel =
         Channel.CreateUnbounded<byte[]>(new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
     private readonly CancellationTokenSource _pumpCts = new();
     private readonly Task _stdoutPumpTask;
-    private volatile bool _disposed;
+    private readonly Task _stderrPumpTask;
+    private readonly object _shutdownGate = new();
+    private Task? _shutdownTask;
 
     /// <summary>
     /// Spawns the process. The constructor returns once the OS has forked and the
@@ -167,13 +177,16 @@ internal sealed class McpServerProcess : IMcpServerProcess
             throw;
         }
 
+        _stdin = _process.StandardInput;
+        _stdout = _process.StandardOutput;
+        _stderr = _process.StandardError;
         _stdoutPumpTask = Task.Run(StdoutPumpAsync);
 
         // Only the ordinary owner path writes diagnostics to the operator's console.
         // A member's server may echo employee input on stderr, including partial lines.
-        _ = Task.Run(async () =>
+        _stderrPumpTask = Task.Run(async () =>
         {
-            try { await DrainDiagnosticsAsync(_process.StandardError, Console.Error, member: beforeStart is not null); }
+            try { await DrainDiagnosticsAsync(_stderr, Console.Error, member: beforeStart is not null); }
             catch { /* best-effort */ }
         });
     }
@@ -238,10 +251,13 @@ internal sealed class McpServerProcess : IMcpServerProcess
 
     public async Task WriteCheckedAsync(ReadOnlyMemory<byte> bytes, CancellationToken cancellationToken, Action beforeWrite)
     {
-        if (_disposed || _process.HasExited)
-            throw new InvalidOperationException("MCP server subprocess has exited.");
+        lock (_shutdownGate)
+        {
+            if (_shutdownTask is not null || _process.HasExited)
+                throw new InvalidOperationException("MCP server subprocess has exited or is stopping.");
+        }
 
-        var stdin = _process.StandardInput.BaseStream;
+        var stdin = _stdin.BaseStream;
         beforeWrite();
         await stdin.WriteAsync(bytes, cancellationToken);
         await stdin.FlushAsync(cancellationToken);
@@ -250,7 +266,7 @@ internal sealed class McpServerProcess : IMcpServerProcess
     private async Task StdoutPumpAsync()
     {
         var ct = _pumpCts.Token;
-        var stdout = _process.StandardOutput.BaseStream;
+        var stdout = _stdout.BaseStream;
         var buffer = new byte[4096];
 
         try
@@ -277,51 +293,92 @@ internal sealed class McpServerProcess : IMcpServerProcess
     }
 
     /// <summary>
-    /// Closes stdin to signal "no more input", waits up to <paramref name="gracePeriod"/>
-    /// for the subprocess to exit, then kills it.
+    /// Closes stdin, allows a graceful exit, and confirms the direct subprocess has exited.
+    /// The first shutdown or dispose call sets the grace period for all callers.
     /// </summary>
-    public async Task ShutdownAsync(TimeSpan? gracePeriod = null)
+    public Task ShutdownAsync(TimeSpan? gracePeriod = null)
     {
-        if (_disposed) return;
-        await CoreShutdownAsync(gracePeriod);
+        lock (_shutdownGate)
+        {
+            if (_shutdownTask is not null)
+                return _shutdownTask;
+
+            var grace = gracePeriod ?? DefaultGracePeriod;
+            // Validate before publishing the shutdown task so an invalid argument cannot prevent disposal.
+            if (grace < TimeSpan.Zero || grace.TotalMilliseconds > uint.MaxValue - 1L)
+                return Task.FromException(new ArgumentOutOfRangeException(nameof(gracePeriod)));
+
+            return _shutdownTask = Task.Run(() => ShutdownCoreAsync(grace));
+        }
     }
 
-    /// <summary>
-    /// The actual teardown body — close stdin, wait briefly, kill on timeout, then
-    /// cancel the pump and complete the channel. Has NO <see cref="_disposed"/> guard so
-    /// it runs on the dispose path too (where <see cref="_disposed"/> has already been set).
-    /// </summary>
-    private async Task CoreShutdownAsync(TimeSpan? gracePeriod)
-    {
-        try { _process.StandardInput.Close(); } catch { /* ignore */ }
+    public ValueTask DisposeAsync() => new(ShutdownAsync());
 
-        var deadline = gracePeriod ?? TimeSpan.FromSeconds(3);
+    private async Task ShutdownCoreAsync(TimeSpan gracePeriod)
+    {
+        // Closing a writer can flush. A blocked stdin write must not delay the exit deadline.
+        var closeInput = Task.Run(() =>
+        {
+            try { _stdin.BaseStream.Close(); } catch (IOException) { /* The child closed its pipe. */ }
+        });
+
         try
         {
-            using var cts = new CancellationTokenSource(deadline);
-            await _process.WaitForExitAsync(cts.Token);
+            using var graceTimeout = new CancellationTokenSource(gracePeriod);
+            try
+            {
+                await _process.WaitForExitAsync(graceTimeout.Token);
+            }
+            catch (OperationCanceledException) when (graceTimeout.IsCancellationRequested)
+            {
+                await ForceExitAsync();
+            }
         }
-        catch (OperationCanceledException)
+        finally
         {
-            try { _process.Kill(entireProcessTree: true); } catch { /* ignore */ }
-        }
+            _pumpCts.Cancel();
+            _stdoutChannel.Writer.TryComplete();
+            try { await Task.WhenAll(closeInput, _stdoutPumpTask, _stderrPumpTask).WaitAsync(PipeCleanupTimeout); }
+            catch { /* Pipe cleanup is best-effort. Descendants may still hold inherited pipes. */ }
 
-        _pumpCts.Cancel();
-        _stdoutChannel.Writer.TryComplete();
+            _stdout.Dispose();
+            _stderr.Dispose();
+            _process.Dispose();
+            _pumpCts.Dispose();
+        }
     }
 
-    public async ValueTask DisposeAsync()
+    private async Task ForceExitAsync()
     {
-        if (_disposed) return;
-        _disposed = true;
+        if (_process.HasExited)
+            return;
 
-        // Run the teardown body directly (CoreShutdownAsync has no _disposed guard) so
-        // disposing without an explicit ShutdownAsync still closes stdin, waits, and kills
-        // the subprocess tree instead of orphaning it.
-        await CoreShutdownAsync(null);
-        try { await _stdoutPumpTask.WaitAsync(TimeSpan.FromSeconds(2)); } catch { /* best-effort */ }
+        Exception? killError = null;
+        try
+        {
+            _process.Kill(entireProcessTree: true);
+        }
+        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or NotSupportedException or AggregateException)
+        {
+            // A tree kill may fail while inspecting descendants. Still try the direct child.
+            if (_process.HasExited)
+                return;
+            try { _process.Kill(); }
+            catch (Exception directError) when (directError is Win32Exception or InvalidOperationException or NotSupportedException)
+            {
+                killError = new AggregateException(ex, directError);
+            }
+        }
 
-        _process.Dispose();
-        _pumpCts.Dispose();
+        using var exitTimeout = new CancellationTokenSource(ForcedExitTimeout);
+        try
+        {
+            await _process.WaitForExitAsync(exitTimeout.Token);
+        }
+        catch (OperationCanceledException) when (exitTimeout.IsCancellationRequested)
+        {
+            if (!_process.HasExited)
+                throw new TimeoutException("Could not confirm that the MCP server subprocess exited.", killError);
+        }
     }
 }

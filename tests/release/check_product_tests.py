@@ -24,7 +24,10 @@ SUITES = {
         "SpaceMcp.SessionAdmissionCharacterizationTests", "SpaceMcp.MemberCatalogTests",
         "SpaceMcp.ConsumerSessionPageTests", "NatsUrlTests", "HttpDispatchTests", "SessionRoutingTableTests",
     ),
-    "Korat.Cli.Tests": ("MemberPublisherDispatchTests", "SessionBridgeRoutingTests", "ResolvedSpaceIdTests"),
+    "Korat.Cli.Tests": (
+        "MemberPublisherDispatchTests", "SessionBridgeRoutingTests", "ResolvedSpaceIdTests",
+        "PublisherProcessExitTests",
+    ),
     "Korat.Protocol.Tests": ("RelayFrameLegacyCompatTests",),
     "Korat.Cloud.ContractTests": (
         "AccessRequestDefinitionChangeContractTests", "MemberPublisherContractTests", "PublisherRegistrationTests",
@@ -128,15 +131,16 @@ def run_suite(directory: Path, project: str, *, auth_postgres_bin: Path | None =
         print(f"Finished {project} in {time.monotonic() - started:.1f}s", flush=True)
 
 
-def main(directory: Path, *, auth_postgres_bin: Path | None = None) -> None:
+def main(directory: Path, *, project: str | None = None, auth_postgres_bin: Path | None = None) -> None:
     directory.mkdir(parents=True, exist_ok=False)
-    for project in SUITES:
-        run_suite(directory, project, auth_postgres_bin=auth_postgres_bin)
+    for suite in (project,) if project is not None else SUITES:
+        run_suite(directory, suite, auth_postgres_bin=auth_postgres_bin)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
+    parser.add_argument("--project", choices=SUITES, help="Run a single product test project")
     parser.add_argument("--auth-postgres-bin", type=Path, help="PostgreSQL 16 bin directory for the Auth suite")
     args = parser.parse_args()
-    main(args.directory.resolve(), auth_postgres_bin=args.auth_postgres_bin)
+    main(args.directory.resolve(), project=args.project, auth_postgres_bin=args.auth_postgres_bin)
