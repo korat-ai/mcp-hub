@@ -96,7 +96,55 @@ dotnet test tests/Korat.Auth.Tests/Korat.Auth.Tests.csproj \
 
 The local handle cannot establish which activation owns a shared index entry
 or survive a process crash. A broker acceptance or callback return cannot
-attest to the final client write. Recheck authority
-at the HTTP boundary, account for already-started output, and require durable
-evidence for each original receiver before finishing the job. Bytes already
-handed to a client cannot be retracted.
+attest to the final client write.
+
+## Final HTTP response
+
+The employee's application can lose access while the
+[dispatcher](../../apps/Korat.Cloud/Web/Mcp/Space/SpaceMcpDispatcher.cs)
+waits for the grain to return a binding it has already read. The dispatcher
+prepares the result, checks live access, compares the binding and checks
+the deadline. Before setting the session header or returning a body it
+requests one further decision for that handle. The original request's
+access evidence remains in the HTTP process.
+
+The [decision](../../apps/Korat.Cloud/Web/Spaces/OrganizationPublications.Response.cs)
+uses a short serializable PostgreSQL transaction. It takes the opening
+locks in their existing order, including the assignment and authorization,
+then locks the original access token for reading. It rechecks the access
+entry, consumer, grant, activation version, stamp and original handle
+reservation. Initialization can have a handle with zero backends.
+The application applies a three-second lock timeout and an eight-second
+cancellation budget for this decision. It releases the transaction before
+output and rechecks time bounds and cancellation. No database locks are
+held while sending a response.
+
+- **Withdrawal wins.** Deny the response. An unknown decision also yields
+  an empty 404 before output. For initialization, withhold the header and
+  attempt to retire only the newly opened handle with the expected approval.
+- **Admission wins.** That response can still start or finish after
+  withdrawal. A subsequent request needs a new decision. Never retry the
+  body, including when a write fails after it may have sent some bytes.
+  Tool success is recorded only after the server's write returns.
+
+The rule covers employee initialization, buffered replies and application
+errors. An empty notification acknowledgment, GET and DELETE have no
+response body to admit. Owner sessions retain their existing behavior.
+
+[Registered handler tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.MemberResponse.cs)
+pause a binding lookup and commit withdrawal on another test host.
+[Ordering tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ResponseOrder.cs)
+observe both directions of contention in a disposable database. They also
+advance the clock while admission waits for its last read. An expired
+request gets no body. A new request after renewal can use the same handle.
+[Writer tests](../../tests/Korat.Auth.Tests/SpaceMcp/SpaceMcpTelemetryTests.cs)
+hold a synthetic stream open through withdrawal and check both completion
+and interruption.
+
+These are in-process hosts with synthetic session and backend adapters.
+The decision orders admission against assignment closure. It cannot
+establish continued ownership of a grain after the binding read. A handle
+reservation records opening history and does not attest to closure.
+This step writes no durable output receipts. A crash, an unknown completion
+or a missing original receiver must leave the overall job pending.
+Client receipt is unobserved. Bytes already sent cannot be retracted.

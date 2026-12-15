@@ -34,6 +34,7 @@ public sealed partial class OrganizationPublicationWebTests
             var binding = await ValidateRenewalMemberAsync(reader, tokens.Access!, approval, true);
             var principal = await AssertMemberEntryAsync(reader, tokens.Access!, binding, owner.Id);
             var policy = reader.Services.GetRequiredService<IMemberServicePolicy>();
+            var handle = await ReserveFixtureHandleAsync(policy, principal);
             var sends = 0;
             var actual = await MemberCatalogTests.RunbookFixtureAsync(principal, policy, _ =>
             {
@@ -68,7 +69,7 @@ public sealed partial class OrganizationPublicationWebTests
                 nameof(ISpaceMcpAggregatorGrain.DispatchAsync) => Dispatch((string)args![0]!),
                 _ => throw new InvalidOperationException("Unexpected session operation")
             });
-            var response = await DispatchFixtureAsync(reader, delayed, tokens.Access!, ReadRunbook)
+            var response = await DispatchFixtureAsync(reader, delayed, handle, tokens.Access!, ReadRunbook)
                 .WaitAsync(TimeSpan.FromSeconds(30));
             Assert.True(advanced);
             Assert.Equal(1, sends);

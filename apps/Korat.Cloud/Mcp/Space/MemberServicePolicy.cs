@@ -54,6 +54,7 @@ internal sealed class MemberServicePolicy(IServiceScopeFactory scopes, TimeProvi
         var snapshot = await ReadAsync(null, evidence, ct);
         if (snapshot is null || Pin(snapshot) is not { } pin) return null;
         var client = snapshot.Binding.Approval.Client;
+        var key = snapshot.Binding.Key;
         // These values belong to the most recent request check. A fresh directory
         // snapshot can move its expiry without changing this service's assignment.
         var checkedAt = snapshot.CheckedAt;
@@ -64,6 +65,7 @@ internal sealed class MemberServicePolicy(IServiceScopeFactory scopes, TimeProvi
             ApplicationId = pin.ClientId,
             Member = pin,
             CheckMember = CheckRequestAsync,
+            AdmitResponse = AdmitResponseAsync,
             WithinDeadline = WithinDeadline
         };
 
@@ -73,7 +75,9 @@ internal sealed class MemberServicePolicy(IServiceScopeFactory scopes, TimeProvi
         bool WithinDeadline()
         {
             var now = clock.GetUtcNow();
-            return now >= checkedAt && now < deadline;
+            if (now < checkedAt || now >= deadline) return false;
+            checkedAt = now;
+            return true;
         }
 
         async Task<bool> CheckRequestAsync(CancellationToken token)
@@ -84,6 +88,25 @@ internal sealed class MemberServicePolicy(IServiceScopeFactory scopes, TimeProvi
             checkedAt = current.CheckedAt;
             deadline = Limit(current);
             return WithinDeadline();
+        }
+
+        async Task<bool> AdmitResponseAsync(string handle, CancellationToken token)
+        {
+            if (token.IsCancellationRequested || !WithinDeadline() || !Coherent(pin, client.Consumer) ||
+                handle is not { Length: 32 } || !handle.All(char.IsAsciiHexDigitUpper)) return false;
+
+            using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
+            budget.CancelAfter(TimeSpan.FromSeconds(8));
+            await using (var scope = scopes.CreateAsyncScope())
+            {
+                var publications = scope.ServiceProvider.GetRequiredService<OrganizationPublications>();
+                var admission = await publications.AdmitResponseAsync(key, pin, client.Consumer, handle,
+                    evidence, checkedAt, budget.Token);
+                if (admission is null) return false;
+                (checkedAt, deadline) = admission.Value;
+            }
+            // Commit, disposal and returning to the HTTP layer can all take time.
+            return !budget.IsCancellationRequested && WithinDeadline();
         }
     }
 

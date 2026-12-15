@@ -106,8 +106,9 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Equal("old", Assert.Single(closes));
             Assert.False(await oldEntry.CanDeliverAsync(default));
             var policy = reader.Services.GetRequiredService<IMemberServicePolicy>();
+            var handle = await ReserveFixtureHandleAsync(policy, entry);
             var fixture = await MemberCatalogTests.RunbookFixtureAsync(entry, policy, _ => Task.FromResult(RunbookResult));
-            AssertRunbook(await DispatchFixtureAsync(reader, fixture, second.Access!, ReadRunbook));
+            AssertRunbook(await DispatchFixtureAsync(reader, fixture, handle, second.Access!, ReadRunbook));
         }, EnableServiceEntry);
 
     [Fact]

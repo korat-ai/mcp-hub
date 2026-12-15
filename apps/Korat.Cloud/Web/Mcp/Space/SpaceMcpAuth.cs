@@ -24,6 +24,8 @@ public sealed record SpaceMcpPrincipal(UserId Owner, SpaceId SpaceId, ConsumerId
     internal string? ApplicationId { get; init; }
     internal MemberServicePin? Member { get; init; }
     internal Func<CancellationToken, Task<bool>>? CheckMember { get; init; }
+    // Kept on the authenticated request. Neither token evidence nor this callback goes to Orleans.
+    internal Func<string, CancellationToken, Task<bool>>? AdmitResponse { get; init; }
     internal Func<bool>? WithinDeadline { get; init; }
 
     internal async Task<bool> CanDeliverAsync(CancellationToken ct)
