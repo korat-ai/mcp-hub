@@ -3,7 +3,7 @@ using Korat.Persistence;
 namespace Korat.Cloud.Mcp.Space;
 
 // One invocation claims one activation and attempts at most one bounded
-// page. No production registration until remote shutdown can be proven.
+// page. The opt-in recovery worker must leave uncertain work pending.
 internal sealed class MemberInvalidationRunner(MemberInvalidationQueue queue, MemberSessionInvalidation invalidation)
 {
     internal int PageSize { get; init; } = 64;

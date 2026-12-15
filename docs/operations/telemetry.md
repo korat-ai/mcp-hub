@@ -56,6 +56,28 @@ Keep completion spans and their identifiers in a restricted trace or log destina
 - **Azure Monitor.** Forward the collector's metrics and traces using Azure Monitor's OTLP ingestion instructions for a configured Application Insights resource and managed workspace. Map the workspace and region in the collector, then query metrics in the Azure Monitor workspace and find individual spans in Application Insights. [Azure Monitor OTLP ingestion](https://learn.microsoft.com/azure/azure-monitor/containers/opentelemetry-protocol-ingestion)
 - **Log integration.** The completion record is an OTLP span. To centralize this record in a log store, configure collector-side span-to-log conversion with a filter for `korat.space_mcp.tool.call`, a field allowlist matching the table above, and the trace ID retained as a structured field. For Grafana Alloy, use its span logging connector and Loki trace correlation. Keep user, Space, app, server, tool and trace IDs out of log index labels. Application stdout and error tracking have their own configuration. [Grafana Alloy span logging](https://grafana.com/docs/tempo/latest/set-up-for-tracing/instrument-send/set-up-collector/grafana-alloy/automatic-logging/)
 
+## Member session recovery
+
+When the optional [recovery service](../architecture/member-connection.md#resume-pending-work-after-a-restart)
+runs, the existing `Korat.Cloud.Relay` meter emits one count per observed
+turn on `korat.member.recovery.turns`. The OTLP exporter uses the existing
+collector endpoint and requires no tool-outcome flag. The only measurement
+tag is `korat.outcome`.
+
+| Outcome | Interpretation |
+| --- | --- |
+| `idle` | The worker found no claimable work. Another worker might hold a lease. |
+| `checkpointed` | A page was saved with no unknown operations reported for that page. |
+| `uncertain` | A page was saved with one or more unresolved operations. |
+| `lost_claim` | The checkpoint was refused. Another worker may now own the task. |
+| `failed` | The turn ended with an error or exceeded its cancellation budget. |
+
+In the external monitoring system, look for sustained failures or uncertainty
+and for the disappearance of all turns on an enabled worker. A stopped worker
+can cancel a turn without reporting an outcome. These counts describe polling
+and progress, not unique sessions, queue depth or confirmed remote closure.
+Client names, organization IDs and session IDs are absent from the tags.
+
 ## Coverage
 
 The completion signal covers authenticated, successfully parsed Space-MCP `tools/call` requests that pass the transport header checks. It includes missing or mismatched sessions, route and grant outcomes, backend outcomes, and failures retrieving the binding or dispatching. Duration ends before the HTTP response write. The signal does not classify rate limiting, authentication or transport rejection before body parsing, malformed request bodies, JSON-RPC notifications, discovery, prompts, resources, or direct CLI relay calls. It describes the result returned by the Space boundary and cannot prove whether an upstream operation ran after a timeout.
