@@ -142,6 +142,17 @@ public sealed partial class MemberPublisherDispatchTests
                 .WaitAsync(TestDeadline);
             Assert.Equal(SecondRequest, await fixture.NextWriteAsync());
 
+            // The other member can receive the matching reply before A's
+            // synchronous DisposeAsync returns, in either command loop.
+            var second = fixture.Processes.Last();
+            Assert.NotSame(first, second);
+            second.Emit(SyntheticReply);
+            var reply = await fixture.NextMemberOutputAsync();
+            Assert.Equal(next.SessionId, reply.Frame.SessionId);
+            Assert.Equal(next.OfferId, reply.LeaseId);
+            Assert.Equal(SyntheticReply, reply.Frame.Ciphertext);
+            Assert.False(first.Disposed.IsCompleted);
+
             shutdown = await BeginTeardownAsync(fixture.Bridge.ShutdownAllAsync);
             Assert.False(shutdown.IsCompleted);
             Assert.False(first.Disposed.IsCompleted);
