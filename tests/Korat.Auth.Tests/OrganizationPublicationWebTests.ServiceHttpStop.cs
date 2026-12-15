@@ -46,6 +46,8 @@ public sealed partial class OrganizationPublicationWebTests
                 },
                 beforePostResponse: BeforePostAsync,
                 clientDisposed: client => { if (client == 2) employeeClientDisposed.TrySetResult(); });
+            // This scenario performs a second approval and full session setup
+            // while both gates are held. The close and drain have separate limits.
             await WithNotificationProxyAsync(opening, opening.Authority, transport,
                 new IdleNotificationClock(opening.Clock.Now), async probe =>
             {
@@ -73,8 +75,9 @@ public sealed partial class OrganizationPublicationWebTests
                     probe.ReadRunbook(employee, 12);
                     await opening.Withdraw().WaitAsync(ct);
                     await Receiver(opening, employee.Id).CloseAsync(SessionCloseReason.Revoked).WaitAsync(ct);
-                    await probe.Proxy.CloseConsumerSessionAsync(employee.Id).WaitAsync(ct);
-                    await probe.Proxy.CloseConsumerSessionAsync(employee.Id).WaitAsync(ct);
+                    // The owner cannot be made to wait for either held operation.
+                    await probe.Proxy.CloseConsumerSessionAsync(employee.Id).WaitAsync(TimeSpan.FromSeconds(2), ct);
+                    await probe.Proxy.CloseConsumerSessionAsync(employee.Id).WaitAsync(TimeSpan.FromSeconds(2), ct);
 
                     await postCancelled.Task.WaitAsync(ct);
                     await lateNotification.Cancelled.Task.WaitAsync(ct);
@@ -114,7 +117,7 @@ public sealed partial class OrganizationPublicationWebTests
 
                     releasePost.TrySetResult();
                     lateNotification.Resume.TrySetResult();
-                    await original.Stopped.WaitAsync(ct);
+                    await original.Stopped.WaitAsync(TimeSpan.FromSeconds(15), ct);
                     Assert.True(postReturned.Task.IsCompletedSuccessfully);
                     Assert.True(reader.IsCompletedSuccessfully);
                     Assert.True(lateNotification.ReturnedEvent.Task.IsCompletedSuccessfully);
@@ -130,7 +133,7 @@ public sealed partial class OrganizationPublicationWebTests
                     releasePost.TrySetResult();
                     lateNotification.Resume.TrySetResult();
                 }
-            });
+            }, scenarioTimeout: TimeSpan.FromMinutes(1));
         });
 
     [Theory]

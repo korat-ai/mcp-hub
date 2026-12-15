@@ -79,7 +79,7 @@ public sealed partial class OrganizationPublicationWebTests
     private static async Task WithNotificationProxyAsync(ApprovedOpening opening, IMemberSessionAuthority authority,
         NotificationsHttpTransport transport, TimeProvider clock, Func<NotificationProbe, Task> run,
         Func<ConnectionId, GatewayToNodeMessage, CancellationToken, Task>? beforePublish = null,
-        ConnectionId? localConnection = null)
+        ConnectionId? localConnection = null, TimeSpan? scenarioTimeout = null)
     {
         var repository = new EfMetadataRepository(opening.ReceiverDatabases, authority);
         var captured = Channel.CreateUnbounded<(ConnectionId Connection, GatewayToNodeMessage Message)>();
@@ -114,7 +114,7 @@ public sealed partial class OrganizationPublicationWebTests
         SetReceiverContext(proxy, InvalidationFake<IGrainContext>((method, _) => method.Name == "get_GrainId"
             ? GrainId.Create("http-proxy", opening.Target.Server.Id.Value)
             : throw new NotSupportedException(method.Name)));
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var timeout = new CancellationTokenSource(scenarioTimeout ?? TimeSpan.FromSeconds(15));
         var ct = timeout.Token;
         if (localConnection is { } id)
             await routes.RegisterAgentStreamAsync(id, new NotificationWriter((message, token) =>
