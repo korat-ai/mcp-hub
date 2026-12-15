@@ -27,6 +27,7 @@ internal sealed class MemberOpeningRecovery(IDbContextFactory<KoratDbContext> da
     internal enum Admission { Unknown, Blocked, RequiresTransport }
     internal enum PublisherStop { Pending, Confirmed }
     internal enum HttpStop { Pending, NoRegisteredWork, Confirmed }
+    internal enum ResponseHistory { Unknown, Pending, NoWrites, AllReturned }
 
     internal sealed record Item(string Handle, MemberServicePin Pin, ConsumerId Consumer,
         Guid ActivationVersion, MemberBackendIntent? Backend)
@@ -35,6 +36,9 @@ internal sealed class MemberOpeningRecovery(IDbContextFactory<KoratDbContext> da
         // Independent of admission and any outstanding gateway or consumer writes.
         internal PublisherStop? LocalStop { get; init; }
         internal HttpStop? LocalHttpStop { get; init; }
+        // The employee HTTP response belongs to the parent handle. It can
+        // exist before any backend was opened, even for initialization alone.
+        internal ResponseHistory ResponseWrites { get; init; } = ResponseHistory.Unknown;
         // An inconsistent child can advance the seek position, never identify
         // a receiver or acquire a receipt. Its parent may still be verified.
         internal string? DisputedSessionId { get; init; }
@@ -243,9 +247,50 @@ internal sealed class MemberOpeningRecovery(IDbContextFactory<KoratDbContext> da
             ? new Position(organizationId, activationId, grantId, rows[limit - 1].Handle.Handle,
                 rows[limit - 1].Backend?.SessionId)
             : null;
+        await ReadResponsesAsync(db, items, ct);
         var sealedCount = seal ? await SealUnopenedAsync(db, target, items, ct) : 0;
         await tx.CommitAsync(ct);
         return new(items, next) { Skipped = Math.Min(rows.Length, limit) - items.Count, Sealed = sealedCount };
+    }
+
+    private static async Task ReadResponsesAsync(KoratDbContext db, List<Item> items, CancellationToken ct)
+    {
+        if (items.Count == 0) return;
+        // Recovery runs independently of employee entry. A recovery-only
+        // node may encounter the preceding schema before the migration job.
+        // Continue old cleanup with unknown history. Other SQL failures must
+        // still abort this snapshot instead of reporting a successful pass.
+        var absent = await db.Database.SqlQueryRaw<bool>("""
+            SELECT to_regclass('"MemberResponseCoverages"') IS NULL
+                AND to_regclass('"MemberResponseWrites"') IS NULL AS "Value"
+            """).SingleAsync(ct);
+        if (absent && (await db.Database.GetAppliedMigrationsAsync(ct)).LastOrDefault() ==
+            "20261215175826_AddMemberHttpExecutions") return;
+        var handles = items.Select(i => i.Handle).Distinct().ToArray();
+        // Count every attempt, including inconsistent rows. Filtering out a
+        // mismatch before counting could make incomplete history look complete.
+        var history = await (from c in db.Set<MemberResponseCoverage>()
+                             join h in db.Set<MemberHandleIntent>() on c.Handle equals h.Handle
+                             where handles.Contains(c.Handle)
+                             select new
+                             {
+                                 c.Handle, c.AttemptCount,
+                                 Total = db.Set<MemberResponseWrite>().LongCount(w => w.Handle == c.Handle),
+                                 Returned = db.Set<MemberResponseWrite>().LongCount(w =>
+                                     w.Handle == c.Handle && w.ActivationId == h.ActivationId &&
+                                     w.ActivationVersion == h.ActivationVersion && w.Stamp == h.Stamp &&
+                                     w.GrantId == h.GrantId && w.ConsumerId == h.ConsumerId &&
+                                     w.AttemptId != Guid.Empty && w.ReservedAt >= h.CreatedAt &&
+                                     w.ConfirmedAt != null && w.ConfirmedAt >= w.ReservedAt)
+                             }).ToDictionaryAsync(row => row.Handle, ct);
+        for (var index = 0; index < items.Count; index++)
+        {
+            var item = items[index];
+            if (!history.TryGetValue(item.Handle, out var row) || row.AttemptCount != row.Total) continue;
+            var state = row.Total == 0 ? ResponseHistory.NoWrites :
+                row.Total == row.Returned ? ResponseHistory.AllReturned : ResponseHistory.Pending;
+            items[index] = item with { ResponseWrites = state };
+        }
     }
 
     // Only verified children from this repeatable-read snapshot are eligible.

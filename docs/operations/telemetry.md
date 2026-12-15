@@ -94,6 +94,17 @@ confirmed contributes `confirmed`. A covered zero with no rows contributes
 pass can observe the same session again. No identifiers or payloads are
 included. The counter cannot establish final delivery to an employee.
 
+The [employee response history](../architecture/member-response-history.md)
+uses `korat.member.recovery.response.handles`. Each saved page counts one
+observation per handle, even when it has several upstream sessions. The
+only tag is `korat.outcome`. A value of `no_writes` requires explicit
+coverage from opening and zero attempts. A value of `returned` requires
+every write to have returned at the Hub. Unconfirmed writes contribute
+`pending`. Missing coverage or inconsistent totals contribute `unknown`.
+Both cause an `uncertain` turn. One handle can be present on several
+pages. A lost checkpoint emits no response measurements. No label
+identifies the user, request or connection.
+
 In the external monitoring system, look for sustained failures or uncertainty
 and for the disappearance of all turns on an enabled worker. A stopped worker
 can cancel a turn without reporting an outcome. These counts describe polling

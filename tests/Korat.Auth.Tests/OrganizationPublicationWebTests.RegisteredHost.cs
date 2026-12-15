@@ -19,6 +19,7 @@ using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using OpenIddict.Server;
@@ -33,7 +34,8 @@ public sealed partial class OrganizationPublicationWebTests
     // The hosts share the temporary certificate, browser protection, issuer, clock,
     // registered client, database and coverage setting. Only two enable employee entry.
     private static Task WithRegisteredEntryAsync(Func<WebApplication, WebApplication, WebApplication, ReviewClock, Task> run,
-        bool dcr = true, IClusterClient? readerCluster = null, bool memberHttpCoverage = false) =>
+        bool dcr = true, IClusterClient? readerCluster = null, bool memberHttpCoverage = false,
+        IInterceptor? readerObserver = null) =>
         WithFreshDatabaseAsync(async connection =>
         {
             using var rsa = RSA.Create(2048);
@@ -41,7 +43,8 @@ public sealed partial class OrganizationPublicationWebTests
             using var cert = EntryCertificate(rsa, clock.Now);
             var keys = new EphemeralDataProtectionProvider();
 
-            async Task<WebApplication> StartHostAsync(bool enable, IClusterClient? cluster = null)
+            async Task<WebApplication> StartHostAsync(bool enable, IClusterClient? cluster = null,
+                IInterceptor? observer = null)
             {
                 var builder = EntryBuilder();
                 builder.Configuration["Korat:Cloud:SpaceMcpDcr:Enabled"] = dcr.ToString();
@@ -50,7 +53,11 @@ public sealed partial class OrganizationPublicationWebTests
                 services.AddDataProtection().UseEphemeralDataProtectionProvider();
                 services.AddSingleton<IDataProtectionProvider>(keys);
                 services.AddSingleton<TimeProvider>(clock);
-                services.AddDbContextFactory<KoratDbContext>(o => o.UseNpgsql(connection));
+                services.AddDbContextFactory<KoratDbContext>(o =>
+                {
+                    o.UseNpgsql(connection);
+                    if (observer is not null) o.AddInterceptors(observer);
+                });
                 services.AddHttpContextAccessor();
                 services.AddSingleton<IAuditLog, AuditLogger>();
                 services.AddSingleton(cluster ?? DispatchProxy.Create<IClusterClient, EntryClusterBoundary>());
@@ -83,7 +90,7 @@ public sealed partial class OrganizationPublicationWebTests
             }
 
             await using var writer = await StartHostAsync(true);
-            await using var reader = await StartHostAsync(true, readerCluster);
+            await using var reader = await StartHostAsync(true, readerCluster, readerObserver);
             await using var closed = await StartHostAsync(false);
             await run(writer, reader, closed, clock);
             AssertNoClusterCalls(writer);

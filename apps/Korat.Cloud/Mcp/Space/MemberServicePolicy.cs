@@ -45,6 +45,10 @@ public interface IMemberServicePolicy
         => Task.FromResult(false);
 }
 
+// The callback covers one buffered response. It never crosses a grain
+// boundary or grants permission to send another reply.
+internal sealed record MemberResponseAdmission(Func<CancellationToken, Task> ConfirmAsync);
+
 // Test composition only. Each operation owns its scope and snapshot.
 // Never hold a transaction or a principal over a backend wait.
 internal sealed class MemberServicePolicy(IServiceScopeFactory scopes, TimeProvider clock) : IMemberServicePolicy
@@ -90,23 +94,24 @@ internal sealed class MemberServicePolicy(IServiceScopeFactory scopes, TimeProvi
             return WithinDeadline();
         }
 
-        async Task<bool> AdmitResponseAsync(string handle, CancellationToken token)
+        async Task<MemberResponseAdmission?> AdmitResponseAsync(string handle, CancellationToken token)
         {
             if (token.IsCancellationRequested || !WithinDeadline() || !Coherent(pin, client.Consumer) ||
-                handle is not { Length: 32 } || !handle.All(char.IsAsciiHexDigitUpper)) return false;
+                handle is not { Length: 32 } || !handle.All(char.IsAsciiHexDigitUpper)) return null;
 
             using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
             budget.CancelAfter(TimeSpan.FromSeconds(8));
+            MemberResponseAdmission receipt;
             await using (var scope = scopes.CreateAsyncScope())
             {
                 var publications = scope.ServiceProvider.GetRequiredService<OrganizationPublications>();
                 var admission = await publications.AdmitResponseAsync(key, pin, client.Consumer, handle,
                     evidence, checkedAt, budget.Token);
-                if (admission is null) return false;
-                (checkedAt, deadline) = admission.Value;
+                if (admission is null) return null;
+                (checkedAt, deadline, receipt) = admission.Value;
             }
             // Commit, disposal and returning to the HTTP layer can all take time.
-            return !budget.IsCancellationRequested && WithinDeadline();
+            return !budget.IsCancellationRequested && WithinDeadline() ? receipt : null;
         }
     }
 

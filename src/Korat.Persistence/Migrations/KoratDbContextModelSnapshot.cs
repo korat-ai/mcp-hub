@@ -1165,6 +1165,67 @@ namespace Korat.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Korat.Persistence.MemberResponseCoverage", b =>
+                {
+                    b.Property<string>("Handle")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<long>("AttemptCount")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("Handle");
+
+                    b.ToTable("MemberResponseCoverages", null, t =>
+                        {
+                            t.HasCheckConstraint("MemberResponseAttemptCount", "\"AttemptCount\" >= 0");
+                        });
+                });
+
+            modelBuilder.Entity("Korat.Persistence.MemberResponseWrite", b =>
+                {
+                    b.Property<string>("Handle")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<Guid>("AttemptId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ActivationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ActivationVersion")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("ConfirmedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ConsumerId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("GrantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<DateTimeOffset>("ReservedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Stamp")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.HasKey("Handle", "AttemptId");
+
+                    b.ToTable("MemberResponseWrites", null, t =>
+                        {
+                            t.HasCheckConstraint("MemberResponseWriteIdentity", "\"AttemptId\" <> '00000000-0000-0000-0000-000000000000'\nAND \"ActivationId\" <> '00000000-0000-0000-0000-000000000000'\nAND \"ActivationVersion\" <> '00000000-0000-0000-0000-000000000000'\nAND btrim(\"ConsumerId\") <> '' AND btrim(\"GrantId\") <> ''\nAND isfinite(\"ReservedAt\")\nAND (\"ConfirmedAt\" IS NULL OR (isfinite(\"ConfirmedAt\") AND \"ConfirmedAt\" >= \"ReservedAt\"))");
+                        });
+                });
+
             modelBuilder.Entity("Korat.Persistence.MemberServiceRequest", b =>
                 {
                     b.Property<Guid>("Id")
@@ -2330,6 +2391,24 @@ namespace Korat.Persistence.Migrations
                     b.HasOne("Korat.Persistence.MemberSessionReceipt", null)
                         .WithOne()
                         .HasForeignKey("Korat.Persistence.MemberPublisherStop", "SessionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Korat.Persistence.MemberResponseCoverage", b =>
+                {
+                    b.HasOne("Korat.Persistence.MemberHandleIntent", null)
+                        .WithOne()
+                        .HasForeignKey("Korat.Persistence.MemberResponseCoverage", "Handle")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Korat.Persistence.MemberResponseWrite", b =>
+                {
+                    b.HasOne("Korat.Persistence.MemberResponseCoverage", null)
+                        .WithMany()
+                        .HasForeignKey("Handle")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });

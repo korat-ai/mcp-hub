@@ -145,6 +145,7 @@ These are in-process hosts with synthetic session and backend adapters.
 The decision orders admission against assignment closure. It cannot
 establish continued ownership of a grain after the binding read. A handle
 reservation records opening history and does not attest to closure.
-This step writes no durable output receipts. A crash, an unknown completion
-or a missing original receiver must leave the overall job pending.
+The [write history](member-response-history.md) records whether an admitted
+server write returned. A crash, an unknown completion or a missing original
+receiver must leave the overall job pending.
 Client receipt is unobserved. Bytes already sent cannot be retracted.

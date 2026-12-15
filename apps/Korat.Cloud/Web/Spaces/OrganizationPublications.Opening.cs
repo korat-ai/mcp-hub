@@ -42,6 +42,12 @@ internal sealed partial class OrganizationPublications
                 var binding = current.Binding;
                 if (backend is null)
                 {
+                    // Start history before inserting the new handle. The deferred
+                    // foreign key requires both rows to commit together. Existing
+                    // handles can never acquire a zero count retroactively.
+                    await db.Database.ExecuteSqlAsync($"""
+                        INSERT INTO "MemberResponseCoverages" ("Handle", "AttemptCount") VALUES ({handle}, 0)
+                        """, ct);
                     db.Set<MemberHandleIntent>().Add(new()
                     {
                         Handle = handle, ActivationId = pin.ActivationId, GrantId = pin.GrantId,
@@ -88,7 +94,8 @@ internal sealed partial class OrganizationPublications
                 await Task.Delay(Random.Shared.Next(5, 30) * (attempt + 1), ct);
             }
             catch (Exception ex) when (ex is SharingRejected or InvalidDataException or JsonException ||
-                ex.GetBaseException() is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
+                ex.GetBaseException() is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation } or
+                    PostgresException { SqlState: PostgresErrorCodes.CheckViolation, ConstraintName: "MemberResponseCoverageMonotone" })
             {
                 ct.ThrowIfCancellationRequested();
                 return false;

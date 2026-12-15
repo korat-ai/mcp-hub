@@ -20,6 +20,13 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.True(await opening.HandleAsync(handle));
             Assert.True(await opening.HandleAsync(childless));
             foreach (var id in ids.Reverse()) Assert.True(await opening.BackendAsync(handle, id));
+            // Seed one unfinished response on the handle that spans two pages.
+            // Its sibling with no backend has a covered history of zero.
+            await using (var db = await opening.Databases.CreateDbContextAsync())
+            {
+                var parent = await db.Set<MemberHandleIntent>().SingleAsync(h => h.Handle == handle);
+                Assert.Equal(1, await InsertResponseAttemptAsync(db, parent, Guid.NewGuid()));
+            }
 
             var closingReceiver = Receiver(opening, closed);
             Assert.Equal(closed, (await ReceiveAsync(closingReceiver, ReceiverRequest(opening, handle, closed))).Id);
@@ -46,6 +53,8 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Equal(first.Checkpoint, replay.Checkpoint);
             var tail = await SealOpeningEvidenceAsync(opening, limit, replay.Checkpoint!);
             Assert.Null(tail.Next);
+            Assert.Equal(new[] { MemberOpeningRecovery.ResponseHistory.Pending, MemberOpeningRecovery.ResponseHistory.NoWrites },
+                tail.Items.Select(item => item.ResponseWrites));
             Assert.Collection(tail.Items,
                 item => Assert.Equal((handle, ids[^1].Value, OpeningAdmission.Blocked),
                     (item.Handle, item.Backend?.SessionId, item.Evidence)),
@@ -59,12 +68,18 @@ public sealed partial class OrganizationPublicationWebTests
 
             var replacement = new RestartTransports(closeHandle: id => Task.FromResult(id != childless));
             var pendingOpenings = new List<int>();
+            var responses = new List<(int Pending, int Empty)>();
             await RunRestartPassAsync(opening, replacement, turn =>
             {
-                if (turn.Page.AggregatorAttempts > 0) pendingOpenings.Add(turn.Page.Unknown);
+                if (turn.Page.AggregatorAttempts > 0)
+                {
+                    pendingOpenings.Add(turn.Page.Unknown);
+                    responses.Add((turn.Page.PendingResponses, turn.Page.HandlesWithoutResponses));
+                }
                 return Task.CompletedTask;
             });
             Assert.Equal(new[] { 2, 1 }, pendingOpenings);
+            Assert.Equal(new[] { (1, 0), (1, 1) }, responses);
             Assert.Equal(active, Assert.Single(replacement.BackendCalls));
             Assert.Equal(new[] { handle, childless }, replacement.AggregatorCalls.Select(call => call.Handle).Distinct().Order());
             Assert.All(replacement.AggregatorCalls, call =>
@@ -75,6 +90,7 @@ public sealed partial class OrganizationPublicationWebTests
             {
                 Assert.Equal(0, page.Skipped);
                 Assert.Equal(limit, page.Items.Count);
+                Assert.All(page.Items, item => Assert.Equal(MemberOpeningRecovery.ResponseHistory.Pending, item.ResponseWrites));
                 var evidence = page.Items.ToDictionary(item => Assert.IsType<MemberBackendIntent>(item.Backend).SessionId,
                     item => item.Evidence);
                 foreach (var id in ids.Take(limit))

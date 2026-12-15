@@ -35,6 +35,10 @@ internal sealed class MemberSessionInvalidation(
         public int PendingHttpStops { get; internal set; }
         public int ConfirmedHttpStops { get; internal set; }
         public int HttpWithoutRegisteredWork { get; internal set; }
+        public int PendingResponses { get; internal set; }
+        public int ReturnedResponses { get; internal set; }
+        public int HandlesWithoutResponses { get; internal set; }
+        public int UnknownResponses { get; internal set; }
         public int Unknown { get; internal set; }
     }
 
@@ -280,6 +284,15 @@ internal sealed class MemberSessionInvalidation(
         foreach (var group in recovered.Items.GroupBy(i => i.Handle))
         {
             ct.ThrowIfCancellationRequested();
+            // One handle can own many backends. Count each handle on this
+            // page once, independently of the transport and aggregator.
+            switch (group.First().ResponseWrites)
+            {
+                case MemberOpeningRecovery.ResponseHistory.AllReturned: page.ReturnedResponses++; break;
+                case MemberOpeningRecovery.ResponseHistory.NoWrites: page.HandlesWithoutResponses++; break;
+                case MemberOpeningRecovery.ResponseHistory.Pending: page.PendingResponses++; break;
+                default: page.UnknownResponses++; page.Unknown++; break;
+            }
             page.AggregatorAttempts++;
             try
             {

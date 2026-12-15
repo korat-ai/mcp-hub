@@ -28,6 +28,7 @@ public sealed class SpaceMcpTelemetryTests
     private const string RequestJson = """
         {"jsonrpc":"2.0","id":"private-rpc-id","method":"tools/call","params":{"name":"runbooks__read","arguments":{"note":"private-arguments"}}}
         """;
+    private const string InitializeJson = """{"jsonrpc":"2.0","id":1,"method":"initialize"}""";
     private const string SessionHeader = "Mcp-Session-Id";
     private const string PrivateSession = "private-session-id";
 
@@ -60,7 +61,7 @@ public sealed class SpaceMcpTelemetryTests
         {
             Member = member.Member! with { ActivationId = Guid.NewGuid(), GrantId = "other" },
             CheckMember = _ => Task.FromResult(true),
-            AdmitResponse = (_, _) => Task.FromResult(true)
+            AdmitResponse = (_, _) => Task.FromResult<MemberResponseAdmission?>(new(_ => Task.CompletedTask))
         };
         var otherGrain = MemberGrain(other);
         Assert.Equal((200, otherGrain.Result.Response), await Submit(Dispatcher(otherGrain, telemetryEnabled), other));
@@ -145,7 +146,15 @@ public sealed class SpaceMcpTelemetryTests
         var allowed = true;
         var prepared = false;
         var lookedUp = false;
-        var member = MemberPrincipal(_ => Task.FromResult(allowed));
+        var confirmations = 0;
+        long bytesAtConfirmation = 0;
+        var context = SessionContext();
+        var member = MemberPrincipal(_ => Task.FromResult(allowed), _ =>
+        {
+            confirmations++;
+            bytesAtConfirmation = context.Response.Body.Length;
+            return Task.CompletedTask;
+        });
         var grain = MemberGrain(member);
         grain.BeforeInitialize = () => prepared = true;
         grain.BeforeDispatch = () => { prepared = true; return Task.CompletedTask; };
@@ -155,14 +164,12 @@ public sealed class SpaceMcpTelemetryTests
             lookedUp = true;
             if (withdrawn) allowed = false;
         };
-        var context = SessionContext();
         var dispatcher = Dispatcher(grain);
         var initializing = resultKind == "initialize";
         if (initializing)
         {
             context.Request.Headers.Remove(SessionHeader);
-            const string request = """{"jsonrpc":"2.0","id":1,"method":"initialize"}""";
-            await dispatcher.HandleInitializeAsync(context, member, JsonRpcMessage.Parse(request), request, default);
+            await dispatcher.HandleInitializeAsync(context, member, JsonRpcMessage.Parse(InitializeJson), InitializeJson, default);
         }
         else
         {
@@ -176,10 +183,13 @@ public sealed class SpaceMcpTelemetryTests
         Assert.Equal((withdrawn ? 404 : 200, !withdrawn, initializing && !withdrawn, initializing && withdrawn ? 1 : 0),
             (context.Response.StatusCode, context.Response.Body.Length > 0,
                 context.Response.Headers.ContainsKey(SessionHeader), grain.Terminations));
+        Assert.Equal(withdrawn ? 0 : 1, confirmations);
+        Assert.Equal(context.Response.Body.Length, bytesAtConfirmation);
     }
 
     [Theory]
     [InlineData("missing")]
+    [InlineData("denied")]
     [InlineData("unknown")]
     [InlineData("expired")]
     [InlineData("cancelled")]
@@ -189,6 +199,7 @@ public sealed class SpaceMcpTelemetryTests
         using var cancellation = new CancellationTokenSource();
         var inTime = true;
         var decisions = 0;
+        var confirmations = 0;
         var member = MemberPrincipal(_ => Task.FromResult(true)) with
         {
             WithinDeadline = () => inTime,
@@ -200,18 +211,24 @@ public sealed class SpaceMcpTelemetryTests
             JsonRpcMessage.Parse(RequestJson), RequestJson, cancellation.Token);
         Assert.Equal(1, grain.ObservedCalls);
         Assert.Equal(reason == "missing" ? 0 : 1, decisions);
+        Assert.Equal(0, confirmations);
         Assert.Equal(404, context.Response.StatusCode);
         Assert.Equal(0, context.Response.Body.Length);
         Assert.DoesNotContain(signals.Spans, span => Equals(span[SpaceMcpTelemetry.OutcomeKey], "succeeded"));
 
-        Task<bool> Decide(string handle, CancellationToken ct)
+        Task<MemberResponseAdmission?> Decide(string handle, CancellationToken ct)
         {
-            if (handle != PrivateSession || ct != cancellation.Token) return Task.FromResult(false);
+            if (handle != PrivateSession || ct != cancellation.Token) return Task.FromResult<MemberResponseAdmission?>(null);
             decisions++;
-            if (reason == "unknown") return Task.FromException<bool>(new IOException("Synthetic decision failure"));
+            if (reason == "denied") return Task.FromResult<MemberResponseAdmission?>(null);
+            if (reason == "unknown") return Task.FromException<MemberResponseAdmission?>(new IOException("Synthetic decision failure"));
             if (reason == "expired") inTime = false;
             if (reason == "cancelled") cancellation.Cancel();
-            return Task.FromResult(true);
+            return Task.FromResult<MemberResponseAdmission?>(new(_ =>
+            {
+                confirmations++;
+                return Task.CompletedTask;
+            }));
         }
     }
 
@@ -397,19 +414,47 @@ public sealed class SpaceMcpTelemetryTests
     [Fact]
     public async Task MemberDispatch_InitializeAndAllowedControlMessagesSucceed()
     {
-        var member = MemberPrincipal(_ => Task.FromResult(true));
+        var checks = 0;
+        var confirmations = 0;
+        var member = MemberPrincipal(_ => Task.FromResult(true)) with
+        {
+            AdmitResponse = (_, _) =>
+            {
+                checks++;
+                return Task.FromResult<MemberResponseAdmission?>(new(_ =>
+                {
+                    confirmations++;
+                    return Task.CompletedTask;
+                }));
+            }
+        };
         var grain = MemberGrain(member);
         var ctx = SessionContext();
-        const string json = """{"jsonrpc":"2.0","id":1,"method":"initialize"}""";
-        await Dispatcher(grain).HandleInitializeAsync(ctx, member, JsonRpcMessage.Parse(json), json, default);
+        await Dispatcher(grain).HandleInitializeAsync(ctx, member, JsonRpcMessage.Parse(InitializeJson), InitializeJson, default);
         Assert.Equal(200, ctx.Response.StatusCode);
         Assert.True(ctx.Response.Body.Length > 0);
-        Assert.NotEqual(PrivateSession, ctx.Response.Headers[SessionHeader].ToString());
+        Assert.False(ctx.Response.Headers[SessionHeader].ToString() == PrivateSession);
         Assert.Equal(0, grain.Terminations);
         Assert.Equal(200, (await Submit(Dispatcher(grain), member, request: RequestJson.Replace("tools/call", "ping"))).Status);
+        var reply = grain.Result;
         grain.Result = grain.Result with { Response = null };
-        Assert.Equal((202, ""), await Submit(Dispatcher(grain), member,
-            request: """{"jsonrpc":"2.0","method":"notifications/initialized"}"""));
+        var notification = await Submit(Dispatcher(grain), member,
+            request: """{"jsonrpc":"2.0","method":"notifications/initialized"}""");
+        Assert.Equal((202, 0), (notification.Status, notification.Body.Length));
+        Assert.Equal(2, checks);
+        Assert.Equal(2, confirmations);
+
+        var owner = member with { Member = null };
+        var ownerGrain = new TestGrain
+        {
+            Binding = new(owner.ConsumerIdentity.Value, owner.SpaceId.Value),
+            Result = reply,
+        };
+        var (status, body) = await Submit(Dispatcher(ownerGrain), owner);
+        Assert.Equal(200, status);
+        Assert.True(body.Length > 0);
+        Assert.Equal(2, checks);
+        Assert.Equal(2, confirmations);
     }
 
     [Fact]
@@ -442,12 +487,17 @@ public sealed class SpaceMcpTelemetryTests
         using var signals = new RecordedSignals();
         var allowed = true;
         var decisions = 0;
+        var confirmations = 0;
         var member = MemberPrincipal(_ => Task.FromResult(allowed)) with
         {
             AdmitResponse = (handle, _) =>
             {
                 decisions++;
-                return Task.FromResult(allowed && handle == PrivateSession);
+                return Task.FromResult<MemberResponseAdmission?>(allowed && handle == PrivateSession ? new(_ =>
+                {
+                    confirmations++;
+                    return Task.CompletedTask;
+                }) : null);
             }
         };
         var grain = MemberGrain(member);
@@ -460,6 +510,7 @@ public sealed class SpaceMcpTelemetryTests
         {
             await stream.Started.Task.WaitAsync(TimeSpan.FromSeconds(10));
             Assert.Equal(1, decisions);
+            Assert.Equal(0, confirmations);
             Assert.Empty(signals.Spans);
             allowed = false;
             var (status, body) = await Submit(dispatcher, member).WaitAsync(TimeSpan.FromSeconds(10));
@@ -479,7 +530,9 @@ public sealed class SpaceMcpTelemetryTests
         Assert.Equal(1, decisions);
         Assert.Equal(1, stream.Attempts);
         Assert.Equal(1, grain.ObservedCalls);
-        var expected = failWrite ? Array.Empty<byte>() : Encoding.UTF8.GetBytes(Assert.IsType<string>(grain.Result.Response));
+        Assert.Equal(failWrite ? 0 : 1, confirmations);
+        var expected = Encoding.UTF8.GetBytes(grain.Result.Response!);
+        if (failWrite) expected = expected[..(expected.Length / 2)];
         Assert.True(stream.ToArray().AsSpan().SequenceEqual(expected), "Unexpected response bytes");
         Assert.Equal(failWrite ? 0 : 1, signals.Spans.Count(s => Equals(s[SpaceMcpTelemetry.OutcomeKey], "succeeded")));
     }
@@ -498,22 +551,164 @@ public sealed class SpaceMcpTelemetryTests
             Attempts++;
             Started.TrySetResult();
             await Release.Task.WaitAsync(TimeSpan.FromSeconds(10));
-            if (fail) throw new IOException("Synthetic interrupted write");
+            if (fail)
+            {
+                base.Write(buffer.Span[..(buffer.Length / 2)]);
+                throw new IOException("Synthetic interrupted write");
+            }
             base.Write(buffer.Span);
         }
     }
 
-    [Fact]
-    public async Task MemberDispatch_FailedResponseWriteNeverRecordsSuccess()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MemberDispatch_FailedResponseWriteNeverRecordsSuccess(bool initialize)
     {
         using var signals = new RecordedSignals();
-        var member = MemberPrincipal(_ => Task.FromResult(true));
+        var confirmations = 0;
+        var member = MemberPrincipal(_ => Task.FromResult(true), _ =>
+        {
+            confirmations++;
+            return Task.CompletedTask;
+        });
         var grain = MemberGrain(member);
         var ctx = SessionContext();
-        ctx.Response.Body = new FailingResponseStream();
-        await Assert.ThrowsAsync<IOException>(() => Dispatcher(grain).HandleSessionPostAsync(ctx, member,
-            JsonRpcMessage.Parse(RequestJson), RequestJson, default));
+        using var stream = new FailingResponseStream();
+        ctx.Response.Body = stream;
+        var dispatcher = Dispatcher(grain);
+        if (initialize)
+        {
+            ctx.Request.Headers.Remove(SessionHeader);
+            await dispatcher.HandleInitializeAsync(ctx, member, JsonRpcMessage.Parse(InitializeJson), InitializeJson, default);
+            Assert.Equal((500, 1), (ctx.Response.StatusCode, grain.Terminations));
+            Assert.False(ctx.Response.Headers.ContainsKey(SessionHeader));
+        }
+        else
+        {
+            await Assert.ThrowsAsync<IOException>(() => dispatcher.HandleSessionPostAsync(ctx, member,
+                JsonRpcMessage.Parse(RequestJson), RequestJson, default));
+            Assert.Equal(0, grain.Terminations);
+        }
+        Assert.Equal(0, confirmations);
         Assert.DoesNotContain(signals.Spans, span => Equals(span[SpaceMcpTelemetry.OutcomeKey], "succeeded"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MemberResponse_ConfirmationFaultPreservesResponseAndSession(bool initialize)
+    {
+        using var request = new CancellationTokenSource();
+        using var stream = new MemoryStream();
+        var first = SessionContext();
+        first.Response.Body = stream;
+        var confirmations = 0;
+        var sameHandle = false;
+        var confirmationStayedLive = false;
+        var member = MemberPrincipal(_ => Task.FromResult(true)) with
+        {
+            AdmitResponse = (handle, _) => Task.FromResult<MemberResponseAdmission?>(new(ct =>
+            {
+                if (++confirmations != 1) return Task.CompletedTask;
+                sameHandle = handle == (initialize ? first.Response.Headers[SessionHeader].ToString() : PrivateSession);
+                request.Cancel();
+                confirmationStayedLive = ct.CanBeCanceled && !ct.IsCancellationRequested;
+                return Task.FromException(new IOException("Synthetic confirmation failure"));
+            }))
+        };
+        var grain = MemberGrain(member);
+        var dispatcher = Dispatcher(grain);
+        if (initialize)
+        {
+            first.Request.Headers.Remove(SessionHeader);
+            await dispatcher.HandleInitializeAsync(first, member, JsonRpcMessage.Parse(InitializeJson), InitializeJson, request.Token);
+            Assert.True(first.Response.Headers.ContainsKey(SessionHeader));
+        }
+        else
+        {
+            await dispatcher.HandleSessionPostAsync(first, member, JsonRpcMessage.Parse(RequestJson), RequestJson, request.Token);
+        }
+
+        var expected = initialize ? JsonRpcMessage.Result(JsonRpcMessage.Parse(InitializeJson).Id, "{}") : grain.Result.Response!;
+        Assert.True(stream.ToArray().AsSpan().SequenceEqual(Encoding.UTF8.GetBytes(expected)), "Unexpected response bytes");
+        Assert.Equal((200, 1, 0), (first.Response.StatusCode, confirmations, grain.Terminations));
+        Assert.True(sameHandle);
+        Assert.True(confirmationStayedLive);
+
+        var session = initialize ? first.Response.Headers[SessionHeader].ToString() : PrivateSession;
+        var next = await Submit(dispatcher, member, session: session);
+        Assert.Equal((200, 2, 0), (next.Status, confirmations, grain.Terminations));
+        Assert.True(next.Body == grain.Result.Response, "Unexpected response bytes");
+    }
+
+    [Fact]
+    public async Task MemberResponse_ConfirmationWaitEndsWhenCallbackIgnoresCancellation()
+    {
+        var heldConfirmation = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        CancellationToken confirmationToken = default;
+        var confirmations = 0;
+        var member = MemberPrincipal(_ => Task.FromResult(true), ct =>
+        {
+            confirmationToken = ct;
+            confirmations++;
+            return heldConfirmation.Task;
+        });
+        var grain = MemberGrain(member);
+        try
+        {
+            var reply = await Submit(Dispatcher(grain), member).WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal((200, 1, 0), (reply.Status, confirmations, grain.Terminations));
+            Assert.True(reply.Body == grain.Result.Response, "Unexpected response bytes");
+            Assert.True(confirmationToken.IsCancellationRequested);
+            Assert.False(heldConfirmation.Task.IsCompleted);
+        }
+        finally
+        {
+            heldConfirmation.TrySetResult();
+        }
+    }
+
+    [Fact]
+    public async Task MemberResponse_ConcurrentWritesConfirmTheirOwnAttempts()
+    {
+        var decisions = 0;
+        var confirmed = new List<int>();
+        var member = MemberPrincipal(_ => Task.FromResult(true)) with
+        {
+            AdmitResponse = (_, _) =>
+            {
+                var attempt = ++decisions;
+                return Task.FromResult<MemberResponseAdmission?>(new(_ =>
+                {
+                    confirmed.Add(attempt);
+                    return Task.CompletedTask;
+                }));
+            }
+        };
+        var grain = MemberGrain(member);
+        var dispatcher = Dispatcher(grain, enabled: false);
+        var first = SessionContext();
+        await using var stream = new HeldResponseStream(fail: false);
+        first.Response.Body = stream;
+        var pending = dispatcher.HandleSessionPostAsync(first, member, JsonRpcMessage.Parse(RequestJson), RequestJson, default);
+        var timeout = TimeSpan.FromSeconds(10);
+        try
+        {
+            await stream.Started.Task.WaitAsync(timeout);
+            Assert.Empty(confirmed);
+            var second = await Submit(dispatcher, member).WaitAsync(timeout);
+            Assert.Equal(200, second.Status);
+            Assert.True(second.Body == grain.Result.Response, "Unexpected response bytes");
+            Assert.Equal(2, Assert.Single(confirmed));
+        }
+        finally
+        {
+            stream.Release.TrySetResult();
+            await pending.WaitAsync(timeout);
+        }
+        Assert.Equal((200, 1, 2, 2), (first.Response.StatusCode, stream.Attempts, decisions, grain.LegacyCalls));
+        Assert.Equal(new[] { 2, 1 }, confirmed);
     }
 
     private sealed class FailingResponseStream : MemoryStream
@@ -524,13 +719,16 @@ public sealed class SpaceMcpTelemetryTests
             Task.FromException(new IOException("synthetic transport failure"));
     }
 
-    private static SpaceMcpPrincipal MemberPrincipal(Func<CancellationToken, Task<bool>> check)
+    private static SpaceMcpPrincipal MemberPrincipal(
+        Func<CancellationToken, Task<bool>> check, Func<CancellationToken, Task>? confirm = null)
     {
         var owner = Principal("member-app");
         return owner with {
             Member = new(Guid.NewGuid(), "authorization", Guid.NewGuid(), "member-app", "client", owner.SpaceId.Value,
                 "server", "grant", owner.Owner.Value, "original-approval-stamp"),
-            CheckMember = check, AdmitResponse = (_, ct) => check(ct), WithinDeadline = () => true
+            CheckMember = check,
+            AdmitResponse = async (_, ct) => await check(ct) ? new(confirm ?? (static _ => Task.CompletedTask)) : null,
+            WithinDeadline = () => true
         };
     }
 
