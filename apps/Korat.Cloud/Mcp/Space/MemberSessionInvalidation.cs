@@ -257,8 +257,7 @@ internal sealed class MemberSessionInvalidation(
         page.SealedReceipts = recovered.Sealed;
         // A terminal row and sealed receipt do not confirm transport shutdown.
         // Handles without a backend still have their own obligation below.
-        page.Unknown += recovered.Skipped + recovered.Items.Count(i =>
-            i.Backend != null && i.Evidence != MemberOpeningRecovery.Admission.Blocked);
+        page.Unknown += recovered.Skipped + recovered.Items.Count(i => i.PendingChild);
         // The transaction is over before any peer wait. One lost registry
         // entry can have many children, or none at all. Only the original
         // binding can accept the conditional close.

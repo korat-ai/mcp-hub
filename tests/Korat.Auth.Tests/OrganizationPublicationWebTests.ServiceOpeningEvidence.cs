@@ -170,6 +170,65 @@ public sealed partial class OrganizationPublicationWebTests
         });
 
     [Fact]
+    public Task ServiceOpeningEvidenceClosesVerifiedParentEvenWhenItsOnlyChildConflicts() =>
+        WithApprovedOpeningAsync(async opening =>
+        {
+            var handle = new string('A', 32);
+            var neighbor = new string('B', 32);
+            var conflict = SessionId.New();
+            var valid = SessionId.New();
+            Assert.True(await opening.HandleAsync(handle));
+            Assert.True(await opening.HandleAsync(neighbor));
+            Assert.True(await opening.BackendAsync(neighbor, valid));
+            await using (var db = await opening.Databases.CreateDbContextAsync())
+            {
+                var template = await db.Set<MemberBackendIntent>().SingleAsync();
+                db.Add(new MemberBackendIntent
+                {
+                    Handle = handle, SessionId = conflict.Value,
+                    ExecutionBinding = Guid.NewGuid(), DefinitionDigest = template.DefinitionDigest,
+                    Transport = template.Transport, PublisherNodeId = template.PublisherNodeId,
+                    CreatedAt = template.CreatedAt
+                });
+                await db.SaveChangesAsync();
+            }
+
+            await opening.Withdraw();
+            var progress = await ReadOpeningEvidenceProgressAsync(opening);
+            var recovery = new MemberOpeningRecovery(opening.Databases);
+            Assert.Null(await recovery.ReadAsync(progress.OrganizationId, opening.Pin.ActivationId, opening.Pin.GrantId));
+
+            // The partial checkpoint must advance past the disputed ID, even
+            // though the worker may only contact the independently verified parent.
+            var page = await SealOpeningEvidenceAsync(opening, limit: 1);
+            var parent = Assert.Single(page.Items);
+            Assert.Equal((handle, opening.Pin), (parent.Handle, parent.Pin));
+            Assert.Null(parent.Backend);
+            Assert.Equal(OpeningAdmission.Unknown, parent.Evidence);
+            Assert.Equal(handle + conflict.Value, parent.Checkpoint);
+            Assert.Equal(parent.Checkpoint, page.Checkpoint);
+
+            var worker = new RestartTransports(pageSize: 1);
+            var pages = new List<(int Inspected, int Unknown, int Sealed)>();
+            await RunRestartPassAsync(opening, worker, turn =>
+            {
+                if (turn.Page.AggregatorAttempts > 0)
+                    pages.Add((turn.Page.Inspected, turn.Page.Unknown, turn.Page.SealedReceipts));
+                return Task.CompletedTask;
+            });
+            Assert.Equal(new[] { (1, 1, 0), (1, 0, 1) }, pages);
+            await RetryRestartPassAsync(opening, worker);
+            Assert.Equal(new[] { handle, neighbor, handle, neighbor }, worker.AggregatorCalls.Select(c => c.Handle));
+            Assert.All(worker.AggregatorCalls, call =>
+                Assert.Equal(("TerminateMemberAsync", opening.Pin), (call.Method, call.Pin)));
+            Assert.Empty(worker.BackendCalls);
+            Assert.Null((await ReadAdmissionReceiverAsync(opening, conflict)).Receipt);
+            Assert.True(Assert.IsType<MemberSessionReceipt>(
+                (await ReadAdmissionReceiverAsync(opening, valid)).Receipt).Sealed);
+            await AssertRestartStillPendingAsync(opening);
+        });
+
+    [Fact]
     public Task ServiceOpeningEvidenceKeepsConflictingLegacySessionsPendingAcrossPages() =>
         WithApprovedOpeningAsync(async opening =>
         {

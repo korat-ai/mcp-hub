@@ -120,9 +120,12 @@ conflict out of that join could make an existing session look absent.
 
 Both unresolved outcomes count towards uncertainty. A sealed receipt
 counter is descriptive only. Each handle, including one without children,
-still requires its own conditional close. An interrupted checkpoint can be
-replayed by session ID without allowing a replacement to stand in for the
-original receiver.
+still requires its own conditional close. If every child on a page is
+inconsistent, independently verify the parent before requesting its close.
+A disputed child's ID advances the seek position only. It cannot trigger a
+receipt or a backend close. An invalid parent receives no close request.
+A lost checkpoint can be replayed by session ID without allowing a
+replacement to stand in for the original receiver.
 
 The independent session scan uses the original grant and its bounded
 session ID range so it also sees legacy rows without opening reservations.

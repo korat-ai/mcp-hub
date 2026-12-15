@@ -30,7 +30,12 @@ internal sealed class MemberOpeningRecovery(IDbContextFactory<KoratDbContext> da
         Guid ActivationVersion, MemberBackendIntent? Backend)
     {
         internal Admission Evidence { get; init; } = Admission.Unknown;
-        internal string Checkpoint => Handle + Backend?.SessionId;
+        // An inconsistent child can advance the seek position, never identify
+        // a receiver or acquire a receipt. Its parent may still be verified.
+        internal string? DisputedSessionId { get; init; }
+        internal string Checkpoint => Handle + (Backend?.SessionId ?? DisputedSessionId);
+        internal bool PendingChild => DisputedSessionId != null ||
+            Backend != null && Evidence != Admission.Blocked;
         public override string ToString() => nameof(Item);
     }
 
@@ -183,7 +188,10 @@ internal sealed class MemberOpeningRecovery(IDbContextFactory<KoratDbContext> da
             if (target.Verify(row.Handle, row.Backend) is not { } verified)
             {
                 if (!seal) return null;
-                // Keep the bad entry pending without stranding later peers.
+                // The parent has its own conditional close. Keep only a seek
+                // key for the disputed child, outside the set we can seal.
+                if (row.Backend is { } disputed && target.Verify(row.Handle, null) is { } parent)
+                    items.Add(parent with { DisputedSessionId = disputed.SessionId });
                 continue;
             }
             items.Add(verified);
