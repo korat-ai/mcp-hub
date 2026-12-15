@@ -691,6 +691,27 @@ result becomes available. The owner and a colleague can still read.
 This leaves live startup, distributed delivery, remote shutdown and
 desktop client acceptance open.
 
+The [source observation test](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.OwnerRecoverySource.cs)
+keeps the same registered route and checks discovery and execution separately.
+Two unrelated entries are present in the test catalog. The employee sees
+only the approved read with its exact schema. Discovery records no reads.
+Each synthetic source accepts a specific request and records the target
+server, backend session, ordinal and a fresh receipt. Compare the full
+[instruction](../../sdks/conformance/runbooks-v1.json) and its receipt
+against the observation for that session. In a disposable control, returning
+the expected document without contacting the source must fail, as must a
+different receipt on an otherwise valid response.
+
+Hold the employee's second read at the source, close the assignment,
+run recovery and release the result. Verify that the source issued it,
+the employee got an empty refusal, and subsequent discovery, retrieval,
+initialization and renewal cannot cause another read. Require fresh
+successful results on the owner's connection, a colleague's connection
+and the employee's personal Space. Identity provider, test client,
+cluster lookup, session setup, transport and source remain in process.
+This test cannot establish remote delivery, receiver shutdown or
+completion of the recovery queue.
+
 Run the focused cases with `dotnet test tests/Korat.Auth.Tests --filter FullyQualifiedName~RegisteredEntry`
 using the test suite's isolated PostgreSQL setup.
 
