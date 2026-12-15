@@ -22,6 +22,7 @@ SHA = "0123456789abcdef0123456789abcdef01234567"
 IMAGE = "ghcr.io/korat-ai/mcp-hub"
 MANIFEST = b'{"schemaVersion":2}'
 DIGEST = "sha256:" + hashlib.sha256(MANIFEST).hexdigest()
+RUN_URL = "https://github.com/korat-ai/mcp-hub/actions/runs/42/attempts/1"
 
 
 class ProductSuiteTests(unittest.TestCase):
@@ -167,6 +168,7 @@ class PublishImageTests(unittest.TestCase):
             "GH_TOKEN": "fixture-only",
             "GITHUB_EVENT_NAME": "workflow_dispatch",
             "GITHUB_REPOSITORY": "korat-ai/mcp-hub",
+            "GITHUB_SERVER_URL": "https://github.com",
             "GITHUB_REF": "refs/heads/main",
             "GITHUB_SHA": SHA,
             "GITHUB_ACTOR": "test",
@@ -354,6 +356,103 @@ printf '%s' '{"auths":{"ghcr.io":{"auth":"fixture"}}}' > "$DOCKER_CONFIG/config.
         self.assertNotEqual(self.step("publish", "Publish verified bytes", REGISTRY_DIGEST="sha256:" + "0" * 64).returncode, 0)
         (self.root / "manifest").write_bytes(b"different returned manifest")
         self.assertNotEqual(self.step("publish", "Publish verified bytes").returncode, 0)
+
+    def verify_provenance(self, registry_results, *, local_status=0, registry_status=0):
+        local_bundle = self.root / "local.jsonl"
+        local_bundle.write_text("local bundle\n")
+        (self.root / "registry-results.json").write_text(json.dumps(registry_results))
+        self.fake("gh", '''
+test "$1 $2 $3" = "attestation verify oci://$IMAGE@$DIGEST"
+shift 3
+policy="--repo korat-ai/mcp-hub --source-ref refs/heads/main --source-digest $GITHUB_SHA --signer-workflow korat-ai/mcp-hub/.github/workflows/publish-image.yml --deny-self-hosted-runners"
+case "$1" in
+  --bundle)
+    test "$2" = "$ATTESTATION_BUNDLE"
+    test -s "$2"
+    shift 2
+    test "$*" = "$policy"
+    echo local > "$RUNNER_TEMP/verified-sources"
+    exit "$LOCAL_STATUS" ;;
+  --bundle-from-oci)
+    test "$2 $3" = '--format json'
+    shift 3
+    test "$*" = "$policy"
+    test "$(cat "$RUNNER_TEMP/verified-sources")" = local
+    echo registry >> "$RUNNER_TEMP/verified-sources"
+    cat "$RUNNER_TEMP/registry-results.json"
+    exit "$REGISTRY_STATUS" ;;
+  *) exit 4 ;;
+esac''')
+        return self.step(
+            "publish", "Verify provenance and record release", ATTESTATION_BUNDLE=str(local_bundle),
+            ATTESTATION_URL="https://github.com/korat-ai/mcp-hub/attestations/123",
+            LOCAL_STATUS=str(local_status), REGISTRY_STATUS=str(registry_status),
+        )
+
+    @staticmethod
+    def provenance(invocation=RUN_URL, image=IMAGE, digest=DIGEST.removeprefix("sha256:")):
+        return {"verificationResult": {"statement": {
+            "predicate": {"runDetails": {"metadata": {"invocationId": invocation}}},
+            "subject": [{"name": image, "digest": {"sha256": digest}}],
+        }}}
+
+    def test_registry_records_a_release_when_one_verified_statement_matches(self):
+        result = self.verify_provenance([
+            self.provenance(invocation=RUN_URL.replace("/attempts/1", "/attempts/2")),
+            self.provenance(),
+            self.provenance(image="ghcr.io/korat-ai/other"),
+        ])
+        self.assert_passes(result)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual((self.root / "verified-sources").read_text(), "local\nregistry\n")
+        record = self.root / "release-record"
+        self.assertEqual((record / "provenance.jsonl").read_text(), "local bundle\n")
+        self.assertEqual(json.loads((record / "release.json").read_text()), {
+            "image": f"{IMAGE}@{DIGEST}",
+            "source_sha": SHA,
+            "oci_archive_sha256": self.env["ARCHIVE_SHA256"],
+            "workflow_run": RUN_URL,
+            "attestation": "https://github.com/korat-ai/mcp-hub/attestations/123",
+        })
+
+    def test_failed_local_verification_stops_before_registry_readback(self):
+        result = self.verify_provenance([self.provenance()], local_status=1)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual((self.root / "verified-sources").read_text(), "local\n")
+        self.assertFalse((self.root / "release-record").exists())
+
+    def test_failed_registry_verification_blocks_release_even_with_matching_output(self):
+        for registry_results in [[], [self.provenance()]]:
+            with self.subTest(registry_results=registry_results):
+                result = self.verify_provenance(registry_results, registry_status=1)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual((self.root / "verified-sources").read_text(), "local\nregistry\n")
+                self.assertFalse((self.root / "release-record").exists())
+
+    def test_registry_requires_run_and_subject_in_the_same_verified_statement(self):
+        other_run = self.provenance(invocation=RUN_URL.replace("/runs/42/", "/runs/43/"))
+        other_attempt = self.provenance(invocation=RUN_URL.replace("/attempts/1", "/attempts/10"))
+        other_image = self.provenance(image="ghcr.io/korat-ai/other")
+        other_digest = self.provenance(digest="0" * 64)
+        split_subject = self.provenance(digest="0" * 64)
+        split_subject["verificationResult"]["statement"]["subject"] += (
+            other_image["verificationResult"]["statement"]["subject"]
+        )
+        for label, registry_results in [
+            ("no verified statements", []),
+            ("other run", [other_run]),
+            ("other attempt", [other_attempt]),
+            ("other image", [other_image]),
+            ("other digest", [other_digest]),
+            ("split statements", [other_run, other_image]),
+            ("split subject", [split_subject]),
+        ]:
+            with self.subTest(label=label):
+                result = self.verify_provenance(registry_results)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Registry provenance verification failed", result.stdout)
+                self.assertEqual((self.root / "verified-sources").read_text(), "local\nregistry\n")
+                self.assertFalse((self.root / "release-record").exists())
 
 
 if __name__ == "__main__":

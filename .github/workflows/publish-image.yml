@@ -229,15 +229,29 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           ATTESTATION_URL: ${{ steps.attest.outputs.attestation-url }}
           ATTESTATION_BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        shell: bash
         run: |
-          set -eu
-          gh attestation verify "oci://$IMAGE@$DIGEST" --bundle "$ATTESTATION_BUNDLE" --repo "$GITHUB_REPOSITORY" \
-            --source-ref refs/heads/main --source-digest "$GITHUB_SHA" \
+          set -euo pipefail
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
+          policy=(
+            --repo "$GITHUB_REPOSITORY" --source-ref refs/heads/main --source-digest "$GITHUB_SHA"
             --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/publish-image.yml" --deny-self-hosted-runners
+          )
+          gh attestation verify "oci://$IMAGE@$DIGEST" --bundle "$ATTESTATION_BUNDLE" "${policy[@]}"
+          # A digest can have several valid signatures. Require one statement for this publication.
+          if ! gh attestation verify "oci://$IMAGE@$DIGEST" --bundle-from-oci --format json "${policy[@]}" \
+            | jq -e --arg run "$run_url" --arg image "$IMAGE" --arg digest "${DIGEST#sha256:}" '
+              type == "array" and any(.[] | .verificationResult.statement;
+                .predicate.runDetails.metadata.invocationId == $run and
+                any(.subject[]?; .name == $image and .digest.sha256 == $digest)
+              )' >/dev/null; then
+            echo "::error::Registry provenance verification failed for this image and workflow attempt."
+            exit 1
+          fi
           mkdir "$RUNNER_TEMP/release-record"
           cp "$ATTESTATION_BUNDLE" "$RUNNER_TEMP/release-record/provenance.jsonl"
           jq -n --arg image "$IMAGE@$DIGEST" --arg sha "$GITHUB_SHA" --arg archive "$ARCHIVE_SHA256" \
-            --arg run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT" \
+            --arg run "$run_url" \
             --arg attestation "$ATTESTATION_URL" \
             '{image:$image,source_sha:$sha,oci_archive_sha256:$archive,workflow_run:$run,attestation:$attestation}' \
             > "$RUNNER_TEMP/release-record/release.json"
