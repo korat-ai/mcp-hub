@@ -61,10 +61,43 @@ row. An approval for the same client and service gets its own activation.
 
 [Recovery tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ServiceOpeningRecovery.cs)
 cover lost registry state, empty sessions, page boundaries and reapproval.
-The reader leaves the queue and `InvalidationCompletedAt` untouched. Before
-connecting a worker, fence late arrivals at the peer, confirm shutdown or
-enforced expiry for each attempt, and account for legacy sessions without
-reservations.
+The read-only API leaves the queue and `InvalidationCompletedAt` untouched.
+
+## Resume after a restart
+
+The [isolated worker](../../apps/Korat.Cloud/Mcp/Space/MemberSessionInvalidation.cs)
+still scans persisted sessions first, including legacy sessions without
+reservations. If the withdrawn activation has recorded opens, a separate
+turn reads at most the configured page size. A position with no
+`BackendThrough` and a non-null `BackendAfter` is reserved for this phase.
+The empty string starts the scan. The next position is the 32-character
+historical handle followed by the 32-character session ID when present.
+Session positions always have a non-null upper bound. The database stores
+the seek key only for scheduling. Never expose it in logs or accept one
+from a client.
+
+1. In one repeatable-read snapshot, verify the original withdrawal,
+   publication and opening evidence as above. Skip an inconsistent entry
+   and report it as unknown so other entries can progress. A failed
+   target check leaves the entire page unresolved.
+2. Insert a sealed receipt for each verified child without a session.
+   The insert never replaces an existing receipt. If admission already
+   committed, the ordinary session path must still contact the receiver.
+   A conflicting commit can force the transaction to roll back. Retry
+   from a fresh session scan on a later pass.
+3. Commit before contacting a peer. Ask each original handle on the page
+   to close only if its full pin still matches. Include childless handles
+   even if the registry is empty. A timeout can leave a partial checkpoint.
+   Losing it entirely may repeat both the insert and conditional close.
+   Retain the original work until a later pass can account for every peer.
+
+The [restart tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ServiceRestart.cs)
+use PostgreSQL, new workers and simulated peers. They cover a lost
+checkpoint after the insert, an admitted neighbor, late arrival, a new
+approval, an independent owner, a bad stamp and a blocked peer. Neither
+a sealed receipt nor a matching handle proves remote shutdown. The worker
+never marks the withdrawal complete. It stays out of deployed composition
+until remote closure or expiry is demonstrated.
 
 ## Decide at the metadata receiver
 

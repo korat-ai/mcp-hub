@@ -658,9 +658,9 @@ or opening the backend. Carry the same ID through open. Both writes
 serialize with withdrawal. A later approval of the same service gets
 separate records. Owner access does not use these reservations.
 
-The [recovery reader](member-opening.md) can reconstruct the original
-target even when the registry and session table are empty. It is an
-internal read path. The runner below still scans its two original sources.
+The [recovery reader](member-opening.md) reconstructs the original
+target even when the registry and session table are empty. The isolated
+runner uses that evidence to handle interrupted opens after a restart.
 Apply the [opening migration](../operations/reviewed-services.md#opening-attempts)
 before exercising the isolated employee path.
 
@@ -686,8 +686,9 @@ Within one organization an index orders activations by due time and ID.
    rereads the revoked activation, grant, employee, owner, client, Space,
    organization and service. The queue grants no authority. Each turn
    processes one [page](../../apps/Korat.Cloud/Mcp/Space/MemberSessionInvalidation.cs)
-   of up to 64 registry entries **or** persisted sessions. Alternate sources
-   when both have work. Allow ten seconds for a page and thirty for a claim
+   of up to 64 registry entries, persisted sessions or opening attempts.
+   Alternate the registry with database work. Scan sessions before
+   reservations. Allow ten seconds for a page and thirty for a claim
    by default. These budgets bound waiting. An operation may outlive a
    cancelled wait.
 3. Save the attempted prefix under the same claim ID before expiry, using
@@ -702,8 +703,9 @@ of the scheduling tables. Fix the last position at the start of each scan.
 A generation change restarts the registry without resetting the database
 cursor. A timeout or generation loss can yield the phase until the next
 pass. The database scan uses its own upper bound and [keyset pagination](https://learn.microsoft.com/ef/core/querying/pagination)
-by session ID in PostgreSQL order. New and late records behind a cursor
-are eligible on the next pass. A finished pass waits one minute by default.
+by session ID in PostgreSQL order. [Interrupted opens](member-opening.md#resume-after-a-restart)
+have a separate position once the session scan ends. New and late records
+behind a cursor are eligible on the next pass. A finished pass waits one minute by default.
 Even an empty scan cannot confirm that a remote session has stopped.
 
 This scheduling policy assumes a moving database clock, bounded work and
@@ -723,8 +725,7 @@ retrying a target that is already complete.
 ### Before enabling member traffic
 
 Keep issuance, service access and the runner out of deployed composition.
-Require compatible replicas, integration of recorded attempts into
-the runner and rejection of late opens by each receiving peer. Require
+Require compatible replicas and rejection of late opens by each receiving peer. Require
 durable confirmation of closure or verified expiry enforced by the peer,
 including failover tests with late opens and legacy sessions. Measure cost and latency of repeated
 policy reads. Exercise the full registered initialization and routing path

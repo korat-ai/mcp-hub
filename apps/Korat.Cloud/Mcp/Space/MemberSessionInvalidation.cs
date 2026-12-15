@@ -29,6 +29,7 @@ internal sealed class MemberSessionInvalidation(
         public int AggregatorMatches { get; internal set; }
         public int BackendAttempts { get; internal set; }
         public int StoredTerminal { get; internal set; }
+        public int SealedReceipts { get; internal set; }
         public int Unknown { get; internal set; }
     }
 
@@ -155,6 +156,14 @@ internal sealed class MemberSessionInvalidation(
     private async Task BackendsAsync(MemberInvalidationProgress item, Target target,
         int limit, Page page, CancellationToken ct)
     {
+        // Session scans always have an upper bound before their first seek.
+        // A position without that bound belongs to the subsequent reservation
+        // scan. It must never be used as a Sessions key.
+        if (item.BackendThrough is null && item.BackendAfter is not null)
+        {
+            await OpeningsAsync(item, target, limit, page, ct);
+            return;
+        }
         await using var db = await databases.CreateDbContextAsync(ct);
         IQueryable<SessionRecord> Matching(IQueryable<SessionRecord> rows) =>
             rows.AsNoTracking().Where(s => s.GrantId == target.Activation.GrantId &&
@@ -164,7 +173,7 @@ internal sealed class MemberSessionInvalidation(
             .Select(s => s.Id).FirstOrDefaultAsync(ct);
         if (item.BackendThrough is not { } through)
         {
-            item.BackendDone = true;
+            await FinishSessionsAsync(db, item, target, ct);
             return;
         }
 
@@ -195,7 +204,54 @@ internal sealed class MemberSessionInvalidation(
             ct.ThrowIfCancellationRequested();
         }
         if (rows.Length > limit) return;
-        item.BackendDone = true;
-        item.BackendThrough = item.BackendAfter = null;
+        await FinishSessionsAsync(db, item, target, ct);
+    }
+
+    private static async Task FinishSessionsAsync(KoratDbContext db, MemberInvalidationProgress item,
+        Target target, CancellationToken ct)
+    {
+        var hasOpenings = await db.Set<MemberHandleIntent>().AnyAsync(h =>
+            h.ActivationId == target.Activation.Id && h.GrantId == target.Activation.GrantId, ct);
+        item.BackendThrough = null;
+        item.BackendAfter = hasOpenings ? "" : null;
+        item.BackendDone = !hasOpenings;
+    }
+
+    private async Task OpeningsAsync(MemberInvalidationProgress item, Target target,
+        int limit, Page page, CancellationToken ct)
+    {
+        var recovered = await new MemberOpeningRecovery(databases).SealMissingAsync(
+            item, target.Activation.GrantId, limit, ct);
+        if (recovered is null)
+        {
+            page.Unknown++;
+            item.BackendAfter = null;
+            item.BackendDone = true;
+            return;
+        }
+
+        page.Inspected = recovered.Items.Count + recovered.Skipped;
+        page.SealedReceipts = recovered.Sealed;
+        page.Unknown += recovered.Skipped + recovered.Items.Count(i => i.Backend != null) - recovered.Sealed;
+        // The transaction is over before any peer wait. One lost registry
+        // entry can have many children, or none at all. Only the original
+        // binding can accept the conditional close.
+        foreach (var group in recovered.Items.GroupBy(i => i.Handle))
+        {
+            ct.ThrowIfCancellationRequested();
+            page.AggregatorAttempts++;
+            try
+            {
+                if (await aggregators(group.Key).TerminateMemberAsync(group.First().Pin)
+                    .WaitAsync(OperationTimeout, ct))
+                    page.AggregatorMatches++;
+                else page.Unknown++;
+            }
+            catch (Exception) when (!ct.IsCancellationRequested) { page.Unknown++; }
+            finally { item.BackendAfter = group.Last().Checkpoint; }
+            ct.ThrowIfCancellationRequested();
+        }
+        item.BackendAfter = recovered.Checkpoint;
+        item.BackendDone = item.BackendAfter is null;
     }
 }
