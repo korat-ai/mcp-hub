@@ -770,9 +770,36 @@ remove the associated progress, update or retire the organization schedule
 and preserve the historical activation. Otherwise the runner would keep
 retrying a target that is already complete.
 
+### Resume pending work after a restart
+
+The [hosted recovery service](../../apps/Korat.Cloud/Maintenance/MemberInvalidationService.cs)
+is off by default. For an isolated test on a compatible PostgreSQL silo,
+set `Organizations__MemberRecoveryEnabled=true` and restart. It can drain
+work from earlier revocations when expiry scans, consent, requests and
+issuance are all disabled. No employee action starts the service.
+
+The first poll runs after five seconds. Each turn awaits one page in a
+[fresh scope](https://learn.microsoft.com/en-us/dotnet/core/extensions/scoped-service)
+and requests cancellation after twenty seconds. The worker waits 100 ms
+after a saved page to let the queue select the next organization, or five
+seconds when idle, after an error or on a lost claim. Shutdown interrupts
+the wait. The next worker must respect any remaining lease and resume
+from the last committed checkpoint. To stop polling, turn the setting off
+and restart. Preserve the queue and its history.
+
+[Composition tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.RecoveryComposition.cs)
+check real registrations with simulated Orleans calls.
+[Recovery tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.RecoveryWorker.cs)
+interrupt a page, restart the host, deliver a late reply and preserve a
+replacement. A [handoff test](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.RecoveryAfterExpiry.cs)
+stops the expiry service, then starts recovery against the same PostgreSQL
+database. A lost checkpoint can cause the same conditional operation to
+be retried. A failed or late response leaves work pending.
+See [external monitoring](../operations/telemetry.md#member-session-recovery).
+
 ### Before enabling member traffic
 
-Keep issuance, service access and the runner out of deployed composition.
+Keep issuance, member service access and recovery disabled in production.
 Require compatible replicas and rejection of late opens by each receiving peer. Require
 durable confirmation of closure or verified expiry enforced by the peer,
 including failover tests with late opens and legacy sessions. Measure cost and latency of repeated

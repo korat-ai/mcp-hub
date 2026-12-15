@@ -1,0 +1,84 @@
+using System.Diagnostics.Metrics;
+using Korat.Cloud.Gateways;
+using Korat.Cloud.Mcp.Space;
+using Korat.Cloud.Observability;
+using Korat.Persistence;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Orleans;
+
+namespace Korat.Cloud.Maintenance;
+
+// Recovery must outlive the ability to issue new approvals. Keep it separate
+// from both the browser switches and the worker that discovers expired rows.
+internal sealed class MemberInvalidationService(IServiceScopeFactory scopes, TimeProvider clock,
+    ILogger<MemberInvalidationService> logger) : BackgroundService
+{
+    private static readonly TimeSpan Idle = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan Busy = TimeSpan.FromMilliseconds(100);
+    private static readonly Counter<long> Turns = KoratTelemetry.Meter.CreateCounter<long>(
+        "korat.member.recovery.turns", "{turn}", "Scheduled employee session recovery attempts.");
+
+    internal static void Register(IServiceCollection services, IConfiguration configuration)
+    {
+        if (!configuration.GetValue<bool>("Organizations:MemberRecoveryEnabled")) return;
+
+        services.TryAddSingleton(TimeProvider.System);
+        services.TryAddScoped<MemberInvalidationQueue>();
+        services.TryAddScoped(sp => new MemberSessionInvalidation(
+            sp.GetRequiredService<IDbContextFactory<KoratDbContext>>(),
+            sp.GetRequiredService<IClusterClient>(),
+            sp.GetRequiredService<SessionTerminator>()));
+        services.TryAddScoped<MemberInvalidationRunner>();
+        services.AddHostedService<MemberInvalidationService>();
+    }
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        var delay = Idle;
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            await Task.Delay(delay, clock, stoppingToken);
+            delay = Idle;
+            try
+            {
+                // Await one page at a time. Leave room inside the default
+                // 30-second claim for the checkpoint after a 10-second page.
+                using var budget = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+                budget.CancelAfter(TimeSpan.FromSeconds(20));
+                await using var scope = scopes.CreateAsyncScope();
+                var runner = scope.ServiceProvider.GetRequiredService<MemberInvalidationRunner>();
+                var turn = await runner.RunOnceAsync(budget.Token);
+                if (turn is null)
+                {
+                    Record("idle");
+                    continue;
+                }
+                if (!turn.Saved)
+                {
+                    Record("lost_claim");
+                    logger.LogWarning("Member recovery lost its claim before saving progress.");
+                    continue;
+                }
+
+                // A saved checkpoint allows the next organization to run.
+                // No turn, even an empty pass, proves remote shutdown.
+                delay = Busy;
+                Record(turn.Page.Unknown > 0 ? "uncertain" : "checkpointed");
+            }
+            catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
+            {
+                // A claim interrupted before save becomes eligible again on
+                // expiry. Do not leak peer or database details into the log.
+                Record("failed");
+                logger.LogWarning("Member recovery interrupted ({FailureType}). Will retry.", ex.GetType().Name);
+            }
+        }
+    }
+
+    private static void Record(string outcome)
+    {
+        try { Turns.Add(1, new KeyValuePair<string, object?>("korat.outcome", outcome)); }
+        catch (Exception) { /* A failing meter listener must not interrupt recovery. */ }
+    }
+}

@@ -1069,7 +1069,10 @@ else
         // SweepAsync is invoked directly by tests.
         builder.Services.AddHostedService<Korat.Cloud.Maintenance.DcrRegistrationReaperService>();
         if (!useInMemoryStore)
+        {
             Korat.Cloud.Maintenance.MemberExpiryService.Register(builder.Services, builder.Configuration);
+            Korat.Cloud.Maintenance.MemberInvalidationService.Register(builder.Services, builder.Configuration);
+        }
         // Step-C: background reaper that persists Closed for long-stale Active/Opening sessions
         // whose client/publisher node has been offline beyond the grace horizon (hygiene).
         builder.Services.AddHostedService<Korat.Cloud.Maintenance.SessionReaperService>();
