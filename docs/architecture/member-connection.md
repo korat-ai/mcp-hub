@@ -649,6 +649,39 @@ still rejects a valid employee credential. No new setting, schema, OAuth
 permission or owner grant lookup is required. The target is a single
 directly assigned service. Per-tool entitlements remain a separate decision.
 
+### How the registered web entry is tested
+
+[Program](../../apps/Korat.Cloud/Program.cs) and the
+[isolated hosts](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.RegisteredHost.cs)
+use the same [registration and routes](../../apps/Korat.Cloud/Web/SpaceWebEntry.cs),
+[browser sign-in](../../apps/Korat.Cloud/Web/Auth/BrowserSignInRegistration.cs)
+and [authorization server](../../apps/Korat.Cloud/Web/Oauth/SpaceAuthorizationRegistration.cs).
+The live application leaves employee issuance and service policies unregistered.
+Approving a request does not change this. Only the isolated host passes an
+explicit opt-in in code. It requires persistent storage, matching organization
+SSO, consent, requests, a signing certificate and an HTTPS public origin.
+It installs confirmation, exchange and both service policies together.
+The browser SSO validator also requires its configured list of allowed clients.
+
+The [registered entry tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.RegisteredEntry.cs)
+use three in-process hosts with the same migrated PostgreSQL database, issuer,
+temporary certificate, cookie protection and pre-registered client. The identity
+provider is synthetic. The owner, employee and reviewer sign in separately.
+Verify a pending request, approval without issuance, a fresh S256 confirmation,
+exchange on another host, renewal, withdrawal and owner continuity. The same
+employee credential must fail on the host running the application default.
+Repeat with dynamic registration enabled and disabled across the scenarios.
+
+A header-only GET stops before a backend session. After admission, the handler
+rejects a missing session or an unsupported response format. Verify both
+responses, the mapped route and its limiter. A refusal must remain unchanged
+when the response format changes. No cluster calls or relay sessions are allowed.
+This establishes the web gate only. It leaves live startup, service discovery,
+read delivery, receiver shutdown and desktop client acceptance open.
+
+Run the focused cases with `dotnet test tests/Korat.Auth.Tests --filter FullyQualifiedName~RegisteredEntry`
+using the test suite's isolated PostgreSQL setup.
+
 ### What one employee can use
 
 1. Validate the shared address, issuer, audience, scope and reference token.

@@ -1,0 +1,169 @@
+using System.Net;
+using System.Reflection;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using Korat.Cloud.Mcp.Space;
+using Korat.Cloud.Observability;
+using Korat.Cloud.Security.Audit;
+using Korat.Cloud.Web;
+using Korat.Cloud.Web.Auth;
+using Korat.Cloud.Web.Auth.Security;
+using Korat.Cloud.Web.Auth.Services;
+using Korat.Cloud.Web.Oauth;
+using Korat.Persistence;
+using Microsoft.AspNetCore.Antiforgery;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.AspNetCore.Routing;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
+using OpenIddict.Server;
+using Orleans;
+using static Korat.Auth.Tests.TestPostgres;
+using static System.Net.HttpStatusCode;
+
+namespace Korat.Auth.Tests;
+
+public sealed partial class OrganizationPublicationWebTests
+{
+    // The hosts differ only in the employee registration, with the same temporary
+    // certificate, browser protection, issuer, clock, registered client and database.
+    private static Task WithRegisteredEntryAsync(Func<WebApplication, WebApplication, WebApplication, ReviewClock, Task> run,
+        bool dcr = true) =>
+        WithFreshDatabaseAsync(async connection =>
+        {
+            using var rsa = RSA.Create(2048);
+            var clock = new ReviewClock();
+            using var cert = EntryCertificate(rsa, clock.Now);
+            var keys = new EphemeralDataProtectionProvider();
+
+            async Task<WebApplication> StartHostAsync(bool enable)
+            {
+                var builder = EntryBuilder();
+                builder.Configuration["Korat:Cloud:SpaceMcpDcr:Enabled"] = dcr.ToString();
+                var services = builder.Services;
+                services.AddDataProtection().UseEphemeralDataProtectionProvider();
+                services.AddSingleton<IDataProtectionProvider>(keys);
+                services.AddSingleton<TimeProvider>(clock);
+                services.AddDbContextFactory<KoratDbContext>(o => o.UseNpgsql(connection));
+                services.AddHttpContextAccessor();
+                services.AddSingleton<IAuditLog, AuditLogger>();
+                services.AddSingleton(DispatchProxy.Create<IClusterClient, EntryClusterBoundary>());
+                SpaceMcpTelemetry.AddCloudTelemetry(services, builder.Configuration);
+                var entry = enable
+                    ? SpaceWebEntry.Register(builder, useInMemoryStore: false, cert, enableMemberEntry: true)
+                    : SpaceWebEntry.Register(builder, useInMemoryStore: false, cert);
+                OrganizationSsoHost.UseSyntheticProvider(builder);
+                services.Configure<OpenIddictServerOptions>(o => o.TimeProvider = clock);
+
+                var app = builder.Build();
+                try
+                {
+                    _ = app.Services.GetRequiredService<ISsoTokenValidator>();
+                    await using (var db = Database(app)) await db.Database.MigrateAsync();
+                    await SpaceMcpOAuthClientSeeder.SeedAsync(app.Services, app.Logger, CancellationToken.None);
+                    SpaceWebEntry.UseAuthorizationPipeline(app);
+                    entry.Map(app);
+                    app.MapGet("/test/csrf", (HttpContext context, IAntiforgery csrf) =>
+                        Results.Text(csrf.GetAndStoreTokens(context).RequestToken!));
+                    await app.StartAsync();
+                    AssertRegistration(app, enable, dcr);
+                    return app;
+                }
+                catch
+                {
+                    await app.DisposeAsync();
+                    throw;
+                }
+            }
+
+            await using var writer = await StartHostAsync(true);
+            await using var reader = await StartHostAsync(true);
+            await using var closed = await StartHostAsync(false);
+            await run(writer, reader, closed, clock);
+            foreach (var host in new[] { writer, reader, closed })
+                Assert.Equal(0, ((EntryClusterBoundary)host.Services.GetRequiredService<IClusterClient>()).Calls);
+        });
+
+    private static X509Certificate2 EntryCertificate(RSA rsa, DateTimeOffset now) =>
+        new CertificateRequest("CN=hub.example.test", rsa, HashAlgorithmName.SHA256,
+            RSASignaturePadding.Pkcs1).CreateSelfSigned(now.AddDays(-1), now.AddDays(1));
+
+    private static WebApplicationBuilder EntryBuilder()
+    {
+        var builder = OrganizationSsoHost.CreateProviderBuilder("Production");
+        var config = builder.Configuration;
+        config["Sso:ClientId"] = OrganizationSsoHost.ClientId;
+        config["Sso:ClientSecret"] = "synthetic";
+        config["Sso:AllowedClients:0"] = OrganizationSsoHost.ClientId;
+        config["Korat:Cli:PublicOrigin"] = ConsentOrigin;
+        config[MemberConsentWorkflow.EnabledKey] = "true";
+        config[MemberConsentWorkflow.RequestsEnabledKey] = "true";
+        config["Korat:Cloud:SpaceMcpOAuth:ClientId"] = ConsentClientId;
+        config["Korat:Cloud:SpaceMcpOAuth:DisplayName"] = "Synthetic editor";
+        config["Korat:Cloud:SpaceMcpOAuth:RedirectUris:0"] = ConsentCallback;
+        return builder;
+    }
+
+    private static void AssertRegistration(WebApplication app, bool enabled, bool dcr)
+    {
+        using var scope = app.Services.CreateScope();
+        var provider = scope.ServiceProvider;
+        Assert.IsType<PolymorphicAuthResolver>(provider.GetRequiredService<IAuthResolver>());
+        var server = provider.GetRequiredService<IOptionsMonitor<OpenIddictServerOptions>>().CurrentValue;
+        Assert.Equal(new Uri(ConsentOrigin), server.Issuer);
+        Assert.True(server.UseReferenceAccessTokens && server.UseReferenceRefreshTokens);
+        Assert.Equal(TimeSpan.Zero, server.RefreshTokenReuseLeeway);
+        Assert.Equal(dcr || enabled ? 1 : 0, server.Handlers.Count(h => h == RefreshTokenReuseDetector.Descriptor));
+        Assert.Equal(enabled ? 1 : 0, server.Handlers.Count(h => h == MemberAuthorizationIssuer.CommitDescriptor));
+        Assert.Equal(enabled ? 1 : 0, server.Handlers.Count(h => h == MemberTokenExchange.WriteDescriptor));
+        Assert.Equal(enabled, provider.GetService<MemberAuthorizationIssuer>() is not null);
+        Assert.Equal(enabled, provider.GetService<IMemberServicePolicy>() is MemberServicePolicy);
+        Assert.Equal(enabled, provider.GetService<IMemberSessionAuthority>() is MemberSessionAuthority);
+    }
+
+    public class EntryClusterBoundary : NoCluster
+    {
+        private int _calls;
+        public int Calls => Volatile.Read(ref _calls);
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+        {
+            Interlocked.Increment(ref _calls);
+            return base.Invoke(targetMethod, args);
+        }
+    }
+
+    // A GET without a session never reaches a backend. Admission runs before
+    // content negotiation. Both responses must change with Accept only for
+    // admitted credentials. A missing route or a generic 400 cannot satisfy this.
+    private static async Task AssertEntryStatusAsync(WebApplication host, string? access, HttpStatusCode expected,
+        string? spaceId = null)
+    {
+        var path = spaceId is null ? "/mcp" : "/mcp/" + spaceId;
+        var pattern = spaceId is null ? "/mcp" : "/mcp/{spaceSeg}";
+        var routes = host.Services.GetRequiredService<EndpointDataSource>().Endpoints.OfType<RouteEndpoint>();
+        var route = Assert.Single(routes, e => e.RoutePattern.RawText == pattern &&
+            e.Metadata.GetMetadata<IHttpMethodMetadata>()!.HttpMethods.Contains("GET"));
+        Assert.Equal(RateLimiterRegistration.InferencePreAuthPolicy,
+            route.Metadata.GetMetadata<EnableRateLimitingAttribute>()?.PolicyName);
+        using var client = CreateRenewalClient(host);
+        foreach (var stream in new[] { true, false })
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, path);
+            request.Headers.Accept.ParseAdd(stream ? "text/event-stream" : "application/json");
+            if (access != null) request.Headers.Authorization = new("Bearer", access);
+            using var response = await client.SendAsync(request);
+            Assert.Equal(!stream && expected == BadRequest ? MethodNotAllowed : expected, response.StatusCode);
+            if (expected == Unauthorized)
+                Assert.Equal($"Bearer resource_metadata=\"{ConsentOrigin}/.well-known/oauth-protected-resource{path}\"",
+                    Assert.Single(response.Headers.WwwAuthenticate).ToString());
+            else
+                Assert.Empty(response.Headers.WwwAuthenticate);
+            Assert.False(response.Headers.Contains("Mcp-Session-Id"));
+        }
+    }
+}

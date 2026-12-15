@@ -1,0 +1,187 @@
+using System.Security.Cryptography;
+using Korat.Cloud.Mcp.Space;
+using Korat.Cloud.Web;
+using Korat.Cloud.Web.Oauth;
+using Korat.Domain;
+using Korat.Persistence;
+using Microsoft.EntityFrameworkCore;
+using static OpenIddict.Abstractions.OpenIddictConstants;
+using static System.Net.HttpStatusCode;
+
+namespace Korat.Auth.Tests;
+
+public sealed partial class OrganizationPublicationWebTests
+{
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task RegisteredEntryClosedHostAcceptsRequestsAndPreservesOwnerAccess(bool fixedUrl) =>
+        WithRegisteredEntryAsync(async (writer, reader, closed, _) =>
+        {
+            using var owner = await SignInAsync(closed, "owner");
+            using var reviewer = await SignInAsync(closed, "reviewer");
+            using var employee = await SignInAsync(closed, "employee");
+            using var closedBrowser = ConsentBrowser(closed, employee);
+            using var enabledBrowser = ConsentBrowser(writer, employee);
+            await using var db = Database(reader);
+            var signInSessions = await LoginSessionsAsync(db, owner, reviewer, employee);
+
+            var (requestUrl, _) = BeginRenewalAuthorization(AdmissionResource, offline: true);
+            var publication = await ShareForConsentAsync(closed, owner, reviewer, employee, "North");
+            await SubmitServiceRequestAsync(closedBrowser, url: requestUrl);
+            var pending = Assert.Single((await ReadRequestsAsync(owner)).Received);
+            Assert.Equal(publication, pending.PublicationId);
+            Assert.Equal(NoContent, await ActOnRequestAsync(owner, pending, "approve"));
+            var approval = Assert.Single((await ReadRequestsAsync(employee)).Sent);
+            Assert.Equal("approved", approval.Status);
+            Assert.Equal(pending.Id, approval.Id);
+            var (confirmationUrl, _) = BeginRenewalAuthorization(AdmissionResource, offline: true);
+            var form = await ConfirmationFormAsync(enabledBrowser, confirmationUrl);
+            var closedPage = await ReadReturnPageAsync(closedBrowser, confirmationUrl);
+            AssertReturnRow(closedPage, approval, "Approved. Connection is still unavailable.");
+            Assert.DoesNotContain("member_activate", closedPage);
+            using var denied = await PostConsentAsync(closedBrowser, form.Submit("member_activate", null));
+            Assert.True(denied.StatusCode is BadRequest or Forbidden);
+            Assert.Null(denied.Headers.Location);
+            Assert.Equal(approval, Assert.Single((await ReadRequestsAsync(employee)).Sent));
+
+            Assert.False(await db.Set<MemberActivation>().AnyAsync());
+            await AssertReturnWritesAsync(db, decisions: 1, requestEvents: 2);
+
+            var ownerSpace = fixedUrl ? owner.PrivateSpaceId : null;
+            var resource = fixedUrl ? AdmissionResource + "/" + ownerSpace : AdmissionResource;
+            var ownerCode = await ConfirmRenewalOwnerAsync(closed, owner, resource, fixedUrl);
+            using var ownerClient = CreateRenewalClient(closed);
+            var ownerTokens = await ExchangeRenewalCodeAsync(ownerClient, ownerCode);
+            AssertRenewalSuccess(ownerTokens, offline: true);
+            await ValidateRenewalOwnerAsync(reader, owner, resource, ownerTokens.Access!);
+            await AssertEntryStatusAsync(closed, ownerTokens.Access, BadRequest, ownerSpace);
+            await AssertEntryStatusAsync(closed, ownerTokens.Access, Unauthorized, employee.PrivateSpaceId);
+            await AssertEntryStatusAsync(closed, ownerTokens.Access, Unauthorized, fixedUrl ? null : owner.PrivateSpaceId);
+            Assert.False(await db.Sessions.AnyAsync());
+            Assert.True(signInSessions.SetEquals(await LoginSessionsAsync(db, owner, reviewer, employee)));
+        }, dcr: false);
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task RegisteredEntryEmployeeConfirmsAcrossHostsAndWithdrawalPreservesOwnerAccess(bool fixedUrl) =>
+        WithRegisteredEntryAsync(async (writer, reader, closed, _) =>
+        {
+            using var owner = await SignInAsync(writer, "owner");
+            using var reviewer = await SignInAsync(writer, "reviewer");
+            using var employee = await SignInAsync(writer, "employee");
+            using var browser = ConsentBrowser(writer, employee);
+            using var tokens = CreateRenewalClient(reader);
+            await using var db = Database(reader);
+            var signInSessions = await LoginSessionsAsync(db, owner, reviewer, employee);
+            var space = await EnableAsync(owner);
+            var reviewAssignment = await InviteAsync(owner, space, reviewer);
+            var employeeAssignment = await InviteAsync(owner, space, employee);
+            var source = await AddSourceAsync(writer, space.SpaceId, name: AdmissionSourceName);
+            var publication = await PublishForRenewalAsync(owner, reviewer, reviewAssignment, employeeAssignment, source.Id.Value);
+            Assert.Equal(AdmissionSourceName, Assert.Single((await ReadServicesAsync(employee)).Catalog, p => p.Id == publication).Name);
+
+            var initial = BeginRenewalAuthorization(AdmissionResource, offline: true);
+            await SubmitServiceRequestAsync(browser, url: initial.Url);
+            var pending = Assert.Single((await ReadRequestsAsync(owner)).Received);
+            Assert.Equal("pending", pending.Status);
+            var awaiting = BeginRenewalAuthorization(AdmissionResource, offline: true);
+            var awaitingPage = await ReadReturnPageAsync(browser, awaiting.Url);
+            AssertReturnRow(awaitingPage, Assert.Single((await ReadRequestsAsync(employee)).Sent), "Waiting for the owner");
+            Assert.DoesNotContain("member_activate", awaitingPage);
+            Assert.False(await db.Set<MemberActivation>().AnyAsync());
+            await AssertReturnWritesAsync(db, decisions: 1, requestEvents: 1);
+            Assert.Equal(publication, pending.PublicationId);
+            Assert.Equal(NoContent, await ActOnRequestAsync(owner, pending, "approve"));
+            var approval = Assert.Single((await ReadRequestsAsync(employee)).Sent);
+            Assert.Equal(pending.Id, approval.Id);
+            Assert.Equal("approved", approval.Status);
+            Assert.DoesNotContain("member_activate", await ReadReturnPageAsync(browser, initial.Url));
+            await AssertEntryStatusAsync(reader, null, Unauthorized);
+            Assert.False(await db.Set<MemberActivation>().AnyAsync());
+            await AssertReturnWritesAsync(db, decisions: 1, requestEvents: 2);
+
+            var memberCode = await ConfirmRenewalAsync(browser, approval);
+            await AssertConfirmationCommittedAsync(reader.Services, approval, memberCode.Value);
+            var memberTokens = await ExchangeRenewalCodeAsync(tokens, memberCode);
+            AssertRenewalSuccess(memberTokens, offline: true);
+            var binding = await ValidateRenewalMemberAsync(reader, memberTokens.Access!, approval, accessOffline: true);
+            Assert.Equal(employee.Id, binding.Key.AccountId);
+            Assert.Equal(source.Id.Value, binding.Key.ServerId);
+            Assert.Equal(space.SpaceId, binding.Key.SpaceId);
+            Assert.Equal(ConsentClientId, binding.Key.ClientId);
+
+            var ownerSpace = fixedUrl ? owner.PrivateSpaceId : null;
+            var resource = fixedUrl ? AdmissionResource + "/" + ownerSpace : AdmissionResource;
+            var ownerCode = await ConfirmRenewalOwnerAsync(writer, owner, resource, fixedUrl);
+            var ownerTokens = await ExchangeRenewalCodeAsync(tokens, ownerCode);
+            AssertRenewalSuccess(ownerTokens, offline: true);
+            var ownerAuthorization = await ValidateRenewalOwnerAsync(reader, owner, resource, ownerTokens.Access!);
+            Assert.NotEqual(ownerAuthorization, binding.Key.AuthorizationId);
+            Assert.Equal(owner.PrivateSpaceId, binding.Key.SpaceId);
+            await AssertEntryStatusAsync(reader, ownerTokens.Access, BadRequest, ownerSpace);
+            await AssertEntryStatusAsync(reader, memberTokens.Access, BadRequest);
+            await AssertEntryStatusAsync(reader, memberTokens.Access, Unauthorized, space.SpaceId);
+            await AssertEntryStatusAsync(closed, memberTokens.Access, NotFound);
+            await AssertEntryStatusAsync(closed, ownerTokens.Access, BadRequest, ownerSpace);
+
+            using var renewal = CreateRenewalClient(writer);
+            var rotated = await RotateRenewalAsync(renewal, memberTokens.Refresh!);
+            AssertRenewalSuccess(rotated, offline: true);
+            var current = await ValidateRenewalMemberAsync(reader, rotated.Access!, approval, accessOffline: true);
+            Assert.Equal(binding.Key, current.Key);
+            await AssertEntryStatusAsync(reader, rotated.Access, BadRequest);
+            var original = await ReadLiveRenewalInputAsync(reader, rotated.Access!, TokenTypeIdentifiers.AccessToken, employee.Id);
+            Assert.Equal(NoContent, await ActOnRequestAsync(employee, approval, "withdraw"));
+            Assert.Equal("withdrawn", Assert.Single((await ReadRequestsAsync(employee)).Sent).Status);
+            await AssertRenewalFamilyRetiredAsync(reader, original);
+            await AssertRenewalGrantStatusAsync(reader, binding.Key.ActivationId, GrantStatus.Revoked);
+            await AssertEntryStatusAsync(reader, memberTokens.Access, Unauthorized);
+            await AssertEntryStatusAsync(writer, rotated.Access, Unauthorized);
+            AssertRenewalDenied(await RotateRenewalAsync(tokens, rotated.Refresh!));
+            await AssertEntryStatusAsync(reader, ownerTokens.Access, BadRequest, ownerSpace);
+            var ownerRenewed = await RotateRenewalAsync(renewal, ownerTokens.Refresh!);
+            AssertRenewalSuccess(ownerRenewed, offline: true);
+            Assert.Equal(ownerAuthorization,
+                await ValidateRenewalOwnerAsync(reader, owner, resource, ownerRenewed.Access!));
+            await AssertEntryStatusAsync(closed, ownerRenewed.Access, BadRequest, ownerSpace);
+
+            Assert.False(await db.Sessions.AnyAsync());
+            Assert.False(await db.AccessRequests.AnyAsync());
+            Assert.True(signInSessions.SetEquals(await LoginSessionsAsync(db, owner, reviewer, employee)));
+        });
+
+    private static async Task<HashSet<Guid>> LoginSessionsAsync(KoratDbContext db, params Account[] accounts)
+    {
+        var logins = await db.AuthSessions.AsNoTracking().Select(s => new { s.Id, s.UserId }).ToListAsync();
+        Assert.Equal(accounts.Select(a => a.Id).Order(), logins.Select(s => s.UserId.Value).Order());
+        return logins.Select(s => s.Id).ToHashSet();
+    }
+
+    [Theory]
+    [InlineData("Sso:Issuer", null)]
+    [InlineData("Sso:ClientId", " ")]
+    [InlineData("Sso:ClientSecret", null)]
+    [InlineData("Organizations:Enabled", "false")]
+    [InlineData("Organizations:LinkedAccountsIssuer", "https://other.example.test")]
+    [InlineData(MemberConsentWorkflow.EnabledKey, "false")]
+    [InlineData(MemberConsentWorkflow.RequestsEnabledKey, null)]
+    [InlineData("Korat:Cli:PublicOrigin", "http://hub.example.test")]
+    [InlineData("Korat:Cli:PublicOrigin", "https://hub.example.test/other")]
+    [InlineData("Korat:Cli:PublicOrigin", null)]
+    [InlineData("in-memory", null)]
+    [InlineData("unsigned", null)]
+    public void RegisteredEntryCannotPartiallyEnableIssuanceOrRuntime(string condition, string? value)
+    {
+        using var rsa = RSA.Create(2048);
+        using var cert = EntryCertificate(rsa, DateTimeOffset.UtcNow);
+        var builder = EntryBuilder();
+        if (condition.Contains(':')) builder.Configuration[condition] = value;
+        Assert.Throws<InvalidOperationException>(() => SpaceWebEntry.Register(builder,
+            useInMemoryStore: condition == "in-memory", condition == "unsigned" ? null : cert, enableMemberEntry: true));
+        Assert.DoesNotContain(builder.Services, s => s.ServiceType == typeof(MemberAuthorizationIssuer) ||
+            s.ServiceType == typeof(MemberTokenExchange) || s.ServiceType == typeof(IMemberSessionAuthority) ||
+            s.ServiceType == typeof(IMemberServicePolicy));
+    }
+}
