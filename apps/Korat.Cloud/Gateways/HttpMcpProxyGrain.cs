@@ -353,11 +353,18 @@ public sealed class HttpMcpProxyGrain(
                 }
             }
         }
-        // An authority denial ends the reader even when it came from the reactive refresh.
-        catch (HttpMcpDispatchDeniedException) { return; }
+        // A denied GET or refresh must not retry, but the peer still needs to
+        // know that its subscription ended, including after a temporary DB error.
+        catch (HttpMcpDispatchDeniedException) { }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
         finally { if (acquired) _notificationStreams.Release(); }
 
+        await CloseNotificationTransportAsync(consumer);
+    }
+
+    private async Task CloseNotificationTransportAsync(ConsumerUpstream consumer)
+    {
+        var ct = consumer.NotificationLifetime.Token;
         // Capacity exhaustion and terminal EOF/failure must be observable. Back off even when
         // no GET could start, so aggregator reopen+resubscribe cannot become a hot reconnect loop.
         try
@@ -465,6 +472,8 @@ public sealed class HttpMcpProxyGrain(
         }
 
         var isNotification = incoming.Id is null;
+        var completingHandshake = isNotification && incoming.Method == "notifications/initialized" &&
+            consumer.Initialized && !consumer.NotificationsStarted;
 
         try
         {
@@ -530,7 +539,7 @@ public sealed class HttpMcpProxyGrain(
                     consumer.PastInitializedBarrier = true;
 
                 // After an authorized initialized POST, an upstream failure still allows GET.
-                var startNotifications = incoming.Method == "notifications/initialized" && consumer.Initialized;
+                var startNotifications = completingHandshake;
                 try { await consumer.Client.SendNotificationAsync(incoming, InjectAuth, cts.Token); }
                 catch (HttpMcpDispatchDeniedException)
                 {
@@ -607,8 +616,18 @@ public sealed class HttpMcpProxyGrain(
                 }
             }
         }
+        catch (OperationCanceledException) when (completingHandshake && !consumer.Stopping)
+        {
+            // The sender does not retry this notification after a timeout.
+            await CloseNotificationTransportAsync(consumer);
+            return null;
+        }
         catch (HttpMcpDispatchDeniedException)
         {
+            // This one-way frame cannot carry an error response. Close visibly
+            // without attempting a GET when its POST or proactive refresh was denied.
+            if (completingHandshake)
+                await CloseNotificationTransportAsync(consumer);
             return isNotification ? null : HttpMcpMessage.Error(incoming.Id, -32000, "MCP server is not available.").ToUtf8Bytes();
         }
         catch (HttpMcpUnauthorizedException)

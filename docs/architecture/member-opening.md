@@ -162,6 +162,11 @@ The check covers every POST, including pass-through and fallback initialization,
 the initialized notification and later calls. It also covers each notification
 GET, reconnect and retry. The proxy checks separately before initiating or
 joining a shared OAuth refresh. A prior successful send cannot authorize a retry.
+If the one-way initialized notification cannot pass admission or its check
+times out, the worker takes the terminal notification close path. A denied GET
+or refresh also takes that path without another request. This lets the peer
+observe a broken subscription and reconnect after a temporary policy outage.
+A server that simply responds 405 to GET still supports POST-only operation.
 
 ### Evidence and limits
 
@@ -173,6 +178,9 @@ continue and exercise a new approval alongside the denied original session.
 change the destination or withdraw during a successful policy read.
 [Client tests](../../tests/Korat.Auth.Tests/HttpDispatchTests.cs) cover retries,
 expiring permission, cancellation and failed checks with a recording handler.
+[Notification tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ServiceHttpNotifications.cs)
+inject failures while completing the handshake, opening a stream and reconnecting.
+They require a close notice, a sealed session and uninterrupted owner requests.
 
 Withdrawal can still race a send after the last relevant database read. The
 fresh statement rechecks specific rows and cannot repeat the entire policy
