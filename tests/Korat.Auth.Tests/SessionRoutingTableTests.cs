@@ -15,7 +15,7 @@ namespace Korat.Auth.Tests;
 /// 009-nats-relay-backplane. Fakes the backplane + control-plane resolver so we can assert
 /// the local-fast-path vs remote-publish decision without NATS or Orleans.
 /// </summary>
-public class SessionRoutingTableTests
+public partial class SessionRoutingTableTests
 {
     private static readonly NodeId Agent = new("agent-node");
     private static readonly NodeId Publisher = new("publisher-node");
