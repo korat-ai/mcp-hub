@@ -68,9 +68,11 @@ public sealed partial class OrganizationPublicationWebTests
         });
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public Task ServiceHttpDispatchRejectsAuthorityChangesDuringRead(bool withdraw) =>
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public Task ServiceHttpDispatchRejectsAuthorityChangesDuringRead(bool withdraw, bool reserveLease) =>
         WithApprovedOpeningAsync(async opening =>
         {
             var session = await OpenHttpDispatchSessionAsync(opening);
@@ -92,9 +94,11 @@ public sealed partial class OrganizationPublicationWebTests
                 changed = true;
             }
 
-            var authority = new EfMetadataRepository(opening.ReceiverDatabases,
-                new AfterHttpDispatchAuthorityRead(opening.Authority, ChangeAuthority));
-            Assert.Null(await authority.CheckHttpDispatchAsync(session.Id, session.AgentConnectionId, target));
+            IMemberSessionAuthority observer = reserveLease
+                ? new AfterHttpDispatchLeaseRead(opening.Authority, ChangeAuthority)
+                : new AfterHttpDispatchAuthorityRead(opening.Authority, ChangeAuthority);
+            var authority = new EfMetadataRepository(opening.ReceiverDatabases, observer);
+            Assert.Null(await authority.ReadHttpDispatchAsync(session.Id, session.AgentConnectionId, target, reserveLease));
             Assert.True(changed);
         });
 
@@ -176,6 +180,64 @@ public sealed partial class OrganizationPublicationWebTests
         });
 
     [Fact]
+    public Task ServiceHttpDispatchLeaseRequiresTheFullLifetimeAndPreservesImmediateUse() =>
+        WithApprovedOpeningAsync(async opening =>
+        {
+            var session = await OpenHttpDispatchSessionAsync(opening);
+            var owner = await LegacyReceiverRequestAsync(opening, MintIntentHandle(), SessionId.New(), owner: true);
+            await ReceiveAsync(Receiver(opening, owner.Id, enabled: false), owner);
+            var target = HttpDispatchTarget.Capture(opening.Target.Server);
+            var authority = new EfMetadataRepository(opening.ReceiverDatabases, opening.Authority);
+            await using var db = await opening.Databases.CreateDbContextAsync();
+            var expires = await ReadSessionBoundaryDeadlineAsync(opening, db, default);
+            var boundary = expires - MemberDispatchProtocol.Lifetime;
+
+            opening.Clock.Now = boundary.AddTicks(-10);
+            var lease = Assert.IsType<HttpDispatchPermission>(await authority.ReadHttpDispatchAsync(
+                session.Id, session.AgentConnectionId, target, reserveLease: true));
+            Assert.True(lease.Employee);
+            Assert.True(lease.CanSend());
+
+            opening.Clock.Now = boundary;
+            Assert.False(lease.CanSend());
+            Assert.Null(await authority.ReadHttpDispatchAsync(session.Id, session.AgentConnectionId, target, reserveLease: true));
+            var immediate = Assert.IsType<HttpDispatchPermission>(await authority.ReadHttpDispatchAsync(
+                session.Id, session.AgentConnectionId, target, reserveLease: false));
+            Assert.True(immediate.Employee);
+            Assert.True(immediate.CanSend());
+            Assert.True(Assert.IsType<Func<bool>>(await authority.CheckHttpDispatchAsync(
+                session.Id, session.AgentConnectionId, target))());
+
+            opening.Clock.Now = expires;
+            Assert.False(immediate.CanSend());
+            Assert.Null(await authority.CheckHttpDispatchAsync(session.Id, session.AgentConnectionId, target));
+            var ownerPermission = Assert.IsType<HttpDispatchPermission>(await authority.ReadHttpDispatchAsync(
+                owner.Id, owner.AgentConnectionId, target, reserveLease: true));
+            Assert.False(ownerPermission.Employee);
+            Assert.True(ownerPermission.CanSend());
+        });
+
+    [Fact]
+    public Task ServiceHttpDispatchLeaseRequiresAuthorityThatCanReserveTime() =>
+        WithApprovedOpeningAsync(async opening =>
+        {
+            var session = await OpenHttpDispatchSessionAsync(opening);
+            var target = HttpDispatchTarget.Capture(opening.Target.Server);
+            var reads = 0;
+            var oldAuthority = new EfMetadataRepository(opening.ReceiverDatabases,
+                new AfterHttpDispatchAuthorityRead(opening.Authority, _ =>
+                {
+                    reads++;
+                    return Task.CompletedTask;
+                }));
+
+            Assert.True(Assert.IsType<Func<bool>>(await oldAuthority.CheckHttpDispatchAsync(
+                session.Id, session.AgentConnectionId, target))());
+            Assert.Null(await oldAuthority.ReadHttpDispatchAsync(session.Id, session.AgentConnectionId, target, reserveLease: true));
+            Assert.Equal(1, reads);
+        });
+
+    [Fact]
     public Task ServiceHttpDispatchObservesCancellationDuringAuthorityRead() =>
         WithApprovedOpeningAsync(async opening =>
         {
@@ -209,25 +271,38 @@ public sealed partial class OrganizationPublicationWebTests
             var node = await LegacyReceiverRequestAsync(opening, MintIntentHandle(), SessionId.New(), owner: false);
             await ReceiveAsync(Receiver(opening, owner.Id, enabled: false), owner);
             await ReceiveAsync(Receiver(opening, node.Id, enabled: false), node);
-            Task<Func<bool>?> Check(RelaySession session) =>
-                authority.CheckHttpDispatchAsync(session.Id, session.AgentConnectionId, target);
+            Task<HttpDispatchPermission?> Read(RelaySession session) =>
+                authority.ReadHttpDispatchAsync(session.Id, session.AgentConnectionId, target, reserveLease: true);
+            async Task AssertPermission(RelaySession session, bool employee)
+            {
+                var permission = Assert.IsType<HttpDispatchPermission>(await Read(session));
+                Assert.Equal(employee, permission.Employee);
+                Assert.True(permission.CanSend());
+            }
 
-            Assert.True(Assert.IsType<Func<bool>>(await Check(old))());
+            Assert.StartsWith(ConnectionId.AggregatorPrefix, old.AgentConnectionId.Value);
+            Assert.StartsWith(ConnectionId.AggregatorPrefix, owner.AgentConnectionId.Value);
+            await AssertPermission(old, employee: true);
+            await AssertPermission(owner, employee: false);
+            await AssertPermission(node, employee: false);
             await opening.Withdraw();
             var (row, receipt) = await ReadAdmissionReceiverAsync(opening, old.Id);
             Assert.Equal(SessionStatus.Active, Assert.IsType<SessionRecord>(row).Status);
             Assert.False(Assert.IsType<MemberSessionReceipt>(receipt).Sealed);
-            Assert.Null(await Check(old));
+            Assert.Null(await Read(old));
 
             var renewed = await opening.Reapprove();
             Assert.Equal(opening.Consumer, renewed.Consumer);
             Assert.Equal(opening.Target.Server.Id, renewed.Target.Server.Id);
             Assert.NotEqual(opening.Pin.GrantId, renewed.Pin.GrantId);
             var fresh = await OpenHttpDispatchSessionAsync(renewed);
-            Assert.Null(await Check(old));
-            Assert.True(Assert.IsType<Func<bool>>(await Check(fresh))());
-            Assert.True(Assert.IsType<Func<bool>>(await Check(owner))());
-            Assert.True(Assert.IsType<Func<bool>>(await Check(node))());
+            Assert.Null(await Read(old));
+            await Receiver(opening, old.Id).CloseAsync(SessionCloseReason.Revoked);
+            var (closed, sealedReceipt) = await ReadAdmissionReceiverAsync(opening, old.Id);
+            AssertAdmissionReceiverClosed(closed, sealedReceipt);
+            await AssertPermission(fresh, employee: true);
+            await AssertPermission(owner, employee: false);
+            await AssertPermission(node, employee: false);
         });
 
     [Fact]
@@ -314,6 +389,22 @@ public sealed partial class OrganizationPublicationWebTests
             CancellationToken ct)
         {
             var allowed = Assert.IsType<Func<bool>>(await inner.CheckAsync(db, session, opening, ct));
+            Assert.True(allowed());
+            await afterRead(ct);
+            return allowed;
+        }
+    }
+
+    private sealed class AfterHttpDispatchLeaseRead(IMemberSessionAuthority inner,
+        Func<CancellationToken, Task> afterRead) : IMemberSessionAuthority
+    {
+        public Task<Func<bool>?> CheckAsync(KoratDbContext db, RelaySession session, bool opening,
+            CancellationToken ct) => inner.CheckAsync(db, session, opening, ct);
+
+        public async Task<Func<bool>?> CheckPublisherAsync(KoratDbContext db, RelaySession session,
+            CancellationToken ct)
+        {
+            var allowed = Assert.IsType<Func<bool>>(await inner.CheckPublisherAsync(db, session, ct));
             Assert.True(allowed());
             await afterRead(ct);
             return allowed;

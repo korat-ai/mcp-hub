@@ -27,10 +27,17 @@ public sealed class HttpDispatchTarget
     public static HttpDispatchTarget Capture(McpServer server) => new(server);
 }
 
+public sealed record HttpDispatchPermission(bool Employee, Func<bool> CanSend);
+
 public interface IHttpDispatchAuthority
 {
-    // Ask for each outbound operation. Null denies dispatch. Evaluate the
-    // deadline at the send site after the await, then discard the result.
+    // Null denies dispatch. Evaluate the deadline at the send site after the
+    // await, then discard the result. Employee lease reads require more than
+    // MemberDispatchProtocol.Lifetime before the authority deadline.
+    Task<HttpDispatchPermission?> ReadHttpDispatchAsync(SessionId id, ConnectionId connection,
+        HttpDispatchTarget target, bool reserveLease, CancellationToken ct = default) =>
+        Task.FromResult<HttpDispatchPermission?>(null);
+
     Task<Func<bool>?> CheckHttpDispatchAsync(SessionId id, ConnectionId connection,
         HttpDispatchTarget target, CancellationToken ct = default);
 }

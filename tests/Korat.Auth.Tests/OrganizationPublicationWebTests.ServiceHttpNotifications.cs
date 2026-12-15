@@ -29,120 +29,148 @@ public sealed partial class OrganizationPublicationWebTests
             var employee = await OpenHttpDispatchSessionAsync(opening);
             var owner = await LegacyReceiverRequestAsync(opening, MintIntentHandle(), SessionId.New(), owner: true);
             await ReceiveAsync(Receiver(opening, owner.Id, enabled: false), owner);
+            // Count POSTs, GETs and response handoffs. Lease checks use CheckPublisherAsync separately.
             var (deniedCheck, employeeHttp) = stage switch
             {
-                "notifications/initialized" => (2, new[] { "initialize:10" }),
-                "GET" => (3, new[] { "initialize:10", "notifications/initialized" }),
-                "reconnect" => (4, new[] { "initialize:10", "notifications/initialized", "GET" }),
+                "notifications/initialized" => (3, new[] { "initialize:10" }),
+                "GET" => (4, new[] { "initialize:10", "notifications/initialized" }),
+                "reconnect" => (6, new[] { "initialize:10", "notifications/initialized", "GET" }),
                 _ => throw new ArgumentOutOfRangeException(nameof(stage))
             };
             using var transport = new NotificationsHttpTransport();
-            var authority = new NotificationsDispatchFault(opening.Authority, employee.Id, deniedCheck, transport);
-            var repository = new EfMetadataRepository(opening.ReceiverDatabases, authority);
-            var captured = Channel.CreateUnbounded<(ConnectionId Connection, GatewayToNodeMessage Message)>();
-            var backplane = InvalidationFake<IRelayBackplane>((method, args) =>
+            var authority = new NotificationsDispatchFault(opening.Authority, employee.Id, deniedCheck, transport,
+                denyWithoutException: stage == "notifications/initialized");
+            await WithNotificationProxyAsync(opening, authority, transport, TimeProvider.System, async probe =>
             {
-                if (method.Name != nameof(IRelayBackplane.PublishToConnectionAsync))
-                    throw new NotSupportedException(method.Name);
-                return Task.FromResult(captured.Writer.TryWrite(((ConnectionId)args![0]!, (GatewayToNodeMessage)args[1]!)));
-            });
-
-            ISessionGrain Session(string key) => Receiver(opening, new SessionId(key));
-            var grainFactory = InvalidationFake<IGrainFactory>((method, args) =>
-                method.Name == nameof(IGrainFactory.GetGrain) && args?[0] is string key
-                    ? Session(key)
-                    : throw new NotSupportedException(method.Name));
-            var inspector = new McpToolCallInspector(new NotificationsNoopSink(), NullLogger<McpToolCallInspector>.Instance);
-            await using var routes = new SessionRoutingTable(backplane, null!, inspector,
-                Session, _ => throw new NotSupportedException(), NullLogger<SessionRoutingTable>.Instance);
-            var proxy = new HttpMcpProxyGrain(repository, null!, transport, routes, grainFactory,
-                NullLogger<HttpMcpProxyGrain>.Instance);
-            SetReceiverContext(proxy, InvalidationFake<IGrainContext>((method, _) => method.Name == "get_GrainId"
-                ? GrainId.Create("http-proxy", employee.McpServerId.Value)
-                : throw new NotSupportedException(method.Name)));
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-            var ct = timeout.Token;
-            await proxy.OnActivateAsync(ct);
-
-            void Enqueue(RelaySession session, string json) =>
-                proxy.EnqueueFrame(Encoding.UTF8.GetBytes(json), session.AgentConnectionId, session.Id);
-
-            void Initialize(RelaySession session, int id) => Enqueue(session, $$"""
-                {"jsonrpc":"2.0","id":{{id}},"method":"initialize","params":{
-                    "protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"synthetic","version":"1"}
-                }
-                }
-                """);
-
-            void Initialized(RelaySession session) =>
-                Enqueue(session, """{"jsonrpc":"2.0","method":"notifications/initialized"}""");
-
-            void ListTools(RelaySession session, int id) =>
-                Enqueue(session, $$"""{"jsonrpc":"2.0","id":{{id}},"method":"tools/list"}""");
-
-            async Task<JsonNode> ReadFrame(RelaySession session)
-            {
-                var (connection, message) = await captured.Reader.ReadAsync(ct);
-                Assert.Equal(session.AgentConnectionId, connection);
-                var frame = Assert.IsType<RelayFrame>(message.Frame);
-                Assert.Equal(session.Id.Value, frame.SessionId);
-                return JsonNode.Parse(frame.Ciphertext.ToByteArray())!;
-            }
-
-            try
-            {
-                Initialize(owner, 20);
-                Assert.Equal(20, (await ReadFrame(owner))["id"]!.GetValue<int>());
-                Initialized(owner);
-                ListTools(owner, 21);
-                Assert.IsType<JsonArray>((await ReadFrame(owner))["result"]!["tools"]);
+                probe.Initialize(owner, 20);
+                Assert.Equal(20, (await probe.ReadFrame(owner))["id"]!.GetValue<int>());
+                probe.Initialized(owner);
+                probe.ListTools(owner, 21);
+                Assert.IsType<JsonArray>((await probe.ReadFrame(owner))["result"]!["tools"]);
                 var throughFailure = new[] { "initialize:20", "notifications/initialized", "tools/list" }
                     .Concat(employeeHttp).ToArray();
 
-                Initialize(employee, 10);
-                var init = await ReadFrame(employee);
+                probe.Initialize(employee, 10);
+                var init = await probe.ReadFrame(employee);
                 Assert.Equal(10, init["id"]!.GetValue<int>());
                 Assert.True(init["result"]!["capabilities"]!["tools"]!["listChanged"]!.GetValue<bool>());
-                Initialized(employee);
-                Assert.Equal(throughFailure, await authority.SentBeforeFault.Task.WaitAsync(ct));
+                probe.Initialized(employee);
+                Assert.Equal(throughFailure, await authority.SentBeforeFault.Task.WaitAsync(probe.Token));
                 if (stage == "reconnect")
-                    Assert.Equal("notifications/tools/list_changed", (await ReadFrame(employee))["method"]!.GetValue<string>());
+                    Assert.Equal("notifications/tools/list_changed", (await probe.ReadFrame(employee))["method"]!.GetValue<string>());
 
-                var (closedConnection, message) = await captured.Reader.ReadAsync(ct);
-                Assert.Equal(employee.AgentConnectionId, closedConnection);
-                var close = Assert.IsType<Korat.Relay.V1.CloseSession>(message.CloseSession);
-                Assert.Equal(employee.Id.Value, close.SessionId);
-                Assert.Equal("upstream_notifications_unavailable", close.Reason);
+                await probe.ExpectClosedAsync(opening, employee);
                 Assert.Equal(throughFailure, transport.Sent.ToArray());
                 Assert.Equal(deniedCheck, authority.Calls);
 
-                var (closed, receipt) = await ReadAdmissionReceiverAsync(opening, employee.Id);
-                Assert.Equal(SessionStatus.Closed, Assert.IsType<SessionRecord>(closed).Status);
-                Assert.Equal(SessionCloseReason.ServerUnavailable, closed!.CloseReason);
-                Assert.True(Assert.IsType<MemberSessionReceipt>(receipt).Sealed);
-
-                ListTools(owner, 22);
-                var result = await ReadFrame(owner);
+                probe.ListTools(owner, 22);
+                var result = await probe.ReadFrame(owner);
                 Assert.Equal(22, result["id"]!.GetValue<int>());
                 Assert.IsType<JsonArray>(result["result"]!["tools"]);
                 var (stillActive, _) = await ReadAdmissionReceiverAsync(opening, owner.Id);
                 Assert.Equal(SessionStatus.Active, Assert.IsType<SessionRecord>(stillActive).Status);
-                Assert.False(captured.Reader.TryRead(out _));
+                probe.AssertEmpty();
                 Assert.Equal(throughFailure.Append("tools/list"), transport.Sent.ToArray());
                 Assert.Equal(deniedCheck, authority.Calls);
-            }
-            finally
-            {
-                await proxy.OnDeactivateAsync(default, CancellationToken.None);
-            }
+            });
         });
 
+    private static async Task WithNotificationProxyAsync(ApprovedOpening opening, IMemberSessionAuthority authority,
+        NotificationsHttpTransport transport, TimeProvider clock, Func<NotificationProbe, Task> run)
+    {
+        var repository = new EfMetadataRepository(opening.ReceiverDatabases, authority);
+        var captured = Channel.CreateUnbounded<(ConnectionId Connection, GatewayToNodeMessage Message)>();
+        var backplane = InvalidationFake<IRelayBackplane>((method, args) =>
+        {
+            if (method.Name != nameof(IRelayBackplane.PublishToConnectionAsync))
+                throw new NotSupportedException(method.Name);
+            return Task.FromResult(captured.Writer.TryWrite(((ConnectionId)args![0]!, (GatewayToNodeMessage)args[1]!)));
+        });
+
+        ISessionGrain Session(string key) => Receiver(opening, new SessionId(key));
+        var grainFactory = InvalidationFake<IGrainFactory>((method, args) =>
+            method.Name == nameof(IGrainFactory.GetGrain) && args?[0] is string key
+                ? Session(key)
+                : throw new NotSupportedException(method.Name));
+        var inspector = new McpToolCallInspector(new NotificationsNoopSink(), NullLogger<McpToolCallInspector>.Instance);
+        await using var routes = new SessionRoutingTable(backplane, null!, inspector,
+            Session, _ => throw new NotSupportedException(), NullLogger<SessionRoutingTable>.Instance);
+        var proxy = new HttpMcpProxyGrain(repository, null!, transport, routes, grainFactory,
+            NullLogger<HttpMcpProxyGrain>.Instance) { NotificationClock = clock };
+        SetReceiverContext(proxy, InvalidationFake<IGrainContext>((method, _) => method.Name == "get_GrainId"
+            ? GrainId.Create("http-proxy", opening.Target.Server.Id.Value)
+            : throw new NotSupportedException(method.Name)));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var ct = timeout.Token;
+        await proxy.OnActivateAsync(ct);
+
+        try { await run(new NotificationProbe(proxy, captured.Reader, ct)); }
+        finally { await proxy.OnDeactivateAsync(default, CancellationToken.None); }
+    }
+
+    private sealed class NotificationProbe(HttpMcpProxyGrain proxy,
+        ChannelReader<(ConnectionId Connection, GatewayToNodeMessage Message)> captured, CancellationToken ct)
+    {
+        public CancellationToken Token => ct;
+        public void AssertEmpty() => Assert.False(captured.TryRead(out _));
+        public Task? NotificationCompletion(RelaySession session) => proxy.NotificationCompletion(session.Id);
+        public int AvailableNotificationSlots => proxy.AvailableNotificationSlots;
+
+        private void Enqueue(RelaySession session, string json) =>
+            proxy.EnqueueFrame(Encoding.UTF8.GetBytes(json), session.AgentConnectionId, session.Id);
+
+        public void Initialize(RelaySession session, int id) => Enqueue(session, $$"""
+            {"jsonrpc":"2.0","id":{{id}},"method":"initialize","params":{
+                "protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"synthetic","version":"1"}
+            }
+            }
+            """);
+
+        public void Initialized(RelaySession session) =>
+            Enqueue(session, """{"jsonrpc":"2.0","method":"notifications/initialized"}""");
+
+        public void ListTools(RelaySession session, int id) =>
+            Enqueue(session, $$"""{"jsonrpc":"2.0","id":{{id}},"method":"tools/list"}""");
+
+        public void ReadRunbook(RelaySession session, int id) => Enqueue(session, $$"""
+            {"jsonrpc":"2.0","id":{{id}},"method":"tools/call","params":{
+                "name":"get_runbook","arguments":{"slug":"release-rollback"}
+            }
+            }
+            """);
+
+        public async Task<JsonNode> ReadFrame(RelaySession session)
+        {
+            var (connection, message) = await captured.ReadAsync(ct);
+            Assert.Equal(session.AgentConnectionId, connection);
+            var frame = Assert.IsType<RelayFrame>(message.Frame);
+            Assert.Equal(session.Id.Value, frame.SessionId);
+            return JsonNode.Parse(frame.Ciphertext.ToByteArray())!;
+        }
+
+        public async Task ExpectClosedAsync(ApprovedOpening opening, RelaySession employee)
+        {
+            var (closedConnection, message) = await captured.ReadAsync(ct);
+            Assert.Equal(employee.AgentConnectionId, closedConnection);
+            var close = Assert.IsType<Korat.Relay.V1.CloseSession>(message.CloseSession);
+            Assert.Equal(employee.Id.Value, close.SessionId);
+            Assert.Equal("upstream_notifications_unavailable", close.Reason);
+            var (closed, receipt) = await ReadAdmissionReceiverAsync(opening, employee.Id);
+            Assert.Equal(SessionStatus.Closed, Assert.IsType<SessionRecord>(closed).Status);
+            Assert.Equal(SessionCloseReason.ServerUnavailable, closed!.CloseReason);
+            Assert.True(Assert.IsType<MemberSessionReceipt>(receipt).Sealed);
+        }
+    }
+
     private sealed class NotificationsDispatchFault(IMemberSessionAuthority inner, SessionId denied, int deniedCheck,
-        NotificationsHttpTransport transport) : IMemberSessionAuthority
+        NotificationsHttpTransport transport, bool denyWithoutException) : IMemberSessionAuthority
     {
         private int _calls;
         public int Calls => Volatile.Read(ref _calls);
         public TaskCompletionSource<string[]> SentBeforeFault { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task<Func<bool>?> CheckPublisherAsync(KoratDbContext db, RelaySession session, CancellationToken ct) =>
+            inner.CheckPublisherAsync(db, session, ct);
 
         public Task<Func<bool>?> CheckAsync(KoratDbContext db, RelaySession session, bool opening, CancellationToken ct)
         {
@@ -150,12 +178,14 @@ public sealed partial class OrganizationPublicationWebTests
                 return inner.CheckAsync(db, session, opening, ct);
 
             SentBeforeFault.TrySetResult(transport.Sent.ToArray());
-            if (deniedCheck == 2) return Task.FromResult<Func<bool>?>(null);
+            if (denyWithoutException) return Task.FromResult<Func<bool>?>(null);
             return Task.FromException<Func<bool>?>(new NpgsqlException("Synthetic notification authority read failure."));
         }
     }
 
-    private sealed class NotificationsHttpTransport : HttpMessageHandler, IOutboundHttpClientFactory
+    private sealed class NotificationsHttpTransport(Func<string, Stream>? openStream = null,
+        Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? getResponse = null)
+        : HttpMessageHandler, IOutboundHttpClientFactory
     {
         public ConcurrentQueue<string> Sent { get; } = new();
         public HttpClient CreateClient(string purposeLabel) => new(this, disposeHandler: false);
@@ -165,6 +195,14 @@ public sealed partial class OrganizationPublicationWebTests
             if (request.Method == HttpMethod.Get)
             {
                 Sent.Enqueue("GET");
+                if (getResponse is not null) return await getResponse(request, ct);
+                if (openStream is not null)
+                {
+                    var stream = openStream(request.Headers.GetValues("Mcp-Session-Id").Single());
+                    var content = new StreamContent(stream);
+                    content.Headers.ContentType = new("text/event-stream");
+                    return new(HttpStatusCode.OK) { Content = content };
+                }
                 return new(HttpStatusCode.OK)
                 {
                     Content = new StringContent(
@@ -178,18 +216,25 @@ public sealed partial class OrganizationPublicationWebTests
             var method = body["method"]!.GetValue<string>();
             var id = body["id"]?.GetValue<int>();
             Sent.Enqueue(method == "initialize" ? $"initialize:{id}" : method);
+            if (getResponse is not null && method != "initialize")
+                Assert.Equal("upstream-10", request.Headers.GetValues("Mcp-Session-Id").Single());
             if (method == "notifications/initialized") return new(HttpStatusCode.Accepted);
             var result = method switch
             {
-                "initialize" when id == 10 => """{"protocolVersion":"2025-06-18","capabilities":{"tools":{"listChanged":true}}}""",
+                "initialize" when id == 10 || openStream is not null => """{"protocolVersion":"2025-06-18","capabilities":{"tools":{"listChanged":true}}}""",
                 "initialize" => """{"protocolVersion":"2025-06-18","capabilities":{}}""",
                 "tools/list" => """{"tools":[]}""",
+                "tools/call" when body["params"]?["name"]?.GetValue<string>() == "get_runbook"
+                    && body["params"]?["arguments"]?["slug"]?.GetValue<string>() == "release-rollback" => RunbookResult,
                 _ => throw new NotSupportedException(method)
             };
-            return new(HttpStatusCode.OK)
+            var response = new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent($$"""{"jsonrpc":"2.0","id":{{id}},"result":{{result}}}""")
             };
+            if (method == "initialize" && (openStream is not null || getResponse is not null))
+                response.Headers.Add("Mcp-Session-Id", $"upstream-{id}");
+            return response;
         }
     }
 

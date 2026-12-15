@@ -1,0 +1,139 @@
+using Korat.Domain.Persistence;
+using Korat.Relay.V1;
+
+namespace Korat.Cloud.Gateways;
+
+public sealed partial class HttpMcpProxyGrain
+{
+    // Measure from the beginning of the read, never from its (possibly late)
+    // result. Do not grant extra time on suspend or a backwards clock step.
+    private sealed class NotificationWindow(TimeProvider clock)
+    {
+        private readonly long _timestamp = clock.GetTimestamp();
+        private readonly DateTimeOffset _utc = clock.GetUtcNow();
+
+        public TimeSpan Remaining
+        {
+            get
+            {
+                var age = clock.GetElapsedTime(_timestamp);
+                var wall = clock.GetUtcNow() - _utc;
+                if (age < TimeSpan.Zero || wall < TimeSpan.Zero) return TimeSpan.Zero;
+                return MemberDispatchProtocol.Lifetime - (age > wall ? age : wall);
+            }
+        }
+    }
+
+    private bool Current(ConsumerUpstream consumer) =>
+        !consumer.Stopping && _consumers.TryGetValue(consumer.SessionId.Value, out var current)
+        && ReferenceEquals(current, consumer) && (consumer.Window is not { } w || w.Remaining > TimeSpan.Zero);
+
+    private async Task<Func<bool>?> CheckRequestAsync(ConsumerUpstream consumer, CancellationToken ct)
+    {
+        var permission = await consumer.ReadPermission(false, ct);
+        if (permission is null || !consumer.PinKind(permission.Employee)) return null;
+        return () => (!permission.Employee || Current(consumer)) && permission.CanSend();
+    }
+
+    private async Task<bool> CheckEmployeeAsync(ConsumerUpstream consumer, bool reserve,
+        NotificationWindow deadline, CancellationToken ct)
+    {
+        if (!Current(consumer) || ct.IsCancellationRequested) return false;
+
+        // Bound both synchronous and asynchronous policy work. The detached
+        // read has no side effects on the consumer, even if it ignores cancellation.
+        async Task<HttpDispatchPermission?> ReadAsync()
+        {
+            try { return await consumer.ReadPermission(reserve, ct); }
+            catch (Exception) { return null; }
+        }
+
+        try
+        {
+            var remaining = deadline.Remaining;
+            if (remaining <= TimeSpan.Zero) return false;
+            var result = await Task.Run(ReadAsync, ct).WaitAsync(remaining, NotificationClock, ct);
+            return result is { Employee: true } && result.CanSend() && !ct.IsCancellationRequested &&
+                deadline.Remaining > TimeSpan.Zero && Current(consumer);
+        }
+        catch (Exception) { return false; }
+    }
+
+    private async Task<bool> RenewNotificationsAsync(ConsumerUpstream consumer, CancellationToken ct)
+    {
+        var start = new NotificationWindow(NotificationClock);
+        // A renewal cannot extend the previous deadline until it has succeeded.
+        // The repository also requires a full window of authorization remaining.
+        if (!await CheckEmployeeAsync(consumer, true, consumer.Window ?? start, ct) ||
+            !Current(consumer) || start.Remaining <= TimeSpan.Zero || ct.IsCancellationRequested) return false;
+
+        consumer.Window = start;
+        return true;
+    }
+
+    private async Task WatchNotificationsAsync(ConsumerUpstream consumer, CancellationToken ct)
+    {
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                var delay = consumer.Window!.Remaining -
+                    (MemberDispatchProtocol.Lifetime - MemberDispatchProtocol.RenewAfter);
+                if (delay > TimeSpan.Zero) await Task.Delay(delay, NotificationClock, ct);
+                if (await RenewNotificationsAsync(consumer, ct)) continue;
+                if (!ct.IsCancellationRequested) await RetireTransportAsync(consumer);
+                return;
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+    }
+
+    private async Task<bool> PushAuthorizedAsync(ConsumerUpstream consumer, byte[] bytes)
+    {
+        var ct = consumer.Lifetime.Token;
+        if (!consumer.Employee)
+            return await routingTable.PushHttpCloudResponseAsync(consumer.SessionId, consumer.ConnectionId,
+                bytes, CancellationToken.None).WaitAsync(ct);
+
+        // Authorization happens inside routing after the local writer wait,
+        // or immediately before remote publication. Send any terminal notice
+        // only after that writer lock has been returned.
+        var denied = false;
+        async Task<bool> Authorize(CancellationToken token)
+        {
+            var allowed = await CheckEmployeeAsync(consumer, false, new NotificationWindow(NotificationClock), token);
+            denied = !allowed;
+            return allowed;
+        }
+
+        var delivered = await routingTable.PushHttpCloudResponseAsync(consumer.SessionId, consumer.ConnectionId,
+            bytes, ct, Authorize).WaitAsync(ct);
+        if (denied) await RetireTransportAsync(consumer);
+        return delivered;
+    }
+
+    private async Task RetireTransportAsync(ConsumerUpstream consumer)
+    {
+        // Exactly one closer owns the original generation. Do not wait for a
+        // stalled push, read or notification retry delay before cancelling both.
+        if (!_consumers.TryGetValue(consumer.SessionId.Value, out var current) ||
+            !ReferenceEquals(current, consumer) || !consumer.TryRetire()) return;
+        try { routingTable.CloseSession(consumer.SessionId); }
+        catch (Exception) { logger.LogWarning("HttpMcpProxyGrain: notification route cleanup failed"); }
+        await PersistClosedAsync(consumer.SessionId);
+        if (!_consumers.TryRemove(new KeyValuePair<string, ConsumerUpstream>(consumer.SessionId.Value, consumer))) return;
+        try
+        {
+            using var timeout = new CancellationTokenSource(MemberDispatchProtocol.Lifetime);
+            await routingTable.SendToConnectionAsync(consumer.ConnectionId, new GatewayToNodeMessage
+            {
+                CloseSession = new CloseSession
+                {
+                    SessionId = consumer.SessionId.Value,
+                    Reason = "upstream_notifications_unavailable"
+                }
+            }, timeout.Token).WaitAsync(timeout.Token);
+        }
+        catch (Exception) { logger.LogWarning("HttpMcpProxyGrain: notification transport close was undeliverable"); }
+    }
+}

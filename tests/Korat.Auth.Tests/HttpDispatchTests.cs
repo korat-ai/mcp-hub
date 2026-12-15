@@ -46,13 +46,20 @@ public sealed class HttpDispatchTests
         Assert.Equal(SessionAdmissionKind.Legacy, await repository.CreateSessionAsync(session));
         Task<Func<bool>?> Check(HttpDispatchTarget target) =>
             repository.CheckHttpDispatchAsync(session.Id, session.AgentConnectionId, target);
+        Task<HttpDispatchPermission?> Read(HttpDispatchTarget target) =>
+            repository.ReadHttpDispatchAsync(session.Id, session.AgentConnectionId, target, reserveLease: true);
         var cached = HttpDispatchTarget.Capture(server);
         Assert.True(Assert.IsType<Func<bool>>(await Check(cached))());
+        var permission = Assert.IsType<HttpDispatchPermission>(await Read(cached));
+        Assert.False(permission.Employee);
+        Assert.True(permission.CanSend());
 
         server.RemoteUrl = "https://new.example.invalid/tools";
         await repository.UpsertMcpServerAsync(server);
         Assert.Null(await Check(cached));
         Assert.Null(await Check(HttpDispatchTarget.Capture(server)));
+        Assert.Null(await Read(cached));
+        Assert.Null(await Read(HttpDispatchTarget.Capture(server)));
     }
 
     [Theory]

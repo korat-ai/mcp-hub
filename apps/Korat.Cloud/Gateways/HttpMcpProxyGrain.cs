@@ -66,7 +66,7 @@ namespace Korat.Cloud.Gateways;
 /// calling IRelayBackplane.PublishToConnectionAsync directly would silently no-op under
 /// NullRelayBackplane (single-silo/no-NATS — the mode this repo's own test suite runs in).
 /// </summary>
-public sealed class HttpMcpProxyGrain(
+public sealed partial class HttpMcpProxyGrain(
     IMetadataRepository repository,
     IEnvelopeCrypto envelopeCrypto,
     IOutboundHttpClientFactory httpClientFactory,
@@ -89,6 +89,11 @@ public sealed class HttpMcpProxyGrain(
     private readonly ConcurrentDictionary<string, ConsumerUpstream> _consumers = new();
     // Long-lived GETs have a separate budget so they cannot consume all POST permits.
     private readonly SemaphoreSlim _notificationStreams = new(32, 32);
+    internal TimeProvider NotificationClock { get; init; } = TimeProvider.System;
+    internal int AvailableNotificationSlots => _notificationStreams.CurrentCount;
+    internal Task? NotificationCompletion(SessionId id) =>
+        _consumers.TryGetValue(id.Value, out var consumer) && consumer.NotificationsStarted
+            ? consumer.NotificationTask : null;
 
     // Increment 2 (HTTP MCP OAuth), Task 5.
     private McpOAuthTokenDocument? _oauthToken;
@@ -193,7 +198,7 @@ public sealed class HttpMcpProxyGrain(
             _ => StartConsumer(consumerSessionId, consumerConnectionId));
         // A warm worker's check uses its original connection. Do not let another connection
         // borrow that worker or stop the legitimate consumer.
-        if (consumer.ConnectionId != consumerConnectionId) return;
+        if (consumer.ConnectionId != consumerConnectionId || consumer.Stopping) return;
         if (!consumer.Inbox.Writer.TryWrite(frameBytes))
             logger.LogWarning("HttpMcpProxyGrain: consumer inbox closed, frame dropped serverId={ServerId} session={SessionId}",
                 this.GetPrimaryKeyString(), consumerSessionId.Value);
@@ -220,6 +225,10 @@ public sealed class HttpMcpProxyGrain(
         var server = _server;
         var target = server is null ? null : HttpDispatchTarget.Capture(server);
         var authority = repository as IHttpDispatchAuthority;
+        Task<HttpDispatchPermission?> ReadPermission(bool reserve, CancellationToken ct) =>
+            authority is not null && target is not null
+                ? authority.ReadHttpDispatchAsync(consumerSessionId, consumerConnectionId, target, reserve, ct)
+                : Task.FromResult<HttpDispatchPermission?>(null);
         ConsumerUpstream? consumer = null;
         consumer = new ConsumerUpstream(
             new HttpMcpClient(httpClientFactory.CreateClient("mcp-http-cloud"), server?.RemoteUrl ?? string.Empty,
@@ -228,10 +237,8 @@ public sealed class HttpMcpProxyGrain(
                     ct.ThrowIfCancellationRequested();
                     await PushResponseWithGrainOwnedCapAsync(consumerSessionId, consumer!, notification.ToUtf8Bytes());
                 },
-                ct => authority is not null && target is not null
-                    ? authority.CheckHttpDispatchAsync(consumerSessionId, consumerConnectionId, target, ct)
-                    : Task.FromResult<Func<bool>?>(null)),
-            consumerConnectionId, consumerSessionId);
+                ct => CheckRequestAsync(consumer!, ct)),
+            consumerConnectionId, consumerSessionId, ReadPermission);
         // Detached — runs independently of this grain's Orleans turn (Crux Finding 13); NOT
         // awaited here. Exactly one such task exists per consumer session for its whole lifetime.
         consumer.WorkerTask = Task.Run(() => RunConsumerWorkerAsync(consumerSessionId, consumer));
@@ -307,10 +314,14 @@ public sealed class HttpMcpProxyGrain(
             // disposed-client race remains: nothing touches consumer.Client once the loop exits, and
             // the loop only exits after the last in-flight upstream call has returned.
             ShutdownConsumer(consumer);
-            _consumers.TryRemove(new KeyValuePair<string, ConsumerUpstream>(consumerSessionId.Value, consumer));
+            // The retiring worker keeps a closed inbox in place until its close
+            // record has been attempted. A late frame must not open a new reader
+            // for the same session in the middle of that write.
+            if (!consumer.Retiring)
+                _consumers.TryRemove(new KeyValuePair<string, ConsumerUpstream>(consumerSessionId.Value, consumer));
             consumer.Client.Dispose();
             await consumer.NotificationTask;
-            consumer.DisposeLifetime();
+            await consumer.DisposeLifetimeAsync();
             consumer.PushGate.Dispose();
         }
     }
@@ -319,11 +330,22 @@ public sealed class HttpMcpProxyGrain(
     {
         var ct = consumer.NotificationLifetime.Token;
         var acquired = false;
+        using var watch = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        Task renewal = Task.CompletedTask;
         try
         {
             acquired = await _notificationStreams.WaitAsync(0, ct);
             if (acquired)
             {
+                if (consumer.Employee)
+                {
+                    if (!await RenewNotificationsAsync(consumer, watch.Token))
+                    {
+                        await RetireTransportAsync(consumer);
+                        return;
+                    }
+                    renewal = WatchNotificationsAsync(consumer, watch.Token);
+                }
                 var refreshed = false;
                 for (var attempt = 0; attempt < 3; attempt++)
                 {
@@ -355,9 +377,25 @@ public sealed class HttpMcpProxyGrain(
         }
         // A denied GET or refresh must not retry, but the peer still needs to
         // know that its subscription ended, including after a temporary DB error.
+        catch (HttpMcpDispatchDeniedException) when (consumer.Employee)
+        {
+            await RetireTransportAsync(consumer);
+            return;
+        }
         catch (HttpMcpDispatchDeniedException) { }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
-        finally { if (acquired) _notificationStreams.Release(); }
+        finally
+        {
+            if (acquired) _notificationStreams.Release();
+            await watch.CancelAsync();
+            await renewal;
+            // A late 405 or final EOF can win the race against an already due
+            // timer. Never turn an expired worker back into a live POST session.
+            if (consumer.Window is { } window && window.Remaining <= TimeSpan.Zero)
+                await RetireTransportAsync(consumer);
+            else
+                consumer.Window = null;
+        }
 
         await CloseNotificationTransportAsync(consumer);
     }
@@ -371,22 +409,7 @@ public sealed class HttpMcpProxyGrain(
         {
             await Task.Delay(TimeSpan.FromSeconds(4), ct);
             await consumer.PushGate.WaitAsync(ct);
-            try
-            {
-                if (!_consumers.TryRemove(new KeyValuePair<string, ConsumerUpstream>(consumer.SessionId.Value, consumer))) return;
-                ShutdownConsumer(consumer);
-                routingTable.CloseSession(consumer.SessionId);
-                await PersistClosedAsync(consumer.SessionId);
-                using var timeout = new CancellationTokenSource(UpstreamCallTimeout);
-                await routingTable.SendToConnectionAsync(consumer.ConnectionId, new Korat.Relay.V1.GatewayToNodeMessage
-                {
-                    CloseSession = new Korat.Relay.V1.CloseSession
-                    {
-                        SessionId = consumer.SessionId.Value,
-                        Reason = "upstream_notifications_unavailable"
-                    }
-                }, CancellationToken.None).WaitAsync(timeout.Token);
-            }
+            try { await RetireTransportAsync(consumer); }
             finally { consumer.PushGate.Release(); }
         }
         catch (OperationCanceledException) { }
@@ -407,7 +430,7 @@ public sealed class HttpMcpProxyGrain(
         try
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-            var session = await repository.GetSessionAsync(sessionId, timeout.Token);
+            var session = await repository.GetSessionAsync(sessionId, timeout.Token).WaitAsync(timeout.Token);
             if (session is not null && session.Status is not (SessionStatus.Closed or SessionStatus.Failed))
                 await grainFactory.GetGrain<ISessionGrain>(sessionId.Value)
                     .CloseAsync(SessionCloseReason.ServerUnavailable).WaitAsync(timeout.Token);
@@ -624,6 +647,11 @@ public sealed class HttpMcpProxyGrain(
         }
         catch (HttpMcpDispatchDeniedException)
         {
+            if (consumer.Employee)
+            {
+                await RetireTransportAsync(consumer);
+                return null;
+            }
             // This one-way frame cannot carry an error response. Close visibly
             // without attempting a GET when its POST or proactive refresh was denied.
             if (completingHandshake)
@@ -904,9 +932,8 @@ public sealed class HttpMcpProxyGrain(
             }
             consumer.BytesPushed = newTotal;
 
-            var delivered = await routingTable.PushHttpCloudResponseAsync(
-                consumerSessionId, consumer.ConnectionId, responseBytes, CancellationToken.None)
-                .WaitAsync(consumer.Lifetime.Token);
+            var delivered = await PushAuthorizedAsync(consumer, responseBytes);
+            if (consumer.Lifetime.IsCancellationRequested) return PushOutcome.Undeliverable;
             if (!delivered)
             {
                 // Fable gate FIX 2: routine and transient (NATS reconnect window / oversized-for-NATS
@@ -956,11 +983,22 @@ public sealed class HttpMcpProxyGrain(
     /// via a Channel + exactly one worker task (replaces the SemaphoreSlim gate). Finding 16, M3:
     /// BytesPushed is the grain-owned, placement-independent cumulative response-byte counter.
     /// </summary>
-    private sealed class ConsumerUpstream(HttpMcpClient client, ConnectionId connectionId, SessionId sessionId)
+    private sealed class ConsumerUpstream(HttpMcpClient client, ConnectionId connectionId, SessionId sessionId,
+        Func<bool, CancellationToken, Task<HttpDispatchPermission?>> readPermission)
     {
         public HttpMcpClient Client { get; } = client;
         public ConnectionId ConnectionId { get; } = connectionId;
         public SessionId SessionId { get; } = sessionId;
+        public Func<bool, CancellationToken, Task<HttpDispatchPermission?>> ReadPermission { get; } = readPermission;
+        public volatile NotificationWindow? Window;
+        private int _kind;
+        public bool Employee => Volatile.Read(ref _kind) == 2;
+        public bool PinKind(bool employee)
+        {
+            var kind = employee ? 2 : 1;
+            var old = Interlocked.CompareExchange(ref _kind, kind, 0);
+            return old == 0 || old == kind;
+        }
         public bool Initialized { get; set; }
         public bool PastInitializedBarrier { get; set; }
         public bool NotificationsStarted { get; set; }
@@ -969,9 +1007,12 @@ public sealed class HttpMcpProxyGrain(
         public CancellationTokenSource NotificationLifetime { get; } = new();
         public SemaphoreSlim PushGate { get; } = new(1, 1);
         private readonly object _stopLock = new();
+        private Task? _cancelStream;
+        private Task? _cancelWorker;
         private bool _disposed;
         private volatile bool _stopping;
         public bool Stopping => _stopping;
+        public bool Retiring { get; private set; }
         public long BytesPushed { get; set; }
         public Channel<byte[]> Inbox { get; } = Channel.CreateUnbounded<byte[]>();
         /// <summary>Finding 16, M7: the fire-and-forget sink for StartConsumer's detached
@@ -980,23 +1021,40 @@ public sealed class HttpMcpProxyGrain(
         /// stays non-blocking. Retained as a diagnostic handle.</summary>
         public Task WorkerTask { get; set; } = Task.CompletedTask;
 
-        public void Stop(bool finishInFlight = false)
+        public bool TryRetire()
         {
             lock (_stopLock)
             {
-                if (_disposed) return;
-                _stopping = true;
-                Inbox.Writer.TryComplete();
-                NotificationLifetime.Cancel();
-                // Eviction may be caused by THIS request's OAuth refresh failure. Preserve
-                // its bounded final error response, but stop GET immediately and drop queued
-                // frames. Explicit session close/cap/deactivation cancels everything.
-                if (!finishInFlight) Lifetime.Cancel();
+                if (_stopping) return false;
+                Retiring = true;
+                StopLocked(finishInFlight: false);
+                return true;
             }
         }
 
-        public void DisposeLifetime()
+        public void Stop(bool finishInFlight = false)
         {
+            lock (_stopLock) StopLocked(finishInFlight);
+        }
+
+        private void StopLocked(bool finishInFlight)
+        {
+            if (_disposed) return;
+            _stopping = true;
+            Inbox.Writer.TryComplete();
+            _cancelStream ??= NotificationLifetime.CancelAsync();
+            // Eviction may be caused by THIS request's OAuth refresh failure. Preserve
+            // the owner's bounded final error response. Explicit close, deactivation
+            // and retiring an employee connection cancel both lifetimes.
+            if (!finishInFlight || Employee) _cancelWorker ??= Lifetime.CancelAsync();
+        }
+
+        public async Task DisposeLifetimeAsync()
+        {
+            // The worker always requests a full stop before joining the reader.
+            // No callback can delay signalling the other lifetime on the grain turn.
+            try { await Task.WhenAll(_cancelStream!, _cancelWorker!); }
+            catch (Exception) { /* A callback failure cannot undo cancellation. */ }
             lock (_stopLock)
             {
                 _disposed = true;
