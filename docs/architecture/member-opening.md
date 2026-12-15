@@ -248,7 +248,15 @@ a profile. The normal owner path still supports existing publishers.
    A successful handoff still needs the consumer and final delivery checks.
 
 The pilot allows 256 live leases and 32 in-flight renewals per stream.
-Overload can expire a request. At 5,000 or 20,000 simultaneous sessions
+The [publisher inbox](../../apps/Korat.Cloud/Gateways/MemberPublisherInbox.cs)
+orders replies and the final close per session. Waiting for a consumer's
+writer does not block reading another connection's owner reply or renewal.
+It waits up to five seconds for the local lock and admits up to 32 pending
+output messages or 32 MiB per stream, with one extra close per pending
+session. Overflow invalidates the affected lease. A submitted write can
+still stall its physical stream.
+
+At 5,000 or 20,000 simultaneous sessions
 the 2.5-second interval alone implies 2,000 or 8,000 renewal checks per
 second, plus input and output checks. These are estimates. Measure actual
 database cost, synchronized bursts and delays on shared writers before
@@ -262,6 +270,9 @@ exercise deadlines, configuration changes and delayed decisions.
 [Lease tests](../../tests/Korat.Cloud.ContractTests/MemberPublisherContractTests.Lease.cs)
 hold writers across withdrawal, replacement and expiry. [Storage tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ServicePublisherLease.cs)
 change the profile revision or withdraw access with the session still active.
+[Remote reply tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ServicePublisherRemote.cs)
+record a serialized handoff to the original consumer connection and no
+second publish after withdrawal.
 [Registration tests](../../tests/Korat.Cloud.ContractTests/PublisherRegistrationTests.cs)
 use distinct [Orleans references](https://learn.microsoft.com/dotnet/orleans/grains/grain-references)
 in a test cluster with in-memory metadata.

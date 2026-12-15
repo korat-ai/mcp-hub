@@ -94,13 +94,24 @@ public sealed partial class MemberPublisherContractTests
         public async Task ReplacePublisherWithLegacyAsync() =>
             Epoch = await Table.RegisterStreamAsync(Publisher, new PublisherWriter(ToPublisher), default);
 
-        public SessionId OpenSession(bool member)
+        public async Task<(SessionId Session, Wire<GatewayToNodeMessage> Consumer)> OpenOwnerSessionOnAnotherConnectionAsync()
+        {
+            var connection = new ConnectionId(ConnectionId.AggregatorPrefix + Guid.NewGuid().ToString("N"));
+            var consumer = new Wire<GatewayToNodeMessage>(GatewayToNodeMessage.Parser);
+            await Table.RegisterAgentStreamAsync(connection, consumer, default);
+            return (OpenSession(member: false, connection), consumer);
+        }
+
+        public SessionId OpenSession(bool member, ConnectionId? connection = null)
         {
             var session = SessionId.New();
             Assert.True(_sessions.TryAdd(session.Value, new RecordingSession()));
-            Table.OpenSession(session, Sender, Publisher, Server, Space, Connection, isMemberPublisher: member);
+            Table.OpenSession(session, Sender, Publisher, Server, Space, connection ?? Connection, isMemberPublisher: member);
             return session;
         }
+
+        public MemberPublisherInbox CreateInbox() => new(Table, Publisher, Epoch, HandlePublisherCloseAsync,
+            NullLogger<MemberPublisherInbox>.Instance, default);
 
         public Task<FrameForwardOutcome> SendAsync(SessionId session, ulong sequence, ByteString payload, bool member)
         {
@@ -182,13 +193,21 @@ public sealed partial class MemberPublisherContractTests
             var close = (await FromPublisher.ReadAsync()).CloseSession;
             Assert.Equal(new CloseSession { SessionId = session.Value, Reason = "member-closed" }, close);
             var before = _toSender.WrittenCount;
-            await NodeGatewayService.HandleCloseSessionAsync(close, new() { NodeId = Publisher }, Table,
-                id => _sessions[id], NullLogger<NodeGatewayService>.Instance, default).WaitAsync(Deadline);
-            Assert.Equal(SessionCloseReason.Completed, Assert.Single(_sessions[session.Value].Closes));
-            Assert.Null(await Table.GetRouteAsync(session, default));
+            await HandlePublisherCloseAsync(close, default).WaitAsync(Deadline);
+            await AssertClosedAsync(session);
             Assert.Equal(before + 1, _toSender.WrittenCount);
             Assert.Equal(close, (await _toSender.ReadAsync()).CloseSession);
         }
+
+        public async Task AssertClosedAsync(SessionId session)
+        {
+            Assert.Equal(SessionCloseReason.Completed, Assert.Single(_sessions[session.Value].Closes));
+            Assert.Null(await Table.GetRouteAsync(session, default));
+        }
+
+        private Task HandlePublisherCloseAsync(CloseSession close, CancellationToken cancellationToken) =>
+            NodeGatewayService.HandleCloseSessionAsync(close, new() { NodeId = Publisher }, Table,
+                id => _sessions[id], NullLogger<NodeGatewayService>.Instance, cancellationToken);
 
         public (ConnectionId, NodeId, Guid, ulong) LastClaim(SessionId session) => _sessions[session.Value].Claims.Last();
         public void Withdraw(SessionId session) => Assert.True(_withdrawn.TryAdd(session, 0));
@@ -314,6 +333,7 @@ public sealed partial class MemberPublisherContractTests
 
         public Task<ByteString> NextInputAsync() => _input.Reader.ReadAsync().AsTask().WaitAsync(Deadline);
         public void Emit(ByteString bytes) => Assert.True(_output.Writer.TryWrite(bytes.ToByteArray()));
+        public void CompleteOutput() => Assert.True(_output.Writer.TryComplete());
 
         public Task WriteStdinAsync(ReadOnlyMemory<byte> bytes, CancellationToken cancellationToken)
         {

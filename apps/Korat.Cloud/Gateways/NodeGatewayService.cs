@@ -156,10 +156,7 @@ public sealed class NodeGatewayService(
         // block so an old stream's teardown cannot evict the newer stream's registration
         // (compare-and-remove semantics). Sentinel Guid.Empty = Hello not yet accepted.
         var streamEpoch = Guid.Empty;
-        // Renewals carry no input. Bound concurrent reads on this stream so
-        // a slow policy read does not starve heartbeats or owner messages.
-        using var renewalStop = CancellationTokenSource.CreateLinkedTokenSource(context.CancellationToken);
-        var renewals = new HashSet<Task<bool>>();
+        MemberPublisherInbox? memberInbox = null;
 
         // Resolve call-level Bearer auth from gRPC metadata before entering the message loop.
         // Uses a tri-state outcome:
@@ -188,6 +185,8 @@ public sealed class NodeGatewayService(
                     await DenyAsync(responseStream, "Handshake required", cancellationToken: context.CancellationToken);
                     continue;
                 }
+
+                if (memberInbox?.TryHandle(message) == true) continue;
 
                 switch (message.PayloadCase)
                 {
@@ -237,6 +236,11 @@ public sealed class NodeGatewayService(
                                 }
                                 streamEpoch = await routingTable.RegisterStreamAsync(conn.NodeId, responseStream,
                                     context.CancellationToken, registration);
+                                if (registration is not null)
+                                    memberInbox = new MemberPublisherInbox(routingTable, conn.NodeId, streamEpoch,
+                                        (notice, ct) => HandleCloseSessionAsync(notice, conn, routingTable,
+                                            id => clusterClient.GetGrain<ISessionGrain>(id), logger, ct),
+                                        logger, context.CancellationToken);
                             }
                         }
                         else
@@ -252,17 +256,8 @@ public sealed class NodeGatewayService(
                             routingTable.AnswerPublisherOffer(conn.NodeId, streamEpoch, message.MemberDispatchCheck);
                         break;
                     case NodeToGatewayMessage.PayloadOneofCase.MemberLeaseCheck:
-                        if (conn.NodeKind != NodeKind.Publisher) break;
-                        renewals.RemoveWhere(task => task.IsCompletedSuccessfully);
-                        // Excess work receives no extension and expires locally.
-                        if (renewals.Count < 32)
-                            renewals.Add(routingTable.RenewPublisherLeaseAsync(conn.NodeId, streamEpoch,
-                                message.MemberLeaseCheck, renewalStop.Token));
-                        break;
                     case NodeToGatewayMessage.PayloadOneofCase.MemberOutput:
-                        if (conn.NodeKind == NodeKind.Publisher)
-                            await routingTable.ForwardMemberOutputAsync(conn.NodeId, streamEpoch,
-                                message.MemberOutput, context.CancellationToken);
+                        // Only the negotiated publisher inbox consumes these messages.
                         break;
                     case NodeToGatewayMessage.PayloadOneofCase.Heartbeat:
                         // ARCH-HIGH-1: bind heartbeat attribution to the Hello-authenticated
@@ -387,12 +382,7 @@ public sealed class NodeGatewayService(
         }
         finally
         {
-            await renewalStop.CancelAsync();
-            try { await Task.WhenAll(renewals); }
-            catch (Exception ex)
-            {
-                logger.LogWarning("Publisher renewal cleanup errorType={Type}", ex.GetType().Name);
-            }
+            if (memberInbox is not null) await memberInbox.DisposeAsync();
             // G3: ensure node is cleaned up whenever this stream ends.
             if (conn.HelloReceived)
             {

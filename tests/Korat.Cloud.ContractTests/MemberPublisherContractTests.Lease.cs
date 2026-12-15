@@ -248,15 +248,19 @@ public sealed partial class MemberPublisherContractTests
         return (first.Check, process);
     }
 
-    private static async Task<MemberLeaseCheck> StartRenewalAsync(Fixture wire, MemberDispatchOffer first, ulong sequence)
+    private static async Task<MemberLeaseCheck> StartRenewalAsync(Fixture wire, MemberDispatchOffer first, ulong sequence) =>
+        (await ReadRenewalAsync(wire, first, sequence)).MemberLeaseCheck;
+
+    private static async Task<NodeToGatewayMessage> ReadRenewalAsync(Fixture wire, MemberDispatchOffer first, ulong sequence)
     {
         wire.PublisherClock.Advance(MemberDispatchProtocol.RenewAfter);
         wire.GatewayClock.Advance(MemberDispatchProtocol.RenewAfter);
         wire.PublisherClock.FireDueTimers();
-        var check = Assert.IsType<MemberLeaseCheck>((await wire.FromPublisher.ReadAsync()).MemberLeaseCheck);
+        var message = await wire.FromPublisher.ReadAsync();
+        var check = Assert.IsType<MemberLeaseCheck>(message.MemberLeaseCheck);
         Assert.Equal((first.SessionId, first.OfferId, sequence), (check.SessionId, check.LeaseId, check.SequenceNumber));
         AssertCanonicalId(check.Challenge);
-        return check;
+        return message;
     }
 
     private static async Task<GatewayToNodeMessage> RenewAndReadDecisionAsync(Fixture wire, MemberLeaseCheck check, bool allowed)

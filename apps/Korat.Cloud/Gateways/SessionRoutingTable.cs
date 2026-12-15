@@ -1178,7 +1178,10 @@ public sealed class SessionRoutingTable : IAsyncDisposable
         if (!_agentStreamsByConnection.TryGetValue(connectionId, out var entry))
             return null;
 
-        await entry.Lock.WaitAsync(cancellationToken);
+        if (authorize is null)
+            await entry.Lock.WaitAsync(cancellationToken);
+        else if (!await entry.Lock.WaitAsync(Domain.Persistence.MemberDispatchProtocol.Lifetime, cancellationToken))
+            return false;
         try
         {
             if (authorize is not null && (!await authorize(cancellationToken) ||
