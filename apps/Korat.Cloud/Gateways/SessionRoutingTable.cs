@@ -48,12 +48,12 @@ internal enum FrameForwardOutcome
 ///
 /// Thread-safety: maps are <see cref="ConcurrentDictionary{TKey,TValue}"/>. gRPC
 /// <see cref="IAsyncStreamWriter{T}"/> is NOT thread-safe per stream — writes are serialized
-/// with a per-writer <see cref="SemaphoreSlim"/> in <see cref="StreamEntry"/>.
+/// with a per-registration <see cref="SemaphoreSlim"/>.
 ///
 /// Reconnect safety (publisher path): each registration carries a unique epoch (Guid).
 /// UnregisterStreamAsync only removes the entry and disposes the subscription when the stored
-/// epoch matches the epoch this stream registered under. Agent path is epoch-free because each
-/// ConnectionId is inherently unique per stream (LOCKED #7, 022).
+/// epoch matches the epoch this stream registered under. Agent callbacks and exact teardown
+/// use the identity of the local registration, including when a synthetic ConnectionId is reused.
 ///
 /// Byte accounting (018-Bug3): ForwardFrameAsync accumulates per-session byte deltas in
 /// <see cref="_byteAccumulators"/> (O(1), lock-light ConcurrentDictionary). A background timer
@@ -87,11 +87,15 @@ public sealed class SessionRoutingTable : IAsyncDisposable
     private readonly ConcurrentDictionary<NodeId, (Guid Epoch, IAsyncDisposable Sub)> _subscriptions = new();
     private readonly Lock _registrationGate = new();
 
-    // 022: AGENT streams — keyed by ConnectionId (one slot per bridge process, epoch-free).
-    // Parallel to _streamsByNode but for the agent data plane.  Each bridge process that
-    // presents the same agent NodeId gets its own unique ConnectionId slot → no eviction.
-    private readonly ConcurrentDictionary<ConnectionId, StreamEntry> _agentStreamsByConnection = new();
-    private readonly ConcurrentDictionary<ConnectionId, IAsyncDisposable> _connSubscriptions = new();
+    // Each agent bridge has its own ConnectionId slot. The local registration distinguishes
+    // attempts under a reused synthetic ConnectionId and owns that attempt's subscription.
+    private readonly ConcurrentDictionary<ConnectionId, AgentStreamEntry> _agentStreamsByConnection = new();
+    private readonly Lock _agentRegistrationGate = new();
+    // Includes retired entries until their pending subscribe, disposal and admitted write settle.
+    // The address map alone cannot tell host shutdown about a replaced writer.
+    private readonly HashSet<AgentStreamEntry> _agentRegistrations = [];
+    private readonly AsyncLocal<AgentStreamEntry?> _agentCallback = new();
+    private bool _agentRegistrationsClosed;
 
     // 018-Bug3: per-session byte accumulators — written by ForwardFrameAsync, drained by the
     // flush timer and by CloseSession. ConcurrentDictionary keeps hot-path lock contention O(1).
@@ -167,6 +171,16 @@ public sealed class SessionRoutingTable : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        AgentStreamEntry[] agents;
+        lock (_agentRegistrationGate)
+        {
+            _agentRegistrationsClosed = true;
+            agents = _agentRegistrations.ToArray();
+            _agentStreamsByConnection.Clear();
+        }
+        foreach (var entry in agents)
+            _ = CloseAgentRegistration(entry);
+
         foreach (var (id, entry) in _subscriptions)
             await UnregisterStreamAsync(id, entry.Epoch);
 
@@ -178,11 +192,9 @@ public sealed class SessionRoutingTable : IAsyncDisposable
         // MAJOR-2: dispose the sweep timer — no rearm after dispose.
         await _sweepTimer.DisposeAsync();
 
-        // 022: dispose any remaining connection subscriptions (agents that did not
-        // disconnect cleanly before shutdown).
-        foreach (var kvp in _connSubscriptions)
+        foreach (var entry in agents)
         {
-            try { await kvp.Value.DisposeAsync(); } catch { /* best-effort */ }
+            try { await entry.Cleanup.Task.ConfigureAwait(false); } catch { /* best-effort */ }
         }
     }
 
@@ -307,52 +319,159 @@ public sealed class SessionRoutingTable : IAsyncDisposable
     }
 
     // ---------------------------------------------------------------------------
-    // 022: AGENT stream registration (epoch-free — ConnectionId is inherently unique)
+    // 022: AGENT stream registration
     // ---------------------------------------------------------------------------
 
     /// <summary>
-    /// 022: Register an agent bridge's outbound stream writer (connected to THIS machine)
-    /// and subscribe the per-connection backplane inbox.
-    ///
-    /// Why ConnectionId instead of NodeId: an agent can open N concurrent bridge processes,
-    /// each presenting the same NodeId. Keying by NodeId would evict the prior stream
-    /// (the pre-022 bug). Each stream gets its own unique ConnectionId so N bridges coexist
-    /// without collision (022 spec §"Design"). Epoch-free because unique-per-stream ConnectionId
-    /// cannot have a same-key reconnect race (LOCKED #7, 022).
-    ///
-    /// IMPORTANT: SubscribeConnectionAsync is awaited to completion BEFORE returning so the
-    /// inbox is live before any RequestSession is processed (LOCKED #6, 022).
+    /// Register a bridge writer and await its connection inbox before processing any session
+    /// requests. Distinct bridges sharing a NodeId use distinct ConnectionIds (022).
     /// </summary>
     public async Task RegisterAgentStreamAsync(
         ConnectionId connectionId,
         IAsyncStreamWriter<GatewayToNodeMessage> writer,
+        CancellationToken cancellationToken) =>
+        await BeginAgentStreamRegistration(connectionId, writer, cancellationToken).Registered;
+
+    internal AgentStreamRegistration BeginAgentStreamRegistration(
+        ConnectionId connectionId,
+        IAsyncStreamWriter<GatewayToNodeMessage> writer,
         CancellationToken cancellationToken)
     {
-        _agentStreamsByConnection[connectionId] = new StreamEntry(writer, Guid.Empty /* epoch unused for agents */);
+        var entry = new AgentStreamEntry(connectionId, writer);
+        AgentStreamEntry? previous;
+        lock (_agentRegistrationGate)
+        {
+            ObjectDisposedException.ThrowIf(_agentRegistrationsClosed, this);
+            cancellationToken.ThrowIfCancellationRequested();
+            _agentStreamsByConnection.TryGetValue(connectionId, out previous);
+            _agentRegistrations.Add(entry);
+            _agentStreamsByConnection[connectionId] = entry;
+        }
 
-        // Subscribe BEFORE returning — at-most-once guarantee: a frame published to a
-        // not-yet-established subject is silently dropped.  RegisterAgentStreamAsync runs
-        // at Hello, strictly before any RequestSession, so the inbox is live before the
-        // first frame (LOCKED #6, 022).
-        var subscription = await _backplane.SubscribeConnectionAsync(
-            connectionId,
-            async (message, ct) => await WriteLocalToConnectionAsync(connectionId, message, ct),
-            cancellationToken);
+        if (previous is not null) _ = CloseAgentRegistration(previous);
+        _ = CompleteAgentRegistrationAsync(entry, cancellationToken);
+        return new(() => CloseAgentRegistration(entry), () =>
+        {
+            lock (_agentRegistrationGate) return CanWriteToAgentRegistration(entry);
+        }, entry.Registered.Task, entry.Cleanup.Task);
+    }
 
-        _connSubscriptions[connectionId] = subscription;
+    private async Task CompleteAgentRegistrationAsync(AgentStreamEntry entry, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var subscription = await _backplane.SubscribeConnectionAsync(
+                entry.Connection, (message, ct) => OnAgentMessageAsync(entry, message, ct), cancellationToken)
+                .ConfigureAwait(false);
+            lock (_agentRegistrationGate)
+            {
+                if (!cancellationToken.IsCancellationRequested && IsCurrentAgentRegistration(entry))
+                {
+                    entry.Subscription = subscription;
+                    entry.Registered.SetResult();
+                    return;
+                }
+            }
+            // A closed or canceled attempt owns its late subscription until disposal.
+            await subscription.DisposeAsync().ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            entry.Registered.SetResult();
+        }
+        catch (OperationCanceledException ex)
+        {
+            _ = CloseAgentRegistration(entry);
+            entry.Registered.SetCanceled(ex.CancellationToken);
+        }
+        catch (Exception ex)
+        {
+            _ = CloseAgentRegistration(entry);
+            entry.Registered.SetException(ex);
+        }
+    }
+
+    private async Task OnAgentMessageAsync(
+        AgentStreamEntry entry, GatewayToNodeMessage message, CancellationToken cancellationToken)
+    {
+        var previous = _agentCallback.Value;
+        _agentCallback.Value = entry;
+        try
+        {
+            await WriteToAgentRegistrationAsync(entry, message, cancellationToken, authorize: null);
+        }
+        finally
+        {
+            _agentCallback.Value = previous;
+        }
     }
 
     /// <summary>
-    /// 022: Unregister an agent bridge's stream writer and tear down its backplane subscription.
-    /// Epoch-free — no compare-and-swap needed because ConnectionId is unique per stream
-    /// (LOCKED #7, 022).
+    /// Remove the current bridge's writer and await disposal of an installed inbox. A pending
+    /// subscription takes care of its own late result. Callers that can reuse a ConnectionId
+    /// can close the exact registration via <see cref="BeginAgentStreamRegistration"/>.
     /// </summary>
-    public async Task UnregisterAgentStreamAsync(ConnectionId connectionId)
+    public Task UnregisterAgentStreamAsync(ConnectionId connectionId)
     {
-        _agentStreamsByConnection.TryRemove(connectionId, out _);
+        if (_agentCallback.Value is { } callback && callback.Connection == connectionId)
+        {
+            // An inbox disposal can wait for this very callback.
+            _ = CloseAgentRegistration(callback);
+            return Task.CompletedTask;
+        }
 
-        if (_connSubscriptions.TryRemove(connectionId, out var sub))
-            await sub.DisposeAsync();
+        return _agentStreamsByConnection.TryGetValue(connectionId, out var entry)
+            ? CloseAgentRegistration(entry)
+            : Task.CompletedTask;
+    }
+
+    private bool IsCurrentAgentRegistration(AgentStreamEntry entry) =>
+        _agentStreamsByConnection.TryGetValue(entry.Connection, out var current) && ReferenceEquals(current, entry);
+
+    private Task CloseAgentRegistration(AgentStreamEntry entry)
+    {
+        IAsyncDisposable? subscription;
+        Task? write;
+        lock (_agentRegistrationGate)
+        {
+            if (entry.Closed) return Task.CompletedTask;
+            entry.Closed = true;
+            _agentStreamsByConnection.TryRemove(new KeyValuePair<ConnectionId, AgentStreamEntry>(entry.Connection, entry));
+            subscription = entry.Subscription;
+            entry.Subscription = null;
+            write = entry.AdmittedWrite?.Task;
+        }
+
+        var disposal = subscription is null ? Task.CompletedTask : DisposeSubscriptionAsync(subscription);
+        _ = ObserveAgentCleanupAsync(entry, disposal, write ?? Task.CompletedTask);
+        return disposal;
+    }
+
+    private static async Task DisposeSubscriptionAsync(IAsyncDisposable subscription) =>
+        await subscription.DisposeAsync().ConfigureAwait(false);
+
+    private async Task ObserveAgentCleanupAsync(AgentStreamEntry entry, Task disposal, Task write)
+    {
+        var cleanup = Task.WhenAll(entry.Registered.Task, disposal, write);
+        try
+        {
+            await cleanup.ConfigureAwait(false);
+            entry.Cleanup.SetResult();
+        }
+        catch (OperationCanceledException ex) when (cleanup.IsCanceled)
+        {
+            entry.Cleanup.SetCanceled(ex.CancellationToken);
+        }
+        catch (Exception ex)
+        {
+            entry.Cleanup.SetException(cleanup.Exception!.InnerExceptions);
+            // A replaced entry may have no caller awaiting its cleanup.
+            _ = entry.Cleanup.Task.Exception;
+            _logger.LogDebug("Agent registration cleanup failed connId={ConnectionId} errorType={ErrorType}",
+                entry.Connection.Value, ex.GetType().Name);
+        }
+        finally
+        {
+            lock (_agentRegistrationGate) _agentRegistrations.Remove(entry);
+        }
     }
 
     // ---------------------------------------------------------------------------
@@ -1184,11 +1303,8 @@ public sealed class SessionRoutingTable : IAsyncDisposable
     }
 
     /// <summary>
-    /// 022: Write a message to an AGENT bridge stream's LOCAL stream with per-writer serialization.
-    /// Mirrors <see cref="WriteLocalAsync"/> but reads/evicts <see cref="_agentStreamsByConnection"/>
-    /// by ConnectionId (LOCKED #5, 022).
-    /// Returns null when the connection has no local stream (caller should try the backplane),
-    /// true on success, false when delivery to a known local connection failed or was denied.
+    /// Returns null if there is no local registration and the caller can use the backplane.
+    /// Once a local registration has been selected, a stale or denied write returns false.
     /// </summary>
     private async Task<bool?> WriteLocalToConnectionAsync(ConnectionId connectionId, GatewayToNodeMessage message,
         CancellationToken cancellationToken, Func<CancellationToken, Task<bool>>? authorize = null)
@@ -1196,17 +1312,47 @@ public sealed class SessionRoutingTable : IAsyncDisposable
         if (!_agentStreamsByConnection.TryGetValue(connectionId, out var entry))
             return null;
 
+        return await WriteToAgentRegistrationAsync(entry, message, cancellationToken, authorize);
+    }
+
+    private bool CanWriteToAgentRegistration(AgentStreamEntry entry) =>
+        IsCurrentAgentRegistration(entry) && entry.Subscription is not null && !entry.WriteFailed;
+
+    private async Task<bool> WriteToAgentRegistrationAsync(AgentStreamEntry entry, GatewayToNodeMessage message,
+        CancellationToken cancellationToken, Func<CancellationToken, Task<bool>>? authorize)
+    {
         if (authorize is null)
-            await entry.Lock.WaitAsync(cancellationToken);
-        else if (!await entry.Lock.WaitAsync(Domain.Persistence.MemberDispatchProtocol.Lifetime, cancellationToken))
+            await entry.WriteLock.WaitAsync(cancellationToken);
+        else if (!await entry.WriteLock.WaitAsync(Domain.Persistence.MemberDispatchProtocol.Lifetime, cancellationToken))
             return false;
         try
         {
-            if (authorize is not null && (!await AuthorizeOutputAsync(authorize, cancellationToken) ||
-                !_agentStreamsByConnection.TryGetValue(connectionId, out var current) || current != entry))
-                return false;
+            if (authorize is not null)
+            {
+                lock (_agentRegistrationGate)
+                {
+                    if (!CanWriteToAgentRegistration(entry)) return false;
+                }
+                if (!await AuthorizeOutputAsync(authorize, cancellationToken)) return false;
+                cancellationToken.ThrowIfCancellationRequested();
+            }
 
-            if (authorize is not null) cancellationToken.ThrowIfCancellationRequested();
+            TaskCompletionSource admitted;
+            lock (_agentRegistrationGate)
+            {
+                if (!CanWriteToAgentRegistration(entry)) return false;
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    if (authorize is not null) cancellationToken.ThrowIfCancellationRequested();
+                    return false;
+                }
+
+                // Admission and removal are ordered by the same gate. Once admitted, track
+                // the actual write to completion even if the caller's token gets canceled.
+                admitted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                entry.AdmittedWrite = admitted;
+            }
+
             try
             {
                 await entry.Writer.WriteAsync(message, cancellationToken);
@@ -1219,15 +1365,25 @@ public sealed class SessionRoutingTable : IAsyncDisposable
             }
             catch (Exception ex)
             {
-                // Dead agent bridge stream — evict so subsequent frames don't retry.
-                _agentStreamsByConnection.TryRemove(new KeyValuePair<ConnectionId, StreamEntry>(connectionId, entry));
-                _logger.LogDebug("Local write failed connId={ConnectionId} errorType={ErrorType}", connectionId.Value, ex.GetType().Name);
+                // Keep the original subscription accessible for teardown. Disposing it here
+                // could wait for this callback, and a replacement owns a different entry.
+                lock (_agentRegistrationGate) entry.WriteFailed = true;
+                _logger.LogDebug("Local write failed connId={ConnectionId} errorType={ErrorType}",
+                    entry.Connection.Value, ex.GetType().Name);
                 return false;
+            }
+            finally
+            {
+                lock (_agentRegistrationGate)
+                {
+                    admitted.SetResult();
+                    entry.AdmittedWrite = null;
+                }
             }
         }
         finally
         {
-            entry.Lock.Release();
+            entry.WriteLock.Release();
         }
     }
 
@@ -1254,6 +1410,36 @@ public sealed class SessionRoutingTable : IAsyncDisposable
     {
         if (_streamsByNode.TryGetValue(node, out var entry) && (epoch is null || entry.Epoch == epoch))
             entry.Member?.Cancel(session);
+    }
+
+    /// <summary>
+    /// Registered reports completion of the subscription attempt, including disposal if it was
+    /// superseded. IsActive reports whether this exact registration can still accept a write.
+    /// Every write checks ownership again when admitted. Close seals this registration
+    /// without waiting for its writer or inbox callback.
+    /// Cleanup is an in-process observation and must be awaited outside that callback.
+    /// </summary>
+    internal sealed class AgentStreamRegistration(Action close, Func<bool> isActive, Task registered, Task cleanup)
+    {
+        public Task Registered { get; } = registered;
+        public bool IsActive => isActive();
+        public Task Cleanup { get; } = cleanup;
+        public void Close() => close();
+    }
+
+    private sealed class AgentStreamEntry(ConnectionId connection, IAsyncStreamWriter<GatewayToNodeMessage> writer)
+    {
+        public ConnectionId Connection { get; } = connection;
+        public IAsyncStreamWriter<GatewayToNodeMessage> Writer { get; } = writer;
+        public SemaphoreSlim WriteLock { get; } = new(1, 1);
+        public TaskCompletionSource Registered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Cleanup { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        // Registration, removal and admission update these fields under _agentRegistrationGate.
+        public IAsyncDisposable? Subscription { get; set; }
+        public TaskCompletionSource? AdmittedWrite { get; set; }
+        public bool Closed { get; set; }
+        public bool WriteFailed { get; set; }
     }
 
     private sealed class StreamEntry(IAsyncStreamWriter<GatewayToNodeMessage> writer, Guid epoch,

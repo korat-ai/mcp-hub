@@ -39,6 +39,8 @@ This document adds no production permissions or deployment steps.
 [Membership, review, grants and migration](access-lifecycle.md) describes
 the durable records and decision order. [Runtime and operations](runtime-and-operations.md)
 covers the publisher wire contract, limits, telemetry and failure tests.
+[Employee response delivery](member-delivery.md) describes how a local
+receiver retires while another connection takes over its address.
 The [member connection plan](member-connection.md) follows the shipped
 [employee catalog](personal-catalog.md) through selection, client consent,
 grant approval and delivery. It identifies which steps still require runtime work.

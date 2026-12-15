@@ -124,16 +124,9 @@ public sealed partial class SpaceMcpAggregatorGrain(
     private SpaceMcpBinding? _binding;
     private string? _cachedInitializeResultJson;
 
-    /// <summary>F3 (adversarial review): the memoized in-flight/completed <see cref="InitializeAsync"/>
-    /// task, set SYNCHRONOUSLY at method entry (before any await) — closes a reentrancy hole the
-    /// old <c>_initialized</c>-only guard had: that flag was set only AFTER the
-    /// <c>RegisterAgentStreamAsync</c> await returned, so two concurrent <see cref="InitializeAsync"/>
-    /// calls could both observe <c>_initialized==false</c> and interleave at that await, each
-    /// registering the delivery leg (silently overwriting the routing-table slot and leaking the
-    /// FIRST call's NATS subscription) and each opening every granted backend from scratch. Reset
-    /// to <c>null</c> on failure (see <see cref="AwaitWithResetOnFailureAsync"/>) so a later retry
-    /// can re-init rather than wedging every future call on this activation behind a permanently
-    /// faulted task.</summary>
+    /// <summary>Concurrent initialize calls share one registration and backend fan-out.
+    /// <see cref="AwaitWithResetOnFailureAsync"/> allows owner retries on failure.
+    /// A failed member initialization permanently invalidates this activation.</summary>
     private Task<string>? _initializeTask;
 
     /// <summary>MUST-FIX 1 (adversarial review, second pass, BLOCKER): flips true at the very
@@ -263,15 +256,8 @@ public sealed partial class SpaceMcpAggregatorGrain(
 
     private async Task<string> InitializeCoreAsync(SpaceMcpSessionContext ctx, string clientInitializeJson, CancellationToken ct)
     {
-        // SF-4: idempotence. The interface doc says "called at most once per grain activation",
-        // but nothing enforced that — a second initialize (e.g. a client retry after a slow
-        // first response it gave up waiting on) would re-run RegisterAgentStreamAsync (silently
-        // overwriting the routing-table slot and leaking the FIRST call's NATS subscription —
-        // SubscribeConnectionAsync has no matching unsubscribe on overwrite) and re-open every
-        // granted backend from scratch (duplicate relay sessions/subprocesses for the same
-        // logical MCP session). Short-circuit on the cached result instead. F3: in practice this
-        // is now unreachable via the outer _initializeTask memoization (a genuine second call
-        // after completion returns the same completed Task above) — kept as a defensive fallback.
+        // Defensive fallback to avoid replacing the delivery leg or reopening backends
+        // if the initialization task is no longer memoized.
         if (_initialized)
             return _cachedInitializeResultJson ?? (ctx.Member is null
                 ? BuildInitializeResultJson(DefaultProtocolVersion)
@@ -289,40 +275,34 @@ public sealed partial class SpaceMcpAggregatorGrain(
         if (ctx.Member is { } member)
             await ReserveMemberHandleAsync(member, handle, ct);
 
-        // FIX B (holistic review, should-fix): registry BEFORE delivery leg — deliberate order.
-        // RegisterAsync is a pure HashSet.Add with no dependency on the delivery leg being live;
-        // nothing races an unregistered routing-table slot from here because backends aren't
-        // opened until after _initialized flips below. So if RegisterAsync throws, the delivery
-        // leg was NEVER registered — the client's retry (AwaitWithResetOnFailureAsync resets
-        // _initializeTask) re-runs RegisterAgentStreamAsync for the FIRST time on this activation,
-        // cleanly, with no leak. The old (delivery-leg-first) order leaked on every such retry: a
-        // registry failure AFTER the leg was already registered meant the retry re-ran
-        // RegisterAgentStreamAsync for the SAME _syntheticConn, silently overwriting the
-        // routing-table slot without unsubscribing the prior NATS subscription
-        // (SubscribeConnectionAsync has no unsubscribe-on-overwrite — see its own comment). A
-        // transient registry entry pointing at a not-yet-initialized aggregator is harmless
-        // either way: TerminateAsync no-ops on _initialized == false, and the registry's own
-        // TerminateAllAsync finally-remove sweeps phantom ids.
-        //
-        // Task 7 (inc-2a, SF-6/SF-1): index this session under its consumer identity so a
-        // consent revoke can find and terminate it — BEFORE flipping _initialized (fail-CLOSED,
-        // plan-review correction SF-1). Registering here means a registration failure aborts init
-        // (_initialized stays false). The owner can retry initialization. A failed member
-        // initialization invalidates the activation and requires a fresh handle.
+        // Index the session for revocation before installing a delivery leg or opening a
+        // backend. A failed member initialization invalidates the activation and requires
+        // a fresh handle. Owners retain their existing retry and teardown behavior.
         var registry = GrainFactory.GetGrain<ISpaceMcpConsumerSessionsGrain>(ctx.ConsumerIdentity.Value);
-        Task RegisterDelivery() => routingTable.RegisterAgentStreamAsync(_syntheticConn,
-            new CallbackServerStreamWriter(grainFactory, handle, logger), ct);
         if (ctx.Member is { } pin)
         {
-            await RegisterMemberPartAsync(pin, delivery: false, () => registry.RegisterAsync(handle),
+            await RegisterMemberConsumerAsync(pin, () => registry.RegisterAsync(handle),
                 () => registry.UnregisterAsync(handle), ct);
-            await RegisterMemberPartAsync(pin, delivery: true, RegisterDelivery,
-                () => routingTable.UnregisterAgentStreamAsync(_syntheticConn), ct);
+            ct.ThrowIfCancellationRequested();
+            if (_tornDown || _memberInvalidated || Member != pin)
+                throw new InvalidOperationException("Session has ended.");
+
+            // A reentrant teardown must be able to close this attempt even while subscribe
+            // is pending. Registered also succeeds for a superseded, disposed subscription.
+            _memberDelivery = routingTable.BeginAgentStreamRegistration(_syntheticConn,
+                new CallbackServerStreamWriter(grainFactory, handle, logger), ct);
+            await _memberDelivery.Registered;
+            ct.ThrowIfCancellationRequested();
+            // The policy check itself can yield to teardown or replacement.
+            if (!HasActiveMemberDelivery(pin) || await ResolveMemberTargetAsync(pin.ServerId, ct) is null
+                || !HasActiveMemberDelivery(pin))
+                throw new InvalidOperationException("Session has ended.");
         }
         else
         {
             await registry.RegisterAsync(handle);
-            await RegisterDelivery();
+            await routingTable.RegisterAgentStreamAsync(_syntheticConn,
+                new CallbackServerStreamWriter(grainFactory, handle, logger), ct);
         }
         ct.ThrowIfCancellationRequested();
         _initialized = true;
@@ -466,6 +446,11 @@ public sealed partial class SpaceMcpAggregatorGrain(
     private async Task<SpaceMcpToolCallReason> OpenBackendAsync(
         BackendServer server, SpaceMcpSessionContext ctx, CancellationToken ct)
     {
+        if (ctx.Member is { } pin && !HasActiveMemberDelivery(pin))
+        {
+            InvalidateMemberLocal();
+            return SpaceMcpToolCallReason.GrantUnavailable;
+        }
         var principal = new ConsumerPrincipal(
             ctx.ConsumerIdentity,
             ctx.SpaceId,
@@ -1265,6 +1250,7 @@ public sealed partial class SpaceMcpAggregatorGrain(
         // including any await — see _tornDown's own doc comment for the teardown-vs-fanout race
         // this closes (OpenBackendAsync's two checkpoints gate on it).
         _tornDown = true;
+        _memberDelivery?.Close();
 
         // N7 (adversarial review, third pass): wake any GET-SSE stream already blocked in
         // NextListChangedAsync's long-poll RIGHT NOW, rather than making it wait out up to a full
@@ -1288,7 +1274,8 @@ public sealed partial class SpaceMcpAggregatorGrain(
         // publisher-side MCP subprocess on every DELETE. Terminate each opened backend's relay
         // session FIRST (each call is itself best-effort/never-throwing internally, but the loop
         // is defensively wrapped too so one backend's DB/routing failure never skips the rest),
-        // THEN do the existing local-only teardown (OnClosed/clear + unregister the delivery leg).
+        // THEN clear local backend state and unregister the owner delivery leg. The member
+        // delivery leg was sealed above, before any backend wait.
         // Snapshot (.ToList) before awaiting inside the loop: this grain is [Reentrant], so the
         // TerminateSessionAsync await below yields the turn — a queued OnDeliveryAsync close-path
         // (which Removes from _backendsBySessionId) can run and mutate the dictionary mid-loop,
@@ -1336,7 +1323,7 @@ public sealed partial class SpaceMcpAggregatorGrain(
 
         if (Member is not null)
         {
-            await CleanupMemberRegistrationAsync();
+            await CleanupMemberConsumerAsync();
             _initialized = false;
         }
         else if (_initialized)
@@ -1370,6 +1357,7 @@ public sealed partial class SpaceMcpAggregatorGrain(
         // (never sends DELETE) instead of calling TerminateAsync; OpenBackendAsync's checkpoints
         // (a)/(b) gate on this flag too, not only TerminateAsync's own.
         _tornDown = true;
+        _memberDelivery?.Close();
 
         // Task 8: same reasoning as TerminateAsync — dispose the backstop reconcile timer up
         // front so an abandoned-session deactivation (no DELETE ever sent) cannot leave a timer
@@ -1381,13 +1369,13 @@ public sealed partial class SpaceMcpAggregatorGrain(
         // sends DELETE) must not leak backend relay sessions/routing-table entries past this
         // activation's own deactivation. Order deliberately mirrors NodeGatewayService's own
         // agent-teardown (:430-459): unregister the delivery leg FIRST, then terminate each
-        // backend's relay session — the OPPOSITE order from TerminateAsync (which terminates
-        // first). Deactivation is an involuntary/best-effort path that must never throw;
+        // backend's relay session. For owners this reverses TerminateAsync's order.
+        // Deactivation is an involuntary/best-effort path that must never throw;
         // unregistering the leg up front means a slow/failing terminate call below can never
         // race a fresh OnDeliveryAsync re-entering this same (deactivating) activation.
         if (Member is not null)
         {
-            await CleanupMemberRegistrationAsync();
+            await CleanupMemberConsumerAsync();
             _initialized = false;
         }
         else if (_initialized)
@@ -1412,7 +1400,7 @@ public sealed partial class SpaceMcpAggregatorGrain(
 
         // MUST-FIX F1 part 3 rework (adversarial review, second pass): terminate whatever remains
         // in _backendsBySessionId UNCONDITIONALLY — no longer gated on `if (_initialized)` above.
-        // Only the delivery-leg unregister stays gated on _initialized (unregistering twice would
+        // Only the owner delivery-leg unregister stays gated on _initialized (unregistering twice would
         // be wrong); termination itself must run even when _initialized was already false by the
         // time we got here (e.g. TerminateAsync already ran once on this activation, and a
         // late-resuming OpenBackendAsync re-added an entry afterward — checkpoints (a)/(b) are the
