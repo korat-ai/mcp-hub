@@ -66,7 +66,8 @@ public sealed partial class OrganizationPublicationWebTests
                 probe.ListTools(owner, 22);
                 var result = await probe.ReadFrame(owner);
                 Assert.Equal(22, result["id"]!.GetValue<int>());
-                Assert.IsType<JsonArray>(result["result"]!["tools"]);
+                Assert.Null(result["error"]);
+                AssertRunbookToolList(result["result"], qualified: false);
                 var (stillActive, _) = await ReadAdmissionReceiverAsync(opening, owner.Id);
                 Assert.Equal(SessionStatus.Active, Assert.IsType<SessionRecord>(stillActive).Status);
                 probe.AssertEmpty();
@@ -132,12 +133,8 @@ public sealed partial class OrganizationPublicationWebTests
         public void ListTools(RelaySession session, int id) =>
             Enqueue(session, $$"""{"jsonrpc":"2.0","id":{{id}},"method":"tools/list"}""");
 
-        public void ReadRunbook(RelaySession session, int id) => Enqueue(session, $$"""
-            {"jsonrpc":"2.0","id":{{id}},"method":"tools/call","params":{
-                "name":"get_runbook","arguments":{"slug":"release-rollback"}
-            }
-            }
-            """);
+        public void ReadRunbook(RelaySession session, int id) =>
+            Enqueue(session, RunbookCall(id, qualified: false));
 
         public async Task<JsonNode> ReadFrame(RelaySession session)
         {
@@ -223,9 +220,8 @@ public sealed partial class OrganizationPublicationWebTests
             {
                 "initialize" when id == 10 || openStream is not null => """{"protocolVersion":"2025-06-18","capabilities":{"tools":{"listChanged":true}}}""",
                 "initialize" => """{"protocolVersion":"2025-06-18","capabilities":{}}""",
-                "tools/list" => """{"tools":[]}""",
-                "tools/call" when body["params"]?["name"]?.GetValue<string>() == "get_runbook"
-                    && body["params"]?["arguments"]?["slug"]?.GetValue<string>() == "release-rollback" => RunbookResult,
+                "tools/list" => SyntheticRunbooks.ToolList,
+                "tools/call" when SyntheticRunbooks.Matches(body["params"]) => RunbookResult,
                 _ => throw new NotSupportedException(method)
             };
             var response = new HttpResponseMessage(HttpStatusCode.OK)

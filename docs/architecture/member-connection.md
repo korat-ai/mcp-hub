@@ -809,11 +809,19 @@ and the real client independently. Apply the
 content and streaming support before advertising it.
 
 The [delivery tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ServiceDelivery.cs)
-use genuine test consent, token exchange and PostgreSQL. They invoke the
-C# handler directly with an initialized session fixture. A local response
-double supplies the known rollback title and marker. Separate tests cover
-admission and cleanup with doubles. These checks exclude a live backend,
-a running Orleans cluster and a client application.
+use test consent, token exchange and a migrated PostgreSQL database. They
+invoke the C# handler with a pre-bound outer session. The [local backend
+double](../../tests/Korat.Auth.Tests/SpaceMcp/MemberCatalogTests.Fixture.cs)
+answers initialization and discovery in memory. The normal catalog refresh
+must parse the input schema and read-only hint before the first call.
+
+The [portable example](../../sdks/conformance/runbooks-v1.json) defines
+`get_runbook`. The employee sees `runbooks__get_runbook`. Both the backend
+double and the HTTP test transport require exactly the example arguments
+(`runbook_id` set to `release-rollback`). The [response checks](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.Runbooks.cs)
+compare the title, marker and full document in structured content and
+the JSON text block. These checks exclude the live application route,
+an Orleans cluster, a published SDK process and a client application.
 
 ## Evidence by stage
 
