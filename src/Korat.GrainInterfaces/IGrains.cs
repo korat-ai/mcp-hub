@@ -585,6 +585,7 @@ public interface ISessionGrain : IGrainWithStringKey
 public interface IPublisherSessionGrain : IGrainWithStringKey
 {
     Task<bool?> IsMemberPublisherAsync(ConnectionId connection, NodeId publisher);
+    Task<bool> HasPublisherClaimAsync(ConnectionId connection, NodeId publisher, Guid epoch);
     Task<bool> ClaimPublisherFrameAsync(ConnectionId connection, NodeId publisher, Guid epoch, ulong sequence);
 }
 

@@ -322,7 +322,12 @@ digits. The name, profile and server each identify a single local entry.
 Use the exact reviewed command and arguments that survive tokenization and
 joining with one space. Quoted arguments and Windows command wrappers are
 unsupported. Windows requires a direct executable ending in `.exe`.
-An older publisher or a missing binding cannot receive employee input.
+Use `member-dispatch-v2` on both sides for the isolated pilot. An older
+publisher or a missing binding cannot receive employee input. A five-second
+lease is checked even during idle periods. If renewal fails, open a fresh
+session after resolving the cause. Never replay the last input. A close
+notice or expired lease alone cannot confirm the operating system stopped
+the process or its descendants.
 This does not enable employee access or install a publisher on any machine.
 
 The migration installs [row triggers](https://www.postgresql.org/docs/16/sql-createtrigger.html)

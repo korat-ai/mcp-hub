@@ -156,6 +156,7 @@ public sealed class NodeGatewayService(
         // block so an old stream's teardown cannot evict the newer stream's registration
         // (compare-and-remove semantics). Sentinel Guid.Empty = Hello not yet accepted.
         var streamEpoch = Guid.Empty;
+        MemberPublisherInbox? memberInbox = null;
 
         // Resolve call-level Bearer auth from gRPC metadata before entering the message loop.
         // Uses a tri-state outcome:
@@ -184,6 +185,8 @@ public sealed class NodeGatewayService(
                     await DenyAsync(responseStream, "Handshake required", cancellationToken: context.CancellationToken);
                     continue;
                 }
+
+                if (memberInbox?.TryHandle(message) == true) continue;
 
                 switch (message.PayloadCase)
                 {
@@ -233,6 +236,11 @@ public sealed class NodeGatewayService(
                                 }
                                 streamEpoch = await routingTable.RegisterStreamAsync(conn.NodeId, responseStream,
                                     context.CancellationToken, registration);
+                                if (registration is not null)
+                                    memberInbox = new MemberPublisherInbox(routingTable, conn.NodeId, streamEpoch,
+                                        (notice, ct) => HandleCloseSessionAsync(notice, conn, routingTable,
+                                            id => clusterClient.GetGrain<ISessionGrain>(id), logger, ct),
+                                        logger, context.CancellationToken);
                             }
                         }
                         else
@@ -246,6 +254,10 @@ public sealed class NodeGatewayService(
                     case NodeToGatewayMessage.PayloadOneofCase.MemberDispatchCheck:
                         if (conn.NodeKind == NodeKind.Publisher)
                             routingTable.AnswerPublisherOffer(conn.NodeId, streamEpoch, message.MemberDispatchCheck);
+                        break;
+                    case NodeToGatewayMessage.PayloadOneofCase.MemberLeaseCheck:
+                    case NodeToGatewayMessage.PayloadOneofCase.MemberOutput:
+                        // Only the negotiated publisher inbox consumes these messages.
                         break;
                     case NodeToGatewayMessage.PayloadOneofCase.Heartbeat:
                         // ARCH-HIGH-1: bind heartbeat attribution to the Hello-authenticated
@@ -370,6 +382,7 @@ public sealed class NodeGatewayService(
         }
         finally
         {
+            if (memberInbox is not null) await memberInbox.DisposeAsync();
             // G3: ensure node is cleaned up whenever this stream ends.
             if (conn.HelloReceived)
             {

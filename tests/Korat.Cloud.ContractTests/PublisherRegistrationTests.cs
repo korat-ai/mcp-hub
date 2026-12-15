@@ -82,6 +82,7 @@ public sealed class PublisherRegistrationTests : IAsyncLifetime
         Assert.Equal(session.GetGrainId(), publisher.GetGrainId());
         Assert.NotEqual(session.GetGrainId(), otherPublisher.GetGrainId());
         Assert.Null(await publisher.IsMemberPublisherAsync(connection, publisherNode));
+        Assert.False(await publisher.HasPublisherClaimAsync(connection, publisherNode, epoch));
 
         var opened = await session.OpenAsync(GrantId.New(), ConsumerId.New(), McpServerId.New(),
             new NodeId(WellKnownNodeIds.AggregatorSentinelNodeId), publisherNode, GatewayId.New(), SpaceId.New(),
@@ -93,11 +94,13 @@ public sealed class PublisherRegistrationTests : IAsyncLifetime
         Assert.Null(await publisher.IsMemberPublisherAsync(connection, NodeId.New()));
         Assert.Null(await otherPublisher.IsMemberPublisherAsync(connection, publisherNode));
         Assert.False(await publisher.ClaimPublisherFrameAsync(connection, publisherNode, epoch, 1));
+        Assert.False(await publisher.HasPublisherClaimAsync(connection, publisherNode, epoch));
 
         await session.CloseAsync(SessionCloseReason.Completed);
         Assert.Equal(SessionStatus.Closed, (await session.GetAsync()).Status);
         Assert.Null(await publisher.IsMemberPublisherAsync(connection, publisherNode));
         Assert.False(await publisher.ClaimPublisherFrameAsync(connection, publisherNode, epoch, 1));
+        Assert.False(await publisher.HasPublisherClaimAsync(connection, publisherNode, epoch));
     }
 
     private static InProcessTestCluster BuildCluster()

@@ -33,8 +33,25 @@ internal sealed class PublisherWriter(IServerStreamWriter<GatewayToNodeMessage> 
         finally { _gate.Release(); }
     }
 
-    internal async Task<bool> DecideAsync(MemberDispatchDecision decision, ByteString payload,
-        Func<bool> current, Func<CancellationToken, Task<Func<bool>?>> authorize, CancellationToken ct)
+    internal Task<bool> DecideAsync(MemberDispatchDecision decision, ByteString payload,
+        Func<bool> current, Func<CancellationToken, Task<Func<bool>?>> authorize, CancellationToken ct) =>
+        DecideCoreAsync(current, authorize, allowed =>
+        {
+            decision.Allowed = allowed;
+            decision.Payload = allowed ? payload : ByteString.Empty;
+            return new() { MemberDispatchDecision = decision };
+        }, ct);
+
+    internal Task<bool> RenewAsync(MemberLeaseCheck check, Func<bool> current,
+        Func<CancellationToken, Task<Func<bool>?>> authorize, CancellationToken ct) =>
+        DecideCoreAsync(current, authorize, allowed => new()
+        {
+            MemberLeaseDecision = new() { Check = check, Allowed = allowed }
+        }, ct);
+
+    private async Task<bool> DecideCoreAsync(Func<bool> current,
+        Func<CancellationToken, Task<Func<bool>?>> authorize,
+        Func<bool, GatewayToNodeMessage> reply, CancellationToken ct)
     {
         // If another message wins the writer during the read, discard the
         // result and repeat once. Never hold a database lock over a send.
@@ -49,15 +66,13 @@ internal sealed class PublisherWriter(IServerStreamWriter<GatewayToNodeMessage> 
             try
             {
                 if (!current() || !valid()) break;
-                decision.Allowed = true;
-                decision.Payload = payload;
-                await inner.WriteAsync(new() { MemberDispatchDecision = decision });
+                await inner.WriteAsync(reply(true));
                 return true;
             }
             finally { _gate.Release(); }
         }
 
-        await WriteWhenAsync(new() { MemberDispatchDecision = decision }, current, ct);
+        await WriteWhenAsync(reply(false), current, ct);
         return false;
     }
 }

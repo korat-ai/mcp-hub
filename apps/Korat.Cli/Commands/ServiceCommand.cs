@@ -650,6 +650,9 @@ public static class ServiceCommand
             case GatewayToNodeMessage.PayloadOneofCase.MemberDispatchDecision:
                 bridge.HandleMemberDecision(msg.MemberDispatchDecision);
                 break;
+            case GatewayToNodeMessage.PayloadOneofCase.MemberLeaseDecision:
+                bridge.HandleMemberLeaseDecision(msg.MemberLeaseDecision);
+                break;
             case GatewayToNodeMessage.PayloadOneofCase.Frame:
                 // 031: pass enc + meta + sequenceNumber so the bridge can decrypt E2E frames.
                 await bridge.OnFrameReceivedAsync(

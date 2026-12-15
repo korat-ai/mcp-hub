@@ -28,15 +28,6 @@ public sealed partial class MemberPublisherContractTests
         Assert.Equal(wire.Spec, process.Spec);
         Assert.Equal(FirstRequest, await process.NextInputAsync());
 
-        process.Emit(Reply);
-        await wire.RoutePublisherReplyAsync(new RelayFrame
-        {
-            SessionId = session.Value,
-            Direction = "server_to_client",
-            SequenceNumber = 1,
-            Ciphertext = Reply
-        });
-
         var next = await AwaitPublisherCheckAsync(wire, session, 2, NextRequest);
         Assert.NotEqual(first.Check.Challenge, next.Check.Challenge);
         Assert.NotEqual(first.Check.Offer.OfferId, next.Check.Offer.OfferId);
@@ -44,10 +35,13 @@ public sealed partial class MemberPublisherContractTests
         await DeliverDecisionAsync(wire, next, NextRequest, allowed: true);
         Assert.Equal(NextRequest, await process.NextInputAsync());
 
+        process.Emit(Reply);
+        await wire.RoutePublisherReplyAsync(first.Check.Offer, Reply);
+
         var messages = wire.ToPublisher.WrittenCount;
         Assert.Equal(FrameForwardOutcome.DeliveryUnknown, await wire.SendAsync(session, 2, NextRequest, member: true));
         Assert.Equal(messages, wire.ToPublisher.WrittenCount);
-        Assert.Equal(2, wire.AuthorityChecks.Count);
+        Assert.Equal(3, wire.AuthorityChecks.Count);
         wire.AssertEffects(launches: 1, writes: 2);
     }
 

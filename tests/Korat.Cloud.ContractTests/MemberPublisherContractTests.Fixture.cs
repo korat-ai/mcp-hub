@@ -38,9 +38,13 @@ public sealed partial class MemberPublisherContractTests
         public Guid Epoch { get; private set; }
         public bool CurrentOnCluster { get; set; } = true;
         public bool LocalProfilePresent { get; set; } = true;
+        public ManualClock PublisherClock { get; } = new();
+        public ManualClock GatewayClock { get; } = new();
         public SessionRoutingTable Table { get; }
         public Wire<GatewayToNodeMessage> ToPublisher { get; } = new(GatewayToNodeMessage.Parser);
         public Wire<NodeToGatewayMessage> FromPublisher { get; } = new(NodeToGatewayMessage.Parser);
+        public PublisherWriter PublisherWriter { get; }
+        public int ToSenderCount => _toSender.WrittenCount;
         public ConcurrentQueue<RecordingProcess> Processes { get; } = new();
 
         public ConcurrentQueue<(SessionId Session, ConnectionId Connection, SpaceId Space, McpServerId Server,
@@ -49,6 +53,7 @@ public sealed partial class MemberPublisherContractTests
         public Fixture(bool serviceMode)
         {
             _serviceMode = serviceMode;
+            PublisherWriter = new(ToPublisher);
             var local = new LocalMcpServer
             {
                 DisplayName = "synthetic-member-publisher",
@@ -67,7 +72,7 @@ public sealed partial class MemberPublisherContractTests
                     _launches.Writer.TryWrite(process);
                     return process;
                 },
-                readServers: () => LocalProfilePresent ? [local] : []);
+                clock: PublisherClock, readServers: () => LocalProfilePresent ? [local] : []);
 
             var inspector = new McpToolCallInspector(new NoopToolCallSink(), NullLogger<McpToolCallInspector>.Instance);
             Table = new SessionRoutingTable(new NullRelayBackplane(), this, inspector, session => _sessions[session],
@@ -78,21 +83,35 @@ public sealed partial class MemberPublisherContractTests
         public async Task ConnectAsync()
         {
             await Table.RegisterAgentStreamAsync(Connection, _toSender, default);
-            Epoch = await Table.RegisterStreamAsync(Publisher, new PublisherWriter(ToPublisher), default,
-                new MemberPublisherRegistration(Space, this, session => _sessions[session],
-                    () => Task.FromResult(CurrentOnCluster)));
+            Epoch = await RegisterPublisherAsync(PublisherWriter);
         }
+
+        public Task<Guid> RegisterPublisherAsync(PublisherWriter writer) =>
+            Table.RegisterStreamAsync(Publisher, writer, default,
+                new MemberPublisherRegistration(Space, this, session => _sessions[session],
+                    () => Task.FromResult(CurrentOnCluster), GatewayClock));
 
         public async Task ReplacePublisherWithLegacyAsync() =>
             Epoch = await Table.RegisterStreamAsync(Publisher, new PublisherWriter(ToPublisher), default);
 
-        public SessionId OpenSession(bool member)
+        public async Task<(SessionId Session, Wire<GatewayToNodeMessage> Consumer)> OpenOwnerSessionOnAnotherConnectionAsync()
+        {
+            var connection = new ConnectionId(ConnectionId.AggregatorPrefix + Guid.NewGuid().ToString("N"));
+            var consumer = new Wire<GatewayToNodeMessage>(GatewayToNodeMessage.Parser);
+            await Table.RegisterAgentStreamAsync(connection, consumer, default);
+            return (OpenSession(member: false, connection), consumer);
+        }
+
+        public SessionId OpenSession(bool member, ConnectionId? connection = null)
         {
             var session = SessionId.New();
             Assert.True(_sessions.TryAdd(session.Value, new RecordingSession()));
-            Table.OpenSession(session, Sender, Publisher, Server, Space, Connection, isMemberPublisher: member);
+            Table.OpenSession(session, Sender, Publisher, Server, Space, connection ?? Connection, isMemberPublisher: member);
             return session;
         }
+
+        public MemberPublisherInbox CreateInbox() => new(Table, Publisher, Epoch, HandlePublisherCloseAsync,
+            NullLogger<MemberPublisherInbox>.Instance, default);
 
         public Task<FrameForwardOutcome> SendAsync(SessionId session, ulong sequence, ByteString payload, bool member)
         {
@@ -128,26 +147,67 @@ public sealed partial class MemberPublisherContractTests
             await DispatchAsync(message).WaitAsync(Deadline);
         }
 
-        public async Task RoutePublisherReplyAsync(RelayFrame expected)
+        public async Task<MemberOutput> ReadPublisherOutputAsync(MemberDispatchOffer first, ByteString payload, ulong sequence = 1)
         {
             var reply = await FromPublisher.ReadAsync();
-            Assert.Equal(expected, reply.Frame);
-            Assert.True(await Table.ForwardFrameAsync(Publisher, reply.Frame, default).WaitAsync(Deadline));
-            Assert.Equal(new GatewayToNodeMessage { Frame = expected }, await _toSender.ReadAsync());
+            var output = Assert.IsType<MemberOutput>(reply.MemberOutput);
+            Assert.Equal(new MemberOutput
+            {
+                LeaseId = first.OfferId,
+                Frame = new RelayFrame
+                {
+                    SessionId = first.SessionId,
+                    Direction = "server_to_client",
+                    SequenceNumber = sequence,
+                    Ciphertext = payload
+                }
+            }, output);
+            return output;
         }
+
+        public async Task RoutePublisherReplyAsync(MemberDispatchOffer first, ByteString payload)
+        {
+            var output = await ReadPublisherOutputAsync(first, payload);
+            var before = ToSenderCount;
+            Assert.False(await Table.ForwardFrameAsync(Publisher, output.Frame.Clone(), default).WaitAsync(Deadline));
+            Assert.False(await ForwardOutputAsync(Guid.NewGuid(), output));
+            Assert.Equal(before, ToSenderCount);
+
+            Assert.True(await ForwardOutputAsync(Epoch, output));
+            Assert.Equal(new GatewayToNodeMessage { Frame = output.Frame }, await _toSender.ReadAsync());
+            Assert.False(await ForwardOutputAsync(Epoch, output));
+            Assert.Equal(before + 1, ToSenderCount);
+        }
+
+        public Task<bool> ForwardOutputAsync(Guid epoch, MemberOutput output) =>
+            Table.ForwardMemberOutputAsync(Publisher, epoch, output.Clone(), default).WaitAsync(Deadline);
+
+        public Task<bool> RenewAsync(Guid epoch, MemberLeaseCheck check) =>
+            Table.RenewPublisherLeaseAsync(Publisher, epoch, check.Clone(), default).WaitAsync(Deadline);
+
+        public WriteBlock HoldConsumerWriter() => _toSender.HoldNextWrite();
+        public Task<GatewayToNodeMessage> ReadConsumerAsync() => _toSender.ReadAsync();
 
         public async Task ExpectPublisherCloseAsync(SessionId session)
         {
             var close = (await FromPublisher.ReadAsync()).CloseSession;
             Assert.Equal(new CloseSession { SessionId = session.Value, Reason = "member-closed" }, close);
             var before = _toSender.WrittenCount;
-            await NodeGatewayService.HandleCloseSessionAsync(close, new() { NodeId = Publisher }, Table,
-                id => _sessions[id], NullLogger<NodeGatewayService>.Instance, default).WaitAsync(Deadline);
-            Assert.Equal(SessionCloseReason.Completed, Assert.Single(_sessions[session.Value].Closes));
-            Assert.Null(await Table.GetRouteAsync(session, default));
+            await HandlePublisherCloseAsync(close, default).WaitAsync(Deadline);
+            await AssertClosedAsync(session);
             Assert.Equal(before + 1, _toSender.WrittenCount);
             Assert.Equal(close, (await _toSender.ReadAsync()).CloseSession);
         }
+
+        public async Task AssertClosedAsync(SessionId session)
+        {
+            Assert.Equal(SessionCloseReason.Completed, Assert.Single(_sessions[session.Value].Closes));
+            Assert.Null(await Table.GetRouteAsync(session, default));
+        }
+
+        private Task HandlePublisherCloseAsync(CloseSession close, CancellationToken cancellationToken) =>
+            NodeGatewayService.HandleCloseSessionAsync(close, new() { NodeId = Publisher }, Table,
+                id => _sessions[id], NullLogger<NodeGatewayService>.Instance, cancellationToken);
 
         public (ConnectionId, NodeId, Guid, ulong) LastClaim(SessionId session) => _sessions[session.Value].Claims.Last();
         public void Withdraw(SessionId session) => Assert.True(_withdrawn.TryAdd(session, 0));
@@ -171,6 +231,15 @@ public sealed partial class MemberPublisherContractTests
 
         public Task SendMemberDispatchCheckAsync(MemberDispatchCheck check, CancellationToken cancellationToken) =>
             FromPublisher.WriteAsync(new() { MemberDispatchCheck = check }, cancellationToken);
+
+        public Task SendMemberLeaseCheckAsync(MemberLeaseCheck check, CancellationToken cancellationToken) =>
+            FromPublisher.WriteAsync(new() { MemberLeaseCheck = check }, cancellationToken);
+
+        public Task SendMemberOutputAsync(MemberOutput output, Action beforeWrite, CancellationToken cancellationToken)
+        {
+            beforeWrite();
+            return FromPublisher.WriteAsync(new() { MemberOutput = output }, cancellationToken);
+        }
 
         public Task SendFrameAsync(string sessionId, ReadOnlyMemory<byte> ciphertext, ulong sequenceNumber,
             string direction, CancellationToken cancellationToken = default) =>
@@ -205,15 +274,27 @@ public sealed partial class MemberPublisherContractTests
     {
         private readonly Channel<byte[]> _messages = Channel.CreateUnbounded<byte[]>();
         private int _writtenCount;
+        private WriteBlock? _nextWrite;
         public int WrittenCount => Volatile.Read(ref _writtenCount);
         public WriteOptions? WriteOptions { get; set; }
+
+        public WriteBlock HoldNextWrite()
+        {
+            var block = new WriteBlock();
+            Assert.Null(Interlocked.CompareExchange(ref _nextWrite, block, null));
+            return block;
+        }
 
         public Task WriteAsync(T message) => WriteAsync(message, default);
 
         public async Task WriteAsync(T message, CancellationToken cancellationToken)
         {
-            await _messages.Writer.WriteAsync(message.ToByteArray(), cancellationToken);
+            if (Interlocked.Exchange(ref _nextWrite, null) is { } block)
+                await block.WaitForReleaseAsync(cancellationToken);
+
+            cancellationToken.ThrowIfCancellationRequested();
             Interlocked.Increment(ref _writtenCount);
+            Assert.True(_messages.Writer.TryWrite(message.ToByteArray()));
         }
 
         public async Task<T> ReadAsync()
@@ -221,6 +302,22 @@ public sealed partial class MemberPublisherContractTests
             using var timeout = new CancellationTokenSource(Deadline);
             return parser.ParseFrom(await _messages.Reader.ReadAsync(timeout.Token));
         }
+    }
+
+    private sealed class WriteBlock : IDisposable
+    {
+        private readonly TaskCompletionSource _entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task Entered => _entered.Task.WaitAsync(Deadline);
+
+        public Task WaitForReleaseAsync(CancellationToken cancellationToken)
+        {
+            _entered.TrySetResult();
+            return _release.Task.WaitAsync(cancellationToken);
+        }
+
+        public void Dispose() => _release.TrySetResult();
     }
 
     private sealed class RecordingProcess(McpServerSpec spec) : IMcpServerProcess
@@ -236,6 +333,7 @@ public sealed partial class MemberPublisherContractTests
 
         public Task<ByteString> NextInputAsync() => _input.Reader.ReadAsync().AsTask().WaitAsync(Deadline);
         public void Emit(ByteString bytes) => Assert.True(_output.Writer.TryWrite(bytes.ToByteArray()));
+        public void CompleteOutput() => Assert.True(_output.Writer.TryComplete());
 
         public Task WriteStdinAsync(ReadOnlyMemory<byte> bytes, CancellationToken cancellationToken)
         {
@@ -263,6 +361,10 @@ public sealed partial class MemberPublisherContractTests
             lock (_sequences)
                 return Task.FromResult(_sequences.Add(sequence));
         }
+
+        public Task<bool> HasPublisherClaimAsync(ConnectionId connection, NodeId publisher, Guid epoch) =>
+            Task.FromResult(Closes.IsEmpty && Claims.Any(claim =>
+                claim.Item1 == connection && claim.Item2 == publisher && claim.Item3 == epoch));
 
         public Task<bool?> IsMemberPublisherAsync(ConnectionId connection, NodeId publisher) => throw new NotSupportedException();
 

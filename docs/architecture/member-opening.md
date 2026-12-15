@@ -200,7 +200,7 @@ a profile. The normal owner path still supports existing publishers.
 
 1. The [gateway](../../apps/Korat.Cloud/Gateways/NodeGatewayService.cs)
    accepts this protocol only on an authenticated publisher connection with
-   `member-dispatch-v1` and an installed policy. A reconnect replaces the
+   `member-dispatch-v2` and an installed policy. A reconnect replaces the
    node's active registration. Old heartbeats and disconnects cannot renew
    or remove the replacement when both gateways use this policy. The
    registration is volatile. Reactivating the node requires a new hello,
@@ -229,12 +229,50 @@ a profile. The normal owner path still supports existing publishers.
    If the profile disappears after approval the publisher sends a close.
    The gateway forwards this notice to the requesting Space connection.
    Notification is best effort, so it cannot serve as proof of shutdown.
+5. The first allowed offer identifies a [lease](../../apps/Korat.Cloud/Gateways/MemberPublisherStream.Lease.cs)
+   on that stream. A [separate timer](../../apps/Korat.Cli/Mcp/SessionBridge.MemberLease.cs)
+   requests renewal after 2.5 seconds even during silence. The gateway
+   checks the original installation, registration, Orleans claim and live
+   permission. The decision echoes a new challenge and a renewal counter.
+   It carries no input and cannot start a process. Both sides require the
+   prior and proposed windows to be live. Each uses its own monotonic and
+   UTC clocks, starting at challenge creation or arrival, respectively.
+   A late grant cannot revive the session. Further inputs do not renew it.
+   On expiry the publisher begins disposal independently of a pending
+   close notice, renewal, process exit or blocked cancellation callback.
+6. The publisher checks the local profile and lease again at the stream
+   writer. It sends output in a separate envelope carrying the first offer
+   ID and an independent output sequence. The gateway rejects unmarked
+   replies on that route. It rereads authority after obtaining the local
+   consumer writer or just before publishing to the remote connection.
+   A successful handoff still needs the consumer and final delivery checks.
+
+The pilot allows 256 live leases and 32 in-flight renewals per stream.
+The [publisher inbox](../../apps/Korat.Cloud/Gateways/MemberPublisherInbox.cs)
+orders replies and the final close per session. Waiting for a consumer's
+writer does not block reading another connection's owner reply or renewal.
+It waits up to five seconds for the local lock and admits up to 32 pending
+output messages or 32 MiB per stream, with one extra close per pending
+session. Overflow invalidates the affected lease. A submitted write can
+still stall its physical stream.
+
+At 5,000 or 20,000 simultaneous sessions
+the 2.5-second interval alone implies 2,000 or 8,000 renewal checks per
+second, plus input and output checks. These are estimates. Measure actual
+database cost, synchronized bursts and delays on shared writers before
+choosing production limits.
 
 The [database cases](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ServicePublisherDispatch.cs)
 use temporary PostgreSQL. The [contract cases](../../tests/Korat.Cloud.ContractTests/MemberPublisherContractTests.cs)
 serialize the messages and use the real command handlers with a recording
 process. The [local cases](../../tests/Korat.Cli.Tests/MemberPublisherDispatchTests.cs)
 exercise deadlines, configuration changes and delayed decisions.
+[Lease tests](../../tests/Korat.Cloud.ContractTests/MemberPublisherContractTests.Lease.cs)
+hold writers across withdrawal, replacement and expiry. [Storage tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ServicePublisherLease.cs)
+change the profile revision or withdraw access with the session still active.
+[Remote reply tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ServicePublisherRemote.cs)
+record a serialized handoff to the original consumer connection and no
+second publish after withdrawal.
 [Registration tests](../../tests/Korat.Cloud.ContractTests/PublisherRegistrationTests.cs)
 use distinct [Orleans references](https://learn.microsoft.com/dotnet/orleans/grains/grain-references)
 in a test cluster with in-memory metadata.
@@ -245,4 +283,4 @@ not establish executable identity, actual process termination, delivery
 over a live broker or gRPC connection, or a result in Codex. The signed
 Hub image does not distribute a new CLI. Keep the employee entry point
 disabled pending those trials, a uniform gateway rollout, cross-host
-recovery, response checks and durable evidence of shutdown or enforced expiry.
+recovery, final response checks and durable evidence of shutdown or enforced expiry.

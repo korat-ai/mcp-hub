@@ -4,8 +4,9 @@ namespace Korat.Domain.Persistence;
 // The gateway requires at least this much authority remaining when it sends.
 public static class MemberDispatchProtocol
 {
-    public const string Capability = "member-dispatch-v1";
+    public const string Capability = "member-dispatch-v2";
     public static readonly TimeSpan Lifetime = TimeSpan.FromSeconds(5);
+    public static readonly TimeSpan RenewAfter = Lifetime / 2;
 }
 
 public interface IMemberPublisherAuthority

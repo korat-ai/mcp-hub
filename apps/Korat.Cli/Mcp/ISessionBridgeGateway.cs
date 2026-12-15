@@ -14,6 +14,12 @@ internal interface ISessionBridgeGateway
     Task SendMemberDispatchCheckAsync(MemberDispatchCheck check, CancellationToken cancellationToken)
         => throw new NotSupportedException();
 
+    Task SendMemberLeaseCheckAsync(MemberLeaseCheck check, CancellationToken cancellationToken)
+        => throw new NotSupportedException();
+
+    Task SendMemberOutputAsync(MemberOutput output, Action beforeWrite, CancellationToken cancellationToken)
+        => throw new NotSupportedException();
+
     Task SendE2eKeyAnswerAsync(
         string sessionId,
         uint version,

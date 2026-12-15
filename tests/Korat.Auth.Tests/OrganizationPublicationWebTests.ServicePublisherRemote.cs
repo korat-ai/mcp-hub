@@ -2,9 +2,11 @@ using Google.Protobuf;
 using Grpc.Core;
 using Korat.Cloud.Gateways;
 using Korat.Domain;
+using Korat.Domain.Entities;
 using Korat.Persistence;
 using Korat.Relay.V1;
 using Korat.Domain.Persistence;
+using Microsoft.EntityFrameworkCore;
 using Gateway = Korat.Cloud.Gateways.NodeGatewayService;
 
 namespace Korat.Auth.Tests;
@@ -17,6 +19,7 @@ public sealed partial class OrganizationPublicationWebTests
     {
         public Func<MemberForward, CancellationToken, Task>? Receive;
         public GatewayToNodeMessage? Envelope;
+        public List<(ConnectionId Target, GatewayToNodeMessage Message)> Outputs { get; } = [];
 
         public Task<IAsyncDisposable> SubscribeMemberAsync(NodeId publisher, Func<MemberForward, CancellationToken, Task> receive, CancellationToken ct)
         {
@@ -34,10 +37,48 @@ public sealed partial class OrganizationPublicationWebTests
         }
 
         public Task<bool> PublishToConnectionAsync(ConnectionId target, GatewayToNodeMessage message, CancellationToken ct)
-            => throw new NotSupportedException();
+        {
+            Outputs.Add((target, GatewayToNodeMessage.Parser.ParseFrom(message.ToByteArray())));
+            return Task.FromResult(true);
+        }
         public Task<IAsyncDisposable> SubscribeConnectionAsync(ConnectionId id, Func<GatewayToNodeMessage, CancellationToken, Task> receive, CancellationToken ct)
             => throw new NotSupportedException();
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    [Fact]
+    public Task ServicePublisherWireRechecksTheRemoteReplyBeforePublishingIt()
+    {
+        var id = SessionId.New();
+        return WithLocalProfileActivationAsync(async (db, services, clock, key, profile, withdraw) =>
+        {
+            var opened = await OpenPublisherAttemptAsync(services, clock, key, profile, id);
+            var s = opened.Session;
+            var bus = new PublisherBus();
+            // Deliberately no consumer stream on the publisher's gateway.
+            await using var peer = PublisherRoutes(opened, bus);
+            var publisher = new PublisherWire();
+            var epoch = await peer.RegisterStreamAsync(s.PublisherNodeId, new PublisherWriter(publisher),
+                default, Provisioned(opened));
+            var first = await AdmitPublisherLeaseInputAsync(peer, opened, publisher, epoch, 1);
+            var output = PublisherLeaseOutput(first, 1);
+            var expected = output.Frame.Clone();
+            Assert.True(await peer.ForwardMemberOutputAsync(s.PublisherNodeId, epoch, output, default));
+            var sent = Assert.Single(bus.Outputs);
+            Assert.Equal(s.AgentConnectionId, sent.Target);
+            Assert.Equal(expected, sent.Message.Frame);
+            Assert.Null(bus.Envelope);
+
+            var next = PublisherLeaseOutput(first, 2);
+            await withdraw();
+            Assert.True(await db.Sessions.AnyAsync(row => row.Id == id.Value && row.Status == SessionStatus.Active));
+            Assert.True(await opened.ReceiverGrain.IsMemberPublisherAsync(s.AgentConnectionId, s.PublisherNodeId));
+            Assert.False(await peer.ForwardMemberOutputAsync(s.PublisherNodeId, epoch, next, default));
+            Assert.Equal(sent, Assert.Single(bus.Outputs));
+            Assert.Null(bus.Envelope);
+            publisher.Empty();
+            await opened.CloseAsync();
+        }, id);
     }
 
     [Fact]

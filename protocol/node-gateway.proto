@@ -31,6 +31,8 @@ message NodeToGatewayMessage {
     E2eKeyConfirm e2e_key_confirm = 15;
     // A publisher answers one offer on its authenticated stream.
     MemberDispatchCheck member_dispatch_check = 18;
+    MemberLeaseCheck member_lease_check = 19;
+    MemberOutput member_output = 20;
   }
 
   // Номера 9, 10, 11, 16, 17 занимала агент-платформа (publish/unpublish/sync inference
@@ -61,6 +63,7 @@ message GatewayToNodeMessage {
     MemberForward member_forward = 17;
     MemberDispatchOffer member_dispatch_offer = 18;
     MemberDispatchDecision member_dispatch_decision = 19;
+    MemberLeaseDecision member_lease_decision = 20;
   }
 
   // Номера 10, 11, 12 занимала агент-платформа (publish_inference_point_ack,
@@ -96,6 +99,29 @@ message MemberDispatchDecision {
   string challenge = 2;
   bool allowed = 3;
   bytes payload = 4;
+}
+
+// Only the first allowed offer establishes a lease. Its offer_id identifies
+// the installation for the rest of this session on this exact stream.
+// A renewal cannot authorize another input or start a process.
+message MemberLeaseCheck {
+  string session_id = 1;
+  string lease_id = 2;
+  string challenge = 3;
+  // One-based renewal counter. Independent of both frame directions.
+  uint64 sequence_number = 4;
+}
+
+message MemberLeaseDecision {
+  MemberLeaseCheck check = 1;
+  bool allowed = 2;
+}
+
+// Kept distinct from Frame so an older gateway cannot route member output
+// as an ordinary publisher response.
+message MemberOutput {
+  string lease_id = 1;
+  RelayFrame frame = 2;
 }
 
 message NodeHello {

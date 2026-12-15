@@ -160,6 +160,12 @@ public sealed class SessionGrain(IMetadataRepository repository, ILogger<Session
     public Task<bool?> IsMemberPublisherAsync(ConnectionId connection, NodeId publisher) =>
         Task.FromResult<bool?>(ActivePublisher(connection, publisher) ? _member : null);
 
+    // A renewal or an output may only refer to an existing admission. It
+    // cannot create a claim or consume a sequence on the input side.
+    public Task<bool> HasPublisherClaimAsync(ConnectionId connection, NodeId publisher, Guid epoch) =>
+        Task.FromResult(_member && ActivePublisher(connection, publisher) &&
+            epoch != Guid.Empty && epoch == _publisherEpoch && _publisherSequence > 0);
+
     // Consume once, including when the reply is lost. A new activation
     // terminates the previous session in OnActivateAsync before serving it.
     // This orders deliveries but does not replace a fresh authority check.
