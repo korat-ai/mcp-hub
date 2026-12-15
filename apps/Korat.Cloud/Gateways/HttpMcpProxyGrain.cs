@@ -169,16 +169,12 @@ public sealed class HttpMcpProxyGrain(
 
     public Task DispatchFrameAsync(byte[] frameBytes, ConnectionId consumerConnectionId, SessionId consumerSessionId, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         // Crux Finding 13: keep this activation alive past the idle-GC window while this
         // consumer's worker task is in flight, then return immediately.
         DelayDeactivation(ActivationKeepAlive);
 
-        // Finding 16, M6: get-or-start this consumer's FIFO worker, then synchronously enqueue.
-        // Orleans processes THIS grain's calls one at a time, so the enqueue order below always
-        // matches the order frames actually arrived at the grain — ordering is preserved even
-        // though this method itself returns before the frame is processed.
-        var consumer = _consumers.GetOrAdd(consumerSessionId.Value,
-            _ => StartConsumer(consumerSessionId, consumerConnectionId));
+        EnqueueFrame(frameBytes, consumerConnectionId, consumerSessionId);
         _consumerKeepAliveTimer ??= this.RegisterGrainTimer(
             static (grain, _) => grain.MaintainConsumerLifetimeAsync(), this,
             new GrainTimerCreationOptions
@@ -187,11 +183,20 @@ public sealed class HttpMcpProxyGrain(
                 Period = TimeSpan.FromSeconds(30),
                 KeepAlive = true
             });
+        return Task.CompletedTask;
+    }
+
+    internal void EnqueueFrame(byte[] frameBytes, ConnectionId consumerConnectionId, SessionId consumerSessionId)
+    {
+        // This runs on the grain turn, so the FIFO enqueue order is the frame arrival order.
+        var consumer = _consumers.GetOrAdd(consumerSessionId.Value,
+            _ => StartConsumer(consumerSessionId, consumerConnectionId));
+        // A warm worker's check uses its original connection. Do not let another connection
+        // borrow that worker or stop the legitimate consumer.
+        if (consumer.ConnectionId != consumerConnectionId) return;
         if (!consumer.Inbox.Writer.TryWrite(frameBytes))
             logger.LogWarning("HttpMcpProxyGrain: consumer inbox closed, frame dropped serverId={ServerId} session={SessionId}",
                 this.GetPrimaryKeyString(), consumerSessionId.Value);
-
-        return Task.CompletedTask;
     }
 
     private Task MaintainConsumerLifetimeAsync()
@@ -212,14 +217,20 @@ public sealed class HttpMcpProxyGrain(
 
     private ConsumerUpstream StartConsumer(SessionId consumerSessionId, ConnectionId consumerConnectionId)
     {
+        var server = _server;
+        var target = server is null ? null : HttpDispatchTarget.Capture(server);
+        var authority = repository as IHttpDispatchAuthority;
         ConsumerUpstream? consumer = null;
         consumer = new ConsumerUpstream(
-            new HttpMcpClient(httpClientFactory.CreateClient("mcp-http-cloud"), _server?.RemoteUrl ?? string.Empty,
+            new HttpMcpClient(httpClientFactory.CreateClient("mcp-http-cloud"), server?.RemoteUrl ?? string.Empty,
                 async (notification, ct) =>
                 {
                     ct.ThrowIfCancellationRequested();
                     await PushResponseWithGrainOwnedCapAsync(consumerSessionId, consumer!, notification.ToUtf8Bytes());
-                }),
+                },
+                ct => authority is not null && target is not null
+                    ? authority.CheckHttpDispatchAsync(consumerSessionId, consumerConnectionId, target, ct)
+                    : Task.FromResult<Func<bool>?>(null)),
             consumerConnectionId, consumerSessionId);
         // Detached — runs independently of this grain's Orleans turn (Crux Finding 13); NOT
         // awaited here. Exactly one such task exists per consumer session for its whole lifetime.
@@ -332,16 +343,18 @@ public sealed class HttpMcpProxyGrain(
                         && McpServerAuthModes.IsOAuth(_server.AuthMode) && !refreshed)
                     {
                         refreshed = true;
-                        if (!await RefreshOAuthTokenSingleFlightAsync(observedToken, ct)) break;
+                        if (!await RefreshOAuthTokenSingleFlightAsync(consumer, observedToken, ct)) break;
                     }
                     catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-                    catch (Exception)
+                    catch (Exception ex) when (ex is not HttpMcpDispatchDeniedException)
                     {
                         // Bounded retry only, without logging possibly secret-bearing exceptions.
                     }
                 }
             }
         }
+        // An authority denial ends the reader even when it came from the reactive refresh.
+        catch (HttpMcpDispatchDeniedException) { return; }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
         finally { if (acquired) _notificationStreams.Release(); }
 
@@ -488,7 +501,7 @@ public sealed class HttpMcpProxyGrain(
             if (McpServerAuthModes.IsOAuth(_server.AuthMode) && doc is not null
                 && doc.AccessExpiry <= DateTimeOffset.UtcNow.AddSeconds(30))
             {
-                var refreshed = await RefreshOAuthTokenSingleFlightAsync(doc, cts.Token);
+                var refreshed = await RefreshOAuthTokenSingleFlightAsync(consumer, doc, cts.Token);
                 if (!refreshed && doc.AccessExpiry <= DateTimeOffset.UtcNow)
                     return isNotification ? null : HttpMcpMessage.Error(incoming.Id, -32000, "Server configuration error.").ToUtf8Bytes();
             }
@@ -516,12 +529,17 @@ public sealed class HttpMcpProxyGrain(
                 if (incoming.Method == "notifications/initialized")
                     consumer.PastInitializedBarrier = true;
 
-                // A failed initialized POST must not permanently disable the notification
-                // reader. Its bounded GET attempts either work or visibly close the session.
+                // After an authorized initialized POST, an upstream failure still allows GET.
+                var startNotifications = incoming.Method == "notifications/initialized" && consumer.Initialized;
                 try { await consumer.Client.SendNotificationAsync(incoming, InjectAuth, cts.Token); }
+                catch (HttpMcpDispatchDeniedException)
+                {
+                    startNotifications = false;
+                    throw;
+                }
                 finally
                 {
-                    if (incoming.Method == "notifications/initialized" && consumer.Initialized)
+                    if (startNotifications && !cts.IsCancellationRequested)
                         StartNotifications(consumer, InjectAuth);
                 }
                 return null;
@@ -582,12 +600,16 @@ public sealed class HttpMcpProxyGrain(
                 }
                 catch (HttpMcpUnauthorizedException) when (McpServerAuthModes.IsOAuth(_server.AuthMode))
                 {
-                    var refreshed = await RefreshOAuthTokenSingleFlightAsync(observed, retryCt);
+                    var refreshed = await RefreshOAuthTokenSingleFlightAsync(consumer, observed, retryCt);
                     if (!refreshed)
                         throw;
                     return await send(); // retry ONCE with the refreshed token (InjectAuth re-reads _oauthToken)
                 }
             }
+        }
+        catch (HttpMcpDispatchDeniedException)
+        {
+            return isNotification ? null : HttpMcpMessage.Error(incoming.Id, -32000, "MCP server is not available.").ToUtf8Bytes();
         }
         catch (HttpMcpUnauthorizedException)
         {
@@ -657,13 +679,17 @@ public sealed class HttpMcpProxyGrain(
     /// `ReferenceEquals(_refreshTask, t)` check inside it additionally guards against clearing a
     /// LATER task that has since replaced this one.
     /// </summary>
-    private Task<bool> RefreshOAuthTokenSingleFlightAsync(McpOAuthTokenDocument? observed, CancellationToken ct)
+    private async Task<bool> RefreshOAuthTokenSingleFlightAsync(ConsumerUpstream consumer,
+        McpOAuthTokenDocument? observed, CancellationToken ct)
     {
+        // Refresh can itself contact an authorization server, before or after an MCP send.
+        var permission = await consumer.Client.ReadDispatchPermissionAsync(ct);
         Task<bool> shared;
         lock (_refreshLock)
         {
+            HttpMcpClient.DemandDispatchPermission(permission, ct);
             if (!ReferenceEquals(_oauthToken, observed))
-                return Task.FromResult(true); // already refreshed since this caller read the token — no second rotation.
+                return true; // already refreshed since this caller read the token — no second rotation.
             if (_refreshTask is null)
             {
                 var task = DoRefreshOAuthTokenAsync();
@@ -679,7 +705,7 @@ public sealed class HttpMcpProxyGrain(
             }
             shared = _refreshTask;
         }
-        return shared.WaitAsync(ct);
+        return await shared.WaitAsync(ct);
     }
 
     /// <summary>

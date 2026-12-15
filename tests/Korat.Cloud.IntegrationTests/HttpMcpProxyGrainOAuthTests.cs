@@ -725,8 +725,9 @@ public sealed class HttpMcpProxyGrainOAuthTests(KoratIntegrationFixture fixture)
         var connectionId = ConnectionId.New();
         var sessionId = SessionId.New();
         var writer = new FakeAgentStreamWriter();
+        var node = await fixture.OpenHttpProxySessionAsync(server, sessionId, connectionId);
         await routingTable.RegisterAgentStreamAsync(connectionId, writer, default);
-        routingTable.OpenSession(sessionId, NodeId.New(), new NodeId(string.Empty), server.Id, server.SpaceId,
+        routingTable.OpenSession(sessionId, node, new NodeId(string.Empty), server.Id, server.SpaceId,
             connectionId, payloadPolicy: null, isHttpCloud: true);
         return (sessionId, connectionId, writer);
     }

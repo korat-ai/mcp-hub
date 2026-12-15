@@ -23,7 +23,14 @@ public sealed class HttpMcpClient(HttpClient httpClient, string remoteUrl,
     private readonly object _lifetimeLock = new();
     private bool _disposed;
     private int _getStarted;
+    private readonly Func<CancellationToken, Task<Func<bool>?>>? _checkDispatch;
     public bool SupportsNotifications { get; private set; }
+
+    internal HttpMcpClient(HttpClient httpClient, string remoteUrl,
+        Func<HttpMcpMessage, CancellationToken, Task>? onNotification,
+        Func<CancellationToken, Task<Func<bool>?>> checkDispatch)
+        : this(httpClient, remoteUrl, onNotification)
+        => _checkDispatch = checkDispatch;
 
     public async Task<HttpMcpMessage> InitializeAsync(HttpMcpMessage request,
         Action<HttpRequestMessage>? injectAuth, long maxResponseBytes, CancellationToken ct)
@@ -142,8 +149,40 @@ public sealed class HttpMcpClient(HttpClient httpClient, string remoteUrl,
 
     private async Task<HttpResponseMessage> SendHttpAsync(HttpRequestMessage request, CancellationToken ct)
     {
+        var permission = await ReadDispatchPermissionAsync(ct);
+        DemandDispatchPermission(permission, ct);
         try { return await httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct); }
         catch (HttpRequestException) { throw new HttpMcpUpstreamException("Failed to reach the remote MCP server."); }
+    }
+
+    internal async Task<Func<bool>?> ReadDispatchPermissionAsync(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (_checkDispatch is null) return static () => true;
+
+        Func<bool>? permission;
+        try { permission = await _checkDispatch(ct); }
+        catch (Exception)
+        {
+            ct.ThrowIfCancellationRequested();
+            throw new HttpMcpDispatchDeniedException();
+        }
+        ct.ThrowIfCancellationRequested();
+        return permission;
+    }
+
+    internal static void DemandDispatchPermission(Func<bool>? permission, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        bool allowed;
+        try { allowed = permission?.Invoke() == true; }
+        catch (Exception)
+        {
+            ct.ThrowIfCancellationRequested();
+            throw new HttpMcpDispatchDeniedException();
+        }
+        ct.ThrowIfCancellationRequested();
+        if (!allowed) throw new HttpMcpDispatchDeniedException();
     }
 
     private static void EnsureSuccess(HttpResponseMessage response)
@@ -324,3 +363,5 @@ public class HttpMcpUpstreamException(string message) : Exception(message);
 
 /// <summary>Allows the proxy's OAuth path to refresh and retry once.</summary>
 public sealed class HttpMcpUnauthorizedException(string message) : HttpMcpUpstreamException(message);
+
+internal sealed class HttpMcpDispatchDeniedException() : Exception("MCP dispatch is not authorized.");

@@ -108,9 +108,9 @@ employee receipts.
 
 A receipt records a local decision only. The runner still has to consume
 the attempt list and obtain durable evidence for each receiver. A process
-can stop after commit before the caller sends close. A delayed HTTP request
-or a frame already on its way to a local publisher still needs an independent
-check at execution. A sealed row, an empty registry, a transport cancellation
+can stop after commit before the caller sends close. A frame already on its
+way to a local publisher still needs an independent check at execution.
+The HTTP boundary is described below. A sealed row, an empty registry, a transport cancellation
 and a lost response are all insufficient to set `InvalidationCompletedAt`.
 Test peer shutdown or enforced expiry across real failover before enabling
 this path. Keep the existing owner path independent.
@@ -122,3 +122,64 @@ and [close races](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.S
 hold actual database writes. [Lifecycle tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ServiceSessionLifecycle.cs)
 exercise the route sweep, cold activation, owner retries and a local
 publisher identity. These do not run an Orleans cluster or contact a publisher.
+
+## Check access when the HTTP proxy sends a request
+
+The [proxy](../../apps/Korat.Cloud/Gateways/HttpMcpProxyGrain.cs) processes a
+queue for each session outside the Orleans turn. Access can expire while a
+frame waits behind another request or for an egress slot. The worker rejects
+frames from a different connection. The [HTTP client](../../apps/Korat.Cloud/Mcp/Http/HttpMcpClient.cs)
+checks permission for each operation immediately before `HttpClient.SendAsync`.
+
+1. The proxy captures the Space, server, definition digest and HTTP mode of
+   the destination it will use. The incoming JSON-RPC payload supplies no
+   identity or grant. A current approval for a different URL cannot authorize
+   a cached destination.
+2. For every consumer, [the repository](../../src/Korat.Persistence/EfMetadataRepository.HttpDispatch.cs)
+   matches the stored active session and connection to an active grant for the
+   same consumer, Space, server and captured definition. It also checks the
+   current published server definition. The old destination and grant can
+   still match each other after the server changes. Owner and ordinary node
+   sessions use this path independently of employee authorization.
+   A reserved session ID **or** a grant with an employee activation requires
+   the employee path. That path requires **both** forms of evidence, so an old
+   employee session missing a reservation fails closed.
+3. For employees, reuse the [session policy](../../apps/Korat.Cloud/Web/Spaces/OrganizationPublications.SessionWrite.cs)
+   in the same repeatable-read PostgreSQL snapshot. Validate the synthetic
+   connection, original grant, activation version and stamp, execution binding,
+   publisher and reviewed definition against current membership, publication,
+   authorization and deadlines. Only reviewed anonymous HTTP is eligible.
+4. After that snapshot, a fresh statement confirms the active session,
+   unsealed receiver receipt, original grant and activation, and the server's
+   publication revision. This catches a concurrent close, withdrawal or
+   destination change reflected by those rows. A later approval cannot revive
+   the original connection. No database lock spans network I/O.
+5. Check cancellation on both sides of the lookup and the returned deadline
+   at the send site. Missing evidence, uncertainty and errors deny dispatch.
+   Discard the result after the operation.
+
+The check covers every POST, including pass-through and fallback initialization,
+the initialized notification and later calls. It also covers each notification
+GET, reconnect and retry. The proxy checks separately before initiating or
+joining a shared OAuth refresh. A prior successful send cannot authorize a retry.
+
+### Evidence and limits
+
+[Queue tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ServiceHttpQueue.cs)
+hold a synthetic HTTP request during initialization or a call, queue the next
+one and withdraw access. They count outbound operations, verify the owner can
+continue and exercise a new approval alongside the denied original session.
+[PostgreSQL tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ServiceHttpDispatch.cs)
+change the destination or withdraw during a successful policy read.
+[Client tests](../../tests/Korat.Auth.Tests/HttpDispatchTests.cs) cover retries,
+expiring permission, cancellation and failed checks with a recording handler.
+
+Withdrawal can still race a send after the last relevant database read. The
+fresh statement rechecks specific rows and cannot repeat the entire policy
+atomically with the remote request. Connection-pool waits and packets already
+handed to the transport are outside this check. [Cancellation is cooperative](https://learn.microsoft.com/dotnet/orleans/grains/cancellation-tokens#behavioral-notes-and-limitations).
+An open SSE stream needs separate delivery checks and termination or enforced
+expiry. A denied retry cannot establish remote shutdown or complete invalidation.
+Local publisher startup, cross-host recovery, durable close evidence and real
+client verification remain separate acceptance work. Employee ingress stays
+disabled.
