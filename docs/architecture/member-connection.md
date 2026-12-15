@@ -679,9 +679,17 @@ Repeat with dynamic registration enabled and disabled across the scenarios.
 A header-only GET stops before a backend session. After admission, the handler
 rejects a missing session or an unsupported response format. Verify both
 responses, the mapped route and its limiter. A refusal must remain unchanged
-when the response format changes. No cluster calls or relay sessions are allowed.
-This establishes the web gate only. It leaves live startup, service discovery,
-read delivery, receiver shutdown and desktop client acceptance open.
+when the response format changes. These GET cases allow no cluster calls
+or relay sessions.
+
+The [delayed read test](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.OwnerRecoveryRead.cs)
+also exercises the registered POST route in both owner URL modes. It uses
+an in-process cluster double, a synthetic instruction and local receivers.
+After a successful read, the test holds a second result while the owner
+removes the employee. The employee receives an empty 404 even after the
+result becomes available. The owner and a colleague can still read.
+This leaves live startup, distributed delivery, remote shutdown and
+desktop client acceptance open.
 
 Run the focused cases with `dotnet test tests/Korat.Auth.Tests --filter FullyQualifiedName~RegisteredEntry`
 using the test suite's isolated PostgreSQL setup.
@@ -763,12 +771,37 @@ same transaction as the activation change. The immutable request identifies
 its organization. A schedule orders organizations by due time and ID.
 Within one organization an index orders activations by due time and ID.
 
+Closing an accepted Space assignment has a second scheduling path. The
+existing credential immediately loses its recipient path. The original
+grant and activation survive until their ordinary retirement. The current
+approval captures one recipient assignment. A second publication, another
+Space or a new invitation for the same account has its own identity.
+
+The [owner action](../../src/Korat.Persistence/EfOrganizationSharing.cs)
+stores the closure, action receipt and [pending work](../../src/Korat.Persistence/RecipientAssignmentInvalidation.cs)
+in one serializable transaction. The effective closure time is at least
+the acceptance time and the latest outstanding issuance on that assignment.
+This preserves the ordering required for replacement when host clocks differ.
+The action record retains the observed clock time. The writer locks approved
+requests in ID order, including approvals without an activation. Concurrent
+confirmation updates the request row, forcing an older snapshot to retry.
+It then verifies all outstanding activations, schedules the organization
+and inserts one work item per original activation. A missing or inconsistent
+item aborts the change. A duplicate operation returns the original receipt.
+Existing claims and scan positions survive replay and later retirement.
+
+The session and opening readers each verify the original identity in
+their own database snapshot. A closed, accepted invitation must still
+match its binding, employee login and generation, publication, request,
+activation, consumer and grant. This evidence authorizes cleanup only.
+Missing or conflicting evidence leaves the work pending.
+
 1. Claim one due organization with [row locking and SKIP LOCKED](https://www.postgresql.org/docs/16/sql-select.html#SQL-FOR-UPDATE-SHARE).
    Give one activation a fresh claim ID and move its due time to the
    claim expiry. Recompute the organization's next turn with a floor of
    current database time. Commit before asking a session to shut down.
 2. The [runner](../../apps/Korat.Cloud/Mcp/Space/MemberInvalidationRunner.cs)
-   rereads the revoked activation, grant, employee, owner, client, Space,
+   rereads the revoked pair or closed assignment, employee, owner, client, Space,
    organization and service. The queue grants no authority. Each turn
    processes one [page](../../apps/Korat.Cloud/Mcp/Space/MemberSessionInvalidation.cs)
    of up to 64 registry entries, persisted sessions or opening attempts.
@@ -804,7 +837,9 @@ Neither a locally terminal row nor
 successful conditional teardown proves remote disposal. The runner never
 writes `InvalidationCompletedAt`. A future completion transaction must
 remove the associated progress, update or retire the organization schedule
-and preserve the historical activation. Otherwise the runner would keep
+and preserve the historical activation. The current completion constraint
+requires a revoked activation, including for work scheduled earlier by
+assignment closure. Otherwise the runner would keep
 retrying a target that is already complete.
 
 ### Resume pending work after a restart

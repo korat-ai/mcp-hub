@@ -106,15 +106,20 @@ internal sealed class MemberOpeningRecovery(IDbContextFactory<KoratDbContext> da
     internal static async Task<OriginalTarget?> ReadTargetAsync(KoratDbContext db, Guid organizationId,
         Guid activationId, string grantId, CancellationToken ct)
     {
+        // Re-read the exact original assignment even after a session scan.
+        // A new invitation for the same person cannot stand in for it.
+        var closed = db.ClosedRecipientActivations().Where(id => id == activationId);
         var target = await (from a in db.Set<MemberActivation>()
                             join r in db.Set<MemberServiceRequest>() on a.RequestId equals r.Id
                             join g in db.Grants on a.GrantId equals g.Id
                             join p in db.Set<OrganizationPublication>() on r.PublicationId equals p.Id
                             where a.Id == activationId && a.GrantId == grantId && r.OrganizationId == organizationId &&
-                                a.RevokedAt != null && a.InvalidationCompletedAt == null &&
+                                a.InvalidationCompletedAt == null &&
                                 a.AccountId == r.EmployeeId && a.AssignmentId == r.AssignmentId &&
                                 a.MemberGeneration == r.MemberGeneration && a.ExpiresAt == r.ExpiresAt &&
-                                g.MemberActivationId == a.Id && g.Status == GrantStatus.Revoked && g.RevokedAt != null &&
+                                g.MemberActivationId == a.Id &&
+                                ((a.RevokedAt != null && g.Status == GrantStatus.Revoked && g.RevokedAt != null) ||
+                                    closed.Contains(a.Id)) &&
                                 g.SpaceId == r.SpaceId && g.McpServerId == r.ServerId &&
                                 g.ApprovedAt == r.DecidedAt && g.ApprovedDefinitionDigest == r.DefinitionDigest &&
                                 p.BindingId == r.BindingId && p.ServerId == r.ServerId && p.Approved == true &&

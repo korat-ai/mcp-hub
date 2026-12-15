@@ -66,7 +66,7 @@ public sealed partial class EfOrganizationSharing
         if (!invitation.IsOpen(now)) throw new SharingRejected(Conflict);
         if (accept is null)
         {
-            invitation.ClosedAt = now;
+            invitation.ClosedAt = await RecipientAssignmentInvalidation.ClosureTimeAsync(db, invitation, now, ct);
             return (binding, invitation);
         }
         if (invitation.AcceptedAt is not null) throw new SharingRejected(Conflict);

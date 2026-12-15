@@ -202,6 +202,21 @@ and leave unrelated objects intact. A compatible completed index can be
 reused. Check every pending revoked activation has a progress row in the
 organization of its original request.
 
+Owner closure of an accepted assignment now schedules cleanup in the
+application transaction, even before a grant retires. This uses the same
+tables and requires no further migration. Retire older writers before
+relying on this behavior. In any environment that previously enabled
+employee issuance, separately check historical closed assignments for
+outstanding activations without progress. Reconcile these before enabling
+delivery. Neither the revocation backfill nor retrying a recorded owner
+action adds those missing items.
+
+On an isolated migrated database, run
+`dotnet test tests/Korat.Auth.Tests --filter 'FullyQualifiedName~OwnerAssignmentClose|FullyQualifiedName~RegisteredEntry'`.
+Verify rollback, replay, concurrent confirmation, clock skew, replacement,
+restart without sessions and delayed reads. These checks use synthetic
+hosts and cannot certify remote shutdown or a production rollout.
+
 Run the [isolated recovery checks](../architecture/member-connection.md#selective-invalidation)
 on disposable PostgreSQL with migrations applied. A schema created without
 the migration would omit the trigger. Require zero failed **and zero

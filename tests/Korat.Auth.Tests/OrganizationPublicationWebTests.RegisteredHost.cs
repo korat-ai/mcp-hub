@@ -33,7 +33,7 @@ public sealed partial class OrganizationPublicationWebTests
     // The hosts differ only in the employee registration, with the same temporary
     // certificate, browser protection, issuer, clock, registered client and database.
     private static Task WithRegisteredEntryAsync(Func<WebApplication, WebApplication, WebApplication, ReviewClock, Task> run,
-        bool dcr = true) =>
+        bool dcr = true, IClusterClient? readerCluster = null) =>
         WithFreshDatabaseAsync(async connection =>
         {
             using var rsa = RSA.Create(2048);
@@ -41,7 +41,7 @@ public sealed partial class OrganizationPublicationWebTests
             using var cert = EntryCertificate(rsa, clock.Now);
             var keys = new EphemeralDataProtectionProvider();
 
-            async Task<WebApplication> StartHostAsync(bool enable)
+            async Task<WebApplication> StartHostAsync(bool enable, IClusterClient? cluster = null)
             {
                 var builder = EntryBuilder();
                 builder.Configuration["Korat:Cloud:SpaceMcpDcr:Enabled"] = dcr.ToString();
@@ -52,7 +52,7 @@ public sealed partial class OrganizationPublicationWebTests
                 services.AddDbContextFactory<KoratDbContext>(o => o.UseNpgsql(connection));
                 services.AddHttpContextAccessor();
                 services.AddSingleton<IAuditLog, AuditLogger>();
-                services.AddSingleton(DispatchProxy.Create<IClusterClient, EntryClusterBoundary>());
+                services.AddSingleton(cluster ?? DispatchProxy.Create<IClusterClient, EntryClusterBoundary>());
                 SpaceMcpTelemetry.AddCloudTelemetry(services, builder.Configuration);
                 var entry = enable
                     ? SpaceWebEntry.Register(builder, useInMemoryStore: false, cert, enableMemberEntry: true)
@@ -82,12 +82,16 @@ public sealed partial class OrganizationPublicationWebTests
             }
 
             await using var writer = await StartHostAsync(true);
-            await using var reader = await StartHostAsync(true);
+            await using var reader = await StartHostAsync(true, readerCluster);
             await using var closed = await StartHostAsync(false);
             await run(writer, reader, closed, clock);
-            foreach (var host in new[] { writer, reader, closed })
-                Assert.Equal(0, ((EntryClusterBoundary)host.Services.GetRequiredService<IClusterClient>()).Calls);
+            AssertNoClusterCalls(writer);
+            AssertNoClusterCalls(closed);
+            if (readerCluster is null) AssertNoClusterCalls(reader);
         });
+
+    private static void AssertNoClusterCalls(WebApplication host) =>
+        Assert.Equal(0, ((EntryClusterBoundary)host.Services.GetRequiredService<IClusterClient>()).Calls);
 
     private static X509Certificate2 EntryCertificate(RSA rsa, DateTimeOffset now) =>
         new CertificateRequest("CN=hub.example.test", rsa, HashAlgorithmName.SHA256,

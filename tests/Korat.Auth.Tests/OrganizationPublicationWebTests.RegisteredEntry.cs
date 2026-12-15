@@ -136,6 +136,24 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Equal(binding.Key, current.Key);
             await AssertEntryStatusAsync(reader, rotated.Access, BadRequest);
             var original = await ReadLiveRenewalInputAsync(reader, rotated.Access!, TokenTypeIdentifiers.AccessToken, employee.Id);
+            var originalRefresh = await ReadLiveRenewalInputAsync(reader, rotated.Refresh!,
+                TokenTypeIdentifiers.RefreshToken, employee.Id);
+            Assert.False(await db.Set<MemberInvalidationProgress>().AnyAsync());
+            Assert.False(await db.Set<MemberInvalidationSchedule>().AnyAsync());
+            var originalRequest = await db.Set<MemberServiceRequest>().AsNoTracking().SingleAsync(r => r.Id == approval.Id);
+            Assert.Equal(employeeAssignment, originalRequest.AssignmentId);
+            using var recoveryDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+            var recoveryToken = recoveryDeadline.Token;
+            var schedulerClock = new IdleNotificationClock(DateTimeOffset.UnixEpoch);
+            using (var idleRecovery = RegisteredRecoveryHost(reader, schedulerClock,
+                _ => throw new InvalidOperationException("Nothing has been revoked.")))
+            {
+                using var observations = new RecoveryMeasurements();
+                await idleRecovery.StartAsync(recoveryToken);
+                await AdvanceRecoveryAsync(schedulerClock, RecoveryPoll, RecoveryPoll, recoveryToken);
+                observations.AssertOutcomes("idle");
+                await idleRecovery.StopAsync(recoveryToken);
+            }
             if (ownerRevokes)
             {
                 // Closing the assignment removes admission even while OAuth records
@@ -145,6 +163,9 @@ public sealed partial class OrganizationPublicationWebTests
                 Assert.Empty((await ReadServicesAsync(employee)).Catalog);
                 Assert.Equal(original, await ReadLiveRenewalInputAsync(reader, rotated.Access!,
                     TokenTypeIdentifiers.AccessToken, employee.Id));
+                Assert.Equal(originalRefresh, await ReadLiveRenewalInputAsync(reader, rotated.Refresh!,
+                    TokenTypeIdentifiers.RefreshToken, employee.Id));
+                await AssertRenewalGrantStatusAsync(reader, binding.Key.ActivationId, GrantStatus.Active);
                 await AssertEntryStatusAsync(reader, memberTokens.Access, NotFound);
                 await AssertEntryStatusAsync(writer, rotated.Access, NotFound);
             }
@@ -157,6 +178,27 @@ public sealed partial class OrganizationPublicationWebTests
                 await AssertEntryStatusAsync(reader, memberTokens.Access, Unauthorized);
                 await AssertEntryStatusAsync(writer, rotated.Access, Unauthorized);
             }
+            await using (var committed = Database(reader))
+            {
+                var work = await committed.Set<MemberInvalidationProgress>().AsNoTracking().SingleAsync();
+                Assert.Equal((binding.Key.ActivationId, originalRequest.OrganizationId), (work.ActivationId, work.OrganizationId));
+                Assert.Null(work.ClaimId);
+                var schedule = await committed.Set<MemberInvalidationSchedule>().AsNoTracking().SingleAsync();
+                Assert.Equal(work.OrganizationId, schedule.OrganizationId);
+                Assert.True(schedule.DueAt <= work.DueAt);
+                var persistedRequest = await committed.Set<MemberServiceRequest>().AsNoTracking().SingleAsync(r => r.Id == approval.Id);
+                var activation = await committed.Set<MemberActivation>().AsNoTracking().SingleAsync(a => a.Id == work.ActivationId);
+                Assert.Equal((approval.Id, employeeAssignment, employee.Id),
+                    (activation.RequestId, activation.AssignmentId, activation.AccountId));
+                Assert.Equal(binding.Approval.Grant.Value, activation.GrantId);
+                Assert.Equal(binding.Key.AuthorizationId, activation.AuthorizationId);
+                Assert.Equal(ownerRevokes, activation.RevokedAt is null);
+                Assert.Null(activation.InvalidationCompletedAt);
+                if (ownerRevokes)
+                    Assert.Equal((originalRequest.Status, originalRequest.Version), (persistedRequest.Status, persistedRequest.Version));
+            }
+            await AssertRestartedRegisteredRecoveryAsync(reader, binding, originalRequest.OrganizationId,
+                schedulerClock, recoveryToken);
             var personal = await employee.Client.GetFromJsonAsync<SharingOverview>(Sharing);
             Assert.NotNull(personal);
             Assert.Equal(employee.Id, personal.AccountId);

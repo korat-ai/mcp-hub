@@ -82,12 +82,17 @@ internal sealed class MemberSessionInvalidation(
         // The queue selects work, never authority. Read the immutable grant,
         // employee and organization association anew on every turn.
         await using var db = await databases.CreateDbContextAsync(ct);
+        // Losing the accepted assignment stops this path before a replacement
+        // retires the original grant. Corroborate it in the same SQL snapshot.
+        var closed = db.ClosedRecipientActivations().Where(id => id == item.ActivationId);
         var saved = await (from a in db.Set<MemberActivation>().AsNoTracking()
                            join r in db.Set<MemberServiceRequest>() on a.RequestId equals r.Id
                            join g in db.Grants on a.GrantId equals g.Id
-                           where a.Id == item.ActivationId && a.RevokedAt != null && a.InvalidationCompletedAt == null &&
+                           where a.Id == item.ActivationId && a.InvalidationCompletedAt == null &&
                                r.OrganizationId == item.OrganizationId && a.AccountId == r.EmployeeId &&
-                               g.MemberActivationId == a.Id && g.Status == GrantStatus.Revoked && g.RevokedAt != null &&
+                               g.MemberActivationId == a.Id &&
+                               ((a.RevokedAt != null && g.Status == GrantStatus.Revoked && g.RevokedAt != null) ||
+                                   closed.Contains(a.Id)) &&
                                g.SpaceId == r.SpaceId && g.McpServerId == r.ServerId
                            select new { Activation = a, Request = r, g.ConsumerId, g.ApprovedByUserId })
             .SingleOrDefaultAsync(ct);

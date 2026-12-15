@@ -59,6 +59,8 @@ public sealed partial class EfOrganizationSharing(IDbContextFactory<KoratDbConte
                     RecordedAt = clock.GetUtcNow()
                 });
                 await db.SaveChangesAsync(ct);
+                if (operation is RevokeInvitation && invitation is { AcceptedAt: not null })
+                    await RecipientAssignmentInvalidation.EnqueueAsync(db, binding, invitation, ct);
                 await ValidateCallerAsync(db, caller, false, ct);
                 await tx.CommitAsync(ct);
                 return new(action, binding.SpaceId, binding.Id, invitation?.Id, false);
