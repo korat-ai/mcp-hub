@@ -148,11 +148,19 @@ public sealed class OrganizationSharingWebTests
         Assert.Equal(0, await db.AgentClients.CountAsync());
         Assert.Equal(3, await db.SpaceMembers.CountAsync());
         Assert.Equal(3, await db.Spaces.CountAsync());
-        await Assert.ThrowsAsync<PostgresException>(() => migration.MigrateAsync(Prior));
+        var refused = await Assert.ThrowsAsync<PostgresException>(() => migration.MigrateAsync(Prior));
+        Assert.Equal("Detach shared Spaces before rolling back organization sharing", refused.MessageText);
+        // A newer migration can commit its Down before the live binding
+        // blocks removal of sharing. Restore the full schema before serving.
+        await migration.MigrateAsync();
+        Assert.Empty(await db.Database.GetPendingMigrationsAsync());
+        Assert.Equal(pending.Id, Assert.Single((await Overview(receiver)).Received).Id);
 
         var revoke = Command(manager.AccountId);
         Assert.Equal(NoContent, await Send(owner, Invite(pending.Id) + "/revoke", revoke));
         Assert.Equal(NoContent, await Send(owner, Invite(pending.Id) + "/revoke", revoke));
+        Assert.False(await db.Set<MemberInvalidationProgress>().AnyAsync());
+        Assert.False(await db.Set<MemberInvalidationSchedule>().AnyAsync());
         Assert.Equal(NoContent, await Send(receiver, Invite(pending.Id) + "/accept", accept));
         Assert.Empty((await Overview(receiver)).Received);
         Assert.Empty((await Overview(owner)).Sent);

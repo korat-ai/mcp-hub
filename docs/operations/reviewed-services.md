@@ -166,6 +166,11 @@ even revoked history. If history exists, keep compatible readers, disable
 issuance and fix forward. Restoring a snapshot requires reconciling all
 subsequent decisions and revocations before serving traffic again.
 
+Keep writers drained if a downgrade refuses to detach a live Space.
+Earlier steps in that job may already have removed tables. Restore the
+full compatible schema and verify the migration history and the original
+assignment before resuming service, even if employee entry is disabled.
+
 ## Isolated member delivery check
 
 The shipped application keeps the owner entry point. The test composition
