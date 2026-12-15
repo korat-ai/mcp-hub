@@ -3,6 +3,7 @@ using Korat.Cloud.Mcp.Space;
 using Korat.Cloud.Security.Audit;
 using Korat.Cloud.Web.Oauth;
 using Korat.Domain;
+using Korat.Domain.Auth;
 using Korat.Persistence;
 using Microsoft.EntityFrameworkCore;
 using OpenIddict.EntityFrameworkCore.Models;
@@ -68,15 +69,26 @@ internal sealed partial class OrganizationPublications
     {
         var activation = await db.Set<MemberActivation>().SingleOrDefaultAsync(a => a.RequestId == request.Id, ct);
         if (activation is null || activation.RevokedAt is not null) return;
+        if (request.EmployeeId != caller.Identity.User.Value) throw new SharingRejected(Conflict);
+        mirrors.Add(await StageRetirementAsync(db, chain, request, activation, caller.Identity.User, now, reason, ct));
+    }
+
+    private static async Task<Action> StageRetirementAsync(KoratDbContext db, ITransactionalAuditLog chain,
+        MemberServiceRequest request, MemberActivation activation, UserId? revokedBy, DateTimeOffset now,
+        string reason, CancellationToken ct)
+    {
+        // Automatic retirement requires an expired approval or assignment.
+        if (revokedBy is null && (reason != "expired" || (activation.ExpiresAt > now && activation.PathExpiresAt > now)))
+            throw new SharingRejected(Conflict);
         if (request.Status != "approved" || request.Version != activation.ApprovedVersion ||
-            request.EmployeeId != caller.Identity.User.Value || activation.AccountId != request.EmployeeId ||
+            request.Id != activation.RequestId || activation.RevokedAt != null || activation.AccountId != request.EmployeeId ||
             activation.AssignmentId != request.AssignmentId || activation.MemberGeneration != request.MemberGeneration ||
             activation.ExpiresAt != request.ExpiresAt || activation.IssuedAt > now)
             throw new SharingRejected(Conflict);
 
         var grant = await db.Grants.SingleOrDefaultAsync(g =>
             g.MemberActivationId == activation.Id && g.Id == activation.GrantId, ct);
-        var consumer = SpaceMcpConsumerIdentity.DeriveOAuth(request.ClientId, caller.Identity.User, new(request.SpaceId));
+        var consumer = SpaceMcpConsumerIdentity.DeriveOAuth(request.ClientId, new(request.EmployeeId), new(request.SpaceId));
         if (grant is null || grant.Status != GrantStatus.Active || grant.RevokedAt != null ||
             grant.SpaceId != request.SpaceId || grant.McpServerId != request.ServerId ||
             grant.ConsumerId != consumer.Value || grant.ApprovedDefinitionDigest != request.DefinitionDigest ||
@@ -86,17 +98,18 @@ internal sealed partial class OrganizationPublications
         await RetireAuthorizationAsync(db, request, activation, ct);
         grant.Status = GrantStatus.Revoked;
         grant.RevokedAt = now;
-        grant.RevokedByUserId = caller.Identity.User.ToString();
+        grant.RevokedByUserId = revokedBy?.ToString();
         activation.Version = Guid.NewGuid();
         activation.RevokedAt = now;
         activation.RevocationReason = reason;
         // This row is also the durable, activation-specific invalidation work
         // item. Do not signal a whole consumer: other services may share it.
-        mirrors.Add(await chain.StageAsync(db, new AuditEvent(
+        return await chain.StageAsync(db, new AuditEvent(
             Action: AuditActions.MemberActivationRevoked, TargetType: "member_activation",
-            TargetId: activation.Id.ToString("N"), ActorType: AuditActorTypes.User,
-            ActorId: caller.Identity.User.ToString(), AuthKind: "sso", SpaceId: request.SpaceId,
-            DetailsJson: AuditDetails.Json(new { reason, requestId = request.Id, publicationId = request.PublicationId })), ct));
+            TargetId: activation.Id.ToString("N"), SpaceId: request.SpaceId,
+            ActorType: revokedBy.HasValue ? AuditActorTypes.User : AuditActorTypes.System,
+            ActorId: revokedBy?.ToString() ?? "member-expiry", AuthKind: revokedBy.HasValue ? "sso" : AuditAuthKinds.Internal,
+            DetailsJson: AuditDetails.Json(new { reason, requestId = request.Id, publicationId = request.PublicationId })), ct);
     }
 
     private static async Task RetireAuthorizationAsync(KoratDbContext db, MemberServiceRequest request,

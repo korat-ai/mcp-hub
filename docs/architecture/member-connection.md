@@ -388,6 +388,54 @@ and implement precise session invalidation across replicas. Display spent
 approvals in the inbox and picker. A lost callback must require withdrawal
 and a new request. Never recover a missing binding from the queue.
 
+### Expire access when the employee is away
+
+Check access at each use. The earlier of the approved request deadline
+and the employee assignment deadline ends access, including at equality.
+A short access token can expire while the approval still permits renewal.
+The [background worker](../../apps/Korat.Cloud/Maintenance/MemberExpiryService.cs)
+records expired activations even when no one returns to the catalog.
+
+The worker is off by default. For an isolated PostgreSQL trial, enable
+`Organizations__MemberExpiryEnabled=true` on one silo after applying
+the existing member invalidation migration. It runs independently of the
+consent and request flags. Leave employee issuance disabled. Disable this
+setting and restart to stop further sweeps. Committed retirements and
+pending invalidation work survive that change.
+
+1. On the first tick after 30 seconds, capture the highest activation ID.
+   Each [page](../../apps/Korat.Cloud/Web/Spaces/OrganizationPublications.Expiry.cs)
+   inspects up to 64 keys in primary key order, including live and already
+   retired rows. Wait one second between pages and 30 seconds after a pass.
+   New keys behind the cursor or above the upper bound wait for another pass.
+2. For each due row, open a separate serializable transaction. Lock the
+   matching request and activation in that order. Recheck the organization,
+   original version, assignment, employee, grant, service and deadline.
+   Retry [serialization conflicts](https://www.postgresql.org/docs/16/transaction-iso.html)
+   or a deadlock up to three times. Use a three-second
+   [limit per lock wait](https://www.postgresql.org/docs/16/runtime-config-client.html#GUC-LOCK-TIMEOUT).
+   Request cancellation after eight seconds per candidate or 15 per page.
+3. Revoke the matching grant and authorization family. Keep the historical
+   request and mark the activation expired. Record a single internal event
+   as `member-expiry` with no human revoker. The existing trigger schedules
+   invalidation for this organization and activation in the same commit.
+   Send the audit mirror only after commit. A failed row rolls back and the
+   next page advances past it. Retry it on the next pass.
+
+The cursor is in memory. Restart scans from the beginning. Large histories
+and repeated restarts can delay cleanup. Before promising a tenant deadline,
+measure backlog, add indexed per-organization scheduling and rehearse its
+migration and recovery. A queued invalidation still needs independent
+confirmation that the receiver stopped. The sweep never marks it complete.
+
+The [deadline tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.Expiry.cs)
+use a finite stored assignment for the short-path case. Current publication
+approval supplies an unbounded path. [Concurrency](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ExpiryRaces.cs),
+[worker recovery](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ExpiryWorker.cs)
+and [renewal](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ExpiryRenewal.cs)
+run on synthetic data with migrated PostgreSQL. They do not establish
+production timing or end-to-end client delivery.
+
 ### Confirm an approved publication in the isolated host
 
 [Returning employees](../../apps/Korat.Cloud/Web/Oauth/MemberConsentWorkflow.Activation.cs)

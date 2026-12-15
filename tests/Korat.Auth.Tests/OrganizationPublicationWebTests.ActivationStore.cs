@@ -1,5 +1,6 @@
 using System.Data;
 using System.Security.Cryptography;
+using Korat.Cloud.Maintenance;
 using Korat.Cloud.Security.Audit;
 using Korat.Cloud.Web.Spaces;
 using Korat.Persistence;
@@ -24,11 +25,13 @@ public sealed partial class OrganizationPublicationWebTests
             await test(db, service, owner, member, consent, clock, first, second);
         }, directoryExpiry: directoryExpiry, expectNoCredentials: false, secondService: secondService);
 
-    private static ServiceProvider BuildActivationProvider(string connection, ReviewClock clock)
+    private static ServiceProvider BuildActivationProvider(string connection, TimeProvider clock,
+        IConfiguration? configuration = null)
     {
         var services = new ServiceCollection();
-        services.AddSingleton<TimeProvider>(clock);
-        services.AddSingleton<IConfiguration>(new ConfigurationBuilder().Build());
+        configuration ??= new ConfigurationBuilder().Build();
+        services.AddSingleton(clock);
+        services.AddSingleton(configuration);
         services.AddLogging();
         services.AddHttpContextAccessor();
         services.AddDbContextFactory<KoratDbContext>(options => options.UseNpgsql(connection));
@@ -36,6 +39,7 @@ public sealed partial class OrganizationPublicationWebTests
         services.AddSingleton<IAuditLog, AuditLogger>();
         services.AddScoped<EfOrganizationSharing>();
         services.AddScoped<OrganizationPublications>();
+        MemberExpiryService.Register(services, configuration);
         return services.BuildServiceProvider(validateScopes: true);
     }
 
