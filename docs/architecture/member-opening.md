@@ -216,7 +216,9 @@ kind of session on its first authorized request.
 2. Start one renewal at a time, normally halfway through the window. The
    previous deadline bounds the next check, including a stuck database read.
    Renew independently of the request queue, SSE reader and output writer.
-   A 405 stops the monitor while subsequent POSTs still require authorization.
+   A timely 405 stops the monitor while subsequent POSTs still require
+   authorization. Check elapsed time again at cleanup. A late 405 or final
+   EOF cannot erase an expired window even if a timer has yet to run.
 3. Check each employee response or notification again after acquiring the
    local writer or just before backplane publication. Propagate cancellation
    into routing and verify the original worker, connection and destination.

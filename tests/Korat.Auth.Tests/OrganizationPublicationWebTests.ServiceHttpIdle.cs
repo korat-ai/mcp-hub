@@ -359,9 +359,10 @@ public sealed partial class OrganizationPublicationWebTests
                 await _scheduled.Reader.ReadAsync(ct);
         }
 
-        public void Advance(TimeSpan elapsed)
+        public void Advance(TimeSpan elapsed, bool fireTimers = true)
         {
             var now = Interlocked.Add(ref _ticks, elapsed.Ticks);
+            if (!fireTimers) return;
             foreach (var alarm in _alarms)
                 if (alarm.Due <= now) alarm.Fire();
         }

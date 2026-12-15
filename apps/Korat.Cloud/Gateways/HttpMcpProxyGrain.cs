@@ -389,7 +389,12 @@ public sealed partial class HttpMcpProxyGrain(
             if (acquired) _notificationStreams.Release();
             await watch.CancelAsync();
             await renewal;
-            consumer.Window = null; // POST-only peers do not keep the GET lease.
+            // A late 405 or final EOF can win the race against an already due
+            // timer. Never turn an expired worker back into a live POST session.
+            if (consumer.Window is { } window && window.Remaining <= TimeSpan.Zero)
+                await RetireTransportAsync(consumer);
+            else
+                consumer.Window = null;
         }
 
         await CloseNotificationTransportAsync(consumer);
