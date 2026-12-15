@@ -86,6 +86,14 @@ inconsistent history contributes to neither value. A confirmed local stop
 can coexist with an uncertain turn while delivery elsewhere remains open.
 No sample is emitted for a zero count.
 
+Saved pages also report `korat.member.recovery.http.stops` with one
+`korat.outcome` tag per observation. Values describe [HTTP worker evidence](../architecture/member-http-stop.md)
+for each session. A sealed session with complete coverage and all workers
+confirmed contributes `confirmed`. A covered zero with no rows contributes
+`no_registered_work`. Uncertain evidence contributes `pending`. A repeat
+pass can observe the same session again. No identifiers or payloads are
+included. The counter cannot establish final delivery to an employee.
+
 In the external monitoring system, look for sustained failures or uncertainty
 and for the disappearance of all turns on an enabled worker. A stopped worker
 can cancel a turn without reporting an outcome. These counts describe polling

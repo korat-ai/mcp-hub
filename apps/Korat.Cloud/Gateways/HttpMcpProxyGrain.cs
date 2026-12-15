@@ -256,7 +256,7 @@ public sealed partial class HttpMcpProxyGrain(
         // Detached — runs independently of this grain's Orleans turn (Crux Finding 13); NOT
         // awaited here. Exactly one such task exists per consumer session for its whole lifetime.
         consumer.Execution = new(consumerSessionId, consumerConnectionId,
-            Task.Run(() => RunConsumerWorkerAsync(consumerSessionId, consumer)));
+            Task.Run(() => RunConsumerWorkerAsync(consumerSessionId, consumer, target)));
         return consumer;
     }
 
@@ -274,13 +274,25 @@ public sealed partial class HttpMcpProxyGrain(
     /// http_cloud under 2-silo placement) and must NOT kill the pipeline, or every later frame for
     /// this consumer would silently pile into a channel nobody drains once this loop exits.
     /// </summary>
-    private async Task RunConsumerWorkerAsync(SessionId consumerSessionId, ConsumerUpstream consumer)
+    private async Task RunConsumerWorkerAsync(SessionId consumerSessionId, ConsumerUpstream consumer,
+        HttpDispatchTarget? target)
     {
+        var store = repository as IMemberHttpExecutionStore;
+        HttpExecutionReservation? reservation = null;
         try
         {
             await foreach (var frameBytes in consumer.Inbox.Reader.ReadAllAsync(consumer.Lifetime.Token))
             {
                 if (consumer.Stopping) break;
+                // The inbox cannot receive a frame until this execution has
+                // its identity. Register before parsing or emitting even an
+                // early error. A failed reservation must not generate output.
+                if (reservation is null && store is not null)
+                {
+                    reservation = await RegisterExecutionAsync(store, consumer, target);
+                    if (reservation is null || consumer.Stopping) break;
+                    if (reservation.Binding is not null && !await CheckOpeningAsync(consumer)) break;
+                }
                 byte[]? responseBytes;
                 try
                 {
@@ -336,6 +348,11 @@ public sealed partial class HttpMcpProxyGrain(
                 _consumers.TryRemove(new KeyValuePair<string, ConsumerUpstream>(consumerSessionId.Value, consumer));
             await consumer.FinishAsync();
         }
+
+        // Only a successful local drain reaches this point. Persisting the
+        // result is independent of the cancelled session lifetime.
+        if (reservation?.Binding is { } binding)
+            await ConfirmExecutionAsync(store!, binding);
     }
 
     private async Task RunNotificationsAsync(ConsumerUpstream consumer, Action<HttpRequestMessage> injectAuth)

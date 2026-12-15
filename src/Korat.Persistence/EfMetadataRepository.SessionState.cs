@@ -43,7 +43,10 @@ public sealed partial class EfMetadataRepository
             within = await memberSessions.CheckAsync(db, candidate, opening: true, ct);
             if (within is null || !within()) return SessionAdmissionKind.Denied;
             // Compete with a close that arrives before any Sessions row.
-            db.Set<MemberSessionReceipt>().Add(new() { SessionId = record.Id });
+            var covered = httpCoverage is { Enabled: true } && record.PublisherNodeId == "" &&
+                await db.Set<MemberBackendIntent>().AnyAsync(b => b.SessionId == record.Id &&
+                    b.Transport == McpServerTransports.HttpCloud && b.PublisherNodeId == "", ct);
+            db.Set<MemberSessionReceipt>().Add(new() { SessionId = record.Id, HttpExecutionCount = covered ? 0 : null });
         }
 
         db.Sessions.Add(record);

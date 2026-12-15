@@ -110,7 +110,8 @@ receipt and session for each verified reservation in the same
 Join by session ID before comparing the historical address. Filtering a
 conflict out of that join could make an existing session look absent.
 
-- **Blocked.** The receipt is sealed and no session exists. An open arriving
+- **Blocked.** The receipt is sealed and no session, publisher installation,
+  HTTP coverage marker or execution history exists. An open arriving
   later cannot acquire that ID. This says nothing about a parent handle or
   a wake-up already sent to a publisher.
 - **Requires transport confirmation.** The original session was admitted.
@@ -301,8 +302,11 @@ The [local HTTP stop](member-http-stop.md) covers one execution. Its
 [shutdown tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ServiceHttpStop.cs)
 hold a request, reader or handoff open during withdrawal. A
 [second worker](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ServiceHttpGeneration.cs)
-can reject a late request on the same address while the first is still
-writing. Each has a separate lifetime.
+can reject a late request on an older admission while the first worker is
+still writing. With coverage enabled, sealing prevents new registrations
+and suppresses that late output. A fresh recovery reader checks every
+registered execution before accepting local shutdown. The parent and
+final delivery obligations remain open.
 
 Withdrawal can still race a send after the last relevant database read. The
 fresh statement rechecks specific rows and cannot repeat the entire policy
