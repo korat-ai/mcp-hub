@@ -39,21 +39,8 @@ public sealed partial class OrganizationPublicationWebTests
             var independentPublication = await PublishForRenewalAsync(owner, reviewer, review, independent, source.Id.Value);
 
             Task CloseAssignment() => CloseRegisteredAssignmentAsync(owner, assignment);
-            async Task<(RenewalResponse Tokens, SpaceMcpPrincipal Principal, ApprovedOpening Opening)> ApproveAsync(
-                Account member, Guid publicationId)
-            {
-                using var browser = ConsentBrowser(writer, member);
-                var request = await RequestRenewalApprovalAsync(browser, owner, member, publicationId, offline: true);
-                var tokens = await ExchangeRenewalCodeAsync(client, await ConfirmRenewalAsync(browser, request));
-                AssertRenewalSuccess(tokens, offline: true);
-                var binding = await ValidateRenewalMemberAsync(reader, tokens.Access!, request, accessOffline: true);
-                var principal = await AssertMemberEntryAsync(reader, tokens.Access!, binding, owner.Id);
-                var opening = await RegisteredOwnerRecoveryOpeningAsync(reader, principal, clock, CloseAssignment);
-                return (tokens, principal, opening);
-            }
-
-            var old = await ApproveAsync(employee, publication);
-            var other = await ApproveAsync(colleague, independentPublication);
+            var old = await ApproveRegisteredRunbookAsync(writer, reader, client, owner, employee, publication, clock, CloseAssignment);
+            var other = await ApproveRegisteredRunbookAsync(writer, reader, client, owner, colleague, independentPublication, clock, CloseAssignment);
             var ownerSpace = fixedUrl ? owner.PrivateSpaceId : null;
             var ownerPath = ownerSpace is null ? "/mcp" : "/mcp/" + ownerSpace;
             var ownerTokens = await ExchangeRenewalCodeAsync(client,
@@ -144,6 +131,20 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Equal(new[] { old.Opening.Pin.ActivationId }, await committed.Set<MemberInvalidationProgress>()
                 .AsNoTracking().Select(i => i.ActivationId).ToArrayAsync(ct));
         }, readerCluster: routes.Cluster);
+    }
+
+    private static async Task<(RenewalResponse Tokens, SpaceMcpPrincipal Principal, ApprovedOpening Opening)> ApproveRegisteredRunbookAsync(
+        WebApplication writer, WebApplication reader, HttpClient client, Account owner, Account member,
+        Guid publicationId, ReviewClock clock, Func<Task> close)
+    {
+        using var browser = ConsentBrowser(writer, member);
+        var request = await RequestRenewalApprovalAsync(browser, owner, member, publicationId, offline: true);
+        var tokens = await ExchangeRenewalCodeAsync(client, await ConfirmRenewalAsync(browser, request));
+        AssertRenewalSuccess(tokens, offline: true);
+        var binding = await ValidateRenewalMemberAsync(reader, tokens.Access!, request, accessOffline: true);
+        var principal = await AssertMemberEntryAsync(reader, tokens.Access!, binding, owner.Id);
+        var opening = await RegisteredOwnerRecoveryOpeningAsync(reader, principal, clock, close);
+        return (tokens, principal, opening);
     }
 
     private static async Task CloseRegisteredAssignmentAsync(Account owner, Guid assignment) =>
@@ -237,6 +238,9 @@ public sealed partial class OrganizationPublicationWebTests
         return ((int)response.StatusCode, await response.Content.ReadAsStringAsync(ct));
     }
 
+    private const string InitializeRegisteredRunbooks =
+        """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"synthetic","version":"1"}}}""";
+
     private static HttpRequestMessage RegisteredRunbookRequest(string path, string access, string body, string? handle = null)
     {
         var request = new HttpRequestMessage(HttpMethod.Post, path)
@@ -287,8 +291,7 @@ public sealed partial class OrganizationPublicationWebTests
             };
             try
             {
-                using var request = RegisteredRunbookRequest(path, bearer,
-                    """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"synthetic","version":"1"}}}""");
+                using var request = RegisteredRunbookRequest(path, bearer, InitializeRegisteredRunbooks);
                 using var response = await client.SendAsync(request, ct);
                 Assert.Equal(OK, response.StatusCode);
                 return Assert.Single(response.Headers.GetValues("Mcp-Session-Id"));
