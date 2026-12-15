@@ -216,6 +216,21 @@ public static class ServiceCommand
 
     private static readonly TimeSpan HeartbeatInterval = TimeSpan.FromSeconds(25);
 
+    // Hello precedes sync. Refresh only the local server list on each attempt, keeping
+    // the original publisher and endpoint. Sync still requires its own authoritative
+    // read: an unavailable config here disables member dispatch, never retires servers.
+    internal static void RefreshPublisherProfiles(LocalIdentityStore store, LocalIdentity identity)
+    {
+        try
+        {
+            identity.McpServers = [.. store.ReadPublisherServers(identity) ?? []];
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
+        {
+            identity.McpServers = [];
+        }
+    }
+
     private static async Task RunDaemonAsync()
     {
         // ── Credentials & identity ──────────────────────────────────────────
@@ -279,6 +294,7 @@ public static class ServiceCommand
             NodeGatewayConnection connection;
             try
             {
+                RefreshPublisherProfiles(identityStore, identity);
                 connection = await NodeGatewayConnection.ConnectAsync(
                     identity, nodeName, cts.Token, cliCreds, nodeKind: "publisher");
             }
@@ -311,7 +327,10 @@ public static class ServiceCommand
                 {
                     // ── Initial routing map (empty — filled after acks) ──────────────
                     var emptyMap = new Dictionary<string, McpServerSpec>();
-                    await using var bridge = new SessionBridge(connection, emptyMap);
+                    await using var bridge = new SessionBridge(connection, emptyMap,
+                        readServers: connection.MemberDispatchEnabled
+                            ? () => identityStore.ReadPublisherServers(identity)
+                            : null);
                     var host = new NodeServiceHost(connection, bridge, identity.NodeId);
 
                     // ── 021 (Layer 1): declarative sync on (re)connect (#13 ghost fix) ──────
@@ -615,7 +634,7 @@ public static class ServiceCommand
         }
     }
 
-    private static async Task DispatchMessageAsync(
+    internal static async Task DispatchMessageAsync(
         NodeGatewayConnection connection,
         SessionBridge bridge,
         NodeServiceHost host,
@@ -625,6 +644,12 @@ public static class ServiceCommand
     {
         switch (msg.PayloadCase)
         {
+            case GatewayToNodeMessage.PayloadOneofCase.MemberDispatchOffer:
+                _ = bridge.HandleMemberOffer(msg.MemberDispatchOffer, ct);
+                break;
+            case GatewayToNodeMessage.PayloadOneofCase.MemberDispatchDecision:
+                bridge.HandleMemberDecision(msg.MemberDispatchDecision);
+                break;
             case GatewayToNodeMessage.PayloadOneofCase.Frame:
                 // 031: pass enc + meta + sequenceNumber so the bridge can decrypt E2E frames.
                 await bridge.OnFrameReceivedAsync(

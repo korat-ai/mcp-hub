@@ -959,6 +959,7 @@ public partial class SessionAdmissionCharacterizationTests
         Assert.Equal(f.Server.Id, route.Value.McpServerId);
         Assert.Equal(f.Principal.AgentConnectionId, route.Value.AgentConnectionId);
         Assert.Equal(httpCloud, route.Value.IsHttpCloud);
+        Assert.Equal(!httpCloud, route.Value.IsMemberPublisher);
         Assert.Equal(SessionAdmission.AggregatorSentinelNodeId,
             f.Harness.GrainClient.AgentClients[f.Principal.ConsumerId.Value].State.NodeId);
         Assert.NotEmpty(f.Policy.Calls);

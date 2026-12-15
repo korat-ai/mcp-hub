@@ -51,6 +51,15 @@ internal sealed class NodeServiceHost
         _nodeId = nodeId;
     }
 
+    private McpServerSpec ResolveAck(LocalMcpServer server, PublishMcpServerAck ack)
+    {
+        var spec = McpServerSpec.FromLocal(server);
+        if (ack.DisplayName != spec.DisplayName || ack.McpServerId != spec.MemberServerId ||
+            _routingMap.ContainsKey(ack.McpServerId))
+            return spec with { MemberProfileId = null, MemberServerId = null };
+        return spec;
+    }
+
     /// <summary>
     /// Generic ack-collection helper shared by <see cref="PublishAllAsync"/>,
     /// <see cref="SyncAllAsync"/>, and <see cref="PublishAllInferencePointsAsync"/>.
@@ -172,7 +181,7 @@ internal sealed class NodeServiceHost
                         if (pending.TryGetValue(ack.RequestId, out var server))
                         {
                             pending.Remove(ack.RequestId);
-                            var spec = new McpServerSpec(server.DisplayName, server.LaunchCommand, server.LaunchArguments);
+                            var spec = ResolveAck(server, ack);
                             _publishedByName[server.DisplayName] = ack.McpServerId;
                             _routingMap[ack.McpServerId] = spec;
                             Console.WriteLine(
@@ -242,6 +251,7 @@ internal sealed class NodeServiceHost
         // Clear maps on every (re)connect so we rebuild from the sync acks, not stale state.
         _publishedByName.Clear();
         _routingMap.Clear();
+        _bridge.UpdateRoutingMap(_routingMap);
 
         if (servers.Count == 0)
         {
@@ -286,10 +296,10 @@ internal sealed class NodeServiceHost
                     {
                         var ack = msg.PublishMcpServerAck;
                         // Sync acks have empty RequestId — match by DisplayName.
-                        if (pending.TryGetValue(ack.DisplayName, out var server))
+                        if (ack.RequestId.Length == 0 && pending.TryGetValue(ack.DisplayName, out var server))
                         {
                             pending.Remove(ack.DisplayName);
-                            var spec = new McpServerSpec(server.DisplayName, server.LaunchCommand, server.LaunchArguments);
+                            var spec = ResolveAck(server, ack);
                             _publishedByName[server.DisplayName] = ack.McpServerId;
                             _routingMap[ack.McpServerId] = spec;
                             Console.WriteLine(
@@ -357,6 +367,13 @@ internal sealed class NodeServiceHost
     {
         var newByName = new HashSet<string>(
             newServers.Select(s => s.DisplayName), StringComparer.OrdinalIgnoreCase);
+
+        // A same-name replacement is not a fresh approval. Revoke the old member
+        // mapping before any network waits; only a new publication ack can restore it.
+        foreach (var (id, spec) in _routingMap)
+            if (spec.MemberProfileId is not null && !spec.IsProvisioned(newServers))
+                _routingMap[id] = spec with { MemberProfileId = null, MemberServerId = null };
+        _bridge.UpdateRoutingMap(_routingMap);
 
         // ── Unpublish removed servers ────────────────────────────────────────────
         var toRemove = _publishedByName.Keys

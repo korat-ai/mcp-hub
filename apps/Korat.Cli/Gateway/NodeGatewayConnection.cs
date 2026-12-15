@@ -4,6 +4,8 @@ using Grpc.Core;
 using Grpc.Net.Client;
 using Korat.Cli.Auth;
 using Korat.Cli.Commands;
+using Korat.Cli.Mcp;
+using Korat.Domain.Persistence;
 using Korat.Protocol;
 using Korat.Relay.V1;
 
@@ -64,6 +66,12 @@ internal sealed class NodeGatewayConnection : IAsyncDisposable, Korat.Cli.Mcp.Ag
     }
 
     public GatewayHello GatewayHello { get; }
+    public CancellationToken Disconnected => _readLoopCts.Token;
+    public bool MemberDispatchEnabled { get; private init; }
+
+    internal static bool SupportsMemberDispatch(LocalIdentity identity, string nodeKind)
+        => nodeKind == "publisher" && identity.McpServers.Any(s =>
+            s.MemberProfileId is not null && McpServerSpec.FromLocal(s).IsProvisioned(identity.McpServers));
 
     /// <summary>Stream of every non-HeartbeatAck message the cloud sends us.</summary>
     public ChannelReader<GatewayToNodeMessage> IncomingMessages => _incoming.Reader;
@@ -144,6 +152,9 @@ internal sealed class NodeGatewayConnection : IAsyncDisposable, Korat.Cli.Mcp.Ag
             hello.Capabilities.Add("inference");
         // 031: advertise E2E capability on all connections (publisher + agent).
         hello.Capabilities.Add("e2e-v1");
+        var members = nodeIdOverride is null && SupportsMemberDispatch(identity, nodeKind);
+        if (members)
+            hello.Capabilities.Add(MemberDispatchProtocol.Capability);
 
         await call.RequestStream.WriteAsync(new NodeToGatewayMessage { Hello = hello });
 
@@ -158,7 +169,7 @@ internal sealed class NodeGatewayConnection : IAsyncDisposable, Korat.Cli.Mcp.Ag
             call,
             identity,
             displayName,
-            call.ResponseStream.Current.Hello);
+            call.ResponseStream.Current.Hello) { MemberDispatchEnabled = members };
     }
 
     /// <summary>
@@ -394,14 +405,25 @@ internal sealed class NodeGatewayConnection : IAsyncDisposable, Korat.Cli.Mcp.Ag
             }
         }, cancellationToken);
 
-    // ── 029: Inference streaming (node → cloud) ───────────────────────────────────────────────────
+    public Task SendMemberDispatchCheckAsync(MemberDispatchCheck check, CancellationToken cancellationToken)
+        => MemberDispatchEnabled
+            ? WriteAsync(new NodeToGatewayMessage { MemberDispatchCheck = check }, cancellationToken)
+            : throw new InvalidOperationException("Member dispatch is disabled.");
 
     private async Task WriteAsync(NodeToGatewayMessage message, CancellationToken cancellationToken)
     {
         await _writeLock.WaitAsync(cancellationToken);
         try
         {
-            await _call.RequestStream.WriteAsync(message, cancellationToken);
+            // Cancelling an in-flight gRPC write can abort the entire duplex call.
+            // A member timeout must only abandon its own check/close, leaving owners
+            // connected. The stream still owns the write lock until the write finishes.
+            cancellationToken.ThrowIfCancellationRequested();
+            if (message.PayloadCase is NodeToGatewayMessage.PayloadOneofCase.MemberDispatchCheck
+                or NodeToGatewayMessage.PayloadOneofCase.CloseSession)
+                await _call.RequestStream.WriteAsync(message);
+            else
+                await _call.RequestStream.WriteAsync(message, cancellationToken);
         }
         finally
         {
@@ -434,11 +456,13 @@ internal sealed class NodeGatewayConnection : IAsyncDisposable, Korat.Cli.Mcp.Ag
         {
             // Stream died for any other reason — surface as ChannelClosedException
             // to anyone waiting on a read.
+            _readLoopCts.Cancel();
             _heartbeatAcks.Writer.TryComplete(ex);
             _incoming.Writer.TryComplete(ex);
             return;
         }
 
+        _readLoopCts.Cancel();
         _heartbeatAcks.Writer.TryComplete();
         _incoming.Writer.TryComplete();
     }

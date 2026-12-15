@@ -7,8 +7,11 @@ using Microsoft.Extensions.Logging;
 namespace Korat.Grains;
 
 /// <summary>Grain подключённого узла: presence и привязка к gateway.</summary>
-public sealed class NodeGrain(IMetadataRepository repository, ILogger<NodeGrain> logger) : Grain, INodeGrain
+public sealed class NodeGrain(IMetadataRepository repository, ILogger<NodeGrain> logger)
+    : Grain, INodeGrain, IPublisherRegistrationGrain
 {
+    // A persisted capability is not a live connection. Leave this empty on reactivation.
+    private ConnectionId _publisherConnection;
     private Node _state = new()
     {
         Id = default,
@@ -46,6 +49,7 @@ public sealed class NodeGrain(IMetadataRepository repository, ILogger<NodeGrain>
         string? arch = null,
         string? cliVersion = null)
     {
+        _publisherConnection = default;
         var now = DateTimeOffset.UtcNow;
         // FIX: preserve push-token fields across reconnects. Before this fix, rebuilding _state
         // from scratch dropped PushToken/PushPlatform/PushTokenUpdatedAt so a reconnect (e.g.
@@ -96,6 +100,36 @@ public sealed class NodeGrain(IMetadataRepository repository, ILogger<NodeGrain>
         return _state;
     }
 
+    public async Task<Node> ConnectPublisherAsync(ConnectionId connection, SpaceId space, string displayName,
+        GatewayId gateway, IReadOnlyList<string>? capabilities, string? hostname, string? os, string? arch,
+        string? version)
+    {
+        var node = await ConnectAsync(space, displayName, gateway, NodeKind.Publisher,
+            capabilities, hostname, os, arch, version);
+        _publisherConnection = connection;
+        return node;
+    }
+
+    private bool IsCurrent(ConnectionId connection) =>
+        !string.IsNullOrEmpty(connection.Value) && connection == _publisherConnection &&
+        _state.Kind == NodeKind.Publisher && _state.Status == NodeStatus.Online;
+
+    public Task<bool> IsCurrentAsync(ConnectionId connection) => Task.FromResult(IsCurrent(connection));
+
+    public async Task<bool> HeartbeatIfCurrentAsync(ConnectionId connection, GatewayId gateway)
+    {
+        if (!IsCurrent(connection)) return false;
+        await HeartbeatAsync(gateway);
+        return true;
+    }
+
+    public async Task<bool> DisconnectIfCurrentAsync(ConnectionId connection)
+    {
+        if (!IsCurrent(connection)) return false;
+        await MarkOfflineAsync();
+        return true;
+    }
+
     /// <summary>029: true when this node advertised the given capability in its last NodeHello.</summary>
     public Task<bool> HasCapabilityAsync(string capability) =>
         Task.FromResult(_capabilities.Contains(capability));
@@ -114,6 +148,7 @@ public sealed class NodeGrain(IMetadataRepository repository, ILogger<NodeGrain>
 
     public async Task MarkOfflineAsync()
     {
+        _publisherConnection = default;
         _state.Status = NodeStatus.Offline;
         _state.UpdatedAt = DateTimeOffset.UtcNow;
         await repository.UpsertNodeAsync(_state);

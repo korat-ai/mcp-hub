@@ -41,6 +41,7 @@ public static class NatsSubjects
     public const string InfPrefix = "korat.relay.inf.";
 
     public static string Frame(NodeId nodeId) => FramePrefix + Encode(nodeId.Value);
+    internal static string MemberFrame(NodeId nodeId) => "korat.relay.member.v1." + Encode(nodeId.Value);
 
     /// <summary>022: per-connection inbox subject for an agent stream.</summary>
     public static string Conn(ConnectionId connectionId) => ConnPrefix + Encode(connectionId.Value);

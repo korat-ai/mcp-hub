@@ -475,6 +475,49 @@ public sealed partial class MemberCatalogTests
         Assert.Empty(policy.Calls);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Overlapping_member_sends_check_permission_again_after_the_previous_handoff(bool stillAllowed)
+    {
+        var firstWrite = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var checks = 0;
+        var allowed = true;
+        var sent = new ConcurrentQueue<ulong>();
+        var backend = new SpaceBackendSession(null!, SessionAdmission.AggregatorSentinelNodeId,
+            "service", "runbooks", "session", (_, _, _) =>
+            {
+                Interlocked.Increment(ref checks);
+                return Task.FromResult(allowed);
+            });
+        Forward(backend) = async (_, frame, _) =>
+        {
+            sent.Enqueue(frame.SequenceNumber);
+            if (frame.SequenceNumber == 1)
+            {
+                firstWrite.TrySetResult();
+                await resume.Task.WaitAsync(TestTimeout);
+            }
+            return FrameForwardOutcome.Delivered;
+        };
+        var first = backend.SendNotificationAsync("notifications/initialized", null, default);
+        await firstWrite.Task.WaitAsync(TestTimeout);
+        var next = backend.SendNotificationAsync("notifications/cancelled", null, default);
+        try
+        {
+            Assert.False(next.IsCompleted);
+            Assert.Equal(1, checks);
+            allowed = stillAllowed;
+        }
+        finally { resume.TrySetResult(); }
+        await first.WaitAsync(TestTimeout);
+        if (stillAllowed) await next.WaitAsync(TestTimeout);
+        else await Assert.ThrowsAsync<InvalidOperationException>(() => next.WaitAsync(TestTimeout));
+        Assert.Equal(2, checks);
+        Assert.Equal(stillAllowed ? new ulong[] { 1, 2 } : new ulong[] { 1 }, sent.ToArray());
+    }
+
     private static string Request(string method, string? tool = null) => new JsonObject
     {
         ["jsonrpc"] = "2.0", ["id"] = 1, ["method"] = method,

@@ -9,6 +9,11 @@ namespace Korat.Cli.Mcp;
 /// </summary>
 internal interface ISessionBridgeGateway
 {
+    CancellationToken Disconnected => CancellationToken.None;
+
+    Task SendMemberDispatchCheckAsync(MemberDispatchCheck check, CancellationToken cancellationToken)
+        => throw new NotSupportedException();
+
     Task SendE2eKeyAnswerAsync(
         string sessionId,
         uint version,

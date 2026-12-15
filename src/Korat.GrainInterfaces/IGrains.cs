@@ -580,6 +580,25 @@ public interface ISessionGrain : IGrainWithStringKey
     Task<RelaySession> GetAsync();
 }
 
+// A second interface on the same session activation, never a separate
+// publisher-owned identity. No payload is passed to the control plane.
+public interface IPublisherSessionGrain : IGrainWithStringKey
+{
+    Task<bool?> IsMemberPublisherAsync(ConnectionId connection, NodeId publisher);
+    Task<bool> ClaimPublisherFrameAsync(ConnectionId connection, NodeId publisher, Guid epoch, ulong sequence);
+}
+
+// The server mints a fresh connection for each authenticated stream.
+// Implemented by NodeGrain so an ordinary reconnect invalidates this too.
+public interface IPublisherRegistrationGrain : IGrainWithStringKey
+{
+    Task<Node> ConnectPublisherAsync(ConnectionId connection, SpaceId space, string displayName, GatewayId gateway,
+        IReadOnlyList<string>? capabilities, string? hostname, string? os, string? arch, string? version);
+    Task<bool> IsCurrentAsync(ConnectionId connection);
+    Task<bool> HeartbeatIfCurrentAsync(ConnectionId connection, GatewayId gateway);
+    Task<bool> DisconnectIfCurrentAsync(ConnectionId connection);
+}
+
 /// <summary>
 /// Зерно пользователя: профильные данные, не требующие перезагрузки с диска на каждом запросе.
 /// Ключ grain = UserId (Guid, строка в формате "N" без дефисов).

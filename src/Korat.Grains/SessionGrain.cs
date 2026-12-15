@@ -10,11 +10,14 @@ namespace Korat.Grains;
 /// Grain сессии: метаданные relay (статус, байты, причина закрытия).
 /// MCP-payload в БД не попадает.
 /// </summary>
-public sealed class SessionGrain(IMetadataRepository repository, ILogger<SessionGrain> logger) : Grain, ISessionGrain
+public sealed class SessionGrain(IMetadataRepository repository, ILogger<SessionGrain> logger)
+    : Grain, ISessionGrain, IPublisherSessionGrain
 {
     private ISessionStateStore Store => repository as ISessionStateStore
         ?? throw new InvalidOperationException("Session persistence is unavailable.");
     private bool _member;
+    private Guid _publisherEpoch;
+    private ulong _publisherSequence;
     private RelaySession? _closing;
     private RelaySession _state = Empty();
 
@@ -147,6 +150,28 @@ public sealed class SessionGrain(IMetadataRepository repository, ILogger<Session
     }
 
     public Task RevokeAsync() => CloseAsync(SessionCloseReason.Revoked);
+
+    private bool ActivePublisher(ConnectionId connection, NodeId publisher) =>
+        _state.Status == SessionStatus.Active && _closing is null &&
+        _state.ClientNodeId.Value == WellKnownNodeIds.AggregatorSentinelNodeId &&
+        !string.IsNullOrEmpty(connection.Value) && connection == _state.AgentConnectionId &&
+        NodeId.IsWellFormed(publisher.Value) && publisher == _state.PublisherNodeId;
+
+    public Task<bool?> IsMemberPublisherAsync(ConnectionId connection, NodeId publisher) =>
+        Task.FromResult<bool?>(ActivePublisher(connection, publisher) ? _member : null);
+
+    // Consume once, including when the reply is lost. A new activation
+    // terminates the previous session in OnActivateAsync before serving it.
+    // This orders deliveries but does not replace a fresh authority check.
+    public Task<bool> ClaimPublisherFrameAsync(ConnectionId connection, NodeId publisher, Guid epoch, ulong sequence)
+    {
+        if (!_member || !ActivePublisher(connection, publisher) || epoch == Guid.Empty ||
+            (_publisherEpoch != Guid.Empty && _publisherEpoch != epoch) ||
+            sequence == 0 || sequence != _publisherSequence + 1) return Task.FromResult(false);
+        _publisherEpoch = epoch;
+        _publisherSequence = sequence;
+        return Task.FromResult(true);
+    }
 
     public async Task<RelaySession> GetAsync()
     {

@@ -15,13 +15,15 @@ namespace Korat.Cloud.Gateways;
 /// for the AGENT data plane. Uses a distinct NATS subject prefix (korat.relay.conn.) so
 /// connection subjects can never alias node subjects regardless of encoded id values.
 /// </summary>
-public sealed class NatsRelayBackplane(INatsConnection nats, ILogger<NatsRelayBackplane> logger) : IRelayBackplane
+public sealed class NatsRelayBackplane(INatsConnection nats, ILogger<NatsRelayBackplane> logger)
+    : IRelayBackplane, IMemberBackplane
 {
     public async Task<bool> PublishToNodeAsync(NodeId target, GatewayToNodeMessage message, CancellationToken cancellationToken)
     {
         try
         {
-            await nats.PublishAsync(NatsSubjects.Frame(target), message.ToByteArray(), cancellationToken: cancellationToken);
+            var inbox = message.MemberForward is null ? NatsSubjects.Frame(target) : NatsSubjects.MemberFrame(target);
+            await nats.PublishAsync(inbox, message.ToByteArray(), cancellationToken: cancellationToken);
             return true;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -29,6 +31,16 @@ public sealed class NatsRelayBackplane(INatsConnection nats, ILogger<NatsRelayBa
             logger.LogWarning("NATS publish failed targetNode={NodeId} errorType={ErrorType}", target.Value, ex.GetType().Name);
             return false;
         }
+    }
+
+    async Task<IAsyncDisposable> IMemberBackplane.SubscribeMemberAsync(NodeId publisher,
+        Func<MemberForward, CancellationToken, Task> receive, CancellationToken ct)
+    {
+        var sub = await nats.SubscribeCoreAsync<byte[]>(NatsSubjects.MemberFrame(publisher), cancellationToken: ct);
+        var subscription = new NodeSubscription(sub, publisher.Value,
+            (message, token) => message.MemberForward is { } work ? receive(work, token) : Task.CompletedTask, logger);
+        subscription.Start();
+        return subscription;
     }
 
     public async Task<IAsyncDisposable> SubscribeNodeAsync(

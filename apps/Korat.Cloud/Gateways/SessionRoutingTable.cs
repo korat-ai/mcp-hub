@@ -85,6 +85,7 @@ public sealed class SessionRoutingTable : IAsyncDisposable
     // evict the writer without disposing the subscription from within its own callback loop
     // (which would deadlock). The subscription is disposed only via UnregisterStreamAsync.
     private readonly ConcurrentDictionary<NodeId, (Guid Epoch, IAsyncDisposable Sub)> _subscriptions = new();
+    private readonly Lock _registrationGate = new();
 
     // 022: AGENT streams — keyed by ConnectionId (one slot per bridge process, epoch-free).
     // Parallel to _streamsByNode but for the agent data plane.  Each bridge process that
@@ -166,6 +167,9 @@ public sealed class SessionRoutingTable : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        foreach (var (id, entry) in _subscriptions)
+            await UnregisterStreamAsync(id, entry.Epoch);
+
         // M3: flush any accumulated bytes before disposing the timer so up-to-5 s
         // of bytes aren't silently dropped on graceful shutdown. Errors are swallowed
         // (best-effort, ARCH-HIGH-3 preserved).
@@ -194,28 +198,70 @@ public sealed class SessionRoutingTable : IAsyncDisposable
     /// Pass the same epoch to <see cref="UnregisterStreamAsync"/> so that a reconnect under the
     /// same NodeId does not tear down the newer stream's registration.
     /// </summary>
-    public async Task<Guid> RegisterStreamAsync(NodeId nodeId, IAsyncStreamWriter<GatewayToNodeMessage> writer, CancellationToken cancellationToken)
+    public Task<Guid> RegisterStreamAsync(NodeId nodeId, IAsyncStreamWriter<GatewayToNodeMessage> writer, CancellationToken cancellationToken)
+        => RegisterStreamAsync(nodeId, writer, cancellationToken, null);
+
+    internal async Task<Guid> RegisterStreamAsync(NodeId nodeId, IAsyncStreamWriter<GatewayToNodeMessage> writer,
+        CancellationToken cancellationToken, MemberPublisherRegistration? registration)
     {
         var epoch = Guid.NewGuid();
+        bool Current() => _streamsByNode.TryGetValue(nodeId, out var entry) && entry.Epoch == epoch;
+        var member = registration is null ? null :
+            new MemberPublisherStream(nodeId, epoch, (PublisherWriter)writer, registration, Current, cancellationToken, _logger);
 
         // cloud-m6 fix: subscribe BEFORE inserting into the map so that if SubscribeNodeAsync
         // throws, _streamsByNode is not left with a dangling entry (the old code set the map
         // entry first, so any exception left a stale writer that would never be unregistered).
         var subscription = await _backplane.SubscribeNodeAsync(
             nodeId,
-            async (message, ct) => await WriteLocalAsync(nodeId, message, ct),
+            async (message, ct) =>
+            {
+                if (Current() && message.MemberForward is null)
+                    await WriteLocalAsync(nodeId, message, ct);
+            },
             cancellationToken);
 
-        // Insert into the stream map only after subscribe has succeeded.
-        _streamsByNode[nodeId] = new StreamEntry(writer, epoch);
-
-        // Evict and dispose the previous subscription (if any) only AFTER the new one is live
-        // so the node is never transiently unsubscribed from the backplane inbox.
-        if (_subscriptions.TryRemove(nodeId, out var prior))
-            await prior.Sub.DisposeAsync();
-        _subscriptions[nodeId] = (epoch, subscription);
+        try
+        {
+            if (member is not null && _backplane is IMemberBackplane members)
+            {
+                var sub = await members.SubscribeMemberAsync(nodeId, member.DispatchAsync, cancellationToken);
+                subscription = new BothSubscriptions(subscription, sub);
+            }
+        }
+        catch
+        {
+            await subscription.DisposeAsync();
+            throw;
+        }
+        IAsyncDisposable? previous;
+        StreamEntry? old;
+        lock (_registrationGate)
+        {
+            _streamsByNode.TryGetValue(nodeId, out old);
+            previous = _subscriptions.TryGetValue(nodeId, out var prior) ? prior.Sub : null;
+            _streamsByNode[nodeId] = new StreamEntry(writer, epoch, member);
+            _subscriptions[nodeId] = (epoch, subscription);
+        }
+        old?.Member?.Cancel();
+        if (previous is not null) await previous.DisposeAsync();
 
         return epoch;
+    }
+
+    private sealed class BothSubscriptions(IAsyncDisposable normal, IAsyncDisposable member) : IAsyncDisposable
+    {
+        public async ValueTask DisposeAsync()
+        {
+            try { await member.DisposeAsync(); }
+            finally { await normal.DisposeAsync(); }
+        }
+    }
+
+    internal void AnswerPublisherOffer(NodeId publisher, Guid epoch, MemberDispatchCheck check)
+    {
+        if (_streamsByNode.TryGetValue(publisher, out var entry) && entry.Epoch == epoch)
+            entry.Member?.Answer(check);
     }
 
     /// <summary>
@@ -230,20 +276,18 @@ public sealed class SessionRoutingTable : IAsyncDisposable
     /// </summary>
     public async Task<bool> UnregisterStreamAsync(NodeId nodeId, Guid epoch)
     {
-        // Compare-and-remove the stream entry: only evict when the epoch matches.
-        _streamsByNode.TryGetValue(nodeId, out var entry);
-        if (entry?.Epoch == epoch)
-            _streamsByNode.TryRemove(new KeyValuePair<NodeId, StreamEntry>(nodeId, entry));
-
-        // Compare-and-remove the subscription by the same epoch.
-        _subscriptions.TryGetValue(nodeId, out var sub);
-        if (sub.Epoch == epoch && _subscriptions.TryRemove(new KeyValuePair<NodeId, (Guid, IAsyncDisposable)>(nodeId, sub)))
+        StreamEntry? entry;
+        IAsyncDisposable subscription;
+        lock (_registrationGate)
         {
-            await sub.Sub.DisposeAsync();
-            return true; // This stream was the active one — safe to MarkOffline.
+            if (!_subscriptions.TryGetValue(nodeId, out var sub) || sub.Epoch != epoch) return false;
+            _streamsByNode.TryRemove(nodeId, out entry);
+            _subscriptions.TryRemove(nodeId, out _);
+            subscription = sub.Sub;
         }
-
-        return false; // A newer stream has taken over — do NOT MarkOffline.
+        entry?.Member?.Cancel();
+        await subscription.DisposeAsync();
+        return true;
     }
 
     // ---------------------------------------------------------------------------
@@ -310,11 +354,12 @@ public sealed class SessionRoutingTable : IAsyncDisposable
         SpaceId spaceId,
         ConnectionId agentConnectionId = default,
         DomainPayloadLimitPolicy? payloadPolicy = null,
-        bool isHttpCloud = false)
+        bool isHttpCloud = false,
+        bool isMemberPublisher = false)
     {
         // 022: AgentConnectionId recorded so publisher→agent frames can be routed to the
         // exact bridge stream rather than to the shared NodeId slot.
-        _routes[id] = new SessionRouteInfo(agent, publisher, mcpServerId, spaceId, agentConnectionId, isHttpCloud);
+        _routes[id] = new SessionRouteInfo(agent, publisher, mcpServerId, spaceId, agentConnectionId, isHttpCloud, isMemberPublisher);
 
         // F1: seed the per-session payload limit tracker with the negotiated policy.
         _payloadTrackers[id] = new PayloadLimitTracker(payloadPolicy);
@@ -498,7 +543,8 @@ public sealed class SessionRoutingTable : IAsyncDisposable
     /// </summary>
     public void CloseSession(SessionId id)
     {
-        _routes.TryRemove(id, out _);
+        if (_routes.TryRemove(id, out var old) && old.IsMemberPublisher)
+            CancelPublisherOffer(old.Publisher, id.Value);
         _inspector.ForgetSession(id);
 
         // F1: evict the payload limit tracker so it does not leak memory for closed sessions.
@@ -591,6 +637,8 @@ public sealed class SessionRoutingTable : IAsyncDisposable
     /// </summary>
     public async Task<bool> SendToNodeAsync(NodeId nodeId, GatewayToNodeMessage message, CancellationToken cancellationToken)
     {
+        if (message.MemberForward is not null || message.MemberDispatchOffer is not null ||
+            message.MemberDispatchDecision is not null) return false;
         var local = await WriteLocalAsync(nodeId, message, cancellationToken);
         if (local.HasValue)
             return local.Value;
@@ -643,7 +691,8 @@ public sealed class SessionRoutingTable : IAsyncDisposable
     internal async Task<FrameForwardOutcome> ForwardFrameWithOutcomeAsync(
         NodeId senderNode,
         RelayFrame frame,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool memberAuthorized = false)
     {
         var sessionId = new SessionId(frame.SessionId);
         var route = await GetRouteAsync(sessionId, cancellationToken);
@@ -653,10 +702,15 @@ public sealed class SessionRoutingTable : IAsyncDisposable
         bool isClientToServer;
         if (r.Agent == senderNode)
         {
+            // The public frame entry point never supplies member authority.
+            // A lost marker on either side cannot demote a local request.
+            if (!r.IsHttpCloud && (r.IsMemberPublisher != memberAuthorized ||
+                (memberAuthorized && senderNode.Value != WellKnownNodeIds.AggregatorSentinelNodeId)))
+                return FrameForwardOutcome.Rejected;
             // Agent → publisher direction: route by publisher NodeId (unchanged).
             isClientToServer = true;
         }
-        else if (r.Publisher == senderNode)
+        else if (r.Publisher == senderNode && !memberAuthorized)
         {
             // Publisher → agent direction: route by AgentConnectionId (022).
             isClientToServer = false;
@@ -822,11 +876,22 @@ public sealed class SessionRoutingTable : IAsyncDisposable
                 return FrameForwardOutcome.Delivered;
             }
 
-            // Agent → publisher: route by NodeId (unchanged from pre-022).
-            var message = new GatewayToNodeMessage { Frame = frame };
+            // A member envelope is only meaningful to the gateway with the
+            // live publisher stream. Never serialize it as a legacy frame.
+            var message = r.IsMemberPublisher
+                ? new GatewayToNodeMessage
+                {
+                    MemberForward = new MemberForward
+                    {
+                        Frame = frame, SpaceId = r.SpaceId.Value, PublisherNodeId = r.Publisher.Value,
+                        AgentConnectionId = r.AgentConnectionId.Value
+                    }
+                }
+                : new GatewayToNodeMessage { Frame = frame };
             var local = await WriteLocalAsync(r.Publisher, message, cancellationToken);
             if (local.HasValue)
                 return local.Value ? FrameForwardOutcome.Delivered : FrameForwardOutcome.DeliveryUnknown;
+            if (r.IsMemberPublisher && _backplane is not IMemberBackplane) return FrameForwardOutcome.Rejected;
             var published = await _backplane.PublishToNodeAsync(r.Publisher, message, cancellationToken);
             return ClassifyBackplaneResult(published);
         }
@@ -1035,6 +1100,11 @@ public sealed class SessionRoutingTable : IAsyncDisposable
     {
         if (!_streamsByNode.TryGetValue(nodeId, out var entry))
             return null;
+        if (message.MemberForward is { } work)
+            return entry.Member is not null && await entry.Member.DispatchAsync(work, cancellationToken);
+        if (message.MemberDispatchOffer is not null || message.MemberDispatchDecision is not null)
+            return false;
+        if (message.CloseSession is { } close) entry.Member?.Cancel(close.SessionId);
 
         await entry.Lock.WaitAsync(cancellationToken);
         try
@@ -1051,7 +1121,8 @@ public sealed class SessionRoutingTable : IAsyncDisposable
             // Peer stream is dead — evict so subsequent writes don't retry a doomed stream.
             // Do NOT dispose its subscription here (we may be inside that subscription's own
             // delivery callback; disposing would await our own loop → deadlock).
-            _streamsByNode.TryRemove(nodeId, out _);
+            if (_streamsByNode.TryRemove(new KeyValuePair<NodeId, StreamEntry>(nodeId, entry)))
+                entry.Member?.Cancel();
             _logger.LogDebug("Local write failed node={NodeId} errorType={ErrorType}", nodeId.Value, ex.GetType().Name);
             return false;
         }
@@ -1096,8 +1167,16 @@ public sealed class SessionRoutingTable : IAsyncDisposable
         }
     }
 
-    private sealed class StreamEntry(IAsyncStreamWriter<GatewayToNodeMessage> writer, Guid epoch)
+    internal void CancelPublisherOffer(NodeId node, string session, Guid? epoch = null)
     {
+        if (_streamsByNode.TryGetValue(node, out var entry) && (epoch is null || entry.Epoch == epoch))
+            entry.Member?.Cancel(session);
+    }
+
+    private sealed class StreamEntry(IAsyncStreamWriter<GatewayToNodeMessage> writer, Guid epoch,
+        MemberPublisherStream? member = null)
+    {
+        public MemberPublisherStream? Member { get; } = member;
         public IAsyncStreamWriter<GatewayToNodeMessage> Writer { get; } = writer;
         public SemaphoreSlim Lock { get; } = new(1, 1);
         public Guid Epoch { get; } = epoch;

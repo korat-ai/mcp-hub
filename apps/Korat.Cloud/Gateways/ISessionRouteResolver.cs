@@ -30,7 +30,8 @@ public readonly record struct SessionRouteInfo(
     // for a genuinely broken stdio_node route. Defaulted false so every existing construction
     // site of this record (there is exactly one today, inside OrleansSessionRouteResolver) keeps
     // compiling unchanged until Task 5 teaches it to compute a real value.
-    bool IsHttpCloud = false);
+    bool IsHttpCloud = false,
+    bool IsMemberPublisher = false);
 
 public interface ISessionRouteResolver
 {
@@ -82,6 +83,17 @@ public sealed class OrleansSessionRouteResolver(
                     return null;
             }
 
+            // On a cache miss both owner and employee sessions use the
+            // aggregator address. Ask the activation that admitted the open.
+            var memberPublisher = false;
+            if (!isHttpCloud && session.ClientNodeId.Value == WellKnownNodeIds.AggregatorSentinelNodeId)
+            {
+                var kind = await clusterClient.GetGrain<IPublisherSessionGrain>(sessionId.Value)
+                    .IsMemberPublisherAsync(session.AgentConnectionId, session.PublisherNodeId);
+                if (!kind.HasValue) return null;
+                memberPublisher = kind.Value;
+            }
+
             return new SessionRouteInfo(
                 session.ClientNodeId,
                 session.PublisherNodeId,
@@ -91,7 +103,7 @@ public sealed class OrleansSessionRouteResolver(
                 // is cluster-visible via Orleans single-activation semantics, so the resolver
                 // reads it even on a cross-silo cache miss.
                 session.AgentConnectionId,
-                isHttpCloud);
+                isHttpCloud, memberPublisher);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

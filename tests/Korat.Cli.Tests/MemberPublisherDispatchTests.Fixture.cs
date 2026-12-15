@@ -1,0 +1,230 @@
+using System.Collections.Concurrent;
+using System.Threading.Channels;
+using Google.Protobuf;
+using Korat.Cli.Commands;
+using Korat.Cli.Mcp;
+using Korat.Relay.V1;
+
+namespace Korat.Cli.Tests;
+
+public sealed partial class MemberPublisherDispatchTests
+{
+    private sealed class Fixture : ISessionBridgeGateway, IAsyncDisposable
+    {
+        private readonly Channel<MemberDispatchCheck> _checks = Channel.CreateUnbounded<MemberDispatchCheck>();
+        private readonly Channel<ByteString> _writes = Channel.CreateUnbounded<ByteString>();
+        private readonly Channel<RelayFrame> _replies = Channel.CreateUnbounded<RelayFrame>();
+        private readonly Channel<string> _closed = Channel.CreateUnbounded<string>();
+        private readonly CancellationTokenSource _disconnected = new();
+        private readonly LocalIdentity _identity = new() { NodeId = NewId() };
+        private int _checksSent;
+        private int _writeCount;
+        private IReadOnlyList<LocalMcpServer> _locals;
+
+        public Fixture(string arguments = Arguments)
+        {
+            _locals = [Local(arguments)];
+            Bridge = new SessionBridge(this,
+                new Dictionary<string, McpServerSpec>
+                {
+                    [ServerId] = new("runbooks-fixture", Command, arguments, ProfileId, ServerId)
+                },
+                launch: spec =>
+                {
+                    var process = new RecordingProcess(spec, _writes.Writer, () => Interlocked.Increment(ref _writeCount));
+                    Processes.Enqueue(process);
+                    AfterLaunch?.Invoke(process);
+                    return process;
+                },
+                clock: Clock,
+                readServers: () => Locals);
+        }
+
+        public ConcurrentQueue<RecordingProcess> Processes { get; } = new();
+        public SessionBridge Bridge { get; }
+        public ManualClock Clock { get; } = new();
+        public int ChecksSent => Volatile.Read(ref _checksSent);
+        public IOException? CheckFailure { get; set; }
+        public Action<RecordingProcess>? AfterLaunch { get; set; }
+        public Action<MemberDispatchCheck>? BeforeCheck { get; set; }
+        public CancellationToken Disconnected => _disconnected.Token;
+
+        public IReadOnlyList<LocalMcpServer> Locals
+        {
+            get => Volatile.Read(ref _locals);
+            set => Volatile.Write(ref _locals, value);
+        }
+
+        public Task DispatchAsync(bool serviceMode, GatewayToNodeMessage message) =>
+            serviceMode
+                ? ServiceCommand.DispatchMessageAsync(null!, Bridge, null!, _identity, message, default)
+                : UpCommand.DispatchMessageAsync(Bridge, _identity, message, default);
+
+        public Task OfferAsync(MemberDispatchOffer offer, CancellationToken cancellationToken = default) =>
+            Bridge.HandleMemberOffer(offer, cancellationToken);
+
+        public void Decide(MemberDispatchDecision decision) => Bridge.HandleMemberDecision(decision);
+
+        public void Disconnect() => _disconnected.Cancel();
+
+        public async Task AllowAsync(MemberDispatchOffer offer)
+        {
+            var pending = OfferAsync(offer);
+            var check = await NextCheckAsync(offer);
+            Decide(Allow(check, FirstRequest));
+            await pending.WaitAsync(TestDeadline);
+            Assert.Equal(FirstRequest, await NextWriteAsync());
+        }
+
+        public async Task<MemberDispatchCheck> NextCheckAsync(MemberDispatchOffer offer)
+        {
+            var check = await _checks.Reader.ReadAsync().AsTask().WaitAsync(TestDeadline);
+            Assert.Equal(offer, check.Offer);
+            return check;
+        }
+
+        public Task DeliverOrdinaryFrameAsync(string sessionId, ByteString bytes) => DispatchAsync(false, new()
+        {
+            Frame = new()
+            {
+                SessionId = sessionId,
+                McpServerId = ServerId,
+                Direction = "client_to_server",
+                SequenceNumber = 1,
+                Ciphertext = bytes
+            }
+        });
+
+        public Task<ByteString> NextWriteAsync() => _writes.Reader.ReadAsync().AsTask().WaitAsync(TestDeadline);
+        public Task<RelayFrame> NextReplyAsync() => _replies.Reader.ReadAsync().AsTask().WaitAsync(TestDeadline);
+        public Task<string> NextClosedAsync() => _closed.Reader.ReadAsync().AsTask().WaitAsync(TestDeadline);
+
+        public void AssertEffects(int launches, int writes)
+        {
+            Assert.Equal(launches, Processes.Count);
+            Assert.Equal(writes, Volatile.Read(ref _writeCount));
+        }
+
+        public Task SendMemberDispatchCheckAsync(MemberDispatchCheck check, CancellationToken cancellationToken)
+        {
+            BeforeCheck?.Invoke(check);
+            Interlocked.Increment(ref _checksSent);
+            _checks.Writer.TryWrite(check.Clone());
+            return CheckFailure is null ? Task.CompletedTask : Task.FromException(CheckFailure);
+        }
+
+        public Task SendCloseSessionAsync(string sessionId, string reason, CancellationToken cancellationToken = default)
+        {
+            _closed.Writer.TryWrite(sessionId);
+            return Task.CompletedTask;
+        }
+
+        public Task SendFrameAsync(string sessionId, ReadOnlyMemory<byte> ciphertext, ulong sequenceNumber,
+            string direction, CancellationToken cancellationToken = default)
+        {
+            _replies.Writer.TryWrite(new RelayFrame
+            {
+                SessionId = sessionId,
+                Ciphertext = ByteString.CopyFrom(ciphertext.Span),
+                SequenceNumber = sequenceNumber,
+                Direction = direction
+            });
+            return Task.CompletedTask;
+        }
+
+        public Task SendE2eKeyAnswerAsync(string sessionId, uint version, string curve, byte[] pubKey, byte[] confirmTag,
+            CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("Unexpected key exchange in a synthetic stdio test.");
+
+        public Task SendE2eFrameAsync(string sessionId, ReadOnlyMemory<byte> wirePayload, ulong sequenceNumber,
+            string direction, FrameMetadata meta, CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("Unexpected encrypted frame in a synthetic stdio test.");
+
+        public async ValueTask DisposeAsync()
+        {
+            _disconnected.Cancel();
+            await Bridge.DisposeAsync();
+            _disconnected.Dispose();
+        }
+    }
+
+    private sealed class RecordingProcess(McpServerSpec spec, ChannelWriter<ByteString> writes, Action onWrite)
+        : IMcpServerProcess
+    {
+        private readonly Channel<byte[]> _output = Channel.CreateUnbounded<byte[]>();
+        private int _disposeCount;
+        public McpServerSpec Spec { get; } = spec;
+        public int DisposeCount => Volatile.Read(ref _disposeCount);
+        public ChannelReader<byte[]> StdoutChunks => _output.Reader;
+        public Task WriteCompletion { get; set; } = Task.CompletedTask;
+
+        public void Emit(ByteString output) => Assert.True(_output.Writer.TryWrite(output.ToByteArray()));
+
+        public Task WriteStdinAsync(ReadOnlyMemory<byte> bytes, CancellationToken cancellationToken)
+        {
+            onWrite();
+            cancellationToken.ThrowIfCancellationRequested();
+            Assert.Equal(0, DisposeCount);
+            Assert.True(writes.TryWrite(ByteString.CopyFrom(bytes.Span)));
+            return WriteCompletion;
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            Interlocked.Increment(ref _disposeCount);
+            _output.Writer.TryComplete();
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    private sealed class ManualClock : TimeProvider
+    {
+        private readonly Channel<ManualTimer> _timers = Channel.CreateUnbounded<ManualTimer>();
+        private long _ticks;
+        private long _wallTicks;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => Interlocked.Read(ref _ticks);
+        public override DateTimeOffset GetUtcNow() => DateTimeOffset.UnixEpoch.AddTicks(Interlocked.Read(ref _wallTicks));
+
+        public void Elapse(TimeSpan elapsed, bool monotonic = true, bool wall = true)
+        {
+            if (monotonic)
+                Interlocked.Add(ref _ticks, elapsed.Ticks);
+            if (wall)
+                Interlocked.Add(ref _wallTicks, elapsed.Ticks);
+        }
+
+        public Task<ManualTimer> NextTimerAsync() => _timers.Reader.ReadAsync().AsTask().WaitAsync(TestDeadline);
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            Assert.Equal(Timeout.InfiniteTimeSpan, period);
+            var timer = new ManualTimer(callback, state);
+            _timers.Writer.TryWrite(timer);
+            return timer;
+        }
+    }
+
+    private sealed class ManualTimer(TimerCallback callback, object? state) : ITimer
+    {
+        private int _active = 1;
+
+        public void Fire()
+        {
+            if (Interlocked.Exchange(ref _active, 0) == 1)
+                callback(state);
+        }
+
+        public bool Change(TimeSpan dueTime, TimeSpan period) =>
+            throw new InvalidOperationException("The publisher's decision timeout is a one-shot timer.");
+
+        public void Dispose() => Interlocked.Exchange(ref _active, 0);
+
+        public ValueTask DisposeAsync()
+        {
+            Dispose();
+            return ValueTask.CompletedTask;
+        }
+    }
+}

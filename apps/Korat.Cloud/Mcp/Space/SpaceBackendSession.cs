@@ -75,6 +75,7 @@ internal sealed class SpaceBackendSession
     private readonly object _bufferLock = new();
 
     private readonly Func<string?, JsonObject?, CancellationToken, Task<bool>>? _authorizeSend;
+    private readonly SemaphoreSlim? _memberHandoff;
 
     private long _reqId;
     private long _seq;
@@ -83,7 +84,9 @@ internal sealed class SpaceBackendSession
         Func<string?, JsonObject?, CancellationToken, Task<bool>>? authorizeSend = null)
     {
         _authorizeSend = authorizeSend;
-        _forwardFrame = (sender, frame, ct) => routingTable.ForwardFrameWithOutcomeAsync(sender, frame, ct);
+        if (authorizeSend is not null) _memberHandoff = new(1, 1);
+        _forwardFrame = (sender, frame, ct) => routingTable.ForwardFrameWithOutcomeAsync(sender, frame, ct,
+            memberAuthorized: authorizeSend is not null);
         _senderSentinel = senderSentinel;
         ServerId = serverId;
         Slug = slug;
@@ -142,6 +145,16 @@ internal sealed class SpaceBackendSession
     }
 
     private async Task SendLineAsync(string line, CancellationToken ct, bool rejectingRequest = false)
+    {
+        // A publisher may have only one outstanding offer per session. Wait
+        // before reading authority or assigning the sequence, and release as
+        // soon as the frame is handed off, before waiting for any RPC reply.
+        if (_memberHandoff is not null) await _memberHandoff.WaitAsync(ct);
+        try { await ForwardLineAsync(line, ct, rejectingRequest); }
+        finally { _memberHandoff?.Release(); }
+    }
+
+    private async Task ForwardLineAsync(string line, CancellationToken ct, bool rejectingRequest)
     {
         if (_authorizeSend is not null)
         {

@@ -132,7 +132,10 @@ public static class UpCommand
                 await using (connection)
                 {
                     var emptyMap = new Dictionary<string, McpServerSpec>();
-                    await using var bridge = new SessionBridge(connection, emptyMap);
+                    await using var bridge = new SessionBridge(connection, emptyMap,
+                        readServers: connection.MemberDispatchEnabled
+                            ? () => store.ReadPublisherServers(identity)
+                            : null);
                     var host = new NodeServiceHost(connection, bridge, identity.NodeId);
 
                     List<GatewayToNodeMessage>? buffered = null;
@@ -262,7 +265,7 @@ public static class UpCommand
         }
     }
 
-    private static async Task DispatchMessageAsync(
+    internal static async Task DispatchMessageAsync(
         SessionBridge bridge,
         LocalIdentity identity,
         GatewayToNodeMessage msg,
@@ -270,6 +273,12 @@ public static class UpCommand
     {
         switch (msg.PayloadCase)
         {
+            case GatewayToNodeMessage.PayloadOneofCase.MemberDispatchOffer:
+                _ = bridge.HandleMemberOffer(msg.MemberDispatchOffer, ct);
+                break;
+            case GatewayToNodeMessage.PayloadOneofCase.MemberDispatchDecision:
+                bridge.HandleMemberDecision(msg.MemberDispatchDecision);
+                break;
             case GatewayToNodeMessage.PayloadOneofCase.Frame:
                 // 031: pass enc + meta + sequenceNumber so the bridge can decrypt E2E frames.
                 await bridge.OnFrameReceivedAsync(

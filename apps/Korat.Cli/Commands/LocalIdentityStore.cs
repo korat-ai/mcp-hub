@@ -10,6 +10,13 @@ public sealed class LocalIdentityStore
 {
     private readonly string? _configPathOverride;
 
+    // Last-value-wins would silently select one of two conflicting operator bindings.
+    private static readonly KoratCliJsonContext AuthoritativeJson = new(new JsonSerializerOptions
+    {
+        PropertyNameCaseInsensitive = true,
+        AllowDuplicateProperties = false
+    });
+
     /// <summary>Default store — resolves config.json via <see cref="KoratConfigPaths"/>.</summary>
     public LocalIdentityStore() { }
 
@@ -69,8 +76,16 @@ public sealed class LocalIdentityStore
             throw new InvalidOperationException("config file is empty (transient mid-write?)");
 
         var json = File.ReadAllText(path);
-        return JsonSerializer.Deserialize(json, KoratCliJsonContext.Default.LocalIdentity)
+        return JsonSerializer.Deserialize(json, AuthoritativeJson.LocalIdentity)
             ?? throw new InvalidOperationException("config parsed as null");
+    }
+
+    internal IReadOnlyList<LocalMcpServer> ReadPublisherServers(LocalIdentity connected)
+    {
+        var current = LoadAuthoritative();
+        return current.NodeId == connected.NodeId && current.SpaceId == connected.SpaceId &&
+               current.CloudUrl == connected.CloudUrl && current.CloudGrpcUrl == connected.CloudGrpcUrl
+            ? current.McpServers : [];
     }
 
     public LocalIdentity Save(LocalIdentity identity)
@@ -147,11 +162,19 @@ public sealed class LocalIdentityStore
     /// </summary>
     public void PersistResolvedSpaceId(LocalIdentity identity, string? resolvedSpaceId)
     {
-        if (string.IsNullOrEmpty(resolvedSpaceId))
+        if (string.IsNullOrEmpty(resolvedSpaceId) || identity.SpaceId == resolvedSpaceId)
             return;
 
+        // Never restore a removed operator profile from the reconnect loop's old snapshot.
+        var current = LoadAuthoritative();
+        if (current.NodeId != identity.NodeId)
+            throw new InvalidOperationException("Publisher identity changed during connection.");
+        if (current.SpaceId != resolvedSpaceId)
+        {
+            current.SpaceId = resolvedSpaceId;
+            Save(current);
+        }
         identity.SpaceId = resolvedSpaceId;
-        Save(identity);
     }
 
     private static LocalIdentity CreateNew() => new()
@@ -221,6 +244,10 @@ public sealed class LocalMcpServer
     public string DisplayName { get; set; } = string.Empty;
     public string LaunchCommand { get; set; } = string.Empty;
     public string LaunchArguments { get; set; } = string.Empty;
+
+    // Provisioned only by the local operator. Never inferred from a name or a gateway ack.
+    public string? MemberProfileId { get; set; }
+    public string? MemberServerId { get; set; }
 }
 
 /// <summary>
