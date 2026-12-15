@@ -66,6 +66,7 @@ internal sealed partial class SessionBridge : IAsyncDisposable
     private readonly ConcurrentDictionary<string, E2ePendingConfirm> _e2eConfirmPending = new();
 
     private volatile bool _disposed;
+    private Task? _disposeTask;
 
     public SessionBridge(ISessionBridgeGateway gateway, IReadOnlyDictionary<string, McpServerSpec> routingMap,
         Func<McpServerSpec, IMcpServerProcess>? launch = null, TimeProvider? clock = null,
@@ -103,7 +104,7 @@ internal sealed partial class SessionBridge : IAsyncDisposable
             _routingMap = new Dictionary<string, McpServerSpec>(newMap);
             foreach (var (id, member) in _members.ToArray())
                 if (!IsCurrentRoute(member.Spec))
-                    _ = EndMemberLocked(id);
+                    EndMemberLocked(id);
         }
     }
 
@@ -326,7 +327,7 @@ internal sealed partial class SessionBridge : IAsyncDisposable
         lock (_memberGate)
         {
             // A member session can never enter the ordinary lazy-launch path.
-            if (_closed.Contains(sessionId) || _members.ContainsKey(sessionId)) return;
+            if (_disposed || _closed.Contains(sessionId) || _members.ContainsKey(sessionId)) return;
             if (!_sessionSpecs.TryGetValue(sessionId, out var spec))
             {
                 if (string.IsNullOrEmpty(mcpServerId) || !_routingMap.TryGetValue(mcpServerId, out spec))
@@ -494,19 +495,15 @@ internal sealed partial class SessionBridge : IAsyncDisposable
 
     public async Task CloseSessionAsync(string sessionId)
     {
-        Task? memberClose = null;
         lock (_memberGate)
         {
             if (_members.ContainsKey(sessionId))
-                memberClose = EndMemberLocked(sessionId);
-            else
-                RememberClosed(sessionId);
+            {
+                EndMemberLocked(sessionId);
+                return;
+            }
+            RememberClosed(sessionId);
             _sessionSpecs.TryRemove(sessionId, out _);
-        }
-        if (memberClose is not null)
-        {
-            await memberClose;
-            return;
         }
         // MAJOR-1: pending record holds a pre-built cipher; cancel the signal so the
         // detached HandleE2eKeyOfferAsync unblocks, and dispose the unused cipher.
@@ -538,22 +535,28 @@ internal sealed partial class SessionBridge : IAsyncDisposable
         Task[] closing;
         lock (_memberGate)
         {
-            foreach (var id in _members.Keys.ToArray()) _ = EndMemberLocked(id);
+            foreach (var id in _members.Keys.ToArray()) EndMemberLocked(id);
             closing = _closing.ToArray();
         }
-        await Task.WhenAll(closing);
+        // Start independent cleanup even when a member is still launching.
+        // A failed exit must not skip the other sessions or leak process details.
         foreach (var key in _sessions.Keys.ToArray())
-            await CloseSessionAsync(key);
+        {
+            try { await CloseSessionAsync(key); }
+            catch { _exitUnconfirmed = true; }
+        }
+        await Task.WhenAll(closing);
+        if (_exitUnconfirmed)
+            throw new InvalidOperationException("Could not confirm local process shutdown.");
     }
 
-    public async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync()
     {
         lock (_memberGate)
         {
-            if (_disposed) return;
             _disposed = true;
+            return new(_disposeTask ??= Task.Run(ShutdownAllAsync));
         }
-        await ShutdownAllAsync();
     }
 
     private sealed class SessionContext(string sessionId, IMcpServerProcess process)

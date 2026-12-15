@@ -1,0 +1,51 @@
+name: Test publisher
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/test-publisher.yml'
+      - 'global.json'
+      - 'Directory.Build.props'
+      - 'Directory.Packages.props'
+      - 'apps/Korat.Cli/**'
+      - 'apps/Korat.Demo.EchoMcp/**'
+      - 'src/Korat.Domain/**'
+      - 'src/Korat.Mcp/**'
+      - 'src/Korat.Protocol/**'
+      - 'tests/Fixtures/PublisherTestChild/**'
+      - 'tests/Korat.Cli.Tests/**'
+      - 'tests/release/check_product_tests.py'
+      - 'tests/release/test_publish_image.py'
+
+permissions:
+  contents: read
+
+jobs:
+  publisher:
+    name: Publisher (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025, macos-15]
+    steps:
+      - name: Check out pull request
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install .NET SDK
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
+        with:
+          global-json-file: global.json
+
+      - name: Test CLI publisher
+        shell: pwsh
+        run: |
+          # The child apphost checks DOTNET_ROOT_<ARCH> before setup-dotnet's DOTNET_ROOT.
+          [Environment]::SetEnvironmentVariable("DOTNET_ROOT_$env:RUNNER_ARCH", $env:DOTNET_ROOT)
+          $python = if ($IsWindows) { 'python' } else { 'python3' }
+          & $python tests/release/check_product_tests.py (Join-Path $env:RUNNER_TEMP 'publisher-results') --project Korat.Cli.Tests

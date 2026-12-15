@@ -52,7 +52,7 @@ internal sealed partial class SessionBridge
         member.Expiry = _clock.CreateTimer(state =>
         {
             lock (_memberGate)
-                if (member.Lease == start) _ = EndMemberLocked(member.Id);
+                if (member.Lease == start) EndMemberLocked(member.Id);
         }, null, remaining, Timeout.InfiniteTimeSpan);
         var due = MemberDispatchProtocol.RenewAfter - start.Elapsed;
         member.Renew = _clock.CreateTimer(state => _ = RenewMemberAsync(member, start),
@@ -101,7 +101,7 @@ internal sealed partial class SessionBridge
                 // is wrong. A corrected or duplicate reply cannot be accepted.
                 var affected = _members.Values.Where(m => m.Id == check?.SessionId ||
                     (m.Renewal is { } r && (check is null || r.Check.Challenge == check.Challenge))).ToArray();
-                foreach (var item in affected) _ = EndMemberLocked(item.Id);
+                foreach (var item in affected) EndMemberLocked(item.Id);
                 return;
             }
 
@@ -162,6 +162,6 @@ internal sealed partial class SessionBridge
     private void EndMember(MemberSession member)
     {
         lock (_memberGate)
-            if (member.Closing is null) _ = EndMemberLocked(member.Id);
+            if (!member.Closed) EndMemberLocked(member.Id);
     }
 }

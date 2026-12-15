@@ -310,10 +310,41 @@ second publish after withdrawal.
 use distinct [Orleans references](https://learn.microsoft.com/dotnet/orleans/grains/grain-references)
 in a test cluster with in-memory metadata.
 
+### Local exit after withdrawal
+
+The [publisher](../../apps/Korat.Cli/Mcp/SessionBridge.MemberDispatch.cs)
+reserves each launch before starting the program outside the session lock.
+Closing a member seals the route and schedules disposal. Both command
+loops can immediately process the next member. A launch already in flight
+still belongs to that close. A late child goes directly to disposal without
+receiving input. The bridge drain waits for that result even when a timer
+already removed the session. An unresolved launch can hold up the drain.
+An unconfirmed stop survives cleanup of completed tasks and fails the drain
+without exposing the program, parameters or local exception.
+
+The [process wrapper](../../apps/Korat.Cli/Mcp/McpServerProcess.cs)
+shares one operation across shutdown and disposal. It closes input
+independently of a busy writer, gives the child three seconds by default
+and then requests termination if needed. After that request it waits up
+to two seconds for evidence on the original process handle. Pipe cleanup
+has its own deadline. Total shutdown time can exceed either interval.
+The [OS exit check](https://learn.microsoft.com/dotnet/api/system.diagnostics.process.kill?view=net-10.0)
+covers only the direct child, which can itself be a wrapper.
+
+Run `python3 tests/release/check_product_tests.py <new-results-directory> --project Korat.Cli.Tests`
+from the repository root. The [process tests](../../tests/Korat.Cli.Tests/PublisherProcessExitTests.cs)
+and [lease expiry tests](../../tests/Korat.Cli.Tests/MemberPublisherDispatchTests.Child.cs)
+use an inert child with a watchdog and no network or MCP implementation.
+[Controlled races](../../tests/Korat.Cli.Tests/MemberPublisherDispatchTests.Shutdown.cs)
+exercise late launch, stop failures and unrelated sessions. The
+[PR workflow](../../.github/workflows/test-publisher.yml) runs these cases
+on hosted Linux, Windows and macOS machines.
+
 The last read and the OS call cannot be atomic. A request already handed
-to the transport or process may finish after withdrawal. These checks do
-not establish executable identity, actual process termination, delivery
-over a live broker or gRPC connection, or a result in Codex. The signed
-Hub image does not distribute a new CLI. Keep the employee entry point
-disabled pending those trials, a uniform gateway rollout, cross-host
-recovery, final response checks and durable evidence of shutdown or enforced expiry.
+to the transport or process may finish after withdrawal. The close notice
+remains best effort. These tests establish no exit of descendants, remote
+confirmation, delivery over a live broker or gRPC connection, executable
+identity or result in Codex. The signed Hub image does not distribute a new
+CLI. Keep the employee entry point disabled pending those trials, a uniform
+gateway rollout, cross-host recovery, final response checks and durable
+evidence of shutdown or enforced expiry.
