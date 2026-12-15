@@ -247,9 +247,11 @@ inject failures while completing the handshake, opening a stream and reconnectin
 They require a close notice, a sealed session and uninterrupted owner requests.
 [Quiet stream tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ServiceHttpIdle.cs)
 hold a read or output in flight during withdrawal and exercise a failed or
-stalled renewal. They observe cancellation and disposal separately, then
-read the synthetic runbook from the owner's original session and a newly
-approved session. The [405 check](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ServiceHttpPostOnly.cs)
+stalled renewal. A deliberately slow reader observes cancellation but holds
+its slot past the close notice. The test observes stream and response
+disposal, reader completion and slot recovery separately. Other cases read
+the synthetic runbook from the owner's original session and a newly approved
+session. The [405 check](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ServiceHttpPostOnly.cs)
 verifies an employee POST beyond the old window in the same upstream session.
 
 Withdrawal can still race a send after the last relevant database read. The

@@ -90,6 +90,7 @@ public sealed partial class HttpMcpProxyGrain(
     // Long-lived GETs have a separate budget so they cannot consume all POST permits.
     private readonly SemaphoreSlim _notificationStreams = new(32, 32);
     internal TimeProvider NotificationClock { get; init; } = TimeProvider.System;
+    internal int AvailableNotificationSlots => _notificationStreams.CurrentCount;
     internal Task? NotificationCompletion(SessionId id) =>
         _consumers.TryGetValue(id.Value, out var consumer) && consumer.NotificationsStarted
             ? consumer.NotificationTask : null;

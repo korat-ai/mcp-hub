@@ -10,6 +10,66 @@ namespace Korat.Auth.Tests;
 
 public sealed partial class OrganizationPublicationWebTests
 {
+    [Fact]
+    public Task ServiceHttpIdleDoesNotReturnCapacityUntilCancelledReaderUnwinds() =>
+        WithApprovedOpeningAsync(async opening =>
+        {
+            var employee = await OpenHttpDispatchSessionAsync(opening);
+            var clock = new IdleNotificationClock(opening.Clock.Now);
+            var finishRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var stream = new IdleNotificationStream(finishRead.Task);
+            var response = new TrackedNotificationResponse { Content = new StreamContent(stream) };
+            response.Content.Headers.ContentType = new("text/event-stream");
+            using var transport = new NotificationsHttpTransport(getResponse: (_, _) =>
+                Task.FromResult<HttpResponseMessage>(response));
+            await WithNotificationProxyAsync(opening, opening.Authority, transport, clock, async probe =>
+            {
+                var ct = probe.Token;
+                var available = probe.AvailableNotificationSlots;
+                response.ObserveSlots = () => probe.AvailableNotificationSlots;
+                probe.Initialize(employee, 10);
+                Assert.Equal(10, (await probe.ReadFrame(employee))["id"]!.GetValue<int>());
+                probe.Initialized(employee);
+                await stream.WaitForReadAsync(ct);
+                // FIFO barrier. Capture the actual reader before the session disappears.
+                probe.ReadRunbook(employee, 11);
+                Assert.Equal(AdmissionSourceName,
+                    (await probe.ReadFrame(employee))["result"]!["content"]![0]!["text"]!.GetValue<string>());
+                var reader = probe.NotificationCompletion(employee);
+                Assert.NotNull(reader);
+                try
+                {
+                    await opening.Withdraw();
+                    clock.Advance(MemberDispatchProtocol.RenewAfter);
+                    await stream.Cancelled.Task.WaitAsync(ct);
+                    await probe.ExpectClosedAsync(opening, employee);
+                    Assert.False(stream.Released.Task.IsCompleted);
+                    Assert.Null(response.SlotsAtDisposal);
+                    Assert.False(reader.IsCompleted);
+                    Assert.Equal(available - 1, probe.AvailableNotificationSlots);
+                }
+                finally { finishRead.TrySetResult(); }
+                await reader.WaitAsync(ct);
+                Assert.True(stream.Released.Task.IsCompletedSuccessfully);
+                Assert.Equal(available - 1, response.SlotsAtDisposal);
+                Assert.Equal(available, probe.AvailableNotificationSlots);
+                Assert.Equal(new[] { "initialize:10", "notifications/initialized", "GET", "tools/call" },
+                    transport.Sent.ToArray());
+                probe.AssertEmpty();
+            });
+        });
+
+    private sealed class TrackedNotificationResponse : HttpResponseMessage
+    {
+        public Func<int>? ObserveSlots { get; set; }
+        public int? SlotsAtDisposal { get; private set; }
+        protected override void Dispose(bool disposing)
+        {
+            base.Dispose(disposing);
+            if (disposing) SlotsAtDisposal ??= ObserveSlots?.Invoke();
+        }
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -239,7 +299,7 @@ public sealed partial class OrganizationPublicationWebTests
         }
     }
 
-    private sealed class IdleNotificationStream : Stream
+    private sealed class IdleNotificationStream(Task? drain = null) : Stream
     {
         private readonly Channel<bool> _reads = Channel.CreateUnbounded<bool>();
         private readonly Channel<bool> _events = Channel.CreateUnbounded<bool>();
@@ -255,6 +315,7 @@ public sealed partial class OrganizationPublicationWebTests
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
                 Cancelled.TrySetResult();
+                if (drain is not null) await drain;
                 throw;
             }
             ReadOnlySpan<byte> change = "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n\n"u8;

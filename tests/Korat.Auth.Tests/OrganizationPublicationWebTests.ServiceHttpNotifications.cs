@@ -114,6 +114,7 @@ public sealed partial class OrganizationPublicationWebTests
         public CancellationToken Token => ct;
         public void AssertEmpty() => Assert.False(captured.TryRead(out _));
         public Task? NotificationCompletion(RelaySession session) => proxy.NotificationCompletion(session.Id);
+        public int AvailableNotificationSlots => proxy.AvailableNotificationSlots;
 
         private void Enqueue(RelaySession session, string json) =>
             proxy.EnqueueFrame(Encoding.UTF8.GetBytes(json), session.AgentConnectionId, session.Id);
