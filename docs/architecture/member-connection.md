@@ -668,8 +668,12 @@ use three in-process hosts with the same migrated PostgreSQL database, issuer,
 temporary certificate, cookie protection and pre-registered client. The identity
 provider is synthetic. The owner, employee and reviewer sign in separately.
 Verify a pending request, approval without issuance, a fresh S256 confirmation,
-exchange on another host, renewal, withdrawal and owner continuity. The same
-employee credential must fail on the host running the application default.
+exchange on another host, renewal and owner continuity. Test both ways of
+ending access. The owner closes the employee's Space assignment, which
+prevents admission even with an otherwise valid credential. Separately,
+the employee withdraws one request, retiring its authorization. Both
+preserve the employee's personal Space. The same employee credential
+must fail on the host running the application default.
 Repeat with dynamic registration enabled and disabled across the scenarios.
 
 A header-only GET stops before a backend session. After admission, the handler

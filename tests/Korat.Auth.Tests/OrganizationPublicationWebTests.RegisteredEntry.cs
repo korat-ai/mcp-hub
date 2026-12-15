@@ -1,3 +1,4 @@
+using System.Net.Http.Json;
 using System.Security.Cryptography;
 using Korat.Cloud.Mcp.Space;
 using Korat.Cloud.Web;
@@ -63,9 +64,11 @@ public sealed partial class OrganizationPublicationWebTests
         }, dcr: false);
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public Task RegisteredEntryEmployeeConfirmsAcrossHostsAndWithdrawalPreservesOwnerAccess(bool fixedUrl) =>
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public Task RegisteredEntryEmployeeConfirmsAcrossHostsAndLosesOnlyServiceAccess(bool fixedUrl, bool ownerRevokes) =>
         WithRegisteredEntryAsync(async (writer, reader, closed, _) =>
         {
             using var owner = await SignInAsync(writer, "owner");
@@ -133,12 +136,31 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Equal(binding.Key, current.Key);
             await AssertEntryStatusAsync(reader, rotated.Access, BadRequest);
             var original = await ReadLiveRenewalInputAsync(reader, rotated.Access!, TokenTypeIdentifiers.AccessToken, employee.Id);
-            Assert.Equal(NoContent, await ActOnRequestAsync(employee, approval, "withdraw"));
-            Assert.Equal("withdrawn", Assert.Single((await ReadRequestsAsync(employee)).Sent).Status);
-            await AssertRenewalFamilyRetiredAsync(reader, original);
-            await AssertRenewalGrantStatusAsync(reader, binding.Key.ActivationId, GrantStatus.Revoked);
-            await AssertEntryStatusAsync(reader, memberTokens.Access, Unauthorized);
-            await AssertEntryStatusAsync(writer, rotated.Access, Unauthorized);
+            if (ownerRevokes)
+            {
+                // Closing the assignment removes admission even while OAuth records
+                // still validate. This is distinct from withdrawing a single request.
+                Assert.Equal(NoContent, await PostAsync(owner.Client, $"{Sharing}/invitations/{employeeAssignment}/revoke",
+                    new Operation(owner.Id, Guid.NewGuid())));
+                Assert.Empty((await ReadServicesAsync(employee)).Catalog);
+                Assert.Equal(original, await ReadLiveRenewalInputAsync(reader, rotated.Access!,
+                    TokenTypeIdentifiers.AccessToken, employee.Id));
+                await AssertEntryStatusAsync(reader, memberTokens.Access, NotFound);
+                await AssertEntryStatusAsync(writer, rotated.Access, NotFound);
+            }
+            else
+            {
+                Assert.Equal(NoContent, await ActOnRequestAsync(employee, approval, "withdraw"));
+                Assert.Equal("withdrawn", Assert.Single((await ReadRequestsAsync(employee)).Sent).Status);
+                await AssertRenewalFamilyRetiredAsync(reader, original);
+                await AssertRenewalGrantStatusAsync(reader, binding.Key.ActivationId, GrantStatus.Revoked);
+                await AssertEntryStatusAsync(reader, memberTokens.Access, Unauthorized);
+                await AssertEntryStatusAsync(writer, rotated.Access, Unauthorized);
+            }
+            var personal = await employee.Client.GetFromJsonAsync<SharingOverview>(Sharing);
+            Assert.NotNull(personal);
+            Assert.Equal(employee.Id, personal.AccountId);
+            Assert.Equal(employee.PrivateSpaceId, Assert.Single(personal.OwnedSpaces).SpaceId);
             AssertRenewalDenied(await RotateRenewalAsync(tokens, rotated.Refresh!));
             await AssertEntryStatusAsync(reader, ownerTokens.Access, BadRequest, ownerSpace);
             var ownerRenewed = await RotateRenewalAsync(renewal, ownerTokens.Refresh!);
