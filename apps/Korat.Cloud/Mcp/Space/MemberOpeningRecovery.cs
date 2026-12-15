@@ -24,9 +24,12 @@ internal sealed class MemberOpeningRecovery(IDbContextFactory<KoratDbContext> da
         public override string ToString() => nameof(Cursor);
     }
 
+    internal enum Admission { Unknown, Blocked, RequiresTransport }
+
     internal sealed record Item(string Handle, MemberServicePin Pin, ConsumerId Consumer,
         Guid ActivationVersion, MemberBackendIntent? Backend)
     {
+        internal Admission Evidence { get; init; } = Admission.Unknown;
         internal string Checkpoint => Handle + Backend?.SessionId;
         public override string ToString() => nameof(Item);
     }
@@ -74,16 +77,27 @@ internal sealed class MemberOpeningRecovery(IDbContextFactory<KoratDbContext> da
         }
     }
 
-    private async Task<Page?> ScanAsync(Guid organizationId, Guid activationId, string grantId,
-        Cursor? cursor, int limit, bool seal, CancellationToken ct)
+    // A session can be found by grant before its reservation page is read.
+    // Apply the same historical checks before contacting either receiver.
+    internal sealed class OriginalTarget(MemberActivation activation, MemberServiceRequest request,
+        MemberClient client, DateTimeOffset approvedAt, string transport, string publisherNode)
     {
-        ct.ThrowIfCancellationRequested();
-        var after = cursor as Position;
-        if (cursor != null && (after == null || after.OrganizationId != organizationId ||
-            after.ActivationId != activationId || after.GrantId != grantId)) return null;
+        internal Item? Verify(MemberHandleIntent h, MemberBackendIntent? b)
+        {
+            if (h.ActivationId != activation.Id || h.GrantId != activation.GrantId ||
+                h.ConsumerId != client.Consumer.Value ||
+                b != null && (b.Handle != h.Handle || b.ExecutionBinding != request.ExecutionBinding ||
+                    b.DefinitionDigest != request.DefinitionDigest || b.CreatedAt < h.CreatedAt ||
+                    b.Transport != transport || b.PublisherNodeId != publisherNode)) return null;
 
-        await using var db = await databases.CreateDbContextAsync(ct);
-        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
+            var pin = OriginalPin(activation, request, client, approvedAt, h.ActivationVersion);
+            return pin.Stamp == h.Stamp ? new(h.Handle, pin, client.Consumer, h.ActivationVersion, b) : null;
+        }
+    }
+
+    internal static async Task<OriginalTarget?> ReadTargetAsync(KoratDbContext db, Guid organizationId,
+        Guid activationId, string grantId, CancellationToken ct)
+    {
         var target = await (from a in db.Set<MemberActivation>()
                             join r in db.Set<MemberServiceRequest>() on a.RequestId equals r.Id
                             join g in db.Grants on a.GrantId equals g.Id
@@ -125,7 +139,22 @@ internal sealed class MemberOpeningRecovery(IDbContextFactory<KoratDbContext> da
             "localProfile" when NodeId.IsWellFormed(target.PublisherNode) => "Stdio",
             _ => null
         };
-        if (transport is null) return null;
+        return transport is null ? null :
+            new(activation, request, client, target.ApprovedAt, transport, target.PublisherNode ?? "");
+    }
+
+    private async Task<Page?> ScanAsync(Guid organizationId, Guid activationId, string grantId,
+        Cursor? cursor, int limit, bool seal, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var after = cursor as Position;
+        if (cursor != null && (after == null || after.OrganizationId != organizationId ||
+            after.ActivationId != activationId || after.GrantId != grantId)) return null;
+
+        await using var db = await databases.CreateDbContextAsync(ct);
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
+        var target = await ReadTargetAsync(db, organizationId, activationId, grantId, ct);
+        if (target is null) return null;
 
         // Seek both indexes in database order. The previous handle can still
         // have children. If it has none left, suppress its synthetic null row.
@@ -151,18 +180,13 @@ internal sealed class MemberOpeningRecovery(IDbContextFactory<KoratDbContext> da
         var items = new List<Item>(limit);
         foreach (var row in rows.Take(limit))
         {
-            var h = row.Handle;
-            var pin = OriginalPin(activation, request, client, target.ApprovedAt, h.ActivationVersion);
-            if (pin.Stamp != h.Stamp || h.ConsumerId != target.ConsumerId ||
-                row.Backend is { } b && (b.ExecutionBinding != request.ExecutionBinding ||
-                    b.DefinitionDigest != request.DefinitionDigest || b.CreatedAt < h.CreatedAt ||
-                    b.Transport != transport || b.PublisherNodeId != (target.PublisherNode ?? "")))
+            if (target.Verify(row.Handle, row.Backend) is not { } verified)
             {
                 if (!seal) return null;
                 // Keep the bad entry pending without stranding later peers.
                 continue;
             }
-            items.Add(new(h.Handle, pin, client.Consumer, h.ActivationVersion, row.Backend));
+            items.Add(verified);
         }
         var next = rows.Length > limit
             ? new Position(organizationId, activationId, grantId, rows[limit - 1].Handle.Handle,
@@ -187,8 +211,48 @@ internal sealed class MemberOpeningRecovery(IDbContextFactory<KoratDbContext> da
               AND NOT EXISTS (SELECT 1 FROM "Sessions" s WHERE s."Id" = b."SessionId")
             ON CONFLICT ("SessionId") DO NOTHING
             """, ct);
-        return await db.Set<MemberSessionReceipt>().CountAsync(r => ids.Contains(r.SessionId) && r.Sealed, ct);
+
+        // Join by ID alone. Filtering by the expected address in the join
+        // would make a conflicting session look like a blocked late open.
+        var history = await (from r in db.Set<MemberSessionReceipt>()
+                             join session in db.Sessions on r.SessionId equals session.Id into sessions
+                             from s in sessions.DefaultIfEmpty()
+                             where ids.Contains(r.SessionId)
+                             select new { r.SessionId, r.Sealed, Session = s })
+            .AsNoTracking().ToDictionaryAsync(x => x.SessionId, ct);
+        for (var i = 0; i < items.Count; i++)
+        {
+            var item = items[i];
+            if (item.Backend is not { } backend || !history.TryGetValue(backend.SessionId, out var entry))
+                continue;
+
+            var evidence = entry.Session switch
+            {
+                null when entry.Sealed => Admission.Blocked,
+                { } s when s.GrantId == item.Pin.GrantId && s.ConsumerId == item.Consumer.Value &&
+                    s.SpaceId == item.Pin.SpaceId && s.McpServerId == item.Pin.ServerId &&
+                    MatchesAdmission(s, backend, entry.Sealed) => Admission.RequiresTransport,
+                _ => Admission.Unknown
+            };
+            items[i] = item with { Evidence = evidence };
+        }
+        return history.Values.Count(x => x.Sealed);
     }
+
+    // Both the grant scan and the reservation scan must recognize the
+    // original receiver. Only an admitted session can have an open receipt.
+    internal static bool MatchesAdmission(SessionRecord session, MemberBackendIntent backend, bool? sealedReceipt) =>
+        session.Id == backend.SessionId && session.PublisherNodeId == backend.PublisherNodeId &&
+        session.ClientNodeId == WellKnownNodeIds.AggregatorSentinelNodeId &&
+        session.AgentConnectionId == ConnectionId.AggregatorPrefix + backend.Handle &&
+        !string.IsNullOrWhiteSpace(session.HomeGatewayId) &&
+        (session.Status switch
+        {
+            SessionStatus.Active => sealedReceipt == false && session.EndedAt is null && session.CloseReason is null,
+            SessionStatus.Closed or SessionStatus.Failed =>
+                sealedReceipt == true && session.EndedAt != null && session.CloseReason != null,
+            _ => false
+        });
 
     // Retirement rotates the activation version. Recreate the opening stamp
     // from the historical request and grant, independent of today's directory.

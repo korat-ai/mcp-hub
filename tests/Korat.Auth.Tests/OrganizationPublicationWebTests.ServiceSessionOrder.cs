@@ -1,4 +1,5 @@
 using System.Data.Common;
+using Korat.Cloud.Mcp.Space;
 using Korat.Domain;
 using Korat.Domain.Entities;
 using Korat.Persistence;
@@ -68,6 +69,11 @@ public sealed partial class OrganizationPublicationWebTests
                     .SingleAsync(a => a.Id == activationId, ct);
                 Assert.NotNull(retired.RevokedAt);
                 Assert.Null(retired.InvalidationCompletedAt);
+
+                var evidence = Assert.Single((await SealOpeningEvidenceAsync(fixture, ct: ct)).Items);
+                Assert.Equal(id.Value, Assert.IsType<MemberBackendIntent>(evidence.Backend).SessionId);
+                Assert.Equal(withdrawFirst ? MemberOpeningRecovery.Admission.Blocked :
+                    MemberOpeningRecovery.Admission.RequiresTransport, evidence.Evidence);
 
                 var current = await receiver.GetAsync().WaitAsync(ct);
                 Assert.False(current.Id == id && current.Status == SessionStatus.Active);

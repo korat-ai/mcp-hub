@@ -99,6 +99,42 @@ a sealed receipt nor a matching handle proves remote shutdown. The worker
 never marks the withdrawal complete. It stays out of deployed composition
 until remote closure or expiry is demonstrated.
 
+### Evidence for an individual attempt
+
+The count of sealed receipts cannot tell an interrupted open from a
+previously admitted session. After the conditional insert, read the
+receipt and session for each verified reservation in the same
+[repeatable-read transaction](https://www.postgresql.org/docs/16/transaction-iso.html#XACT-REPEATABLE-READ).
+Join by session ID before comparing the historical address. Filtering a
+conflict out of that join could make an existing session look absent.
+
+- **Blocked.** The receipt is sealed and no session exists. An open arriving
+  later cannot acquire that ID. This says nothing about a parent handle or
+  a wake-up already sent to a publisher.
+- **Requires transport confirmation.** The original session was admitted.
+  Its address, lifecycle and receipt agree. A closed or failed session can
+  have a sealed receipt and still have output in flight.
+- **Unknown.** History is absent, conflicting or incomplete. Keep it pending.
+  A read-only scan cannot establish a blocked attempt. A transaction failure
+  must not yield evidence for any item on that page.
+
+Both unresolved outcomes count towards uncertainty. A sealed receipt
+counter is descriptive only. Each handle, including one without children,
+still requires its own conditional close. An interrupted checkpoint can be
+replayed by session ID without allowing a replacement to stand in for the
+original receiver.
+
+The independent session scan uses the original grant and its bounded
+session ID range so it also sees legacy rows without opening reservations.
+Check consumer, Space and server before attempting termination. When a
+reservation exists, verify its historical binding and receipt as well.
+A mismatch remains unresolved and must never select a different target.
+Unrelated grants stay outside this scan.
+
+The [per-attempt tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ServiceOpeningEvidence.cs)
+cover mixed evidence and replay. These outcomes do not record a remote
+acknowledgement or remove a queue entry.
+
 ## Decide at the metadata receiver
 
 The sender may lose its last check while an RPC is in flight. The
@@ -139,8 +175,8 @@ employee receipts.
 
 ### What remains open
 
-A receipt records a local decision only. The runner still has to consume
-the attempt list and obtain durable evidence for each receiver. A process
+A receipt records a local decision only. The runner checks each attempt
+but still needs durable closure evidence from every admitted receiver. A process
 can stop after commit before the caller sends close. A request can already be
 in flight to an HTTP endpoint or local publisher. Both handoffs are described
 below. A sealed row, an empty registry, a transport cancellation

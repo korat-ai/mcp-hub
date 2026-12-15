@@ -165,11 +165,11 @@ internal sealed class MemberSessionInvalidation(
             return;
         }
         await using var db = await databases.CreateDbContextAsync(ct);
-        IQueryable<SessionRecord> Matching(IQueryable<SessionRecord> rows) =>
-            rows.AsNoTracking().Where(s => s.GrantId == target.Activation.GrantId &&
-                s.ConsumerId == target.Consumer && s.SpaceId == target.Request.SpaceId &&
-                s.McpServerId == target.Request.ServerId);
-        item.BackendThrough ??= await Matching(db.Sessions).OrderByDescending(s => s.Id)
+        // Older sessions may predate reservations. Seek by the original
+        // grant alone so a conflicting address is visible and stays pending.
+        IQueryable<SessionRecord> ForGrant(IQueryable<SessionRecord> rows) =>
+            rows.AsNoTracking().Where(s => s.GrantId == target.Activation.GrantId);
+        item.BackendThrough ??= await ForGrant(db.Sessions).OrderByDescending(s => s.Id)
             .Select(s => s.Id).FirstOrDefaultAsync(ct);
         if (item.BackendThrough is not { } through)
         {
@@ -181,13 +181,36 @@ internal sealed class MemberSessionInvalidation(
         var range = item.BackendAfter is { } after
             ? db.Sessions.FromSql($"""SELECT * FROM "Sessions" WHERE "Id" > {after} AND "Id" <= {through}""")
             : db.Sessions.FromSql($"""SELECT * FROM "Sessions" WHERE "Id" <= {through}""");
-        var rows = await Matching(range).OrderBy(s => s.Id).Take(limit + 1)
-            .Select(s => new { s.Id, s.Status }).ToArrayAsync(ct);
-        foreach (var row in rows.Take(limit))
+        var rows = await (from s in ForGrant(range).OrderBy(s => s.Id).Take(limit + 1)
+                          join child in db.Set<MemberBackendIntent>() on s.Id equals child.SessionId into children
+                          from b in children.DefaultIfEmpty()
+                          join parent in db.Set<MemberHandleIntent>() on b.Handle equals parent.Handle into parents
+                          from h in parents.DefaultIfEmpty()
+                          join receipt in db.Set<MemberSessionReceipt>() on s.Id equals receipt.SessionId into receipts
+                          from r in receipts.DefaultIfEmpty()
+                          orderby s.Id
+                          select new { Session = s, Backend = b, Handle = h, Sealed = (bool?)r.Sealed })
+            .AsNoTracking().ToArrayAsync(ct);
+        // Resolve historical publication data once per page, only for
+        // reservations. A legacy session has no historical pin to verify.
+        var original = rows.Take(limit).Any(e => e.Backend != null)
+            ? await MemberOpeningRecovery.ReadTargetAsync(db, item.OrganizationId, item.ActivationId,
+                target.Activation.GrantId, ct) : null;
+        foreach (var entry in rows.Take(limit))
         {
             ct.ThrowIfCancellationRequested();
             page.Inspected++;
-            if (row.Status is SessionStatus.Closed or SessionStatus.Failed)
+            var row = entry.Session;
+            if (row.ConsumerId != target.Consumer || row.SpaceId != target.Request.SpaceId ||
+                row.McpServerId != target.Request.ServerId ||
+                entry.Backend is { } backend && (entry.Handle is not { } handle ||
+                    original?.Verify(handle, backend) is null ||
+                    !MemberOpeningRecovery.MatchesAdmission(row, backend, entry.Sealed)))
+            {
+                page.Unknown++;
+                item.BackendAfter = row.Id;
+            }
+            else if (row.Status is SessionStatus.Closed or SessionStatus.Failed)
             {
                 page.StoredTerminal++;
                 item.BackendAfter = row.Id;
@@ -232,7 +255,10 @@ internal sealed class MemberSessionInvalidation(
 
         page.Inspected = recovered.Items.Count + recovered.Skipped;
         page.SealedReceipts = recovered.Sealed;
-        page.Unknown += recovered.Skipped + recovered.Items.Count(i => i.Backend != null) - recovered.Sealed;
+        // A terminal row and sealed receipt do not confirm transport shutdown.
+        // Handles without a backend still have their own obligation below.
+        page.Unknown += recovered.Skipped + recovered.Items.Count(i =>
+            i.Backend != null && i.Evidence != MemberOpeningRecovery.Admission.Blocked);
         // The transaction is over before any peer wait. One lost registry
         // entry can have many children, or none at all. Only the original
         // binding can accept the conditional close.

@@ -72,6 +72,12 @@ tag is `korat.outcome`.
 | `lost_claim` | The checkpoint was refused. Another worker may now own the task. |
 | `failed` | The turn ended with an error or exceeded its cancellation budget. |
 
+During [opening recovery](../architecture/member-opening.md#evidence-for-an-individual-attempt),
+a previously admitted session still needs transport confirmation, even
+when its receipt is sealed. This can produce repeated `uncertain` turns
+after the session row becomes terminal. Investigate the original receiver
+before treating the cleanup as complete.
+
 In the external monitoring system, look for sustained failures or uncertainty
 and for the disappearance of all turns on an enabled worker. A stopped worker
 can cancel a turn without reporting an outcome. These counts describe polling
