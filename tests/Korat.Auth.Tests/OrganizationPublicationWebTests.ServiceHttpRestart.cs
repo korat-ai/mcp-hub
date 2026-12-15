@@ -61,7 +61,9 @@ public sealed partial class OrganizationPublicationWebTests
                     await CheckRecoveryPassAsync();
                     Assert.False(execution.Stopped.IsCompleted);
                     release.TrySetResult();
-                    await execution.Stopped.WaitAsync(ct);
+                    // The database recovery pass has its own deadline. Measure
+                    // reader shutdown from release, independently of that pass.
+                    await execution.Stopped.WaitAsync(TimeSpan.FromSeconds(15));
                     Assert.True(stream.Released.Task.IsCompletedSuccessfully);
                 }
                 finally { release.TrySetResult(); }

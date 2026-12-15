@@ -134,9 +134,11 @@ public sealed partial class OrganizationPublicationWebTests
         });
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public Task ServiceHttpStopWaitsForHandoffAfterItsWaiterCancels(bool notification) =>
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public Task ServiceHttpStopWaitsForHandoffAfterItsWaiterCancels(bool notification, bool local) =>
         WithApprovedOpeningAsync(async opening =>
         {
             var employee = await OpenHttpDispatchSessionAsync(opening);
@@ -161,7 +163,7 @@ public sealed partial class OrganizationPublicationWebTests
                 if (!hold) return;
                 using var registration = ct.Register(() => handoffCancelled.TrySetResult());
                 handoffEntered.TrySetResult(ct);
-                // The route has already begun publishing and owns the frame.
+                // The writer or backplane already owns the frame.
                 await releaseHandoff.Task;
             }
 
@@ -215,7 +217,7 @@ public sealed partial class OrganizationPublicationWebTests
                     probe.AssertEmpty();
                 }
                 finally { releaseHandoff.TrySetResult(); }
-            }, beforePublish: HoldHandoffAsync);
+            }, beforePublish: HoldHandoffAsync, localConnection: local ? employee.AgentConnectionId : null);
         });
 
     private static TaskCompletionSource NewStopSignal() =>

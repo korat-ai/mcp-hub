@@ -19,6 +19,13 @@ execution before close. Keep the Orleans turn free while it winds down.
 | [Notifications](../../apps/Korat.Cloud/Gateways/HttpMcpProxyGrain.Notifications.cs) | GET and renewal loops have exited and cleanup has released the stream, client and synchronization resources. |
 | [Handoff](../../apps/Korat.Cloud/Gateways/SessionRoutingTable.cs) | Each submitted route write or publish has settled, including worker-initiated close and payload-limit notices. Cancelling a wait can leave the original operation running. |
 
+The [handoff tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ServiceHttpStop.cs)
+hold a synthetic local stream writer or a simulated backplane in the
+same routing table. The [address reuse test](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ServiceHttpGeneration.cs)
+uses two employee accounts on one service. The owner removes one
+assignment while a response is in flight. The other employee reads
+through the same worker before, during and after shutdown.
+
 The [restart test](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ServiceHttpRestart.cs)
 holds a synthetic GET after cancellation. Withdrawal has already closed
 the session and sealed admission. A fresh recovery worker saves a pass
@@ -58,7 +65,9 @@ records scan progress. None of these stores the local observation.
    excludes later registrations. Release locks and recheck
    [dispatch permission](../../src/Korat.Persistence/EfMetadataRepository.HttpDispatch.cs)
    before sending. An uncertain registration cannot authorize work.
-4. Only the original worker can confirm after all local obligations settle.
+4. Only the original worker can confirm after all local obligations settle
+   and its local stop task completes successfully. A faulted or cancelled
+   worker cannot confirm.
    Use its captured identity even after eviction or withdrawal. Update
    only a matching pending row. Duplicates preserve the first timestamp.
    On a [lost commit reply](https://learn.microsoft.com/ef/core/miscellaneous/connection-resiliency#transaction-commit-failure-and-the-idempotency-issue),
@@ -79,8 +88,9 @@ records scan progress. None of these stores the local observation.
 
 Migrate first with no backfill. Keep coverage disabled until every node
 capable of accepting member HTTP work enforces registration. Start counting
-only new admissions then. Before allowing an older writer back, suspend
-coverage and invalidate counts for all possibly affected sessions, including
+only new admissions then. Before allowing an older writer back, stop new
+covered admissions and drain transactions that could still commit a new
+count. Invalidate counts for all possibly affected sessions, including
 sealed sessions reachable by late frames. Retain execution rows on rollback.
 If the affected set is uncertain, invalidate all coverage. Never infer
 coverage from elapsed time or a currently uniform cluster.

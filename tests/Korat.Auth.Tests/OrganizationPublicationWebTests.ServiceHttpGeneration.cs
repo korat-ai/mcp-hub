@@ -9,10 +9,31 @@ public sealed partial class OrganizationPublicationWebTests
 {
     [Fact]
     public Task ServiceHttpStopSeparatesTwoWorkersForOneAddressIncludingAnEarlyDenial() =>
-        WithApprovedOpeningAsync(async opening =>
+        WithRegisteredEntryAsync(async (writer, reader, _, clock) =>
         {
+            using var owner = await SignInAsync(writer, "owner");
+            using var reviewer = await SignInAsync(writer, "reviewer");
+            using var employee = await SignInAsync(writer, "employee");
+            using var colleague = await SignInAsync(writer, "colleague");
+            using var client = CreateRenewalClient(reader);
+            var space = await EnableAsync(owner);
+            var review = await InviteAsync(owner, space, reviewer);
+            var assignment = await InviteAsync(owner, space, employee);
+            var independent = await InviteAsync(owner, space, colleague);
+            var source = await AddSourceAsync(writer, space.SpaceId, name: AdmissionSourceName);
+            var publication = await PublishForRenewalAsync(owner, reviewer, review, assignment, source.Id.Value);
+            var second = await PublishForRenewalAsync(owner, reviewer, review, independent, source.Id.Value);
+            Task RemoveAsync() => CloseRegisteredAssignmentAsync(owner, assignment);
+            var opening = (await ApproveRegisteredRunbookAsync(writer, reader, client, owner,
+                employee, publication, clock, RemoveAsync)).Opening;
+            var other = (await ApproveRegisteredRunbookAsync(writer, reader, client, owner,
+                colleague, second, clock, () => CloseRegisteredAssignmentAsync(owner, independent))).Opening;
             var session = await OpenHttpDispatchSessionAsync(opening);
-            var owner = await OpenOwnerHttpStopSessionAsync(opening);
+            var survivor = await OpenHttpDispatchSessionAsync(other);
+            Assert.Equal(session.McpServerId, survivor.McpServerId);
+            Assert.Equal((employee.Id, colleague.Id), (opening.Pin.AccountId, other.Pin.AccountId));
+            Assert.NotEqual(session.GrantId, survivor.GrantId);
+            Assert.NotEqual(session.AgentConnectionId, survivor.AgentConnectionId);
             var first = NewStopSignal();
             var denied = NewStopSignal();
             var releaseFirst = NewStopSignal();
@@ -46,12 +67,14 @@ public sealed partial class OrganizationPublicationWebTests
                 var proxy = probe.Proxy;
                 try
                 {
-                    await ReadHttpStopRunbookAsync(probe, owner, 20);
+                    await ReadHttpStopRunbookAsync(probe, survivor, 20);
+                    var independentWorker = proxy.ObserveExecution(survivor.Id, survivor.AgentConnectionId);
+                    Assert.NotNull(independentWorker);
                     probe.ReadRunbook(session, 11);
                     await first.Task.WaitAsync(ct);
                     var old = proxy.ObserveExecution(session.Id, session.AgentConnectionId);
                     Assert.NotNull(old);
-                    await opening.Withdraw();
+                    await RemoveAsync();
                     await Receiver(opening, session.Id).CloseAsync(SessionCloseReason.Revoked).WaitAsync(ct);
                     await proxy.CloseConsumerSessionAsync(session.Id).WaitAsync(ct);
                     Assert.Null(proxy.ObserveExecution(session.Id, session.AgentConnectionId));
@@ -67,13 +90,13 @@ public sealed partial class OrganizationPublicationWebTests
                     Assert.Equal(before, transport.Sent.ToArray());
                     await proxy.CloseConsumerSessionAsync(session.Id).WaitAsync(ct);
                     await disposed.Task.WaitAsync(ct);
+                    await ReadHttpStopRunbookAsync(probe, survivor, 21);
                     Assert.False(old.Stopped.IsCompleted);
                     releaseFirst.TrySetResult();
                     await old.Stopped.WaitAsync(ct);
                     var response = await probe.ReadFrame(session);
                     Assert.Equal(11, response["id"]!.GetValue<int>());
                     AssertRunbookResult(response["result"]);
-                    await ReadHttpStopRunbookAsync(probe, owner, 21);
                     Assert.False(late.Stopped.IsCompleted);
                     releaseDenied.TrySetResult();
                     await late.Stopped.WaitAsync(ct);
@@ -81,6 +104,9 @@ public sealed partial class OrganizationPublicationWebTests
                     Assert.Equal(12, rejection["id"]!.GetValue<int>());
                     Assert.Equal(-32000, rejection["error"]!["code"]!.GetValue<int>());
                     Assert.Null(rejection["result"]);
+                    await ReadHttpStopRunbookAsync(probe, survivor, 22);
+                    Assert.Same(independentWorker, proxy.ObserveExecution(survivor.Id, survivor.AgentConnectionId));
+                    Assert.False(independentWorker.Stopped.IsCompleted);
                     probe.AssertEmpty();
                 }
                 finally

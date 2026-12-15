@@ -78,7 +78,8 @@ public sealed partial class OrganizationPublicationWebTests
 
     private static async Task WithNotificationProxyAsync(ApprovedOpening opening, IMemberSessionAuthority authority,
         NotificationsHttpTransport transport, TimeProvider clock, Func<NotificationProbe, Task> run,
-        Func<ConnectionId, GatewayToNodeMessage, CancellationToken, Task>? beforePublish = null)
+        Func<ConnectionId, GatewayToNodeMessage, CancellationToken, Task>? beforePublish = null,
+        ConnectionId? localConnection = null)
     {
         var repository = new EfMetadataRepository(opening.ReceiverDatabases, authority);
         var captured = Channel.CreateUnbounded<(ConnectionId Connection, GatewayToNodeMessage Message)>();
@@ -89,9 +90,15 @@ public sealed partial class OrganizationPublicationWebTests
         }
         var backplane = InvalidationFake<IRelayBackplane>((method, args) =>
         {
+            if (method.Name == nameof(IRelayBackplane.SubscribeConnectionAsync) && localConnection is { } local)
+                return new NullRelayBackplane().SubscribeConnectionAsync(local,
+                    (Func<GatewayToNodeMessage, CancellationToken, Task>)args![1]!, (CancellationToken)args[2]!);
             if (method.Name != nameof(IRelayBackplane.PublishToConnectionAsync))
                 throw new NotSupportedException(method.Name);
-            return PublishAsync((ConnectionId)args![0]!, (GatewayToNodeMessage)args[1]!, (CancellationToken)args[2]!);
+            var connection = (ConnectionId)args![0]!;
+            if (localConnection == connection)
+                throw new InvalidOperationException("Expected the registered local writer.");
+            return PublishAsync(connection, (GatewayToNodeMessage)args[1]!, (CancellationToken)args[2]!);
         });
 
         ISessionGrain Session(string key) => Receiver(opening, new SessionId(key));
@@ -109,10 +116,21 @@ public sealed partial class OrganizationPublicationWebTests
             : throw new NotSupportedException(method.Name)));
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         var ct = timeout.Token;
+        if (localConnection is { } id)
+            await routes.RegisterAgentStreamAsync(id, new NotificationWriter((message, token) =>
+                PublishAsync(id, message, token)), ct);
         await proxy.OnActivateAsync(ct);
 
         try { await run(new NotificationProbe(proxy, captured.Reader, ct)); }
         finally { await proxy.OnDeactivateAsync(default, CancellationToken.None); }
+    }
+
+    private sealed class NotificationWriter(Func<GatewayToNodeMessage, CancellationToken, Task> write)
+        : Grpc.Core.IAsyncStreamWriter<GatewayToNodeMessage>
+    {
+        public Grpc.Core.WriteOptions? WriteOptions { get; set; }
+        public Task WriteAsync(GatewayToNodeMessage message) => write(message, CancellationToken.None);
+        public Task WriteAsync(GatewayToNodeMessage message, CancellationToken ct) => write(message, ct);
     }
 
     private sealed class NotificationProbe(HttpMcpProxyGrain proxy,
