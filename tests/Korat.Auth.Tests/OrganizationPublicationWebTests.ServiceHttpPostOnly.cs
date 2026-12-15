@@ -79,9 +79,7 @@ public sealed partial class OrganizationPublicationWebTests
                     var reply = await probe.ReadFrame(employee);
                     Assert.Equal(id, reply["id"]!.GetValue<int>());
                     Assert.Null(reply["error"]);
-                    Assert.Equal(AdmissionSourceName, reply["result"]!["content"]![0]!["text"]!.GetValue<string>());
-                    Assert.Equal("SYNTHETIC-RUNBOOK-RELEASE-ROLLBACK-v1",
-                        reply["result"]!["structuredContent"]!["reference"]!.GetValue<string>());
+                    AssertRunbookResult(reply["result"]);
                 }
 
                 probe.Initialize(employee, 10);

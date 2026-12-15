@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Net;
+using System.Text;
 using System.Text.Json.Nodes;
 using System.Threading.Channels;
 using Korat.Cloud.Gateways;
@@ -51,11 +52,8 @@ public sealed partial class OrganizationPublicationWebTests
             await proxy.OnActivateAsync(ct);
 
             void Read(RelaySession session, int id, ConnectionId? connection = null) =>
-                proxy.EnqueueFrame(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new
-                {
-                    jsonrpc = "2.0", id, method = "tools/call",
-                    @params = new { name = "get_runbook", arguments = new { slug = "release-rollback" } }
-                }), connection ?? session.AgentConnectionId, session.Id);
+                proxy.EnqueueFrame(Encoding.UTF8.GetBytes(RunbookCall(id, qualified: false)),
+                    connection ?? session.AgentConnectionId, session.Id);
 
             async Task Expect(RelaySession session, int id, bool allowed)
             {
@@ -67,7 +65,7 @@ public sealed partial class OrganizationPublicationWebTests
                 if (allowed)
                 {
                     Assert.Null(reply["error"]);
-                    Assert.Equal(AdmissionSourceName, reply["result"]!["content"]![0]!["text"]!.GetValue<string>());
+                    AssertRunbookResult(reply["result"]);
                 }
                 else
                 {
@@ -127,14 +125,18 @@ public sealed partial class OrganizationPublicationWebTests
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
+            Assert.Equal(HttpMethod.Post, request.Method);
             var body = JsonNode.Parse(await request.Content!.ReadAsByteArrayAsync(ct))!;
             var method = body["method"]!.GetValue<string>();
             Sent.Enqueue(method);
             if (method == hold && Entered.TrySetResult()) await Resume.Task.WaitAsync(ct);
             if (method == "notifications/initialized") return new(HttpStatusCode.Accepted);
-            var result = method == "initialize"
-                ? """{"protocolVersion":"2025-06-18","capabilities":{}}"""
-                : RunbookResult;
+            var result = method switch
+            {
+                "initialize" => """{"protocolVersion":"2025-06-18","capabilities":{}}""",
+                "tools/call" when SyntheticRunbooks.Matches(body["params"]) => RunbookResult,
+                _ => throw new NotSupportedException(method)
+            };
             return new(HttpStatusCode.OK)
             {
                 Content = new StringContent($$"""{"jsonrpc":"2.0","id":{{body["id"]}},"result":{{result}}}""")

@@ -33,8 +33,10 @@ public sealed partial class OrganizationPublicationWebTests
                 await stream.WaitForReadAsync(ct);
                 // FIFO barrier. Capture the actual reader before the session disappears.
                 probe.ReadRunbook(employee, 11);
-                Assert.Equal(AdmissionSourceName,
-                    (await probe.ReadFrame(employee))["result"]!["content"]![0]!["text"]!.GetValue<string>());
+                var reply = await probe.ReadFrame(employee);
+                Assert.Equal(11, reply["id"]!.GetValue<int>());
+                Assert.Null(reply["error"]);
+                AssertRunbookResult(reply["result"]);
                 var reader = probe.NotificationCompletion(employee);
                 Assert.NotNull(reader);
                 try
@@ -162,7 +164,7 @@ public sealed partial class OrganizationPublicationWebTests
                     var result = await probe.ReadFrame(session);
                     Assert.Equal(id, result["id"]!.GetValue<int>());
                     Assert.Null(result["error"]);
-                    Assert.Equal(AdmissionSourceName, result["result"]!["content"]![0]!["text"]!.GetValue<string>());
+                    AssertRunbookResult(result["result"]);
                 }
                 async Task CheckChangedAsync(RelaySession session, IdleNotificationStream stream)
                 {

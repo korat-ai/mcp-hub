@@ -2,6 +2,7 @@
 
   <ItemGroup>
     <Using Include="Xunit" />
+    <None Include="../../sdks/conformance/runbooks-v1.json" Link="runbooks-v1.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

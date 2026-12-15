@@ -183,7 +183,7 @@ public sealed partial class OrganizationPublicationWebTests
                 McpServerId = first.Id, ApprovedDefinitionDigest = McpServerDefinition.Digest(target.Server),
                 ApprovedByUserId = ownerPrincipal.Owner, ApprovedAt = DateTimeOffset.UtcNow
             });
-            var ownerSession = MemberCatalogTests.RunbookFixture(ownerPrincipal, target.Server, repository, null, _ =>
+            var ownerSession = await MemberCatalogTests.RunbookFixtureAsync(ownerPrincipal, target.Server, repository, null, _ =>
             {
                 ownerCalls++;
                 return Task.FromResult(RunbookResult);

@@ -22,9 +22,7 @@ namespace Korat.Auth.Tests;
 public sealed partial class OrganizationPublicationWebTests
 {
     private const string ListRunbooks = """{"jsonrpc":"2.0","id":1,"method":"tools/list"}""";
-    private const string ReadRunbook = """{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"runbooks__get_runbook","arguments":{"slug":"release-rollback"}}}""";
     private const string AlternateRunbookResult = """{"content":[{"type":"text","text":"Synthetic release status checklist"}],"structuredContent":{"reference":"SYNTHETIC-ALTERNATE-v1"}}""";
-    private const string RunbookResult = """{"content":[{"type":"text","text":"Synthetic release rollback runbook"}],"structuredContent":{"reference":"SYNTHETIC-RUNBOOK-RELEASE-ROLLBACK-v1"}}""";
 
     [Theory]
     [InlineData(false)]
@@ -66,8 +64,10 @@ public sealed partial class OrganizationPublicationWebTests
 
             var list = await Submit(tokens.Access!, ListRunbooks);
             Assert.Equal(200, list.Status);
-            var tool = Assert.Single(JsonNode.Parse(list.Body)!["result"]!["tools"]!.AsArray());
-            Assert.Equal("runbooks__get_runbook", tool!["name"]!.GetValue<string>());
+            var discovery = JsonNode.Parse(list.Body)!;
+            Assert.Equal(1, discovery["id"]!.GetValue<int>());
+            Assert.Null(discovery["error"]);
+            AssertRunbookToolList(discovery["result"], qualified: true);
             Assert.Empty(calls);
             AssertRunbook(await Submit(tokens.Access!, ReadRunbook));
             Assert.Single(calls);
@@ -106,8 +106,7 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.All(calls, call =>
             {
                 Assert.Equal("tools/call", call.Method);
-                Assert.Equal("get_runbook", call.Params!["name"]!.GetValue<string>());
-                Assert.Equal("release-rollback", call.Params["arguments"]!["slug"]!.GetValue<string>());
+                Assert.True(SyntheticRunbooks.Matches(call.Params));
             });
         }, options =>
         {
@@ -121,10 +120,14 @@ public sealed partial class OrganizationPublicationWebTests
         var body = JsonNode.Parse(response.Body)!;
         Assert.Equal(2, body["id"]!.GetValue<int>());
         Assert.Null(body["error"]);
+        if (!alternate)
+        {
+            AssertRunbookResult(body["result"]);
+            return;
+        }
         var item = Assert.Single(body["result"]!["content"]!.AsArray());
-        Assert.Equal(alternate ? "Synthetic release status checklist" : AdmissionSourceName, item!["text"]!.GetValue<string>());
-        Assert.Equal(alternate ? "SYNTHETIC-ALTERNATE-v1" : "SYNTHETIC-RUNBOOK-RELEASE-ROLLBACK-v1",
-            body["result"]!["structuredContent"]!["reference"]!.GetValue<string>());
+        Assert.Equal("Synthetic release status checklist", item!["text"]!.GetValue<string>());
+        Assert.Equal("SYNTHETIC-ALTERNATE-v1", body["result"]!["structuredContent"]!["reference"]!.GetValue<string>());
     }
 
     // Direct handler invocation. Only the session lookup and synthetic reply are local doubles.
