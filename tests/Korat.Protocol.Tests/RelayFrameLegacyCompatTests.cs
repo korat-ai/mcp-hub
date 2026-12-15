@@ -13,6 +13,36 @@ namespace Korat.Protocol.Tests;
 
 public class RelayFrameLegacyCompatTests
 {
+    [Fact]
+    public void An_earlier_member_decision_does_not_request_a_receipt()
+    {
+        // Pre-stop schema, allowed = true and payload = "x".
+        byte[] original = [0x18, 1, 0x22, 1, 0x78];
+        var decision = MemberDispatchDecision.Parser.ParseFrom(original);
+        Assert.False(decision.RequestStopReceipt);
+        Assert.Equal(original, decision.ToByteArray());
+        decision.RequestStopReceipt = true;
+        Assert.Equal(new byte[] { 0x18, 1, 0x22, 1, 0x78, 0x28, 1 }, decision.ToByteArray());
+        Assert.True(decision.Allowed);
+        Assert.Equal("x", decision.Payload.ToStringUtf8());
+    }
+
+    [Fact]
+    public void A_publisher_stop_is_distinct_from_a_close_and_a_data_frame()
+    {
+        // Field 21 holds an independent message. Neither routing nor close
+        // can interpret this as a command, including an older oneof reader.
+        byte[] encoded = [0xaa, 1, 6, 0x0a, 1, (byte)'s', 0x12, 1, (byte)'l'];
+        var message = NodeToGatewayMessage.Parser.ParseFrom(encoded);
+        Assert.Equal(new MemberPublisherStopped { SessionId = "s", LeaseId = "l" }, message.MemberPublisherStopped);
+        Assert.Null(message.CloseSession);
+        Assert.Null(message.Frame);
+        Assert.Null(message.MemberOutput);
+        Assert.Equal(encoded, message.ToByteArray());
+        var close = new NodeToGatewayMessage { CloseSession = new() { SessionId = "s" } };
+        Assert.Equal(new byte[] { 0x32, 3, 0x0a, 1, (byte)'s' }, close.ToByteArray());
+    }
+
     // ── A10: legacy RelayFrame fields 1–7 serialize identically ─────────────────────────────────
 
     [Fact]

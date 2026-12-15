@@ -21,7 +21,7 @@ public sealed partial class MemberPublisherDispatchTests
         var check = await fixture.NextCheckAsync(offer);
         await fixture.DispatchAsync(serviceMode, new()
         {
-            MemberDispatchDecision = Allow(check, ByteString.CopyFrom(1))
+            MemberDispatchDecision = Allow(check, ByteString.CopyFrom(1), requestStopReceipt: true)
         });
 
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
@@ -42,6 +42,12 @@ public sealed partial class MemberPublisherDispatchTests
         if (OperatingSystem.IsWindows()) _ = child.SafeHandle;
         Assert.False(child.HasExited);
 
+        var exitedAtReceipt = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.StopCompletion = () =>
+        {
+            exitedAtReceipt.TrySetResult(child.HasExited);
+            return Task.CompletedTask;
+        };
         fixture.Clock.Elapse(MemberDispatchProtocol.Lifetime);
         fixture.Clock.FireDueTimers();
         Assert.Equal(offer.SessionId, await fixture.NextClosedAsync());
@@ -50,6 +56,8 @@ public sealed partial class MemberPublisherDispatchTests
         // cause this exit. The child's own watchdog only expires after 30s.
         await child.WaitForExitAsync(deadline.Token);
         Assert.True(child.HasExited);
+        Assert.True(await exitedAtReceipt.Task.WaitAsync(deadline.Token));
+        AssertReceipt(fixture, offer);
         Assert.Equal(0, fixture.Bridge.ActiveSessionCount);
         fixture.AssertNoReplies();
     }

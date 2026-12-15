@@ -149,7 +149,8 @@ internal sealed partial class SessionBridge
                 };
                 // Drain final bytes on normal EOF. The gateway runs BeforeWrite
                 // again after acquiring the writer, even for the final chunk.
-                await _gateway.SendMemberOutputAsync(output, BeforeWrite, token).WaitAsync(token);
+                member.Output = _gateway.SendMemberOutputAsync(output, BeforeWrite, token);
+                await member.Output.WaitAsync(token);
             }
         }
         catch { /* No retry or fallback to ordinary frames. */ }

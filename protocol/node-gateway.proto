@@ -33,6 +33,8 @@ message NodeToGatewayMessage {
     MemberDispatchCheck member_dispatch_check = 18;
     MemberLeaseCheck member_lease_check = 19;
     MemberOutput member_output = 20;
+    // Sent only when requested in the first allowed decision on this stream.
+    MemberPublisherStopped member_publisher_stopped = 21;
   }
 
   // Номера 9, 10, 11, 16, 17 занимала агент-платформа (publish/unpublish/sync inference
@@ -99,6 +101,15 @@ message MemberDispatchDecision {
   string challenge = 2;
   bool allowed = 3;
   bytes payload = 4;
+  // Older publishers can still dispatch. Silence never confirms a stop.
+  bool request_stop_receipt = 5;
+}
+
+// Terminal local outcome for the first offer on the original publisher
+// stream. This neither closes a route nor acknowledges downstream delivery.
+message MemberPublisherStopped {
+  string session_id = 1;
+  string lease_id = 2;
 }
 
 // Only the first allowed offer establishes a lease. Its offer_id identifies

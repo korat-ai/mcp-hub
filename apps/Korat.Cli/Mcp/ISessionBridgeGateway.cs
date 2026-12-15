@@ -20,6 +20,9 @@ internal interface ISessionBridgeGateway
     Task SendMemberOutputAsync(MemberOutput output, Action beforeWrite, CancellationToken cancellationToken)
         => throw new NotSupportedException();
 
+    Task SendMemberPublisherStoppedAsync(MemberPublisherStopped stopped, CancellationToken cancellationToken)
+        => throw new NotSupportedException();
+
     Task SendE2eKeyAnswerAsync(
         string sessionId,
         uint version,

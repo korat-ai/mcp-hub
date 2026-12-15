@@ -9,6 +9,7 @@ on:
       - 'Directory.Packages.props'
       - 'apps/Korat.Cli/**'
       - 'apps/Korat.Demo.EchoMcp/**'
+      - 'protocol/node-gateway.proto'
       - 'src/Korat.Domain/**'
       - 'src/Korat.Mcp/**'
       - 'src/Korat.Protocol/**'

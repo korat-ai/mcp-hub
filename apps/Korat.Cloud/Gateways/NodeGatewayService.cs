@@ -225,19 +225,20 @@ public sealed class NodeGatewayService(
                                 MemberPublisherRegistration? registration = null;
                                 if (conn.PublisherRegistration is { } presence &&
                                     repository is IMemberPublisherAuthority authority &&
+                                    repository is IMemberPublisherStopStore stops &&
                                     SupportsPublisherChecks(conn, message.Hello, authority))
                                 {
                                     // Heartbeats and publication replies share the same physical writer.
                                     responseStream = new PublisherWriter(responseStream);
                                     var connection = conn.ConnectionId;
-                                    registration = new(conn.SpaceId, authority,
+                                    registration = new(conn.SpaceId, authority, stops,
                                         id => clusterClient.GetGrain<IPublisherSessionGrain>(id),
                                         () => presence.IsCurrentAsync(connection));
                                 }
                                 streamEpoch = await routingTable.RegisterStreamAsync(conn.NodeId, responseStream,
                                     context.CancellationToken, registration);
                                 if (registration is not null)
-                                    memberInbox = new MemberPublisherInbox(routingTable, conn.NodeId, streamEpoch,
+                                    memberInbox = new MemberPublisherInbox(routingTable, conn.NodeId, streamEpoch, registration,
                                         (notice, ct) => HandleCloseSessionAsync(notice, conn, routingTable,
                                             id => clusterClient.GetGrain<ISessionGrain>(id), logger, ct),
                                         logger, context.CancellationToken);
@@ -257,6 +258,7 @@ public sealed class NodeGatewayService(
                         break;
                     case NodeToGatewayMessage.PayloadOneofCase.MemberLeaseCheck:
                     case NodeToGatewayMessage.PayloadOneofCase.MemberOutput:
+                    case NodeToGatewayMessage.PayloadOneofCase.MemberPublisherStopped:
                         // Only the negotiated publisher inbox consumes these messages.
                         break;
                     case NodeToGatewayMessage.PayloadOneofCase.Heartbeat:

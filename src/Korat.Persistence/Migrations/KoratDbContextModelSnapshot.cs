@@ -1017,6 +1017,76 @@ namespace Korat.Persistence.Migrations
                     b.ToTable("MemberInvalidationSchedules", (string)null);
                 });
 
+            modelBuilder.Entity("Korat.Persistence.MemberPublisherStop", b =>
+                {
+                    b.Property<string>("SessionId")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<Guid>("ActivationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ActivationVersion")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("ConfirmedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ConsumerId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("DefinitionDigest")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<Guid>("Epoch")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ExecutionBinding")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("GrantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("Handle")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<Guid>("LeaseId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("PublisherNodeId")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<DateTimeOffset>("ReservedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ServerId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("SpaceId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.HasKey("SessionId");
+
+                    b.ToTable("MemberPublisherStops", null, t =>
+                        {
+                            t.HasCheckConstraint("MemberPublisherStopIdentity", "\"Epoch\" <> '00000000-0000-0000-0000-000000000000'\nAND \"LeaseId\" <> '00000000-0000-0000-0000-000000000000'\nAND \"PublisherNodeId\" COLLATE \"C\" ~ '^[0-9a-fA-F]{32}$'\nAND btrim(\"SpaceId\") <> '' AND btrim(\"ServerId\") <> ''\nAND (\"ConfirmedAt\" IS NULL OR \"ConfirmedAt\" >= \"ReservedAt\")");
+                        });
+                });
+
             modelBuilder.Entity("Korat.Persistence.MemberServiceRequest", b =>
                 {
                     b.Property<Guid>("Id")
@@ -2158,6 +2228,15 @@ namespace Korat.Persistence.Migrations
                     b.HasOne("Korat.Persistence.MemberInvalidationSchedule", null)
                         .WithMany()
                         .HasForeignKey("OrganizationId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Korat.Persistence.MemberPublisherStop", b =>
+                {
+                    b.HasOne("Korat.Persistence.MemberSessionReceipt", null)
+                        .WithOne()
+                        .HasForeignKey("Korat.Persistence.MemberPublisherStop", "SessionId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });

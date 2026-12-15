@@ -30,6 +30,8 @@ internal sealed class MemberSessionInvalidation(
         public int BackendAttempts { get; internal set; }
         public int StoredTerminal { get; internal set; }
         public int SealedReceipts { get; internal set; }
+        public int PendingPublisherStops { get; internal set; }
+        public int ConfirmedPublisherStops { get; internal set; }
         public int Unknown { get; internal set; }
     }
 
@@ -255,6 +257,8 @@ internal sealed class MemberSessionInvalidation(
 
         page.Inspected = recovered.Items.Count + recovered.Skipped;
         page.SealedReceipts = recovered.Sealed;
+        page.PendingPublisherStops = recovered.Items.Count(i => i.LocalStop == MemberOpeningRecovery.PublisherStop.Pending);
+        page.ConfirmedPublisherStops = recovered.Items.Count(i => i.LocalStop == MemberOpeningRecovery.PublisherStop.Confirmed);
         // A terminal row and sealed receipt do not confirm transport shutdown.
         // Handles without a backend still have their own obligation below.
         page.Unknown += recovered.Skipped + recovered.Items.Count(i => i.PendingChild);

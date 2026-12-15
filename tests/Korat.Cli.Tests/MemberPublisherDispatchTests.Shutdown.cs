@@ -29,7 +29,7 @@ public sealed partial class MemberPublisherDispatchTests
         Task shutdown;
         try
         {
-            fixture.Decide(Allow(await fixture.NextCheckAsync(offer), FirstRequest));
+            fixture.Decide(Allow(await fixture.NextCheckAsync(offer), FirstRequest, requestStopReceipt: true));
             await launchEntered.Task.WaitAsync(TestDeadline);
             await Task.Run(() => fixture.DispatchAsync(serviceMode: true,
                 new() { CloseSession = new() { SessionId = offer.SessionId } })).WaitAsync(TestDeadline);
@@ -39,6 +39,7 @@ public sealed partial class MemberPublisherDispatchTests
             releaseLaunch.Set();
             await disposeEntered.Task.WaitAsync(TestDeadline);
             Assert.False(shutdown.IsCompleted);
+            Assert.Empty(fixture.StopAttempts);
             Assert.False(Assert.Single(fixture.Processes).Disposed.IsCompleted);
             fixture.AssertEffects(launches: 1, writes: 0);
         }
@@ -49,6 +50,7 @@ public sealed partial class MemberPublisherDispatchTests
         }
 
         await shutdown.WaitAsync(TestDeadline);
+        AssertReceipt(fixture, offer);
         var process = Assert.Single(fixture.Processes);
         Assert.True(process.Disposed.IsCompletedSuccessfully);
         await pending.WaitAsync(TestDeadline);
@@ -72,7 +74,8 @@ public sealed partial class MemberPublisherDispatchTests
 
         try
         {
-            await fixture.AllowAsync(Offer());
+            var offer = Offer();
+            await fixture.AllowAsync(offer, requestStopReceipt: true);
             Task first;
             Task second;
             try
@@ -95,10 +98,12 @@ public sealed partial class MemberPublisherDispatchTests
             {
                 await AssertSanitizedShutdownErrorAsync(first);
                 await AssertSanitizedShutdownErrorAsync(second);
+                Assert.Empty(fixture.StopAttempts);
             }
             else
             {
                 await Task.WhenAll(first, second).WaitAsync(TestDeadline);
+                AssertReceipt(fixture, offer);
             }
 
             Assert.Equal(1, Assert.Single(fixture.Processes).DisposeCount);

@@ -308,6 +308,10 @@ remain separate acceptance work. Employee ingress stays disabled.
 
 ## Check access at a local publisher
 
+For a member session, the [stop receipt](member-publisher-stop.md)
+tracks the original installation even after its routing entry disappears.
+The ordinary close notice still permits prompt cleanup.
+
 A grant lets an employee use one reviewed service on one verified machine.
 An operator binds the [local profile](../operations/reviewed-services.md#source-identity)
 to the catalog entry. The employee's agent supplies neither a command nor

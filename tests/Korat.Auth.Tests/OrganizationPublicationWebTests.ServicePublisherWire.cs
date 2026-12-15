@@ -50,10 +50,13 @@ public sealed partial class OrganizationPublicationWebTests
         DefinitionDigest = attempt.Digest, Challenge = Guid.NewGuid().ToString("N")
     };
 
-    private static MemberPublisherRegistration Provisioned(PublisherAttempt opened) =>
-        new(opened.Session.SpaceId, new EfMetadataRepository(opened.Databases, opened.Authority),
+    private static MemberPublisherRegistration Provisioned(PublisherAttempt opened)
+    {
+        var store = new EfMetadataRepository(opened.Databases, opened.Authority);
+        return new(opened.Session.SpaceId, store, store,
             key => key == opened.Session.Id.Value ? opened.ReceiverGrain : throw new NotSupportedException(),
             () => Task.FromResult(true));
+    }
 
     [Theory]
     [InlineData(false)]

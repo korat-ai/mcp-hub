@@ -193,6 +193,7 @@ public sealed partial class MemberPublisherContractTests
             Offer = check.Offer,
             Challenge = check.Challenge,
             Allowed = allowed,
+            RequestStopReceipt = allowed && check.Offer.SequenceNumber == 1,
             Payload = allowed ? request : ByteString.Empty
         }, message.MemberDispatchDecision);
         Assert.Equal((new SessionId(check.Offer.SessionId), wire.Connection, wire.Space, wire.Server, wire.Publisher,

@@ -38,6 +38,9 @@ internal sealed partial class SessionBridge
         public ulong Sequence;
         public string? LastOfferId;
         public Task Tail = Task.CompletedTask;
+        public bool RequestStopReceipt;
+        public Task Input = Task.CompletedTask;
+        public Task Output = Task.CompletedTask;
         public bool Closed;
         public TaskCompletionSource<IMcpServerProcess?>? Launch;
         public Attempt? Pending;
@@ -124,7 +127,11 @@ internal sealed partial class SessionBridge
             }
             if (pending.Offer.SequenceNumber == 1)
             {
-                try { InstallLeaseLocked(member, pending.Window!); }
+                try
+                {
+                    InstallLeaseLocked(member, pending.Window!);
+                    member.RequestStopReceipt = decision.RequestStopReceipt;
+                }
                 catch
                 {
                     EndMemberLocked(id);
@@ -197,7 +204,7 @@ internal sealed partial class SessionBridge
                 {
                     process = _launch is null
                         ? new McpServerProcess(spec.LaunchCommand, spec.LaunchArguments, RequireInput)
-                        : _launch(spec);
+                        : _launch(spec) ?? throw new InvalidOperationException();
                 }
                 finally
                 {
@@ -213,7 +220,8 @@ internal sealed partial class SessionBridge
                 }
             }
 
-            await member.Context.Process.WriteCheckedAsync(bytes, token, RequireInput).WaitAsync(token);
+            member.Input = member.Context.Process.WriteCheckedAsync(bytes, token, RequireInput);
+            await member.Input.WaitAsync(token);
         }
         catch
         {
@@ -258,12 +266,18 @@ internal sealed partial class SessionBridge
         var launch = member.Launch?.Task;
         var close = Task.Run(async () =>
         {
+            var stopped = launch is null; // Sealed before any start was attempted.
             try
             {
                 if (launch is not null && await launch is { } process)
+                {
                     await process.DisposeAsync();
+                    stopped = true;
+                }
             }
             catch { _exitUnconfirmed = true; }
+            if (stopped && member.RequestStopReceipt)
+                await TryReportMemberStoppedAsync(member);
             try { await callbacks; }
             catch { /* a faulty cancellation callback cannot skip teardown */ }
             member.Stop.Dispose();
@@ -272,5 +286,30 @@ internal sealed partial class SessionBridge
         // The receive loop may continue before even the synchronous part of
         // disposal. Only a full drain waits for the local outcome.
         _closing.Add(Task.WhenAll(close, notification));
+    }
+
+    private async Task TryReportMemberStoppedAsync(MemberSession member)
+    {
+        try
+        {
+            // A transport write may need connection disposal to return. Bound only
+            // our wait, never abort the stream or infer success from a timeout.
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(member.Stream.Token);
+            deadline.CancelAfter(TimeSpan.FromSeconds(5));
+            var token = deadline.Token;
+            // Each direction is serial. Join the workers off their own stacks
+            // before reading the last writes: cancellation may have released a
+            // worker from WaitAsync while its underlying write was still running.
+            await Task.WhenAll(member.Tail, member.Context?.PumpTask ?? Task.CompletedTask).WaitAsync(token);
+            var writes = Task.WhenAll(member.Input, member.Output);
+            try { await writes.WaitAsync(token); }
+            catch when (writes.IsCompleted) { /* Even a failed write has now ended. */ }
+            token.ThrowIfCancellationRequested();
+            await _gateway.SendMemberPublisherStoppedAsync(new MemberPublisherStopped
+            {
+                SessionId = member.Id, LeaseId = member.LeaseId
+            }, token).WaitAsync(token);
+        }
+        catch { /* A missing receipt leaves the gateway's expectation pending. */ }
     }
 }

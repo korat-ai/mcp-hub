@@ -6,7 +6,8 @@ using Korat.Relay.V1;
 namespace Korat.Cloud.Gateways;
 
 internal sealed record MemberPublisherRegistration(SpaceId Space, IMemberPublisherAuthority Authority,
-    Func<string, IPublisherSessionGrain> Session, Func<Task<bool>> IsCurrent, TimeProvider? Clock = null);
+    IMemberPublisherStopStore Stops, Func<string, IPublisherSessionGrain> Session, Func<Task<bool>> IsCurrent,
+    TimeProvider? Clock = null);
 
 // No pending item or decision survives a stream replacement.
 internal sealed partial class MemberPublisherStream(NodeId publisher, Guid epoch, PublisherWriter writer,
@@ -94,6 +95,13 @@ internal sealed partial class MemberPublisherStream(NodeId publisher, Guid epoch
 
             async Task<Func<bool>?> Authorize(CancellationToken timeout)
             {
+                // The writer can retry this read after contention. Persist one
+                // immutable obligation before any first decision can start a
+                // child. Check current permission *after* waiting for storage.
+                if (offer.SequenceNumber == 1 && !await registration.Stops.ReservePublisherStopAsync(
+                    binding.Session, connection, registration.Space, binding.Server, publisher, epoch,
+                    Guid.ParseExact(offer.OfferId, "N"), timeout).WaitAsync(timeout))
+                    return null;
                 var valid = await ReadAuthorityAsync(binding, timeout);
                 if (valid is null) return null;
                 return () =>

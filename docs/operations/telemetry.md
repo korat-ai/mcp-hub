@@ -78,6 +78,14 @@ when its receipt is sealed. This can produce repeated `uncertain` turns
 after the session row becomes terminal. Investigate the original receiver
 before treating the cleanup as complete.
 
+Saved pages also report `korat.member.recovery.publisher.stops`. The only
+tag is `korat.outcome`. The values `pending` and `confirmed` count matching
+[local publisher records](../architecture/member-publisher-stop.md) as seen
+on that page. Repeated passes can observe the same session. Missing or
+inconsistent history contributes to neither value. A confirmed local stop
+can coexist with an uncertain turn while delivery elsewhere remains open.
+No sample is emitted for a zero count.
+
 In the external monitoring system, look for sustained failures or uncertainty
 and for the disappearance of all turns on an enabled worker. A stopped worker
 can cancel a turn without reporting an outcome. These counts describe polling
