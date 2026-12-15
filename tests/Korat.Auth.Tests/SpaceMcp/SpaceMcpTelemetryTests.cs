@@ -618,7 +618,12 @@ public sealed class SpaceMcpTelemetryTests
             admissionCalls++;
             return Task.FromResult(admissionResult);
         });
-        var grain = InitializedGrain(caller, repository, admission);
+        // Lazy open needs the same active delivery registration as a real owner session.
+        await using var routing = MemberCatalogTests.OpeningRoutingTable();
+        var grain = MemberCatalogTests.OpeningFixture(null, "telemetry-owner", routing, _ => Task.CompletedTask,
+            admission, cluster: MemberCatalogTests.EmptyOwnerCluster(), repository: repository);
+        await grain.InitializeAsync(new(caller.ConsumerIdentity, caller.SpaceId, caller.Owner), "{}")
+            .WaitAsync(TimeSpan.FromSeconds(10));
         Catalog(grain).SetGranted(server.Id.Value, "runbooks", "Synthetic", [new("runbooks__read", "read", "runbooks", null, null)]);
 
         var result = await grain.DispatchToolCallAsync(RequestJson);
@@ -698,10 +703,10 @@ public sealed class SpaceMcpTelemetryTests
     private static extern ref SpaceMcpBinding? Binding(SpaceMcpAggregatorGrain grain);
 
     private static SpaceMcpAggregatorGrain InitializedGrain(
-        SpaceMcpPrincipal caller, IMetadataRepository? repository = null, ISessionAdmission? admission = null)
+        SpaceMcpPrincipal caller, IMetadataRepository? repository = null)
     {
         // Seed only session-local state. No silo, relay session or upstream is started.
-        var grain = new SpaceMcpAggregatorGrain(admission!, null!, null!, repository!, null!, null!,
+        var grain = new SpaceMcpAggregatorGrain(null!, null!, null!, repository!, null!, null!,
             NullLogger<SpaceMcpAggregatorGrain>.Instance);
         Initialized(grain) = true;
         Space(grain) = caller.SpaceId;

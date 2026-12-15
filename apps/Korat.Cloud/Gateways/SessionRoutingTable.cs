@@ -335,25 +335,48 @@ public sealed class SessionRoutingTable : IAsyncDisposable
     internal AgentStreamRegistration BeginAgentStreamRegistration(
         ConnectionId connectionId,
         IAsyncStreamWriter<GatewayToNodeMessage> writer,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken) =>
+        BeginAgentStreamRegistration(new AgentStreamEntry(connectionId, writer, restrictToBackends: false), cancellationToken);
+
+    internal AgentStreamRegistration BeginSpaceStreamRegistration(
+        ConnectionId connectionId,
+        IAsyncStreamWriter<GatewayToNodeMessage> writer,
+        CancellationToken cancellationToken) =>
+        BeginAgentStreamRegistration(new AgentStreamEntry(connectionId, writer, restrictToBackends: true), cancellationToken);
+
+    private AgentStreamRegistration BeginAgentStreamRegistration(AgentStreamEntry entry, CancellationToken cancellationToken)
     {
-        var entry = new AgentStreamEntry(connectionId, writer);
         AgentStreamEntry? previous;
         lock (_agentRegistrationGate)
         {
             ObjectDisposedException.ThrowIf(_agentRegistrationsClosed, this);
             cancellationToken.ThrowIfCancellationRequested();
-            _agentStreamsByConnection.TryGetValue(connectionId, out previous);
+            _agentStreamsByConnection.TryGetValue(entry.Connection, out previous);
             _agentRegistrations.Add(entry);
-            _agentStreamsByConnection[connectionId] = entry;
+            _agentStreamsByConnection[entry.Connection] = entry;
         }
 
         if (previous is not null) _ = CloseAgentRegistration(previous);
         _ = CompleteAgentRegistrationAsync(entry, cancellationToken);
-        return new(() => CloseAgentRegistration(entry), () =>
+        return new(() => CloseAgentRegistrationFromCaller(entry), () =>
         {
             lock (_agentRegistrationGate) return CanWriteToAgentRegistration(entry);
-        }, entry.Registered.Task, entry.Cleanup.Task);
+        }, entry.Registered.Task, entry.Cleanup.Task, sessionId => TryBindBackend(entry, sessionId),
+            sessionId => UnbindBackend(entry, sessionId));
+    }
+
+    private bool TryBindBackend(AgentStreamEntry entry, string sessionId)
+    {
+        if (string.IsNullOrWhiteSpace(sessionId)) return false;
+        lock (_agentRegistrationGate)
+        {
+            return CanWriteToAgentRegistration(entry) && entry.BackendSessions?.Add(sessionId) == true;
+        }
+    }
+
+    private void UnbindBackend(AgentStreamEntry entry, string sessionId)
+    {
+        lock (_agentRegistrationGate) entry.BackendSessions?.Remove(sessionId);
     }
 
     private async Task CompleteAgentRegistrationAsync(AgentStreamEntry entry, CancellationToken cancellationToken)
@@ -412,15 +435,19 @@ public sealed class SessionRoutingTable : IAsyncDisposable
     public Task UnregisterAgentStreamAsync(ConnectionId connectionId)
     {
         if (_agentCallback.Value is { } callback && callback.Connection == connectionId)
-        {
-            // An inbox disposal can wait for this very callback.
-            _ = CloseAgentRegistration(callback);
-            return Task.CompletedTask;
-        }
+            return CloseAgentRegistrationFromCaller(callback);
 
         return _agentStreamsByConnection.TryGetValue(connectionId, out var entry)
-            ? CloseAgentRegistration(entry)
+            ? CloseAgentRegistrationFromCaller(entry)
             : Task.CompletedTask;
+    }
+
+    private Task CloseAgentRegistrationFromCaller(AgentStreamEntry entry)
+    {
+        // An inbox disposal can wait for this very callback.
+        var inOwnCallback = ReferenceEquals(_agentCallback.Value, entry);
+        var disposal = CloseAgentRegistration(entry);
+        return inOwnCallback ? Task.CompletedTask : disposal;
     }
 
     private bool IsCurrentAgentRegistration(AgentStreamEntry entry) =>
@@ -435,6 +462,7 @@ public sealed class SessionRoutingTable : IAsyncDisposable
             if (entry.Closed) return Task.CompletedTask;
             entry.Closed = true;
             _agentStreamsByConnection.TryRemove(new KeyValuePair<ConnectionId, AgentStreamEntry>(entry.Connection, entry));
+            entry.BackendSessions?.Clear();
             subscription = entry.Subscription;
             entry.Subscription = null;
             write = entry.AdmittedWrite?.Task;
@@ -1318,6 +1346,22 @@ public sealed class SessionRoutingTable : IAsyncDisposable
     private bool CanWriteToAgentRegistration(AgentStreamEntry entry) =>
         IsCurrentAgentRegistration(entry) && entry.Subscription is not null && !entry.WriteFailed;
 
+    // Called with _agentRegistrationGate held, just like binding and closing the registration.
+    private bool CanWriteToAgentRegistration(AgentStreamEntry entry, GatewayToNodeMessage message)
+    {
+        if (!CanWriteToAgentRegistration(entry)) return false;
+        if (entry.BackendSessions is not { } backends) return true;
+
+        var sessionId = message.PayloadCase switch
+        {
+            GatewayToNodeMessage.PayloadOneofCase.Frame => message.Frame.SessionId,
+            GatewayToNodeMessage.PayloadOneofCase.PayloadLimitExceeded => message.PayloadLimitExceeded.SessionId,
+            GatewayToNodeMessage.PayloadOneofCase.CloseSession => message.CloseSession.SessionId,
+            _ => null
+        };
+        return !string.IsNullOrEmpty(sessionId) && backends.Contains(sessionId);
+    }
+
     private async Task<bool> WriteToAgentRegistrationAsync(AgentStreamEntry entry, GatewayToNodeMessage message,
         CancellationToken cancellationToken, Func<CancellationToken, Task<bool>>? authorize)
     {
@@ -1331,7 +1375,7 @@ public sealed class SessionRoutingTable : IAsyncDisposable
             {
                 lock (_agentRegistrationGate)
                 {
-                    if (!CanWriteToAgentRegistration(entry)) return false;
+                    if (!CanWriteToAgentRegistration(entry, message)) return false;
                 }
                 if (!await AuthorizeOutputAsync(authorize, cancellationToken)) return false;
                 cancellationToken.ThrowIfCancellationRequested();
@@ -1340,7 +1384,7 @@ public sealed class SessionRoutingTable : IAsyncDisposable
             TaskCompletionSource admitted;
             lock (_agentRegistrationGate)
             {
-                if (!CanWriteToAgentRegistration(entry)) return false;
+                if (!CanWriteToAgentRegistration(entry, message)) return false;
                 if (cancellationToken.IsCancellationRequested)
                 {
                     if (authorize is not null) cancellationToken.ThrowIfCancellationRequested();
@@ -1414,20 +1458,25 @@ public sealed class SessionRoutingTable : IAsyncDisposable
 
     /// <summary>
     /// Registered reports completion of the subscription attempt, including disposal if it was
-    /// superseded. IsActive reports whether this exact registration can still accept a write.
-    /// Every write checks ownership again when admitted. Close seals this registration
-    /// without waiting for its writer or inbox callback.
+    /// superseded. IsActive reports whether this exact registration is available for admission.
+    /// Every write checks ownership and any backend binding again when admitted. Close seals this
+    /// registration immediately. CloseAsync also observes inbox disposal outside its own callback.
     /// Cleanup is an in-process observation and must be awaited outside that callback.
     /// </summary>
-    internal sealed class AgentStreamRegistration(Action close, Func<bool> isActive, Task registered, Task cleanup)
+    internal sealed class AgentStreamRegistration(Func<Task> close, Func<bool> isActive, Task registered, Task cleanup,
+        Func<string, bool> tryBindBackend, Action<string> unbindBackend)
     {
         public Task Registered { get; } = registered;
         public bool IsActive => isActive();
         public Task Cleanup { get; } = cleanup;
-        public void Close() => close();
+        public void Close() => _ = close();
+        internal Task CloseAsync() => close();
+        internal bool TryBindBackend(string sessionId) => tryBindBackend(sessionId);
+        internal void UnbindBackend(string sessionId) => unbindBackend(sessionId);
     }
 
-    private sealed class AgentStreamEntry(ConnectionId connection, IAsyncStreamWriter<GatewayToNodeMessage> writer)
+    private sealed class AgentStreamEntry(ConnectionId connection, IAsyncStreamWriter<GatewayToNodeMessage> writer,
+        bool restrictToBackends)
     {
         public ConnectionId Connection { get; } = connection;
         public IAsyncStreamWriter<GatewayToNodeMessage> Writer { get; } = writer;
@@ -1435,7 +1484,8 @@ public sealed class SessionRoutingTable : IAsyncDisposable
         public TaskCompletionSource Registered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource Cleanup { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        // Registration, removal and admission update these fields under _agentRegistrationGate.
+        // Registration, removal and admission update this state under _agentRegistrationGate.
+        public HashSet<string>? BackendSessions { get; } = restrictToBackends ? new(StringComparer.Ordinal) : null;
         public IAsyncDisposable? Subscription { get; set; }
         public TaskCompletionSource? AdmittedWrite { get; set; }
         public bool Closed { get; set; }
