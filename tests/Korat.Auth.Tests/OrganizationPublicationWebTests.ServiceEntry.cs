@@ -166,6 +166,9 @@ public sealed partial class OrganizationPublicationWebTests
             // Both approvals share a consumer and Space. A valid access token for either
             // service still cannot list or call the other session, even with an identical tool name.
             int callsA = 0, callsB = 0, ownerCalls = 0;
+            var handleA = await ReserveFixtureHandleAsync(policy, a);
+            var handleB = await ReserveFixtureHandleAsync(policy, b);
+            var ownerHandle = MintIntentHandle();
             var sessionA = await MemberCatalogTests.RunbookFixtureAsync(a, policy, _ =>
             {
                 callsA++;
@@ -188,13 +191,13 @@ public sealed partial class OrganizationPublicationWebTests
                 ownerCalls++;
                 return Task.FromResult(RunbookResult);
             });
-            Assert.Equal((404, ""), await DispatchFixtureAsync(reader, sessionA, secondTokens.Access!, ListRunbooks));
-            Assert.Equal((404, ""), await DispatchFixtureAsync(reader, sessionB, firstTokens.Access!, ReadRunbook));
-            Assert.Equal((404, ""), await DispatchFixtureAsync(reader, ownerSession, firstTokens.Access!, ReadRunbook));
-            Assert.Equal((404, ""), await DispatchFixtureAsync(reader, sessionA, ownerTokens.Access!, ReadRunbook));
+            Assert.Equal((404, ""), await DispatchFixtureAsync(reader, sessionA, handleA, secondTokens.Access!, ListRunbooks));
+            Assert.Equal((404, ""), await DispatchFixtureAsync(reader, sessionB, handleB, firstTokens.Access!, ReadRunbook));
+            Assert.Equal((404, ""), await DispatchFixtureAsync(reader, ownerSession, ownerHandle, firstTokens.Access!, ReadRunbook));
+            Assert.Equal((404, ""), await DispatchFixtureAsync(reader, sessionA, handleA, ownerTokens.Access!, ReadRunbook));
             Assert.Equal((0, 0, 0), (callsA, callsB, ownerCalls));
-            AssertRunbook(await DispatchFixtureAsync(reader, sessionA, firstTokens.Access!, ReadRunbook));
-            AssertRunbook(await DispatchFixtureAsync(reader, sessionB, secondTokens.Access!, ReadRunbook), alternate: true);
+            AssertRunbook(await DispatchFixtureAsync(reader, sessionA, handleA, firstTokens.Access!, ReadRunbook));
+            AssertRunbook(await DispatchFixtureAsync(reader, sessionB, handleB, secondTokens.Access!, ReadRunbook), alternate: true);
 
             var original = await ReadLiveRenewalInputAsync(reader, firstTokens.Access!,
                 OpenIddictConstants.TokenTypeIdentifiers.AccessToken, member.Id);
@@ -222,9 +225,9 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Equal(pinB, rotated.Member);
             Assert.NotNull(await policy.ResolveAsync(pinB, b.ConsumerIdentity, b.SpaceId, second.Id, default));
             Assert.Equal(ownerPrincipal, await AssertAdmissionOwnerAsync(writer, owner, ownerTokens.Access!));
-            Assert.Equal((401, ""), await DispatchFixtureAsync(reader, sessionA, firstTokens.Access!, ReadRunbook));
-            AssertRunbook(await DispatchFixtureAsync(reader, sessionB, survivor.Access!, ReadRunbook), alternate: true);
-            AssertRunbook(await DispatchFixtureAsync(reader, ownerSession, ownerTokens.Access!, ReadRunbook));
+            Assert.Equal((401, ""), await DispatchFixtureAsync(reader, sessionA, handleA, firstTokens.Access!, ReadRunbook));
+            AssertRunbook(await DispatchFixtureAsync(reader, sessionB, handleB, survivor.Access!, ReadRunbook), alternate: true);
+            AssertRunbook(await DispatchFixtureAsync(reader, ownerSession, ownerHandle, ownerTokens.Access!, ReadRunbook));
             Assert.Equal((1, 2, 1), (callsA, callsB, ownerCalls));
             await using var db = Database(reader);
             Assert.False(await db.Sessions.AnyAsync());

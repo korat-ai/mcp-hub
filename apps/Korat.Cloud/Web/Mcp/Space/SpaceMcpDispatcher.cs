@@ -167,7 +167,8 @@ public sealed class SpaceMcpDispatcher(
             {
                 bareResult = await grain.InitializeAsync(context, bodyText);
             }
-            if (principal.Member is not null && !await MemberSessionIsCurrentAsync(grain, principal, ct))
+            var response = JsonRpcMessage.Result(msg.Id, bareResult);
+            if (!await MayWriteResponseAsync(grain, principal, sessionId, ct))
             {
                 await CleanUpNewMemberSessionAsync(grain, principal);
                 ctx.Response.StatusCode = StatusCodes.Status404NotFound;
@@ -176,7 +177,7 @@ public sealed class SpaceMcpDispatcher(
             ctx.Response.Headers[McpSessionIdHeader] = sessionId;
             ctx.Response.StatusCode = StatusCodes.Status200OK;
             ctx.Response.ContentType = "application/json";
-            await ctx.Response.WriteAsync(JsonRpcMessage.Result(msg.Id, bareResult), ct);
+            await ctx.Response.WriteAsync(response, ct);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested && principal.Member is { } pin)
         {
@@ -240,6 +241,25 @@ public sealed class SpaceMcpDispatcher(
             return await principal.CanDeliverAsync(ct)
                 && BindingMatches(await grain.GetBindingAsync(), principal)
                 && principal.WithinDeadline?.Invoke() == true && !ct.IsCancellationRequested;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    // A grant can change while the final binding lookup is in flight. Once the result
+    // is ready, have the authority order admission against withdrawal for this handle.
+    // Admission does not attest to delivery or to completion of an already started write.
+    private static async Task<bool> MayWriteResponseAsync(
+        ISpaceMcpAggregatorGrain grain, SpaceMcpPrincipal principal, string handle, CancellationToken ct)
+    {
+        if (principal.Member is null) return true;
+        if (principal.AdmitResponse is not { } admit ||
+            !await MemberSessionIsCurrentAsync(grain, principal, ct)) return false;
+        try
+        {
+            return await admit(handle, ct) && principal.WithinDeadline?.Invoke() == true && !ct.IsCancellationRequested;
         }
         catch (Exception)
         {
@@ -330,7 +350,10 @@ public sealed class SpaceMcpDispatcher(
             return;
         }
 
-        if (!await MemberSessionIsCurrentAsync(existingGrain, principal, ct))
+        var maySend = result is null
+            ? await MemberSessionIsCurrentAsync(existingGrain, principal, ct)
+            : await MayWriteResponseAsync(existingGrain, principal, sessionHeader, ct);
+        if (!maySend)
         {
             ctx.Response.StatusCode = StatusCodes.Status404NotFound;
             if (trackCall) telemetry.Record(principal, SpaceMcpToolCallReason.GrantUnavailable, started);

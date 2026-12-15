@@ -44,6 +44,7 @@ public sealed partial class OrganizationPublicationWebTests
             var validated = await ValidateRenewalAccessAsync(writer, tokens.Access!, member.Id, AdmissionResource, offline: true);
             var evidence = Assert.IsType<MemberAccessEvidence>(MemberAccessEvidence.Parse(validated, new Uri(ConsentOrigin), AdmissionResource));
             var policy = reader.Services.GetRequiredService<IMemberServicePolicy>();
+            var handle = await ReserveFixtureHandleAsync(policy, employee);
 
             var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -60,7 +61,7 @@ public sealed partial class OrganizationPublicationWebTests
                 return RunbookResult;
             });
             Task<(int Status, string Body)> Submit(string bearer, string request) =>
-                DispatchFixtureAsync(reader, grain, bearer, request).WaitAsync(timeout);
+                DispatchFixtureAsync(reader, grain, handle, bearer, request).WaitAsync(timeout);
 
             var list = await Submit(tokens.Access!, ListRunbooks);
             Assert.Equal(200, list.Status);
@@ -130,15 +131,23 @@ public sealed partial class OrganizationPublicationWebTests
         Assert.Equal("SYNTHETIC-ALTERNATE-v1", body["result"]!["structuredContent"]!["reference"]!.GetValue<string>());
     }
 
+    private static async Task<string> ReserveFixtureHandleAsync(IMemberServicePolicy policy, SpaceMcpPrincipal member)
+    {
+        var pin = Assert.IsType<MemberServicePin>(member.Member);
+        var handle = MintIntentHandle();
+        Assert.True(await policy.ReserveHandleAsync(pin, member.ConsumerIdentity, handle, default));
+        return handle;
+    }
+
     // Direct handler invocation. Only the session lookup and synthetic reply are local doubles.
     private static async Task<(int Status, string Body)> DispatchFixtureAsync(WebApplication host,
-        ISpaceMcpAggregatorGrain grain, string bearer, string request)
+        ISpaceMcpAggregatorGrain grain, string handle, string bearer, string request)
     {
         await using var scope = host.Services.CreateAsyncScope();
         var services = scope.ServiceProvider;
         var cluster = DispatchProxy.Create<IClusterClient, SpaceMcpTelemetryTests.InterfaceStub>();
         ((SpaceMcpTelemetryTests.InterfaceStub)(object)cluster).Handler = (method, args) =>
-            method.Name == nameof(IClusterClient.GetGrain) && args?[0] as string == "fixture-session"
+            method.Name == nameof(IClusterClient.GetGrain) && args?[0] as string == handle
                 ? grain : throw new NotSupportedException(method.Name);
         var dispatcher = new SpaceMcpDispatcher(services.GetRequiredService<SpaceSlugService>(), AdmissionCli(services),
             services.GetRequiredService<IMetadataRepository>(), cluster, new SpaceMcpOptions(),
@@ -151,7 +160,7 @@ public sealed partial class OrganizationPublicationWebTests
         context.Request.ContentLength = input.Length;
         context.Request.ContentType = "application/json";
         context.Request.Headers.Accept = "application/json, text/event-stream";
-        context.Request.Headers["Mcp-Session-Id"] = "fixture-session";
+        context.Request.Headers["Mcp-Session-Id"] = handle;
         context.Response.Body = output;
         await dispatcher.HandlePostAsync(context, null, default);
         return (context.Response.StatusCode, Encoding.UTF8.GetString(output.ToArray()));

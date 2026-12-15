@@ -4,6 +4,7 @@ using Korat.Auth.Tests.SpaceMcp;
 using Korat.Cloud.Mcp.Space;
 using Korat.Cloud.Web.Mcp.Space;
 using Korat.Domain;
+using Korat.Domain.Entities;
 using Korat.Grains;
 using Korat.Persistence;
 using Microsoft.AspNetCore.Builder;
@@ -29,24 +30,10 @@ public sealed partial class OrganizationPublicationWebTests
             using var employee = await SignInAsync(writer, "employee");
             using var colleague = await SignInAsync(writer, "colleague");
             using var client = CreateRenewalClient(reader);
-            var space = await EnableAsync(owner);
-            var organization = space.OrganizationId!.Value;
-            var review = await InviteAsync(owner, space, reviewer);
-            var assignment = await InviteAsync(owner, space, employee);
-            var independent = await InviteAsync(owner, space, colleague);
-            var source = await AddSourceAsync(writer, space.SpaceId, name: AdmissionSourceName);
-            var publication = await PublishForRenewalAsync(owner, reviewer, review, assignment, source.Id.Value);
-            var independentPublication = await PublishForRenewalAsync(owner, reviewer, review, independent, source.Id.Value);
-
-            Task CloseAssignment() => CloseRegisteredAssignmentAsync(owner, assignment);
-            var old = await ApproveRegisteredRunbookAsync(writer, reader, client, owner, employee, publication, clock, CloseAssignment);
-            var other = await ApproveRegisteredRunbookAsync(writer, reader, client, owner, colleague, independentPublication, clock, CloseAssignment);
-            var ownerSpace = fixedUrl ? owner.PrivateSpaceId : null;
-            var ownerPath = ownerSpace is null ? "/mcp" : "/mcp/" + ownerSpace;
-            var ownerTokens = await ExchangeRenewalCodeAsync(client,
-                await ConfirmRenewalOwnerAsync(writer, owner, ConsentOrigin + ownerPath, fixedUrl));
-            AssertRenewalSuccess(ownerTokens, offline: true);
-            var ownerPrincipal = await AssertAdmissionOwnerAsync(reader, owner, ownerTokens.Access!, ownerSpace);
+            var (organization, source, old, other) = await ApproveRegisteredRunbooksAsync(
+                writer, reader, client, owner, reviewer, employee, colleague, clock);
+            var (ownerPath, ownerTokens, ownerPrincipal) = await ApproveRegisteredRunbookOwnerAsync(
+                writer, reader, client, owner, fixedUrl);
             using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(60));
             var ct = budget.Token;
             var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -110,7 +97,7 @@ public sealed partial class OrganizationPublicationWebTests
             {
                 await entered.Task.WaitAsync(ct);
                 Assert.False(pending.IsCompleted);
-                await CloseAssignment();
+                await old.Opening.Withdraw();
                 await AssertRegisteredOwnerRecoveryPassAsync(old.Opening, organization, memberHandle, memberId,
                     memberReceiver, unopenedHandle, unopenedId, ct);
                 Assert.False(pending.IsCompleted);
@@ -133,7 +120,38 @@ public sealed partial class OrganizationPublicationWebTests
         }, readerCluster: routes.Cluster);
     }
 
-    private static async Task<(RenewalResponse Tokens, SpaceMcpPrincipal Principal, ApprovedOpening Opening)> ApproveRegisteredRunbookAsync(
+    private sealed record RegisteredRunbookApproval(RenewalResponse Tokens, SpaceMcpPrincipal Principal, ApprovedOpening Opening);
+
+    private static async Task<(Guid Organization, McpServer Source, RegisteredRunbookApproval Employee, RegisteredRunbookApproval Peer)>
+        ApproveRegisteredRunbooksAsync(WebApplication writer, WebApplication reader, HttpClient client,
+            Account owner, Account reviewer, Account employee, Account peer, ReviewClock clock)
+    {
+        var space = await EnableAsync(owner);
+        var review = await InviteAsync(owner, space, reviewer);
+        var assignment = await InviteAsync(owner, space, employee);
+        var peerAssignment = await InviteAsync(owner, space, peer);
+        var source = await AddSourceAsync(writer, space.SpaceId, name: AdmissionSourceName);
+        var publication = await PublishForRenewalAsync(owner, reviewer, review, assignment, source.Id.Value);
+        var peerPublication = await PublishForRenewalAsync(owner, reviewer, review, peerAssignment, source.Id.Value);
+        var primary = await ApproveRegisteredRunbookAsync(writer, reader, client, owner, employee, publication, clock,
+            () => CloseRegisteredAssignmentAsync(owner, assignment));
+        var independent = await ApproveRegisteredRunbookAsync(writer, reader, client, owner, peer, peerPublication, clock,
+            () => CloseRegisteredAssignmentAsync(owner, peerAssignment));
+        return (space.OrganizationId!.Value, source, primary, independent);
+    }
+
+    private static async Task<(string Path, RenewalResponse Tokens, SpaceMcpPrincipal Principal)> ApproveRegisteredRunbookOwnerAsync(
+        WebApplication writer, WebApplication reader, HttpClient client, Account owner, bool fixedUrl)
+    {
+        var ownerSpace = fixedUrl ? owner.PrivateSpaceId : null;
+        var path = ownerSpace is null ? "/mcp" : "/mcp/" + ownerSpace;
+        var tokens = await ExchangeRenewalCodeAsync(client,
+            await ConfirmRenewalOwnerAsync(writer, owner, ConsentOrigin + path, fixedUrl));
+        AssertRenewalSuccess(tokens, offline: true);
+        return (path, tokens, await AssertAdmissionOwnerAsync(reader, owner, tokens.Access!, ownerSpace));
+    }
+
+    private static async Task<RegisteredRunbookApproval> ApproveRegisteredRunbookAsync(
         WebApplication writer, WebApplication reader, HttpClient client, Account owner, Account member,
         Guid publicationId, ReviewClock clock, Func<Task> close)
     {
@@ -144,7 +162,7 @@ public sealed partial class OrganizationPublicationWebTests
         var binding = await ValidateRenewalMemberAsync(reader, tokens.Access!, request, accessOffline: true);
         var principal = await AssertMemberEntryAsync(reader, tokens.Access!, binding, owner.Id);
         var opening = await RegisteredOwnerRecoveryOpeningAsync(reader, principal, clock, close);
-        return (tokens, principal, opening);
+        return new(tokens, principal, opening);
     }
 
     private static async Task CloseRegisteredAssignmentAsync(Account owner, Guid assignment) =>
@@ -233,9 +251,25 @@ public sealed partial class OrganizationPublicationWebTests
     private static async Task<(int Status, string Body)> ReadRegisteredRunbookAsync(HttpClient client,
         string path, string bearer, string handle, CancellationToken ct)
     {
-        using var request = RegisteredRunbookRequest(path, bearer, ReadRunbook, handle);
+        var response = await SendRegisteredRunbookAsync(client, path, bearer, ReadRunbook, handle, ct);
+        return (response.Status, response.Body);
+    }
+
+    private sealed record RegisteredRunbookResponse(int Status, byte[] Content, string[] SessionHandles)
+    {
+        internal string Body => Encoding.UTF8.GetString(Content);
+        internal (int Status, int BodyBytes, int SessionHeaders) Summary =>
+            (Status, Content.Length, SessionHandles.Length);
+        public override string ToString() => Summary.ToString();
+    }
+
+    private static async Task<RegisteredRunbookResponse> SendRegisteredRunbookAsync(HttpClient client, string path,
+        string bearer, string body, string? handle, CancellationToken ct)
+    {
+        using var request = RegisteredRunbookRequest(path, bearer, body, handle);
         using var response = await client.SendAsync(request, ct);
-        return ((int)response.StatusCode, await response.Content.ReadAsStringAsync(ct));
+        var handles = response.Headers.TryGetValues("Mcp-Session-Id", out var values) ? values.ToArray() : [];
+        return new((int)response.StatusCode, await response.Content.ReadAsByteArrayAsync(ct), handles);
     }
 
     private const string InitializeRegisteredRunbooks =
@@ -274,11 +308,21 @@ public sealed partial class OrganizationPublicationWebTests
                 nameof(ISpaceMcpAggregatorGrain.InitializeAsync) => _open!(handle,
                     Assert.IsType<SpaceMcpSessionContext>(args![0]), null),
                 nameof(ISpaceMcpAggregatorGrain.GetBindingAsync) => _sessions[handle].GetBindingAsync(),
+                nameof(ISpaceMcpAggregatorGrain.TerminateMemberAsync) => _sessions[handle]
+                    .TerminateMemberAsync(Assert.IsType<MemberServicePin>(args![0])),
                 _ => throw new InvalidOperationException(method.Name)
             });
 
         internal async Task<string> OpenAsync(HttpClient client, string path, string bearer, SpaceMcpPrincipal principal,
             Func<string, Task<ISpaceMcpAggregatorGrain>> open, CancellationToken ct)
+        {
+            var response = await InitializeAsync(client, path, bearer, principal, open, ct);
+            Assert.Equal(((int)OK, 1), (response.Status, response.SessionHandles.Length));
+            return response.SessionHandles[0];
+        }
+
+        internal async Task<RegisteredRunbookResponse> InitializeAsync(HttpClient client, string path, string bearer,
+            SpaceMcpPrincipal principal, Func<string, Task<ISpaceMcpAggregatorGrain>> open, CancellationToken ct)
         {
             _open = async (handle, context, pin) =>
             {
@@ -291,10 +335,7 @@ public sealed partial class OrganizationPublicationWebTests
             };
             try
             {
-                using var request = RegisteredRunbookRequest(path, bearer, InitializeRegisteredRunbooks);
-                using var response = await client.SendAsync(request, ct);
-                Assert.Equal(OK, response.StatusCode);
-                return Assert.Single(response.Headers.GetValues("Mcp-Session-Id"));
+                return await SendRegisteredRunbookAsync(client, path, bearer, InitializeRegisteredRunbooks, null, ct);
             }
             finally { _open = null; }
         }

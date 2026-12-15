@@ -750,14 +750,17 @@ using the test suite's isolated PostgreSQL setup.
    deadline, including the earliest directory freshness limit of all four
    participants. A newer directory snapshot may advance this limit without
    changing the approved assignment. Drop the response on a failed check.
-   An expired access
-   token can leave the employee's approval valid for a later authorized
+6. For a member response with a body, [admit the prepared output](member-delivery.md#final-http-response)
+   against the original request and reserved handle after the binding lookup.
+   This covers initialization, results and JSON-RPC errors. A rejected
+   initialization must withhold the handle and conditionally retire it.
+   An expired access token can leave the employee's approval valid for a later authorized
    request. A new approval cannot receive the earlier result. Record a
    successful tool delivery only after writing its response.
 
 Each read ends before waiting on another service. These decisions do not
 share a distributed transaction across the database, grain and HTTP write.
-A revocation after the last snapshot can race handoff. Bytes already sent
+A withdrawal after admission can race handoff. Bytes already sent
 and work already accepted upstream cannot be recalled. A token-specific
 change during execution can suppress the HTTP response while the
 underlying grant remains current.
