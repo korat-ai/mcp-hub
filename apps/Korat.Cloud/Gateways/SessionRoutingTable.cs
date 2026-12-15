@@ -416,8 +416,13 @@ public sealed class SessionRoutingTable : IAsyncDisposable
     /// call here mirroring ForwardFrameAsync's — left undone this increment; not a correctness
     /// or security gap, purely an observability completeness one.
     /// </summary>
-    public async Task<bool> PushHttpCloudResponseAsync(
-        SessionId sessionId, ConnectionId consumerConnectionId, byte[] responseBytes, CancellationToken cancellationToken)
+    public Task<bool> PushHttpCloudResponseAsync(
+        SessionId sessionId, ConnectionId consumerConnectionId, byte[] responseBytes, CancellationToken cancellationToken) =>
+        PushHttpCloudResponseAsync(sessionId, consumerConnectionId, responseBytes, cancellationToken, null);
+
+    internal async Task<bool> PushHttpCloudResponseAsync(
+        SessionId sessionId, ConnectionId consumerConnectionId, byte[] responseBytes, CancellationToken cancellationToken,
+        Func<CancellationToken, Task<bool>>? authorizeOutput)
     {
         // Framing: deliver every http_cloud response as a NEWLINE-TERMINATED JSON-RPC line, matching
         // the newline-delimited framing every other backend already uses — a stdio publisher emits
@@ -495,7 +500,7 @@ public sealed class SessionRoutingTable : IAsyncDisposable
                 Ciphertext = Google.Protobuf.ByteString.CopyFrom(responseBytes)
             }
         };
-        return await SendToConnectionAsync(consumerConnectionId, message, cancellationToken);
+        return await SendToConnectionAsync(consumerConnectionId, message, cancellationToken, authorizeOutput);
     }
 
     /// <summary>
@@ -667,11 +672,21 @@ public sealed class SessionRoutingTable : IAsyncDisposable
     /// whichever machine holds it. Mirrors <see cref="SendToNodeAsync"/> for the agent end.
     /// Returns false if undeliverable.
     /// </summary>
-    public async Task<bool> SendToConnectionAsync(ConnectionId connectionId, GatewayToNodeMessage message, CancellationToken cancellationToken)
+    public Task<bool> SendToConnectionAsync(ConnectionId connectionId, GatewayToNodeMessage message, CancellationToken cancellationToken) =>
+        SendToConnectionAsync(connectionId, message, cancellationToken, null);
+
+    private async Task<bool> SendToConnectionAsync(ConnectionId connectionId, GatewayToNodeMessage message,
+        CancellationToken cancellationToken, Func<CancellationToken, Task<bool>>? authorizeOutput)
     {
-        var local = await WriteLocalToConnectionAsync(connectionId, message, cancellationToken);
+        var local = await WriteLocalToConnectionAsync(connectionId, message, cancellationToken, authorizeOutput);
         if (local.HasValue)
             return local.Value;
+
+        if (authorizeOutput is not null)
+        {
+            if (!await AuthorizeOutputAsync(authorizeOutput, cancellationToken)) return false;
+            cancellationToken.ThrowIfCancellationRequested();
+        }
         return await _backplane.PublishToConnectionAsync(connectionId, message, cancellationToken);
     }
 
@@ -871,8 +886,11 @@ public sealed class SessionRoutingTable : IAsyncDisposable
                 authorizeOutput);
             if (localConn.HasValue)
                 return localConn.Value ? FrameForwardOutcome.Delivered : FrameForwardOutcome.DeliveryUnknown;
-            if (authorizeOutput is not null && !await authorizeOutput(cancellationToken))
-                return FrameForwardOutcome.Rejected;
+            if (authorizeOutput is not null)
+            {
+                if (!await AuthorizeOutputAsync(authorizeOutput, cancellationToken)) return FrameForwardOutcome.Rejected;
+                cancellationToken.ThrowIfCancellationRequested();
+            }
             var published = await _backplane.PublishToConnectionAsync(
                 r.AgentConnectionId, message, cancellationToken);
             return ClassifyBackplaneResult(published);
@@ -1170,7 +1188,7 @@ public sealed class SessionRoutingTable : IAsyncDisposable
     /// Mirrors <see cref="WriteLocalAsync"/> but reads/evicts <see cref="_agentStreamsByConnection"/>
     /// by ConnectionId (LOCKED #5, 022).
     /// Returns null when the connection has no local stream (caller should try the backplane),
-    /// true on success, false when the local write failed.
+    /// true on success, false when delivery to a known local connection failed or was denied.
     /// </summary>
     private async Task<bool?> WriteLocalToConnectionAsync(ConnectionId connectionId, GatewayToNodeMessage message,
         CancellationToken cancellationToken, Func<CancellationToken, Task<bool>>? authorize = null)
@@ -1184,27 +1202,52 @@ public sealed class SessionRoutingTable : IAsyncDisposable
             return false;
         try
         {
-            if (authorize is not null && (!await authorize(cancellationToken) ||
+            if (authorize is not null && (!await AuthorizeOutputAsync(authorize, cancellationToken) ||
                 !_agentStreamsByConnection.TryGetValue(connectionId, out var current) || current != entry))
                 return false;
-            await entry.Writer.WriteAsync(message, cancellationToken);
-            return true;
-        }
-        catch (OperationCanceledException)
-        {
-            return false;
-        }
-        catch (Exception ex)
-        {
-            // Dead agent bridge stream — evict so subsequent frames don't retry.
-            _agentStreamsByConnection.TryRemove(connectionId, out _);
-            _logger.LogDebug("Local write failed connId={ConnectionId} errorType={ErrorType}", connectionId.Value, ex.GetType().Name);
-            return false;
+
+            if (authorize is not null) cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                await entry.Writer.WriteAsync(message, cancellationToken);
+                return true;
+            }
+            catch (OperationCanceledException)
+            {
+                if (authorize is not null) cancellationToken.ThrowIfCancellationRequested();
+                return false;
+            }
+            catch (Exception ex)
+            {
+                // Dead agent bridge stream — evict so subsequent frames don't retry.
+                _agentStreamsByConnection.TryRemove(new KeyValuePair<ConnectionId, StreamEntry>(connectionId, entry));
+                _logger.LogDebug("Local write failed connId={ConnectionId} errorType={ErrorType}", connectionId.Value, ex.GetType().Name);
+                return false;
+            }
         }
         finally
         {
             entry.Lock.Release();
         }
+    }
+
+    private async Task<bool> AuthorizeOutputAsync(Func<CancellationToken, Task<bool>> authorize,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        bool authorized;
+        try
+        {
+            authorized = await authorize(cancellationToken).WaitAsync(cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            _logger.LogDebug("Response output authorization failed errorType={ErrorType}", ex.GetType().Name);
+            return false;
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+        return authorized;
     }
 
     internal void CancelPublisherOffer(NodeId node, string session, Guid? epoch = null)

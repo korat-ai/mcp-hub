@@ -1,0 +1,48 @@
+name: Test HTTP consumer
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/test-http-consumer.yml'
+      - 'global.json'
+      - 'Directory.Build.props'
+      - 'Directory.Packages.props'
+      - 'apps/Korat.Cloud/Gateways/HttpMcpProxyGrain*.cs'
+      - 'apps/Korat.Cloud/Gateways/ISessionRouteResolver.cs'
+      - 'apps/Korat.Cloud/Gateways/SessionRoutingTable.cs'
+      - 'apps/Korat.Cloud/Gateways/SessionTerminator.cs'
+      - 'apps/Korat.Cloud/Mcp/Http/**'
+      - 'apps/Korat.Cloud/Mcp/Space/MemberSessionAuthority.cs'
+      - 'apps/Korat.Cloud/Web/Mcp/Space/**'
+      - 'src/Korat.Domain/IHttpDispatchAuthority.cs'
+      - 'src/Korat.Persistence/EfMetadataRepository.HttpDispatch.cs'
+      - 'src/Korat.Persistence/IMemberSessionAuthority.cs'
+      - 'tests/Korat.Auth.Tests/**'
+      - 'tests/release/check_product_tests.py'
+
+permissions:
+  contents: read
+
+jobs:
+  http_consumer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out pull request
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install .NET SDK
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
+        with:
+          global-json-file: global.json
+
+      - name: Test HTTP consumer and Auth
+        run: |
+          set -eu
+          test "$(dotnet --version)" = "$(jq -er .sdk.version global.json)"
+          python3 tests/release/check_product_tests.py "$RUNNER_TEMP/http-consumer-results" \
+            --project Korat.Auth.Tests --auth-postgres-bin /usr/lib/postgresql/16/bin

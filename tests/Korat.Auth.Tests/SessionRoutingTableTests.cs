@@ -26,16 +26,14 @@ public class SessionRoutingTableTests
     private sealed class FakeStreamWriter : IAsyncStreamWriter<GatewayToNodeMessage>
     {
         public readonly List<GatewayToNodeMessage> Written = [];
+        public Func<Task>? BeforeWrite { get; init; }
         public WriteOptions? WriteOptions { get; set; }
-        public Task WriteAsync(GatewayToNodeMessage message)
+        public Task WriteAsync(GatewayToNodeMessage message) => WriteAsync(message, CancellationToken.None);
+
+        public async Task WriteAsync(GatewayToNodeMessage message, CancellationToken cancellationToken)
         {
+            if (BeforeWrite is not null) await BeforeWrite();
             Written.Add(message);
-            return Task.CompletedTask;
-        }
-        public Task WriteAsync(GatewayToNodeMessage message, CancellationToken cancellationToken)
-        {
-            Written.Add(message);
-            return Task.CompletedTask;
         }
     }
 
@@ -603,6 +601,194 @@ public class SessionRoutingTableTests
 
         Assert.True(ok); // FakeBackplane.PublishResult defaults true
         Assert.Contains(backplane.PublishedConn, p => p.Target == conn);
+    }
+
+    [Fact]
+    public async Task PushHttpCloudResponse_QueuedMemberChecksAuthorityAfterWriterLock()
+    {
+        var (table, backplane, _, _) = NewTable();
+        await using var routing = table;
+        var connectionA = new ConnectionId("member-a");
+        var connectionB = new ConnectionId("member-b");
+        var sessionB = new SessionId("session-b");
+        var releaseWriter = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var writerA = new FakeStreamWriter { BeforeWrite = () => releaseWriter.Task };
+        var writerB = new FakeStreamWriter();
+        await table.RegisterAgentStreamAsync(connectionA, writerA, CancellationToken.None);
+        await table.RegisterAgentStreamAsync(connectionB, writerB, CancellationToken.None);
+
+        var first = table.PushHttpCloudResponseAsync(RelaySession, connectionA, "first"u8.ToArray(),
+            CancellationToken.None, _ => Task.FromResult(true));
+        var authorizedA = true;
+        var checks = 0;
+        var queued = table.PushHttpCloudResponseAsync(RelaySession, connectionA, "queued"u8.ToArray(),
+            CancellationToken.None, _ =>
+            {
+                checks++;
+                return Task.FromResult(authorizedA);
+            });
+        try
+        {
+            Assert.False(queued.IsCompleted);
+            Assert.Equal(0, checks);
+            authorizedA = false;
+
+            Assert.True(await table.PushHttpCloudResponseAsync(sessionB, connectionB, "sibling"u8.ToArray(),
+                CancellationToken.None, _ => Task.FromResult(true)).WaitAsync(TimeSpan.FromSeconds(3)));
+        }
+        finally { releaseWriter.TrySetResult(); }
+
+        Assert.True(await first);
+        Assert.False(await queued);
+        Assert.Equal(1, checks);
+        Assert.Equal("first\n", Assert.Single(writerA.Written).Frame.Ciphertext.ToStringUtf8());
+        var sibling = Assert.Single(writerB.Written).Frame;
+        Assert.Equal(sessionB.Value, sibling.SessionId);
+        Assert.Equal("sibling\n", sibling.Ciphertext.ToStringUtf8());
+        Assert.Empty(backplane.PublishedConn);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task PushHttpCloudResponse_RejectsDeniedOrFaultedAuthority(bool remote, bool throws)
+    {
+        var (table, backplane, _, _) = NewTable();
+        await using var routing = table;
+        var connection = new ConnectionId("member-denied");
+        var writer = new FakeStreamWriter();
+        if (!remote) await table.RegisterAgentStreamAsync(connection, writer, CancellationToken.None);
+
+        Assert.False(await table.PushHttpCloudResponseAsync(RelaySession, connection, "denied"u8.ToArray(),
+            CancellationToken.None, _ => throws ? Task.FromException<bool>(new InvalidOperationException("policy")) : Task.FromResult(false)));
+        Assert.Empty(writer.Written);
+        Assert.Empty(backplane.PublishedConn);
+
+        Assert.True(await table.PushHttpCloudResponseAsync(RelaySession, connection, "next"u8.ToArray(), CancellationToken.None));
+        if (remote)
+        {
+            var published = Assert.Single(backplane.PublishedConn);
+            Assert.Equal(connection, published.Target);
+            Assert.Equal("next\n", published.Message.Frame.Ciphertext.ToStringUtf8());
+        }
+        else
+        {
+            Assert.Equal("next\n", Assert.Single(writer.Written).Frame.Ciphertext.ToStringUtf8());
+            Assert.Empty(backplane.PublishedConn);
+        }
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task PushHttpCloudResponse_ObservesCancellationEvenWhenAuthorityIgnoresIt(bool remote, bool completesInline)
+    {
+        var (table, backplane, _, _) = NewTable();
+        await using var routing = table;
+        using var lifetime = new CancellationTokenSource();
+        var authorization = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connection = new ConnectionId("member-canceled");
+        var writer = new FakeStreamWriter();
+        if (!remote) await table.RegisterAgentStreamAsync(connection, writer, CancellationToken.None);
+
+        var delivery = table.PushHttpCloudResponseAsync(RelaySession, connection, "canceled"u8.ToArray(), lifetime.Token, _ =>
+        {
+            if (!completesInline) return authorization.Task;
+            lifetime.Cancel();
+            return Task.FromResult(true);
+        });
+        if (!completesInline)
+        {
+            Assert.False(delivery.IsCompleted);
+            lifetime.Cancel();
+        }
+        try
+        {
+            var cancellation = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => delivery.WaitAsync(TimeSpan.FromSeconds(3)));
+            Assert.Equal(lifetime.Token, cancellation.CancellationToken);
+        }
+        finally { authorization.TrySetResult(true); }
+
+        Assert.Empty(writer.Written);
+        Assert.Empty(backplane.PublishedConn);
+        if (!remote)
+        {
+            Assert.True(await table.PushHttpCloudResponseAsync(RelaySession, connection, "next"u8.ToArray(), CancellationToken.None));
+            Assert.Equal("next\n", Assert.Single(writer.Written).Frame.Ciphertext.ToStringUtf8());
+            Assert.Empty(backplane.PublishedConn);
+        }
+    }
+
+    [Fact]
+    public async Task PushHttpCloudResponse_RemotePublishWaitsForAuthority()
+    {
+        var (table, backplane, _, _) = NewTable();
+        await using var routing = table;
+        var connection = new ConnectionId("member-remote");
+        var authorization = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var delivery = table.PushHttpCloudResponseAsync(RelaySession, connection, "remote"u8.ToArray(),
+            CancellationToken.None, _ => authorization.Task);
+        Assert.False(delivery.IsCompleted);
+        Assert.Empty(backplane.PublishedConn);
+
+        authorization.SetResult(true);
+        Assert.True(await delivery);
+        var published = Assert.Single(backplane.PublishedConn);
+        Assert.Equal(connection, published.Target);
+        Assert.Equal(RelaySession.Value, published.Message.Frame.SessionId);
+        Assert.Equal("remote\n", published.Message.Frame.Ciphertext.ToStringUtf8());
+    }
+
+    [Fact]
+    public async Task PushHttpCloudResponse_RejectsWriterRemovedDuringAuthorization()
+    {
+        var (table, backplane, _, _) = NewTable();
+        await using var routing = table;
+        var connection = new ConnectionId("member-replaced");
+        var previous = new FakeStreamWriter();
+        var replacement = new FakeStreamWriter();
+        await table.RegisterAgentStreamAsync(connection, previous, CancellationToken.None);
+        var authorization = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var delivery = table.PushHttpCloudResponseAsync(RelaySession, connection, "stale"u8.ToArray(),
+            CancellationToken.None, _ => authorization.Task);
+        Assert.False(delivery.IsCompleted);
+
+        await table.UnregisterAgentStreamAsync(connection);
+        await table.RegisterAgentStreamAsync(connection, replacement, CancellationToken.None);
+        authorization.SetResult(true);
+        Assert.False(await delivery);
+        Assert.Empty(previous.Written);
+        Assert.Empty(replacement.Written);
+        Assert.Empty(backplane.PublishedConn);
+    }
+
+    [Fact]
+    public async Task PushHttpCloudResponse_PayloadLimitBreachStillSendsOnlyTerminalMessages()
+    {
+        var (table, backplane, _, _) = NewTable();
+        await using var routing = table;
+        var connection = new ConnectionId("member-limit");
+        var writer = new FakeStreamWriter();
+        await table.RegisterAgentStreamAsync(connection, writer, CancellationToken.None);
+        table.OpenSession(RelaySession, Agent, Publisher, Server, Space, connection,
+            new Korat.Domain.Entities.PayloadLimitPolicy { PerMessageLimitBytes = 1 }, isHttpCloud: true);
+
+        var checkedOutput = false;
+        Assert.False(await table.PushHttpCloudResponseAsync(RelaySession, connection, "limit"u8.ToArray(), CancellationToken.None, _ =>
+        {
+            checkedOutput = true;
+            return Task.FromResult(false);
+        }));
+        Assert.False(checkedOutput);
+        Assert.Collection(writer.Written,
+            message => Assert.Equal("per_message_limit", message.PayloadLimitExceeded.LimitName),
+            message => Assert.Equal("per_message_limit", message.CloseSession.Reason));
+        Assert.Null(table.GetParticipants(RelaySession));
+        Assert.Empty(backplane.PublishedConn);
     }
 
     // ---------------------------------------------------------------------------

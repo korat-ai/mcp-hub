@@ -8,7 +8,11 @@ namespace Korat.Persistence;
 public sealed partial class EfMetadataRepository
 {
     public async Task<Func<bool>?> CheckHttpDispatchAsync(SessionId id, ConnectionId connection,
-        HttpDispatchTarget target, CancellationToken ct = default)
+        HttpDispatchTarget target, CancellationToken ct = default) =>
+        (await ReadHttpDispatchAsync(id, connection, target, reserveLease: false, ct))?.CanSend;
+
+    public async Task<HttpDispatchPermission?> ReadHttpDispatchAsync(SessionId id, ConnectionId connection,
+        HttpDispatchTarget target, bool reserveLease, CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
         if (!target.IsHttp || string.IsNullOrWhiteSpace(id.Value) || string.IsNullOrWhiteSpace(connection.Value))
@@ -48,13 +52,16 @@ public sealed partial class EfMetadataRepository
         if (saved is null || McpServerDefinition.Digest(saved.Transport, saved.LaunchCommand,
             saved.LaunchArguments, saved.RemoteUrl, saved.AuthMode, saved.AuthHeaderName) != target.DefinitionDigest)
             return null;
-        if (!saved.Reserved && !saved.Employee) return static () => true;
+        if (!saved.Reserved && !saved.Employee)
+            return new HttpDispatchPermission(saved.Employee, static () => true);
 
         if (!saved.Reserved || !saved.Employee || !target.IsAnonymous || memberSessions is null ||
             !db.Database.IsNpgsql() || tx is null) return null;
 
         var session = EntityMapping.ToDomain(saved.Session);
-        var canSend = await memberSessions.CheckAsync(db, session, opening: false, ct);
+        var canSend = reserveLease
+            ? await memberSessions.CheckPublisherAsync(db, session, ct)
+            : await memberSessions.CheckAsync(db, session, opening: false, ct);
         if (canSend is null || !canSend()) return null;
         await tx.CommitAsync(ct);
 
@@ -75,6 +82,6 @@ public sealed partial class EfMetadataRepository
                 g.ApprovedDefinitionDigest == b.DefinitionDigest && a.RevokedAt == null
             select s.Id).AnyAsync(ct);
         ct.ThrowIfCancellationRequested();
-        return current && canSend() ? canSend : null;
+        return current && canSend() ? new HttpDispatchPermission(saved.Employee, canSend) : null;
     }
 }

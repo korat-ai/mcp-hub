@@ -201,6 +201,37 @@ or refresh also takes that path without another request. This lets the peer
 observe a broken subscription and reconnect after a temporary policy outage.
 A server that simply responds 405 to GET still supports POST-only operation.
 
+### Quiet HTTP sessions and pending responses
+
+An employee can have a service subscription even when the agent sends no
+requests. The [subscription monitor](../../apps/Korat.Cloud/Gateways/HttpMcpProxyGrain.Notifications.cs)
+belongs to one consumer of the service. The stored dispatch decision identifies
+an employee. Owners can have the same connection prefix. The worker pins the
+kind of session on its first authorized request.
+
+1. Before GET, reserve five seconds against the current permission deadline.
+   Measure elapsed time from the **start** of the check using both monotonic
+   and UTC time. Refuse a backwards step or an expired window. Each actual
+   GET still needs a fresh ordinary check.
+2. Start one renewal at a time, normally halfway through the window. The
+   previous deadline bounds the next check, including a stuck database read.
+   Renew independently of the request queue, SSE reader and output writer.
+   A 405 stops the monitor while subsequent POSTs still require authorization.
+3. Check each employee response or notification again after acquiring the
+   local writer or just before backplane publication. Propagate cancellation
+   into routing and verify the original worker, connection and destination.
+   A temporary delivery failure alone leaves the subscription in place.
+4. On loss of authority, stop admission and signal both lifetimes before
+   waiting for persistence or the terminal notice. Keep the closed inbox
+   during the bounded persistence attempt. A late check cannot restart that
+   reader. The reader holds its slot until its read unwinds and the response
+   is disposed. A stalled reader remains unconfirmed.
+
+At steady state each subscribed employee costs approximately 0.4 extra
+policy reads per second plus a read per output. The 32 stream slots per
+activation also include owners. Measure database and writer contention
+before expanding that limit or enabling employee traffic.
+
 ### Evidence and limits
 
 [Queue tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ServiceHttpQueue.cs)
@@ -214,13 +245,21 @@ expiring permission, cancellation and failed checks with a recording handler.
 [Notification tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ServiceHttpNotifications.cs)
 inject failures while completing the handshake, opening a stream and reconnecting.
 They require a close notice, a sealed session and uninterrupted owner requests.
+[Quiet stream tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ServiceHttpIdle.cs)
+hold a read or output in flight during withdrawal and exercise a failed or
+stalled renewal. They observe cancellation and disposal separately, then
+read the synthetic runbook from the owner's original session and a newly
+approved session. The [405 check](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ServiceHttpPostOnly.cs)
+verifies an employee POST beyond the old window in the same upstream session.
 
 Withdrawal can still race a send after the last relevant database read. The
 fresh statement rechecks specific rows and cannot repeat the entire policy
 atomically with the remote request. Connection-pool waits and packets already
 handed to the transport are outside this check. [Cancellation is cooperative](https://learn.microsoft.com/dotnet/orleans/grains/cancellation-tokens#behavioral-notes-and-limitations).
-An open SSE stream needs separate delivery checks and termination or enforced
-expiry. A denied retry cannot establish remote shutdown or complete invalidation.
+An uncooperative transport can outlive cancellation. A terminal notice does
+not establish successful persistence, reader exit or shutdown on the remote
+service. A delayed notification already handed off still needs the receiver's
+independent delivery check.
 Cross-host recovery, durable close evidence and real client verification
 remain separate acceptance work. Employee ingress stays disabled.
 
