@@ -166,6 +166,11 @@ even revoked history. If history exists, keep compatible readers, disable
 issuance and fix forward. Restoring a snapshot requires reconciling all
 subsequent decisions and revocations before serving traffic again.
 
+Keep writers drained if a downgrade refuses to detach a live Space.
+Earlier steps in that job may already have removed tables. Restore the
+full compatible schema and verify the migration history and the original
+assignment before resuming service, even if employee entry is disabled.
+
 ## Isolated member delivery check
 
 The shipped application keeps the owner entry point. The test composition
@@ -201,6 +206,21 @@ a different or invalid index. Resolve conflicts with the database operator
 and leave unrelated objects intact. A compatible completed index can be
 reused. Check every pending revoked activation has a progress row in the
 organization of its original request.
+
+Owner closure of an accepted assignment now schedules cleanup in the
+application transaction, even before a grant retires. This uses the same
+tables and requires no further migration. Retire older writers before
+relying on this behavior. In any environment that previously enabled
+employee issuance, separately check historical closed assignments for
+outstanding activations without progress. Reconcile these before enabling
+delivery. Neither the revocation backfill nor retrying a recorded owner
+action adds those missing items.
+
+On an isolated migrated database, run
+`dotnet test tests/Korat.Auth.Tests --filter 'FullyQualifiedName~OwnerAssignmentClose|FullyQualifiedName~RegisteredEntry'`.
+Verify rollback, replay, concurrent confirmation, clock skew, replacement,
+restart without sessions and delayed reads. These checks use synthetic
+hosts and cannot certify remote shutdown or a production rollout.
 
 Run the [isolated recovery checks](../architecture/member-connection.md#selective-invalidation)
 on disposable PostgreSQL with migrations applied. A schema created without

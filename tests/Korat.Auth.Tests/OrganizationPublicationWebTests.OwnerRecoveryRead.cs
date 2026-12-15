@@ -1,0 +1,299 @@
+using System.Net.Http.Headers;
+using System.Text;
+using Korat.Auth.Tests.SpaceMcp;
+using Korat.Cloud.Mcp.Space;
+using Korat.Cloud.Web.Mcp.Space;
+using Korat.Domain;
+using Korat.Grains;
+using Korat.Persistence;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Orleans;
+using static System.Net.HttpStatusCode;
+
+namespace Korat.Auth.Tests;
+
+public sealed partial class OrganizationPublicationWebTests
+{
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task RegisteredEntryOwnerClosureDropsADelayedReadAndPreservesIndependentSessions(bool fixedUrl)
+    {
+        var routes = new RegisteredRunbookRoutes();
+        return WithRegisteredEntryAsync(async (writer, reader, _, clock) =>
+        {
+            using var owner = await SignInAsync(writer, "owner");
+            using var reviewer = await SignInAsync(writer, "reviewer");
+            using var employee = await SignInAsync(writer, "employee");
+            using var colleague = await SignInAsync(writer, "colleague");
+            using var client = CreateRenewalClient(reader);
+            var space = await EnableAsync(owner);
+            var organization = space.OrganizationId!.Value;
+            var review = await InviteAsync(owner, space, reviewer);
+            var assignment = await InviteAsync(owner, space, employee);
+            var independent = await InviteAsync(owner, space, colleague);
+            var source = await AddSourceAsync(writer, space.SpaceId, name: AdmissionSourceName);
+            var publication = await PublishForRenewalAsync(owner, reviewer, review, assignment, source.Id.Value);
+            var independentPublication = await PublishForRenewalAsync(owner, reviewer, review, independent, source.Id.Value);
+
+            Task CloseAssignment() => CloseRegisteredAssignmentAsync(owner, assignment);
+            async Task<(RenewalResponse Tokens, SpaceMcpPrincipal Principal, ApprovedOpening Opening)> ApproveAsync(
+                Account member, Guid publicationId)
+            {
+                using var browser = ConsentBrowser(writer, member);
+                var request = await RequestRenewalApprovalAsync(browser, owner, member, publicationId, offline: true);
+                var tokens = await ExchangeRenewalCodeAsync(client, await ConfirmRenewalAsync(browser, request));
+                AssertRenewalSuccess(tokens, offline: true);
+                var binding = await ValidateRenewalMemberAsync(reader, tokens.Access!, request, accessOffline: true);
+                var principal = await AssertMemberEntryAsync(reader, tokens.Access!, binding, owner.Id);
+                var opening = await RegisteredOwnerRecoveryOpeningAsync(reader, principal, clock, CloseAssignment);
+                return (tokens, principal, opening);
+            }
+
+            var old = await ApproveAsync(employee, publication);
+            var other = await ApproveAsync(colleague, independentPublication);
+            var ownerSpace = fixedUrl ? owner.PrivateSpaceId : null;
+            var ownerPath = ownerSpace is null ? "/mcp" : "/mcp/" + ownerSpace;
+            var ownerTokens = await ExchangeRenewalCodeAsync(client,
+                await ConfirmRenewalOwnerAsync(writer, owner, ConsentOrigin + ownerPath, fixedUrl));
+            AssertRenewalSuccess(ownerTokens, offline: true);
+            var ownerPrincipal = await AssertAdmissionOwnerAsync(reader, owner, ownerTokens.Access!, ownerSpace);
+            using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+            var ct = budget.Token;
+            var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var supplied = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var memberReads = 0;
+            var memberId = SessionId.New();
+            var memberReceiver = Receiver(old.Opening, memberId);
+
+            async Task<ISpaceMcpAggregatorGrain> OpenEmployeeAsync(string handle)
+            {
+                Assert.True(await old.Opening.HandleAsync(handle, ct));
+                Assert.True(await old.Opening.BackendAsync(handle, memberId, ct));
+                var request = ReceiverRequest(old.Opening, handle, memberId);
+                await ReceiveAsync(memberReceiver, request);
+                await AssertReceiverActiveAsync(old.Opening, memberReceiver, request);
+                return await MemberCatalogTests.RunbookFixtureAsync(old.Principal, old.Opening.Policy, async _ =>
+                {
+                    if (++memberReads == 2)
+                    {
+                        entered.SetResult();
+                        await release.Task.WaitAsync(ct);
+                        supplied.SetResult();
+                    }
+                    return RunbookResult;
+                });
+            }
+
+            var memberHandle = await routes.OpenAsync(client, "/mcp", old.Tokens.Access!, old.Principal, OpenEmployeeAsync, ct);
+            var (unopenedHandle, unopenedId) = await ReserveSessionOrderAsync(old.Opening, ct);
+            var otherId = SessionId.New();
+            var otherReceiver = Receiver(other.Opening, otherId);
+            var otherHandle = await routes.OpenAsync(client, "/mcp", other.Tokens.Access!, other.Principal, async handle =>
+            {
+                Assert.True(await other.Opening.HandleAsync(handle, ct));
+                Assert.True(await other.Opening.BackendAsync(handle, otherId, ct));
+                await ReceiveAsync(otherReceiver, ReceiverRequest(other.Opening, handle, otherId));
+                return await MemberCatalogTests.RunbookFixtureAsync(other.Principal, other.Opening.Policy,
+                    _ => Task.FromResult(AlternateRunbookResult));
+            }, ct);
+            var ownerId = SessionId.New();
+            var ownerReceiver = Receiver(old.Opening, ownerId, enabled: false);
+            var ownerHandle = await routes.OpenAsync(client, ownerPath, ownerTokens.Access!, ownerPrincipal, async handle =>
+            {
+                var request = await LegacyReceiverRequestAsync(old.Opening, handle, ownerId, owner: true);
+                await ReceiveAsync(ownerReceiver, request);
+                var repository = new EfMetadataRepository(old.Opening.Databases);
+                return await MemberCatalogTests.RunbookFixtureAsync(ownerPrincipal, source, repository, null,
+                    _ => Task.FromResult(RunbookResult));
+            }, ct);
+
+            Task<(int Status, string Body)> EmployeeRead() => ReadRegisteredRunbookAsync(client, "/mcp", old.Tokens.Access!, memberHandle, ct);
+            Task<(int Status, string Body)> IndependentRead() => ReadRegisteredRunbookAsync(client, "/mcp", other.Tokens.Access!, otherHandle, ct);
+            Task<(int Status, string Body)> OwnerRead() => ReadRegisteredRunbookAsync(client, ownerPath, ownerTokens.Access!, ownerHandle, ct);
+            AssertRunbook(await EmployeeRead());
+            AssertRunbook(await IndependentRead(), alternate: true);
+            AssertRunbook(await OwnerRead());
+
+            var pending = EmployeeRead();
+            try
+            {
+                await entered.Task.WaitAsync(ct);
+                Assert.False(pending.IsCompleted);
+                await CloseAssignment();
+                await AssertRegisteredOwnerRecoveryPassAsync(old.Opening, organization, memberHandle, memberId,
+                    memberReceiver, unopenedHandle, unopenedId, ct);
+                Assert.False(pending.IsCompleted);
+                Assert.False(supplied.Task.IsCompleted);
+            }
+            finally { release.TrySetResult(); }
+
+            Assert.Equal((404, ""), await pending);
+            await supplied.Task.WaitAsync(ct);
+            Assert.Equal((404, ""), await EmployeeRead());
+            Assert.Equal(2, memberReads);
+            AssertRunbook(await OwnerRead());
+            AssertRunbook(await IndependentRead(), alternate: true);
+            Assert.Equal(SessionStatus.Active, (await ownerReceiver.GetAsync()).Status);
+            Assert.Equal(SessionStatus.Active, (await otherReceiver.GetAsync()).Status);
+            Assert.True(await other.Principal.CanDeliverAsync(ct));
+            await using var committed = Database(reader);
+            Assert.Equal(new[] { old.Opening.Pin.ActivationId }, await committed.Set<MemberInvalidationProgress>()
+                .AsNoTracking().Select(i => i.ActivationId).ToArrayAsync(ct));
+        }, readerCluster: routes.Cluster);
+    }
+
+    private static async Task CloseRegisteredAssignmentAsync(Account owner, Guid assignment) =>
+        Assert.Equal(NoContent, await PostAsync(owner.Client, $"{Sharing}/invitations/{assignment}/revoke",
+            new Operation(owner.Id, Guid.NewGuid())));
+
+    private static async Task<ApprovedOpening> RegisteredOwnerRecoveryOpeningAsync(WebApplication host,
+        SpaceMcpPrincipal principal, ReviewClock clock, Func<Task> close)
+    {
+        var databases = host.Services.GetRequiredService<IDbContextFactory<KoratDbContext>>();
+        var policy = host.Services.GetRequiredService<IMemberServicePolicy>();
+        var pin = Assert.IsType<MemberServicePin>(principal.Member);
+        var target = Assert.IsType<MemberServiceTarget>(await policy.ResolveAsync(pin, principal.ConsumerIdentity,
+            principal.SpaceId, new(pin.ServerId), default));
+        return new(policy, pin, principal.ConsumerIdentity, target, databases, close, clock)
+        {
+            Authority = host.Services.GetRequiredService<IMemberSessionAuthority>(),
+            ReceiverDatabases = databases,
+            Reapprove = () => throw new InvalidOperationException("This fixture keeps the original approval.")
+        };
+    }
+
+    private static async Task AssertRegisteredOwnerRecoveryPassAsync(ApprovedOpening opening, Guid organization,
+        string handle, SessionId session, SessionGrain receiver, string unopenedHandle, SessionId unopened,
+        CancellationToken ct)
+    {
+        var pin = opening.Pin;
+        var recovery = new MemberOpeningRecovery(opening.Databases);
+        Assert.Null(await recovery.ReadAsync(Guid.NewGuid(), pin.ActivationId, pin.GrantId, ct: ct));
+        Assert.Null(await recovery.ReadAsync(organization, pin.ActivationId, GrantId.New().Value, ct: ct));
+        var page = Assert.IsType<MemberOpeningRecovery.Page>(
+            await recovery.ReadAsync(organization, pin.ActivationId, pin.GrantId, ct: ct));
+        Assert.Equal(new[] { handle, unopenedHandle }.Order(), page.Items.Select(i => i.Handle).Order());
+        Assert.All(page.Items, item => Assert.Equal(pin, item.Pin));
+
+        var registry = RecoveryRegistry();
+        await registry.RegisterAsync(handle);
+        var handles = new List<string>();
+        ISpaceMcpAggregatorGrain Lookup(string key) => InvalidationFake<ISpaceMcpAggregatorGrain>((method, args) =>
+        {
+            if (method.Name == nameof(ISpaceMcpAggregatorGrain.GetBindingAsync))
+                return Task.FromResult<SpaceMcpBinding?>(new(opening.Consumer.Value, pin.SpaceId) { Member = pin });
+            Assert.Equal(nameof(ISpaceMcpAggregatorGrain.TerminateMemberAsync), method.Name);
+            Assert.Equal(pin, Assert.IsType<MemberServicePin>(args![0]));
+            handles.Add(key);
+            return Task.FromResult(true);
+        });
+        var runner = new MemberInvalidationRunner(new(opening.Databases), new(opening.Databases, consumer =>
+        {
+            Assert.Equal(opening.Consumer.Value, consumer);
+            return registry;
+        }, Lookup, (id, _) =>
+        {
+            Assert.Equal(session, id);
+            return receiver.CloseAsync(SessionCloseReason.Revoked);
+        }));
+
+        var registryTurn = Assert.IsType<MemberInvalidationRunner.Turn>(await runner.RunOnceAsync(ct));
+        var sessionTurn = Assert.IsType<MemberInvalidationRunner.Turn>(await runner.RunOnceAsync(ct));
+        var openingTurn = Assert.IsType<MemberInvalidationRunner.Turn>(await runner.RunOnceAsync(ct));
+        Assert.All(new[] { registryTurn, sessionTurn, openingTurn }, turn =>
+        {
+            Assert.Equal((organization, pin.ActivationId), (turn.OrganizationId, turn.ActivationId));
+            Assert.True(turn.Saved);
+        });
+        Assert.Equal(1, registryTurn.Page.AggregatorMatches);
+        Assert.Equal(0, registryTurn.Page.Unknown);
+        Assert.Equal(1, sessionTurn.Page.BackendAttempts);
+        Assert.Equal(0, sessionTurn.Page.Unknown);
+        Assert.Equal(2, openingTurn.Page.SealedReceipts);
+        Assert.True(openingTurn.Page.Unknown > 0);
+        Assert.Equal(new[] { handle, handle, unopenedHandle }.Order(), handles.Order());
+
+        await using var committed = await opening.Databases.CreateDbContextAsync(ct);
+        var originalSession = await committed.Sessions.AsNoTracking().SingleAsync(s => s.Id == session.Value, ct);
+        Assert.Equal(SessionStatus.Closed, originalSession.Status);
+        Assert.False(await committed.Sessions.AnyAsync(s => s.Id == unopened.Value, ct));
+        Assert.True((await committed.Set<MemberSessionReceipt>().AsNoTracking()
+            .SingleAsync(r => r.SessionId == unopened.Value, ct)).Sealed);
+        await AssertReceiverRejectedAsync(opening, Receiver(opening, unopened), ReceiverRequest(opening, unopenedHandle, unopened));
+        Assert.Null((await committed.Set<MemberActivation>().AsNoTracking().SingleAsync(a => a.Id == pin.ActivationId, ct))
+            .InvalidationCompletedAt);
+        Assert.True(await committed.Set<MemberInvalidationProgress>().AnyAsync(i => i.ActivationId == pin.ActivationId, ct));
+    }
+
+    private static async Task<(int Status, string Body)> ReadRegisteredRunbookAsync(HttpClient client,
+        string path, string bearer, string handle, CancellationToken ct)
+    {
+        using var request = RegisteredRunbookRequest(path, bearer, ReadRunbook, handle);
+        using var response = await client.SendAsync(request, ct);
+        return ((int)response.StatusCode, await response.Content.ReadAsStringAsync(ct));
+    }
+
+    private static HttpRequestMessage RegisteredRunbookRequest(string path, string access, string body, string? handle = null)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Post, path)
+        {
+            Content = new StringContent(body, Encoding.UTF8, "application/json")
+        };
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", access);
+        request.Headers.Accept.ParseAdd("application/json, text/event-stream");
+        if (handle is not null) request.Headers.Add("Mcp-Session-Id", handle);
+        return request;
+    }
+
+    private sealed class RegisteredRunbookRoutes
+    {
+        private readonly Dictionary<string, ISpaceMcpAggregatorGrain> _sessions = new();
+        private Func<string, SpaceMcpSessionContext, MemberServicePin?, Task<string>>? _open;
+
+        internal IClusterClient Cluster => InvalidationFake<IClusterClient>((method, args) =>
+        {
+            Assert.Equal(nameof(IClusterClient.GetGrain), method.Name);
+            Assert.Equal(typeof(ISpaceMcpAggregatorGrain), Assert.Single(method.GetGenericArguments()));
+            var handle = Assert.IsType<string>(args![0]);
+            return _sessions.TryGetValue(handle, out var existing) ? existing : Initializer(handle);
+        });
+
+        private ISpaceMcpAggregatorGrain Initializer(string handle) =>
+            InvalidationFake<ISpaceMcpAggregatorGrain>((method, args) => method.Name switch
+            {
+                nameof(ISpaceMcpAggregatorGrain.InitializeMemberAsync) => _open!(handle,
+                    Assert.IsType<SpaceMcpSessionContext>(args![0]), Assert.IsType<MemberServicePin>(args[1])),
+                nameof(ISpaceMcpAggregatorGrain.InitializeAsync) => _open!(handle,
+                    Assert.IsType<SpaceMcpSessionContext>(args![0]), null),
+                nameof(ISpaceMcpAggregatorGrain.GetBindingAsync) => _sessions[handle].GetBindingAsync(),
+                _ => throw new InvalidOperationException(method.Name)
+            });
+
+        internal async Task<string> OpenAsync(HttpClient client, string path, string bearer, SpaceMcpPrincipal principal,
+            Func<string, Task<ISpaceMcpAggregatorGrain>> open, CancellationToken ct)
+        {
+            _open = async (handle, context, pin) =>
+            {
+                Assert.Equal(principal.ConsumerIdentity, context.ConsumerIdentity);
+                Assert.Equal(principal.SpaceId, context.SpaceId);
+                Assert.Equal(principal.Owner, context.Owner);
+                Assert.Equal(principal.Member, pin);
+                _sessions.Add(handle, await open(handle));
+                return """{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"synthetic","version":"1"}}""";
+            };
+            try
+            {
+                using var request = RegisteredRunbookRequest(path, bearer,
+                    """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"synthetic","version":"1"}}}""");
+                using var response = await client.SendAsync(request, ct);
+                Assert.Equal(OK, response.StatusCode);
+                return Assert.Single(response.Headers.GetValues("Mcp-Session-Id"));
+            }
+            finally { _open = null; }
+        }
+    }
+}

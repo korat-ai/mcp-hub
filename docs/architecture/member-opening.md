@@ -43,8 +43,10 @@ review even if the current profile now points to another machine.
 ## Read one page
 
 Call [MemberOpeningRecovery.ReadAsync](../../apps/Korat.Cloud/Mcp/Space/MemberOpeningRecovery.cs)
-with the organization, activation and grant IDs. Each page checks the revoked
-pair and original request in one database snapshot. The reader reconstructs
+with the organization, activation and grant IDs. Each page checks the original
+request and either the revoked pair or the [closed recipient assignment](member-connection.md#selective-invalidation)
+in one database snapshot. The latter can still have its original grant
+before a replacement retires it. The reader reconstructs
 the pin from the historical approval and opening version and checks its stamp.
 It needs no live directory, OAuth registration, consumer registry or session
 row. An approval for the same client and service gets its own activation.
@@ -67,7 +69,7 @@ The read-only API leaves the queue and `InvalidationCompletedAt` untouched.
 
 The [isolated worker](../../apps/Korat.Cloud/Mcp/Space/MemberSessionInvalidation.cs)
 still scans persisted sessions first, including legacy sessions without
-reservations. If the withdrawn activation has recorded opens, a separate
+reservations. If the affected activation has recorded opens, a separate
 turn reads at most the configured page size. A position with no
 `BackendThrough` and a non-null `BackendAfter` is reserved for this phase.
 The empty string starts the scan. The next position is the 32-character
