@@ -53,13 +53,33 @@ internal sealed partial class OrganizationPublications
             previous.ApplicationId != next.ApplicationId || previous.ClientId != next.ClientId)
             return Task.FromResult(false);
 
+        // A later issuance on a different request can put the assignment's
+        // effective close after this replacement was submitted. In that case
+        // also require the owner's receipt within this request's original
+        // time window and the exact issuance that moved the shared boundary.
+        // Neither recovery progress nor the other grant's current status is evidence.
         return db.Database.SqlQuery<Guid>($"""
-            SELECT "Id" AS "Value" FROM "OrganizationSpaceInvitations"
-            WHERE "Id" = {previous.AssignmentId} AND "BindingId" = {previous.BindingId}
-                AND "RecipientId" = {previous.EmployeeId} AND "RecipientLoginId" = {previous.EmployeeLoginId}
-                AND "MemberGeneration" = {previous.MemberGeneration} AND "AcceptedAt" <= {previous.SubmittedAt}
-                AND "ClosedAt" >= {issuedAt} AND "ClosedAt" <= {next.SubmittedAt}
-            FOR SHARE
+            SELECT i."Id" AS "Value" FROM "OrganizationSpaceInvitations" i
+            WHERE i."Id" = {previous.AssignmentId} AND i."BindingId" = {previous.BindingId}
+                AND i."RecipientId" = {previous.EmployeeId} AND i."RecipientLoginId" = {previous.EmployeeLoginId}
+                AND i."MemberGeneration" = {previous.MemberGeneration} AND i."AcceptedAt" <= {previous.SubmittedAt}
+                AND i."ClosedAt" >= {issuedAt}
+                AND (i."ClosedAt" <= {next.SubmittedAt} OR (
+                    EXISTS (
+                        SELECT FROM "OrganizationSharingChanges" c
+                        WHERE c."BindingId" = i."BindingId" AND c."InvitationId" = i."Id"
+                          AND c."RecipientId" = i."RecipientId" AND c."ActorId" = {previous.OwnerId}
+                          AND c."Action" = 'revoke' AND c."RecordedAt" BETWEEN {issuedAt} AND {next.SubmittedAt})
+                    AND EXISTS (
+                        SELECT FROM "MemberServiceRequests" r
+                        JOIN "MemberActivations" a ON a."RequestId" = r."Id"
+                        WHERE r."Id" <> {previous.Id} AND r."AssignmentId" = i."Id" AND r."BindingId" = i."BindingId"
+                          AND r."EmployeeId" = i."RecipientId" AND r."EmployeeLoginId" = i."RecipientLoginId"
+                          AND r."OrganizationId" = {previous.OrganizationId} AND r."SpaceId" = {previous.SpaceId}
+                          AND r."MemberGeneration" = i."MemberGeneration" AND r."OwnerId" = {previous.OwnerId}
+                          AND a."AccountId" = r."EmployeeId" AND a."MemberGeneration" = r."MemberGeneration"
+                          AND a."AssignmentId" = i."Id" AND a."IssuedAt" = i."ClosedAt")))
+            FOR SHARE OF i
             """).AnyAsync(ct);
     }
 

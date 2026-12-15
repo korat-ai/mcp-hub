@@ -790,6 +790,19 @@ and inserts one work item per original activation. A missing or inconsistent
 item aborts the change. A duplicate operation returns the original receipt.
 Existing claims and scan positions survive replay and later retirement.
 
+For example, service A is issued at 10:00:00. Another host issues
+service B at 10:00:02. The owner then closes their shared assignment
+at 10:00:01 on the first clock. The effective close is 10:00:02.
+If A is requested again at 10:00:01 on a fresh assignment, its
+[replacement check](../../apps/Korat.Cloud/Web/Spaces/OrganizationPublications.Retirement.cs)
+can verify that order from two historical facts. The owner's action
+on the original assignment must fall between A's issuance and the
+new submission. Another issuance for the same employee and assignment
+must account for the exact later boundary. Without both facts the
+early replacement fails. All other approval and consent checks still
+apply. The [two-service tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.OwnerTransactions.Clocks.cs)
+exercise the successful case and remove each fact in turn.
+
 The session and opening readers each verify the original identity in
 their own database snapshot. A closed, accepted invitation must still
 match its binding, employee login and generation, publication, request,
