@@ -297,6 +297,13 @@ the synthetic runbook from the owner's original session and a newly approved
 session. The [405 check](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ServiceHttpPostOnly.cs)
 verifies an employee POST beyond the old window in the same upstream session.
 
+The [local HTTP stop](member-http-stop.md) covers one execution. Its
+[shutdown tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ServiceHttpStop.cs)
+hold a request, reader or handoff open during withdrawal. A
+[second worker](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ServiceHttpGeneration.cs)
+can reject a late request on the same address while the first is still
+writing. Each has a separate lifetime.
+
 Withdrawal can still race a send after the last relevant database read. The
 fresh statement rechecks specific rows and cannot repeat the entire policy
 atomically with the remote request. Connection-pool waits and packets already

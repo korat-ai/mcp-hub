@@ -52,7 +52,7 @@ public sealed partial class HttpMcpProxyGrain
         {
             var remaining = deadline.Remaining;
             if (remaining <= TimeSpan.Zero) return false;
-            var result = await Task.Run(ReadAsync, ct).WaitAsync(remaining, NotificationClock, ct);
+            var result = await consumer.Own(Task.Run(ReadAsync, ct)).WaitAsync(remaining, NotificationClock, ct);
             return result is { Employee: true } && result.CanSend() && !ct.IsCancellationRequested &&
                 deadline.Remaining > TimeSpan.Zero && Current(consumer);
         }
@@ -92,8 +92,8 @@ public sealed partial class HttpMcpProxyGrain
     {
         var ct = consumer.Lifetime.Token;
         if (!consumer.Employee)
-            return await routingTable.PushHttpCloudResponseAsync(consumer.SessionId, consumer.ConnectionId,
-                bytes, CancellationToken.None).WaitAsync(ct);
+            return await consumer.Own(routingTable.PushHttpCloudResponseAsync(consumer.SessionId, consumer.ConnectionId,
+                bytes, CancellationToken.None)).WaitAsync(ct);
 
         // Authorization happens inside routing after the local writer wait,
         // or immediately before remote publication. Send any terminal notice
@@ -106,8 +106,8 @@ public sealed partial class HttpMcpProxyGrain
             return allowed;
         }
 
-        var delivered = await routingTable.PushHttpCloudResponseAsync(consumer.SessionId, consumer.ConnectionId,
-            bytes, ct, Authorize).WaitAsync(ct);
+        var delivered = await consumer.Own(routingTable.PushHttpCloudResponseAsync(consumer.SessionId, consumer.ConnectionId,
+            bytes, ct, token => consumer.Own(Authorize(token)))).WaitAsync(ct);
         if (denied) await RetireTransportAsync(consumer);
         return delivered;
     }
@@ -120,19 +120,19 @@ public sealed partial class HttpMcpProxyGrain
             !ReferenceEquals(current, consumer) || !consumer.TryRetire()) return;
         try { routingTable.CloseSession(consumer.SessionId); }
         catch (Exception) { logger.LogWarning("HttpMcpProxyGrain: notification route cleanup failed"); }
-        await PersistClosedAsync(consumer.SessionId);
+        await PersistClosedAsync(consumer);
         if (!_consumers.TryRemove(new KeyValuePair<string, ConsumerUpstream>(consumer.SessionId.Value, consumer))) return;
         try
         {
             using var timeout = new CancellationTokenSource(MemberDispatchProtocol.Lifetime);
-            await routingTable.SendToConnectionAsync(consumer.ConnectionId, new GatewayToNodeMessage
+            await consumer.Own(routingTable.SendToConnectionAsync(consumer.ConnectionId, new GatewayToNodeMessage
             {
                 CloseSession = new CloseSession
                 {
                     SessionId = consumer.SessionId.Value,
                     Reason = "upstream_notifications_unavailable"
                 }
-            }, timeout.Token).WaitAsync(timeout.Token);
+            }, timeout.Token)).WaitAsync(timeout.Token);
         }
         catch (Exception) { logger.LogWarning("HttpMcpProxyGrain: notification transport close was undeliverable"); }
     }

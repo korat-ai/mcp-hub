@@ -77,15 +77,21 @@ public sealed partial class OrganizationPublicationWebTests
         });
 
     private static async Task WithNotificationProxyAsync(ApprovedOpening opening, IMemberSessionAuthority authority,
-        NotificationsHttpTransport transport, TimeProvider clock, Func<NotificationProbe, Task> run)
+        NotificationsHttpTransport transport, TimeProvider clock, Func<NotificationProbe, Task> run,
+        Func<ConnectionId, GatewayToNodeMessage, CancellationToken, Task>? beforePublish = null)
     {
         var repository = new EfMetadataRepository(opening.ReceiverDatabases, authority);
         var captured = Channel.CreateUnbounded<(ConnectionId Connection, GatewayToNodeMessage Message)>();
+        async Task<bool> PublishAsync(ConnectionId connection, GatewayToNodeMessage message, CancellationToken ct)
+        {
+            if (beforePublish is not null) await beforePublish(connection, message, ct);
+            return captured.Writer.TryWrite((connection, message));
+        }
         var backplane = InvalidationFake<IRelayBackplane>((method, args) =>
         {
             if (method.Name != nameof(IRelayBackplane.PublishToConnectionAsync))
                 throw new NotSupportedException(method.Name);
-            return Task.FromResult(captured.Writer.TryWrite(((ConnectionId)args![0]!, (GatewayToNodeMessage)args[1]!)));
+            return PublishAsync((ConnectionId)args![0]!, (GatewayToNodeMessage)args[1]!, (CancellationToken)args[2]!);
         });
 
         ISessionGrain Session(string key) => Receiver(opening, new SessionId(key));
@@ -112,6 +118,7 @@ public sealed partial class OrganizationPublicationWebTests
     private sealed class NotificationProbe(HttpMcpProxyGrain proxy,
         ChannelReader<(ConnectionId Connection, GatewayToNodeMessage Message)> captured, CancellationToken ct)
     {
+        public HttpMcpProxyGrain Proxy => proxy;
         public CancellationToken Token => ct;
         public void AssertEmpty() => Assert.False(captured.TryRead(out _));
         public Task? NotificationCompletion(RelaySession session) => proxy.NotificationCompletion(session.Id);
@@ -181,11 +188,15 @@ public sealed partial class OrganizationPublicationWebTests
     }
 
     private sealed class NotificationsHttpTransport(Func<string, Stream>? openStream = null,
-        Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? getResponse = null)
+        Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? getResponse = null,
+        Func<int?, CancellationToken, Task>? beforePostResponse = null, Action<int>? clientDisposed = null)
         : HttpMessageHandler, IOutboundHttpClientFactory
     {
         public ConcurrentQueue<string> Sent { get; } = new();
-        public HttpClient CreateClient(string purposeLabel) => new(this, disposeHandler: false);
+        private int _createdClients;
+        public HttpClient CreateClient(string purposeLabel) => clientDisposed is null
+            ? new HttpClient(this, disposeHandler: false)
+            : new TrackedNotificationHttpClient(this, Interlocked.Increment(ref _createdClients), clientDisposed);
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -215,6 +226,7 @@ public sealed partial class OrganizationPublicationWebTests
             Sent.Enqueue(method == "initialize" ? $"initialize:{id}" : method);
             if (getResponse is not null && method != "initialize")
                 Assert.Equal("upstream-10", request.Headers.GetValues("Mcp-Session-Id").Single());
+            if (beforePostResponse is not null) await beforePostResponse(id, ct);
             if (method == "notifications/initialized") return new(HttpStatusCode.Accepted);
             var result = method switch
             {
@@ -231,6 +243,16 @@ public sealed partial class OrganizationPublicationWebTests
             if (method == "initialize" && (openStream is not null || getResponse is not null))
                 response.Headers.Add("Mcp-Session-Id", $"upstream-{id}");
             return response;
+        }
+    }
+
+    private sealed class TrackedNotificationHttpClient(HttpMessageHandler handler, int client, Action<int> disposed)
+        : HttpClient(handler, disposeHandler: false)
+    {
+        protected override void Dispose(bool disposing)
+        {
+            base.Dispose(disposing);
+            if (disposing) disposed(client);
         }
     }
 

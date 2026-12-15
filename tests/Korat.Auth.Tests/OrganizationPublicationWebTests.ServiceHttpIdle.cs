@@ -94,6 +94,8 @@ public sealed partial class OrganizationPublicationWebTests
 
                 // Only block the output check, after the request reached the
                 // synthetic service. A silent lease renewal must still run.
+                var execution = probe.Proxy.ObserveExecution(employee.Id, employee.AgentConnectionId);
+                Assert.NotNull(execution);
                 authority.Hold = () => notification || transport.Sent.Contains("tools/call");
                 if (notification) Assert.True(stream.SendChange());
                 else probe.ReadRunbook(employee, 11);
@@ -106,9 +108,11 @@ public sealed partial class OrganizationPublicationWebTests
                     await probe.ExpectClosedAsync(opening, employee);
                     Assert.True(waiting.IsCancellationRequested);
                     await stream.Released.Task.WaitAsync(ct);
+                    Assert.False(execution.Stopped.IsCompleted);
                 }
                 finally { authority.Resume.TrySetResult(); }
                 await authority.Returned.Task.WaitAsync(ct);
+                await execution.Stopped.WaitAsync(ct);
                 clock.Advance(MemberDispatchProtocol.Lifetime);
                 Assert.Equal(notification ? new[] { "initialize:10", "notifications/initialized", "GET" }
                     : ["initialize:10", "notifications/initialized", "GET", "tools/call"], transport.Sent.ToArray());

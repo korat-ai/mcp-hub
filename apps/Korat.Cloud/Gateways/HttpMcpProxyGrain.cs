@@ -95,6 +95,20 @@ public sealed partial class HttpMcpProxyGrain(
         _consumers.TryGetValue(id.Value, out var consumer) && consumer.NotificationsStarted
             ? consumer.NotificationTask : null;
 
+    // Capture while the exact worker is still attached. Removal from _consumers
+    // says nothing about its lifetime, and a new worker may reuse the session ID.
+    internal ConsumerExecution? ObserveExecution(SessionId sessionId, ConnectionId connectionId) =>
+        _consumers.TryGetValue(sessionId.Value, out var consumer) && consumer.ConnectionId == connectionId
+            ? consumer.Execution : null;
+
+    internal sealed class ConsumerExecution(SessionId sessionId, ConnectionId connectionId, Task stopped)
+    {
+        public Guid ExecutionId { get; } = Guid.NewGuid();
+        public SessionId SessionId { get; } = sessionId;
+        public ConnectionId ConnectionId { get; } = connectionId;
+        public Task Stopped { get; } = stopped;
+    }
+
     // Increment 2 (HTTP MCP OAuth), Task 5.
     private McpOAuthTokenDocument? _oauthToken;
     private readonly object _refreshLock = new();
@@ -241,7 +255,8 @@ public sealed partial class HttpMcpProxyGrain(
             consumerConnectionId, consumerSessionId, ReadPermission);
         // Detached — runs independently of this grain's Orleans turn (Crux Finding 13); NOT
         // awaited here. Exactly one such task exists per consumer session for its whole lifetime.
-        consumer.WorkerTask = Task.Run(() => RunConsumerWorkerAsync(consumerSessionId, consumer));
+        consumer.Execution = new(consumerSessionId, consumerConnectionId,
+            Task.Run(() => RunConsumerWorkerAsync(consumerSessionId, consumer)));
         return consumer;
     }
 
@@ -319,10 +334,7 @@ public sealed partial class HttpMcpProxyGrain(
             // for the same session in the middle of that write.
             if (!consumer.Retiring)
                 _consumers.TryRemove(new KeyValuePair<string, ConsumerUpstream>(consumerSessionId.Value, consumer));
-            consumer.Client.Dispose();
-            await consumer.NotificationTask;
-            await consumer.DisposeLifetimeAsync();
-            consumer.PushGate.Dispose();
+            await consumer.FinishAsync();
         }
     }
 
@@ -423,17 +435,18 @@ public sealed partial class HttpMcpProxyGrain(
         consumer.NotificationTask = RunNotificationsAsync(consumer, injectAuth);
     }
 
-    private async Task PersistClosedAsync(SessionId sessionId)
+    private async Task PersistClosedAsync(ConsumerUpstream consumer)
     {
         // Mirror SessionTerminator's durable leg without calling back into this proxy.
         // Close locally first, then persist before advertising terminal closure to the peer.
         try
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-            var session = await repository.GetSessionAsync(sessionId, timeout.Token).WaitAsync(timeout.Token);
+            var sessionId = consumer.SessionId;
+            var session = await consumer.Own(repository.GetSessionAsync(sessionId, timeout.Token)).WaitAsync(timeout.Token);
             if (session is not null && session.Status is not (SessionStatus.Closed or SessionStatus.Failed))
-                await grainFactory.GetGrain<ISessionGrain>(sessionId.Value)
-                    .CloseAsync(SessionCloseReason.ServerUnavailable).WaitAsync(timeout.Token);
+                await consumer.Own(grainFactory.GetGrain<ISessionGrain>(sessionId.Value)
+                    .CloseAsync(SessionCloseReason.ServerUnavailable)).WaitAsync(timeout.Token);
         }
         catch (Exception)
         {
@@ -926,7 +939,7 @@ public sealed partial class HttpMcpProxyGrain(
                 _consumers.TryRemove(new KeyValuePair<string, ConsumerUpstream>(consumerSessionId.Value, consumer));
                 ShutdownConsumer(consumer);
                 using var closeTimeout = new CancellationTokenSource(UpstreamCallTimeout);
-                await routingTable.CloseForResponsePayloadLimitAsync(consumerSessionId, consumer.ConnectionId, CancellationToken.None)
+                await consumer.Own(routingTable.CloseForResponsePayloadLimitAsync(consumerSessionId, consumer.ConnectionId, CancellationToken.None))
                     .WaitAsync(closeTimeout.Token);
                 return PushOutcome.CapExceeded;
             }
@@ -1015,11 +1028,57 @@ public sealed partial class HttpMcpProxyGrain(
         public bool Retiring { get; private set; }
         public long BytesPushed { get; set; }
         public Channel<byte[]> Inbox { get; } = Channel.CreateUnbounded<byte[]>();
-        /// <summary>Finding 16, M7: the fire-and-forget sink for StartConsumer's detached
-        /// Task.Run (assigning it cleanly discards the task without a CS4014 warning). No longer
-        /// awaited on close — the worker retires itself via its own finally, so ShutdownConsumer
-        /// stays non-blocking. Retained as a diagnostic handle.</summary>
-        public Task WorkerTask { get; set; } = Task.CompletedTask;
+        // Assigned before StartConsumer returns the worker to the dictionary.
+        public ConsumerExecution Execution { get; set; } = null!;
+
+        // The FIFO owns the first reference until both loops have exited.
+        // Count the original operations, not their cancellable WaitAsync wrappers.
+        // A route can itself start an authorization read while shutting down.
+        private int _pending = 1;
+        private readonly TaskCompletionSource _drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public T Own<T>(T operation) where T : Task
+        {
+            if (!operation.IsCompleted)
+            {
+                Interlocked.Increment(ref _pending);
+                _ = ReleaseWhenSettledAsync(operation);
+            }
+            return operation;
+        }
+
+        private async Task ReleaseWhenSettledAsync(Task operation)
+        {
+            // Delivery success or failure belongs to the caller. Either outcome
+            // means the original local operation can no longer write.
+            try { await operation; }
+            catch (Exception) { /* Settle even when the caller already stopped waiting. */ }
+            Release();
+        }
+
+        private void Release()
+        {
+            if (Interlocked.Decrement(ref _pending) == 0) _drained.SetResult();
+        }
+
+        public async Task FinishAsync()
+        {
+            // Stop closed the writer. Do not keep queued payloads alive while a
+            // non-cooperative route finishes, or forward any of them on close.
+            while (Inbox.Reader.TryRead(out _)) { }
+            try
+            {
+                try { Client.Dispose(); }
+                finally { await NotificationTask; }
+            }
+            finally
+            {
+                Release();
+                await _drained.Task;
+                await DisposeLifetimeAsync();
+                PushGate.Dispose();
+            }
+        }
 
         public bool TryRetire()
         {
@@ -1049,7 +1108,7 @@ public sealed partial class HttpMcpProxyGrain(
             if (!finishInFlight || Employee) _cancelWorker ??= Lifetime.CancelAsync();
         }
 
-        public async Task DisposeLifetimeAsync()
+        private async Task DisposeLifetimeAsync()
         {
             // The worker always requests a full stop before joining the reader.
             // No callback can delay signalling the other lifetime on the grain turn.
