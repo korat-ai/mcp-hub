@@ -30,10 +30,10 @@ namespace Korat.Auth.Tests;
 
 public sealed partial class OrganizationPublicationWebTests
 {
-    // The hosts differ only in the employee registration, with the same temporary
-    // certificate, browser protection, issuer, clock, registered client and database.
+    // The hosts share the temporary certificate, browser protection, issuer, clock,
+    // registered client, database and coverage setting. Only two enable employee entry.
     private static Task WithRegisteredEntryAsync(Func<WebApplication, WebApplication, WebApplication, ReviewClock, Task> run,
-        bool dcr = true, IClusterClient? readerCluster = null) =>
+        bool dcr = true, IClusterClient? readerCluster = null, bool memberHttpCoverage = false) =>
         WithFreshDatabaseAsync(async connection =>
         {
             using var rsa = RSA.Create(2048);
@@ -45,6 +45,7 @@ public sealed partial class OrganizationPublicationWebTests
             {
                 var builder = EntryBuilder();
                 builder.Configuration["Korat:Cloud:SpaceMcpDcr:Enabled"] = dcr.ToString();
+                builder.Configuration["Organizations:MemberHttpCoverageEnabled"] = memberHttpCoverage.ToString();
                 var services = builder.Services;
                 services.AddDataProtection().UseEphemeralDataProtectionProvider();
                 services.AddSingleton<IDataProtectionProvider>(keys);

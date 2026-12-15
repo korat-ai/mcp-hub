@@ -20,9 +20,11 @@ public sealed partial class EfMetadataRepository : IMemberPublisherStopStore
 
         // Serialize first offers with one another and with EndSessionAsync.
         // A waiter must see the winning commit in the *next* statement.
+        // The local publisher requires only the original seal, including
+        // during the migration rehearsal before HTTP coverage exists.
         var receipt = await db.Set<MemberSessionReceipt>().FromSql($"""
-            SELECT * FROM "MemberSessionReceipts" WHERE "SessionId" = {id.Value} FOR UPDATE
-            """).AsNoTracking().SingleOrDefaultAsync(ct);
+            SELECT "Sealed" FROM "MemberSessionReceipts" WHERE "SessionId" = {id.Value} FOR UPDATE
+            """).Select(r => new { r.Sealed }).SingleOrDefaultAsync(ct);
         if (receipt is null || receipt.Sealed) return false;
 
         // This binds the obligation to the opening. Dispatch still needs

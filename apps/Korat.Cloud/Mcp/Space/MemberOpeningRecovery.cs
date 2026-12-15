@@ -26,6 +26,7 @@ internal sealed class MemberOpeningRecovery(IDbContextFactory<KoratDbContext> da
 
     internal enum Admission { Unknown, Blocked, RequiresTransport }
     internal enum PublisherStop { Pending, Confirmed }
+    internal enum HttpStop { Pending, NoRegisteredWork, Confirmed }
 
     internal sealed record Item(string Handle, MemberServicePin Pin, ConsumerId Consumer,
         Guid ActivationVersion, MemberBackendIntent? Backend)
@@ -33,6 +34,7 @@ internal sealed class MemberOpeningRecovery(IDbContextFactory<KoratDbContext> da
         internal Admission Evidence { get; init; } = Admission.Unknown;
         // Independent of admission and any outstanding gateway or consumer writes.
         internal PublisherStop? LocalStop { get; init; }
+        internal HttpStop? LocalHttpStop { get; init; }
         // An inconsistent child can advance the seek position, never identify
         // a receiver or acquire a receipt. Its parent may still be verified.
         internal string? DisputedSessionId { get; init; }
@@ -101,7 +103,40 @@ internal sealed class MemberOpeningRecovery(IDbContextFactory<KoratDbContext> da
             var pin = OriginalPin(activation, request, client, approvedAt, h.ActivationVersion);
             return pin.Stamp == h.Stamp ? new(h.Handle, pin, client.Consumer, h.ActivationVersion, b) : null;
         }
+
+        internal async Task<Dictionary<string, HttpExecutionHistory>> ReadHttpExecutionsAsync(KoratDbContext db,
+            string[] ids, CancellationToken ct)
+        {
+            // Aggregate all rows for each verified session before checking identities. A row with
+            // different pins must be visible even if the confirmed matching count looks complete.
+            var executions = from e in db.Set<MemberHttpExecution>()
+                             join b in db.Set<MemberBackendIntent>() on e.SessionId equals b.SessionId
+                             join h in db.Set<MemberHandleIntent>() on b.Handle equals h.Handle
+                             where ids.Contains(e.SessionId)
+                             select new
+                             {
+                                 e.SessionId,
+                                 ExactConfirmed = e.ConfirmedAt != null && e.ConfirmedAt >= e.ReservedAt &&
+                                     e.ExecutionId != Guid.Empty && e.ConnectionId == ConnectionId.AggregatorPrefix + h.Handle &&
+                                     e.Handle == h.Handle && e.OrganizationId == request.OrganizationId &&
+                                     e.AccountId == activation.AccountId && e.ConsumerId == h.ConsumerId &&
+                                     e.ActivationId == h.ActivationId && e.ActivationVersion == h.ActivationVersion &&
+                                     e.GrantId == h.GrantId && e.SpaceId == request.SpaceId && e.ServerId == request.ServerId &&
+                                     e.Transport == b.Transport && e.ExecutionBinding == b.ExecutionBinding &&
+                                     e.DefinitionDigest == b.DefinitionDigest
+                             };
+            return await executions.GroupBy(e => e.SessionId)
+                .Select(g => new
+                {
+                    SessionId = g.Key,
+                    Total = g.LongCount(),
+                    ExactConfirmed = g.LongCount(e => e.ExactConfirmed)
+                })
+                .ToDictionaryAsync(e => e.SessionId, e => new HttpExecutionHistory(e.Total, e.ExactConfirmed), ct);
+        }
     }
+
+    internal sealed record HttpExecutionHistory(long Total, long ExactConfirmed);
 
     internal static async Task<OriginalTarget?> ReadTargetAsync(KoratDbContext db, Guid organizationId,
         Guid activationId, string grantId, CancellationToken ct)
@@ -208,7 +243,7 @@ internal sealed class MemberOpeningRecovery(IDbContextFactory<KoratDbContext> da
             ? new Position(organizationId, activationId, grantId, rows[limit - 1].Handle.Handle,
                 rows[limit - 1].Backend?.SessionId)
             : null;
-        var sealedCount = seal ? await SealUnopenedAsync(db, items, ct) : 0;
+        var sealedCount = seal ? await SealUnopenedAsync(db, target, items, ct) : 0;
         await tx.CommitAsync(ct);
         return new(items, next) { Skipped = Math.Min(rows.Length, limit) - items.Count, Sealed = sealedCount };
     }
@@ -216,7 +251,8 @@ internal sealed class MemberOpeningRecovery(IDbContextFactory<KoratDbContext> da
     // Only verified children from this repeatable-read snapshot are eligible.
     // Admission commits a receipt and session together. Never update a receipt
     // it won, or turn an active row terminal ahead of transport cleanup.
-    private static async Task<int> SealUnopenedAsync(KoratDbContext db, List<Item> items, CancellationToken ct)
+    private static async Task<int> SealUnopenedAsync(KoratDbContext db, OriginalTarget target,
+        List<Item> items, CancellationToken ct)
     {
         var ids = items.Where(i => i.Backend != null).Select(i => i.Backend!.SessionId).ToArray();
         if (ids.Length == 0) return 0;
@@ -236,19 +272,26 @@ internal sealed class MemberOpeningRecovery(IDbContextFactory<KoratDbContext> da
                              join stop in db.Set<MemberPublisherStop>() on r.SessionId equals stop.SessionId into stops
                              from p in stops.DefaultIfEmpty()
                              where ids.Contains(r.SessionId)
-                             select new { r.SessionId, r.Sealed, Session = s, Stop = p })
+                             select new { r.SessionId, r.Sealed, r.HttpExecutionCount, Session = s, Stop = p })
             .AsNoTracking().ToDictionaryAsync(x => x.SessionId, ct);
+        var executions = await target.ReadHttpExecutionsAsync(db, ids, ct);
         for (var i = 0; i < items.Count; i++)
         {
             var item = items[i];
-            if (item.Backend is not { } backend || !history.TryGetValue(backend.SessionId, out var entry))
+            if (item.Backend is not { } backend) continue;
+            var http = backend.Transport == McpServerTransports.HttpCloud;
+            if (!history.TryGetValue(backend.SessionId, out var entry))
+            {
+                if (http) items[i] = item with { LocalHttpStop = HttpStop.Pending };
                 continue;
+            }
 
+            var workerHistory = executions.GetValueOrDefault(backend.SessionId);
+            var hasHttpHistory = entry.HttpExecutionCount != null || workerHistory != null;
             var evidence = entry.Session switch
             {
-                // A persisted installation is evidence of a prior admission.
-                // Its missing session cannot be interpreted as a blocked open.
-                null when entry.Sealed && entry.Stop is null => Admission.Blocked,
+                // A persisted installation or execution history requires corroboration.
+                null when entry.Sealed && entry.Stop is null && !hasHttpHistory => Admission.Blocked,
                 { } s when s.GrantId == item.Pin.GrantId && s.ConsumerId == item.Consumer.Value &&
                     s.SpaceId == item.Pin.SpaceId && s.McpServerId == item.Pin.ServerId &&
                     MatchesAdmission(s, backend, entry.Sealed) => Admission.RequiresTransport,
@@ -269,7 +312,20 @@ internal sealed class MemberOpeningRecovery(IDbContextFactory<KoratDbContext> da
                 else
                     local = stop.ConfirmedAt is null ? PublisherStop.Pending : PublisherStop.Confirmed;
             }
-            items[i] = item with { Evidence = evidence, LocalStop = local };
+            HttpStop? httpStop = null;
+            if ((http && evidence != Admission.Blocked) || hasHttpHistory)
+            {
+                httpStop = HttpStop.Pending;
+                if (http && entry.Sealed && evidence == Admission.RequiresTransport)
+                {
+                    if (entry.HttpExecutionCount == 0 && workerHistory is null)
+                        httpStop = HttpStop.NoRegisteredWork;
+                    else if (entry.HttpExecutionCount is > 0 and var expected && workerHistory is { } workers &&
+                        workers.Total == expected && workers.ExactConfirmed == workers.Total)
+                        httpStop = HttpStop.Confirmed;
+                }
+            }
+            items[i] = item with { Evidence = evidence, LocalStop = local, LocalHttpStop = httpStop };
         }
         return history.Values.Count(x => x.Sealed);
     }

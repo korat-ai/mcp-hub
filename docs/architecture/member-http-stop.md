@@ -1,11 +1,12 @@
 # Confirming a member HTTP worker stop
 
 [Stage 7, #83](https://github.com/korat-ai/mcp-hub/issues/83) asks when the
-original HTTP worker finished after access ended. The local observation
-below is process scoped. The storage design is a proposal for separate
-review. This change adds no migration or public entry point.
+original HTTP worker finished after access ended. A covered admission
+records each worker in PostgreSQL before it can process input. A fresh
+recovery reader can distinguish a complete local shutdown from an
+incomplete one. The public application still disables member entry.
 
-## What survives a restart
+## What a worker owns
 
 Each [proxy](../../apps/Korat.Cloud/Gateways/HttpMcpProxyGrain.cs)
 `ConsumerUpstream` owns one execution. A close can remove it from the
@@ -26,7 +27,7 @@ uses two employee accounts on one service. The owner removes one
 assignment while a response is in flight. The other employee reads
 through the same worker before, during and after shutdown.
 
-The [restart test](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ServiceHttpRestart.cs)
+The [legacy admission test](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ServiceHttpRestart.cs)
 holds a synthetic GET after cancellation. Withdrawal has already closed
 the session and sealed admission. A fresh recovery worker saves a pass
 while the read is held. After the local worker exits, another worker
@@ -41,52 +42,58 @@ worker. A [publisher stop](member-publisher-stop.md) binds one installation
 to a publisher node and stream epoch. HTTP has no such node. A checkpoint
 records scan progress. None of these stores the local observation.
 
-## Proposed storage contract
+## What survives a restart
 
-1. Add `MemberHttpExecutions` keyed by `(SessionId, ExecutionId)` with a
-   restrictive foreign key to the receipt, a fresh nonempty worker GUID,
-   reservation time and nullable `ConfirmedAt`. Bind the row to the original
-   connection, handle, organization, account, consumer, activation and
-   opening version, grant, Space, server, HTTP transport, revision and
-   digest. Keep this identity immutable. Add a nullable execution count
-   to the receipt. Null means incomplete history. Only covered HTTP
-   admissions start at zero.
-2. Before processing the first frame, classify by stored session and
-   grant. The connection prefix and the initial value of `Employee`
-   cannot distinguish an owner from an employee. An early parse or
-   configuration error can precede `PinKind`. Preserve verified owner
-   traffic. For members require registration before **any** upstream
-   request or output, including errors. Suppress work on ambiguity.
-3. Follow [publisher reservation](../../src/Korat.Persistence/EfMetadataRepository.PublisherStop.cs).
-   Lock the receipt in a short read-committed transaction, in the same
-   order as [session closure](../../src/Korat.Persistence/EfMetadataRepository.SessionState.cs).
-   Recheck the unsealed admission and original active binding, insert once
-   and increment the count once in that transaction. A seal that wins
-   excludes later registrations. Release locks and recheck
-   [dispatch permission](../../src/Korat.Persistence/EfMetadataRepository.HttpDispatch.cs)
-   before sending. An uncertain registration cannot authorize work.
-4. Only the original worker can confirm after all local obligations settle
-   and its local stop task completes successfully. A faulted or cancelled
-   worker cannot confirm.
-   Use its captured identity even after eviction or withdrawal. Update
-   only a matching pending row. Duplicates preserve the first timestamp.
-   On a [lost commit reply](https://learn.microsoft.com/ef/core/miscellaneous/connection-resiliency#transaction-commit-failure-and-the-idempotency-issue),
-   reread the exact key and binding in a fresh context. Bound retries.
-   Never replay input. A lost worker, failed write or timeout leaves
-   unconfirmed work pending.
-5. Extend [opening recovery](../../apps/Korat.Cloud/Mcp/Space/MemberOpeningRecovery.cs)
-   with a separate HTTP result. After sealing, aggregate by original
-   session ID in the same snapshot, independently of reservation paging.
-   Require a matching terminal session, complete coverage, a positive
-   count equal to all rows and every row matching and confirmed. A
-   covered zero describes no registered work, never a worker exit.
-   Check for conflicts before filtering by identity. A missing session
-   with execution history or an admission count cannot be classified as
-   a blocked open. Leave disputed or incomplete history unresolved.
+1. [The migration](../../src/Korat.Persistence/Migrations/20261215175826_AddMemberHttpExecutions.cs)
+   adds a nullable `HttpExecutionCount` to the admission receipt. Only newly
+   covered HTTP admissions start at zero. A null count means unknown history.
+   [Execution records](../../src/Korat.Persistence/MemberHttpExecution.cs)
+   are keyed by session and a fresh execution ID. Each retains the connection,
+   handle, organization, employee, consumer, activation and opening version,
+   grant, Space, server, HTTP transport, publication revision and digest.
+   The database preserves the identity and first confirmation time.
+2. [The first frame](../../apps/Korat.Cloud/Gateways/HttpMcpProxyGrain.Executions.cs)
+   triggers classification by stored session, authority and route. An owner
+   and an employee may share the same connection prefix. Verified owners and
+   legacy admissions keep their previous dispatch checks. For covered sessions
+   a failed registration suppresses even a parse error. A fresh permission
+   check precedes processing. Sending still has its own authorization checks.
+3. [The store](../../src/Korat.Persistence/EfMetadataRepository.HttpExecution.cs)
+   locks the receipt at read committed, in the same order as
+   [closure](../../src/Korat.Persistence/EfMetadataRepository.SessionState.cs).
+   It reads the opening, checks the active binding, inserts one execution
+   and advances the count in a single transaction. Reuse requires the same
+   pending identity. Sealing first prevents any later registration.
+   No lock spans a network request to the service.
+4. After both loops, outstanding local operations and disposal have settled
+   successfully, the worker can acknowledge its captured identity even after
+   withdrawal. A failed drain skips confirmation. The worker makes at most
+   two attempts with independent cancellation budgets. It never replays the
+   input. After a [lost commit reply](https://learn.microsoft.com/ef/core/miscellaneous/connection-resiliency#transaction-commit-failure-and-the-idempotency-issue)
+   the store checks the exact persisted identity in a fresh context.
+   Worker task completion alone cannot establish a durable acknowledgement.
+   Cancellation is cooperative. A lost worker may leave a pending record.
+5. [Opening recovery](../../apps/Korat.Cloud/Mcp/Space/MemberOpeningRecovery.cs)
+   checks every execution for each session in the same snapshot as the
+   receipt and terminal session. It counts conflicting rows too. A missing
+   session with a coverage marker or history cannot prove a blocked opening.
+
+| Evidence on a sealed, matching HTTP session | Local observation |
+| --- | --- |
+| Count zero and no rows | `NoRegisteredWork` |
+| Positive count equal to all rows, each matching and confirmed | `Confirmed` |
+| Missing count, pending or conflicting rows, or count mismatch | `Pending` |
+
+The [two-worker test](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ServiceHttpReplay.cs)
+holds a GET and a POST on separate in-process activations at one address.
+Fresh readers see pending, pending, confirmed and confirmed again as the
+two operations finish. Each pass keeps the parent job queued. The database
+is real. The peers and restart are simulated in process.
 
 ## Compatibility and acceptance
 
-Migrate first with no backfill. Keep coverage disabled until every node
+[Migrate first](../operations/reviewed-services.md#http-worker-stop-records)
+with no backfill. Keep coverage disabled until every node
 capable of accepting member HTTP work enforces registration. Start counting
 only new admissions then. Before allowing an older writer back, stop new
 covered admissions and drain transactions that could still commit a new
@@ -95,15 +102,17 @@ sealed sessions reachable by late frames. Retain execution rows on rollback.
 If the affected set is uncertain, invalidate all coverage. Never infer
 coverage from elapsed time or a currently uniform cluster.
 
-Test both registration and seal orders, two executions of one session,
-wrong-account and replacement acknowledgements, duplicate writes, failure
-before commit, lost replies, a fresh reader replaying a page, missing rows,
-mixed versions and rollback on isolated PostgreSQL. Preserve owner and
-colleague traffic. Keep the current no-receipt case as a legacy fixture.
+[Registration tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ServiceHttpReceipt.cs)
+cover both lock orders, identity changes, cancellation, duplicate writes
+and commit uncertainty. [Worker tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ServiceHttpWorker.cs)
+exercise failed registration and acknowledgement through the worker loop.
+[Migration tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ServiceHttpMigration.cs)
+exercise old-schema records and guarded rollback using the current binary.
+Concurrent deployment of different binaries still needs a separate rehearsal.
 
 [Stage 7, #21](https://github.com/korat-ai/mcp-hub/issues/21) still needs
-independent evidence for the parent handle, every other attempt, delivery
-between nodes and the final consumer write. A dispatch error generated by
+independent evidence for the parent handle, every other attempt, [delivery
+between nodes and the final consumer write](https://github.com/korat-ai/mcp-hub/issues/85). A dispatch error generated by
 `ForwardFrameAsync` outside the worker also belongs to that delivery path.
 No local observation can recall a handed-off frame or establish that the
 external service stopped. Keep `InvalidationCompletedAt` unset and retain

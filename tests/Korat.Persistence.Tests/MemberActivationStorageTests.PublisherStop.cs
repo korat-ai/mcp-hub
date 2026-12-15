@@ -17,7 +17,7 @@ public sealed partial class MemberActivationStorageTests
             await using var db = factory.CreateDbContext();
             var migrator = db.GetService<IMigrator>();
             await migrator.MigrateAsync(ReceiptMigration);
-            var (session, _, _) = await AddLocalSessionAsync(db);
+            var (session, _, _) = await AddLocalSessionAsync(db, originalReceipt: true);
             await db.Database.OpenConnectionAsync();
             await using (var command = db.Database.GetDbConnection().CreateCommand())
             {
@@ -220,7 +220,7 @@ public sealed partial class MemberActivationStorageTests
         store.ConfirmPublisherStopAsync(new(session.Id), new(session.SpaceId), new(session.PublisherNodeId), epoch, lease);
 
     private static async Task<(SessionRecord Session, MemberActivation Activation, GrantRecord Grant)> AddLocalSessionAsync(
-        KoratDbContext db)
+        KoratDbContext db, bool originalReceipt = false)
     {
         var backend = BackendIntent(new string('A', 32), SessionId.New().Value, "Stdio", NodeId.New().Value);
         var request = Request("service", local: backend);
@@ -235,8 +235,10 @@ public sealed partial class MemberActivationStorageTests
             StartedAt = Now, Status = SessionStatus.Active
         };
         db.AddRange(request, Receipt(request, request.ConsentRevision), Receipt(request, activation.ConsentRevision),
-            activation, grant, handle, backend, session, new MemberSessionReceipt { SessionId = session.Id });
+            activation, grant, handle, backend, session);
+        if (!originalReceipt) db.Add(new MemberSessionReceipt { SessionId = session.Id });
         await db.SaveChangesAsync();
+        if (originalReceipt) await AddOriginalSessionReceiptAsync(db, session.Id);
         return (session, activation, grant);
     }
 }

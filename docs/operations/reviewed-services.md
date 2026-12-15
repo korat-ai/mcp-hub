@@ -320,6 +320,34 @@ failed write also stays pending. Use the [recovery metrics](telemetry.md#member-
 and the [publisher stop contract](../architecture/member-publisher-stop.md)
 to distinguish local exit from end-to-end closure.
 
+## HTTP worker stop records
+
+Apply [AddMemberHttpExecutions](../../src/Korat.Persistence/Migrations/20261215175826_AddMemberHttpExecutions.cs)
+after publisher stops, before starting this build. Check the execution table,
+receipt count, foreign key and three triggers on a restored test database.
+Existing counts must remain null. The public entry point still disables
+employee access even if configuration includes the coverage setting.
+
+On the isolated member host, leave `Organizations:MemberHttpCoverageEnabled`
+off until every node that might receive a frame supports registration.
+Enabling the setting affects new HTTP admissions only. Workers must honor
+a stored count even if the setting is turned off later.
+
+Before reverting a writer, stop new covered admissions, drain outstanding
+transactions and preserve the database. Treat coverage as unknown for
+any admission an older writer could reach, including late frames for
+sealed IDs. Setting affected counts to null is irreversible. Keep execution
+history. The schema downgrade refuses any non-null marker or execution
+row. Rehearse [rollback](../architecture/member-http-stop.md#compatibility-and-acceptance)
+before serving traffic. An older deployment controller also needs to
+recognize this migration and enforce the corresponding rollback rules.
+
+Run the following against disposable PostgreSQL and require zero skips.
+
+```sh
+dotnet test tests/Korat.Auth.Tests --filter 'FullyQualifiedName~.ServiceHttpReceipt|FullyQualifiedName~.ServiceHttpReplay|FullyQualifiedName~.ServiceHttpWorker|FullyQualifiedName~.ServiceHttpMigration|FullyQualifiedName~.ServiceHttpStopSeparates'
+```
+
 ## Source identity
 
 Only published and currently asserted definitions are candidates. A remote
