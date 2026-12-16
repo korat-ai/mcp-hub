@@ -191,7 +191,11 @@ public sealed partial class OrganizationPublicationWebTests
             var stops = db.Set<MemberReceiverStop>().AsNoTracking();
             var handle = MintIntentHandle();
             var id = Guid.NewGuid();
-            var created = opening.Clock.GetUtcNow();
+            // PostgreSQL stores whole microseconds. Exercise both sub-microsecond
+            // remainders observed on Linux even on clocks with coarser resolution.
+            var now = opening.Clock.GetUtcNow();
+            var created = now.AddTicks(-(now.Ticks % TimeSpan.TicksPerMicrosecond));
+            opening.Clock.Now = created.AddTicks(block ? 1 : 5);
             var early = created.AddSeconds(-1);
             var later = created.AddSeconds(1);
             var last = created.AddSeconds(2);
@@ -210,6 +214,8 @@ public sealed partial class OrganizationPublicationWebTests
                 await InsertReceiverOpeningAsync(db, opening, handle);
                 await transaction.CommitAsync();
             }
+            Assert.Equal(created, await db.Set<MemberHandleIntent>().AsNoTracking()
+                .Where(h => h.Handle == handle).Select(h => h.CreatedAt).SingleAsync());
 
             async Task AssertPreservedAsync(DateTimeOffset? started, DateTimeOffset? blocked, DateTimeOffset? drained)
             {
@@ -253,7 +259,7 @@ public sealed partial class OrganizationPublicationWebTests
 
             if (block)
             {
-                Assert.Equal(1, await TransitionAsync(blocked: created));
+                Assert.Equal(1, await TransitionAsync(blocked: opening.Clock.Now));
                 await RejectAsync(ReceiverGuard);
                 await RejectAsync(ReceiverGuard, started: later);
                 await RejectAsync(ReceiverGuard, blocked: later);
@@ -261,14 +267,14 @@ public sealed partial class OrganizationPublicationWebTests
                 return;
             }
 
-            Assert.Equal(1, await TransitionAsync(started: later));
+            Assert.Equal(1, await TransitionAsync(started: opening.Clock.Now.AddSeconds(1)));
             await RejectAsync(ReceiverGuard);
             await RejectAsync(ReceiverGuard, blocked: last);
             await RejectAsync(ReceiverGuard, started: created, drained: last);
             await RejectAsync(ReceiverState, started: later, drained: created);
             await RejectAsync(ReceiverState, started: later, drained: DateTimeOffset.MaxValue);
             await AssertPreservedAsync(later, null, null);
-            Assert.Equal(1, await TransitionAsync(started: later, drained: later));
+            Assert.Equal(1, await TransitionAsync(started: later, drained: opening.Clock.Now.AddSeconds(1)));
             await RejectAsync(ReceiverGuard, started: later, drained: last);
             await RejectAsync(ReceiverGuard, started: later);
             await AssertPreservedAsync(later, null, later);
