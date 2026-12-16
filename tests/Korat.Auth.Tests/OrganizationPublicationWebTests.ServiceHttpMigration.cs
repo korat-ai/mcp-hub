@@ -80,7 +80,7 @@ public sealed partial class OrganizationPublicationWebTests
             var saved = await db.Sessions.AsNoTracking().SingleAsync(s => s.Id == id.Value);
             Assert.Equal((closed.Status, closed.CloseReason, closed.StartedAt, closed.EndedAt),
                 (saved.Status, saved.CloseReason, saved.StartedAt, saved.EndedAt));
-        });
+        }, initialMigration: TransferMigration);
 
     [Theory]
     [InlineData(false, false)]
@@ -162,5 +162,5 @@ public sealed partial class OrganizationPublicationWebTests
                 Assert.Null(retained.HttpExecutionCount);
                 Assert.Empty(await executions.ToArrayAsync());
             }
-        });
+        }, initialMigration: TransferMigration);
 }

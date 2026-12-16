@@ -3,6 +3,7 @@ using Korat.Domain;
 using Korat.Domain.Auth;
 using Korat.Persistence;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 using Orleans;
 
 namespace Korat.Cloud.Mcp.Space;
@@ -49,6 +50,7 @@ internal sealed class MemberSessionInvalidation(
         public int SettledTransfers { get; internal set; }
         public int PendingTransfers { get; internal set; }
         public int UnknownTransfers { get; internal set; }
+        public MemberOpeningRecovery.OpeningHistory? Openings { get; internal set; }
         public int Unknown { get; internal set; }
     }
 
@@ -197,7 +199,7 @@ internal sealed class MemberSessionInvalidation(
             .Select(s => s.Id).FirstOrDefaultAsync(ct);
         if (item.BackendThrough is not { } through)
         {
-            await FinishSessionsAsync(db, item, target, ct);
+            await FinishSessionsAsync(db, item, target, page, ct);
             return;
         }
 
@@ -251,17 +253,34 @@ internal sealed class MemberSessionInvalidation(
             ct.ThrowIfCancellationRequested();
         }
         if (rows.Length > limit) return;
-        await FinishSessionsAsync(db, item, target, ct);
+        await FinishSessionsAsync(db, item, target, page, ct);
     }
 
     private static async Task FinishSessionsAsync(KoratDbContext db, MemberInvalidationProgress item,
-        Target target, CancellationToken ct)
+        Target target, Page page, CancellationToken ct)
     {
-        var hasOpenings = await db.Set<MemberHandleIntent>().AnyAsync(h =>
-            h.ActivationId == target.Activation.Id && h.GrantId == target.Activation.GrantId, ct);
+        // Finish the seek before measuring the grant. A slow count must
+        // leave a resumable opening scan, even on repeated page deadlines.
         item.BackendThrough = null;
-        item.BackendAfter = hasOpenings ? "" : null;
-        item.BackendDone = !hasOpenings;
+        item.BackendAfter = "";
+        page.Openings = MemberOpeningRecovery.OpeningHistory.Unknown;
+        MemberOpeningRecovery.OpeningSummary summary;
+        try
+        {
+            summary = await MemberOpeningRecovery.InspectOpeningsAsync(db, item.OrganizationId,
+                item.ActivationId, target.Activation.GrantId, ct);
+        }
+        catch (Exception ex) when (ex.GetBaseException() is TimeoutException or
+            PostgresException { SqlState: PostgresErrorCodes.QueryCanceled })
+        {
+            // A database deadline can precede the page budget. A caller
+            // cancellation still abandons the checkpoint in ProcessAsync.
+            page.Unknown++;
+            return;
+        }
+        page.Openings = summary.History;
+        item.BackendAfter = summary.HasHandles ? "" : null;
+        item.BackendDone = !summary.HasHandles;
     }
 
     private async Task OpeningsAsync(MemberInvalidationProgress item, Target target,

@@ -29,8 +29,9 @@ public sealed partial class OrganizationPublicationWebTests
     private static Task<WebApplication> StartConsentHostAsync(string connection, bool enabled = true,
         TimeProvider? clock = null, IDataProtectionProvider? keys = null, bool sharingEnabled = true,
         ICatalogSpaceReader? catalog = null, bool issuance = false, Action<OpenIddictServerBuilder>? configureServer = null,
-        Func<HttpContext, Task>? onStarting = null, IInterceptor? observer = null) =>
-        StartAsync(connection, clock, observer, catalog, sharingEnabled, onStarting: onStarting, configureConsent: builder =>
+        Func<HttpContext, Task>? onStarting = null, IInterceptor? observer = null, string? initialMigration = null) =>
+        StartAsync(connection, clock, observer, catalog, sharingEnabled, onStarting: onStarting,
+            initialMigration: initialMigration, configureConsent: builder =>
         {
             builder.Configuration["Organizations:MemberConsentEnabled"] = enabled.ToString();
             if (keys != null) builder.Services.AddSingleton(keys);

@@ -135,6 +135,17 @@ inconsistent totals or disputed identities contribute `unknown`. Both
 `pending` and `unknown` make the turn `uncertain`. A repeat scan can count
 the handle again. Device receipt remains unobserved.
 
+For [employee openings](../architecture/member-opening-history.md),
+`korat.member.recovery.openings` records one observation at the end of a
+saved grant scan, including an empty scan. The only tag is `korat.outcome`.
+For a retired approval, `no_openings` means verified coverage from issuance
+with zero reservations. `recorded` means a positive matching count. Neither
+outcome proves the entire withdrawal has finished. `awaiting_retirement`
+means a closed assignment still has its original approval. Missing or
+inconsistent history and measurement timeouts contribute `unknown`. The
+last two outcomes make the turn `uncertain`. A later pass can observe the
+same grant again. A lost claim contributes no opening observation.
+
 In the external monitoring system, look for sustained failures or uncertainty
 and for the disappearance of all turns on an enabled worker. A stopped worker
 can cancel a turn without reporting an outcome. These counts describe polling

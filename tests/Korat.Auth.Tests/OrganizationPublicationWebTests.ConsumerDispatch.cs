@@ -28,7 +28,7 @@ public sealed partial class OrganizationPublicationWebTests
                 request.Id, request.AgentConnectionId, HttpDispatchTarget.Capture(opening.Target.Server), reserveLease: true));
             Assert.False(permission.Employee);
             Assert.True(permission.CanSend());
-        });
+        }, initialMigration: TransferMigration);
 
     [Theory]
     [InlineData(false)]

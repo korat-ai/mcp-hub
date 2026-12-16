@@ -120,6 +120,7 @@ public sealed partial class OrganizationPublicationWebTests
                 name: "korat.member.recovery.receiver.stops");
             using var registrations = new RecoveryMeasurements(throwAfterRecord: true,
                 name: "korat.member.recovery.registrations");
+            using var openings = new RecoveryMeasurements(name: "korat.member.recovery.openings");
             using var turns = new RecoveryMeasurements();
             var clock = new IdleNotificationClock(DateTimeOffset.UnixEpoch);
             var registry = RecoveryRegistry();
@@ -136,7 +137,10 @@ public sealed partial class OrganizationPublicationWebTests
                 measurements.AssertMeasurements();
                 receivers.AssertMeasurements();
                 registrations.AssertMeasurements();
-                turns.AssertOutcomes("checkpointed", "checkpointed", "lost_claim");
+                // This approval predates opening coverage. The saved grant
+                // scan cannot certify history even after the database upgrade.
+                openings.AssertOutcomes("unknown");
+                turns.AssertOutcomes("checkpointed", "uncertain", "lost_claim");
 
                 await MakeInvalidationDueAsync(opening.Databases, opening.Pin.ActivationId);
                 await AdvanceRecoveryAsync(clock, RecoveryPoll, RecoveryContinue, ct);
@@ -144,8 +148,9 @@ public sealed partial class OrganizationPublicationWebTests
                 measurements.AssertMeasurements(("pending", 2), ("returned", 1), ("no_writes", 1), ("unknown", 1));
                 receivers.AssertMeasurements(("pending", 2), ("blocked", 1), ("drained", 1), ("unknown", 1));
                 registrations.AssertMeasurements(("closed", 4), ("unknown", 1));
-                turns.AssertOutcomes("checkpointed", "checkpointed", "lost_claim", "uncertain");
+                openings.AssertOutcomes("unknown");
+                turns.AssertOutcomes("checkpointed", "uncertain", "lost_claim", "uncertain");
             }
             finally { await worker.StopAsync(ct); }
-        });
+        }, initialMigration: TransferMigration);
 }

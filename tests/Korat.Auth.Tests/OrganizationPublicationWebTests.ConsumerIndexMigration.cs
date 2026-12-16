@@ -68,7 +68,7 @@ public sealed partial class OrganizationPublicationWebTests
                 """).ToListAsync();
             Assert.Contains(indexes, sql => sql.Contains("""("ConsumerId", "Handle") WHERE (NOT "Closed")"""));
             Assert.Contains(indexes, sql => sql.Contains("UNIQUE INDEX") && sql.Contains("""("ReceiverId")"""));
-        });
+        }, initialMigration: TransferMigration);
 
     [Fact]
     public Task ConsumerIndexMigrationRequiresItsOwnPlanAndMatchingOpening() =>
@@ -149,7 +149,7 @@ public sealed partial class OrganizationPublicationWebTests
             await AssertResponseConstraintAsync(ConsumerIndexGuard, () =>
                 rows.ExecuteUpdateAsync(s => s.SetProperty(r => r.Closed, true)));
             await PreserveAsync(true);
-        });
+        }, initialMigration: TransferMigration);
 
     [Fact]
     public Task ConsumerIndexMigrationRollbackWaitsForAnUncommittedRegistrationBeforeCheckingHistory() =>
@@ -188,7 +188,7 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Contains("Preserve consumer registration history", error.MessageText);
             Assert.Contains(ConsumerIndexMigration, await observer.Database.GetAppliedMigrationsAsync(ct));
             Assert.Equal(handle, (await observer.Set<MemberConsumerRegistration>().SingleAsync(ct)).Handle);
-        });
+        }, initialMigration: TransferMigration);
 
     [Theory]
     [InlineData(IsolationLevel.ReadCommitted)]

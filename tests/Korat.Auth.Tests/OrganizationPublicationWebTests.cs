@@ -13,6 +13,8 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.Extensions.DependencyInjection;
 using static Korat.Auth.Tests.TestPostgres;
 using static System.Net.HttpStatusCode;
@@ -243,7 +245,8 @@ public sealed partial class OrganizationPublicationWebTests
     private static async Task<WebApplication> StartAsync(string connection, TimeProvider? clock = null,
         Microsoft.EntityFrameworkCore.Diagnostics.IInterceptor? observer = null,
         ICatalogSpaceReader? catalog = null, bool sharingEnabled = true,
-        Action<WebApplicationBuilder>? configureConsent = null, Func<HttpContext, Task>? onStarting = null)
+        Action<WebApplicationBuilder>? configureConsent = null, Func<HttpContext, Task>? onStarting = null,
+        string? initialMigration = null)
     {
         var builder = OrganizationSsoHost.CreateBuilder();
         if (clock != null) builder.Services.AddSingleton(clock);
@@ -278,7 +281,7 @@ public sealed partial class OrganizationPublicationWebTests
         app.MapGet("/test/csrf", (HttpContext context, IAntiforgery csrf) =>
             Results.Text(csrf.GetAndStoreTokens(context).RequestToken!));
         await using var db = Database(app);
-        await db.Database.MigrateAsync();
+        await db.GetService<IMigrator>().MigrateAsync(initialMigration);
         await app.StartAsync();
         return app;
     }

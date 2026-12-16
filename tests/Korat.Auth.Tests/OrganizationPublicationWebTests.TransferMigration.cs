@@ -102,7 +102,7 @@ public sealed partial class OrganizationPublicationWebTests
             await RejectAsync(true, true, 0);
             await RejectAsync(true, false, 1);
             Assert.Empty(await db.Set<MemberTransferCoverage>().ToListAsync());
-        });
+        }, initialMigration: TransferMigration);
 
     [Fact]
     public Task TransferMigrationRequiresTheOriginalReceiverAndBackendAndCountsOnlyInsertedRows() =>
@@ -204,7 +204,7 @@ public sealed partial class OrganizationPublicationWebTests
             var row = await attempts.SingleAsync();
             Assert.Equal((id, time, claim, finish, withheld),
                 (row.AttemptId, row.ReservedAt, row.ClaimedAt, row.FinishedAt, row.Withheld));
-        });
+        }, initialMigration: TransferMigration);
 
     [Theory]
     [InlineData(false, false)]

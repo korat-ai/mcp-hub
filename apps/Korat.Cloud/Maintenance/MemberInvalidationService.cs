@@ -31,6 +31,8 @@ internal sealed class MemberInvalidationService(IServiceScopeFactory scopes, Tim
 
     private static readonly Counter<long> TransferHandles = KoratTelemetry.Meter.CreateCounter<long>(
         "korat.member.recovery.transfer.handles", "{observation}", "Inter-node transfer history per handle on saved recovery pages.");
+    private static readonly Counter<long> OpeningHistories = KoratTelemetry.Meter.CreateCounter<long>(
+        "korat.member.recovery.openings", "{observation}", "Original opening history at the end of a saved grant scan.");
 
     internal static void Register(IServiceCollection services, IConfiguration configuration)
     {
@@ -96,7 +98,17 @@ internal sealed class MemberInvalidationService(IServiceScopeFactory scopes, Tim
                 RecordObservations(TransferHandles, turn.Page.SettledTransfers, "all_settled");
                 RecordObservations(TransferHandles, turn.Page.PendingTransfers, "pending");
                 RecordObservations(TransferHandles, turn.Page.UnknownTransfers, "unknown");
-                Record(turn.Page.PendingTransfers > 0 || turn.Page.UnknownTransfers > 0 ||
+                if (turn.Page.Openings is { } history)
+                    RecordObservations(OpeningHistories, 1, history switch
+                    {
+                        MemberOpeningRecovery.OpeningHistory.NoOpenings => "no_openings",
+                        MemberOpeningRecovery.OpeningHistory.Recorded => "recorded",
+                        MemberOpeningRecovery.OpeningHistory.AwaitingRetirement => "awaiting_retirement",
+                        _ => "unknown"
+                    });
+                Record(turn.Page.Openings is MemberOpeningRecovery.OpeningHistory.Unknown or
+                        MemberOpeningRecovery.OpeningHistory.AwaitingRetirement ||
+                    turn.Page.PendingTransfers > 0 || turn.Page.UnknownTransfers > 0 ||
                     turn.Page.Unknown > 0 || turn.Page.PendingResponses > 0 || turn.Page.UnknownRegistrations > 0 ||
                     turn.Page.PendingReceivers > 0 || turn.Page.UnknownReceivers > 0 ? "uncertain" : "checkpointed");
             }

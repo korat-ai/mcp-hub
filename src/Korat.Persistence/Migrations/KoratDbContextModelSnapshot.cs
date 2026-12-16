@@ -1126,6 +1126,32 @@ namespace Korat.Persistence.Migrations
                     b.ToTable("MemberInvalidationSchedules", (string)null);
                 });
 
+            modelBuilder.Entity("Korat.Persistence.MemberOpeningCoverage", b =>
+                {
+                    b.Property<Guid>("ActivationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ActivationVersion")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("GrantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<long>("HandleCount")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("ActivationId");
+
+                    b.HasIndex("ActivationId", "GrantId");
+
+                    b.ToTable("MemberOpeningCoverages", null, t =>
+                        {
+                            t.HasCheckConstraint("MemberOpeningHandleCount", "\"HandleCount\" >= 0");
+                        });
+                });
+
             modelBuilder.Entity("Korat.Persistence.MemberPublisherStop", b =>
                 {
                     b.Property<string>("SessionId")
@@ -2513,6 +2539,16 @@ namespace Korat.Persistence.Migrations
                     b.HasOne("Korat.Persistence.MemberInvalidationSchedule", null)
                         .WithMany()
                         .HasForeignKey("OrganizationId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Korat.Persistence.MemberOpeningCoverage", b =>
+                {
+                    b.HasOne("Korat.Persistence.MemberActivation", null)
+                        .WithMany()
+                        .HasForeignKey("ActivationId", "GrantId")
+                        .HasPrincipalKey("Id", "GrantId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });

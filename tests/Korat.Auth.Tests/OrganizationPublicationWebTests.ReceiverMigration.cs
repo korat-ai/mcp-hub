@@ -102,7 +102,7 @@ public sealed partial class OrganizationPublicationWebTests
             // An older writer may still create an opening without receiver evidence.
             Assert.True(await opening.HandleAsync(MintIntentHandle()));
             Assert.Empty(await db.Set<MemberReceiverStop>().ToListAsync());
-        });
+        }, initialMigration: TransferMigration);
 
     [Theory]
     [InlineData(true, IsolationLevel.ReadCommitted)]
@@ -138,7 +138,7 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Contains(current, await db.Database.GetAppliedMigrationsAsync());
             Assert.Equal(handle, (await db.Set<MemberResponseCoverage>().SingleAsync()).Handle);
             if (receiver) Assert.Equal(handle, (await db.Set<MemberReceiverStop>().SingleAsync()).Handle);
-        });
+        }, initialMigration: TransferMigration);
 
     [Theory]
     [InlineData(IsolationLevel.ReadCommitted, IsolationLevel.Serializable)]
@@ -278,5 +278,5 @@ public sealed partial class OrganizationPublicationWebTests
             await RejectAsync(ReceiverGuard, started: later, drained: last);
             await RejectAsync(ReceiverGuard, started: later);
             await AssertPreservedAsync(later, null, later);
-        });
+        }, initialMigration: TransferMigration);
 }

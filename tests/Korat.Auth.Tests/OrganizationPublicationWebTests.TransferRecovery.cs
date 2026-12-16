@@ -70,7 +70,7 @@ public sealed partial class OrganizationPublicationWebTests
             await db.Database.MigrateAsync(ct);
             Assert.Empty(await db.Set<MemberTransferCoverage>().ToListAsync(ct));
             await VerifyUnknownAsync();
-        });
+        }, initialMigration: TransferMigration);
 
     [Fact]
     public Task TransferRecoveryTreatsADisputedBackendOnAnotherPageAsUnknown() =>
@@ -101,6 +101,8 @@ public sealed partial class OrganizationPublicationWebTests
                 VALUES ({Guid.NewGuid()}, {handle}, {id}, {disputed.Value}, statement_timestamp())
                 """, ct));
             await opening.Withdraw();
+            Assert.Equal(MemberOpeningRecovery.OpeningHistory.Unknown,
+                (await InspectOpeningHistoryAsync(opening, ct)).History);
             var page = await SealOpeningEvidenceAsync(opening, limit: 1, ct: ct);
             var item = Assert.Single(page.Items);
             Assert.Equal(first.Value, item.Backend?.SessionId);

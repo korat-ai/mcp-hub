@@ -10,7 +10,7 @@ namespace Korat.Cloud.Mcp.Space;
 
 // A reservation can identify the original attempted open. It cannot
 // authorize dispatch or establish what the peer has received.
-internal sealed class MemberOpeningRecovery(IDbContextFactory<KoratDbContext> databases)
+internal sealed partial class MemberOpeningRecovery(IDbContextFactory<KoratDbContext> databases)
 {
     private const int Limit = 64;
 
@@ -100,18 +100,23 @@ internal sealed class MemberOpeningRecovery(IDbContextFactory<KoratDbContext> da
 
     // A session can be found by grant before its reservation page is read.
     // Apply the same historical checks before contacting either receiver.
-    internal sealed class OriginalTarget(MemberActivation activation, MemberServiceRequest request,
-        MemberClient client, DateTimeOffset approvedAt, string transport, string publisherNode)
+    internal sealed partial class OriginalTarget(MemberActivation activation, MemberServiceRequest request,
+        MemberClient client, DateTimeOffset approvedAt, string transport, string publisherNode,
+        MemberOpeningCoverage? coverage)
     {
         internal Item? Verify(MemberHandleIntent h, MemberBackendIntent? b)
         {
             if (h.ActivationId != activation.Id || h.GrantId != activation.GrantId ||
-                h.ConsumerId != client.Consumer.Value ||
+                h.ConsumerId != client.Consumer.Value || h.CreatedAt < activation.IssuedAt ||
+                coverage != null && (coverage.GrantId != h.GrantId ||
+                    coverage.ActivationVersion != h.ActivationVersion) ||
                 b != null && (b.Handle != h.Handle || b.ExecutionBinding != request.ExecutionBinding ||
                     b.DefinitionDigest != request.DefinitionDigest || b.CreatedAt < h.CreatedAt ||
                     b.Transport != transport || b.PublisherNodeId != publisherNode)) return null;
 
-            var pin = OriginalPin(activation, request, client, approvedAt, h.ActivationVersion);
+            // Retirement rotates the activation version. An older opening may
+            // still be cleaned up, but cannot supply its own proof of coverage.
+            var pin = OriginalPin(activation, request, client, approvedAt, coverage?.ActivationVersion ?? h.ActivationVersion);
             return pin.Stamp == h.Stamp ? new(h.Handle, pin, client.Consumer, h.ActivationVersion, b) : null;
         }
 
@@ -264,7 +269,8 @@ internal sealed class MemberOpeningRecovery(IDbContextFactory<KoratDbContext> da
             _ => null
         };
         return transport is null ? null :
-            new(activation, request, client, target.ApprovedAt, transport, target.PublisherNode ?? "");
+            new(activation, request, client, target.ApprovedAt, transport, target.PublisherNode ?? "",
+                await ReadCoverageAsync(db, activationId, ct));
     }
 
     private async Task<Page?> ScanAsync(Guid organizationId, Guid activationId, string grantId,

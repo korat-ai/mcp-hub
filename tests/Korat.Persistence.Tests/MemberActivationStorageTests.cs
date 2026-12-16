@@ -174,10 +174,20 @@ public sealed partial class MemberActivationStorageTests
 
     [SkippableFact]
     public Task OpeningAttemptsRequireTheExactGrantAndParentAndCannotBeReboundOrErased() =>
+        CheckOpeningStorageAsync(issuedBeforeCoverage: true);
+
+    [SkippableFact]
+    public Task OpeningCoverageSurvivesRetirementAndStopsRollbackBeforeTheOlderOpeningGuard() =>
+        CheckOpeningStorageAsync(issuedBeforeCoverage: false);
+
+    private static Task CheckOpeningStorageAsync(bool issuedBeforeCoverage) =>
         WithPostgresAsync(async factory =>
         {
             await using var db = factory.CreateDbContext();
-            await db.Database.MigrateAsync();
+            if (issuedBeforeCoverage)
+                await db.GetService<IMigrator>().MigrateAsync("20261216083716_AddMemberTransferAttempts");
+            else
+                await db.Database.MigrateAsync();
             var first = AddActivation(db, "first");
             var second = AddActivation(db, "second");
             var handle = HandleIntent(first.Activation, 'A');
@@ -187,6 +197,7 @@ public sealed partial class MemberActivationStorageTests
                 BackendIntent(handle.Handle, SessionId.New().Value),
                 BackendIntent(other.Handle, SessionId.New().Value, "Stdio", NodeId.New().Value));
             await db.SaveChangesAsync();
+            if (issuedBeforeCoverage) await db.Database.MigrateAsync();
             Assert.False(await db.Sessions.AnyAsync());
 
             async Task RejectInsertAsync(object row, string constraint)
@@ -223,10 +234,27 @@ public sealed partial class MemberActivationStorageTests
             await db.SaveChangesAsync();
             await RejectInsertAsync(HandleIntent(second.Activation, 'A'), "PK_MemberHandleIntents");
             await RejectInsertAsync(BackendIntent(other.Handle, session), "PK_MemberBackendIntents");
+            if (issuedBeforeCoverage)
+                Assert.Empty(await db.Set<MemberOpeningCoverage>().ToListAsync());
             var failure = await Assert.ThrowsAsync<PostgresException>(() =>
                 db.GetService<IMigrator>().MigrateAsync(RecoveryMigration));
-            Assert.Contains("Preserve member opening attempts", failure.MessageText);
+            Assert.Contains(issuedBeforeCoverage
+                ? "Preserve member opening attempts"
+                : "Preserve member opening coverage", failure.MessageText);
             await using var check = factory.CreateDbContext();
+            // EF may have already removed the empty table before reaching
+            // the older opening-attempt guard.
+            if (issuedBeforeCoverage)
+                Assert.DoesNotContain("20261216092700_AddMemberOpeningCoverage",
+                    await check.Database.GetAppliedMigrationsAsync());
+            else
+            {
+                var history = await check.Set<MemberOpeningCoverage>().ToListAsync();
+                Assert.Equal(2, history.Count);
+                Assert.All(history, c => Assert.Equal(1L, c.HandleCount));
+                var kept = history.Single(c => c.ActivationId == first.Activation.Id);
+                Assert.Equal((first.Grant.Id, handle.ActivationVersion), (kept.GrantId, kept.ActivationVersion));
+            }
             var original = await check.Set<MemberHandleIntent>().SingleAsync(x => x.ActivationId == first.Activation.Id);
             Assert.Equal(handle.Stamp, original.Stamp);
             Assert.Equal(handle.ActivationVersion, original.ActivationVersion);

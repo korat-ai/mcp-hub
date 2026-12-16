@@ -63,7 +63,7 @@ public sealed partial class OrganizationPublicationWebTests
             await CheckAsync();
             await migrator.MigrateAsync(ConsumerIndexMigration);
             await CheckAsync();
-        });
+        }, initialMigration: TransferMigration);
 
     [Fact]
     public Task ServiceResponseMigrationPreservesUnknownOpeningsAcrossRollback() =>
@@ -106,7 +106,7 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Equal(handle, item.Handle);
             Assert.Null(item.Backend);
             Assert.Equal(MemberOpeningRecovery.ResponseHistory.Unknown, item.ResponseWrites);
-        });
+        }, initialMigration: TransferMigration);
 
     [Fact]
     public Task ServiceResponseMigrationGuardsZeroPendingAndConfirmedHistories() =>
@@ -140,7 +140,7 @@ public sealed partial class OrganizationPublicationWebTests
             var returned = h.CreatedAt.AddSeconds(1);
             Assert.Equal(1, await writes.ExecuteUpdateAsync(s => s.SetProperty(w => w.ConfirmedAt, returned)));
             await AssertPreservedAsync(1, returned);
-        });
+        }, initialMigration: TransferMigration);
 
     [Fact]
     public Task ServiceResponseMigrationEnforcesOriginalWriteAndCount() =>

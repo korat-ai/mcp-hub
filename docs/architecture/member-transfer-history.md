@@ -98,4 +98,5 @@ The change adds a row per remote employee data frame and database work at
 both ends. Retention, recovery of indefinitely uncertain attempts, load,
 mixed-version writers and display in real clients remain open. These
 records explain an individual handoff. They cannot complete a withdrawal
-on their own.
+on their own. [Opening history](member-opening-history.md) covers the
+earlier question of whether an employee ever reserved a connection.

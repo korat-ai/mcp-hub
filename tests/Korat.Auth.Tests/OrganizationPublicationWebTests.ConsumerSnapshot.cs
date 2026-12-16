@@ -281,6 +281,9 @@ public sealed partial class OrganizationPublicationWebTests
         WithApprovedOpeningAsync(async opening =>
         {
             await using var db = await opening.Databases.CreateDbContextAsync();
+            // Issue before opening coverage exists, then exercise the index
+            // on today's schema and the older fallback in the same database.
+            await db.Database.MigrateAsync();
             var calls = new List<string>();
             var registry = ConsumerRegistry(opening, handle =>
             {
@@ -309,5 +312,5 @@ public sealed partial class OrganizationPublicationWebTests
             await registry.TerminateAllAsync();
             Assert.Equal("owner", Assert.Single(calls));
             Assert.Empty(await registry.ListAsync());
-        });
+        }, initialMigration: TransferMigration);
 }
