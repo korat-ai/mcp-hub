@@ -201,7 +201,8 @@ public sealed partial class OrganizationPublicationWebTests
             var registry = RecoveryRegistry();
             var slowRunner = new MemberInvalidationRunner(new(observed.Databases),
                 new(observed.Databases, _ => registry, _ => throw new InvalidOperationException(),
-                    (_, _) => throw new InvalidOperationException()))
+                    (_, _) => throw new InvalidOperationException()),
+                RecoveryPublications(observed.Databases, observed.Clock))
                 { PageTimeout = TimeSpan.FromSeconds(2) };
             for (var pass = 1; pass <= 2; pass++)
             {

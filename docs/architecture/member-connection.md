@@ -630,9 +630,10 @@ The [two-host scenarios](../../tests/Korat.Auth.Tests/OrganizationPublicationWeb
 include a colleague using the same service and application, and an owner
 using both shared and fixed URLs. After assignment closure, returning
 employees need a new assignment, publication, owner approval and confirmation.
-The obsolete request cannot be withdrawn by the new membership. Only the new
-confirmation retires the now inaccessible grant for that exact closed
-assignment. Old refresh tokens never attach to the replacement.
+The obsolete request cannot be withdrawn by the new membership. Either
+[recovery](member-assignment-retirement.md), expiry or a later confirmation
+can retire the inaccessible grant for that exact closed assignment.
+Old refresh tokens never attach to the replacement.
 
 [Handoff tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ExchangeHandoff.cs)
 observe the database from a second connection before and after commit. They
@@ -688,6 +689,8 @@ an in-process cluster double, a synthetic instruction and local receivers.
 After a successful read, the test holds a second result while the owner
 removes the employee. The employee receives an empty 404 even after the
 result becomes available. The owner and a colleague can still read.
+After recovery retires the grant, a fresh request with the old credential
+receives an empty 401. Neither response carries the instruction.
 This leaves live startup, distributed delivery, remote shutdown and
 desktop client acceptance open.
 
@@ -797,8 +800,9 @@ its organization. A schedule orders organizations by due time and ID.
 Within one organization an index orders activations by due time and ID.
 
 Closing an accepted Space assignment has a second scheduling path. The
-existing credential immediately loses its recipient path. The original
-grant and activation survive until their ordinary retirement. The current
+existing credential immediately loses its recipient path. When enabled,
+[recovery retires the original grant](member-assignment-retirement.md)
+without waiting for a new request or an expiry scan. The current
 approval captures one recipient assignment. A second publication, another
 Space or a new invitation for the same account has its own identity.
 
@@ -813,7 +817,10 @@ confirmation updates the request row, forcing an older snapshot to retry.
 It then verifies all outstanding activations, schedules the organization
 and inserts one work item per original activation. A missing or inconsistent
 item aborts the change. A duplicate operation returns the original receipt.
-Existing claims and scan positions survive replay and later retirement.
+Replaying the owner action preserves the claim and both scan positions.
+The first actual retirement restarts both scans for that activation.
+If a separate writer retired it, a stale worker cannot save its old page.
+Subsequent pages keep their positions across retries and owner replays.
 
 For example, service A is issued at 10:00:00. Another host issues
 service B at 10:00:02. The owner then closes their shared assignment
@@ -831,7 +838,8 @@ exercise the successful case and remove each fact in turn.
 The session and opening readers each verify the original identity in
 their own database snapshot. A closed, accepted invitation must still
 match its binding, employee login and generation, publication, request,
-activation, consumer and grant. This evidence authorizes cleanup only.
+activation, consumer and grant. The recovery writer independently verifies
+the original scope and claim in its retirement transaction.
 Missing or conflicting evidence leaves the work pending.
 
 1. Claim one due organization with [row locking and SKIP LOCKED](https://www.postgresql.org/docs/16/sql-select.html#SQL-FOR-UPDATE-SHARE).
@@ -839,7 +847,8 @@ Missing or conflicting evidence leaves the work pending.
    claim expiry. Recompute the organization's next turn with a floor of
    current database time. Commit before asking a session to shut down.
 2. The [runner](../../apps/Korat.Cloud/Mcp/Space/MemberInvalidationRunner.cs)
-   rereads the revoked pair or closed assignment, employee, owner, client, Space,
+   first checks for an outstanding assignment retirement. After that
+   transaction it rereads the revoked pair or closed assignment, employee, owner, client, Space,
    organization and service. The queue grants no authority. Each turn
    processes one [page](../../apps/Korat.Cloud/Mcp/Space/MemberSessionInvalidation.cs)
    of up to 64 registry entries, persisted sessions or opening attempts.

@@ -45,6 +45,10 @@ supply missing evidence for the old one.
 | `awaiting_retirement` | The assignment has closed and the evidence matches, but the original approval has yet to retire. |
 | `unknown` | Missing history, conflicting evidence or an interrupted measurement. |
 
+An enabled recovery worker [retires a matching approval](member-assignment-retirement.md)
+before it reads the first page. A reader running between the owner's action
+and that transaction can still see `awaiting_retirement`.
+
 Previously issued approvals can still have individual openings cleaned up.
 They cannot acquire a known zero by an upgrade or a later successful pass.
 A missing table is tolerated only on the known earlier recovery schemas.
@@ -62,7 +66,7 @@ claim cannot publish an observation for the abandoned page.
 Keep the withdrawal pending. A summary is an observation in one snapshot.
 It cannot establish the end of [remote replies](member-transfer-history.md)
 or local transport work. The [completion decision](https://github.com/korat-ai/mcp-hub/issues/21#issuecomment-7764887755)
-must first retire the original grant, then corroborate all pages and every
+must verify retirement of the original grant, then corroborate all pages and every
 outstanding obligation. Preserve uncertainty across restarts and recheck the
 claim in the transaction recording the single outcome. Repeated observations
 and a completed pass cannot substitute for this decision. Large-organization

@@ -1,10 +1,12 @@
+using Korat.Cloud.Web.Spaces;
 using Korat.Persistence;
 
 namespace Korat.Cloud.Mcp.Space;
 
 // One invocation claims one activation and attempts at most one bounded
 // page. The opt-in recovery worker must leave uncertain work pending.
-internal sealed class MemberInvalidationRunner(MemberInvalidationQueue queue, MemberSessionInvalidation invalidation)
+internal sealed class MemberInvalidationRunner(MemberInvalidationQueue queue, MemberSessionInvalidation invalidation,
+    OrganizationPublications publications)
 {
     internal int PageSize { get; init; } = 64;
     internal TimeSpan PageTimeout { get; init; } = TimeSpan.FromSeconds(10);
@@ -24,6 +26,11 @@ internal sealed class MemberInvalidationRunner(MemberInvalidationQueue queue, Me
 
         var item = await queue.ClaimAsync(ClaimLifetime, ct);
         if (item is null) return null;
+
+        // Closing an assignment enqueues the original activation before
+        // retirement. No peer call may hold the retirement transaction open.
+        if (!await publications.PrepareMemberInvalidationAsync(item, ct))
+            return new(item.OrganizationId, item.ActivationId, new(false), false, false);
 
         // Caller cancellation abandons the checkpoint. An expired worker
         // cannot commit over a new claim, even after a late peer response.

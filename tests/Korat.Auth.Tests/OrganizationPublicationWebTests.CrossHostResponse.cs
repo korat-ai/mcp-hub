@@ -108,7 +108,8 @@ public sealed partial class OrganizationPublicationWebTests
                 Assert.Equal(expected, item.ResponseWrites);
 
                 var runner = new MemberInvalidationRunner(new(databases), new(databases,
-                    _ => registry, RecoveryPeer, (_, _) => throw new InvalidOperationException("No backend was reserved.")))
+                    _ => registry, RecoveryPeer, (_, _) => throw new InvalidOperationException("No backend was reserved.")),
+                    RecoveryPublications(databases, clock))
                     { RetryDelay = TimeSpan.FromMilliseconds(1) };
                 recoveryHandles.Clear();
                 var pendingResponses = 0;
@@ -156,9 +157,14 @@ public sealed partial class OrganizationPublicationWebTests
                 Assert.Equal(0, held.BytesForwarded);
 
                 await member.Opening.Withdraw().WaitAsync(ct);
-                await CheckRecoveryAsync(ResponseHistory.Pending);
                 var denied = await SendRegisteredRunbookAsync(client, "/mcp", member.Tokens.Access!, ReadRunbook, handle, ct);
                 Assert.Equal((404, 0, 0), denied.Summary);
+                Assert.Equal(2, Volatile.Read(ref reads));
+
+                await CheckRecoveryAsync(ResponseHistory.Pending);
+                var unauthorized = await SendRegisteredRunbookAsync(client, "/mcp", member.Tokens.Access!, ReadRunbook, handle, ct);
+                Assert.Equal((401, 0, 0), unauthorized.Summary);
+                Assert.Equal(2, Volatile.Read(ref reads));
                 await AssertIndependentReadsAsync();
                 Assert.Equal(inFlightAttempt, await writes.Where(w => w.ConfirmedAt == null)
                     .Select(w => w.AttemptId).SingleAsync(ct));
@@ -199,7 +205,7 @@ public sealed partial class OrganizationPublicationWebTests
                 .Select(c => c.AttemptCount).SingleAsync(ct));
             await CheckRecoveryAsync(interruptWrite ? ResponseHistory.Pending : ResponseHistory.AllReturned);
             var retry = await SendRegisteredRunbookAsync(client, "/mcp", member.Tokens.Access!, ReadRunbook, handle, ct);
-            Assert.Equal((404, 0, 0), retry.Summary);
+            Assert.Equal((401, 0, 0), retry.Summary);
             Assert.Equal(2, Volatile.Read(ref reads));
         }, readerCluster: routes.Cluster, beforeReaderEntry: held.Attach);
     }

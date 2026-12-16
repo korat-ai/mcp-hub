@@ -12,7 +12,7 @@ public sealed partial class OrganizationPublicationWebTests
 {
     [Fact]
     public Task ServiceRecoveryStaleWorkerCannotCloseReapprovedServiceOrAdvanceNewClaim() =>
-        WithRenewalHostsAsync(async (writer, reader, _) =>
+        WithRenewalHostsAsync(async (writer, reader, clock) =>
         {
             using var owner = await SignInAsync(writer, "owner");
             using var member = await SignInAsync(writer, "employee");
@@ -76,7 +76,8 @@ public sealed partial class OrganizationPublicationWebTests
                 return Task.CompletedTask;
             }
             MemberInvalidationRunner Worker(bool hold) => new(new(dbs),
-                new(dbs, _ => registry, _ => Peer(hold), Close) { OperationTimeout = TimeSpan.FromMinutes(2) })
+                new(dbs, _ => registry, _ => Peer(hold), Close) { OperationTimeout = TimeSpan.FromMinutes(2) },
+                RecoveryPublications(dbs, clock))
             { PageTimeout = TimeSpan.FromMinutes(3), ClaimLifetime = TimeSpan.FromMinutes(4) };
 
             var waiting = Worker(true).RunOnceAsync();

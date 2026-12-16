@@ -77,8 +77,12 @@ public sealed partial class OrganizationPublicationWebTests
                 [colleagueServer.Id.Value] = new(colleagueServer.Id, colleagueDocument),
                 [personalServer.Id.Value] = new(personalServer.Id, personalDocument)
             };
-            Task<string?> ForwardToSourceAsync(string serverId, string sessionId, string frame, CancellationToken ct) =>
-                sources[serverId].ReceiveAsync(sessionId, frame, ct);
+            var sourceFrames = 0;
+            Task<string?> ForwardToSourceAsync(string serverId, string sessionId, string frame, CancellationToken ct)
+            {
+                Interlocked.Increment(ref sourceFrames);
+                return sources[serverId].ReceiveAsync(sessionId, frame, ct);
+            }
 
             using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(60));
             var ct = budget.Token;
@@ -150,6 +154,15 @@ public sealed partial class OrganizationPublicationWebTests
                 return ((int)response.StatusCode, await response.Content.ReadAsByteArrayAsync(ct));
             }
 
+            async Task AssertMemberDeniedAsync(int status)
+            {
+                var before = Volatile.Read(ref sourceFrames);
+                AssertEmptyRunbookResponse(status, await SendAsync("/mcp", old.Tokens.Access!, ListRunbooks, memberHandle));
+                AssertEmptyRunbookResponse(status, await SendAsync("/mcp", old.Tokens.Access!, ReadRunbook, memberHandle));
+                AssertEmptyRunbookResponse(status, await SendAsync("/mcp", old.Tokens.Access!, InitializeRegisteredRunbooks));
+                Assert.Equal(before, Volatile.Read(ref sourceFrames));
+            }
+
             SourceRead[] Observations() => sources.Values.SelectMany(source => source.AcceptedReads).ToArray();
             var receipts = new HashSet<string>(StringComparer.Ordinal);
             async Task AssertReadAsync(string path, string access, string handle, McpServerId serverId,
@@ -186,12 +199,13 @@ public sealed partial class OrganizationPublicationWebTests
             await AssertReadAsync(ownerPath, ownerTokens.Access!, ownerHandle, sharedServer.Id, ownerId, 1, 103);
             await AssertReadAsync(personalPath, personalTokens.Access!, personalHandle, personalServer.Id, personalId, 1, 104, personalDocument);
             var beforeClosure = Observations();
-            AssertEmptyRunbookNotFound(await SendAsync("/mcp", independent.Tokens.Access!, ReadRunbook, memberHandle));
+            AssertEmptyRunbookResponse(404, await SendAsync("/mcp", independent.Tokens.Access!, ReadRunbook, memberHandle));
             Assert.Equal(beforeClosure, Observations());
 
             var hold = sharedSource.HoldRead(memberId.Value, ordinal: 2);
             var pending = SendAsync("/mcp", old.Tokens.Access!, RunbookCall(105, qualified: true), memberHandle);
             SourceRead delayed;
+            RenewalInput oldAccess;
             try
             {
                 delayed = await hold.Accepted.Task.WaitAsync(ct);
@@ -199,6 +213,8 @@ public sealed partial class OrganizationPublicationWebTests
                 Assert.Equal(delayed, Assert.Single(Observations().Except(beforeClosure)));
                 Assert.False(pending.IsCompleted);
                 await CloseAssignmentAsync();
+                await AssertMemberDeniedAsync(404);
+                oldAccess = await ReadLiveRenewalInputAsync(reader, old.Tokens.Access!, TokenTypeIdentifiers.AccessToken, employee.Id);
                 await AssertRegisteredOwnerRecoveryPassAsync(old.Opening, space.OrganizationId!.Value, memberHandle, memberId,
                     memberReceiver, unopenedHandle, unopenedId, ct);
                 Assert.False(pending.IsCompleted);
@@ -206,15 +222,13 @@ public sealed partial class OrganizationPublicationWebTests
             }
             finally { hold.Release.TrySetResult(); }
 
-            AssertEmptyRunbookNotFound(await pending);
+            AssertEmptyRunbookResponse(404, await pending);
             Assert.Contains(delayed, sharedSource.IssuedReads);
             Assert.True(receipts.Add(delayed.Receipt));
             var afterClosure = Observations();
-            AssertEmptyRunbookNotFound(await SendAsync("/mcp", old.Tokens.Access!, ListRunbooks, memberHandle));
-            AssertEmptyRunbookNotFound(await SendAsync("/mcp", old.Tokens.Access!, ReadRunbook, memberHandle));
-            AssertEmptyRunbookNotFound(await SendAsync("/mcp", old.Tokens.Access!, InitializeRegisteredRunbooks));
+            await AssertMemberDeniedAsync(401);
             Assert.Empty((await ReadServicesAsync(employee)).Catalog);
-            await ReadLiveRenewalInputAsync(reader, old.Tokens.Access!, TokenTypeIdentifiers.AccessToken, employee.Id);
+            await AssertRenewalFamilyRetiredAsync(reader, oldAccess);
             AssertRenewalDenied(await RotateRenewalAsync(client, old.Tokens.Refresh!));
             Assert.Equal(afterClosure, Observations());
 
@@ -254,9 +268,9 @@ public sealed partial class OrganizationPublicationWebTests
         return Assert.IsType<JsonObject>(envelope["result"]);
     }
 
-    private static void AssertEmptyRunbookNotFound((int Status, byte[] Body) response)
+    private static void AssertEmptyRunbookResponse(int expectedStatus, (int Status, byte[] Body) response)
     {
-        Assert.Equal(404, response.Status);
+        Assert.Equal(expectedStatus, response.Status);
         Assert.Empty(response.Body);
     }
 

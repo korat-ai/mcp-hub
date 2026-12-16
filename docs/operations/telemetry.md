@@ -141,7 +141,9 @@ saved grant scan, including an empty scan. The only tag is `korat.outcome`.
 For a retired approval, `no_openings` means verified coverage from issuance
 with zero reservations. `recorded` means a positive matching count. Neither
 outcome proves the entire withdrawal has finished. `awaiting_retirement`
-means a closed assignment still has its original approval. Missing or
+means a closed assignment still has its original approval. An enabled
+[recovery worker](../architecture/member-assignment-retirement.md) normally
+retires a matching approval before measuring the first page. Missing or
 inconsistent history and measurement timeouts contribute `unknown`. The
 last two outcomes make the turn `uncertain`. A later pass can observe the
 same grant again. A lost claim contributes no opening observation.

@@ -96,8 +96,7 @@ internal sealed partial class OrganizationPublications
                 if (activation is null || (activation.ExpiresAt > now && activation.PathExpiresAt > now))
                     return false;
 
-                mirror = await StageRetirementAsync(db, chain, request, activation, null, now, "expired", ct);
-                await db.SaveChangesAsync(ct);
+                mirror = await RetireAndRequeueAsync(db, chain, request, activation, null, now, "expired", ct);
                 await tx.CommitAsync(ct);
                 break;
             }

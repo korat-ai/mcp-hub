@@ -12,7 +12,7 @@ public sealed partial class OrganizationPublicationWebTests
 {
     [Fact]
     public Task ServiceRecoveryVisitsEachHandleOncePerPassAcrossWorkerRestarts() =>
-        WithWithdrawnServiceAsync(async (dbs, pin, consumer) =>
+        WithWithdrawnServiceAsync(async (dbs, pin, consumer, clock) =>
         {
             var registry = RecoveryRegistry();
             var handles = Enumerable.Range(0, 1024).Select(i => $"live-{i:D4}").ToArray();
@@ -54,7 +54,7 @@ public sealed partial class OrganizationPublicationWebTests
                     Assert.True(turn < 24, "A fixed snapshot must drain despite new registrations.");
                     var atStart = reads.Count + relays.Count;
                     // Reconstruct the runner and both of its dependencies every time.
-                    var runner = RecoveryRunner(dbs, registry, Aggregator, Close);
+                    var runner = RecoveryRunner(dbs, clock, registry, Aggregator, Close);
                     var result = Assert.IsType<MemberInvalidationRunner.Turn>(await runner.RunOnceAsync());
                     Assert.True(result.Saved);
                     Assert.Equal(pin.ActivationId, result.ActivationId);
@@ -75,7 +75,7 @@ public sealed partial class OrganizationPublicationWebTests
                     }
                     if (result.PassEnded) break;
                 }
-                Assert.Null(await RecoveryRunner(dbs, registry, Aggregator, Close).RunOnceAsync());
+                Assert.Null(await RecoveryRunner(dbs, clock, registry, Aggregator, Close).RunOnceAsync());
                 Assert.All(closes, c => Assert.Equal(pin, c.Expected));
             }
 
@@ -100,7 +100,7 @@ public sealed partial class OrganizationPublicationWebTests
 
     [Fact]
     public Task ServiceRecoveryFencesExpiredAndReplacedClaimsAfterCancellation() =>
-        WithWithdrawnServiceAsync(async (dbs, pin, consumer) =>
+        WithWithdrawnServiceAsync(async (dbs, pin, consumer, clock) =>
         {
             using var cancel = new CancellationTokenSource();
             var registry = RecoveryRegistry();
@@ -114,7 +114,7 @@ public sealed partial class OrganizationPublicationWebTests
                     if (inspected.Count == 1) cancel.Cancel();
                     return Task.FromResult<SpaceMcpBinding?>(new(consumer, pin.SpaceId));
                 });
-            var runner = RecoveryRunner(dbs, registry, Lookup, (_, _) => throw new InvalidOperationException());
+            var runner = RecoveryRunner(dbs, clock, registry, Lookup, (_, _) => throw new InvalidOperationException());
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => runner.RunOnceAsync(cancel.Token));
             Assert.Equal(new[] { "first" }, inspected);
             await using var db = await dbs.CreateDbContextAsync();
@@ -143,7 +143,7 @@ public sealed partial class OrganizationPublicationWebTests
 
     [Fact]
     public Task ServiceRecoverySurvivesAStuckHandleAndARegistryGenerationChange() =>
-        WithWithdrawnServiceAsync(async (dbs, pin, consumer) =>
+        WithWithdrawnServiceAsync(async (dbs, pin, consumer, clock) =>
         {
             var registry = RecoveryRegistry();
             await registry.RegisterAsync("stuck");
@@ -166,7 +166,7 @@ public sealed partial class OrganizationPublicationWebTests
                 });
             async Task<MemberInvalidationRunner.Turn> Next()
             {
-                var result = Assert.IsType<MemberInvalidationRunner.Turn>(await RecoveryRunner(dbs, registry,
+                var result = Assert.IsType<MemberInvalidationRunner.Turn>(await RecoveryRunner(dbs, clock, registry,
                     Lookup, (_, _) => throw new InvalidOperationException(), 1).RunOnceAsync());
                 Assert.True(result.Saved);
                 return result;
@@ -193,7 +193,7 @@ public sealed partial class OrganizationPublicationWebTests
 
     [Fact]
     public Task ServiceRecoveryPageDeadlineCheckpointsOnlyAttemptedEntries() =>
-        WithWithdrawnServiceAsync(async (dbs, pin, consumer) =>
+        WithWithdrawnServiceAsync(async (dbs, pin, consumer, clock) =>
         {
             var registry = RecoveryRegistry();
             await registry.RegisterAsync("slow");
@@ -220,7 +220,7 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Equal(1, partial.Unknown);
             Assert.Equal(1, claimed.RegistryAfter);
             Assert.True(await queue.SaveAsync(claimed, TimeSpan.Zero, default));
-            var runner = RecoveryRunner(dbs, registry, Lookup, (_, _) => throw new InvalidOperationException());
+            var runner = RecoveryRunner(dbs, clock, registry, Lookup, (_, _) => throw new InvalidOperationException());
             var backend = Assert.IsType<MemberInvalidationRunner.Turn>(await runner.RunOnceAsync());
             Assert.True(backend.Page.Backend && backend.PassEnded && backend.Saved);
             await MakeInvalidationDueAsync(dbs, pin.ActivationId);
@@ -233,10 +233,11 @@ public sealed partial class OrganizationPublicationWebTests
     private static SpaceMcpConsumerSessionsGrain RecoveryRegistry() =>
         new(NullLogger<SpaceMcpConsumerSessionsGrain>.Instance);
 
-    private static MemberInvalidationRunner RecoveryRunner(IDbContextFactory<KoratDbContext> dbs,
+    private static MemberInvalidationRunner RecoveryRunner(IDbContextFactory<KoratDbContext> dbs, TimeProvider clock,
         ISpaceMcpConsumerSessionsGrain registry, Func<string, ISpaceMcpAggregatorGrain> lookup,
         Func<SessionId, CancellationToken, Task> close, int pageSize = 64) =>
-        new(new(dbs), new(dbs, _ => registry, lookup, close) { OperationTimeout = TimeSpan.FromMilliseconds(200) })
+        new(new(dbs), new(dbs, _ => registry, lookup, close) { OperationTimeout = TimeSpan.FromMilliseconds(200) },
+            RecoveryPublications(dbs, clock))
         {
             PageSize = pageSize, PageTimeout = TimeSpan.FromMinutes(1),
             ClaimLifetime = TimeSpan.FromMinutes(2), RetryDelay = TimeSpan.FromHours(1)
@@ -244,7 +245,11 @@ public sealed partial class OrganizationPublicationWebTests
 
     private static Task WithWithdrawnServiceAsync(
         Func<IDbContextFactory<KoratDbContext>, MemberServicePin, string, Task> verify) =>
-        WithRenewalHostsAsync(async (writer, reader, _) =>
+        WithWithdrawnServiceAsync((dbs, pin, consumer, _) => verify(dbs, pin, consumer));
+
+    private static Task WithWithdrawnServiceAsync(
+        Func<IDbContextFactory<KoratDbContext>, MemberServicePin, string, TimeProvider, Task> verify) =>
+        WithRenewalHostsAsync(async (writer, reader, clock) =>
         {
             using var owner = await SignInAsync(writer, "owner");
             using var member = await SignInAsync(writer, "employee");
@@ -259,6 +264,6 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Equal(NoContent, await ActOnRequestAsync(member, approval, "withdraw"));
             Assert.False(await principal.CanDeliverAsync(default));
             await verify(reader.Services.GetRequiredService<IDbContextFactory<KoratDbContext>>(),
-                principal.Member!, principal.ConsumerIdentity.Value);
+                principal.Member!, principal.ConsumerIdentity.Value, clock);
         }, EnableServiceEntry);
 }

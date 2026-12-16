@@ -3,7 +3,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Korat.Cloud.Mcp.Space;
 
-// Only the two short database transactions below lock the schedule. A slow
+// Claim, retirement and checkpointing use short database transactions. A slow
 // peer can occupy a claim on one activation, never a lock on its organization.
 internal sealed class MemberInvalidationQueue(IDbContextFactory<KoratDbContext> databases)
 {
@@ -35,19 +35,60 @@ internal sealed class MemberInvalidationQueue(IDbContextFactory<KoratDbContext> 
         return items.SingleOrDefault();
     }
 
-    internal async Task<bool> SaveAsync(MemberInvalidationProgress item, TimeSpan delay, CancellationToken ct)
+    private static Task LockCheckpointAsync(KoratDbContext db, MemberInvalidationProgress item, CancellationToken ct)
     {
-        await using var db = await databases.CreateDbContextAsync(ct);
-        await using var tx = await db.Database.BeginTransactionAsync(ct);
         // Lock in the trigger's order before testing expiry. A WHERE clause
         // can run before UPDATE waits for a row lock and won't necessarily
         // run again if the previous holder released the row unchanged.
-        await db.Database.ExecuteSqlAsync($"""
+        return db.Database.ExecuteSqlAsync($"""
             SELECT "OrganizationId" FROM "MemberInvalidationSchedules"
             WHERE "OrganizationId" = {item.OrganizationId} FOR UPDATE;
             SELECT "ActivationId" FROM "MemberInvalidationProgress"
             WHERE "OrganizationId" = {item.OrganizationId} AND "ActivationId" = {item.ActivationId} FOR UPDATE
             """, ct);
+    }
+
+    // Retirement happens once. All writers run after the enqueue trigger
+    // has locked the schedule. A worker that retired this approval may keep
+    // its lease. A competing writer must fence any page started earlier.
+    internal static async Task ReleasePriorScanAsync(KoratDbContext db, Guid organization, Guid activation, CancellationToken ct)
+    {
+        if (await ResetScanAsync(db, organization, activation, null, ct) != 1)
+            throw new SharingRejected(SharingFailure.Conflict);
+    }
+
+    internal static async Task<bool> RestartClaimedScanAsync(KoratDbContext db,
+        MemberInvalidationProgress item, CancellationToken ct)
+    {
+        if (item.ClaimId is null) return false;
+        await LockCheckpointAsync(db, item, ct);
+        // The trigger brought the schedule forward, but the existing work
+        // item is leased. Restore the next due time even if we stop here.
+        await RescheduleAsync(db, item.OrganizationId, ct);
+        return await ResetScanAsync(db, item.OrganizationId, item.ActivationId, item.ClaimId, ct) == 1;
+    }
+
+    private static Task<int> ResetScanAsync(KoratDbContext db, Guid organization, Guid activation,
+        Guid? claimId, CancellationToken ct)
+    {
+        var keepClaim = claimId.HasValue;
+        return db.Database.ExecuteSqlAsync($"""
+            UPDATE "MemberInvalidationProgress"
+            SET "ClaimId" = {claimId},
+                "DueAt" = CASE WHEN {keepClaim} THEN "DueAt" ELSE statement_timestamp() END,
+                "BackendNext" = FALSE, "RegistryDone" = FALSE, "BackendDone" = FALSE,
+                "RegistryGeneration" = NULL, "RegistryAfter" = 0, "RegistryThrough" = 0,
+                "BackendAfter" = NULL, "BackendThrough" = NULL
+            WHERE "OrganizationId" = {organization} AND "ActivationId" = {activation}
+              AND (NOT {keepClaim} OR ("ClaimId" = {claimId} AND "DueAt" > clock_timestamp()))
+            """, ct);
+    }
+
+    internal async Task<bool> SaveAsync(MemberInvalidationProgress item, TimeSpan delay, CancellationToken ct)
+    {
+        await using var db = await databases.CreateDbContextAsync(ct);
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        await LockCheckpointAsync(db, item, ct);
         var changed = await db.Database.ExecuteSqlAsync($"""
             UPDATE "MemberInvalidationProgress"
             SET "ClaimId" = NULL, "DueAt" = clock_timestamp() + {delay},

@@ -1,6 +1,8 @@
 using System.Net.Http.Json;
 using System.Security.Cryptography;
+using System.Text.Json;
 using Korat.Cloud.Mcp.Space;
+using Korat.Cloud.Security.Audit;
 using Korat.Cloud.Web;
 using Korat.Cloud.Web.Oauth;
 using Korat.Domain;
@@ -69,7 +71,7 @@ public sealed partial class OrganizationPublicationWebTests
     [InlineData(false, true)]
     [InlineData(true, true)]
     public Task RegisteredEntryEmployeeConfirmsAcrossHostsAndLosesOnlyServiceAccess(bool fixedUrl, bool ownerRevokes) =>
-        WithRegisteredEntryAsync(async (writer, reader, closed, _) =>
+        WithRegisteredEntryAsync(async (writer, reader, closed, businessClock) =>
         {
             using var owner = await SignInAsync(writer, "owner");
             using var reviewer = await SignInAsync(writer, "reviewer");
@@ -193,12 +195,64 @@ public sealed partial class OrganizationPublicationWebTests
                 Assert.Equal(binding.Approval.Grant.Value, activation.GrantId);
                 Assert.Equal(binding.Key.AuthorizationId, activation.AuthorizationId);
                 Assert.Equal(ownerRevokes, activation.RevokedAt is null);
+                Assert.Equal(ownerRevokes ? null : "withdrawn", activation.RevocationReason);
                 Assert.Null(activation.InvalidationCompletedAt);
+                Assert.Equal(ownerRevokes ? 0 : 1, await committed.AuditEvents
+                    .CountAsync(e => e.Action == AuditActions.MemberActivationRevoked));
                 if (ownerRevokes)
                     Assert.Equal((originalRequest.Status, originalRequest.Version), (persistedRequest.Status, persistedRequest.Version));
             }
+            await AssertEntryStatusAsync(reader, ownerTokens.Access, BadRequest, ownerSpace);
+
+            async Task<long> AssertRetiredAccessAsync()
+            {
+                await AssertRenewalFamilyRetiredAsync(reader, original);
+                await AssertRenewalFamilyRetiredAsync(reader, originalRefresh);
+                await AssertEntryStatusAsync(reader, memberTokens.Access, Unauthorized);
+                await AssertEntryStatusAsync(writer, rotated.Access, Unauthorized);
+                await AssertEntryStatusAsync(reader, ownerTokens.Access, BadRequest, ownerSpace);
+
+                await using var committed = Database(reader);
+                var activation = await committed.Set<MemberActivation>().AsNoTracking()
+                    .SingleAsync(a => a.Id == binding.Key.ActivationId);
+                var reason = ownerRevokes ? "assignment_closed" : "withdrawn";
+                Assert.Equal((originalRequest.Id, original.AuthorizationId, binding.Approval.Grant.Value),
+                    (activation.RequestId, activation.AuthorizationId, activation.GrantId));
+                Assert.Equal(reason, activation.RevocationReason);
+                Assert.Null(activation.InvalidationCompletedAt);
+                var businessNow = businessClock.GetUtcNow();
+                var storedNow = businessNow.AddTicks(-(businessNow.Ticks % 10));
+                Assert.Equal(storedNow, activation.RevokedAt);
+                var grant = await committed.Grants.AsNoTracking().SingleAsync(g => g.Id == binding.Approval.Grant.Value);
+                Assert.Equal(activation.Id, grant.MemberActivationId);
+                Assert.Equal(GrantStatus.Revoked, grant.Status);
+                Assert.Equal(activation.RevokedAt, grant.RevokedAt);
+                Assert.Equal(ownerRevokes ? null : employee.Id.ToString("N"), grant.RevokedByUserId);
+                if (ownerRevokes)
+                {
+                    var request = await committed.Set<MemberServiceRequest>().AsNoTracking()
+                        .SingleAsync(r => r.Id == originalRequest.Id);
+                    Assert.Equal((originalRequest.Status, originalRequest.Version), (request.Status, request.Version));
+                }
+
+                var audit = await committed.AuditEvents.AsNoTracking()
+                    .SingleAsync(e => e.Action == AuditActions.MemberActivationRevoked);
+                Assert.Equal("member_activation", audit.TargetType);
+                Assert.Equal(activation.Id.ToString("N"), audit.TargetId);
+                Assert.Equal(binding.Key.SpaceId, audit.SpaceId);
+                Assert.Equal(ownerRevokes ? AuditActorTypes.System : AuditActorTypes.User, audit.ActorType);
+                Assert.Equal(ownerRevokes ? "member-assignment" : employee.Id.ToString("N"), audit.ActorId);
+                Assert.Equal(ownerRevokes ? AuditAuthKinds.Internal : "sso", audit.AuthKind);
+                Assert.Equal(AuditOutcomes.Success, audit.Outcome);
+                using var details = JsonDocument.Parse(audit.DetailsJson!);
+                Assert.Equal(reason, details.RootElement.GetProperty("reason").GetString());
+                Assert.Equal(originalRequest.Id, details.RootElement.GetProperty("requestId").GetGuid());
+                Assert.Equal(publication, details.RootElement.GetProperty("publicationId").GetGuid());
+                return audit.Seq;
+            }
+
             await AssertRestartedRegisteredRecoveryAsync(reader, binding, originalRequest.OrganizationId,
-                ownerRevokes, schedulerClock, recoveryToken);
+                AssertRetiredAccessAsync, schedulerClock, recoveryToken);
             var personal = await employee.Client.GetFromJsonAsync<SharingOverview>(Sharing);
             Assert.NotNull(personal);
             Assert.Equal(employee.Id, personal.AccountId);
