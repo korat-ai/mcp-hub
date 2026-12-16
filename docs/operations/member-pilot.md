@@ -137,7 +137,7 @@ Core NATS broker. Require zero skips. See the [local test database setup](review
 and [receiver test setup](../architecture/member-receiver-stop.md#reproduce-on-synthetic-data).
 
 ```sh
-dotnet test tests/Korat.Auth.Tests --filter 'FullyQualifiedName~OrganizationPublicationWebTests.MemberPilot|FullyQualifiedName~OrganizationPublicationWebTests.ClientRestart|FullyQualifiedName~OrganizationPublicationWebTests.PilotWebOwner|FullyQualifiedName~OrganizationPublicationWebTests.PilotWorker'
+dotnet test tests/Korat.Auth.Tests --filter 'FullyQualifiedName~OrganizationPublicationWebTests.MemberPilot|FullyQualifiedName~OrganizationPublicationWebTests.ClientRestart|FullyQualifiedName~OrganizationPublicationWebTests.PilotWeb|FullyQualifiedName~OrganizationPublicationWebTests.PilotWorker'
 (cd apps/Korat.App && npm test -- tests/routes/service-requests.test.tsx)
 ```
 
@@ -145,6 +145,21 @@ Record the build, app, discovery and read result separately without cookies,
 authorization URLs, callback parameters or tokens. The web tests use
 in-process hosts and synthetic routing. Evidence from the specific app and
 an isolated installation requires a separate run.
+
+### Submit an open form after its host stops
+
+The [confirmation test](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.PilotHandoff.cs)
+opens a form on one HTTPS host and stops it before the employee submits
+that same form to the surviving host. The owner removes the employee and
+the replacement host shows an empty shared catalog and the original private
+Space. After reinvitation and fresh approval, the employee confirms on the
+replacement host. Verify that the old grant is retired exactly once and
+the colleague retains the original active grant.
+
+Both hosts use one test process, shared protection keys, a synthetic identity
+provider and a disposable PostgreSQL database. The test stops at the callback
+and leaves background removal pending. A separate deployment check must
+establish that two Linux machines can serve reads from the same source.
 
 ### Check removal while an employee rejoins
 

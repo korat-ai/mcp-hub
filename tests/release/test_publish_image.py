@@ -13,7 +13,9 @@ from unittest.mock import Mock, patch
 
 import yaml
 
-from check_product_tests import AUTH_PROJECT, PERSISTENCE_PROJECT, SUITES, check_trx, main
+from check_product_tests import (
+    AUTH_PROJECT, PERSISTENCE_PROJECT, PILOT_WEB_CASES, PILOT_WEB_CLASS, SUITES, check_trx, main,
+)
 
 
 WORKFLOW = Path(__file__).resolve().parents[2] / ".github/workflows/publish-image.yml"
@@ -497,6 +499,30 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
             with self.subTest(rows=rows), self.assertRaises(ValueError):
                 write(rows)
                 check_trx(report, required)
+
+    def test_pilot_requires_each_web_scenario_in_the_right_class(self):
+        report = self.root / "pilot.trx"
+        other = "Example.Unrelated"
+        required = {PILOT_WEB_CLASS, other}
+        handoff, removal = PILOT_WEB_CASES
+        definitions = "".join(
+            f'<UnitTest id="{key}"><TestMethod className="{owner}, Example.Tests" name="{method}" /></UnitTest>'
+            for key, owner, method in [
+                ("open", PILOT_WEB_CLASS, handoff), ("close", PILOT_WEB_CLASS, removal),
+                ("other", other, handoff), ("ordinary", PILOT_WEB_CLASS, "AnotherPassingTest"),
+            ]
+        )
+
+        def verify(*keys):
+            rows = "".join(f'<UnitTestResult testId="{key}" outcome="Passed" />' for key in keys)
+            report.write_text(f'<TestRun><TestDefinitions>{definitions}</TestDefinitions>'
+                              f'<Results>{rows}</Results></TestRun>')
+            check_trx(report, required)
+
+        verify("open", "close", "ordinary", "other")
+        for keys in [("close", "other"), ("open", "other"), ("open", "open", "close", "other")]:
+            with self.subTest(keys=keys), self.assertRaisesRegex(ValueError, "expected one passing result"):
+                verify(*keys)
 
     def test_transfer(self):
         self.assert_passes(self.step("publish", "Validate transfer"))

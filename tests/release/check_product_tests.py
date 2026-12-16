@@ -15,6 +15,12 @@ import xml.etree.ElementTree as ET
 
 AUTH_PROJECT = "Korat.Auth.Tests"
 PERSISTENCE_PROJECT = "Korat.Persistence.Tests"
+PILOT_WEB_CLASS = f"{AUTH_PROJECT}.OrganizationPublicationWebTests"
+# Other tests in this large class can still pass when a pilot scenario isn't discovered.
+PILOT_WEB_CASES = (
+    "PilotWebAnOpenConfirmationSurvivesHostReplacementWithoutReissuingPeerAccess",
+    "PilotWebOwnerSeesOneCompletionAfterMissedStopAndInterruptedConfirmation",
+)
 SUITES = {
     AUTH_PROJECT: (
         "OrganizationPublicationWebTests", "OrganizationSharingWebTests", "OrganizationSsoProofTests",
@@ -47,17 +53,25 @@ def check_trx(path: Path, required: set[str]) -> None:
     for test in root.findall("./{*}TestDefinitions/{*}UnitTest"):
         method = test.find("{*}TestMethod")
         if method is not None:
-            definitions[test.attrib["id"]] = method.attrib["className"].split(",")[0]
+            definitions[test.attrib["id"]] = (method.attrib["className"].split(",")[0], method.get("name"))
 
     passed = Counter()
+    web_cases = Counter()
     for result in root.findall("./{*}Results/{*}UnitTestResult"):
-        name = definitions.get(result.attrib["testId"])
+        name, method = definitions.get(result.attrib["testId"], (None, None))
         if name not in required or result.get("outcome") != "Passed":
             raise ValueError(f"{path.name} has an unexpected result for {name}: {result.get('outcome')}")
         passed[name] += 1
+        if name == PILOT_WEB_CLASS:
+            web_cases[method] += 1
     missing = required.difference(passed)
     if missing:
         raise ValueError(f"{path.name} lacks passing results for {', '.join(sorted(missing))}")
+    if PILOT_WEB_CLASS in required:
+        for case in PILOT_WEB_CASES:
+            if web_cases[case] != 1:
+                raise ValueError(f"{path.name} expected one passing result for {case}, found {web_cases[case]}")
+        print(f"Verified pilot scenarios: {', '.join(PILOT_WEB_CASES)}")
     for name, count in sorted(passed.items()):
         print(f"{name} passed {count} cases")
 
