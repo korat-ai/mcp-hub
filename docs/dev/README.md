@@ -221,7 +221,14 @@ dotnet test tests/Korat.Persistence.Tests        # starts Docker Postgres via Te
 KORAT_E2E_RUN=1 dotnet test tests/Korat.EndToEnd.Tests
 ```
 
-> If Docker is not running, `Korat.Persistence.Tests` and `Korat.Auth.Tests` will fail to provision their containers — start Docker first. The `Cloud.ContractTests` / `Cloud.IntegrationTests` projects use the EF **InMemory** provider (no Docker) by running the host in the `Testing` environment.
+For the same storage checks as Linux CI, supply a PostgreSQL 16 binary directory and a new results directory. Run as an unprivileged user. On Ubuntu the command is
+
+```bash
+python3 tests/release/check_product_tests.py /tmp/hub-storage-results \
+  --project Korat.Persistence.Tests --persistence-postgres-bin /usr/lib/postgresql/16/bin
+```
+
+The runner initializes a temporary cluster with TCP disabled and removes it on exit. Each database test uses a fresh database. The runner rejects skipped results, missing classes and failed cases. Running the storage tests directly with `dotnet test` normally uses Docker. Without a working container runtime, some of those cases can be skipped.
 
 ## Branch model
 

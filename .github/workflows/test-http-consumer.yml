@@ -84,7 +84,7 @@ on:
       - 'tests/Korat.Auth.Tests/**'
       - 'tests/Korat.Cloud.ContractTests/MemberPublisherContractTests*.cs'
       - 'tests/Korat.Protocol.Tests/RelayFrameLegacyCompatTests.cs'
-      - 'tests/Korat.Persistence.Tests/MemberActivationStorageTests*.cs'
+      - 'tests/Korat.Persistence.Tests/**'
       - 'tests/release/check_product_tests.py'
 
 permissions:
@@ -111,9 +111,11 @@ jobs:
       - name: Test publisher protocol, gateway and PostgreSQL persistence
         run: |
           set -eu
-          for project in Korat.Protocol.Tests Korat.Cloud.ContractTests Korat.Persistence.Tests; do
+          for project in Korat.Protocol.Tests Korat.Cloud.ContractTests; do
             python3 tests/release/check_product_tests.py "$RUNNER_TEMP/$project" --project "$project"
           done
+          python3 tests/release/check_product_tests.py "$RUNNER_TEMP/Korat.Persistence.Tests" \
+            --project Korat.Persistence.Tests --persistence-postgres-bin /usr/lib/postgresql/16/bin
 
   http_consumer:
     runs-on: ubuntu-24.04

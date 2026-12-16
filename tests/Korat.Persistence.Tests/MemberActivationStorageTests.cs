@@ -1,10 +1,10 @@
 using Korat.Domain;
 using Korat.Domain.Entities;
+using Korat.Persistence.Tests.Infrastructure;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
 using Npgsql;
-using Testcontainers.PostgreSql;
 using UserId = Korat.Domain.Auth.UserId;
 
 namespace Korat.Persistence.Tests;
@@ -788,45 +788,12 @@ public sealed partial class MemberActivationStorageTests
 
     private static async Task WithPostgresAsync(Func<Factory, Task> test)
     {
-        PostgreSqlContainer? container = null;
-        string connection;
-        if (Environment.GetEnvironmentVariable("KORAT_TEST_POSTGRES_SOCKET") is { } socket)
-        {
-            Assert.True(Path.IsPathFullyQualified(socket));
-            connection = new NpgsqlConnectionStringBuilder
-                { Host = socket, Database = "postgres", Username = Environment.UserName, Pooling = false }.ConnectionString;
-        }
-        else
-        {
-            try
-            {
-                container = new PostgreSqlBuilder("postgres:16-alpine").Build();
-                await container.StartAsync();
-            }
-            catch (Exception ex)
-            {
-                if (container != null) await container.DisposeAsync();
-                Skip.If(true, $"Docker unavailable ({ex.GetType().Name})");
-                return;
-            }
-            connection = container.GetConnectionString();
-        }
+        await using var database = new PostgresTestDatabase();
+        var connectionString = await database.StartAsync();
+        database.SkipIfDockerUnavailable();
 
-        await using var cleanup = container;
-        await using var admin = new NpgsqlConnection(connection);
-        await admin.OpenAsync();
-        var name = "activation_" + Guid.NewGuid().ToString("N");
-        await new NpgsqlCommand($"CREATE DATABASE {name}", admin).ExecuteNonQueryAsync();
-        try
-        {
-            var options = new DbContextOptionsBuilder<KoratDbContext>().UseNpgsql(
-                new NpgsqlConnectionStringBuilder(connection) { Database = name, Pooling = false }.ConnectionString).Options;
-            await test(new Factory(options));
-        }
-        finally
-        {
-            await new NpgsqlCommand($"DROP DATABASE {name} WITH (FORCE)", admin).ExecuteNonQueryAsync();
-        }
+        var options = new DbContextOptionsBuilder<KoratDbContext>().UseNpgsql(connectionString).Options;
+        await test(new Factory(options));
     }
 
     private sealed class Factory(DbContextOptions<KoratDbContext> options) : IDbContextFactory<KoratDbContext>

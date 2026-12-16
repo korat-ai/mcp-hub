@@ -13,7 +13,7 @@ from unittest.mock import Mock, patch
 
 import yaml
 
-from check_product_tests import AUTH_PROJECT, SUITES, check_trx, main
+from check_product_tests import AUTH_PROJECT, PERSISTENCE_PROJECT, SUITES, check_trx, main
 
 
 WORKFLOW = Path(__file__).resolve().parents[2] / ".github/workflows/publish-image.yml"
@@ -34,6 +34,11 @@ class ProductSuiteTests(unittest.TestCase):
         self.results = Path(tmp.name) / "results"
         self.pg_bin = Path(tmp.name).resolve() / "postgres-bin"
         self.pg_root = None
+        self.pg_roots = []
+        self.pg_version = "16"
+        self.pg_usernames = []
+        self.persistence_env = None
+        self.use_persistence_cluster = False
         self.events = []
         self.auth_env = None
         self.fail_command = None
@@ -43,21 +48,36 @@ class ProductSuiteTests(unittest.TestCase):
         self.spawn = stack.enter_context(patch("check_product_tests.subprocess.Popen", return_value=self.server))
         stack.enter_context(patch("check_product_tests.subprocess.run", side_effect=self.run_command))
         self.check_report = stack.enter_context(patch("check_product_tests.check_trx", side_effect=self.check))
-        stack.enter_context(patch.dict(os.environ, {"KORAT_TEST_POSTGRES": "caller-fixture"}))
+        stack.enter_context(patch.dict(os.environ, {
+            "KORAT_TEST_POSTGRES": "caller-fixture",
+            "KORAT_TEST_POSTGRES_SOCKET": "/tmp/caller-fixture",
+            "USER": "different-caller-user",
+            "LOGNAME": "another-caller-user",
+        }))
         self.output = stack.enter_context(redirect_stdout(io.StringIO()))
 
     def run_command(self, command, *, check, env=None, stdout=None):
         executable = Path(command[0]).name
         if executable == "initdb":
             data = command[2]
+            for previous in self.pg_roots:
+                self.assertFalse(previous.exists())
             self.pg_root = data.parent
+            self.pg_roots.append(self.pg_root)
+            username = "test-os-user" if self.pg_root.name.startswith("persistence-pg-") else "postgres"
+            self.pg_usernames.append(username)
             self.assertEqual(self.pg_root.stat().st_mode & 0o777, 0o700)
             self.assertEqual(self.pg_root.parent, Path("/tmp"))
             self.assertEqual(command[3:], [
-                "--username=postgres", "--encoding=UTF8", "--locale=C", "--auth-local=trust", "--auth-host=reject",
+                f"--username={username}", "--encoding=UTF8", "--locale=C", "--auth-local=trust", "--auth-host=reject",
             ])
             data.mkdir()
-            (data / "PG_VERSION").write_text("16\n")
+            (data / "PG_VERSION").write_text(self.pg_version + "\n")
+        if executable == "pg_isready":
+            self.assertEqual(command[1:], [
+                "-h", self.pg_root, "-p", "5432", "-U", self.pg_usernames[-1],
+                "-d", "postgres", "-t", "1", "-q",
+            ])
         if executable == "dotnet":
             project = Path(command[2]).stem
             self.events.append(project)
@@ -67,6 +87,11 @@ class ProductSuiteTests(unittest.TestCase):
                 self.auth_env = env
                 for name in ("NatsUrlTests", "HttpDispatchTests", "OrganizationPublicationWebTests"):
                     self.assertIn(f"FullyQualifiedName~{AUTH_PROJECT}.{name}.", command[4].split("|"))
+            elif project == PERSISTENCE_PROJECT and self.use_persistence_cluster:
+                self.persistence_env = env
+                self.persistence_filter = command[4].split("|")
+                self.assertTrue(self.pg_root.exists())
+                self.assertEqual(os.environ["KORAT_TEST_POSTGRES_SOCKET"], "/tmp/caller-fixture")
             else:
                 self.assertIsNone(env)
                 if self.pg_root is not None:
@@ -94,7 +119,7 @@ class ProductSuiteTests(unittest.TestCase):
             "Korat.Persistence.Tests", "check Korat.Persistence.Tests",
         ])
         self.assertEqual(self.auth_env, {
-            **os.environ,
+            **{k: v for k, v in os.environ.items() if k != "KORAT_TEST_POSTGRES_SOCKET"},
             "KORAT_TEST_POSTGRES": f"Host={self.pg_root};Port=5432;Username=postgres;Database=postgres",
         })
         self.spawn.assert_called_once()
@@ -109,6 +134,80 @@ class ProductSuiteTests(unittest.TestCase):
         for project in SUITES:
             self.assertIn(f"Starting {project}", self.output.getvalue())
             self.assertIn(f"Finished {project} in ", self.output.getvalue())
+
+    def enable_persistence_cluster(self):
+        self.use_persistence_cluster = True
+        patch_uid = patch("os.geteuid", return_value=42)
+        patch_user = patch("pwd.getpwuid", return_value=Mock(pw_name="test-os-user"))
+        patch_uid.start()
+        self.addCleanup(patch_uid.stop)
+        user_lookup = patch_user.start()
+        self.addCleanup(patch_user.stop)
+        return user_lookup
+
+    @unittest.skipUnless(os.name == "posix", "requires Unix PostgreSQL sockets")
+    def test_both_options_use_separate_private_clusters_and_scope_their_environments(self):
+        user_lookup = self.enable_persistence_cluster()
+        main(self.results, auth_postgres_bin=self.pg_bin, persistence_postgres_bin=self.pg_bin)
+
+        user_lookup.assert_called_once_with(42)
+        auth_root, persistence_root = self.pg_roots
+        self.assertNotEqual(auth_root, persistence_root)
+        self.assertEqual(self.auth_env["KORAT_TEST_POSTGRES"],
+                         f"Host={auth_root};Port=5432;Username=postgres;Database=postgres")
+        self.assertNotIn("KORAT_TEST_POSTGRES_SOCKET", self.auth_env)
+        expected_persistence_env = os.environ.copy()
+        expected_persistence_env.pop("KORAT_TEST_POSTGRES")
+        expected_persistence_env["KORAT_TEST_POSTGRES_SOCKET"] = str(persistence_root)
+        self.assertEqual(self.persistence_env, expected_persistence_env)
+        self.assertEqual(self.events[-5:], [
+            "initdb", "pg_isready", PERSISTENCE_PROJECT, "stop postgres", f"check {PERSISTENCE_PROJECT}",
+        ])
+        self.assertEqual(self.spawn.call_count, 2)
+        for call, root in zip(self.spawn.call_args_list, self.pg_roots):
+            self.assertEqual(call.args[0], [
+                self.pg_bin / "postgres", "-D", root / "data", "-c", "listen_addresses=",
+                "-c", f"unix_socket_directories={root}", "-c", "unix_socket_permissions=0700",
+                "-p", "5432",
+            ])
+            self.assertFalse(root.exists())
+
+    @unittest.skipUnless(os.name == "posix", "requires Unix PostgreSQL sockets")
+    def test_selecting_persistence_only_checks_every_required_class(self):
+        self.enable_persistence_cluster()
+        main(self.results, project=PERSISTENCE_PROJECT, persistence_postgres_bin=self.pg_bin)
+        self.assertEqual(self.events, [
+            "initdb", "pg_isready", PERSISTENCE_PROJECT, "stop postgres", f"check {PERSISTENCE_PROJECT}",
+        ])
+        required = {f"{PERSISTENCE_PROJECT}.{suite}" for suite in (
+            "DbEnforcedInvariantsTests", "GrantRepositoryTests", "McpServerHttpCloudPostgresTests",
+            "MemberActivationStorageTests", "OrganizationDirectoryTests", "SpaceMcpSentinelReaperPostgresTests",
+        )}
+        self.assertCountEqual(self.persistence_filter, [f"FullyQualifiedName~{name}." for name in required])
+        self.check_report.assert_called_once_with(self.results / f"{PERSISTENCE_PROJECT}.trx", required)
+        self.server.wait.assert_called_once_with(timeout=10)
+
+    @unittest.skipUnless(os.name == "posix", "requires Unix PostgreSQL sockets")
+    def test_persistence_test_failure_stops_database(self):
+        self.enable_persistence_cluster()
+        self.fail_command = "dotnet"
+        with self.assertRaises(subprocess.CalledProcessError):
+            main(self.results, project=PERSISTENCE_PROJECT, persistence_postgres_bin=self.pg_bin)
+        self.assertEqual(self.events, ["initdb", "pg_isready", PERSISTENCE_PROJECT, "stop postgres"])
+        self.server.wait.assert_called_once_with(timeout=10)
+        self.assertFalse(self.pg_root.exists())
+        self.check_report.assert_not_called()
+
+    @unittest.skipUnless(os.name == "posix", "requires Unix PostgreSQL sockets")
+    def test_persistence_rejects_wrong_postgres_version_before_launch(self):
+        self.enable_persistence_cluster()
+        self.pg_version = "17"
+        with self.assertRaisesRegex(RuntimeError, "Persistence tests require PostgreSQL 16"):
+            main(self.results, project=PERSISTENCE_PROJECT, persistence_postgres_bin=self.pg_bin)
+        self.assertEqual(self.events, ["initdb"])
+        self.assertFalse(self.pg_root.exists())
+        self.spawn.assert_not_called()
+        self.check_report.assert_not_called()
 
     def test_no_option_keeps_the_caller_environment(self):
         main(self.results)
@@ -125,7 +224,7 @@ class ProductSuiteTests(unittest.TestCase):
             f"{project}.PublisherProcessExitTests",
         }
         with patch("check_product_tests.subprocess.run") as run:
-            main(self.results, project=project)
+            main(self.results, project=project, persistence_postgres_bin=self.pg_bin)
         self.spawn.assert_not_called()
         run.assert_called_once_with([
             "dotnet", "test", f"tests/{project}/{project}.csproj", "--filter",
@@ -322,6 +421,37 @@ esac""")
         self.assertIn("PublisherRegistrationTests", SUITES["Korat.Cloud.ContractTests"])
         self.assertIn("SessionRoutingTableTests", SUITES[AUTH_PROJECT])
         self.assertIn("NatsRecipientIntegrationTests", SUITES[AUTH_PROJECT])
+
+    def test_linux_jobs_require_a_private_storage_cluster_and_propagate_failures(self):
+        pull_request = yaml.safe_load(WORKFLOW.with_name("test-http-consumer.yml").read_text())
+        checks = pull_request["jobs"]["publisher_contracts"]
+        self.assertFalse(checks.get("continue-on-error"))
+        self.assertFalse(any(step.get("continue-on-error") for step in checks["steps"]))
+        self.fake("dotnet", 'test "$*" = "--version"\necho 10.0.100')
+        (self.root / "global.json").write_text('{"sdk":{"version":"10.0.100"}}')
+        self.fake("python3", '''
+test "$1" = tests/release/check_product_tests.py
+shift 2
+echo "$*" >> "$RUNNER_TEMP/calls"
+case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
+        storage = "--persistence-postgres-bin /usr/lib/postgresql/16/bin"
+        for job, step_name, expected in [
+            (checks, "Test publisher protocol, gateway and PostgreSQL persistence", [
+                "--project Korat.Protocol.Tests",
+                "--project Korat.Cloud.ContractTests",
+                f"--project Korat.Persistence.Tests {storage}",
+            ]),
+            (JOBS["product_tests"], "Test sharing, catalog and persistence", [
+                f"--auth-postgres-bin /usr/lib/postgresql/16/bin {storage}",
+            ]),
+        ]:
+            with self.subTest(step=step_name):
+                calls = self.root / "calls"
+                calls.write_text("")
+                script = next(s["run"] for s in job["steps"] if s.get("name") == step_name)
+                result = subprocess.run(["bash", "-c", script], env=self.env, cwd=self.root)
+                self.assertEqual(result.returncode, 7)
+                self.assertEqual(calls.read_text().splitlines(), expected)
 
     def test_required_product_results(self):
         report = self.root / "suite.trx"
