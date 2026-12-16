@@ -62,7 +62,7 @@ public sealed partial class MemberCatalogTests
             {
                 confirmations.Add(token);
                 return Task.CompletedTask;
-            }, _ => Task.FromResult(indexed), _ => Task.CompletedTask)
+            }, _ => Task.FromResult(indexed), _ => Task.CompletedTask, (_, _) => Task.FromResult(true))
         };
         await using var routing = OpeningRoutingTable(_ => calls.Add("subscribe"));
         var grain = OpeningFixture(policy, OpeningHandle, routing, _ =>
@@ -117,7 +117,7 @@ public sealed partial class MemberCatalogTests
             {
                 Interlocked.Increment(ref confirmations);
                 return Task.CompletedTask;
-            }, _ => Task.FromResult(true), _ => Task.CompletedTask)
+            }, _ => Task.FromResult(true), _ => Task.CompletedTask, (_, _) => Task.FromResult(true))
         };
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         OpeningInbox? inbox = null;

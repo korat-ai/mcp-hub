@@ -41,6 +41,7 @@ on:
       - 'apps/Korat.Cloud/Web/Mcp/Space/**'
       - 'apps/Korat.Cloud/Web/Spaces/OrganizationPublications.Expiry.cs'
       - 'apps/Korat.Cloud/Web/Spaces/OrganizationPublications.Opening.cs'
+      - 'apps/Korat.Cloud/Web/Spaces/OrganizationPublications.ReceiverFrame.cs'
       - 'apps/Korat.Cloud/Web/Spaces/OrganizationPublications.Response.cs'
       - 'apps/Korat.Cloud/Web/Spaces/OrganizationPublications.Retirement.cs'
       - 'apps/Korat.Cloud/Web/Spaces/OrganizationPublications.SessionWrite.cs'

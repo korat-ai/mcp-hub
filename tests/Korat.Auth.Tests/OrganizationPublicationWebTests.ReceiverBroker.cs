@@ -34,7 +34,7 @@ public sealed partial class OrganizationPublicationWebTests
             var owner = await ReserveReceiverAsync(opening, handle, ct);
             Assert.True(await owner.StartAsync(ct));
             var held = new HeldReceiverWriter(ct);
-            var original = first.BeginSpaceStreamRegistration(address, held, ct, owner.ConfirmAsync);
+            var original = first.BeginMemberStreamRegistration(address, held, ct, owner);
             await original.Registered.WaitAsync(ct);
             Assert.True(await opening.BackendAsync(handle, originalSession, ct));
             Assert.True(original.TryBindBackend(originalSession.Value));

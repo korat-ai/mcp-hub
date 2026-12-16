@@ -96,10 +96,12 @@ public sealed partial class OrganizationPublicationWebTests
             Task<Func<bool>?> CheckAsync() => repo.CheckPublisherDispatchAsync(id, session.AgentConnectionId,
                 server.SpaceId, server.Id, server.PublisherNodeId, profile, digest, ct);
 
+            Assert.True(await owner.AdmitFrameAsync(id.Value, ct));
             Assert.True(Assert.IsType<Func<bool>>(await CheckAsync())());
             afterCommit.Arm(owner);
             var result = await CheckAsync();
             Assert.True(afterCommit.Closed);
+            Assert.False(await owner.AdmitFrameAsync(id.Value, ct));
             Assert.Null(await CheckAsync());
             Assert.Null(result);
             await receiver.CloseAsync(SessionCloseReason.Revoked);

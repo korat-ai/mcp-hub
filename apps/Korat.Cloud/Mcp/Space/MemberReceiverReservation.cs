@@ -11,7 +11,8 @@ internal sealed record MemberReceiverReservation(
     Func<CancellationToken, Task<bool>> StartAsync,
     Func<CancellationToken, Task> ConfirmAsync,
     Func<CancellationToken, Task<bool>> IsIndexedAsync,
-    Func<CancellationToken, Task> CloseIndexAsync)
+    Func<CancellationToken, Task> CloseIndexAsync,
+    Func<string, CancellationToken, Task<bool>> AdmitFrameAsync)
 {
     public override string ToString() => nameof(MemberReceiverReservation);
 }
@@ -49,7 +50,16 @@ internal sealed partial class MemberServicePolicy
         // Never retry a start, even after an ambiguous commit. Only the
         // successful caller can give its exact routing entry a completion.
         var state = 0;
-        return new(StartAsync, ConfirmAsync, IsIndexedAsync, CloseIndexAsync);
+        return new(StartAsync, ConfirmAsync, IsIndexedAsync, CloseIndexAsync, AdmitFrameAsync);
+
+        async Task<bool> AdmitFrameAsync(string session, CancellationToken token)
+        {
+            if (Volatile.Read(ref state) != 2 || session is not { Length: 32 } ||
+                !session.All(char.IsAsciiHexDigitLower)) return false;
+            await using var scope = scopes.CreateAsyncScope();
+            var publications = scope.ServiceProvider.GetRequiredService<OrganizationPublications>();
+            return await publications.AdmitReceiverFrameAsync(pin, consumer, handle, receiver, session, token);
+        }
 
         IQueryable<MemberConsumerRegistration> Original(KoratDbContext db) =>
             db.Set<MemberConsumerRegistration>().Where(i => i.Handle == handle &&

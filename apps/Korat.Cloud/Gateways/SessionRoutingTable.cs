@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using Grpc.Core;
+using Korat.Cloud.Mcp.Space;
 using Korat.Cloud.Observability;
 using Korat.Domain;
 using DomainPayloadLimitPolicy = Korat.Domain.Entities.PayloadLimitPolicy;
@@ -345,6 +346,16 @@ public sealed class SessionRoutingTable : IAsyncDisposable
         Func<CancellationToken, Task>? confirmDrained = null) =>
         BeginAgentStreamRegistration(new AgentStreamEntry(connectionId, writer, restrictToBackends: true, confirmDrained),
             cancellationToken);
+
+    internal AgentStreamRegistration BeginMemberStreamRegistration(
+        ConnectionId connectionId, IAsyncStreamWriter<GatewayToNodeMessage> writer,
+        CancellationToken cancellationToken, MemberReceiverReservation receiver)
+    {
+        ArgumentNullException.ThrowIfNull(receiver.AdmitFrameAsync);
+        ArgumentNullException.ThrowIfNull(receiver.ConfirmAsync);
+        return BeginAgentStreamRegistration(new AgentStreamEntry(connectionId, writer, restrictToBackends: true,
+            receiver.ConfirmAsync, receiver.AdmitFrameAsync), cancellationToken);
+    }
 
     private AgentStreamRegistration BeginAgentStreamRegistration(AgentStreamEntry entry, CancellationToken cancellationToken)
     {
@@ -1410,6 +1421,29 @@ public sealed class SessionRoutingTable : IAsyncDisposable
                 cancellationToken.ThrowIfCancellationRequested();
             }
 
+            // A publisher check runs on the sending node. Recheck data and
+            // notifications here, after waiting for this recipient's writer.
+            // Bound close and limit signals still need to retire the backend.
+            if (message.Frame is { } frame && entry.AdmitFrame is { } admit)
+            {
+                lock (_agentRegistrationGate)
+                {
+                    if (!CanWriteToAgentRegistration(entry, message)) return false;
+                }
+                using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                budget.CancelAfter(TimeSpan.FromSeconds(8));
+                var session = frame.SessionId;
+                try
+                {
+                    if (!await AuthorizeOutputAsync(ct => admit(session, ct), budget.Token)) return false;
+                }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                {
+                    return false;
+                }
+                if (message.Frame != frame || frame.SessionId != session) return false;
+            }
+
             TaskCompletionSource admitted;
             lock (_agentRegistrationGate)
             {
@@ -1515,8 +1549,10 @@ public sealed class SessionRoutingTable : IAsyncDisposable
     }
 
     private sealed class AgentStreamEntry(ConnectionId connection, IAsyncStreamWriter<GatewayToNodeMessage> writer,
-        bool restrictToBackends, Func<CancellationToken, Task>? confirmDrained = null)
+        bool restrictToBackends, Func<CancellationToken, Task>? confirmDrained = null,
+        Func<string, CancellationToken, Task<bool>>? admitFrame = null)
     {
+        public Func<string, CancellationToken, Task<bool>>? AdmitFrame { get; } = admitFrame;
         public Func<CancellationToken, Task>? ConfirmDrained { get; } = confirmDrained;
         public ConnectionId Connection { get; } = connection;
         public IAsyncStreamWriter<GatewayToNodeMessage> Writer { get; } = writer;

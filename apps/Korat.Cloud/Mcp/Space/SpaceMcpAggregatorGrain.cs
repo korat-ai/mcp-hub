@@ -307,8 +307,10 @@ public sealed partial class SpaceMcpAggregatorGrain(
 
         // Both kinds of Space session use the same synthetic address namespace. Capture the
         // exact, initially empty receiver before subscribe can yield to teardown or replacement.
-        var delivery = _delivery = routingTable.BeginSpaceStreamRegistration(_syntheticConn,
-            new CallbackServerStreamWriter(grainFactory, handle, logger), ct, receiver?.ConfirmAsync);
+        var writer = new CallbackServerStreamWriter(grainFactory, handle, logger);
+        var delivery = _delivery = receiver is null
+            ? routingTable.BeginSpaceStreamRegistration(_syntheticConn, writer, ct)
+            : routingTable.BeginMemberStreamRegistration(_syntheticConn, writer, ct, receiver);
         await delivery.Registered;
         ct.ThrowIfCancellationRequested();
         // Registered also succeeds for a superseded, disposed subscription. Policy can yield again.

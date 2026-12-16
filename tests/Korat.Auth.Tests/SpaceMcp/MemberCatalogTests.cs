@@ -519,7 +519,7 @@ public sealed partial class MemberCatalogTests
         public Func<Task<MemberServiceTarget?>>? Read;
         public Func<MemberServicePin, ConsumerId, string, CancellationToken, Task<bool>>? Reserve;
         public MemberReceiverReservation Receiver = new(_ => Task.FromResult(true), _ => Task.CompletedTask,
-            _ => Task.FromResult(true), _ => Task.CompletedTask);
+            _ => Task.FromResult(true), _ => Task.CompletedTask, (_, _) => Task.FromResult(true));
         public List<(MemberServicePin, ConsumerId, SpaceId, McpServerId)> Calls { get; } = [];
         public List<(MemberServicePin, ConsumerId, string)> Reservations { get; } = [];
         public Task<MemberServiceTarget?> ResolveAsync(MemberServicePin original, ConsumerId consumer, SpaceId space, McpServerId server, CancellationToken ct)

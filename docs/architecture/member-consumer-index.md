@@ -87,7 +87,7 @@ dotnet test tests/Korat.Auth.Tests/Korat.Auth.Tests.csproj \
 
 - [Two Orleans silos](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ConsumerIndexCluster.cs)
   run in one process. The test verifies placement and registry reactivation
-  while the reservation reply is held. Both withdrawal and session termination
+  while the reservation reply is held. Both employee withdrawal and session termination
   keep the old attempt out of backend admission. A fresh attempt reaches an
   admission double that records the attempt and denies it.
 - [Snapshot tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ConsumerSnapshot.cs)
@@ -98,5 +98,7 @@ dotnet test tests/Korat.Auth.Tests/Korat.Auth.Tests.csproj \
   [Migration tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ConsumerIndexMigration.cs)
   cover older openings, mismatched identities and downgrade ordering.
 
-These checks leave cross-process delivery, end-to-end client behavior and a
+The [queued reply check](member-delivery.md#receiving-a-queued-employee-frame)
+also observes owner removal on an existing connection. These tests leave
+durable tracking across processes, end-to-end client behavior and a
 single durable completion decision for all withdrawal obligations open.
