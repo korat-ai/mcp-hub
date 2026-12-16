@@ -32,12 +32,17 @@ internal static class OrganizationSsoHost
     public const string Issuer = "https://issuer.example.test";
     internal const string ClientId = "test-browser";
 
-    internal static WebApplicationBuilder CreateProviderBuilder(string environment = "Testing")
+    internal static WebApplicationBuilder CreateProviderBuilder(string environment = "Testing", PilotWebListener? listener = null)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = environment });
-        builder.WebHost.UseTestServer();
         builder.Logging.ClearProviders();
         builder.Configuration.Sources.Clear();
+        if (listener == null) builder.WebHost.UseTestServer();
+        else
+        {
+            listener.Configure(builder);
+            builder.Services.AddSingleton(listener);
+        }
         builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["Organizations:Enabled"] = "true", ["Sso:Issuer"] = Issuer,
@@ -100,9 +105,12 @@ internal static class OrganizationSsoHost
         app.MapSigninInitiationEndpoints();
     }
 
+    internal static HttpClient CreateClient(WebApplication app) =>
+        app.Services.GetService<PilotWebListener>()?.CreateClient(app) ?? app.GetTestClient();
+
     public static async Task<HttpClient> SignInAsync(WebApplication app, string subject)
     {
-        var client = app.GetTestClient();
+        var client = CreateClient(app);
         client.BaseAddress = new Uri("https://hub.example.test");
         using var challenge = await client.GetAsync("/signin/korat");
         Assert.Equal(HttpStatusCode.Redirect, challenge.StatusCode);

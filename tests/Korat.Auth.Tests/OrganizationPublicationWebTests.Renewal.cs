@@ -8,7 +8,6 @@ using Korat.Domain.Organizations;
 using Korat.Persistence;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.DataProtection;
-using Microsoft.AspNetCore.TestHost;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
@@ -253,7 +252,7 @@ public sealed partial class OrganizationPublicationWebTests
 
     private static HttpClient CreateRenewalClient(WebApplication host)
     {
-        var client = host.GetTestClient();
+        var client = OrganizationSsoHost.CreateClient(host);
         client.BaseAddress = new Uri(ConsentOrigin);
         return client;
     }

@@ -9,7 +9,6 @@ using Korat.Persistence;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.TestHost;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
@@ -103,7 +102,7 @@ public sealed partial class OrganizationPublicationWebTests
 
     private static HttpClient ConsentBrowser(WebApplication app, Account account)
     {
-        var client = app.GetTestClient();
+        var client = OrganizationSsoHost.CreateClient(app);
         client.BaseAddress = new Uri(ConsentOrigin);
         // Simulate standard browser forms, never copy the API's X-XSRF-TOKEN header.
         client.DefaultRequestHeaders.Add("Cookie", account.Client.DefaultRequestHeaders.GetValues("Cookie").Single());

@@ -53,25 +53,32 @@ public sealed partial class OrganizationPublicationWebTests
         Action<IConfiguration>? pilot = null);
 
     private static Task WithRegisteredDeploymentAsync(Func<StartRegisteredHost, ReviewClock, Task> run,
-        bool dcr = true, bool memberHttpCoverage = false) =>
+        bool dcr = true, bool memberHttpCoverage = false, bool useHttps = false) =>
         WithFreshDatabaseAsync(async connection =>
         {
             using var rsa = RSA.Create(2048);
             var clock = new ReviewClock();
             using var cert = EntryCertificate(rsa, clock.Now);
-            var keys = new EphemeralDataProtectionProvider();
+            using var listener = useHttps ? new PilotWebListener() : null;
+            var keys = useHttps ? null : new EphemeralDataProtectionProvider();
+            var keyDirectory = useHttps ? Directory.CreateTempSubdirectory("pilot-web-") : null;
 
             async Task<WebApplication> StartHostAsync(bool multiServiceFixture, IClusterClient? cluster,
                 IInterceptor? observer, Action<WebApplication>? beforeEntry, Action<IConfiguration>? pilot)
             {
                 Assert.False(multiServiceFixture && pilot != null);
-                var builder = EntryBuilder();
+                var builder = EntryBuilder(listener);
                 builder.Configuration["Korat:Cloud:SpaceMcpDcr:Enabled"] = dcr.ToString();
                 builder.Configuration["Organizations:MemberHttpCoverageEnabled"] = memberHttpCoverage.ToString();
                 pilot?.Invoke(builder.Configuration);
                 var services = builder.Services;
-                services.AddDataProtection().UseEphemeralDataProtectionProvider();
-                services.AddSingleton<IDataProtectionProvider>(keys);
+                if (keyDirectory != null)
+                    services.AddDataProtection().PersistKeysToFileSystem(keyDirectory).SetApplicationName("Korat.Cloud");
+                else
+                {
+                    services.AddDataProtection().UseEphemeralDataProtectionProvider();
+                    services.AddSingleton<IDataProtectionProvider>(keys!);
+                }
                 services.AddSingleton<TimeProvider>(clock);
                 services.AddDbContextFactory<KoratDbContext>(o =>
                 {
@@ -111,7 +118,8 @@ public sealed partial class OrganizationPublicationWebTests
                 }
             }
 
-            await run(StartHostAsync, clock);
+            try { await run(StartHostAsync, clock); }
+            finally { keyDirectory?.Delete(recursive: true); }
         });
 
     private static void AssertNoClusterCalls(WebApplication host) =>
@@ -121,9 +129,9 @@ public sealed partial class OrganizationPublicationWebTests
         new CertificateRequest("CN=hub.example.test", rsa, HashAlgorithmName.SHA256,
             RSASignaturePadding.Pkcs1).CreateSelfSigned(now.AddDays(-1), now.AddDays(1));
 
-    private static WebApplicationBuilder EntryBuilder()
+    private static WebApplicationBuilder EntryBuilder(PilotWebListener? listener = null)
     {
-        var builder = OrganizationSsoHost.CreateProviderBuilder("Production");
+        var builder = OrganizationSsoHost.CreateProviderBuilder("Production", listener);
         var config = builder.Configuration;
         config["Sso:ClientId"] = OrganizationSsoHost.ClientId;
         config["Sso:ClientSecret"] = "synthetic";

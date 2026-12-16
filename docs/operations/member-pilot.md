@@ -125,7 +125,7 @@ Use the targeted tests on disposable migrated PostgreSQL and require zero
 skips. See the [local test database setup](reviewed-services.md#recovery-after-selective-withdrawal).
 
 ```sh
-dotnet test tests/Korat.Auth.Tests --filter 'FullyQualifiedName~OrganizationPublicationWebTests.MemberPilot|FullyQualifiedName~OrganizationPublicationWebTests.ClientRestart'
+dotnet test tests/Korat.Auth.Tests --filter 'FullyQualifiedName~OrganizationPublicationWebTests.MemberPilot|FullyQualifiedName~OrganizationPublicationWebTests.ClientRestart|FullyQualifiedName~OrganizationPublicationWebTests.PilotWebOwner'
 (cd apps/Korat.App && npm test -- tests/routes/service-requests.test.tsx)
 ```
 
@@ -133,6 +133,27 @@ Record the build, app, discovery and read result separately without cookies,
 authorization URLs, callback parameters or tokens. The web tests use
 in-process hosts and synthetic routing. Evidence from the specific app and
 an isolated installation requires a separate run.
+
+### Check removal while an employee rejoins
+
+In the [HTTPS test](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.PilotWeb.cs),
+two Kestrel hosts listen on separate loopback ports in one test process.
+The owner removes the employee while a receiver is registered. The first
+stop notification never reaches the receiver. After the owner host is replaced,
+the next stop reaches the receiver but its confirmation fails before the
+database write. Both cases must leave the original removal pending with
+a check time and no completion event.
+
+Invite the same employee again, publish the same service for the new assignment
+and have the reviewer and owner approve the new publication and request.
+After the employee confirms, finish the old removal. Check the original
+timestamp in the owner's history on both hosts, a single completion event,
+the employee's new permission and the colleague's original catalog entry.
+
+The test uses a synthetic identity provider and a simulated notification
+recipient. It advances the recovery worker one page at a time. A deployed
+trial must also verify inter-server delivery, the background scheduler and
+actual tool responses from one shared service.
 
 ## Stop or roll back
 
