@@ -112,11 +112,44 @@ internal sealed class MemberInvalidationQueue(IDbContextFactory<KoratDbContext> 
             """, ct);
     }
 
-    internal async Task<bool> SaveAsync(MemberInvalidationProgress item, TimeSpan delay, CancellationToken ct)
+    internal async Task<bool> SaveAsync(MemberInvalidationProgress item, TimeSpan delay, CancellationToken ct,
+        MemberInvalidationDecision? observation = null)
     {
         await using var db = await databases.CreateDbContextAsync(ct);
         await using var tx = await db.Database.BeginTransactionAsync(ct);
+        // Sample the end of verification before waiting on the checkpoint.
+        // Never derive this from the next retry or the claiming node's clock.
+        var checkedAt = observation is null ? null : await ObservationTimeAsync(db, ct);
         await LockCheckpointAsync(db, item, ct);
+        if (checkedAt is { } at)
+        {
+            // Keep the claim locked through the upsert. The UPDATE below checks
+            // expiry again, so even a wait on the observation rolls back both.
+            var reason = observation switch
+            {
+                MemberInvalidationDecision.History => "history",
+                MemberInvalidationDecision.Confirmation => "confirmation",
+                MemberInvalidationDecision.Timeout => "timeout",
+                MemberInvalidationDecision.Checking => "checking",
+                _ => throw new ArgumentOutOfRangeException(nameof(observation))
+            };
+            var written = await db.Database.ExecuteSqlAsync($"""
+                INSERT INTO "MemberInvalidationObservations"
+                    ("ActivationId", "OrganizationId", "CheckedAt", "Reason", "HistoryIncomplete")
+                SELECT w."ActivationId", w."OrganizationId", {at}, {reason}, {observation == MemberInvalidationDecision.History}
+                FROM "MemberInvalidationProgress" w
+                JOIN "MemberActivations" a ON a."Id" = w."ActivationId"
+                JOIN "MemberServiceRequests" r ON r."Id" = a."RequestId" AND r."OrganizationId" = w."OrganizationId"
+                WHERE w."OrganizationId" = {item.OrganizationId} AND w."ActivationId" = {item.ActivationId}
+                    AND w."ClaimId" = {item.ClaimId} AND w."DueAt" > clock_timestamp()
+                    AND a."InvalidationCompletedAt" IS NULL
+                ON CONFLICT ("ActivationId") DO UPDATE
+                SET "CheckedAt" = EXCLUDED."CheckedAt", "Reason" = EXCLUDED."Reason",
+                    "HistoryIncomplete" = "MemberInvalidationObservations"."HistoryIncomplete" OR EXCLUDED."HistoryIncomplete"
+                WHERE "MemberInvalidationObservations"."OrganizationId" = EXCLUDED."OrganizationId"
+                """, ct);
+            if (written != 1) return false;
+        }
         var changed = await db.Database.ExecuteSqlAsync($"""
             UPDATE "MemberInvalidationProgress"
             SET "ClaimId" = NULL, "DueAt" = clock_timestamp() + {delay},
@@ -132,6 +165,22 @@ internal sealed class MemberInvalidationQueue(IDbContextFactory<KoratDbContext> 
         await RescheduleAsync(db, item.OrganizationId, ct);
         await tx.CommitAsync(ct);
         return true;
+    }
+
+    private static async Task<DateTimeOffset?> ObservationTimeAsync(KoratDbContext db, CancellationToken ct)
+    {
+        var at = await db.Database.SqlQueryRaw<DateTimeOffset?>("""
+            SELECT clock_timestamp() AS "Value" WHERE to_regclass('"MemberInvalidationObservations"') IS NOT NULL
+            """).SingleOrDefaultAsync(ct);
+        // Older recovery nodes may run before the migration job. A missing
+        // table on an upgraded database is an error, not an older schema.
+        if (at is not null || (await db.Database.GetAppliedMigrationsAsync(ct)).LastOrDefault() is
+            "20261215130702_AddMemberPublisherStops" or "20261215175826_AddMemberHttpExecutions" or
+            "20261215231604_AddMemberResponseWrites" or "20261216001154_AddMemberReceiverStops" or
+            "20261216011859_AddMemberConsumerRegistrations" or "20261216083716_AddMemberTransferAttempts" or
+            "20261216092700_AddMemberOpeningCoverage")
+            return at;
+        throw new InvalidOperationException("Member invalidation observation storage is missing.");
     }
 
     // The oldest outstanding page orders work WITHIN the organization.

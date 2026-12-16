@@ -3,6 +3,10 @@ using Korat.Persistence;
 
 namespace Korat.Cloud.Mcp.Space;
 
+// Only a full verification attempt produces a decision. Cleanup pages alone
+// never advance the owner's last-check time.
+internal enum MemberInvalidationDecision { Checking, History, Confirmation, Timeout, Completed }
+
 // One invocation claims one activation and attempts one bounded cleanup
 // page. Only a separate full-history check can commit a completed withdrawal.
 internal sealed class MemberInvalidationRunner(MemberInvalidationQueue queue, MemberSessionInvalidation invalidation,
@@ -44,6 +48,7 @@ internal sealed class MemberInvalidationRunner(MemberInvalidationQueue queue, Me
         using var deadline = new CancellationTokenSource(PageTimeout);
         var page = await invalidation.ProcessAsync(item, PageSize, deadline.Token, ct);
         ct.ThrowIfCancellationRequested();
+        MemberInvalidationDecision? observation = null;
         var end = item.RegistryDone && item.BackendDone;
         if (end)
         {
@@ -53,20 +58,22 @@ internal sealed class MemberInvalidationRunner(MemberInvalidationQueue queue, Me
                 decision.CancelAfter(CompletionTimeout);
                 try
                 {
-                    if (await publications.TryCompleteMemberInvalidationAsync(item, decision.Token))
+                    observation = await publications.CheckMemberInvalidationAsync(item, decision.Token);
+                    if (observation == MemberInvalidationDecision.Completed)
                         return new(item.OrganizationId, item.ActivationId, page, true, true) { Completed = true };
                 }
                 catch (OperationCanceledException) when (decision.IsCancellationRequested && !ct.IsCancellationRequested)
                 {
                     // The decision has its own budget. Preserve the cleanup
                     // cursors even if the history is too large to verify.
+                    observation = MemberInvalidationDecision.Timeout;
                 }
             }
             // A pass can include uncertain operations. Keep retrying even
             // after an empty pass to discover inserts behind either cursor.
             item.RegistryDone = item.BackendDone = false;
         }
-        var saved = await queue.SaveAsync(item, end ? RetryDelay : TimeSpan.Zero, ct);
+        var saved = await queue.SaveAsync(item, end ? RetryDelay : TimeSpan.Zero, ct, observation);
         return new(item.OrganizationId, item.ActivationId, page, end, saved);
     }
 }

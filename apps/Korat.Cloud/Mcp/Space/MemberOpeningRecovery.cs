@@ -37,6 +37,10 @@ internal sealed partial class MemberOpeningRecovery(IDbContextFactory<KoratDbCon
     {
         internal Admission Evidence { get; init; } = Admission.Unknown;
         internal bool SealedTerminal { get; init; }
+        // Preserve the distinction between missing history and a pending
+        // acknowledgement without changing cleanup states or counters.
+        internal bool DisputedTransport { get; init; }
+        internal bool DisputedResponse { get; init; }
         // Independent of admission and any outstanding gateway or consumer writes.
         internal PublisherStop? LocalStop { get; init; }
         internal HttpStop? LocalHttpStop { get; init; }
@@ -199,8 +203,9 @@ internal sealed partial class MemberOpeningRecovery(IDbContextFactory<KoratDbCon
                              select new
                              {
                                  e.SessionId,
-                                 ExactConfirmed = e.ConfirmedAt != null && e.ConfirmedAt >= e.ReservedAt &&
-                                     e.ReservedAt > DateTimeOffset.MinValue && e.ConfirmedAt < DateTimeOffset.MaxValue &&
+                                 Confirmed = e.ConfirmedAt != null,
+                                 Exact = e.ReservedAt > DateTimeOffset.MinValue &&
+                                     (e.ConfirmedAt == null || e.ConfirmedAt >= e.ReservedAt && e.ConfirmedAt < DateTimeOffset.MaxValue) &&
                                      e.ExecutionId != Guid.Empty && e.ConnectionId == ConnectionId.AggregatorPrefix + h.Handle &&
                                      e.Handle == h.Handle && e.OrganizationId == request.OrganizationId &&
                                      e.AccountId == activation.AccountId && e.ConsumerId == h.ConsumerId &&
@@ -214,15 +219,16 @@ internal sealed partial class MemberOpeningRecovery(IDbContextFactory<KoratDbCon
                 {
                     SessionId = g.Key,
                     Total = g.LongCount(),
-                    ExactConfirmed = g.LongCount(e => e.ExactConfirmed)
+                    Exact = g.LongCount(e => e.Exact),
+                    ExactConfirmed = g.LongCount(e => e.Exact && e.Confirmed)
                 })
-                .ToDictionaryAsync(e => e.SessionId, e => new HttpExecutionHistory(e.Total, e.ExactConfirmed), ct);
+                .ToDictionaryAsync(e => e.SessionId, e => new HttpExecutionHistory(e.Total, e.Exact, e.ExactConfirmed), ct);
         }
     }
 
     private sealed record TransferCounts(string Handle, long AttemptCount, long Total, long Exact, long Finished);
 
-    internal sealed record HttpExecutionHistory(long Total, long ExactConfirmed);
+    internal sealed record HttpExecutionHistory(long Total, long Exact, long ExactConfirmed);
 
     internal static async Task<OriginalTarget?> ReadTargetAsync(KoratDbContext db, Guid organizationId,
         Guid activationId, string grantId, CancellationToken ct)
@@ -345,7 +351,8 @@ internal sealed partial class MemberOpeningRecovery(IDbContextFactory<KoratDbCon
                 continued ??= [];
                 continued.Add(verified with
                 {
-                    ResponseWrites = previousParent.ResponseWrites, Registration = previousParent.Registration,
+                    ResponseWrites = previousParent.ResponseWrites, DisputedResponse = previousParent.DisputedResponse,
+                    Registration = previousParent.Registration,
                     Receiver = previousParent.Receiver, Transfers = previousParent.Transfers
                 });
             }
@@ -460,20 +467,22 @@ internal sealed partial class MemberOpeningRecovery(IDbContextFactory<KoratDbCon
                              {
                                  c.Handle, c.AttemptCount,
                                  Total = db.Set<MemberResponseWrite>().LongCount(w => w.Handle == c.Handle),
-                                 Returned = db.Set<MemberResponseWrite>().LongCount(w =>
+                                 Confirmed = db.Set<MemberResponseWrite>().LongCount(w =>
+                                     w.Handle == c.Handle && w.ConfirmedAt != null),
+                                 Exact = db.Set<MemberResponseWrite>().LongCount(w =>
                                      w.Handle == c.Handle && w.ActivationId == h.ActivationId &&
                                      w.ActivationVersion == h.ActivationVersion && w.Stamp == h.Stamp &&
                                      w.GrantId == h.GrantId && w.ConsumerId == h.ConsumerId &&
                                      w.AttemptId != Guid.Empty && w.ReservedAt >= h.CreatedAt &&
-                                     w.ConfirmedAt != null && w.ConfirmedAt >= w.ReservedAt)
+                                     (w.ConfirmedAt == null || w.ConfirmedAt >= w.ReservedAt))
                              }).ToDictionaryAsync(row => row.Handle, ct);
         for (var index = 0; index < items.Count; index++)
         {
             var item = items[index];
             if (!history.TryGetValue(item.Handle, out var row) || row.AttemptCount != row.Total) continue;
             var state = row.Total == 0 ? ResponseHistory.NoWrites :
-                row.Total == row.Returned ? ResponseHistory.AllReturned : ResponseHistory.Pending;
-            items[index] = item with { ResponseWrites = state };
+                row.Total == row.Exact && row.Total == row.Confirmed ? ResponseHistory.AllReturned : ResponseHistory.Pending;
+            items[index] = item with { ResponseWrites = state, DisputedResponse = row.Total != row.Exact };
         }
     }
 
@@ -557,11 +566,15 @@ internal sealed partial class MemberOpeningRecovery(IDbContextFactory<KoratDbCon
                         httpStop = HttpStop.Confirmed;
                 }
             }
+            var terminal = entry.Sealed && evidence == Admission.RequiresTransport &&
+                entry.Session?.EndedAt is { } end && end != DateTimeOffset.MinValue && end != DateTimeOffset.MaxValue;
+            var disputed = http
+                ? entry.HttpExecutionCount != (workerHistory?.Total ?? 0) || workerHistory?.Total != workerHistory?.Exact
+                : hasHttpHistory || entry.Sealed && local is null;
             items[i] = item with
             {
-                Evidence = evidence, LocalStop = local, LocalHttpStop = httpStop,
-                SealedTerminal = entry.Sealed && evidence == Admission.RequiresTransport &&
-                    entry.Session?.EndedAt is { } end && end != DateTimeOffset.MinValue && end != DateTimeOffset.MaxValue
+                Evidence = evidence, LocalStop = local, LocalHttpStop = httpStop, SealedTerminal = terminal,
+                DisputedTransport = evidence == Admission.RequiresTransport && (disputed || entry.Sealed && !terminal)
             };
         }
         return history.Values.Count(x => x.Sealed);

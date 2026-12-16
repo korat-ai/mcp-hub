@@ -20,6 +20,9 @@ import type {
   SharingBinding,
   SharingOperationIdentity,
   SharingOrganizationChoice,
+  SharingRemovalDetailsPage,
+  SharingRemovalPage,
+  SharingRemovalScope,
   SpaceDto,
   VersionDto,
 } from '@/types/api';
@@ -240,6 +243,12 @@ export const api = {
       postSharingCommand(`/spaces/${encodeURIComponent(id)}/invite`, body),
     respond: (id: string, action: 'accept' | 'decline' | 'revoke', body: SharingOperationIdentity) =>
       postSharingCommand(`/invitations/${encodeURIComponent(id)}/${action}`, body),
+    removals: {
+      list: (scope: SharingRemovalScope, after: string | null, signal: AbortSignal) =>
+        readSharingRemovals<SharingRemovalPage>(scope, null, after, signal),
+      details: (scope: SharingRemovalScope, assignmentId: string, after: string | null, signal: AbortSignal) =>
+        readSharingRemovals<SharingRemovalDetailsPage>(scope, assignmentId, after, signal),
+    },
     serviceRequests: {
       list: (signal: AbortSignal) => request<ServiceRequestsDto>(SERVICE_REQUESTS_PATH, {
         cache: 'no-store', redirect: 'error', expectedStatus: 200, signal,
@@ -277,6 +286,21 @@ export const api = {
 
 function postSharingCommand(path: string, json: SharingOperationIdentity) {
   return request<void>(`${ORGANIZATION_SHARING_PATH}${path}`, { method: 'POST', json });
+}
+
+function readSharingRemovals<T>(
+  { bindingId, accountId, organizationId, spaceId }: SharingRemovalScope,
+  assignmentId: string | null,
+  after: string | null,
+  signal: AbortSignal,
+) {
+  const bindingPath = `${ORGANIZATION_SHARING_PATH}/removals/${encodeURIComponent(bindingId)}`;
+  const path = assignmentId === null ? bindingPath : `${bindingPath}/${encodeURIComponent(assignmentId)}`;
+  const params = new URLSearchParams({ accountId, organizationId, spaceId });
+  if (after !== null) params.set('after', after);
+  return request<T>(`${path}?${params}`, {
+    cache: 'no-store', redirect: 'error', expectedStatus: 200, signal,
+  });
 }
 
 function postSharedServiceCommand(path: string, json: SharingOperationIdentity) {

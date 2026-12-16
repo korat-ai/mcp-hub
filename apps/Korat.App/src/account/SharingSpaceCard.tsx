@@ -9,7 +9,8 @@ import type { SharingMessageKey } from '@/i18n/sharing';
 import { api } from '@/lib/api';
 import { formatTimestamp } from '@/lib/time';
 import type { OrganizationSharingDto, SharingBinding, SharingInvitationDto, SharingOperationIdentity, SharingSpaceDto } from '@/types/api';
-import { invitationIsExpired, normalizeAccountId } from './organizationSharing';
+import { invitationIsExpired, normalizeAccountId, removalScopeKey } from './organizationSharing';
+import { SharingRemovalHistory } from './SharingRemovalHistory';
 
 export interface SharingAction {
   run: (identity: SharingOperationIdentity) => Promise<void>;
@@ -154,7 +155,8 @@ function InviteForm({ spaceId, accountId, binding, disabled, onAction }: {
   );
 }
 
-export function SharingSpaceCard({ space, accountId, organizations, invitations, now, disabled, onAction }: {
+export function SharingSpaceCard({ space, accountId, organizations, invitations, now, disabled, onAction,
+  openHistory, historyRevision, onHistoryChange }: {
   space: SharingSpaceDto;
   accountId: string;
   organizations: Organizations;
@@ -162,6 +164,9 @@ export function SharingSpaceCard({ space, accountId, organizations, invitations,
   now: number;
   disabled: boolean;
   onAction: (action: SharingAction) => void;
+  openHistory: string | null;
+  historyRevision: number;
+  onHistoryChange: (key: string | null) => void;
 }) {
   const t = useMessages(sharingMessages);
   const organization = organizations.find(({ id }) => id === space.organizationId);
@@ -170,6 +175,10 @@ export function SharingSpaceCard({ space, accountId, organizations, invitations,
     : undefined;
   const canManage = Boolean(organization || space.needsReset);
   const liveAssignments = invitations.some((invitation) => !invitationIsExpired(invitation, now));
+  const removalScope = organization && binding && !space.needsReset
+    ? { ...binding, accountId, spaceId: space.spaceId }
+    : undefined;
+  const historyKey = removalScope ? JSON.stringify(removalScopeKey(removalScope)) : null;
 
   return (
     <Card>
@@ -204,6 +213,7 @@ export function SharingSpaceCard({ space, accountId, organizations, invitations,
                   <Button variant="outline" size="sm" disabled={disabled} onClick={() => onAction({
                     run: (identity) => api.organizationSharing.respond(invitation.id, 'revoke', identity),
                     success: invitation.status === 'accepted' ? 'assignmentRevoked' : 'invitationRevoked',
+                    onSuccess: historyKey ? () => onHistoryChange(historyKey) : undefined,
                     confirmation: {
                       kind: invitation.status === 'accepted' ? 'revoke' : 'withdraw',
                       name: space.name,
@@ -214,6 +224,11 @@ export function SharingSpaceCard({ space, accountId, organizations, invitations,
             ))}
           </ul>
         ))}
+
+        {removalScope && (
+          <SharingRemovalHistory scope={removalScope} open={openHistory === historyKey} revision={historyRevision}
+            onOpenChange={(open) => onHistoryChange(open ? historyKey : null)} />
+        )}
 
         {canManage && binding && (
           <div className="space-y-2 border-t border-border pt-4">

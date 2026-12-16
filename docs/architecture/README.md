@@ -10,6 +10,10 @@ Start with [the current topology](../../ARCHITECTURE.md). The baseline below
 is commit `c1dca3b`. The decisions and tests that follow are proposed work.
 This document adds no production permissions or deployment steps.
 
+For the current owner workflow, see [assignment retirement](member-assignment-retirement.md),
+[confirmation of earlier work](member-invalidation-completion.md) and
+[removal history](member-removal-history.md).
+
 ## Current boundaries
 
 | Boundary | What the implementation establishes | What sharing still requires |

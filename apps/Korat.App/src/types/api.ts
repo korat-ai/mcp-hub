@@ -244,6 +244,42 @@ export interface SharingOperationIdentity {
   accountId: string;
 }
 
+export interface SharingRemovalScope extends SharingBinding {
+  accountId: string;
+  spaceId: string;
+}
+
+export interface SharingRemovalSummary {
+  assignmentId: string;
+  recipientName?: string | null;
+  closedAt: string;
+  status: 'pending' | 'incomplete' | 'completed' | 'no_grants' | 'cancelled';
+  issuanceCount: number;
+  serviceCount: number;
+  completedAt?: string | null;
+}
+
+export interface SharingRemovalEntry {
+  serviceName?: string | null;
+  clientName?: string | null;
+  issuedAt: string;
+  status: 'pending' | 'incomplete' | 'completed';
+  checkedAt?: string | null;
+  completedAt?: string | null;
+  reason?: 'history' | 'confirmation' | 'timeout' | 'checking' | null;
+}
+
+export interface SharingRemovalPage {
+  items: SharingRemovalSummary[];
+  next?: string | null;
+}
+
+export interface SharingRemovalDetailsPage {
+  summary: SharingRemovalSummary;
+  items: SharingRemovalEntry[];
+  next?: string | null;
+}
+
 export type SharedServiceMode = 'anonymousHttp' | 'localProfile';
 
 export type ServiceRequestStatus = 'pending' | 'approved' | 'denied' | 'withdrawn' | 'expired';

@@ -7,14 +7,14 @@ internal sealed partial class MemberOpeningRecovery
 {
     // Run inside the caller's decision transaction. Cleanup pages have different
     // snapshots and may have timed out or skipped entries, even on a clean tail.
-    internal static async Task<bool> HasCompleteHistoryAsync(KoratDbContext db, Guid organizationId,
+    internal static async Task<MemberInvalidationDecision> CheckHistoryAsync(KoratDbContext db, Guid organizationId,
         Guid activationId, string grantId, CancellationToken ct)
     {
         var target = await ReadTargetAsync(db, organizationId, activationId, grantId, ct);
-        if (target is null) return false;
+        if (target is null) return MemberInvalidationDecision.History;
         var summary = await target.InspectAsync(db, ct);
-        if (summary.History == OpeningHistory.NoOpenings) return true;
-        if (summary.History != OpeningHistory.Recorded) return false;
+        if (summary.History == OpeningHistory.NoOpenings) return MemberInvalidationDecision.Completed;
+        if (summary.History != OpeningHistory.Recorded) return MemberInvalidationDecision.History;
 
         Position? after = null;
         Item? previousParent = null;
@@ -22,12 +22,27 @@ internal sealed partial class MemberOpeningRecovery
         {
             var page = await ReadPageAsync(db, target, organizationId, activationId, grantId, after, Limit,
                 ReadMode.VerifyCompletion, previousParent, ct);
-            if (page is not { Skipped: 0, Items.Count: > 0 } || !page.Items.All(Completed)) return false;
+            if (page is not { Skipped: 0, Items.Count: > 0 }) return MemberInvalidationDecision.History;
+            if (!page.Items.All(Completed))
+                return page.Items.Any(HasHistoryGap)
+                    ? MemberInvalidationDecision.History : MemberInvalidationDecision.Confirmation;
             after = (Position?)page.Next;
             previousParent = page.Items[^1];
         } while (after != null);
-        return true;
+        return MemberInvalidationDecision.Completed;
     }
+
+    // Explain a failed page using only evidence from this snapshot. A known
+    // gap on that page takes precedence over outstanding work. Never infer
+    // anything about later pages that the decision did not need to read.
+    private static bool HasHistoryGap(Item item) =>
+        item.DisputedSessionId != null || item.Registration == RegistrationHistory.Unknown ||
+        item.ResponseWrites == ResponseHistory.Unknown || item.DisputedResponse ||
+        item.Transfers == TransferHistory.Unknown || item.Receiver == ReceiverHistory.Unknown ||
+        item.Receiver == ReceiverHistory.Blocked &&
+            (item.ResponseWrites != ResponseHistory.NoWrites || item.Transfers != TransferHistory.NoTransfers ||
+                item.Backend != null && item.Evidence != Admission.Blocked) ||
+        item.Backend != null && (item.Evidence == Admission.Unknown || item.DisputedTransport);
 
     private static bool Completed(Item item)
     {

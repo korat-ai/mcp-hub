@@ -2,7 +2,7 @@ import { createContext, useContext } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import type { FetchStatus } from '@tanstack/react-query';
 import { api, ApiError } from '@/lib/api';
-import type { OrganizationSharingDto, SharingInvitationDto } from '@/types/api';
+import type { OrganizationSharingDto, SharingInvitationDto, SharingRemovalScope } from '@/types/api';
 
 export function normalizeAccountId(value: string): string | undefined {
   const trimmed = value.trim();
@@ -20,6 +20,10 @@ export function invitationIsExpired(invitation: SharingInvitationDto, now: numbe
   if (invitation.status !== 'pending') return false;
   const expires = Date.parse(invitation.expiresAt ?? '');
   return !Number.isFinite(expires) || expires <= now;
+}
+
+export function removalScopeKey({ accountId, organizationId, spaceId, bindingId }: SharingRemovalScope) {
+  return [accountId, organizationId, spaceId, bindingId] as const;
 }
 
 export function useOrganizationSharing(accountId: string | undefined) {

@@ -31,7 +31,7 @@ work after accepting an HTTP request.
   decision with session pruning, partial restores or incompatible writers.
   Before supporting those deployments, record an immutable admission outcome
   or enforce retention at the database boundary. Leave ambiguous history open.
-- Keep the schema 51 rollout separate. Releases covering migrations 52–56
+- Keep the schema 51 rollout separate. Releases covering migrations 52–57
   still need host readiness, a coordinated upgrade, a verified backup and a
   restoration rehearsal. This change switches no deployment settings.
 
@@ -106,6 +106,6 @@ deadlines. The clock tests bracket the update with database observations
 while the decision worker runs five minutes ahead or behind. A separate
 case preserves a later effective revocation recorded by a different worker.
 
-The owner history screen, durable explanations for pending work, a full
-two-server pilot, real client acceptance and large-history throughput
-remain separate checks.
+The [owner's history](member-removal-history.md) reads this decision and
+the last saved observation. The full two-server pilot, real client
+acceptance and large-history throughput remain separate checks.

@@ -53,6 +53,21 @@ internal static partial class OrganizationSharingEndpoints
         group.MapGet("", async (HttpContext ctx, EfOrganizationSharing store, CancellationToken ct) =>
             Results.Ok(await store.OverviewAsync(Caller(ctx), ct)));
 
+        group.MapGet("/removals/{bindingId:guid}/{assignmentId:guid?}", async (HttpContext ctx,
+            Guid bindingId, Guid? assignmentId, Guid accountId, Guid organizationId, string spaceId,
+            Guid? after, CancellationToken ct) =>
+        {
+            if (ctx.Request.Headers.ContainsKey("Authorization"))
+                return Results.StatusCode(StatusCodes.Status403Forbidden);
+            var caller = Caller(ctx);
+            if (caller.Identity.User.Value != accountId) return Results.Conflict();
+            if (bindingId == Guid.Empty || assignmentId == Guid.Empty || organizationId == Guid.Empty ||
+                after == Guid.Empty || string.IsNullOrWhiteSpace(spaceId) || spaceId.Length > 64)
+                return Results.BadRequest();
+            return await ctx.RequestServices.GetRequiredService<OrganizationPublications>()
+                .ReadRemovalHistoryAsync(caller, organizationId, spaceId, bindingId, assignmentId, after, ct);
+        });
+
         var writes = group.MapGroup("").RequireAntiforgeryValidation();
         MapServices(group, writes);
         MapMemberRequests(group, writes);

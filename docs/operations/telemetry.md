@@ -155,6 +155,11 @@ inconsistent history and measurement timeouts contribute `unknown`. The
 last two outcomes make the turn `uncertain`. A later pass can observe the
 same grant again. A lost claim contributes no opening observation.
 
+An owner investigating one case can open [removal history](../architecture/member-removal-history.md)
+on the sharing page. The last saved observation and the next worker retry have separate
+timestamps. A timeout describes the Hub's check. It cannot establish how long the
+upstream service took. Keep these per-person details out of metric tags.
+
 In the external monitoring system, look for sustained failures or uncertainty
 and for the disappearance of all turns on an enabled worker. A stopped worker
 can cancel a turn without reporting an outcome. These counts describe polling

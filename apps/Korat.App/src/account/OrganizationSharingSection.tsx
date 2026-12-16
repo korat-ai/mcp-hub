@@ -148,6 +148,8 @@ function SharingOverview({ overview, refresh, visible }: {
   const [signInStatus, setSignInStatus] = useState<401 | 403>();
   const [failure, setFailure] = useState<SharingMessageKey>();
   const [success, setSuccess] = useState<SharingMessageKey>();
+  const [openHistory, setOpenHistory] = useState<string | null>(null);
+  const [historyRevision, setHistoryRevision] = useState(0);
 
   // A pending confirmation was created from the previous read.
   if (!visible && pendingConfirmation) setPendingConfirmation(undefined);
@@ -280,6 +282,12 @@ function SharingOverview({ overview, refresh, visible }: {
             now={now}
             disabled={actionsDisabled}
             onAction={requestAction}
+            openHistory={openHistory}
+            historyRevision={historyRevision}
+            onHistoryChange={(key) => {
+              setOpenHistory(key);
+              setHistoryRevision((revision) => revision + 1);
+            }}
           />
         ))}
       </section>

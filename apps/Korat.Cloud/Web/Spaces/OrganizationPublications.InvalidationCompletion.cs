@@ -12,9 +12,13 @@ internal sealed partial class OrganizationPublications
 {
     // True only for the transaction that published the first complete result.
     // Callers can always retry an uncertain outcome under a fresh queue claim.
-    internal async Task<bool> TryCompleteMemberInvalidationAsync(MemberInvalidationProgress item, CancellationToken ct)
+    internal async Task<bool> TryCompleteMemberInvalidationAsync(MemberInvalidationProgress item, CancellationToken ct) =>
+        await CheckMemberInvalidationAsync(item, ct) == MemberInvalidationDecision.Completed;
+
+    internal async Task<MemberInvalidationDecision> CheckMemberInvalidationAsync(
+        MemberInvalidationProgress item, CancellationToken ct)
     {
-        if (item.ClaimId is null) return false;
+        if (item.ClaimId is null) return MemberInvalidationDecision.Checking;
         if (audit is not ITransactionalAuditLog chain)
             throw new InvalidOperationException("Member invalidation completion requires transactional audit.");
 
@@ -37,11 +41,12 @@ internal sealed partial class OrganizationPublications
                                        a.Id, a.Version, a.GrantId, a.RequestId, a.RevokedAt,
                                        r.SpaceId, r.PublicationId
                                    }).SingleOrDefaultAsync(ct);
-            if (candidate?.RevokedAt is not { } revoked) return false;
+            if (candidate?.RevokedAt is not { } revoked) return MemberInvalidationDecision.History;
             try
             {
-                if (!await MemberOpeningRecovery.HasCompleteHistoryAsync(db, item.OrganizationId,
-                    candidate.Id, candidate.GrantId, ct)) return false;
+                var history = await MemberOpeningRecovery.CheckHistoryAsync(db, item.OrganizationId,
+                    candidate.Id, candidate.GrantId, ct);
+                if (history != MemberInvalidationDecision.Completed) return history;
             }
             catch (Exception ex) when (ex.GetBaseException() is TimeoutException or
                 PostgresException { SqlState: PostgresErrorCodes.QueryCanceled })
@@ -49,7 +54,7 @@ internal sealed partial class OrganizationPublications
                 // A database deadline may precede the worker budget. No
                 // decision has been written. Let cleanup save its checkpoint.
                 ct.ThrowIfCancellationRequested();
-                return false;
+                return MemberInvalidationDecision.Timeout;
             }
 
             // Date the decision on the database clock after the full read.
@@ -61,26 +66,28 @@ internal sealed partial class OrganizationPublications
                 WHERE "Id" = {candidate.Id} AND "Version" = {candidate.Version}
                     AND "GrantId" = {candidate.GrantId} AND "RequestId" = {candidate.RequestId}
                     AND "RevokedAt" = {revoked} AND "InvalidationCompletedAt" IS NULL
-                """, ct) != 1) return false;
+                """, ct) != 1) return MemberInvalidationDecision.Checking;
             mirror = await chain.StageAsync(db, new AuditEvent(
                 Action: AuditActions.MemberInvalidationCompleted, TargetType: "member_activation",
                 TargetId: candidate.Id.ToString("N"), SpaceId: candidate.SpaceId,
                 ActorType: AuditActorTypes.System, ActorId: "member-recovery", AuthKind: AuditAuthKinds.Internal,
                 DetailsJson: AuditDetails.Json(new { requestId = candidate.RequestId, publicationId = candidate.PublicationId })), ct);
             await db.SaveChangesAsync(ct);
-            if (!await MemberInvalidationQueue.FinishClaimAsync(db, item, ct)) return false;
+            if (!await MemberInvalidationQueue.FinishClaimAsync(db, item, ct)) return MemberInvalidationDecision.Checking;
             await tx.CommitAsync(ct);
         }
         catch (Exception ex) when (ex is DbUpdateConcurrencyException ||
             ex.GetBaseException() is PostgresException { SqlState: PostgresErrorCodes.SerializationFailure
                 or PostgresErrorCodes.DeadlockDetected or PostgresErrorCodes.LockNotAvailable })
         {
-            // Keep the normal checkpoint and retry path for a competing writer.
+            // The decision uses blocking locks with a local three-second
+            // timeout. A serialization conflict alone reveals no reason.
             ct.ThrowIfCancellationRequested();
-            return false;
+            return ex.GetBaseException() is PostgresException { SqlState: PostgresErrorCodes.LockNotAvailable }
+                ? MemberInvalidationDecision.Timeout : MemberInvalidationDecision.Checking;
         }
 
         mirror();
-        return true;
+        return MemberInvalidationDecision.Completed;
     }
 }
