@@ -327,6 +327,8 @@ function RemovalEntries({ entries, summary, t, date }: {
       {entries.map((entry, index) => {
         const completion = entry.status === 'completed' && validTime(entry.completedAt) ? entry.completedAt : null;
         const distinctCheck = !completion || Date.parse(entry.checkedAt ?? '') !== Date.parse(completion);
+        const pendingStatus = validTime(entry.checkedAt) || entry.reason ? t.pendingAfterCheck : t.noCheckResult;
+        const status = entry.status === 'pending' ? pendingStatus : statusMessage(t, entry.status, entry.completedAt);
         return (
           <li key={index} className="min-w-0 space-y-1 py-2 first:pt-0 last:pb-0 [overflow-wrap:anywhere]">
             <div className="flex flex-wrap items-start justify-between gap-1 sm:gap-2">
@@ -335,7 +337,7 @@ function RemovalEntries({ entries, summary, t, date }: {
                 <p className="text-xs text-muted-foreground">{entry.clientName || t.unknownClient}</p>
               </div>
               <Badge variant="secondary" className="h-auto max-w-full text-left whitespace-normal">
-                {statusMessage(t, entry.status, entry.completedAt)}
+                {status}
                 {completion && <time dateTime={completion}>{date.format(new Date(completion))}</time>}
               </Badge>
             </div>

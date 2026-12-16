@@ -219,6 +219,7 @@ export interface SharingInvitationDto {
   organizationId: string;
   organizationName: string;
   recipientId: string;
+  recipientName?: string | null;
   status: 'pending' | 'accepted';
   expiresAt?: string | null;
 }
@@ -352,6 +353,7 @@ export interface CatalogDto {
 
 export interface SharedServiceWork extends SharedServiceSummary {
   bindingId: string;
+  retainedSourceName?: string | null;
   sourceRevision: string;
   profileRevision?: string | null;
   publisherId: string;

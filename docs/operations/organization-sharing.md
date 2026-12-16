@@ -49,8 +49,11 @@ provider controls MFA and may reuse its existing session.
    invitation is bound to a specific account link. The first acceptance can
    enroll a local member. Once managed synchronization has started, the
    directory must already contain an eligible member.
-4. Repeat for a second Space. Revoke the first assignment and refresh both
-   profiles. Only the second assignment should remain. Withdrawal wins even
+4. Repeat for a second Space. Compare the full account ID and Space in the
+   list and the confirmation dialog. Two people may share a profile name.
+   Cancel once and check focus returns to the selected row. Revoke the first
+   assignment and refresh both profiles. Only the second assignment should
+   remain. Withdrawal wins even
    if the recipient accepts a pending invitation while the dialog is open.
    A closed invitation cannot be reused. Revocation leaves the organization
    member, other Spaces and personal ownership intact.
@@ -58,6 +61,22 @@ provider controls MFA and may reuse its existing session.
    inactive. After restoring the same owner's authority, close outstanding
    invitations, revoke assignments and turn sharing off. Enabling it again
    creates a new binding. Reissue invitations as needed.
+
+## Choosing the right person
+
+An active owner can see an optional profile name beside a colleague's
+account ID in **Team sharing**. The name is editable. Use the verified ID
+to distinguish people with the same name. A pending invitation, a binding
+waiting for reset or an unavailable profile shows just the account ID.
+When in doubt, cancel and check the ID with the colleague.
+
+The [overview](../../src/Korat.Persistence/EfOrganizationSharing.Overview.cs)
+can return `sent[].recipientName` only for an accepted assignment. It checks
+the original manager, binding, administration epoch, recipient login,
+active account and membership generation in the same snapshot. A missing
+or unsuitable label stays empty. Incoming invitations have no such label.
+Revoke the selected invitation by its ID. If someone has joined again, the
+replacement has its own ID and requires a new decision.
 
 ## API and failure handling
 

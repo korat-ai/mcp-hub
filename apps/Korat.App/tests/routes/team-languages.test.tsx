@@ -79,7 +79,8 @@ const localized = [
     reviewer: 'Проверяющий', pendingReview: 'Ожидает проверки', approve: 'Одобрить',
     approveTitle: `Одобрить «${serviceName}»?`, approveDescription: /не предоставит доступ к инструментам/,
     approved: 'Сервис одобрен для каталога получателя.', catalog: 'Ваш каталог', mode: 'Анонимный HTTP',
-    withdraw: 'Отозвать', withdrawTitle: `Отозвать «${serviceName}»?`, withdrawDescription: /запись о сервисе будет удалена из каталога/,
+    withdraw: 'Отозвать', withdrawTitle: `Отозвать «${serviceName}»?`,
+    withdrawTarget: `Отозвать «${serviceName}». ID публикации ${serviceId}`, withdrawDescription: /запись о сервисе будет удалена из каталога/,
     withdrawn: 'Сервис отозван.', emptyCatalog: 'С вами пока не поделились ни одним одобренным сервисом.',
     continueSso: 'Продолжить через SSO',
   },
@@ -91,9 +92,31 @@ const localized = [
     reviewer: 'Revisor', pendingReview: 'Pendiente de revisión', approve: 'Aprobar',
     approveTitle: `¿Aprobar «${serviceName}»?`, approveDescription: /ni autoriza el uso de las herramientas/,
     approved: 'Se aprobó el servicio para el catálogo del destinatario.', catalog: 'Tu catálogo', mode: 'HTTP anónimo',
-    withdraw: 'Retirar', withdrawTitle: `¿Retirar «${serviceName}»?`, withdrawDescription: /se quitará la entrada del catálogo/,
+    withdraw: 'Retirar', withdrawTitle: `¿Retirar «${serviceName}»?`,
+    withdrawTarget: `Retirar «${serviceName}». ID de la publicación ${serviceId}`, withdrawDescription: /se quitará la entrada del catálogo/,
     withdrawn: 'Se retiró el servicio.', emptyCatalog: 'No han compartido ningún servicio aprobado contigo.',
     continueSso: 'Continuar con SSO',
+  },
+] as const;
+
+const localizedWithdrawal = [
+  {
+    locale: 'en', unavailable: 'Unavailable service', publicationId: 'Publication ID', space: 'Space',
+    recipient: 'Recipient', sourceVersion: 'Source version', profileVersion: 'Profile version',
+    withdraw: 'Withdraw', cancel: 'Cancel', title: (name: string) => `Withdraw ${name}?`,
+    target: (name: string, id: string) => `Withdraw ${name}. Publication ID ${id}`,
+  },
+  {
+    locale: 'ru', unavailable: 'Сервис недоступен', publicationId: 'ID публикации', space: 'Пространство',
+    recipient: 'Получатель', sourceVersion: 'Версия источника', profileVersion: 'Версия профиля',
+    withdraw: 'Отозвать', cancel: 'Отмена', title: (name: string) => `Отозвать «${name}»?`,
+    target: (name: string, id: string) => `Отозвать «${name}». ID публикации ${id}`,
+  },
+  {
+    locale: 'es', unavailable: 'Servicio no disponible', publicationId: 'ID de la publicación', space: 'Espacio',
+    recipient: 'Destinatario', sourceVersion: 'Versión del origen', profileVersion: 'Versión del perfil',
+    withdraw: 'Retirar', cancel: 'Cancelar', title: (name: string) => `¿Retirar «${name}»?`,
+    target: (name: string, id: string) => `Retirar «${name}». ID de la publicación ${id}`,
   },
 ] as const;
 
@@ -110,6 +133,138 @@ async function pauseRefresh(client: QueryClient, queryKey: readonly unknown[]) {
 }
 
 describe('localized team sharing routes', () => {
+  it.each(localizedWithdrawal)('identifies each publication before withdrawing it in $locale', async (labels) => {
+    setLanguage(labels.locale);
+    const withdrawnRequests: Array<{ id: string; body: unknown }> = [];
+    const sameRecipientName = 'Release Operator';
+    const previous = work({
+      id: 'a7000000-1111-4111-a111-111111111111',
+      recipientId: 'c7000000-1111-4111-c111-111111111111',
+      mode: 'localProfile', sourceRevision: 'e7000000-1111-4111-e111-111111111111',
+      profileRevision: 'e7000000-1111-4111-e111-111111111112',
+      name: 'Unavailable service', status: 'stale', canWithdraw: true,
+    });
+    const selected = {
+      ...previous, id: 'a7000000-1111-4111-a111-111111111112',
+      recipientId: 'c7000000-1111-4111-c111-111111111112',
+      profileRevision: 'e7000000-1111-4111-e111-111111111113',
+    };
+    const current = work({
+      id: 'a7000000-1111-4111-a111-111111111113',
+      recipientId: selected.recipientId, recipientName: sameRecipientName, status: 'approved', canWithdraw: true,
+    });
+    const otherCurrent = {
+      ...current, id: 'a7000000-1111-4111-a111-111111111114', recipientId: previous.recipientId,
+    };
+    const unchanged = work({
+      ...previous, id: 'a7000000-1111-4111-a111-111111111115',
+      retainedSourceName: 'Runbooks from the original review',
+    });
+    let rows = [previous, selected, current, otherCurrent, unchanged];
+    let account = owner;
+    server.use(
+      http.get(sharingPath, () => HttpResponse.json(sharing(account))),
+      http.get(servicesPath, () => HttpResponse.json(services(account, { work: account === owner ? rows : [] }))),
+      http.post(`${servicesPath}/:id/withdraw`, async ({ params, request }) => {
+        const id = String(params.id);
+        withdrawnRequests.push({ id, body: await record(request) });
+        rows = rows.filter((row) => row.id !== id);
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+
+    const { client, user } = renderTeam(() => account, '/app/account/services');
+    const firstTrigger = await screen.findByRole('button', { name: labels.target(labels.unavailable, previous.id) });
+    const secondTrigger = screen.getByRole('button', { name: labels.target(labels.unavailable, selected.id) });
+    for (const row of rows) {
+      const name = row.status === 'stale' ? row.retainedSourceName ?? labels.unavailable : row.name;
+      const trigger = screen.getByRole('button', { name: labels.target(name, row.id) });
+      const card = within(trigger.closest('li')!);
+      expect(card.getByRole('heading', { name })).toBeVisible();
+      expect(card.getByText(labels.space)).toBeVisible();
+      expect(card.getByText(new RegExp(row.spaceName))).toBeVisible();
+      expect(card.getByText(labels.recipient)).toBeVisible();
+      expect(card.getByText(row.recipientId)).toBeVisible();
+      expect(card.getByText(labels.publicationId)).toBeVisible();
+      expect(card.getByText(row.id)).toBeVisible();
+      expect(card.getByText(labels.sourceVersion)).toBeVisible();
+      expect(card.getByText(row.sourceRevision)).toBeVisible();
+      if (row.profileRevision) {
+        expect(card.getByText(labels.profileVersion)).toBeVisible();
+        expect(card.getByText(row.profileRevision)).toBeVisible();
+      }
+      if (row.recipientName) {
+        expect(card.getByText(row.recipientName)).toBeVisible();
+      } else {
+        expect(card.queryByText(sameRecipientName)).not.toBeInTheDocument();
+      }
+    }
+
+    // A pointer activation need not focus the trigger before opening the dialog.
+    act(() => firstTrigger.click());
+    const firstDialog = screen.getByRole('dialog', { name: labels.title(labels.unavailable) });
+    expect(firstDialog).toHaveAccessibleDescription(new RegExp(`${labels.publicationId} ${previous.id}`));
+    expect(within(firstDialog).getByText(previous.recipientId)).toBeVisible();
+    const cancel = within(firstDialog).getByRole('button', { name: labels.cancel });
+    await user.tab();
+    expect(cancel).toHaveFocus();
+    await user.tab();
+    expect(within(firstDialog).getByRole('button', { name: labels.withdraw })).toHaveFocus();
+    await user.click(cancel);
+    expect(firstTrigger).toHaveFocus();
+    expect(withdrawnRequests).toHaveLength(0);
+
+    const retained = unchanged.retainedSourceName!;
+    await user.click(screen.getByRole('button', { name: labels.target(retained, unchanged.id) }));
+    const retainedDialog = screen.getByRole('dialog', { name: labels.title(retained) });
+    expect(retainedDialog).toHaveAccessibleDescription(new RegExp(unchanged.id));
+    expect(within(retainedDialog).getByText(unchanged.sourceRevision)).toBeVisible();
+    expect(within(retainedDialog).queryByText(sameRecipientName)).not.toBeInTheDocument();
+    await user.keyboard('{Escape}');
+
+    const currentTrigger = screen.getByRole('button', { name: labels.target(current.name, current.id) });
+    await user.click(currentTrigger);
+    const currentDialog = screen.getByRole('dialog', { name: labels.title(current.name) });
+    expect(currentDialog).toHaveAccessibleDescription(new RegExp(`${labels.publicationId} ${current.id}`));
+    expect(within(currentDialog).getByText(current.recipientId)).toBeVisible();
+    expect(within(currentDialog).getByText(sameRecipientName)).toBeVisible();
+    expect(within(currentDialog).queryByText(otherCurrent.recipientId)).not.toBeInTheDocument();
+    await user.keyboard('{Escape}');
+    expect(withdrawnRequests).toHaveLength(0);
+
+    await user.click(secondTrigger);
+    const secondDialog = screen.getByRole('dialog', { name: labels.title(labels.unavailable) });
+    expect(secondDialog).toHaveAccessibleDescription(new RegExp(`${labels.publicationId} ${selected.id}`));
+    const details = within(secondDialog);
+    expect(details.getByText(labels.space)).toBeVisible();
+    expect(details.getByText(selected.spaceName)).toBeVisible();
+    expect(details.getByText(labels.recipient)).toBeVisible();
+    expect(details.getByText(selected.recipientId)).toBeVisible();
+    expect(details.getByText(labels.sourceVersion)).toBeVisible();
+    expect(details.getByText(selected.sourceRevision)).toBeVisible();
+    expect(details.getByText(labels.profileVersion)).toBeVisible();
+    expect(details.getByText(selected.profileRevision!)).toBeVisible();
+    expect(details.queryByText(previous.profileRevision!)).not.toBeInTheDocument();
+    expect(details.queryByText(previous.recipientId)).not.toBeInTheDocument();
+    expect(details.queryByText(current.name)).not.toBeInTheDocument();
+    expect(details.queryByText(sameRecipientName)).not.toBeInTheDocument();
+    await user.click(details.getByRole('button', { name: labels.withdraw }));
+    await waitFor(() => expect(withdrawnRequests).toEqual([
+      { id: selected.id, body: { accountId: owner, operationId: expect.stringMatching(uuid) } },
+    ]));
+    const remainingTrigger = await screen.findByRole('button', { name: labels.target(labels.unavailable, previous.id) });
+    expect(screen.queryByRole('button', { name: labels.target(labels.unavailable, selected.id) })).not.toBeInTheDocument();
+
+    await user.click(remainingTrigger);
+    expect(screen.getByRole('dialog', { name: labels.title(labels.unavailable) })).toBeVisible();
+    account = recipient;
+    await act(async () => { await client.invalidateQueries({ queryKey: queryKeys.auth.me() }); });
+    await waitFor(() => expect(client.getQueryState(['organization-sharing-services', recipient])?.status).toBe('success'));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: labels.target(labels.unavailable, previous.id) })).not.toBeInTheDocument();
+    expect(withdrawnRequests).toHaveLength(1);
+  });
+
   it.each(localized)('updates an open invitation dialog, date, and existing copy feedback in $locale', async (labels) => {
     setLanguage('en');
     const expiresAt = '2099-03-29T19:42:21.000Z';
@@ -195,7 +350,7 @@ describe('localized team sharing routes', () => {
 
     expect(await screen.findByText(labels.pendingReview)).toBeVisible();
     expect(screen.getByText(labels.reviewer)).toBeVisible();
-    expect(screen.queryByRole('button', { name: labels.withdraw })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: labels.withdrawTarget })).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: labels.approve }));
     const approve = within(screen.getByRole('dialog', { name: labels.approveTitle }));
     expect(approve.getByText(labels.approveDescription)).toBeVisible();
@@ -215,10 +370,10 @@ describe('localized team sharing routes', () => {
     expect(catalog.queryByText(sourceRevision)).not.toBeInTheDocument();
 
     await changeAccount(owner);
-    await user.click(await screen.findByRole('button', { name: labels.withdraw }));
+    await user.click(await screen.findByRole('button', { name: labels.withdrawTarget }));
     const withdraw = within(screen.getByRole('dialog', { name: labels.withdrawTitle }));
     expect(withdraw.getByText(labels.withdrawDescription)).toBeVisible();
-    expect(withdraw.queryByText(sourceRevision)).not.toBeInTheDocument();
+    expect(withdraw.getByText(sourceRevision)).toBeVisible();
     await user.click(withdraw.getByRole('button', { name: labels.withdraw }));
     expect(await screen.findByText(labels.withdrawn)).toBeVisible();
 

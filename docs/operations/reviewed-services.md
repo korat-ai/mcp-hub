@@ -32,11 +32,24 @@ trial](#service-request-trial) can also ask the owner to review that choice.
    non-sensitive display labels. A listing can remain visible while the source
    is offline. Viewing a listing does not check reachability.
 5. The owner, an authorized publisher or the approving reviewer can **Withdraw**.
+   Check the recipient account, Space, publication ID and source version in
+   both the card and the confirmation. Also compare the profile version for
+   a local service. Cancel if the selected record is unclear.
    Select the old row from the recipient's open list and verify it is now
    unavailable. Choose **Back to refreshed results**. Only the unrelated
    results should remain. A page may still show data from a previous read.
    A rejection is final. Withdraw a rejected or stale policy before replacing
    the same service for the same person.
+
+When a colleague returns, their earlier publication can remain stale.
+The current owner can see its original service name when the definition
+still matches exactly. The [work list](../../apps/Korat.Cloud/Web/Spaces/OrganizationPublications.Overview.cs)
+returns this optional label as `retainedSourceName` only for an unchanged
+eligible source already visible to that owner. Other stale rows show a
+localized fallback. Compare the saved publication ID before withdrawal.
+An old publication keeps its original recipient ID even if that account
+has joined again. Withdrawing that row, assigning roles for the new
+membership and obtaining a new review are separate actions.
 
 ## Employee consent trial
 

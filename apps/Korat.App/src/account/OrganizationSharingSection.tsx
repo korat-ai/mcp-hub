@@ -191,9 +191,9 @@ function SharingOverview({ overview, refresh, visible }: {
     void execute({ action, identity: { accountId, operationId: crypto.randomUUID() } });
   }
 
-  function requestAction(action: SharingAction) {
+  function requestAction(action: SharingAction, trigger?: HTMLElement) {
     if (action.confirmation) {
-      confirmationTrigger.current = document.activeElement as HTMLElement | null;
+      confirmationTrigger.current = trigger ?? (document.activeElement as HTMLElement | null);
       setPendingConfirmation(action);
     } else {
       run(action);
@@ -213,6 +213,22 @@ function SharingOverview({ overview, refresh, visible }: {
 
   const actionsDisabled = busy || Boolean(retryOperation);
   const confirmation = pendingConfirmation?.confirmation;
+  const recipient = confirmation && 'recipient' in confirmation ? confirmation.recipient : undefined;
+  const confirmationDescription = confirmation && (
+    <>
+      {t[`${confirmation.kind}Description`]}{' '}
+      {recipient && (
+        <span className="mt-3 block space-y-1 rounded-md border border-border px-3 py-2 text-left">
+          {recipient.profileName && (
+            <span className="block font-medium text-foreground">
+              <span className="sr-only">{t.recipientProfileName}:</span>{' '}<bdi>{recipient.profileName}</bdi>
+            </span>
+          )}{' '}
+          <span className="block text-xs">{t.recipientAccountId}: <code dir="ltr">{recipient.accountId}</code></span>
+        </span>
+      )}
+    </>
+  );
 
   return (
     <>
@@ -296,7 +312,7 @@ function SharingOverview({ overview, refresh, visible }: {
           open
           onOpenChange={(open) => { if (!open) setPendingConfirmation(undefined); }}
           title={formatMessage(t[`${confirmation.kind}Title`], { name: confirmation.name })}
-          description={t[`${confirmation.kind}Description`]}
+          description={confirmationDescription}
           confirmLabel={t[CONFIRMATION_LABELS[confirmation.kind]]}
           destructive
           onConfirm={() => {

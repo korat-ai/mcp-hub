@@ -11,6 +11,13 @@ internal sealed record EligibleSource(PublicationSourceSnapshot Snapshot, Public
     public Guid? ProfileRevision => Identity.Mode == PublicationIdentityMode.LocalProfile ? Identity.Binding : null;
     public string? PublisherNode => Identity.Mode == PublicationIdentityMode.LocalProfile
         ? Snapshot.Server.PublisherNodeId.Value : null;
+
+    public bool MatchesDefinition(PublicationScope scope, OrganizationPublication row) =>
+        Snapshot.Server.Id.Value == row.ServerId && Snapshot.Server.SpaceId.Value == scope.SpaceId &&
+        Snapshot.Revision == row.SourceRevision && Identity.Binding == row.ExecutionBinding &&
+        Mode == row.Mode && PublisherNode == row.PublisherNode &&
+        McpServerDefinition.Digest(Snapshot.Server) == row.DefinitionDigest;
+
     public override string ToString() => nameof(EligibleSource);
 }
 

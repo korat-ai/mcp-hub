@@ -41,7 +41,11 @@ Keep a separate `HistoryIncomplete` flag when the worker establishes a gap. A la
 
 ## User journey
 
+Before closing an assignment, compare the [recipient and Space](../operations/organization-sharing.md#choosing-the-right-person) in the list and confirmation dialog. Withdrawal of one [reviewed publication](../operations/reviewed-services.md) is a separate command with its own publication ID and pinned source version.
+
 In [Account → Sharing](../../apps/Korat.App/src/account/SharingSpaceCard.tsx), a confirmed removal opens the history below the current assignments. Both lists use 20-row pages ordered by time and a unique key. The owner opens an assignment to see its original permissions. Fetch the summary and the visible detail page together, including on a return to a previous page. Appending details from older reads can display a pending row alongside a newer, completed summary. A refresh does not repeat the removal. Clear old rows when authority or scope changes.
+
+The summary cannot distinguish a first check from an ongoing check. Use “Final result pending” for both. In the details, show “No check result yet” for a pending issuance with no recorded observation. Show the last check time and reason once the worker records them. A disabled worker can leave this first state in place indefinitely.
 
 The server counts an issuance only when the activation and request unambiguously link it to the closed assignment. Conflicting ownership makes the summary incomplete and hides the disputed details. A missing approval record for an otherwise attributable issuance preserves the row with unresolved status. A registration replacement invalidates its name even if the identifiers later match again.
 

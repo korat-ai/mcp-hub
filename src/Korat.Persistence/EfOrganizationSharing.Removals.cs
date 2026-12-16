@@ -11,7 +11,17 @@ public sealed partial class EfOrganizationSharing
 {
     public static string? DisplayLabel(string? label, string identifier) =>
         SafeName(label) is { } text && !Guid.TryParse(text, out _) &&
-            !string.Equals(text, identifier, StringComparison.OrdinalIgnoreCase) ? text : null;
+            !string.Equals(text, identifier.Trim(), StringComparison.OrdinalIgnoreCase) ? text : null;
+
+    // A missing epoch on a legacy record deserializes as zero. Require a
+    // recorded value before returning member labels to the original manager.
+    private static bool HasRecordedAdministrationEpoch(OrganizationRecord row, UserId owner)
+    {
+        var manager = row.Members.SingleOrDefault(m => m.UserId == owner);
+        if (manager is null) return false;
+        using var json = JsonDocument.Parse(manager.MemberJson);
+        return json.RootElement.TryGetProperty(nameof(OrganizationMember.AdministrationEpoch), out _);
+    }
 
     // The existing overview deliberately lists open invitations only. History
     // belongs to the original, still-current manager of this exact binding.
@@ -49,12 +59,10 @@ public sealed partial class EfOrganizationSharing
         var row = await db.Set<OrganizationRecord>().AsNoTracking()
             .Include(o => o.Members.Where(m => accounts.Contains(m.UserId))).AsSingleQuery()
             .SingleOrDefaultAsync(o => o.Id == organizationId && o.DisplayName != null, ct);
-        var manager = row?.Members.SingleOrDefault(m => m.UserId == owner);
-        if (row is null || manager is null) throw new SharingRejected(SharingFailure.Unavailable);
-        using var json = JsonDocument.Parse(manager.MemberJson);
+        if (row is null || !HasRecordedAdministrationEpoch(row, owner))
+            throw new SharingRejected(SharingFailure.Unavailable);
         var directory = EfOrganizationDirectory.Restore(row);
-        if (!json.RootElement.TryGetProperty(nameof(OrganizationMember.AdministrationEpoch), out _) ||
-            !IsManager(binding, directory, caller.Identity, caller.LoginId, clock.GetUtcNow()))
+        if (!IsManager(binding, directory, caller.Identity, caller.LoginId, clock.GetUtcNow()))
             throw new SharingRejected(SharingFailure.Unavailable);
 
         var loginIds = page.Select(i => i.RecipientLoginId).ToArray();

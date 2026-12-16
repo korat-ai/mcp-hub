@@ -133,10 +133,11 @@ function ServicesForAccount({ accountId, accountFetchStatus, refreshAccount }: {
 
   const activeConfirmation = ready && confirmation?.revision === query.dataUpdatedAt ? confirmation.value : undefined;
   const confirmationAction = activeConfirmation?.command.action;
+  const withdrawal = activeConfirmation?.command.action === 'withdraw' ? activeConfirmation.command : undefined;
 
-  function requestConfirmation(value: ServiceConfirmation) {
+  function requestConfirmation(value: ServiceConfirmation, trigger?: HTMLElement) {
     if (!ready || running.current || retry) return;
-    confirmationTrigger.current = document.activeElement as HTMLElement | null;
+    confirmationTrigger.current = trigger ?? (document.activeElement as HTMLElement | null);
     setConfirmation({ value, revision: query.dataUpdatedAt });
   }
 
@@ -268,10 +269,11 @@ function ServicesForAccount({ accountId, accountFetchStatus, refreshAccount }: {
         <ConfirmDialog
           open
           onOpenChange={(open) => { if (!open) setConfirmation(undefined); }}
-          title={formatMessage(t[`${confirmationAction}Title`], { name: activeConfirmation.serviceName })}
-          description={t[`${confirmationAction}Description`]}
+          title={formatMessage(t[`${confirmationAction}Title`], { name: activeConfirmation.serviceName ?? t.unavailableService })}
+          description={withdrawal ? formatMessage(t.withdrawDescription, { id: withdrawal.id }) : t[`${confirmationAction}Description`]}
           confirmLabel={confirmationAction === 'assign' ? t.assignRoles : t[confirmationAction]}
           destructive={confirmationAction === 'reject' || confirmationAction === 'withdraw'}
+          focusTitleOnOpen={Boolean(withdrawal)}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
             if (confirmationTrigger.current?.isConnected) {
@@ -286,9 +288,23 @@ function ServicesForAccount({ accountId, accountFetchStatus, refreshAccount }: {
           }}
         >
           <div className="min-w-0 space-y-2 wrap-anywhere">
-            <p className="text-sm">{activeConfirmation.audience.spaceName} · {t.recipient}</p>
-            {activeConfirmation.audience.name && <p className="text-sm font-medium">{activeConfirmation.audience.name}</p>}
-            <code className="block text-xs text-muted-foreground">{activeConfirmation.audience.accountId}</code>
+            <dl className="space-y-2 text-sm">
+              {withdrawal && (
+                <div>
+                  <dt className="text-muted-foreground">{t.space}</dt>
+                  <dd>{activeConfirmation.audience.spaceName}</dd>
+                </div>
+              )}
+              <div>
+                <dt className={withdrawal ? 'text-muted-foreground' : undefined}>
+                  {withdrawal ? t.recipient : `${activeConfirmation.audience.spaceName} · ${t.recipient}`}
+                </dt>
+                <dd>
+                  {activeConfirmation.audience.name?.trim() && <span className="block font-medium">{activeConfirmation.audience.name.trim()}</span>}
+                  <code className="block text-xs text-muted-foreground">{activeConfirmation.audience.accountId}</code>
+                </dd>
+              </div>
+            </dl>
             {activeConfirmation.version && <ServiceVersionDetails {...activeConfirmation.version} />}
           </div>
         </ConfirmDialog>
