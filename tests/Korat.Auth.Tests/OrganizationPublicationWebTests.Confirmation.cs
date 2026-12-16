@@ -132,7 +132,7 @@ public sealed partial class OrganizationPublicationWebTests
 
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
             await using var db = Database(first);
-            // Exercise both the regular HTTP race and a collision specifically at the approval row.
+            // Exercise the regular HTTP race and two blocked activations while the approval is held.
             await using var blocker = waitAtApproval ? await db.Database.BeginTransactionAsync(timeout.Token) : null;
             if (blocker is not null)
             {
@@ -141,15 +141,24 @@ public sealed partial class OrganizationPublicationWebTests
                     """, timeout.Token);
                 start.Enable(timeout.Token);
             }
-            var left = PostConsentAsync(b, one.Submit("member_activate", null));
-            var right = PostConsentAsync(a, two.Submit("member_activate", null));
-            if (blocker is not null)
+            HttpResponseMessage[] results;
+            try
             {
-                await WaitForActivationLockAsync(db, 2, timeout.Token, left, right);
-                Assert.Equal(2, start.Arrivals);
-                await blocker.CommitAsync(timeout.Token);
+                var left = PostConsentAsync(b, one.Submit("member_activate", null));
+                var right = PostConsentAsync(a, two.Submit("member_activate", null));
+                if (blocker is not null)
+                {
+                    await WaitForActivationLockAsync(db, 2, timeout.Token, left, right);
+                    Assert.Equal(2, start.Arrivals);
+                    await blocker.CommitAsync(timeout.Token);
+                }
+                results = await Task.WhenAll(left, right).WaitAsync(timeout.Token);
             }
-            var results = await Task.WhenAll(left, right).WaitAsync(timeout.Token);
+            finally
+            {
+                // An early response can end the test while its peer is still waiting at the barrier.
+                await timeout.CancelAsync();
+            }
             using var responseA = results[0];
             using var responseB = results[1];
             var winner = Assert.Single(results, r => r.StatusCode == Redirect);
@@ -161,7 +170,7 @@ public sealed partial class OrganizationPublicationWebTests
         });
 
     // Both HTTP requests refresh the same browser session. Wait until both refreshes
-    // finish before taking either activation snapshot, so the contested write is the approval.
+    // finish before either transaction takes its snapshot.
     private sealed class ConfirmationStartBarrier : DbTransactionInterceptor
     {
         private readonly TaskCompletionSource bothReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -178,7 +187,8 @@ public sealed partial class OrganizationPublicationWebTests
             if (deadline.CanBeCanceled && eventData.IsolationLevel == IsolationLevel.Serializable)
             {
                 if (Interlocked.Increment(ref arrivals) == 2) bothReady.TrySetResult();
-                await bothReady.Task.WaitAsync(deadline);
+                using var stop = CancellationTokenSource.CreateLinkedTokenSource(deadline, cancellationToken);
+                await bothReady.Task.WaitAsync(stop.Token);
             }
             return result;
         }
