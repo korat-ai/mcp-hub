@@ -198,7 +198,7 @@ public sealed partial class OrganizationPublicationWebTests
                     Assert.Equal((originalRequest.Status, originalRequest.Version), (persistedRequest.Status, persistedRequest.Version));
             }
             await AssertRestartedRegisteredRecoveryAsync(reader, binding, originalRequest.OrganizationId,
-                schedulerClock, recoveryToken);
+                ownerRevokes, schedulerClock, recoveryToken);
             var personal = await employee.Client.GetFromJsonAsync<SharingOverview>(Sharing);
             Assert.NotNull(personal);
             Assert.Equal(employee.Id, personal.AccountId);
