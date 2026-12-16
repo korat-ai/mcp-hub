@@ -36,8 +36,10 @@ The inboxes and activation form use the same eligibility query only as a hint.
 Confirmation repeats it inside the existing serializable PostgreSQL transaction.
 Retirement revokes the matching grant and authorization, preserves history,
 records the decision and queues cleanup before issuing the replacement.
-Any failure rolls back retirement and issuance together. The in-memory
-mirrors publish only after commit. The consumed original request remains consumed.
+An aborted transaction rolls back retirement and issuance together. The
+in-memory mirrors publish only after commit. Delivery of the callback can fail
+after commit. In that case the original request remains consumed and the
+new approval has already been used.
 
 Two approvals with different scope sets on a still-live publication continue to
 compete for one slot (`otherConfirmed`). The existing expiry, registration-change

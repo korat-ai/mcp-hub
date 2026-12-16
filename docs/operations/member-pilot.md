@@ -119,8 +119,10 @@ colleague's publication. Review the replacement, have the employee request it
 again and have the owner approve that request. Both inboxes should direct
 the employee back to the app. Confirm there and check that the employee
 receives a fresh connection while the colleague keeps the original one.
-A missing withdrawal record must leave the previous connection unusable
-and prevent replacement until the history is verified.
+If a withdrawal record is missing, the withdrawn service stays unavailable.
+While the prior grant still occupies the slot, the withdrawal flag alone
+cannot authorize a replacement. Expiry and registration changes have their
+own retirement rules.
 
 If an older approved request has no original state and S256 proof, withdraw
 it and send a new request from the app.
