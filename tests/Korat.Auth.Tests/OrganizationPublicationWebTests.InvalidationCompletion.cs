@@ -10,6 +10,25 @@ namespace Korat.Auth.Tests;
 public sealed partial class OrganizationPublicationWebTests
 {
     [Fact]
+    public Task InvalidationCompletionPreservesALaterEffectiveRevocationOnAnotherClock() =>
+        WithPendingAssignmentRetirementAsync(async (reader, _, _, claim, ct) =>
+        {
+            await using var db = Database(reader);
+            var databases = reader.Services.GetRequiredService<IDbContextFactory<KoratDbContext>>();
+            var now = await db.Database.SqlQueryRaw<DateTimeOffset>(
+                """SELECT clock_timestamp() AS "Value" """).SingleAsync(ct);
+            var closer = RecoveryPublications(databases, new ReviewClock { Now = now.AddMinutes(2) });
+            Assert.True(await closer.PrepareMemberInvalidationAsync(claim, ct));
+            var worker = RecoveryPublications(databases, new ReviewClock { Now = now.AddMinutes(-2) });
+            Assert.True(await worker.TryCompleteMemberInvalidationAsync(claim, ct));
+            var after = await db.Database.SqlQueryRaw<DateTimeOffset>(
+                """SELECT clock_timestamp() AS "Value" """).SingleAsync(ct);
+            var row = await db.Set<MemberActivation>().SingleAsync(ct);
+            Assert.True(row.RevokedAt > after);
+            Assert.Equal(row.RevokedAt, row.InvalidationCompletedAt);
+        });
+
+    [Fact]
     public Task InvalidationCompletionConcurrentWorkersCommitOneProofForZeroOpenings() =>
         WithPendingAssignmentRetirementAsync(async (reader, service, _, claim, ct) =>
         {

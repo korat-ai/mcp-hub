@@ -12,6 +12,35 @@ namespace Korat.Auth.Tests;
 public sealed partial class OrganizationPublicationWebTests
 {
     [Theory]
+    [InlineData(-5)]
+    [InlineData(5)]
+    public Task InvalidationCompletionUsesDatabaseTimeEvenWhenTheWorkerClockDiffers(int minutes) =>
+        WithApprovedOpeningAsync(async opening =>
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(40));
+            var ct = timeout.Token;
+            await opening.Withdraw();
+            var claim = Assert.IsType<MemberInvalidationProgress>(
+                await new MemberInvalidationQueue(opening.Databases).ClaimAsync(TimeSpan.FromMinutes(1), ct));
+            await using var db = await opening.Databases.CreateDbContextAsync(ct);
+            Task<DateTimeOffset> DatabaseNowAsync() => db.Database.SqlQueryRaw<DateTimeOffset>(
+                """SELECT clock_timestamp() AS "Value" """).SingleAsync(ct);
+            var before = await DatabaseNowAsync();
+            var worker = RecoveryPublications(opening.Databases, new ReviewClock { Now = before.AddMinutes(minutes) });
+            Assert.True(await worker.TryCompleteMemberInvalidationAsync(claim, ct));
+            var after = await DatabaseNowAsync();
+            var row = await db.Set<MemberActivation>().SingleAsync(ct);
+            Assert.NotNull(row.RevokedAt);
+            Assert.NotNull(row.InvalidationCompletedAt);
+            var completed = row.InvalidationCompletedAt.Value;
+            var floor = row.RevokedAt.Value;
+            Assert.InRange(completed, before < floor ? floor : before, after < floor ? floor : after);
+            Assert.False(await worker.TryCompleteMemberInvalidationAsync(claim, ct));
+            await db.Entry(row).ReloadAsync(ct);
+            Assert.Equal(completed, row.InvalidationCompletedAt);
+        });
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public Task InvalidationCompletionCannotInferZeroAfterUpgradeOrFromAnUnmatchedSession(bool upgrade) =>

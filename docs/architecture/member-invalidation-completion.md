@@ -72,7 +72,10 @@ registry and a timeout each provide insufficient evidence on their own.
 ## Commit and retries
 
 After the full read, conditionally set `InvalidationCompletedAt` on that
-retired version once, at or after revocation. Stage
+retired version once. Use the database clock at the update, floored at
+the effective revocation time. A worker with a fast or slow clock cannot
+move this timestamp. Events recorded on separate clocks can still appear
+out of order. Use the committed evidence to determine what has finished. Stage
 `organization.member_invalidation_completed` for the original activation
 under the system actor `member-recovery`. The [queue](../../apps/Korat.Cloud/Mcp/Space/MemberInvalidationQueue.cs)
 locks the organization schedule and work item in that order. Check the
@@ -99,7 +102,9 @@ expired lease, audit failure at commit, two services, old approvals,
 conflicting sessions, HTTP and local evidence, and first and last children
 across a 64-row boundary. They also hold back the response, receiver,
 registration or transfer independently and inject application and database
-deadlines.
+deadlines. The clock tests bracket the update with database observations
+while the decision worker runs five minutes ahead or behind. A separate
+case preserves a later effective revocation recorded by a different worker.
 
 The owner history screen, durable explanations for pending work, a full
 two-server pilot, real client acceptance and large-history throughput

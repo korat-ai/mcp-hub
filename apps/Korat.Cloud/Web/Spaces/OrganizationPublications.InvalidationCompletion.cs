@@ -52,15 +52,16 @@ internal sealed partial class OrganizationPublications
                 return false;
             }
 
-            // Do the full read before taking any audit or scheduling locks.
-            var observed = clock.GetUtcNow();
-            var completed = observed < revoked ? revoked : observed;
-            if (await db.Set<MemberActivation>()
-                .Where(a => a.Id == candidate.Id && a.Version == candidate.Version &&
-                    a.GrantId == candidate.GrantId && a.RequestId == candidate.RequestId &&
-                    a.RevokedAt == revoked && a.InvalidationCompletedAt == null)
-                .ExecuteUpdateAsync(set => set.SetProperty(a => a.InvalidationCompletedAt, completed), ct) != 1)
-                return false;
+            // Date the decision on the database clock after the full read.
+            // The claiming node can run ahead of or behind other writers.
+            // Preserve a later effective revocation from an earlier transaction.
+            if (await db.Database.ExecuteSqlAsync($"""
+                UPDATE "MemberActivations"
+                SET "InvalidationCompletedAt" = GREATEST("RevokedAt", clock_timestamp())
+                WHERE "Id" = {candidate.Id} AND "Version" = {candidate.Version}
+                    AND "GrantId" = {candidate.GrantId} AND "RequestId" = {candidate.RequestId}
+                    AND "RevokedAt" = {revoked} AND "InvalidationCompletedAt" IS NULL
+                """, ct) != 1) return false;
             mirror = await chain.StageAsync(db, new AuditEvent(
                 Action: AuditActions.MemberInvalidationCompleted, TargetType: "member_activation",
                 TargetId: candidate.Id.ToString("N"), SpaceId: candidate.SpaceId,
