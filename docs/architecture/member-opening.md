@@ -101,9 +101,9 @@ The [restart tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests
 use PostgreSQL, new workers and simulated peers. They cover a lost
 checkpoint after the insert, an admitted neighbor, late arrival, a new
 approval, an independent owner, a bad stamp and a blocked peer. Neither
-a sealed receipt nor a matching handle proves remote shutdown. The worker
-never marks the withdrawal complete. It stays out of deployed composition
-until remote closure or expiry is demonstrated.
+a sealed receipt nor a matching handle proves remote shutdown. An opt-in
+[completion check](member-invalidation-completion.md) revisits the
+whole approval after the cleanup pass.
 
 ### Evidence for an individual attempt
 
@@ -122,7 +122,7 @@ conflict out of that join could make an existing session look absent.
   Its address, lifecycle and receipt agree. A closed or failed session can
   have a sealed receipt and still have output in flight.
 - **Unknown.** History is absent, conflicting or incomplete. Keep it pending.
-  A read-only scan cannot establish a blocked attempt. A transaction failure
+  A read-only scan cannot create missing evidence. A transaction failure
   must not yield evidence for any item on that page.
 
 Both unresolved outcomes count towards uncertainty. A sealed receipt

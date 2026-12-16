@@ -61,14 +61,14 @@ even if every count times out. The worker reports [one observation per saved
 grant scan](../operations/telemetry.md). Cancellation by the caller or a lost
 claim cannot publish an observation for the abandoned page.
 
-## What remains before showing completion
+## From counts to completion
 
-Keep the withdrawal pending. A summary is an observation in one snapshot.
+A summary is an observation in one snapshot.
 It cannot establish the end of [remote replies](member-transfer-history.md)
-or local transport work. The [completion decision](https://github.com/korat-ai/mcp-hub/issues/21#issuecomment-7764887755)
-must verify retirement of the original grant, then corroborate all pages and every
-outstanding obligation. Preserve uncertainty across restarts and recheck the
-claim in the transaction recording the single outcome. Repeated observations
+or local transport work. The [completion decision](member-invalidation-completion.md)
+verifies retirement of the original grant, then checks all pages and every
+outstanding obligation. It rechecks the claim in the transaction recording
+the single outcome. Repeated observations
 and a completed pass cannot substitute for this decision. Large-organization
 throughput and the cost of repeated full-grant scans remain unmeasured.
 

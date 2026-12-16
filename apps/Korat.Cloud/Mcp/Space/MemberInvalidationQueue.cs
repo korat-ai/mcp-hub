@@ -48,6 +48,34 @@ internal sealed class MemberInvalidationQueue(IDbContextFactory<KoratDbContext> 
             """, ct);
     }
 
+    internal static IQueryable<MemberInvalidationProgress> Owned(KoratDbContext db, MemberInvalidationProgress item) =>
+        db.Set<MemberInvalidationProgress>().FromSql($"""
+            SELECT * FROM "MemberInvalidationProgress"
+            WHERE "OrganizationId" = {item.OrganizationId} AND "ActivationId" = {item.ActivationId}
+              AND "ClaimId" = {item.ClaimId} AND "DueAt" > clock_timestamp()
+            """);
+
+    // The caller must roll back the entire decision if the lease changed.
+    // Check database time again after waiting for both checkpoint locks.
+    internal static async Task<bool> FinishClaimAsync(KoratDbContext db, MemberInvalidationProgress item,
+        CancellationToken ct)
+    {
+        await LockCheckpointAsync(db, item, ct);
+        var removed = await db.Database.ExecuteSqlAsync($"""
+            DELETE FROM "MemberInvalidationProgress"
+            WHERE "OrganizationId" = {item.OrganizationId} AND "ActivationId" = {item.ActivationId}
+              AND "ClaimId" = {item.ClaimId} AND "DueAt" > clock_timestamp()
+            """, ct);
+        if (removed != 1) return false;
+        var empty = await db.Database.ExecuteSqlAsync($"""
+            DELETE FROM "MemberInvalidationSchedules"
+            WHERE "OrganizationId" = {item.OrganizationId} AND NOT EXISTS (
+                SELECT 1 FROM "MemberInvalidationProgress" WHERE "OrganizationId" = {item.OrganizationId})
+            """, ct);
+        if (empty == 0) await RescheduleAsync(db, item.OrganizationId, ct);
+        return true;
+    }
+
     // Retirement happens once. All writers run after the enqueue trigger
     // has locked the schedule. A worker that retired this approval may keep
     // its lease. A competing writer must fence any page started earlier.

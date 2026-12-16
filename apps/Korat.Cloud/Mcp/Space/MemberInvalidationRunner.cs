@@ -3,8 +3,8 @@ using Korat.Persistence;
 
 namespace Korat.Cloud.Mcp.Space;
 
-// One invocation claims one activation and attempts at most one bounded
-// page. The opt-in recovery worker must leave uncertain work pending.
+// One invocation claims one activation and attempts one bounded cleanup
+// page. Only a separate full-history check can commit a completed withdrawal.
 internal sealed class MemberInvalidationRunner(MemberInvalidationQueue queue, MemberSessionInvalidation invalidation,
     OrganizationPublications publications)
 {
@@ -12,9 +12,14 @@ internal sealed class MemberInvalidationRunner(MemberInvalidationQueue queue, Me
     internal TimeSpan PageTimeout { get; init; } = TimeSpan.FromSeconds(10);
     internal TimeSpan ClaimLifetime { get; init; } = TimeSpan.FromSeconds(30);
     internal TimeSpan RetryDelay { get; init; } = TimeSpan.FromMinutes(1);
+    internal bool CompletionEnabled { get; init; }
+    internal TimeSpan CompletionTimeout { get; init; } = TimeSpan.FromSeconds(3);
 
     internal sealed record Turn(Guid OrganizationId, Guid ActivationId,
-        MemberSessionInvalidation.Page Page, bool PassEnded, bool Saved);
+        MemberSessionInvalidation.Page Page, bool PassEnded, bool Saved)
+    {
+        internal bool Completed { get; init; }
+    }
 
     internal async Task<Turn?> RunOnceAsync(CancellationToken ct = default)
     {
@@ -23,6 +28,8 @@ internal sealed class MemberInvalidationRunner(MemberInvalidationQueue queue, Me
         ArgumentOutOfRangeException.ThrowIfLessThan(PageTimeout, TimeSpan.FromMilliseconds(1));
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(ClaimLifetime, PageTimeout);
         ArgumentOutOfRangeException.ThrowIfLessThan(RetryDelay, TimeSpan.FromMilliseconds(1));
+        if (CompletionEnabled)
+            ArgumentOutOfRangeException.ThrowIfLessThan(CompletionTimeout, TimeSpan.FromMilliseconds(1));
 
         var item = await queue.ClaimAsync(ClaimLifetime, ct);
         if (item is null) return null;
@@ -40,6 +47,21 @@ internal sealed class MemberInvalidationRunner(MemberInvalidationQueue queue, Me
         var end = item.RegistryDone && item.BackendDone;
         if (end)
         {
+            if (CompletionEnabled)
+            {
+                using var decision = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                decision.CancelAfter(CompletionTimeout);
+                try
+                {
+                    if (await publications.TryCompleteMemberInvalidationAsync(item, decision.Token))
+                        return new(item.OrganizationId, item.ActivationId, page, true, true) { Completed = true };
+                }
+                catch (OperationCanceledException) when (decision.IsCancellationRequested && !ct.IsCancellationRequested)
+                {
+                    // The decision has its own budget. Preserve the cleanup
+                    // cursors even if the history is too large to verify.
+                }
+            }
             // A pass can include uncertain operations. Keep retrying even
             // after an empty pass to discover inserts behind either cursor.
             item.RegistryDone = item.BackendDone = false;

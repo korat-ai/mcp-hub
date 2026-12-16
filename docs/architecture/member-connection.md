@@ -883,13 +883,12 @@ exercise competing schedules. [Restart checks](../../tests/Korat.Auth.Tests/Orga
 recreate workers around saved pages. [Competing workers](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ServiceWorkers.cs)
 check expiry after each row lock and a new approval of the same service.
 Neither a locally terminal row nor
-successful conditional teardown proves remote disposal. The runner never
-writes `InvalidationCompletedAt`. A future completion transaction must
-remove the associated progress, update or retire the organization schedule
-and preserve the historical activation. The current completion constraint
-requires a revoked activation, including for work scheduled earlier by
-assignment closure. Otherwise the runner would keep
-retrying a target that is already complete.
+successful conditional teardown proves remote disposal. The optional
+[completion transaction](member-invalidation-completion.md) rechecks the
+whole retired activation in a new snapshot. It records the first verified
+completion time and audit event, removes the work item and updates or
+retires the organization schedule. When completion is off or any outcome
+remains uncertain, the worker continues retrying.
 
 ### Resume pending work after a restart
 

@@ -101,6 +101,7 @@ dotnet test tests/Korat.Auth.Tests/Korat.Auth.Tests.csproj \
 
 The [queued reply check](member-delivery.md#receiving-a-queued-employee-frame)
 also observes owner removal on an existing connection. Recovery reads
-[inter-node attempts](member-transfer-history.md) separately. End-to-end
-client behavior and one durable completion decision for all withdrawal
-obligations remain open.
+[inter-node attempts](member-transfer-history.md) separately. The
+[completion decision](member-invalidation-completion.md) requires both
+registration closure and all related outcomes. Real client acceptance
+remains open.

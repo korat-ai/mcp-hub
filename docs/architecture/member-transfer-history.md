@@ -5,8 +5,8 @@ Marina removes Anna from the Space, then the first server restarts. An empty
 queue on the replacement tells Marina nothing about the previous attempt.
 
 This part of [employee withdrawal](https://github.com/korat-ai/mcp-hub/issues/85)
-records what each server observed. The [overall job](https://github.com/korat-ai/mcp-hub/issues/21)
-still needs independent evidence for every connection and a final decision.
+records what each server observed. The [overall decision](member-invalidation-completion.md)
+requires separate evidence for each connection.
 
 ## One attempt per remote data frame
 

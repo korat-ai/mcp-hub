@@ -36,6 +36,7 @@ internal sealed partial class MemberOpeningRecovery(IDbContextFactory<KoratDbCon
         Guid ActivationVersion, MemberBackendIntent? Backend)
     {
         internal Admission Evidence { get; init; } = Admission.Unknown;
+        internal bool SealedTerminal { get; init; }
         // Independent of admission and any outstanding gateway or consumer writes.
         internal PublisherStop? LocalStop { get; init; }
         internal HttpStop? LocalHttpStop { get; init; }
@@ -120,7 +121,8 @@ internal sealed partial class MemberOpeningRecovery(IDbContextFactory<KoratDbCon
             return pin.Stamp == h.Stamp ? new(h.Handle, pin, client.Consumer, h.ActivationVersion, b) : null;
         }
 
-        internal async Task ReadTransfersAsync(KoratDbContext db, List<Item> items, bool seal, CancellationToken ct)
+        internal async Task ReadTransfersAsync(KoratDbContext db, List<Item> items, bool seal,
+            bool requireAdmission, CancellationToken ct)
         {
             if (items.Count == 0) return;
             var absent = await db.Database.SqlQueryRaw<bool>("""
@@ -155,6 +157,8 @@ internal sealed partial class MemberOpeningRecovery(IDbContextFactory<KoratDbCon
                         AND b."Transport" = {transport} AND b."PublisherNodeId" = {publisherNode}
                         AND b."ExecutionBinding" = {request.ExecutionBinding}
                         AND b."DefinitionDigest" = {request.DefinitionDigest}
+                        AND (NOT {requireAdmission} OR EXISTS (
+                            SELECT 1 FROM "Sessions" admitted WHERE admitted."Id" = b."SessionId"))
                         AND (a."ClaimedAt" IS NULL OR
                             (isfinite(a."ClaimedAt") AND a."ClaimedAt" >= a."ReservedAt"))
                         AND (a."FinishedAt" IS NULL OR
@@ -196,6 +200,7 @@ internal sealed partial class MemberOpeningRecovery(IDbContextFactory<KoratDbCon
                              {
                                  e.SessionId,
                                  ExactConfirmed = e.ConfirmedAt != null && e.ConfirmedAt >= e.ReservedAt &&
+                                     e.ReservedAt > DateTimeOffset.MinValue && e.ConfirmedAt < DateTimeOffset.MaxValue &&
                                      e.ExecutionId != Guid.Empty && e.ConnectionId == ConnectionId.AggregatorPrefix + h.Handle &&
                                      e.Handle == h.Handle && e.OrganizationId == request.OrganizationId &&
                                      e.AccountId == activation.AccountId && e.ConsumerId == h.ConsumerId &&
@@ -286,6 +291,19 @@ internal sealed partial class MemberOpeningRecovery(IDbContextFactory<KoratDbCon
         var target = await ReadTargetAsync(db, organizationId, activationId, grantId, ct);
         if (target is null) return null;
 
+        var page = await ReadPageAsync(db, target, organizationId, activationId, grantId, after, limit,
+            seal ? ReadMode.Seal : ReadMode.Inspect, null, ct);
+        await tx.CommitAsync(ct);
+        return page;
+    }
+
+    private enum ReadMode { Inspect, Seal, VerifyCompletion }
+
+    private static async Task<Page?> ReadPageAsync(KoratDbContext db, OriginalTarget target,
+        Guid organizationId, Guid activationId, string grantId, Position? after, int limit, ReadMode mode,
+        Item? previousParent, CancellationToken ct)
+    {
+        var seal = mode == ReadMode.Seal;
         // Seek both indexes in database order. The previous handle can still
         // have children. If it has none left, suppress its synthetic null row.
         var handles = after == null ? db.Set<MemberHandleIntent>().AsQueryable() :
@@ -308,6 +326,7 @@ internal sealed partial class MemberOpeningRecovery(IDbContextFactory<KoratDbCon
             .AsNoTracking().Take(limit + 1).ToArrayAsync(ct);
 
         var items = new List<Item>(limit);
+        List<Item>? continued = null;
         foreach (var row in rows.Take(limit))
         {
             if (target.Verify(row.Handle, row.Backend) is not { } verified)
@@ -319,7 +338,18 @@ internal sealed partial class MemberOpeningRecovery(IDbContextFactory<KoratDbCon
                     items.Add(parent with { DisputedSessionId = disputed.SessionId });
                 continue;
             }
-            items.Add(verified);
+            // Only the final, single-snapshot reader can reuse parent counts
+            // across pages. Do not carry any child evidence over this boundary.
+            if (mode == ReadMode.VerifyCompletion && previousParent?.Handle == verified.Handle)
+            {
+                continued ??= [];
+                continued.Add(verified with
+                {
+                    ResponseWrites = previousParent.ResponseWrites, Registration = previousParent.Registration,
+                    Receiver = previousParent.Receiver, Transfers = previousParent.Transfers
+                });
+            }
+            else items.Add(verified);
         }
         var next = rows.Length > limit
             ? new Position(organizationId, activationId, grantId, rows[limit - 1].Handle.Handle,
@@ -328,9 +358,9 @@ internal sealed partial class MemberOpeningRecovery(IDbContextFactory<KoratDbCon
         await ReadResponsesAsync(db, items, ct);
         await ReadRegistrationsAsync(db, items, seal, ct);
         await ReadReceiversAsync(db, items, seal, ct);
-        await target.ReadTransfersAsync(db, items, seal, ct);
-        var sealedCount = seal ? await SealUnopenedAsync(db, target, items, ct) : 0;
-        await tx.CommitAsync(ct);
+        await target.ReadTransfersAsync(db, items, seal, mode == ReadMode.VerifyCompletion, ct);
+        if (continued != null) items.InsertRange(0, continued);
+        var sealedCount = mode == ReadMode.Inspect ? 0 : await ReadAdmissionsAsync(db, target, items, seal, ct);
         return new(items, next) { Skipped = Math.Min(rows.Length, limit) - items.Count, Sealed = sealedCount };
     }
 
@@ -450,18 +480,19 @@ internal sealed partial class MemberOpeningRecovery(IDbContextFactory<KoratDbCon
     // Only verified children from this repeatable-read snapshot are eligible.
     // Admission commits a receipt and session together. Never update a receipt
     // it won, or turn an active row terminal ahead of transport cleanup.
-    private static async Task<int> SealUnopenedAsync(KoratDbContext db, OriginalTarget target,
-        List<Item> items, CancellationToken ct)
+    private static async Task<int> ReadAdmissionsAsync(KoratDbContext db, OriginalTarget target,
+        List<Item> items, bool seal, CancellationToken ct)
     {
         var ids = items.Where(i => i.Backend != null).Select(i => i.Backend!.SessionId).ToArray();
         if (ids.Length == 0) return 0;
-        await db.Database.ExecuteSqlAsync($"""
-            INSERT INTO "MemberSessionReceipts" ("SessionId", "Sealed")
-            SELECT b."SessionId", TRUE FROM "MemberBackendIntents" b
-            WHERE b."SessionId" = ANY ({ids})
-              AND NOT EXISTS (SELECT 1 FROM "Sessions" s WHERE s."Id" = b."SessionId")
-            ON CONFLICT ("SessionId") DO NOTHING
-            """, ct);
+        if (seal)
+            await db.Database.ExecuteSqlAsync($"""
+                INSERT INTO "MemberSessionReceipts" ("SessionId", "Sealed")
+                SELECT b."SessionId", TRUE FROM "MemberBackendIntents" b
+                WHERE b."SessionId" = ANY ({ids})
+                  AND NOT EXISTS (SELECT 1 FROM "Sessions" s WHERE s."Id" = b."SessionId")
+                ON CONFLICT ("SessionId") DO NOTHING
+                """, ct);
 
         // Join by ID alone. Filtering by the expected address in the join
         // would make a conflicting session look like a blocked late open.
@@ -506,7 +537,9 @@ internal sealed partial class MemberOpeningRecovery(IDbContextFactory<KoratDbCon
                     stop.ActivationId != item.Pin.ActivationId || stop.ActivationVersion != item.ActivationVersion ||
                     stop.ExecutionBinding != backend.ExecutionBinding || stop.DefinitionDigest != backend.DefinitionDigest ||
                     stop.PublisherNodeId != backend.PublisherNodeId ||
-                    stop.Epoch == Guid.Empty || stop.LeaseId == Guid.Empty)
+                    stop.Epoch == Guid.Empty || stop.LeaseId == Guid.Empty ||
+                    stop.ReservedAt == DateTimeOffset.MinValue || stop.ConfirmedAt == DateTimeOffset.MaxValue ||
+                    stop.ConfirmedAt < stop.ReservedAt)
                     evidence = Admission.Unknown;
                 else
                     local = stop.ConfirmedAt is null ? PublisherStop.Pending : PublisherStop.Confirmed;
@@ -524,7 +557,12 @@ internal sealed partial class MemberOpeningRecovery(IDbContextFactory<KoratDbCon
                         httpStop = HttpStop.Confirmed;
                 }
             }
-            items[i] = item with { Evidence = evidence, LocalStop = local, LocalHttpStop = httpStop };
+            items[i] = item with
+            {
+                Evidence = evidence, LocalStop = local, LocalHttpStop = httpStop,
+                SealedTerminal = entry.Sealed && evidence == Admission.RequiresTransport &&
+                    entry.Session?.EndedAt is { } end && end != DateTimeOffset.MinValue && end != DateTimeOffset.MaxValue
+            };
         }
         return history.Values.Count(x => x.Sealed);
     }

@@ -2,6 +2,7 @@ using System.Diagnostics.Metrics;
 using Korat.Cloud.Gateways;
 using Korat.Cloud.Mcp.Space;
 using Korat.Cloud.Observability;
+using Korat.Cloud.Web.Spaces;
 using Korat.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -44,7 +45,11 @@ internal sealed class MemberInvalidationService(IServiceScopeFactory scopes, Tim
             sp.GetRequiredService<IDbContextFactory<KoratDbContext>>(),
             sp.GetRequiredService<IClusterClient>(),
             sp.GetRequiredService<SessionTerminator>()));
-        services.TryAddScoped<MemberInvalidationRunner>();
+        var completion = configuration.GetValue<bool>("Organizations:MemberCompletionEnabled");
+        services.TryAddScoped(sp => new MemberInvalidationRunner(
+            sp.GetRequiredService<MemberInvalidationQueue>(),
+            sp.GetRequiredService<MemberSessionInvalidation>(),
+            sp.GetRequiredService<OrganizationPublications>()) { CompletionEnabled = completion });
         services.AddHostedService<MemberInvalidationService>();
     }
 
@@ -106,7 +111,8 @@ internal sealed class MemberInvalidationService(IServiceScopeFactory scopes, Tim
                         MemberOpeningRecovery.OpeningHistory.AwaitingRetirement => "awaiting_retirement",
                         _ => "unknown"
                     });
-                Record(turn.Page.Openings is MemberOpeningRecovery.OpeningHistory.Unknown or
+                Record(turn.Completed ? "completed" :
+                    turn.Page.Openings is MemberOpeningRecovery.OpeningHistory.Unknown or
                         MemberOpeningRecovery.OpeningHistory.AwaitingRetirement ||
                     turn.Page.PendingTransfers > 0 || turn.Page.UnknownTransfers > 0 ||
                     turn.Page.Unknown > 0 || turn.Page.PendingResponses > 0 || turn.Page.UnknownRegistrations > 0 ||

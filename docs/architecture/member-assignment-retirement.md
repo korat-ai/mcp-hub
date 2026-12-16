@@ -59,8 +59,9 @@ both positions, upper bounds, phase and completion flags on that row.
 This change requires no schema migration. The restart guarantee applies to
 transitions performed by updated writers. Existing retired approvals can
 retain an older cursor, including during a mixed-version upgrade. Cleanup
-revisits earlier entries on subsequent passes. A future completion decision
-must independently check the entire history for the retired version,
+revisits earlier entries on subsequent passes. The opt-in
+[completion decision](member-invalidation-completion.md) independently
+checks the entire history for the retired version,
 including work before any saved cursor.
 
 ## Verification on synthetic data
@@ -89,7 +90,8 @@ dotnet test tests/Korat.Auth.Tests/Korat.Auth.Tests.csproj \
   owner action. The fixture checks the absence of a partial owner change
   before retrying.
 
-Keep `InvalidationCompletedAt` unset. Even a verified [zero openings](member-opening-history.md)
-does not resolve unknown sends, remote work or an unmatched session.
+Retirement alone leaves `InvalidationCompletedAt` unset. The separate
+decision verifies [opening history](member-opening-history.md) and all
+individual obligations for this approval.
 The two-server product flow, release restoration and client acceptance
 remain separate checks.

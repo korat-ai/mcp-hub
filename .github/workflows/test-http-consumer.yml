@@ -43,6 +43,8 @@ on:
       - 'apps/Korat.Cloud/Web/Mcp/Space/**'
       - 'apps/Korat.Cloud/Web/Spaces/OrganizationPublications.AssignmentRetirement.cs'
       - 'apps/Korat.Cloud/Web/Spaces/OrganizationPublications.Expiry.cs'
+      - 'apps/Korat.Cloud/Web/Spaces/OrganizationPublications.InvalidationCompletion.cs'
+      - 'apps/Korat.Cloud/Security/Audit/AuditActions.cs'
       - 'apps/Korat.Cloud/Web/Spaces/OrganizationPublications.Opening.cs'
       - 'apps/Korat.Cloud/Web/Spaces/OrganizationPublications.ReceiverFrame.cs'
       - 'apps/Korat.Cloud/Web/Spaces/OrganizationPublications.Response.cs'

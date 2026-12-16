@@ -99,7 +99,8 @@ internal sealed partial class MemberOpeningRecovery
                         b."PublisherNodeId" <> {publisherNode} OR b."Transport" <> {transport}
                         OR b."ExecutionBinding" <> {request.ExecutionBinding}
                         OR b."DefinitionDigest" <> {request.DefinitionDigest} OR b."CreatedAt" < h."CreatedAt"
-                        OR NOT isfinite(b."CreatedAt")
+                        OR NOT isfinite(b."CreatedAt") OR b."CreatedAt" >= {activation.PathExpiresAt}
+                        OR b."CreatedAt" >= {activation.ExpiresAt}
                         OR (s."Id" IS NOT NULL AND s."GrantId" IS DISTINCT FROM h."GrantId"))
                 ) AS "Value"
                 """).SingleAsync(ct);

@@ -29,11 +29,7 @@ internal sealed partial class OrganizationPublications
                 // and publication must corroborate the permanent closure.
                 // A different retirement path may have already won. Leave its
                 // cleanup positions intact, including on a resumed page.
-                var owned = db.Set<MemberInvalidationProgress>().FromSql($"""
-                    SELECT * FROM "MemberInvalidationProgress"
-                    WHERE "OrganizationId" = {item.OrganizationId} AND "ActivationId" = {item.ActivationId}
-                      AND "ClaimId" = {item.ClaimId} AND "DueAt" > clock_timestamp()
-                    """);
+                var owned = MemberInvalidationQueue.Owned(db, item);
                 var closed = db.ClosedRecipientActivations().Where(id => id == item.ActivationId);
                 var candidate = await (from work in owned
                                        join a in db.Set<MemberActivation>() on work.ActivationId equals a.Id

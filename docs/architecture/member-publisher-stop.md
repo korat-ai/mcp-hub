@@ -134,5 +134,5 @@ keeps retrying. A local stop cannot recall bytes already handed off, prove
 the [gateway inbox](../../apps/Korat.Cloud/Gateways/MemberPublisherInbox.cs)
 and final consumer writer have drained, or establish HTTP shutdown. Complete
 recovery still requires evidence for every original receiver and attempt.
-This change leaves `InvalidationCompletedAt`, OAuth and public enablement
-untouched.
+The [full decision](member-invalidation-completion.md) leaves an admitted
+local session pending when the installation record is absent.

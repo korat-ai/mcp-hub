@@ -68,9 +68,16 @@ tag is `korat.outcome`.
 | --- | --- |
 | `idle` | The worker found no claimable work. Another worker might hold a lease. |
 | `checkpointed` | A page was saved with no unknown operations reported for that page. |
+| `completed` | The optional [full decision](../architecture/member-invalidation-completion.md) committed for one original approval. |
 | `uncertain` | A page was saved with one or more unresolved operations. |
 | `lost_claim` | The checkpoint was refused. Another worker may now own the task. |
 | `failed` | The turn ended with an error or exceeded its cancellation budget. |
+
+The final decision reads a new snapshot. Its `completed` outcome takes
+precedence when a missing confirmation has arrived since the last page.
+All other page counters describe only that page. A clean tail can be
+`checkpointed` while an earlier item still requires attention. The saved
+completion time and audit event are the durable result for that approval.
 
 During [opening recovery](../architecture/member-opening.md#evidence-for-an-individual-attempt),
 a previously admitted session still needs transport confirmation, even
