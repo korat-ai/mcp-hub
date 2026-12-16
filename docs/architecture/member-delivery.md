@@ -94,9 +94,10 @@ dotnet test tests/Korat.Auth.Tests/Korat.Auth.Tests.csproj \
   --filter 'FullyQualifiedName~Korat.Auth.Tests.NatsRecipientIntegrationTests.'
 ```
 
-The local handle cannot establish which activation owns a shared index entry
-or survive a process crash. A broker acceptance or callback return cannot
-attest to the final client write.
+The [original receiver](member-receiver-stop.md) now has a durable plan and
+can report its own local cleanup across recovery passes. Its local route
+cannot establish ownership of a shared index entry. A broker acceptance or
+callback return cannot attest to the final client write.
 
 ## Final HTTP response
 

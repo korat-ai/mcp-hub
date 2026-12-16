@@ -278,8 +278,7 @@ public sealed partial class SpaceMcpAggregatorGrain(
         if (_tornDown) throw new InvalidOperationException("Session has ended.");
         var handle = this.GetPrimaryKeyString();
         _syntheticConn = SpaceMcpConsumerIdentity.SyntheticConnectionId(handle);
-        if (ctx.Member is { } member)
-            await ReserveMemberHandleAsync(member, handle, ct);
+        var receiver = ctx.Member is { } member ? await ReserveMemberHandleAsync(member, handle, ct) : null;
 
         // Index the session for revocation before installing a delivery leg or opening a
         // backend. A failed member initialization invalidates the activation and requires
@@ -290,7 +289,16 @@ public sealed partial class SpaceMcpAggregatorGrain(
             await RegisterMemberConsumerAsync(pin, () => registry.RegisterAsync(handle),
                 () => registry.UnregisterAsync(handle), ct);
             ct.ThrowIfCancellationRequested();
-            if (_tornDown || _memberInvalidated || Member != pin)
+            if (_tornDown || _memberInvalidated || Member != pin || receiver is null)
+                throw new InvalidOperationException("Session has ended.");
+
+            await StartMemberReceiverAsync(receiver, ct);
+            // Only the original routing entry can confirm a successful drain.
+            // A start interrupted before registration remains unresolved.
+            ct.ThrowIfCancellationRequested();
+            var target = await ResolveMemberTargetAsync(pin.ServerId, ct);
+            ct.ThrowIfCancellationRequested();
+            if (_tornDown || _memberInvalidated || Member != pin || target is null)
                 throw new InvalidOperationException("Session has ended.");
         }
         else
@@ -305,7 +313,7 @@ public sealed partial class SpaceMcpAggregatorGrain(
         // Both kinds of Space session use the same synthetic address namespace. Capture the
         // exact, initially empty receiver before subscribe can yield to teardown or replacement.
         var delivery = _delivery = routingTable.BeginSpaceStreamRegistration(_syntheticConn,
-            new CallbackServerStreamWriter(grainFactory, handle, logger), ct);
+            new CallbackServerStreamWriter(grainFactory, handle, logger), ct, receiver?.ConfirmAsync);
         await delivery.Registered;
         ct.ThrowIfCancellationRequested();
         // Registered also succeeds for a superseded, disposed subscription. Policy can yield again.

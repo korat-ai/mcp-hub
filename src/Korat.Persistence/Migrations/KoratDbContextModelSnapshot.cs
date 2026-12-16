@@ -1165,6 +1165,35 @@ namespace Korat.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Korat.Persistence.MemberReceiverStop", b =>
+                {
+                    b.Property<string>("Handle")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<DateTimeOffset?>("BlockedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("DrainedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("ReceiverId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("StartedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Handle");
+
+                    b.HasIndex("ReceiverId")
+                        .IsUnique();
+
+                    b.ToTable("MemberReceiverStops", null, t =>
+                        {
+                            t.HasCheckConstraint("MemberReceiverStopState", "\"ReceiverId\" <> '00000000-0000-0000-0000-000000000000'\nAND (\"StartedAt\" IS NULL OR isfinite(\"StartedAt\"))\nAND (\"BlockedAt\" IS NULL OR (isfinite(\"BlockedAt\") AND \"StartedAt\" IS NULL))\nAND (\"DrainedAt\" IS NULL OR (isfinite(\"DrainedAt\") AND \"StartedAt\" IS NOT NULL AND \"DrainedAt\" >= \"StartedAt\"))");
+                        });
+                });
+
             modelBuilder.Entity("Korat.Persistence.MemberResponseCoverage", b =>
                 {
                     b.Property<string>("Handle")
@@ -2391,6 +2420,15 @@ namespace Korat.Persistence.Migrations
                     b.HasOne("Korat.Persistence.MemberSessionReceipt", null)
                         .WithOne()
                         .HasForeignKey("Korat.Persistence.MemberPublisherStop", "SessionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Korat.Persistence.MemberReceiverStop", b =>
+                {
+                    b.HasOne("Korat.Persistence.MemberHandleIntent", null)
+                        .WithOne()
+                        .HasForeignKey("Korat.Persistence.MemberReceiverStop", "Handle")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });

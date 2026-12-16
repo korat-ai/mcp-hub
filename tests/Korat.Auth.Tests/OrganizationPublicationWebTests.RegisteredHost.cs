@@ -35,7 +35,7 @@ public sealed partial class OrganizationPublicationWebTests
     // registered client, database and coverage setting. Only two enable employee entry.
     private static Task WithRegisteredEntryAsync(Func<WebApplication, WebApplication, WebApplication, ReviewClock, Task> run,
         bool dcr = true, IClusterClient? readerCluster = null, bool memberHttpCoverage = false,
-        IInterceptor? readerObserver = null) =>
+        IInterceptor? readerObserver = null, Action<WebApplication>? beforeReaderEntry = null) =>
         WithFreshDatabaseAsync(async connection =>
         {
             using var rsa = RSA.Create(2048);
@@ -44,7 +44,7 @@ public sealed partial class OrganizationPublicationWebTests
             var keys = new EphemeralDataProtectionProvider();
 
             async Task<WebApplication> StartHostAsync(bool enable, IClusterClient? cluster = null,
-                IInterceptor? observer = null)
+                IInterceptor? observer = null, Action<WebApplication>? beforeEntry = null)
             {
                 var builder = EntryBuilder();
                 builder.Configuration["Korat:Cloud:SpaceMcpDcr:Enabled"] = dcr.ToString();
@@ -74,6 +74,7 @@ public sealed partial class OrganizationPublicationWebTests
                     _ = app.Services.GetRequiredService<ISsoTokenValidator>();
                     await using (var db = Database(app)) await db.Database.MigrateAsync();
                     await SpaceMcpOAuthClientSeeder.SeedAsync(app.Services, app.Logger, CancellationToken.None);
+                    beforeEntry?.Invoke(app);
                     SpaceWebEntry.UseAuthorizationPipeline(app);
                     entry.Map(app);
                     app.MapGet("/test/csrf", (HttpContext context, IAntiforgery csrf) =>
@@ -90,7 +91,7 @@ public sealed partial class OrganizationPublicationWebTests
             }
 
             await using var writer = await StartHostAsync(true);
-            await using var reader = await StartHostAsync(true, readerCluster, readerObserver);
+            await using var reader = await StartHostAsync(true, readerCluster, readerObserver, beforeReaderEntry);
             await using var closed = await StartHostAsync(false);
             await run(writer, reader, closed, clock);
             AssertNoClusterCalls(writer);

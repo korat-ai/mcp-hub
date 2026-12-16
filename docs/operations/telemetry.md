@@ -105,6 +105,17 @@ Both cause an `uncertain` turn. One handle can be present on several
 pages. A lost checkpoint emits no response measurements. No label
 identifies the user, request or connection.
 
+The [original Space receiver](../architecture/member-receiver-stop.md)
+reports `korat.member.recovery.receiver.stops`. The only tag is
+`korat.outcome`. A plan prevented from starting contributes `blocked`.
+An original registration with confirmed local cleanup contributes `drained`.
+An unsealed plan or unconfirmed start contributes `pending`. An opening
+without verifiable receiver history contributes `unknown`. The last two
+make the turn `uncertain` even when HTTP output has finished. Each handle
+counts once per saved page. Repeated scans can count it again. A lost
+checkpoint emits no observations. A drained receiver does not establish
+client delivery or completion of the entire withdrawal.
+
 In the external monitoring system, look for sustained failures or uncertainty
 and for the disappearance of all turns on an enabled worker. A stopped worker
 can cancel a turn without reporting an outcome. These counts describe polling

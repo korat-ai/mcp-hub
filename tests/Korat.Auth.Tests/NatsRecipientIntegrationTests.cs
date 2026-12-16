@@ -18,7 +18,10 @@ public sealed class NatsRecipientIntegrationTests
     private const string LocalPortVariable = "KORAT_TEST_NATS_PORT";
 
     [SkippableFact]
-    public async Task ReplacedSpaceStream_ReceivesOnlyItsBoundSessionOverNats()
+    public Task ReplacedSpaceStream_ReceivesOnlyItsBoundSessionOverNats() =>
+        WithBrokerAsync(VerifyRecipientsAsync);
+
+    internal static async Task WithBrokerAsync(Func<string, Task> verify)
     {
         var isCi = Environment.GetEnvironmentVariable("CI") is not null ||
                    Environment.GetEnvironmentVariable("GITHUB_ACTIONS") is not null;
@@ -30,7 +33,7 @@ public sealed class NatsRecipientIntegrationTests
                 throw new InvalidOperationException($"{LocalPortVariable} must be a decimal port from 1 to 65535.");
             }
 
-            await VerifyRecipientsAsync(FormattableString.Invariant($"nats://127.0.0.1:{port}"));
+            await verify(FormattableString.Invariant($"nats://127.0.0.1:{port}"));
             return;
         }
 
@@ -48,7 +51,7 @@ public sealed class NatsRecipientIntegrationTests
         {
             using var startup = new CancellationTokenSource(TimeSpan.FromMinutes(2));
             await nats.StartAsync(startup.Token);
-            await VerifyRecipientsAsync(nats.GetConnectionString());
+            await verify(nats.GetConnectionString());
         }
     }
 
@@ -126,7 +129,7 @@ public sealed class NatsRecipientIntegrationTests
         Assert.False(peerWriter.HasPendingMessages);
     }
 
-    private static async Task<SessionRoutingTable.AgentStreamRegistration> RegisterAsync(
+    internal static async Task<SessionRoutingTable.AgentStreamRegistration> RegisterAsync(
         SessionRoutingTable table, ConnectionId connectionId, RecordingWriter writer, SessionId sessionId,
         CancellationToken ct)
     {
@@ -136,7 +139,7 @@ public sealed class NatsRecipientIntegrationTests
         return registration;
     }
 
-    private static GatewayToNodeMessage Frame(SessionId sessionId, byte marker) => new()
+    internal static GatewayToNodeMessage Frame(SessionId sessionId, byte marker) => new()
     {
         Frame = new RelayFrame
         {
@@ -146,7 +149,7 @@ public sealed class NatsRecipientIntegrationTests
         },
     };
 
-    private static SessionRoutingTable NewTable(NatsConnection connection) => new(
+    internal static SessionRoutingTable NewTable(NatsConnection connection) => new(
         new NatsRelayBackplane(connection, NullLogger<NatsRelayBackplane>.Instance),
         new UnusedResolver(), new McpToolCallInspector(new NoopSink(), NullLogger<McpToolCallInspector>.Instance),
         _ => throw new NotSupportedException(), _ => throw new NotSupportedException(),
@@ -163,7 +166,7 @@ public sealed class NatsRecipientIntegrationTests
         public void Record(in ToolCallEvent toolCall) { }
     }
 
-    private sealed class RecordingWriter : IAsyncStreamWriter<GatewayToNodeMessage>
+    internal sealed class RecordingWriter : IAsyncStreamWriter<GatewayToNodeMessage>
     {
         private readonly Channel<GatewayToNodeMessage> _messages = Channel.CreateUnbounded<GatewayToNodeMessage>();
 

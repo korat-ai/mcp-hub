@@ -39,6 +39,10 @@ internal sealed class MemberSessionInvalidation(
         public int ReturnedResponses { get; internal set; }
         public int HandlesWithoutResponses { get; internal set; }
         public int UnknownResponses { get; internal set; }
+        public int PendingReceivers { get; internal set; }
+        public int BlockedReceivers { get; internal set; }
+        public int DrainedReceivers { get; internal set; }
+        public int UnknownReceivers { get; internal set; }
         public int Unknown { get; internal set; }
     }
 
@@ -286,6 +290,14 @@ internal sealed class MemberSessionInvalidation(
             ct.ThrowIfCancellationRequested();
             // One handle can own many backends. Count each handle on this
             // page once, independently of the transport and aggregator.
+            switch (group.First().Receiver)
+            {
+                case MemberOpeningRecovery.ReceiverHistory.Blocked: page.BlockedReceivers++; break;
+                case MemberOpeningRecovery.ReceiverHistory.Drained: page.DrainedReceivers++; break;
+                case MemberOpeningRecovery.ReceiverHistory.Started:
+                case MemberOpeningRecovery.ReceiverHistory.Planned: page.PendingReceivers++; break;
+                default: page.UnknownReceivers++; break;
+            }
             switch (group.First().ResponseWrites)
             {
                 case MemberOpeningRecovery.ResponseHistory.AllReturned: page.ReturnedResponses++; break;

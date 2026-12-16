@@ -19,7 +19,7 @@ internal sealed partial class OrganizationPublications
     // child must exist before each possible publisher wake and backend open.
     // A lost commit reply leaves evidence for recovery, never permission to send.
     internal async Task<bool> ReserveOpeningAsync(MemberServicePin pin, ConsumerId consumer, string handle,
-        MemberBackendAttempt? backend, CancellationToken ct)
+        MemberBackendAttempt? backend, CancellationToken ct, Guid? receiverId = null)
     {
         if (backend is not null &&
             (backend.Session.Value is not { Length: 32 } id || !id.All(char.IsAsciiHexDigitLower)))
@@ -42,6 +42,14 @@ internal sealed partial class OrganizationPublications
                 var binding = current.Binding;
                 if (backend is null)
                 {
+                    // The real employee grain owns a unique receiver. Reserve
+                    // it before the opening. A historic handle cannot acquire
+                    // a new receiver by being looked up after withdrawal.
+                    if (receiverId is { } receiver)
+                        await db.Database.ExecuteSqlAsync($"""
+                            INSERT INTO "MemberReceiverStops" ("Handle", "ReceiverId")
+                            VALUES ({handle}, {receiver})
+                            """, ct);
                     // Start history before inserting the new handle. The deferred
                     // foreign key requires both rows to commit together. Existing
                     // handles can never acquire a zero count retroactively.
@@ -95,12 +103,47 @@ internal sealed partial class OrganizationPublications
             }
             catch (Exception ex) when (ex is SharingRejected or InvalidDataException or JsonException ||
                 ex.GetBaseException() is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation } or
-                    PostgresException { SqlState: PostgresErrorCodes.CheckViolation, ConstraintName: "MemberResponseCoverageMonotone" })
+                    PostgresException { SqlState: PostgresErrorCodes.CheckViolation,
+                        ConstraintName: "MemberResponseCoverageMonotone" or "MemberReceiverStopMonotone" })
             {
                 ct.ThrowIfCancellationRequested();
                 return false;
             }
         }
+    }
+
+    // Lock the same authority as the original handle before installing a
+    // subscription. A concurrent withdrawal or recovery seal can beat start.
+    // The caller must recheck its own lifetime after this method returns.
+    internal async Task<bool> StartReceiverAsync(MemberServicePin pin, ConsumerId consumer,
+        string handle, Guid receiverId, CancellationToken ct)
+    {
+        var key = new MemberBindingKey(pin.ActivationId, pin.AuthorizationId, pin.AccountId, pin.ApplicationId,
+            pin.ClientId, pin.SpaceId, pin.ServerId);
+        var started = clock.GetUtcNow();
+        await using var db = await factory.CreateDbContextAsync(ct);
+        if (!db.Database.IsNpgsql()) return false;
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        var current = await PinOpeningAsync(db, key, started, ct);
+        if (current is null || MemberServicePolicy.Pin(current) != pin ||
+            current.Target.Grant.ConsumerId != consumer) return false;
+
+        var binding = current.Binding;
+        var changed = await db.Database.ExecuteSqlAsync($"""
+            UPDATE "MemberReceiverStops" s SET "StartedAt" = {current.CheckedAt}
+            FROM "MemberHandleIntents" h
+            WHERE s."Handle" = {handle} AND s."ReceiverId" = {receiverId}
+                AND s."StartedAt" IS NULL AND s."BlockedAt" IS NULL AND s."DrainedAt" IS NULL
+                AND h."Handle" = s."Handle" AND h."ActivationId" = {pin.ActivationId}
+                AND h."ActivationVersion" = {binding.ActivationVersion} AND h."GrantId" = {pin.GrantId}
+                AND h."ConsumerId" = {consumer.Value} AND h."Stamp" = {pin.Stamp}
+                AND h."CreatedAt" <= {current.CheckedAt}
+            """, ct);
+        var ready = clock.GetUtcNow();
+        if (changed != 1 || ready < current.CheckedAt || ready >= current.DirectoryUntil ||
+            ready >= binding.Path.ExpiresAt || ready >= binding.ExpiresAt) return false;
+        await tx.CommitAsync(ct);
+        return true;
     }
 
     private async Task<MemberServiceSnapshot?> PinOpeningAsync(KoratDbContext db, MemberBindingKey key,

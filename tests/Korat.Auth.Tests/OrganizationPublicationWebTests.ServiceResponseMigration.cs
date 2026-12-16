@@ -51,11 +51,14 @@ public sealed partial class OrganizationPublicationWebTests
                 var item = Assert.Single(page.Items);
                 Assert.True(item.Handle == handle);
                 Assert.Equal(MemberOpeningRecovery.ResponseHistory.Unknown, item.ResponseWrites);
+                Assert.Equal(MemberOpeningRecovery.ReceiverHistory.Unknown, item.Receiver);
                 Assert.Null(item.Backend);
                 await AssertRestartStillPendingAsync(opening);
             }
             await CheckAsync();
             await migrator.MigrateAsync(MemberResponseWritesMigration);
+            await CheckAsync();
+            await migrator.MigrateAsync(MemberReceiverStopsMigration);
             await CheckAsync();
         });
 
@@ -155,10 +158,16 @@ public sealed partial class OrganizationPublicationWebTests
             await AssertResponseConstraintAsync(coverageGuard, () => db.Database.ExecuteSqlAsync($"""
                 INSERT INTO "MemberResponseCoverages" ("Handle", "AttemptCount") VALUES ({missing}, 1)
                 """));
-            var orphan = await Assert.ThrowsAsync<PostgresException>(() => db.Database.ExecuteSqlAsync($"""
+            Task<int> InsertMissingAsync() => db.Database.ExecuteSqlAsync($"""
                 INSERT INTO "MemberResponseCoverages" ("Handle", "AttemptCount") VALUES ({missing}, 0)
-                """));
-            Assert.Equal(PostgresErrorCodes.ForeignKeyViolation, orphan.SqlState);
+                """);
+            await AssertResponseConstraintAsync("MemberResponseCoverageIsolation", InsertMissingAsync);
+            await using (var tx = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable))
+            {
+                Assert.Equal(1, await InsertMissingAsync());
+                var orphan = await Assert.ThrowsAsync<PostgresException>(() => tx.CommitAsync());
+                Assert.Equal(PostgresErrorCodes.ForeignKeyViolation, orphan.SqlState);
+            }
             await AssertResponseConstraintAsync(coverageGuard, () =>
                 coverage.ExecuteUpdateAsync(s => s.SetProperty(c => c.AttemptCount, 1L)));
             await AssertResponseConstraintAsync(writeGuard, () =>

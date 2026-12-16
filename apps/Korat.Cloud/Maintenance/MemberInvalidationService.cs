@@ -24,6 +24,8 @@ internal sealed class MemberInvalidationService(IServiceScopeFactory scopes, Tim
         "korat.member.recovery.http.stops", "{observation}", "Local HTTP stop evidence seen on saved recovery pages.");
     private static readonly Counter<long> ResponseHandles = KoratTelemetry.Meter.CreateCounter<long>(
         "korat.member.recovery.response.handles", "{observation}", "Employee response history per handle on saved recovery pages.");
+    private static readonly Counter<long> ReceiverStops = KoratTelemetry.Meter.CreateCounter<long>(
+        "korat.member.recovery.receiver.stops", "{observation}", "Original Space receivers on saved recovery pages.");
 
     internal static void Register(IServiceCollection services, IConfiguration configuration)
     {
@@ -79,7 +81,12 @@ internal sealed class MemberInvalidationService(IServiceScopeFactory scopes, Tim
                 RecordObservations(ResponseHandles, turn.Page.ReturnedResponses, "returned");
                 RecordObservations(ResponseHandles, turn.Page.HandlesWithoutResponses, "no_writes");
                 RecordObservations(ResponseHandles, turn.Page.UnknownResponses, "unknown");
-                Record(turn.Page.Unknown > 0 || turn.Page.PendingResponses > 0 ? "uncertain" : "checkpointed");
+                RecordObservations(ReceiverStops, turn.Page.PendingReceivers, "pending");
+                RecordObservations(ReceiverStops, turn.Page.BlockedReceivers, "blocked");
+                RecordObservations(ReceiverStops, turn.Page.DrainedReceivers, "drained");
+                RecordObservations(ReceiverStops, turn.Page.UnknownReceivers, "unknown");
+                Record(turn.Page.Unknown > 0 || turn.Page.PendingResponses > 0 ||
+                    turn.Page.PendingReceivers > 0 || turn.Page.UnknownReceivers > 0 ? "uncertain" : "checkpointed");
             }
             catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
             {

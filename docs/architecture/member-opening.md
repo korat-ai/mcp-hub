@@ -9,6 +9,9 @@ commits a handle before registration and a separate session ID before each
 possible backend wake or open. Withdrawal rotates the activation version.
 The handle retains the opening version and equality stamp. An interrupted
 caller can leave either reservation behind without sending anything.
+The same opening transaction reserves the [original Space receiver](member-receiver-stop.md).
+Recovery can prevent a late start on a plan after verified withdrawal.
+Once started, only that registration can confirm its local cleanup.
 
 ## Order a reservation against withdrawal
 

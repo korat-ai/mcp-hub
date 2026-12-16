@@ -28,6 +28,7 @@ internal sealed class MemberOpeningRecovery(IDbContextFactory<KoratDbContext> da
     internal enum PublisherStop { Pending, Confirmed }
     internal enum HttpStop { Pending, NoRegisteredWork, Confirmed }
     internal enum ResponseHistory { Unknown, Pending, NoWrites, AllReturned }
+    internal enum ReceiverHistory { Unknown, Planned, Started, Blocked, Drained }
 
     internal sealed record Item(string Handle, MemberServicePin Pin, ConsumerId Consumer,
         Guid ActivationVersion, MemberBackendIntent? Backend)
@@ -39,6 +40,8 @@ internal sealed class MemberOpeningRecovery(IDbContextFactory<KoratDbContext> da
         // The employee HTTP response belongs to the parent handle. It can
         // exist before any backend was opened, even for initialization alone.
         internal ResponseHistory ResponseWrites { get; init; } = ResponseHistory.Unknown;
+        // A registration can still be in flight without an upstream session.
+        internal ReceiverHistory Receiver { get; init; } = ReceiverHistory.Unknown;
         // An inconsistent child can advance the seek position, never identify
         // a receiver or acquire a receipt. Its parent may still be verified.
         internal string? DisputedSessionId { get; init; }
@@ -248,9 +251,58 @@ internal sealed class MemberOpeningRecovery(IDbContextFactory<KoratDbContext> da
                 rows[limit - 1].Backend?.SessionId)
             : null;
         await ReadResponsesAsync(db, items, ct);
+        await ReadReceiversAsync(db, items, seal, ct);
         var sealedCount = seal ? await SealUnopenedAsync(db, target, items, ct) : 0;
         await tx.CommitAsync(ct);
         return new(items, next) { Skipped = Math.Min(rows.Length, limit) - items.Count, Sealed = sealedCount };
+    }
+
+    private static async Task ReadReceiversAsync(KoratDbContext db, List<Item> items, bool seal,
+        CancellationToken ct)
+    {
+        if (items.Count == 0) return;
+        // A recovery node may precede the upgrade. A missing table on a
+        // current database is an error, never evidence of a completed drain.
+        var absent = await db.Database.SqlQueryRaw<bool>("""
+            SELECT to_regclass('"MemberReceiverStops"') IS NULL AS "Value"
+            """).SingleAsync(ct);
+        if (absent && (await db.Database.GetAppliedMigrationsAsync(ct)).LastOrDefault() is
+            "20261215175826_AddMemberHttpExecutions" or "20261215231604_AddMemberResponseWrites")
+            return;
+
+        var handles = items.Select(i => i.Handle).Distinct().ToArray();
+        if (seal)
+        {
+            // Only the verified withdrawal snapshot can prevent a late start.
+            // Start and block contend on the same row. An in-flight start
+            // forces a fresh snapshot or leaves the original owner responsible.
+            await db.Database.ExecuteSqlAsync($"""
+                UPDATE "MemberReceiverStops" s SET "BlockedAt" = statement_timestamp()
+                FROM "MemberHandleIntents" h
+                WHERE s."Handle" = ANY ({handles}) AND h."Handle" = s."Handle"
+                    AND s."StartedAt" IS NULL AND s."BlockedAt" IS NULL AND s."DrainedAt" IS NULL
+                    AND h."CreatedAt" <= statement_timestamp()
+                """, ct);
+        }
+        var rows = await (from s in db.Set<MemberReceiverStop>()
+                          join h in db.Set<MemberHandleIntent>() on s.Handle equals h.Handle
+                          where handles.Contains(s.Handle)
+                          select new { Stop = s, h.CreatedAt })
+            .AsNoTracking().ToDictionaryAsync(r => r.Stop.Handle, ct);
+        for (var i = 0; i < items.Count; i++)
+        {
+            var item = items[i];
+            if (!rows.TryGetValue(item.Handle, out var row) || row.Stop.ReceiverId == Guid.Empty) continue;
+            var status = (row.Stop.StartedAt, row.Stop.BlockedAt, row.Stop.DrainedAt) switch
+            {
+                (null, null, null) => ReceiverHistory.Planned,
+                (null, { } b, null) when b >= row.CreatedAt => ReceiverHistory.Blocked,
+                ({ } s, null, null) when s >= row.CreatedAt => ReceiverHistory.Started,
+                ({ } s, null, { } d) when s >= row.CreatedAt && d >= s => ReceiverHistory.Drained,
+                _ => ReceiverHistory.Unknown
+            };
+            items[i] = item with { Receiver = status };
+        }
     }
 
     private static async Task ReadResponsesAsync(KoratDbContext db, List<Item> items, CancellationToken ct)

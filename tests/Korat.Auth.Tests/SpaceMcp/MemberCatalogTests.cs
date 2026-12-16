@@ -513,12 +513,13 @@ public sealed partial class MemberCatalogTests
         Binding(grain) = new(ConsumerId.Value, SpaceId.Value) { Member = pin };
         return grain;
     }
-    private sealed class Policy(MemberServicePin pin, MemberServiceTarget target) : IMemberServicePolicy
+    private sealed class Policy(MemberServicePin pin, MemberServiceTarget target) : IMemberReceiverPolicy
     {
         public MemberServicePin Current = pin;
         public bool Throw;
         public Func<Task<MemberServiceTarget?>>? Read;
         public Func<MemberServicePin, ConsumerId, string, CancellationToken, Task<bool>>? Reserve;
+        public MemberReceiverReservation Receiver = new(_ => Task.FromResult(true), _ => Task.CompletedTask);
         public List<(MemberServicePin, ConsumerId, SpaceId, McpServerId)> Calls { get; } = [];
         public List<(MemberServicePin, ConsumerId, string)> Reservations { get; } = [];
         public Task<MemberServiceTarget?> ResolveAsync(MemberServicePin original, ConsumerId consumer, SpaceId space, McpServerId server, CancellationToken ct)
@@ -533,6 +534,10 @@ public sealed partial class MemberCatalogTests
             Reservations.Add((original, consumer, handle));
             return Reserve?.Invoke(original, consumer, handle, ct) ?? Task.FromResult(false);
         }
+
+        public async Task<MemberReceiverReservation?> ReserveReceiverAsync(MemberServicePin original, ConsumerId consumer,
+            string handle, CancellationToken ct) =>
+            await ReserveHandleAsync(original, consumer, handle, ct) ? Receiver : null;
     }
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "RefreshCatalogAsync")] private static extern Task Refresh(SpaceMcpAggregatorGrain grain, SpaceBackendSession backend, CancellationToken ct);
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "AuthorizeMemberSendAsync")] private static extern Task<bool> AuthorizeSend(SpaceMcpAggregatorGrain grain, string server, string? method, JsonObject? args, CancellationToken ct);

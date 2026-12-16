@@ -9,23 +9,40 @@ namespace Korat.Auth.Tests;
 
 public sealed partial class OrganizationPublicationWebTests
 {
-    [Fact]
-    public Task MemberRecoveryWorkerReportsUncertaintyForAPendingResponseWithoutOtherWork() =>
+    [Theory]
+    [InlineData("pending", "drained", "uncertain")]
+    [InlineData("no_writes", "pending", "uncertain")]
+    [InlineData("no_writes", "unknown", "uncertain")]
+    [InlineData("no_writes", "blocked", "checkpointed")]
+    [InlineData("no_writes", "drained", "checkpointed")]
+    public Task MemberRecoveryWorkerDistinguishesResponseAndReceiverUncertainty(
+        string response, string receiverState, string turn) =>
         WithApprovedOpeningAsync(async opening =>
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             var ct = timeout.Token;
             var handle = MintIntentHandle();
-            Assert.True(await opening.HandleAsync(handle, ct));
-            await using var db = await opening.Databases.CreateDbContextAsync(ct);
-            var parent = await db.Set<MemberHandleIntent>().SingleAsync(ct);
-            Assert.Equal(1, await InsertResponseAttemptAsync(db, parent, Guid.NewGuid()));
+            if (receiverState == "unknown")
+                Assert.True(await opening.HandleAsync(handle, ct));
+            else
+            {
+                var receiver = await ReserveReceiverAsync(opening, handle, ct);
+                if (receiverState != "blocked") Assert.True(await receiver.StartAsync(ct));
+                if (receiverState == "drained") await receiver.ConfirmAsync(ct);
+            }
+            if (response == "pending")
+            {
+                await using var db = await opening.Databases.CreateDbContextAsync(ct);
+                var parent = await db.Set<MemberHandleIntent>().SingleAsync(ct);
+                Assert.Equal(1, await InsertResponseAttemptAsync(db, parent, Guid.NewGuid()));
+            }
             await opening.Withdraw();
 
             var peer = InvalidationFake<ISpaceMcpAggregatorGrain>((method, _) =>
                 method.Name == nameof(ISpaceMcpAggregatorGrain.TerminateMemberAsync)
                     ? Task.FromResult(true) : throw new NotSupportedException(method.Name));
             using var history = new RecoveryMeasurements(name: "korat.member.recovery.response.handles");
+            using var receivers = new RecoveryMeasurements(name: "korat.member.recovery.receiver.stops");
             using var turns = new RecoveryMeasurements();
             var clock = new IdleNotificationClock(DateTimeOffset.UnixEpoch);
             var registry = RecoveryRegistry();
@@ -37,8 +54,9 @@ public sealed partial class OrganizationPublicationWebTests
                 await AdvanceRecoveryAsync(clock, RecoveryPoll, RecoveryContinue, ct);
                 await AdvanceRecoveryAsync(clock, RecoveryContinue, RecoveryContinue, ct);
                 await AdvanceRecoveryAsync(clock, RecoveryContinue, RecoveryContinue, ct);
-                history.AssertMeasurements(("pending", 1));
-                turns.AssertOutcomes("checkpointed", "checkpointed", "uncertain");
+                history.AssertMeasurements((response, 1));
+                receivers.AssertMeasurements((receiverState, 1));
+                turns.AssertOutcomes("checkpointed", "checkpointed", turn);
                 await AssertRestartStillPendingAsync(opening);
             }
             finally { await worker.StopAsync(ct); }
@@ -54,13 +72,17 @@ public sealed partial class OrganizationPublicationWebTests
             var migrator = db.GetService<IMigrator>();
             await migrator.MigrateAsync(MemberHttpExecutionsMigration, ct);
             await InsertPreResponseHandleAsync(opening);
-            await migrator.MigrateAsync(MemberResponseWritesMigration, ct);
+            await migrator.MigrateAsync(MemberReceiverStopsMigration, ct);
 
             var pending = MintIntentHandle();
             var alsoPending = MintIntentHandle();
             var returned = MintIntentHandle();
-            foreach (var handle in new[] { pending, alsoPending, returned, MintIntentHandle() })
-                Assert.True(await opening.HandleAsync(handle, ct));
+            foreach (var handle in new[] { pending, alsoPending })
+                Assert.True(await (await ReserveReceiverAsync(opening, handle, ct)).StartAsync(ct));
+            var drained = await ReserveReceiverAsync(opening, returned, ct);
+            Assert.True(await drained.StartAsync(ct));
+            await drained.ConfirmAsync(ct);
+            await ReserveReceiverAsync(opening, MintIntentHandle(), ct);
             // The counter observes handles on a page. Multiple backend children and response
             // attempts for one handle must leave its contribution at one.
             Assert.True(await opening.BackendAsync(pending, SessionId.New(), ct));
@@ -90,6 +112,8 @@ public sealed partial class OrganizationPublicationWebTests
 
             using var measurements = new RecoveryMeasurements(throwAfterRecord: true,
                 name: "korat.member.recovery.response.handles");
+            using var receivers = new RecoveryMeasurements(throwAfterRecord: true,
+                name: "korat.member.recovery.receiver.stops");
             using var turns = new RecoveryMeasurements();
             var clock = new IdleNotificationClock(DateTimeOffset.UnixEpoch);
             var registry = RecoveryRegistry();
@@ -104,12 +128,14 @@ public sealed partial class OrganizationPublicationWebTests
                 Assert.True(claimReplaced);
                 Assert.Equal(5, closes);
                 measurements.AssertMeasurements();
+                receivers.AssertMeasurements();
                 turns.AssertOutcomes("checkpointed", "checkpointed", "lost_claim");
 
                 await MakeInvalidationDueAsync(opening.Databases, opening.Pin.ActivationId);
                 await AdvanceRecoveryAsync(clock, RecoveryPoll, RecoveryContinue, ct);
                 Assert.Equal(10, closes);
                 measurements.AssertMeasurements(("pending", 2), ("returned", 1), ("no_writes", 1), ("unknown", 1));
+                receivers.AssertMeasurements(("pending", 2), ("blocked", 1), ("drained", 1), ("unknown", 1));
                 turns.AssertOutcomes("checkpointed", "checkpointed", "lost_claim", "uncertain");
             }
             finally { await worker.StopAsync(ct); }

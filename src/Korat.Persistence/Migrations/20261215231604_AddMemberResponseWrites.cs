@@ -127,6 +127,10 @@ namespace Korat.Persistence.Migrations
                 LOCK TABLE "MemberResponseCoverages", "MemberResponseWrites" IN ACCESS EXCLUSIVE MODE;
                 DO $rollback$
                 BEGIN
+                    -- A transaction snapshot taken before LOCK can omit a committed opening.
+                    IF current_setting('transaction_isolation') <> 'read committed' THEN
+                        RAISE EXCEPTION 'Response rollback requires read committed isolation';
+                    END IF;
                     IF EXISTS (SELECT 1 FROM "MemberResponseCoverages")
                         OR EXISTS (SELECT 1 FROM "MemberResponseWrites") THEN
                         RAISE EXCEPTION 'Preserve response write history and coverage before rollback';

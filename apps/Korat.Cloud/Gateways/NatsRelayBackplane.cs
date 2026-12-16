@@ -2,8 +2,14 @@ using Google.Protobuf;
 using Korat.Domain;
 using Korat.Relay.V1;
 using NATS.Client.Core;
+using System.Runtime.ExceptionServices;
 
 namespace Korat.Cloud.Gateways;
+
+internal interface IObservedSubscription
+{
+    ValueTask DisposeObservedAsync();
+}
 
 /// <summary>
 /// 009-nats-relay-backplane: Core NATS implementation of <see cref="IRelayBackplane"/>.
@@ -89,6 +95,33 @@ public sealed class NatsRelayBackplane(INatsConnection nats, ILogger<NatsRelayBa
         return subscription;
     }
 
+    internal async Task<IAsyncDisposable> SubscribeObservedConnectionAsync(
+        ConnectionId connectionId,
+        Func<GatewayToNodeMessage, CancellationToken, Task> onMessage,
+        CancellationToken cancellationToken)
+    {
+        using var timeout = new CancellationTokenSource(nats.Opts.CommandTimeout);
+        CancellationToken setupToken;
+        INatsSub<byte[]> sub;
+        // NATS retains the SUB token for the subscription's lifetime and starts UNSUB
+        // without awaiting it when that token is canceled. Forward request cancellation
+        // only during setup so that an installed inbox has one awaited shutdown path.
+        using (var setup = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token))
+        {
+            setupToken = setup.Token;
+            sub = await nats.SubscribeCoreAsync<byte[]>(NatsSubjects.Conn(connectionId), cancellationToken: setupToken);
+        }
+
+        var subscription = new NodeSubscription(sub, key: null, onMessage, logger);
+        if (setupToken.IsCancellationRequested)
+        {
+            await subscription.DisposeObservedAsync();
+            setupToken.ThrowIfCancellationRequested();
+        }
+        subscription.Start();
+        return subscription;
+    }
+
     // ── 029: inference data plane ─────────────────────────────────────────────────────────────────
 
     // Wire encoding: 1-byte type tag (0x00 = Chunk, 0x01 = End) followed by the protobuf bytes
@@ -96,18 +129,18 @@ public sealed class NatsRelayBackplane(INatsConnection nats, ILogger<NatsRelayBa
 
     // Shared message-loop for both node and connection subscriptions — the only difference
     // is the NATS subject (already embedded in the INatsSub) and the log key string.
-    private sealed class NodeSubscription : IAsyncDisposable
+    private sealed class NodeSubscription : IAsyncDisposable, IObservedSubscription
     {
         private readonly INatsSub<byte[]> _sub;
-        private readonly string _key; // NodeId.Value or ConnectionId.Value (for logging)
+        private readonly string? _key; // Omitted from logs for employee receivers.
         private readonly Func<GatewayToNodeMessage, CancellationToken, Task> _onMessage;
         private readonly ILogger _logger;
         private readonly CancellationTokenSource _cts = new();
-        private Task? _loop;
+        private Task<Exception?>? _loop;
 
         public NodeSubscription(
             INatsSub<byte[]> sub,
-            string key,
+            string? key,
             Func<GatewayToNodeMessage, CancellationToken, Task> onMessage,
             ILogger logger)
         {
@@ -119,7 +152,7 @@ public sealed class NatsRelayBackplane(INatsConnection nats, ILogger<NatsRelayBa
 
         public void Start() => _loop = Task.Run(() => RunAsync(_cts.Token));
 
-        private async Task RunAsync(CancellationToken cancellationToken)
+        private async Task<Exception?> RunAsync(CancellationToken cancellationToken)
         {
             try
             {
@@ -148,26 +181,68 @@ public sealed class NatsRelayBackplane(INatsConnection nats, ILogger<NatsRelayBa
                         _logger.LogWarning("NATS inbound delivery failed key={Key} errorType={ErrorType}", _key, ex.GetType().Name);
                     }
                 }
+                // The adapter cancels the reader before disposing the subscription.
+                // Reaching EOF on its own means that something else closed the inbox.
+                return new InvalidOperationException("The NATS message channel closed before unsubscribe.");
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException ex)
             {
-                // Normal unsubscribe.
+                return cancellationToken.IsCancellationRequested && ex.CancellationToken == cancellationToken
+                    ? null
+                    : ex;
             }
             catch (Exception ex)
             {
                 _logger.LogWarning("NATS subscribe loop ended key={Key} errorType={ErrorType}", _key, ex.GetType().Name);
+                return ex;
             }
         }
 
-        public async ValueTask DisposeAsync()
+        public ValueTask DisposeAsync() => DisposeAsync(observeFailures: false);
+
+        public ValueTask DisposeObservedAsync() => DisposeAsync(observeFailures: true);
+
+        private async ValueTask DisposeAsync(bool observeFailures)
         {
-            await _cts.CancelAsync();
-            if (_loop is not null)
+            Exception? cancellationFailure = null;
+            Exception? loopFailure = null;
+            Exception? unsubscribeFailure = null;
+            try
             {
-                try { await _loop; } catch { /* loop swallows its own errors */ }
+                try { await _cts.CancelAsync(); }
+                catch (Exception ex) { cancellationFailure = ex; }
+
+                try { if (_loop is not null) loopFailure = await _loop; }
+                catch (Exception ex) { loopFailure = ex; }
+
+                try
+                {
+                    await _sub.DisposeAsync();
+                    if (observeFailures) await ObserveChannelCompletionAsync();
+                }
+                catch (Exception ex) { unsubscribeFailure = ex; }
             }
-            try { await _sub.DisposeAsync(); } catch { /* best-effort unsubscribe */ }
-            _cts.Dispose();
+            finally
+            {
+                _cts.Dispose();
+            }
+
+            var failure = cancellationFailure ?? (observeFailures ? unsubscribeFailure ?? loopFailure : null);
+            if (failure is not null) ExceptionDispatchInfo.Throw(failure);
+        }
+
+        private async ValueTask ObserveChannelCompletionAsync()
+        {
+            // Cancellation can win over a channel fault. Unsubscribe closes the writer,
+            // and discarding frames left after admission closed lets Completion settle.
+            var messages = _sub.Msgs;
+            while (messages.TryRead(out _)) { }
+            if (!messages.Completion.IsCompleted)
+                throw new InvalidOperationException("The NATS message channel remained open after unsubscribe.");
+            await messages.Completion;
+
+            if (_sub is NatsSubBase { EndReason: not NatsSubEndReason.None })
+                throw new InvalidOperationException("The NATS subscription ended before unsubscribe.");
         }
     }
 }

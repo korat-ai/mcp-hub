@@ -76,14 +76,15 @@ public sealed partial class SpaceMcpAggregatorGrain
         _ = CleanupMemberConsumerAsync();
     }
 
-    private async Task ReserveMemberHandleAsync(MemberServicePin pin, string handle, CancellationToken ct)
+    private async Task<MemberReceiverReservation> ReserveMemberHandleAsync(MemberServicePin pin, string handle,
+        CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        var reserved = false;
+        MemberReceiverReservation? reserved = null;
         try
         {
-            if (memberPolicy is not null)
-                reserved = await memberPolicy.ReserveHandleAsync(pin, _consumerIdentity, handle, ct);
+            if (memberPolicy is IMemberReceiverPolicy policy)
+                reserved = await policy.ReserveReceiverAsync(pin, _consumerIdentity, handle, ct);
         }
         catch (Exception)
         {
@@ -93,9 +94,24 @@ public sealed partial class SpaceMcpAggregatorGrain
         ct.ThrowIfCancellationRequested();
         // Withdrawal can commit between the handle write and its acknowledgement.
         // A reservation records work to reconcile, it cannot renew authority.
-        if (!reserved || _tornDown || _memberInvalidated || Member != pin ||
+        if (reserved is null || _tornDown || _memberInvalidated || Member != pin ||
             await ResolveMemberTargetAsync(pin.ServerId, ct) is null)
             throw new InvalidOperationException("Session authority is unavailable.");
+        return reserved;
+    }
+
+    private static async Task StartMemberReceiverAsync(MemberReceiverReservation receiver, CancellationToken ct)
+    {
+        try
+        {
+            if (await receiver.StartAsync(ct)) return;
+        }
+        catch (Exception)
+        {
+            // An uncertain start may already have committed. Never retry it or confirm it.
+        }
+        ct.ThrowIfCancellationRequested();
+        throw new InvalidOperationException("Session authority is unavailable.");
     }
 
     // Capture the exact compensating action even if registration partially succeeds

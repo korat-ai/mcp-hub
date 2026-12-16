@@ -81,7 +81,11 @@ There is no backfill. Mixing an old writer with a new covered handle would
 leave gaps. Drain old writers and coordinate the transition before enabling
 new ones. Downgrade to the preceding schema is refused if either table has
 any rows, even a zero counter. A separate rehearsal and an updated host
-compatibility check are required before deploying this schema.
+compatibility check are required before deploying this schema. The
+[receiver migration](member-receiver-stop.md#rollout-and-recovery) also
+enforces serializable creation of coverage records. Both downgrade guards
+require a READ COMMITTED transaction so a prior snapshot cannot hide a
+concurrent write.
 
 The history stores binding identifiers and timestamps. It stores no request
 credentials, input, error text or response body. The counter is local to
@@ -101,3 +105,7 @@ hold the real dispatcher at a test stream. [Acknowledgement tests](../../tests/K
 interrupt EF callbacks before and after a database write. The tests leave
 the database process running. [Migration tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ServiceResponseMigration.cs)
 exercise upgrade, old openings and guarded downgrade on temporary databases.
+The [cross-host tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.CrossHostResponse.cs)
+hold a response on one TestServer while another withdraws access. They use
+the registered HTTP route and a synthetic backend. They observe the HTTP
+obligation separately from the routing subscription.

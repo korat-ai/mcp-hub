@@ -51,7 +51,7 @@ internal sealed record MemberResponseAdmission(Func<CancellationToken, Task> Con
 
 // Test composition only. Each operation owns its scope and snapshot.
 // Never hold a transaction or a principal over a backend wait.
-internal sealed class MemberServicePolicy(IServiceScopeFactory scopes, TimeProvider clock) : IMemberServicePolicy
+internal sealed partial class MemberServicePolicy(IServiceScopeFactory scopes, TimeProvider clock) : IMemberReceiverPolicy
 {
     internal async Task<SpaceMcpPrincipal?> AuthorizeAsync(MemberAccessEvidence evidence, CancellationToken ct)
     {
@@ -144,7 +144,7 @@ internal sealed class MemberServicePolicy(IServiceScopeFactory scopes, TimeProvi
         ReserveAsync(pin, consumer, handle, new MemberBackendAttempt(sessionId, publisher, transport, definitionDigest), ct);
 
     private async Task<bool> ReserveAsync(MemberServicePin pin, ConsumerId consumer, string handle,
-        MemberBackendAttempt? attempt, CancellationToken ct)
+        MemberBackendAttempt? attempt, CancellationToken ct, Guid? receiverId = null)
     {
         ct.ThrowIfCancellationRequested();
         if (!Coherent(pin, consumer) || handle is not { Length: 32 } || !handle.All(char.IsAsciiHexDigitUpper))
@@ -152,7 +152,7 @@ internal sealed class MemberServicePolicy(IServiceScopeFactory scopes, TimeProvi
 
         await using var scope = scopes.CreateAsyncScope();
         var publications = scope.ServiceProvider.GetRequiredService<OrganizationPublications>();
-        return await publications.ReserveOpeningAsync(pin, consumer, handle, attempt, ct);
+        return await publications.ReserveOpeningAsync(pin, consumer, handle, attempt, ct, receiverId);
     }
 
     private async Task<MemberServiceSnapshot?> ReadAsync(MemberBindingKey? key, MemberAccessEvidence? evidence,

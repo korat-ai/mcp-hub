@@ -341,8 +341,10 @@ public sealed class SessionRoutingTable : IAsyncDisposable
     internal AgentStreamRegistration BeginSpaceStreamRegistration(
         ConnectionId connectionId,
         IAsyncStreamWriter<GatewayToNodeMessage> writer,
-        CancellationToken cancellationToken) =>
-        BeginAgentStreamRegistration(new AgentStreamEntry(connectionId, writer, restrictToBackends: true), cancellationToken);
+        CancellationToken cancellationToken,
+        Func<CancellationToken, Task>? confirmDrained = null) =>
+        BeginAgentStreamRegistration(new AgentStreamEntry(connectionId, writer, restrictToBackends: true, confirmDrained),
+            cancellationToken);
 
     private AgentStreamRegistration BeginAgentStreamRegistration(AgentStreamEntry entry, CancellationToken cancellationToken)
     {
@@ -383,9 +385,10 @@ public sealed class SessionRoutingTable : IAsyncDisposable
     {
         try
         {
-            var subscription = await _backplane.SubscribeConnectionAsync(
-                entry.Connection, (message, ct) => OnAgentMessageAsync(entry, message, ct), cancellationToken)
-                .ConfigureAwait(false);
+            Task Receive(GatewayToNodeMessage message, CancellationToken ct) => OnAgentMessageAsync(entry, message, ct);
+            var subscription = await (entry.ConfirmDrained is not null && _backplane is NatsRelayBackplane nats
+                ? nats.SubscribeObservedConnectionAsync(entry.Connection, Receive, cancellationToken)
+                : _backplane.SubscribeConnectionAsync(entry.Connection, Receive, cancellationToken)).ConfigureAwait(false);
             lock (_agentRegistrationGate)
             {
                 if (!cancellationToken.IsCancellationRequested && IsCurrentAgentRegistration(entry))
@@ -396,7 +399,7 @@ public sealed class SessionRoutingTable : IAsyncDisposable
                 }
             }
             // A closed or canceled attempt owns its late subscription until disposal.
-            await subscription.DisposeAsync().ConfigureAwait(false);
+            await DisposeSubscriptionAsync(entry, subscription).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
             entry.Registered.SetResult();
         }
@@ -468,13 +471,20 @@ public sealed class SessionRoutingTable : IAsyncDisposable
             write = entry.AdmittedWrite?.Task;
         }
 
-        var disposal = subscription is null ? Task.CompletedTask : DisposeSubscriptionAsync(subscription);
+        var disposal = subscription is null ? Task.CompletedTask : DisposeSubscriptionAsync(entry, subscription);
         _ = ObserveAgentCleanupAsync(entry, disposal, write ?? Task.CompletedTask);
         return disposal;
     }
 
-    private static async Task DisposeSubscriptionAsync(IAsyncDisposable subscription) =>
-        await subscription.DisposeAsync().ConfigureAwait(false);
+    private static async Task DisposeSubscriptionAsync(AgentStreamEntry entry, IAsyncDisposable subscription)
+    {
+        // Some adapters preserve best-effort unsubscribe for ordinary connections.
+        // Both a late and an installed receiver need the actual disposal outcome.
+        if (entry.ConfirmDrained is not null && subscription is IObservedSubscription observed)
+            await observed.DisposeObservedAsync().ConfigureAwait(false);
+        else
+            await subscription.DisposeAsync().ConfigureAwait(false);
+    }
 
     private async Task ObserveAgentCleanupAsync(AgentStreamEntry entry, Task disposal, Task write)
     {
@@ -482,6 +492,10 @@ public sealed class SessionRoutingTable : IAsyncDisposable
         try
         {
             await cleanup.ConfigureAwait(false);
+            // Close sealed admission under the gate and the admitted writer has published
+            // its outcome. A replacement at the same address has no part in this receipt.
+            if (entry.ConfirmDrained is { } confirm && !entry.DrainUncertain)
+                await ConfirmReceiverDrainedAsync(confirm).ConfigureAwait(false);
             entry.Cleanup.SetResult();
         }
         catch (OperationCanceledException ex) when (cleanup.IsCanceled)
@@ -493,12 +507,27 @@ public sealed class SessionRoutingTable : IAsyncDisposable
             entry.Cleanup.SetException(cleanup.Exception!.InnerExceptions);
             // A replaced entry may have no caller awaiting its cleanup.
             _ = entry.Cleanup.Task.Exception;
-            _logger.LogDebug("Agent registration cleanup failed connId={ConnectionId} errorType={ErrorType}",
-                entry.Connection.Value, ex.GetType().Name);
+            _logger.LogDebug("Agent registration cleanup failed errorType={ErrorType}", ex.GetType().Name);
         }
         finally
         {
             lock (_agentRegistrationGate) _agentRegistrations.Remove(entry);
+        }
+    }
+
+    private static async Task ConfirmReceiverDrainedAsync(Func<CancellationToken, Task> confirm)
+    {
+        try
+        {
+            // Keep storage off the grain turn, including work done synchronously before
+            // the first await. Bound our wait independently of the caller's cancellation.
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            var token = deadline.Token;
+            await Task.Run(() => confirm(token), token).WaitAsync(token).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            // Local cleanup succeeded. A lost acknowledgement remains unresolved in storage.
         }
     }
 
@@ -1397,9 +1426,16 @@ public sealed class SessionRoutingTable : IAsyncDisposable
                 entry.AdmittedWrite = admitted;
             }
 
+            var returned = false;
             try
             {
+                if (entry.ConfirmDrained is not null && entry.Writer is CallbackServerStreamWriter callback)
+                {
+                    returned = await callback.TryDeliverAsync(message);
+                    return returned;
+                }
                 await entry.Writer.WriteAsync(message, cancellationToken);
+                returned = true;
                 return true;
             }
             catch (OperationCanceledException)
@@ -1412,14 +1448,17 @@ public sealed class SessionRoutingTable : IAsyncDisposable
                 // Keep the original subscription accessible for teardown. Disposing it here
                 // could wait for this callback, and a replacement owns a different entry.
                 lock (_agentRegistrationGate) entry.WriteFailed = true;
-                _logger.LogDebug("Local write failed connId={ConnectionId} errorType={ErrorType}",
-                    entry.Connection.Value, ex.GetType().Name);
+                _logger.LogDebug("Local connection write failed errorType={ErrorType}", ex.GetType().Name);
                 return false;
             }
             finally
             {
                 lock (_agentRegistrationGate)
                 {
+                    // Closing the inbox itself cancels the callback token. A completed write
+                    // is still known to have returned. A canceled or failed await is not.
+                    if (entry.ConfirmDrained is not null && !returned)
+                        entry.DrainUncertain = true;
                     admitted.SetResult();
                     entry.AdmittedWrite = null;
                 }
@@ -1476,8 +1515,9 @@ public sealed class SessionRoutingTable : IAsyncDisposable
     }
 
     private sealed class AgentStreamEntry(ConnectionId connection, IAsyncStreamWriter<GatewayToNodeMessage> writer,
-        bool restrictToBackends)
+        bool restrictToBackends, Func<CancellationToken, Task>? confirmDrained = null)
     {
+        public Func<CancellationToken, Task>? ConfirmDrained { get; } = confirmDrained;
         public ConnectionId Connection { get; } = connection;
         public IAsyncStreamWriter<GatewayToNodeMessage> Writer { get; } = writer;
         public SemaphoreSlim WriteLock { get; } = new(1, 1);
@@ -1490,6 +1530,7 @@ public sealed class SessionRoutingTable : IAsyncDisposable
         public TaskCompletionSource? AdmittedWrite { get; set; }
         public bool Closed { get; set; }
         public bool WriteFailed { get; set; }
+        public bool DrainUncertain { get; set; }
     }
 
     private sealed class StreamEntry(IAsyncStreamWriter<GatewayToNodeMessage> writer, Guid epoch,
