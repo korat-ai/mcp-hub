@@ -117,7 +117,8 @@ jobs:
 
   http_consumer:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # Run the full Auth suite within the same budget as the product release checks.
+    timeout-minutes: 50
     steps:
       - name: Check out pull request
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
