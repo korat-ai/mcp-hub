@@ -45,6 +45,10 @@ internal sealed class MemberSessionInvalidation(
         public int UnknownReceivers { get; internal set; }
         public int ClosedRegistrations { get; internal set; }
         public int UnknownRegistrations { get; internal set; }
+        public int HandlesWithoutTransfers { get; internal set; }
+        public int SettledTransfers { get; internal set; }
+        public int PendingTransfers { get; internal set; }
+        public int UnknownTransfers { get; internal set; }
         public int Unknown { get; internal set; }
     }
 
@@ -302,6 +306,13 @@ internal sealed class MemberSessionInvalidation(
                 case MemberOpeningRecovery.ReceiverHistory.Started:
                 case MemberOpeningRecovery.ReceiverHistory.Planned: page.PendingReceivers++; break;
                 default: page.UnknownReceivers++; break;
+            }
+            switch (group.First().Transfers)
+            {
+                case MemberOpeningRecovery.TransferHistory.NoTransfers: page.HandlesWithoutTransfers++; break;
+                case MemberOpeningRecovery.TransferHistory.AllSettled: page.SettledTransfers++; break;
+                case MemberOpeningRecovery.TransferHistory.Pending: page.PendingTransfers++; break;
+                default: page.UnknownTransfers++; break;
             }
             switch (group.First().ResponseWrites)
             {

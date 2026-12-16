@@ -16,9 +16,10 @@ observation never completes [the whole withdrawal](https://github.com/korat-ai/m
 [Reserve](../../apps/Korat.Cloud/Web/Spaces/OrganizationPublications.Opening.cs)
 one new receiver ID with the original handle before the employee grain can
 subscribe. A serializable transaction inserts the receiver plan,
-[consumer registration](member-consumer-index.md), zero response counter
+[consumer registration](member-consumer-index.md), zero
+[transfer counter](member-transfer-history.md), zero response counter
 and parent handle in that order. The deferred foreign keys require the
-parent at commit. All three markers require serializable inserts so a concurrent
+parent at commit. All four markers require serializable inserts so a concurrent
 legacy opening cannot accidentally supply the missing parent. Existing
 openings get no new markers during upgrade.
 

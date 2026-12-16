@@ -5,8 +5,10 @@ using Korat.Cloud.Observability;
 using Korat.Domain;
 using DomainPayloadLimitPolicy = Korat.Domain.Entities.PayloadLimitPolicy;
 using Korat.GrainInterfaces;
+using Korat.Persistence;
 using Korat.Protocol;
 using Korat.Relay.V1;
+using Microsoft.EntityFrameworkCore;
 using Orleans;
 
 namespace Korat.Cloud.Gateways;
@@ -62,7 +64,7 @@ internal enum FrameForwardOutcome
 /// <see cref="FlushIntervalMs"/> ms. CloseSession also triggers a final flush so no bytes are
 /// lost at session end. Flush failures are swallowed (best-effort, ARCH-HIGH-3 preserved).
 /// </summary>
-public sealed class SessionRoutingTable : IAsyncDisposable
+public sealed partial class SessionRoutingTable : IAsyncDisposable
 {
     // Flush interval for the background byte-counter flush timer.
     internal const int FlushIntervalMs = 5_000;
@@ -128,11 +130,12 @@ public sealed class SessionRoutingTable : IAsyncDisposable
         ISessionRouteResolver routeResolver,
         McpToolCallInspector inspector,
         IClusterClient clusterClient,
-        ILogger<SessionRoutingTable> logger)
+        ILogger<SessionRoutingTable> logger,
+        IDbContextFactory<KoratDbContext> databases)
         : this(backplane, routeResolver, inspector,
                key => clusterClient.GetGrain<ISessionGrain>(key),
                key => clusterClient.GetGrain<IHttpMcpProxyGrain>(key),
-               logger)
+               logger, new MemberTransferStore(databases))
     {
     }
 
@@ -145,9 +148,11 @@ public sealed class SessionRoutingTable : IAsyncDisposable
         McpToolCallInspector inspector,
         Func<string, ISessionGrain> sessionGrainFactory,
         Func<string, IHttpMcpProxyGrain> httpMcpProxyGrainFactory,
-        ILogger<SessionRoutingTable> logger)
+        ILogger<SessionRoutingTable> logger,
+        MemberTransferStore? transfers = null)
     {
         _backplane = backplane;
+        _transfers = transfers;
         _routeResolver = routeResolver;
         _inspector = inspector;
         _sessionGrainFactory = sessionGrainFactory;
@@ -354,7 +359,7 @@ public sealed class SessionRoutingTable : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(receiver.AdmitFrameAsync);
         ArgumentNullException.ThrowIfNull(receiver.ConfirmAsync);
         return BeginAgentStreamRegistration(new AgentStreamEntry(connectionId, writer, restrictToBackends: true,
-            receiver.ConfirmAsync, receiver.AdmitFrameAsync), cancellationToken);
+            receiver.ConfirmAsync, receiver.AdmitFrameAsync, receiver.TransferTarget), cancellationToken);
     }
 
     private AgentStreamRegistration BeginAgentStreamRegistration(AgentStreamEntry entry, CancellationToken cancellationToken)
@@ -397,9 +402,16 @@ public sealed class SessionRoutingTable : IAsyncDisposable
         try
         {
             Task Receive(GatewayToNodeMessage message, CancellationToken ct) => OnAgentMessageAsync(entry, message, ct);
-            var subscription = await (entry.ConfirmDrained is not null && _backplane is NatsRelayBackplane nats
-                ? nats.SubscribeObservedConnectionAsync(entry.Connection, Receive, cancellationToken)
-                : _backplane.SubscribeConnectionAsync(entry.Connection, Receive, cancellationToken)).ConfigureAwait(false);
+            Task Transfer(GatewayToNodeMessage message, Guid? attempt, CancellationToken ct) =>
+                OnAgentMessageAsync(entry, message, ct, attempt);
+            var subscription = await (_backplane switch
+            {
+                NatsRelayBackplane nats when entry.TransferTarget is not null =>
+                    nats.SubscribeTransferAsync(entry.Connection, Transfer, cancellationToken),
+                NatsRelayBackplane nats when entry.ConfirmDrained is not null =>
+                    nats.SubscribeObservedConnectionAsync(entry.Connection, Receive, cancellationToken),
+                _ => _backplane.SubscribeConnectionAsync(entry.Connection, Receive, cancellationToken)
+            }).ConfigureAwait(false);
             lock (_agentRegistrationGate)
             {
                 if (!cancellationToken.IsCancellationRequested && IsCurrentAgentRegistration(entry))
@@ -427,13 +439,22 @@ public sealed class SessionRoutingTable : IAsyncDisposable
     }
 
     private async Task OnAgentMessageAsync(
-        AgentStreamEntry entry, GatewayToNodeMessage message, CancellationToken cancellationToken)
+        AgentStreamEntry entry, GatewayToNodeMessage message, CancellationToken cancellationToken, Guid? attempt = null)
     {
         var previous = _agentCallback.Value;
         _agentCallback.Value = entry;
         try
         {
-            await WriteToAgentRegistrationAsync(entry, message, cancellationToken, authorize: null);
+            if (entry.TransferTarget is { } target && message.Frame is { } frame)
+            {
+                // Never consume an untracked remote reply at a covered receiver.
+                if (attempt is { } id && id != Guid.Empty && entry.Connection ==
+                    SpaceMcpConsumerIdentity.SyntheticConnectionId(target.Handle))
+                    await ReceiveTransferAsync(entry, message, new(id, target, frame.SessionId), cancellationToken);
+                return;
+            }
+            if (attempt is null)
+                await WriteToAgentRegistrationAsync(entry, message, cancellationToken, authorize: null);
         }
         finally
         {
@@ -609,7 +630,7 @@ public sealed class SessionRoutingTable : IAsyncDisposable
 
     internal async Task<bool> PushHttpCloudResponseAsync(
         SessionId sessionId, ConnectionId consumerConnectionId, byte[] responseBytes, CancellationToken cancellationToken,
-        Func<CancellationToken, Task<bool>>? authorizeOutput)
+        Func<CancellationToken, Task<bool>>? authorizeOutput, bool memberDispatchError = false)
     {
         // Framing: deliver every http_cloud response as a NEWLINE-TERMINATED JSON-RPC line, matching
         // the newline-delimited framing every other backend already uses — a stdio publisher emits
@@ -687,7 +708,8 @@ public sealed class SessionRoutingTable : IAsyncDisposable
                 Ciphertext = Google.Protobuf.ByteString.CopyFrom(responseBytes)
             }
         };
-        return await SendToConnectionAsync(consumerConnectionId, message, cancellationToken, authorizeOutput);
+        return await DeliverToConnectionAsync(consumerConnectionId, message, cancellationToken, authorizeOutput,
+            memberDispatchError) == FrameForwardOutcome.Delivered;
     }
 
     /// <summary>
@@ -859,22 +881,31 @@ public sealed class SessionRoutingTable : IAsyncDisposable
     /// whichever machine holds it. Mirrors <see cref="SendToNodeAsync"/> for the agent end.
     /// Returns false if undeliverable.
     /// </summary>
-    public Task<bool> SendToConnectionAsync(ConnectionId connectionId, GatewayToNodeMessage message, CancellationToken cancellationToken) =>
-        SendToConnectionAsync(connectionId, message, cancellationToken, null);
+    public async Task<bool> SendToConnectionAsync(ConnectionId connectionId, GatewayToNodeMessage message, CancellationToken cancellationToken) =>
+        await DeliverToConnectionAsync(connectionId, message, cancellationToken, null) == FrameForwardOutcome.Delivered;
 
-    private async Task<bool> SendToConnectionAsync(ConnectionId connectionId, GatewayToNodeMessage message,
-        CancellationToken cancellationToken, Func<CancellationToken, Task<bool>>? authorizeOutput)
+    private async Task<FrameForwardOutcome> DeliverToConnectionAsync(ConnectionId connectionId, GatewayToNodeMessage message,
+        CancellationToken cancellationToken, Func<CancellationToken, Task<bool>>? authorizeOutput, bool memberDispatchError = false)
     {
         var local = await WriteLocalToConnectionAsync(connectionId, message, cancellationToken, authorizeOutput);
         if (local.HasValue)
-            return local.Value;
+            return local.Value ? FrameForwardOutcome.Delivered : FrameForwardOutcome.DeliveryUnknown;
 
+        if (authorizeOutput is not null || memberDispatchError)
+        {
+            if (_backplane is NatsRelayBackplane nats)
+                return await PublishTransferAsync(nats, connectionId, message, authorizeOutput, cancellationToken);
+            // A single-node installation cannot reach a remote writer.
+            if (_backplane is NullRelayBackplane) return FrameForwardOutcome.PeerUnavailable;
+            // Network adapters must implement correlated employee delivery.
+            if (_transfers is not null) return FrameForwardOutcome.Rejected;
+        }
         if (authorizeOutput is not null)
         {
-            if (!await AuthorizeOutputAsync(authorizeOutput, cancellationToken)) return false;
+            if (!await AuthorizeOutputAsync(authorizeOutput, cancellationToken)) return FrameForwardOutcome.Rejected;
             cancellationToken.ThrowIfCancellationRequested();
         }
-        return await _backplane.PublishToConnectionAsync(connectionId, message, cancellationToken);
+        return ClassifyBackplaneResult(await _backplane.PublishToConnectionAsync(connectionId, message, cancellationToken));
     }
 
     /// <summary>
@@ -1069,18 +1100,7 @@ public sealed class SessionRoutingTable : IAsyncDisposable
         {
             // Publisher → agent: route by ConnectionId (022).
             var message = new GatewayToNodeMessage { Frame = frame };
-            var localConn = await WriteLocalToConnectionAsync(r.AgentConnectionId, message, cancellationToken,
-                authorizeOutput);
-            if (localConn.HasValue)
-                return localConn.Value ? FrameForwardOutcome.Delivered : FrameForwardOutcome.DeliveryUnknown;
-            if (authorizeOutput is not null)
-            {
-                if (!await AuthorizeOutputAsync(authorizeOutput, cancellationToken)) return FrameForwardOutcome.Rejected;
-                cancellationToken.ThrowIfCancellationRequested();
-            }
-            var published = await _backplane.PublishToConnectionAsync(
-                r.AgentConnectionId, message, cancellationToken);
-            return ClassifyBackplaneResult(published);
+            return await DeliverToConnectionAsync(r.AgentConnectionId, message, cancellationToken, authorizeOutput);
         }
         else
         {
@@ -1108,7 +1128,8 @@ public sealed class SessionRoutingTable : IAsyncDisposable
                         r.McpServerId.Value, ex.GetType().Name);
                     var errorBytes = System.Text.Encoding.UTF8.GetBytes(
                         """{"jsonrpc":"2.0","id":null,"error":{"code":-32000,"message":"Internal relay error."}}""");
-                    await PushHttpCloudResponseAsync(sessionId, r.AgentConnectionId, errorBytes, cancellationToken);
+                    await PushHttpCloudResponseAsync(sessionId, r.AgentConnectionId, errorBytes, cancellationToken,
+                        authorizeOutput: null, memberDispatchError: memberAuthorized);
                 }
                 return FrameForwardOutcome.Delivered;
             }
@@ -1403,7 +1424,8 @@ public sealed class SessionRoutingTable : IAsyncDisposable
     }
 
     private async Task<bool> WriteToAgentRegistrationAsync(AgentStreamEntry entry, GatewayToNodeMessage message,
-        CancellationToken cancellationToken, Func<CancellationToken, Task<bool>>? authorize)
+        CancellationToken cancellationToken, Func<CancellationToken, Task<bool>>? authorize,
+        Action? beginTransferWrite = null)
     {
         if (authorize is null)
             await entry.WriteLock.WaitAsync(cancellationToken);
@@ -1463,6 +1485,7 @@ public sealed class SessionRoutingTable : IAsyncDisposable
             var returned = false;
             try
             {
+                beginTransferWrite?.Invoke();
                 if (entry.ConfirmDrained is not null && entry.Writer is CallbackServerStreamWriter callback)
                 {
                     returned = await callback.TryDeliverAsync(message);
@@ -1550,8 +1573,9 @@ public sealed class SessionRoutingTable : IAsyncDisposable
 
     private sealed class AgentStreamEntry(ConnectionId connection, IAsyncStreamWriter<GatewayToNodeMessage> writer,
         bool restrictToBackends, Func<CancellationToken, Task>? confirmDrained = null,
-        Func<string, CancellationToken, Task<bool>>? admitFrame = null)
+        Func<string, CancellationToken, Task<bool>>? admitFrame = null, MemberTransferTarget? transferTarget = null)
     {
+        public MemberTransferTarget? TransferTarget { get; } = transferTarget;
         public Func<string, CancellationToken, Task<bool>>? AdmitFrame { get; } = admitFrame;
         public Func<CancellationToken, Task>? ConfirmDrained { get; } = confirmDrained;
         public ConnectionId Connection { get; } = connection;

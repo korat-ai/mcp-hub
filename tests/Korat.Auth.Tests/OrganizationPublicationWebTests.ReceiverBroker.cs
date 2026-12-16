@@ -25,8 +25,8 @@ public sealed partial class OrganizationPublicationWebTests
             await using var senderConnection = new NatsConnection(opts);
             await using var firstConnection = new NatsConnection(opts with { Name = "receiver-first" });
             await using var secondConnection = new NatsConnection(opts with { Name = "receiver-second" });
-            await using var sender = Broker.NewTable(senderConnection);
-            await using var first = Broker.NewTable(firstConnection);
+            await using var sender = Broker.NewTable(senderConnection, new MemberTransferStore(opening.Databases));
+            await using var first = Broker.NewTable(firstConnection, new MemberTransferStore(opening.ReceiverDatabases));
             await using var second = Broker.NewTable(secondConnection);
             var handle = MintIntentHandle();
             var address = SpaceMcpConsumerIdentity.SyntheticConnectionId(handle);
@@ -37,13 +37,14 @@ public sealed partial class OrganizationPublicationWebTests
             var original = first.BeginMemberStreamRegistration(address, held, ct, owner);
             await original.Registered.WaitAsync(ct);
             Assert.True(await opening.BackendAsync(handle, originalSession, ct));
+            await ReceiveAsync(Receiver(opening, originalSession), ReceiverRequest(opening, handle, originalSession));
             Assert.True(original.TryBindBackend(originalSession.Value));
             await firstConnection.PingAsync(ct);
 
             try
             {
-                var oldFrame = Broker.Frame(originalSession, 0x17);
-                Assert.True(await sender.SendToConnectionAsync(address, oldFrame, ct));
+                var oldFrame = TransferFrame(originalSession, 0x17);
+                Assert.True(await SendTransferAsync(sender, address, owner, oldFrame, ct));
                 Assert.Equal(oldFrame, await held.Began.Task.WaitAsync(ct));
                 await opening.Withdraw();
                 // Route the stop request to the original table. It can return

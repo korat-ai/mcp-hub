@@ -113,10 +113,10 @@ dotnet test tests/Korat.Auth.Tests/Korat.Auth.Tests.csproj \
   --filter 'FullyQualifiedName~.OrganizationPublicationWebTests.ReceiverFrame|FullyQualifiedName~.OrganizationPublicationWebTests.ConsumerDispatch|FullyQualifiedName~.OrganizationPublicationWebTests.ReceiverBroker|FullyQualifiedName~MemberFrame_|FullyQualifiedName~InitializedMemberAggregatorAdmitsBackendFramesBeforeOnDelivery'
 ```
 
-These tests stop at the application writer. They leave cross-process
-attempt tracking, lost acknowledgements, duplicate delivery while access
-is active, client display and throughput under load open. Receiver cleanup
-alone cannot settle a message still in transit.
+These tests stop at the application writer. [Transfer history](member-transfer-history.md)
+covers the separate inter-node attempt, lost acknowledgements and duplicate
+delivery while access is active. Receiver cleanup alone cannot settle a
+message still in transit. Client display and throughput under load remain open.
 
 ## Evidence and remaining work
 

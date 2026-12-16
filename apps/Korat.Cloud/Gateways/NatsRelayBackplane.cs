@@ -24,6 +24,13 @@ internal interface IObservedSubscription
 public sealed class NatsRelayBackplane(INatsConnection nats, ILogger<NatsRelayBackplane> logger)
     : IRelayBackplane, IMemberBackplane
 {
+    // Zero is an invalid Protobuf tag. Older readers reject the entire envelope.
+    private const byte TransferMarker = 0;
+    private const byte TransferVersion = 1;
+    private const int TransferAttemptOffset = 2;
+    private const int TransferAttemptLength = 16;
+    private const int TransferPayloadOffset = TransferAttemptOffset + TransferAttemptLength;
+
     public async Task<bool> PublishToNodeAsync(NodeId target, GatewayToNodeMessage message, CancellationToken cancellationToken)
     {
         try
@@ -95,9 +102,46 @@ public sealed class NatsRelayBackplane(INatsConnection nats, ILogger<NatsRelayBa
         return subscription;
     }
 
-    internal async Task<IAsyncDisposable> SubscribeObservedConnectionAsync(
+    internal async Task<bool> PublishTransferAsync(
+        ConnectionId target, GatewayToNodeMessage message, Guid attempt, CancellationToken cancellationToken)
+    {
+        if (message.Frame is null || attempt == Guid.Empty)
+            return false;
+
+        try
+        {
+            var data = new byte[TransferPayloadOffset + message.CalculateSize()];
+            data[0] = TransferMarker;
+            data[1] = TransferVersion;
+            attempt.TryWriteBytes(data.AsSpan(TransferAttemptOffset, TransferAttemptLength), bigEndian: true, out _);
+            message.WriteTo(data.AsSpan(TransferPayloadOffset));
+            await nats.PublishAsync(NatsSubjects.Conn(target), data, cancellationToken: cancellationToken);
+            return true;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning("NATS transfer publish failed errorType={ErrorType}", ex.GetType().Name);
+            return false;
+        }
+    }
+
+    internal Task<IAsyncDisposable> SubscribeObservedConnectionAsync(
         ConnectionId connectionId,
         Func<GatewayToNodeMessage, CancellationToken, Task> onMessage,
+        CancellationToken cancellationToken) =>
+        SubscribeObservedConnectionAsync(connectionId, (message, _, token) => onMessage(message, token),
+            readTransfers: false, cancellationToken);
+
+    internal Task<IAsyncDisposable> SubscribeTransferAsync(
+        ConnectionId connectionId,
+        Func<GatewayToNodeMessage, Guid?, CancellationToken, Task> onMessage,
+        CancellationToken cancellationToken) =>
+        SubscribeObservedConnectionAsync(connectionId, onMessage, readTransfers: true, cancellationToken);
+
+    private async Task<IAsyncDisposable> SubscribeObservedConnectionAsync(
+        ConnectionId connectionId,
+        Func<GatewayToNodeMessage, Guid?, CancellationToken, Task> onMessage,
+        bool readTransfers,
         CancellationToken cancellationToken)
     {
         using var timeout = new CancellationTokenSource(nats.Opts.CommandTimeout);
@@ -112,7 +156,7 @@ public sealed class NatsRelayBackplane(INatsConnection nats, ILogger<NatsRelayBa
             sub = await nats.SubscribeCoreAsync<byte[]>(NatsSubjects.Conn(connectionId), cancellationToken: setupToken);
         }
 
-        var subscription = new NodeSubscription(sub, key: null, onMessage, logger);
+        var subscription = new NodeSubscription(sub, key: null, onMessage, logger, readTransfers);
         if (setupToken.IsCancellationRequested)
         {
             await subscription.DisposeObservedAsync();
@@ -133,8 +177,9 @@ public sealed class NatsRelayBackplane(INatsConnection nats, ILogger<NatsRelayBa
     {
         private readonly INatsSub<byte[]> _sub;
         private readonly string? _key; // Omitted from logs for employee receivers.
-        private readonly Func<GatewayToNodeMessage, CancellationToken, Task> _onMessage;
+        private readonly Func<GatewayToNodeMessage, Guid?, CancellationToken, Task> _onMessage;
         private readonly ILogger _logger;
+        private readonly bool _readTransfers;
         private readonly CancellationTokenSource _cts = new();
         private Task<Exception?>? _loop;
 
@@ -143,11 +188,22 @@ public sealed class NatsRelayBackplane(INatsConnection nats, ILogger<NatsRelayBa
             string? key,
             Func<GatewayToNodeMessage, CancellationToken, Task> onMessage,
             ILogger logger)
+            : this(sub, key, (message, _, token) => onMessage(message, token), logger, readTransfers: false)
+        {
+        }
+
+        public NodeSubscription(
+            INatsSub<byte[]> sub,
+            string? key,
+            Func<GatewayToNodeMessage, Guid?, CancellationToken, Task> onMessage,
+            ILogger logger,
+            bool readTransfers)
         {
             _sub = sub;
             _key = key;
             _onMessage = onMessage;
             _logger = logger;
+            _readTransfers = readTransfers;
         }
 
         public void Start() => _loop = Task.Run(() => RunAsync(_cts.Token));
@@ -161,20 +217,23 @@ public sealed class NatsRelayBackplane(INatsConnection nats, ILogger<NatsRelayBa
                     if (msg.Data is not { Length: > 0 } data)
                         continue;
 
-                    GatewayToNodeMessage envelope;
+                    GatewayToNodeMessage? envelope;
+                    Guid? attempt;
                     try
                     {
-                        envelope = GatewayToNodeMessage.Parser.ParseFrom(data);
+                        envelope = ParseEnvelope(data, out attempt);
                     }
                     catch (Exception ex)
                     {
                         _logger.LogWarning("NATS frame parse failed key={Key} errorType={ErrorType}", _key, ex.GetType().Name);
                         continue;
                     }
+                    if (envelope is null)
+                        continue;
 
                     try
                     {
-                        await _onMessage(envelope, cancellationToken);
+                        await _onMessage(envelope, attempt, cancellationToken);
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException)
                     {
@@ -196,6 +255,27 @@ public sealed class NatsRelayBackplane(INatsConnection nats, ILogger<NatsRelayBa
                 _logger.LogWarning("NATS subscribe loop ended key={Key} errorType={ErrorType}", _key, ex.GetType().Name);
                 return ex;
             }
+        }
+
+        private GatewayToNodeMessage? ParseEnvelope(byte[] data, out Guid? attempt)
+        {
+            attempt = null;
+            if (data[0] != TransferMarker)
+                return GatewayToNodeMessage.Parser.ParseFrom(data);
+
+            if (!_readTransfers || data.Length <= TransferPayloadOffset || data[1] != TransferVersion)
+                return null;
+
+            var transferAttempt = new Guid(data.AsSpan(TransferAttemptOffset, TransferAttemptLength), bigEndian: true);
+            if (transferAttempt == Guid.Empty)
+                return null;
+
+            var envelope = GatewayToNodeMessage.Parser.ParseFrom(data.AsSpan(TransferPayloadOffset));
+            if (envelope.Frame is null)
+                return null;
+
+            attempt = transferAttempt;
+            return envelope;
         }
 
         public ValueTask DisposeAsync() => DisposeAsync(observeFailures: false);

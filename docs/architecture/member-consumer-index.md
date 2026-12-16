@@ -12,9 +12,10 @@ worker disabled on the deployed host.
 ## Opening and closing one connection
 
 1. The [opening transaction](../../apps/Korat.Cloud/Web/Spaces/OrganizationPublications.Opening.cs)
-   writes a receiver plan, its consumer registration, a zero response counter
+   writes a receiver plan, its consumer registration, a zero
+   [transfer counter](member-transfer-history.md), a zero response counter
    and the original handle, in order. The serializable commit publishes all
-   four together. The employee path needs no second in-memory registration.
+   five together. The employee path needs no second in-memory registration.
 2. [The registration](../../src/Korat.Persistence/Migrations/20261216011859_AddMemberConsumerRegistrations.cs)
    binds a handle to one consumer and one unique receiver ID. The database
    checks the plan on insertion and the immutable parent and consumer at commit.
@@ -99,6 +100,7 @@ dotnet test tests/Korat.Auth.Tests/Korat.Auth.Tests.csproj \
   cover older openings, mismatched identities and downgrade ordering.
 
 The [queued reply check](member-delivery.md#receiving-a-queued-employee-frame)
-also observes owner removal on an existing connection. These tests leave
-durable tracking across processes, end-to-end client behavior and a
-single durable completion decision for all withdrawal obligations open.
+also observes owner removal on an existing connection. Recovery reads
+[inter-node attempts](member-transfer-history.md) separately. End-to-end
+client behavior and one durable completion decision for all withdrawal
+obligations remain open.

@@ -123,6 +123,18 @@ closure contributes `closed`. Missing or unverified registration history
 contributes `unknown` and makes the turn `uncertain`. A later scan can count
 the same handle again. Index closure alone says nothing about local delivery.
 
+For inter-node employee replies, `korat.member.recovery.transfer.handles` counts
+each handle once per saved opening page. Its only tag is `korat.outcome`.
+A covered handle with zero attempts contributes `no_transfers`. When every
+attempt matches the original receiver and backend, unfinished work contributes
+`pending`. The handle contributes `all_settled` once each attempt has a
+recorded outcome. The sender can withhold before publication without a claim.
+The original receiver can withhold after a claim or confirm that the callback
+returned. A publication alone leaves the attempt pending. Missing coverage,
+inconsistent totals or disputed identities contribute `unknown`. Both
+`pending` and `unknown` make the turn `uncertain`. A repeat scan can count
+the handle again. Device receipt remains unobserved.
+
 In the external monitoring system, look for sustained failures or uncertainty
 and for the disappearance of all turns on an enabled worker. A stopped worker
 can cancel a turn without reporting an outcome. These counts describe polling

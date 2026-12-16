@@ -4,6 +4,7 @@ using Google.Protobuf;
 using Grpc.Core;
 using Korat.Cloud;
 using Korat.Cloud.Gateways;
+using Korat.Cloud.Mcp.Space;
 using Korat.Cloud.Observability;
 using Korat.Domain;
 using Korat.Relay.V1;
@@ -13,7 +14,7 @@ using Testcontainers.Nats;
 
 namespace Korat.Auth.Tests;
 
-public sealed class NatsRecipientIntegrationTests
+public sealed partial class NatsRecipientIntegrationTests
 {
     private const string LocalPortVariable = "KORAT_TEST_NATS_PORT";
 
@@ -149,11 +150,11 @@ public sealed class NatsRecipientIntegrationTests
         },
     };
 
-    internal static SessionRoutingTable NewTable(NatsConnection connection) => new(
+    internal static SessionRoutingTable NewTable(NatsConnection connection, MemberTransferStore? transfers = null) => new(
         new NatsRelayBackplane(connection, NullLogger<NatsRelayBackplane>.Instance),
         new UnusedResolver(), new McpToolCallInspector(new NoopSink(), NullLogger<McpToolCallInspector>.Instance),
         _ => throw new NotSupportedException(), _ => throw new NotSupportedException(),
-        NullLogger<SessionRoutingTable>.Instance);
+        NullLogger<SessionRoutingTable>.Instance, transfers);
 
     private sealed class UnusedResolver : ISessionRouteResolver
     {

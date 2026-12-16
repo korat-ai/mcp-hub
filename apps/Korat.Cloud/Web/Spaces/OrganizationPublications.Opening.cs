@@ -58,6 +58,11 @@ internal sealed partial class OrganizationPublications
                             INSERT INTO "MemberConsumerRegistrations" ("Handle", "ConsumerId", "ReceiverId", "Closed")
                             VALUES ({handle}, {consumer.Value}, {receiver}, FALSE)
                             """, ct);
+                        // Only new receivers can assert a complete transfer history.
+                        await db.Database.ExecuteSqlAsync($"""
+                            INSERT INTO "MemberTransferCoverages" ("Handle", "ReceiverId", "AttemptCount")
+                            VALUES ({handle}, {receiver}, 0)
+                            """, ct);
                     }
                     // Start history before inserting the new handle. The deferred
                     // foreign key requires both rows to commit together. Existing

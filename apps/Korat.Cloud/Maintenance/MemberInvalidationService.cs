@@ -29,6 +29,9 @@ internal sealed class MemberInvalidationService(IServiceScopeFactory scopes, Tim
     private static readonly Counter<long> Registrations = KoratTelemetry.Meter.CreateCounter<long>(
         "korat.member.recovery.registrations", "{observation}", "Employee consumer registrations on saved recovery pages.");
 
+    private static readonly Counter<long> TransferHandles = KoratTelemetry.Meter.CreateCounter<long>(
+        "korat.member.recovery.transfer.handles", "{observation}", "Inter-node transfer history per handle on saved recovery pages.");
+
     internal static void Register(IServiceCollection services, IConfiguration configuration)
     {
         if (!configuration.GetValue<bool>("Organizations:MemberRecoveryEnabled")) return;
@@ -89,7 +92,12 @@ internal sealed class MemberInvalidationService(IServiceScopeFactory scopes, Tim
                 RecordObservations(ReceiverStops, turn.Page.UnknownReceivers, "unknown");
                 RecordObservations(Registrations, turn.Page.ClosedRegistrations, "closed");
                 RecordObservations(Registrations, turn.Page.UnknownRegistrations, "unknown");
-                Record(turn.Page.Unknown > 0 || turn.Page.PendingResponses > 0 || turn.Page.UnknownRegistrations > 0 ||
+                RecordObservations(TransferHandles, turn.Page.HandlesWithoutTransfers, "no_transfers");
+                RecordObservations(TransferHandles, turn.Page.SettledTransfers, "all_settled");
+                RecordObservations(TransferHandles, turn.Page.PendingTransfers, "pending");
+                RecordObservations(TransferHandles, turn.Page.UnknownTransfers, "unknown");
+                Record(turn.Page.PendingTransfers > 0 || turn.Page.UnknownTransfers > 0 ||
+                    turn.Page.Unknown > 0 || turn.Page.PendingResponses > 0 || turn.Page.UnknownRegistrations > 0 ||
                     turn.Page.PendingReceivers > 0 || turn.Page.UnknownReceivers > 0 ? "uncertain" : "checkpointed");
             }
             catch (Exception ex) when (!stoppingToken.IsCancellationRequested)

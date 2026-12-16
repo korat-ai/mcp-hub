@@ -14,6 +14,7 @@ internal sealed record MemberReceiverReservation(
     Func<CancellationToken, Task> CloseIndexAsync,
     Func<string, CancellationToken, Task<bool>> AdmitFrameAsync)
 {
+    internal MemberTransferTarget? TransferTarget { get; init; }
     public override string ToString() => nameof(MemberReceiverReservation);
 }
 
@@ -50,7 +51,10 @@ internal sealed partial class MemberServicePolicy
         // Never retry a start, even after an ambiguous commit. Only the
         // successful caller can give its exact routing entry a completion.
         var state = 0;
-        return new(StartAsync, ConfirmAsync, IsIndexedAsync, CloseIndexAsync, AdmitFrameAsync);
+        return new(StartAsync, ConfirmAsync, IsIndexedAsync, CloseIndexAsync, AdmitFrameAsync)
+        {
+            TransferTarget = new(handle, receiver)
+        };
 
         async Task<bool> AdmitFrameAsync(string session, CancellationToken token)
         {

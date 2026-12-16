@@ -16,6 +16,18 @@ namespace Korat.Auth.Tests;
 
 public sealed partial class OrganizationPublicationWebTests
 {
+    private static GatewayToNodeMessage TransferFrame(SessionId session, byte marker)
+    {
+        var message = Broker.Frame(session, marker);
+        message.Frame.Ciphertext = Google.Protobuf.ByteString.CopyFrom(new byte[] { marker, (byte)'\n' });
+        return message;
+    }
+
+    private static Task<bool> SendTransferAsync(SessionRoutingTable sender, ConnectionId address,
+        MemberReceiverReservation reservation, GatewayToNodeMessage message, CancellationToken ct) =>
+        sender.PushHttpCloudResponseAsync(new SessionId(message.Frame.SessionId), address,
+            message.Frame.Ciphertext.ToByteArray(), ct, token => reservation.AdmitFrameAsync(message.Frame.SessionId, token));
+
     [Fact]
     public Task ReceiverFrameChecksTheOriginalReceiverAndItsOwnBackendAcrossReapproval() =>
         WithApprovedOpeningAsync(async opening =>
@@ -174,8 +186,8 @@ public sealed partial class OrganizationPublicationWebTests
             var opts = NatsUrl.ToOpts(url, "queued-source") with { RetryOnInitialConnect = false, MaxReconnectRetry = 0 };
             await using var publisher = new NatsConnection(opts);
             await using var consumer = new NatsConnection(opts with { Name = "queued-receiver" });
-            await using var sender = Broker.NewTable(publisher);
-            await using var recipient = Broker.NewTable(consumer);
+            await using var sender = Broker.NewTable(publisher, new MemberTransferStore(member.Opening.Databases));
+            await using var recipient = Broker.NewTable(consumer, new MemberTransferStore(member.Opening.ReceiverDatabases));
 
             async Task<(ConnectionId Address, SessionId Session, SessionRoutingTable.AgentStreamRegistration Route,
                 MemberReceiverReservation Reservation)> InstallAsync(ApprovedOpening opening,
@@ -189,6 +201,7 @@ public sealed partial class OrganizationPublicationWebTests
                 var route = recipient.BeginMemberStreamRegistration(address, output, ct, reservation);
                 await route.Registered.WaitAsync(ct);
                 Assert.True(await opening.BackendAsync(handle, session, ct));
+                await ReceiveAsync(Receiver(opening, session), ReceiverRequest(opening, handle, session));
                 Assert.True(route.TryBindBackend(session.Value));
                 return (address, session, route, reservation);
             }
@@ -199,32 +212,49 @@ public sealed partial class OrganizationPublicationWebTests
             var first = await InstallAsync(member.Opening, new PausedFrameWriter(employeeMessages, release.Task, ct));
             var second = await InstallAsync(peer.Opening, peerMessages);
             await consumer.PingAsync(ct);
-            var before = Broker.Frame(first.Session, 0x11);
-            var late = Broker.Frame(first.Session, 0x12);
+            var before = TransferFrame(first.Session, 0x11);
+            var late = TransferFrame(first.Session, 0x12);
+            await using var evidence = await member.Opening.Databases.CreateDbContextAsync(ct);
+            var original = evidence.Set<MemberTransferAttempt>().AsNoTracking()
+                .Where(a => a.SessionId == first.Session.Value);
+            Guid queued;
             var end = new GatewayToNodeMessage
             {
                 CloseSession = new CloseSession { SessionId = first.Session.Value, Reason = "synthetic-close" }
             };
             try
             {
-                Assert.True(await sender.SendToConnectionAsync(first.Address, before, ct));
+                Assert.True(await SendTransferAsync(sender, first.Address, first.Reservation, before, ct));
                 Assert.Equal(before, await employeeMessages.ReadAsync(ct));
                 // Publish both messages before the owner removes the employee.
                 // The first callback is still holding this subscription's reader.
-                Assert.True(await sender.SendToConnectionAsync(first.Address, late, ct));
+                Assert.True(await SendTransferAsync(sender, first.Address, first.Reservation, late, ct));
                 Assert.True(await sender.SendToConnectionAsync(first.Address, end, ct));
                 await publisher.PingAsync(ct);
+                var inFlight = await original.ToListAsync(ct);
+                Assert.Equal(2, inFlight.Count);
+                Assert.All(inFlight, a => Assert.Null(a.FinishedAt));
+                Assert.Single(inFlight, a => a.ClaimedAt != null);
+                queued = Assert.Single(inFlight, a => a.ClaimedAt == null).AttemptId;
                 await member.Opening.Withdraw();
                 Assert.True(await first.Reservation.IsIndexedAsync(ct));
                 Assert.True(first.Route.IsActive);
-                var current = Broker.Frame(second.Session, 0x22);
-                Assert.True(await sender.SendToConnectionAsync(second.Address, current, ct));
+                var current = TransferFrame(second.Session, 0x22);
+                Assert.True(await SendTransferAsync(sender, second.Address, second.Reservation, current, ct));
                 Assert.Equal(current, await peerMessages.ReadAsync(ct));
             }
             finally { release.TrySetResult(); }
 
             // Observe the end on the same subject. Silence alone is not evidence.
             Assert.Equal(new[] { end }, await employeeMessages.ReadThroughAsync(end, ct));
+            var finished = await original.ToListAsync(ct);
+            Assert.Equal(2, finished.Count);
+            Assert.All(finished, a =>
+            {
+                Assert.NotNull(a.ClaimedAt);
+                Assert.NotNull(a.FinishedAt);
+                Assert.Equal(a.AttemptId == queued, a.Withheld);
+            });
             Assert.False(await recipient.SendToConnectionAsync(first.Address, late, ct));
 
             // Reinvite the same person. A new approval does not reopen the old
@@ -238,11 +268,13 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.True(first.Route.IsActive);
             Assert.False(await recipient.SendToConnectionAsync(first.Address, late, ct));
             Assert.True(await sender.SendToConnectionAsync(third.Address, late, ct));
-            var freshReply = Broker.Frame(third.Session, 0x33);
-            Assert.True(await sender.SendToConnectionAsync(third.Address, freshReply, ct));
+            var broker = new NatsRelayBackplane(publisher, Microsoft.Extensions.Logging.Abstractions.NullLogger<NatsRelayBackplane>.Instance);
+            Assert.True(await broker.PublishTransferAsync(third.Address, late, queued, ct));
+            var freshReply = TransferFrame(third.Session, 0x33);
+            Assert.True(await SendTransferAsync(sender, third.Address, third.Reservation, freshReply, ct));
             Assert.Equal(freshReply, await freshMessages.ReadAsync(ct));
-            var peerReply = Broker.Frame(second.Session, 0x23);
-            Assert.True(await sender.SendToConnectionAsync(second.Address, peerReply, ct));
+            var peerReply = TransferFrame(second.Session, 0x23);
+            Assert.True(await SendTransferAsync(sender, second.Address, second.Reservation, peerReply, ct));
             Assert.Equal(peerReply, await peerMessages.ReadAsync(ct));
             first.Route.Close();
             second.Route.Close();

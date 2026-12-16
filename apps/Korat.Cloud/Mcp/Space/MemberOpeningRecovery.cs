@@ -30,6 +30,7 @@ internal sealed class MemberOpeningRecovery(IDbContextFactory<KoratDbContext> da
     internal enum ResponseHistory { Unknown, Pending, NoWrites, AllReturned }
     internal enum ReceiverHistory { Unknown, Planned, Started, Blocked, Drained }
     internal enum RegistrationHistory { Unknown, Open, Closed }
+    internal enum TransferHistory { Unknown, NoTransfers, Pending, AllSettled }
 
     internal sealed record Item(string Handle, MemberServicePin Pin, ConsumerId Consumer,
         Guid ActivationVersion, MemberBackendIntent? Backend)
@@ -44,6 +45,7 @@ internal sealed class MemberOpeningRecovery(IDbContextFactory<KoratDbContext> da
         // A registration can still be in flight without an upstream session.
         internal ReceiverHistory Receiver { get; init; } = ReceiverHistory.Unknown;
         internal RegistrationHistory Registration { get; init; } = RegistrationHistory.Unknown;
+        internal TransferHistory Transfers { get; init; } = TransferHistory.Unknown;
         // An inconsistent child can advance the seek position, never identify
         // a receiver or acquire a receipt. Its parent may still be verified.
         internal string? DisputedSessionId { get; init; }
@@ -113,6 +115,69 @@ internal sealed class MemberOpeningRecovery(IDbContextFactory<KoratDbContext> da
             return pin.Stamp == h.Stamp ? new(h.Handle, pin, client.Consumer, h.ActivationVersion, b) : null;
         }
 
+        internal async Task ReadTransfersAsync(KoratDbContext db, List<Item> items, bool seal, CancellationToken ct)
+        {
+            if (items.Count == 0) return;
+            var absent = await db.Database.SqlQueryRaw<bool>("""
+                SELECT to_regclass('"MemberTransferCoverages"') IS NULL
+                    AND to_regclass('"MemberTransferAttempts"') IS NULL AS "Value"
+                """).SingleAsync(ct);
+            if (absent && (await db.Database.GetAppliedMigrationsAsync(ct)).LastOrDefault() is
+                "20261215130702_AddMemberPublisherStops" or "20261215175826_AddMemberHttpExecutions" or
+                "20261215231604_AddMemberResponseWrites" or "20261216001154_AddMemberReceiverStops" or
+                "20261216011859_AddMemberConsumerRegistrations") return;
+
+            // Children can span pages. Count every attempt for each verified parent
+            // here, including attempts whose claimed backend cannot be corroborated.
+            var handles = items.Select(i => i.Handle).Distinct().ToArray();
+            if (seal)
+            {
+                // A sender holds the open registration for share but updates
+                // only its coverage. Closing the index can wait for that sender
+                // without refreshing this repeatable-read snapshot. Lock the
+                // counter too: a concurrent increment must force a fresh pass.
+                await db.Database.ExecuteSqlAsync($"""
+                    SELECT "Handle" FROM "MemberTransferCoverages"
+                    WHERE "Handle" = ANY ({handles}) ORDER BY "Handle" FOR SHARE
+                    """, ct);
+            }
+            var rows = await db.Database.SqlQuery<TransferCounts>($"""
+                SELECT c."Handle", c."AttemptCount", COUNT(a."AttemptId") AS "Total",
+                    COUNT(a."AttemptId") FILTER (WHERE a."ReceiverId" = c."ReceiverId"
+                        AND a."AttemptId" <> {Guid.Empty} AND isfinite(a."ReservedAt")
+                        AND s."StartedAt" IS NOT NULL AND s."BlockedAt" IS NULL
+                        AND b."CreatedAt" >= h."CreatedAt"
+                        AND b."Transport" = {transport} AND b."PublisherNodeId" = {publisherNode}
+                        AND b."ExecutionBinding" = {request.ExecutionBinding}
+                        AND b."DefinitionDigest" = {request.DefinitionDigest}
+                        AND (a."ClaimedAt" IS NULL OR
+                            (isfinite(a."ClaimedAt") AND a."ClaimedAt" >= a."ReservedAt"))
+                        AND (a."FinishedAt" IS NULL OR
+                            (isfinite(a."FinishedAt") AND a."FinishedAt" >= COALESCE(a."ClaimedAt", a."ReservedAt")
+                             AND (a."ClaimedAt" IS NOT NULL OR a."Withheld")))
+                        AND (NOT a."Withheld" OR a."FinishedAt" IS NOT NULL)) AS "Exact",
+                    COUNT(a."FinishedAt") AS "Finished"
+                FROM "MemberTransferCoverages" c
+                JOIN "MemberHandleIntents" h ON h."Handle" = c."Handle"
+                JOIN "MemberConsumerRegistrations" i ON i."Handle" = c."Handle"
+                    AND i."ReceiverId" = c."ReceiverId" AND i."ConsumerId" = h."ConsumerId"
+                JOIN "MemberReceiverStops" s ON s."Handle" = c."Handle" AND s."ReceiverId" = c."ReceiverId"
+                LEFT JOIN "MemberTransferAttempts" a ON a."Handle" = c."Handle"
+                LEFT JOIN "MemberBackendIntents" b ON b."SessionId" = a."SessionId" AND b."Handle" = c."Handle"
+                WHERE c."Handle" = ANY ({handles}) AND c."ReceiverId" <> {Guid.Empty}
+                GROUP BY c."Handle", c."AttemptCount"
+                """).ToDictionaryAsync(row => row.Handle, ct);
+            for (var index = 0; index < items.Count; index++)
+            {
+                var item = items[index];
+                if (item.Receiver == ReceiverHistory.Unknown || !rows.TryGetValue(item.Handle, out var row) ||
+                    row.AttemptCount != row.Total || row.Exact != row.Total) continue;
+                var state = row.Total == 0 ? TransferHistory.NoTransfers :
+                    row.Finished == row.Total ? TransferHistory.AllSettled : TransferHistory.Pending;
+                items[index] = item with { Transfers = state };
+            }
+        }
+
         internal async Task<Dictionary<string, HttpExecutionHistory>> ReadHttpExecutionsAsync(KoratDbContext db,
             string[] ids, CancellationToken ct)
         {
@@ -144,6 +209,8 @@ internal sealed class MemberOpeningRecovery(IDbContextFactory<KoratDbContext> da
                 .ToDictionaryAsync(e => e.SessionId, e => new HttpExecutionHistory(e.Total, e.ExactConfirmed), ct);
         }
     }
+
+    private sealed record TransferCounts(string Handle, long AttemptCount, long Total, long Exact, long Finished);
 
     internal sealed record HttpExecutionHistory(long Total, long ExactConfirmed);
 
@@ -255,6 +322,7 @@ internal sealed class MemberOpeningRecovery(IDbContextFactory<KoratDbContext> da
         await ReadResponsesAsync(db, items, ct);
         await ReadRegistrationsAsync(db, items, seal, ct);
         await ReadReceiversAsync(db, items, seal, ct);
+        await target.ReadTransfersAsync(db, items, seal, ct);
         var sealedCount = seal ? await SealUnopenedAsync(db, target, items, ct) : 0;
         await tx.CommitAsync(ct);
         return new(items, next) { Skipped = Math.Min(rows.Length, limit) - items.Count, Sealed = sealedCount };

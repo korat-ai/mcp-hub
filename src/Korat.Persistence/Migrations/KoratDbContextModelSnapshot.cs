@@ -1488,6 +1488,68 @@ namespace Korat.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Korat.Persistence.MemberTransferAttempt", b =>
+                {
+                    b.Property<Guid>("AttemptId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("ClaimedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("FinishedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Handle")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<Guid>("ReceiverId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("ReservedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("SessionId")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<bool>("Withheld")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false);
+
+                    b.HasKey("AttemptId");
+
+                    b.HasIndex("Handle");
+
+                    b.ToTable("MemberTransferAttempts", null, t =>
+                        {
+                            t.HasCheckConstraint("MemberTransferAttemptState", "\"AttemptId\" <> '00000000-0000-0000-0000-000000000000'\nAND isfinite(\"ReservedAt\")\nAND (\"ClaimedAt\" IS NULL OR (isfinite(\"ClaimedAt\") AND \"ClaimedAt\" >= \"ReservedAt\"))\nAND (\"FinishedAt\" IS NULL OR (isfinite(\"FinishedAt\")\n    AND \"FinishedAt\" >= COALESCE(\"ClaimedAt\", \"ReservedAt\")\n    AND (\"ClaimedAt\" IS NOT NULL OR \"Withheld\")))\nAND (NOT \"Withheld\" OR \"FinishedAt\" IS NOT NULL)");
+                        });
+                });
+
+            modelBuilder.Entity("Korat.Persistence.MemberTransferCoverage", b =>
+                {
+                    b.Property<string>("Handle")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<long>("AttemptCount")
+                        .HasColumnType("bigint");
+
+                    b.Property<Guid>("ReceiverId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Handle");
+
+                    b.ToTable("MemberTransferCoverages", null, t =>
+                        {
+                            t.HasCheckConstraint("MemberTransferAttemptCount", "\"AttemptCount\" >= 0");
+                        });
+                });
+
             modelBuilder.Entity("Korat.Persistence.NodeRecord", b =>
                 {
                     b.Property<string>("Id")
@@ -2496,6 +2558,15 @@ namespace Korat.Persistence.Migrations
                     b.HasOne("Korat.Persistence.MemberBackendIntent", null)
                         .WithOne()
                         .HasForeignKey("Korat.Persistence.MemberSessionReceipt", "SessionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Korat.Persistence.MemberTransferAttempt", b =>
+                {
+                    b.HasOne("Korat.Persistence.MemberTransferCoverage", null)
+                        .WithMany()
+                        .HasForeignKey("Handle")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });
