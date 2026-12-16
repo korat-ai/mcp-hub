@@ -113,6 +113,15 @@ automatic replacement. When the first request is withdrawn, a still-current
 second approval can offer its own confirmation. A different service, source
 revision or client outside this pilot cannot offer the confirmation step.
 
+For a [republished service](../architecture/member-publication-replacement.md),
+withdraw only the original publication. Keep the Space invitation and the
+colleague's publication. Review the replacement, have the employee request it
+again and have the owner approve that request. Both inboxes should direct
+the employee back to the app. Confirm there and check that the employee
+receives a fresh connection while the colleague keeps the original one.
+A missing withdrawal record must leave the previous connection unusable
+and prevent replacement until the history is verified.
+
 If an older approved request has no original state and S256 proof, withdraw
 it and send a new request from the app.
 

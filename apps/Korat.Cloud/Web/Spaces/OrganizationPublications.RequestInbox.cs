@@ -29,19 +29,21 @@ internal sealed partial class OrganizationPublications
         // Different scope sets can be approved separately. They share the same
         // consumer slot, so do not offer to replace another live confirmation.
         var now = clock.GetUtcNow();
+        var replacements = WithdrawnPublicationReplacements(db, now);
         var active = from a in db.Set<MemberActivation>()
                      join prior in db.Set<MemberServiceRequest>() on a.RequestId equals prior.Id
                      join grant in db.Grants on a.GrantId equals grant.Id
                      where grant.MemberActivationId == a.Id && grant.Status == GrantStatus.Active &&
                          a.RevokedAt == null && a.ExpiresAt > now && a.PathExpiresAt > now &&
                          prior.RegistrationInvalidatedAt == null
-                     select prior;
+                     select new { ActivationId = a.Id, Request = prior };
         var choices = await candidates.Select(row => new
         {
             Request = row,
-            Other = active.Any(prior => prior.Id != row.Id && prior.AssignmentId == row.AssignmentId &&
-                prior.EmployeeId == row.EmployeeId && prior.ClientId == row.ClientId &&
-                prior.SpaceId == row.SpaceId && prior.ServerId == row.ServerId)
+            Other = active.Any(prior => prior.Request.Id != row.Id && prior.Request.AssignmentId == row.AssignmentId &&
+                prior.Request.EmployeeId == row.EmployeeId && prior.Request.ClientId == row.ClientId &&
+                prior.Request.SpaceId == row.SpaceId && prior.Request.ServerId == row.ServerId &&
+                !replacements.Any(p => p.RequestId == row.Id && p.ActivationId == prior.ActivationId))
         }).ToListAsync(ct);
         return choices.Where(choice => pilot == null || pilot.Includes(choice.Request))
             .ToDictionary(choice => choice.Request.Id, choice => choice.Other ? "otherConfirmed" : "returnToApp");

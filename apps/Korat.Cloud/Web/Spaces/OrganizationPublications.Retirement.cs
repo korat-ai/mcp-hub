@@ -16,7 +16,8 @@ internal sealed partial class OrganizationPublications
 {
     // Called only inside the serializable activation transaction. A new request
     // can outlive a previous registration or a shorter assignment. Never replace
-    // another live approval or a legacy grant for the same consumer.
+    // another live approval or a legacy grant for the same consumer. A new
+    // publication on the same assignment needs its own durable withdrawal proof.
     private async Task RetireSupersededActivationAsync(KoratDbContext db, GrantRecord grant,
         MemberServiceRequest replacement, List<Action> mirrors, SharingActor caller, CancellationToken ct)
     {
@@ -32,7 +33,9 @@ internal sealed partial class OrganizationPublications
         var reason = previous.Request.RegistrationInvalidatedAt <= now ? "registration_changed" :
             previous.Activation.ExpiresAt <= now || previous.Activation.PathExpiresAt <= now ? "expired" :
             await ReplacesClosedAssignmentAsync(db, previous.Request, replacement, previous.Activation.IssuedAt, ct)
-                ? "assignment_closed" : null;
+                ? "assignment_closed" :
+            await WithdrawnPublicationReplacements(db, now).AnyAsync(p => p.RequestId == replacement.Id &&
+                p.ActivationId == previous.Activation.Id, ct) ? "publication_withdrawn" : null;
         if (reason is null) throw new SharingRejected(Conflict);
         await RetireForRequestAsync(db, chain, previous.Request, mirrors, caller, now, reason, ct);
     }
