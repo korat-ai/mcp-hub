@@ -12,11 +12,12 @@ Neither observation completes [the whole job](https://github.com/korat-ai/mcp-hu
 ## Ownership
 
 1. The [member activation](../../apps/Korat.Cloud/Mcp/Space/SpaceMcpAggregatorGrain.cs)
-   registers in the consumer index first. It keeps its own delivery
+   registers in the [consumer index](member-consumer-index.md) when
+   it reserves the original handle. It keeps its own delivery
    registration before waiting for the connection subscription. A late
    subscribe may finish by disposing an already displaced subscription.
    Before opening a backend, the member needs a current registration and a
-   current grant. The consumer index remains a separate handle-based record.
+   current grant. Index closure and local receiver cleanup are separate observations.
 2. [The routing table](../../apps/Korat.Cloud/Gateways/SessionRoutingTable.cs)
    binds the subscription callback to the original entry. A direct write
    also selects its entry once. After obtaining the writer lock and after
@@ -72,7 +73,9 @@ hold subscription setup, serialized callbacks and admitted writes separately.
 [Activation tests](../../tests/Korat.Auth.Tests/SpaceMcp/MemberCatalogTests.Delivery.cs)
 exercise initialization, teardown and a parsed response through the
 callback writer. They use synthetic grain references and a simulated broker.
-The replacement fixtures have separate consumer indexes.
+The replacement fixtures have separate consumer indexes. The
+[registry reactivation test](member-consumer-index.md#evidence) separately
+exercises two Orleans silos with one PostgreSQL index.
 
 [Binding tests](../../tests/Korat.Auth.Tests/SessionRoutingTableTests.RecipientSessions.cs)
 hold a write in the queue and then in its authorization check in separate

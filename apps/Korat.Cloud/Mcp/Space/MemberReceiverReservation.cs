@@ -5,11 +5,13 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Korat.Cloud.Mcp.Space;
 
-// The two callbacks stay with one opening. They cannot be reconstructed
+// The callbacks stay with one opening. They cannot be reconstructed
 // by looking up today's occupant of the same address.
 internal sealed record MemberReceiverReservation(
     Func<CancellationToken, Task<bool>> StartAsync,
-    Func<CancellationToken, Task> ConfirmAsync)
+    Func<CancellationToken, Task> ConfirmAsync,
+    Func<CancellationToken, Task<bool>> IsIndexedAsync,
+    Func<CancellationToken, Task> CloseIndexAsync)
 {
     public override string ToString() => nameof(MemberReceiverReservation);
 }
@@ -26,12 +28,48 @@ internal sealed partial class MemberServicePolicy
         MemberServicePin pin, ConsumerId consumer, string handle, CancellationToken ct)
     {
         var receiver = Guid.NewGuid();
-        if (!await ReserveAsync(pin, consumer, handle, null, ct, receiver)) return null;
+        var reserved = false;
+        try
+        {
+            reserved = await ReserveAsync(pin, consumer, handle, null, ct, receiver);
+            if (!reserved) return null;
+        }
+        finally
+        {
+            // An interrupted commit may have published the opening. Only
+            // this attempt's ID is eligible, even on a duplicate handle.
+            if (!reserved)
+            {
+                using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                try { await CloseIndexAsync(budget.Token); }
+                catch (Exception) { /* Durable withdrawal can still find the opening. */ }
+            }
+        }
 
         // Never retry a start, even after an ambiguous commit. Only the
         // successful caller can give its exact routing entry a completion.
         var state = 0;
-        return new(StartAsync, ConfirmAsync);
+        return new(StartAsync, ConfirmAsync, IsIndexedAsync, CloseIndexAsync);
+
+        IQueryable<MemberConsumerRegistration> Original(KoratDbContext db) =>
+            db.Set<MemberConsumerRegistration>().Where(i => i.Handle == handle &&
+                i.ReceiverId == receiver && i.ConsumerId == consumer.Value && !i.Closed);
+
+        async Task<bool> IsIndexedAsync(CancellationToken token)
+        {
+            await using var scope = scopes.CreateAsyncScope();
+            var factory = scope.ServiceProvider.GetRequiredService<IDbContextFactory<KoratDbContext>>();
+            await using var db = await factory.CreateDbContextAsync(token);
+            return await Original(db).AnyAsync(token);
+        }
+
+        async Task CloseIndexAsync(CancellationToken token)
+        {
+            await using var scope = scopes.CreateAsyncScope();
+            var factory = scope.ServiceProvider.GetRequiredService<IDbContextFactory<KoratDbContext>>();
+            await using var db = await factory.CreateDbContextAsync(token);
+            await Original(db).ExecuteUpdateAsync(set => set.SetProperty(i => i.Closed, true), token);
+        }
 
         async Task<bool> StartAsync(CancellationToken token)
         {

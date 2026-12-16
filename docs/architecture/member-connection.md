@@ -768,7 +768,8 @@ underlying grant remains current.
 ### Open an approved service
 
 During [initialization](../../apps/Korat.Cloud/Mcp/Space/SpaceMcpAggregatorGrain.cs),
-reserve the employee handle before the first registry call. During
+reserve the employee handle and its [consumer registration](member-consumer-index.md)
+in one transaction before starting the receiver. During
 [admission](../../apps/Korat.Cloud/Gateways/Admission/SessionAdmission.cs),
 reserve a fresh child session ID before looking up or waking a publisher
 or opening the backend. Carry the same ID through open. Both writes
@@ -852,14 +853,16 @@ Missing or conflicting evidence leaves the work pending.
    cannot replace its successor's progress. Cancellation by the caller
    abandons the checkpoint. The claim is a scheduling mechanism only.
 
-The registry assigns increasing positions within a generation. Its
+The legacy in-memory registry assigns increasing positions within a generation. Its
 continuation stores numbers and the generation, keeping live handles out
 of the scheduling tables. Fix the last position at the start of each scan.
 A generation change restarts the registry without resetting the database
 cursor. A timeout or generation loss can yield the phase until the next
 pass. The database scan uses its own upper bound and [keyset pagination](https://learn.microsoft.com/ef/core/querying/pagination)
 by session ID in PostgreSQL order. [Interrupted opens](member-opening.md#resume-after-a-restart)
-have a separate position once the session scan ends. New and late records
+have a separate position once the session scan ends. This scan also closes
+[durable employee registrations](member-consumer-index.md) for verified
+openings, even after the in-memory registry disappears. New and late records
 behind a cursor are eligible on the next pass. A finished pass waits one minute by default.
 Even an empty scan cannot confirm that a remote session has stopped.
 

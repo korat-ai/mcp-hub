@@ -15,9 +15,10 @@ observation never completes [the whole withdrawal](https://github.com/korat-ai/m
 
 [Reserve](../../apps/Korat.Cloud/Web/Spaces/OrganizationPublications.Opening.cs)
 one new receiver ID with the original handle before the employee grain can
-subscribe. A serializable transaction inserts the receiver plan, zero response
-counter and parent handle in that order. The deferred foreign keys require the
-parent at commit. Both markers require serializable inserts so a concurrent
+subscribe. A serializable transaction inserts the receiver plan,
+[consumer registration](member-consumer-index.md), zero response counter
+and parent handle in that order. The deferred foreign keys require the
+parent at commit. All three markers require serializable inserts so a concurrent
 legacy opening cannot accidentally supply the missing parent. Existing
 openings get no new markers during upgrade.
 
@@ -75,9 +76,10 @@ still require backend identity checks at admission.
 
 ## Rollout and recovery
 
-Keep employee entry off. A recovery-only process can read the two preceding
-histories, ending in AddMemberHttpExecutions or AddMemberResponseWrites,
-with unknown receiver state. An absent table on the current schema fails
+Keep employee entry off. A recovery-only process can read histories ending in
+AddMemberHttpExecutions or AddMemberResponseWrites with unknown receiver
+state. AddMemberReceiverStops records receiver state but leaves consumer
+registration history unknown. An absent table on the current schema fails
 the scan. The table holds an opaque ID and timestamps per opening. No frame,
 response body, token, or tool arguments are stored. See the
 [aggregate counters](../operations/telemetry.md#member-session-recovery).
@@ -86,7 +88,8 @@ Coordinate writers before the first tracked opening. Single-host startup can
 apply migrations even with entry off. The host compatibility check must cover
 the actual catalog and rollback path before release. Use the reviewed migrator
 in a transaction at READ COMMITTED with writers stopped for any downgrade.
-Both new migrations take exclusive locks and refuse to drop nonempty evidence.
+The response, receiver and consumer index migrations take exclusive locks
+and refuse to drop nonempty evidence.
 An older fixed snapshot could miss a writer that committed before the lock.
 After the first receiver record, including an unstarted plan, rollback to
 the preceding writer cannot be assumed safe. Old handles stay unknown.

@@ -43,6 +43,7 @@ public sealed partial class OrganizationPublicationWebTests
                     ? Task.FromResult(true) : throw new NotSupportedException(method.Name));
             using var history = new RecoveryMeasurements(name: "korat.member.recovery.response.handles");
             using var receivers = new RecoveryMeasurements(name: "korat.member.recovery.receiver.stops");
+            using var registrations = new RecoveryMeasurements(name: "korat.member.recovery.registrations");
             using var turns = new RecoveryMeasurements();
             var clock = new IdleNotificationClock(DateTimeOffset.UnixEpoch);
             var registry = RecoveryRegistry();
@@ -56,6 +57,7 @@ public sealed partial class OrganizationPublicationWebTests
                 await AdvanceRecoveryAsync(clock, RecoveryContinue, RecoveryContinue, ct);
                 history.AssertMeasurements((response, 1));
                 receivers.AssertMeasurements((receiverState, 1));
+                registrations.AssertMeasurements((receiverState == "unknown" ? "unknown" : "closed", 1));
                 turns.AssertOutcomes("checkpointed", "checkpointed", turn);
                 await AssertRestartStillPendingAsync(opening);
             }
@@ -72,7 +74,9 @@ public sealed partial class OrganizationPublicationWebTests
             var migrator = db.GetService<IMigrator>();
             await migrator.MigrateAsync(MemberHttpExecutionsMigration, ct);
             await InsertPreResponseHandleAsync(opening);
-            await migrator.MigrateAsync(MemberReceiverStopsMigration, ct);
+            // Keep the historical opening, then run the current writer only
+            // after all of its registration tables have been installed.
+            await db.Database.MigrateAsync(ct);
 
             var pending = MintIntentHandle();
             var alsoPending = MintIntentHandle();
@@ -114,6 +118,8 @@ public sealed partial class OrganizationPublicationWebTests
                 name: "korat.member.recovery.response.handles");
             using var receivers = new RecoveryMeasurements(throwAfterRecord: true,
                 name: "korat.member.recovery.receiver.stops");
+            using var registrations = new RecoveryMeasurements(throwAfterRecord: true,
+                name: "korat.member.recovery.registrations");
             using var turns = new RecoveryMeasurements();
             var clock = new IdleNotificationClock(DateTimeOffset.UnixEpoch);
             var registry = RecoveryRegistry();
@@ -129,6 +135,7 @@ public sealed partial class OrganizationPublicationWebTests
                 Assert.Equal(5, closes);
                 measurements.AssertMeasurements();
                 receivers.AssertMeasurements();
+                registrations.AssertMeasurements();
                 turns.AssertOutcomes("checkpointed", "checkpointed", "lost_claim");
 
                 await MakeInvalidationDueAsync(opening.Databases, opening.Pin.ActivationId);
@@ -136,6 +143,7 @@ public sealed partial class OrganizationPublicationWebTests
                 Assert.Equal(10, closes);
                 measurements.AssertMeasurements(("pending", 2), ("returned", 1), ("no_writes", 1), ("unknown", 1));
                 receivers.AssertMeasurements(("pending", 2), ("blocked", 1), ("drained", 1), ("unknown", 1));
+                registrations.AssertMeasurements(("closed", 4), ("unknown", 1));
                 turns.AssertOutcomes("checkpointed", "checkpointed", "lost_claim", "uncertain");
             }
             finally { await worker.StopAsync(ct); }

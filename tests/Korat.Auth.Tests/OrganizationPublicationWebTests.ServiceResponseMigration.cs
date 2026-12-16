@@ -52,6 +52,7 @@ public sealed partial class OrganizationPublicationWebTests
                 Assert.True(item.Handle == handle);
                 Assert.Equal(MemberOpeningRecovery.ResponseHistory.Unknown, item.ResponseWrites);
                 Assert.Equal(MemberOpeningRecovery.ReceiverHistory.Unknown, item.Receiver);
+                Assert.Equal(MemberOpeningRecovery.RegistrationHistory.Unknown, item.Registration);
                 Assert.Null(item.Backend);
                 await AssertRestartStillPendingAsync(opening);
             }
@@ -59,6 +60,8 @@ public sealed partial class OrganizationPublicationWebTests
             await migrator.MigrateAsync(MemberResponseWritesMigration);
             await CheckAsync();
             await migrator.MigrateAsync(MemberReceiverStopsMigration);
+            await CheckAsync();
+            await migrator.MigrateAsync(ConsumerIndexMigration);
             await CheckAsync();
         });
 

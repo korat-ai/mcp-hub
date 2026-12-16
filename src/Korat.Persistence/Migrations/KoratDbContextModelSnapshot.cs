@@ -901,6 +901,37 @@ namespace Korat.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Korat.Persistence.MemberConsumerRegistration", b =>
+                {
+                    b.Property<string>("Handle")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<bool>("Closed")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("ConsumerId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<Guid>("ReceiverId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Handle");
+
+                    b.HasIndex("ReceiverId")
+                        .IsUnique();
+
+                    b.HasIndex("ConsumerId", "Handle")
+                        .HasFilter("NOT \"Closed\"");
+
+                    b.ToTable("MemberConsumerRegistrations", null, t =>
+                        {
+                            t.HasCheckConstraint("MemberConsumerRegistrationIdentity", "\"Handle\" COLLATE \"C\" ~ '^[0-9A-F]{32}$'\nAND btrim(\"ConsumerId\") <> ''\nAND \"ReceiverId\" <> '00000000-0000-0000-0000-000000000000'");
+                        });
+                });
+
             modelBuilder.Entity("Korat.Persistence.MemberHandleIntent", b =>
                 {
                     b.Property<string>("Handle")
@@ -2377,6 +2408,15 @@ namespace Korat.Persistence.Migrations
                     b.HasOne("Korat.Persistence.MemberConsentDecision", null)
                         .WithOne()
                         .HasForeignKey("Korat.Persistence.MemberConsentProof", "AttemptId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Korat.Persistence.MemberConsumerRegistration", b =>
+                {
+                    b.HasOne("Korat.Persistence.MemberHandleIntent", null)
+                        .WithOne()
+                        .HasForeignKey("Korat.Persistence.MemberConsumerRegistration", "Handle")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });

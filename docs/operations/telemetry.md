@@ -116,6 +116,13 @@ counts once per saved page. Repeated scans can count it again. A lost
 checkpoint emits no observations. A drained receiver does not establish
 client delivery or completion of the entire withdrawal.
 
+The [consumer index](../architecture/member-consumer-index.md) reports
+`korat.member.recovery.registrations` with the single tag `korat.outcome`.
+Each verified handle contributes once per saved opening page. A durable
+closure contributes `closed`. Missing or unverified registration history
+contributes `unknown` and makes the turn `uncertain`. A later scan can count
+the same handle again. Index closure alone says nothing about local delivery.
+
 In the external monitoring system, look for sustained failures or uncertainty
 and for the disappearance of all turns on an enabled worker. A stopped worker
 can cancel a turn without reporting an outcome. These counts describe polling

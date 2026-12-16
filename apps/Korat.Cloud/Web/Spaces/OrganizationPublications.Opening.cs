@@ -46,10 +46,19 @@ internal sealed partial class OrganizationPublications
                     // it before the opening. A historic handle cannot acquire
                     // a new receiver by being looked up after withdrawal.
                     if (receiverId is { } receiver)
+                    {
                         await db.Database.ExecuteSqlAsync($"""
                             INSERT INTO "MemberReceiverStops" ("Handle", "ReceiverId")
                             VALUES ({handle}, {receiver})
                             """, ct);
+                        // The reservation itself publishes the registration. There
+                        // is no later add-by-address message that can overtake a
+                        // close, even if the caller never gets this commit reply.
+                        await db.Database.ExecuteSqlAsync($"""
+                            INSERT INTO "MemberConsumerRegistrations" ("Handle", "ConsumerId", "ReceiverId", "Closed")
+                            VALUES ({handle}, {consumer.Value}, {receiver}, FALSE)
+                            """, ct);
+                    }
                     // Start history before inserting the new handle. The deferred
                     // foreign key requires both rows to commit together. Existing
                     // handles can never acquire a zero count retroactively.
@@ -72,7 +81,8 @@ internal sealed partial class OrganizationPublications
                             h.ActivationId == pin.ActivationId && h.GrantId == pin.GrantId &&
                             h.ActivationVersion == binding.ActivationVersion && h.Stamp == pin.Stamp &&
                             h.ConsumerId == consumer.Value && h.CreatedAt <= current.CheckedAt, ct) ||
-                        await db.Sessions.AnyAsync(s => s.Id == backend.Session.Value, ct)) return false;
+                        await db.Sessions.AnyAsync(s => s.Id == backend.Session.Value, ct) ||
+                        !await MemberConsumerIndex.PinAsync(db, handle, consumer, ct)) return false;
                     db.Set<MemberBackendIntent>().Add(new()
                     {
                         Handle = handle, SessionId = backend.Session.Value, ExecutionBinding = binding.ExecutionBinding,
@@ -104,7 +114,8 @@ internal sealed partial class OrganizationPublications
             catch (Exception ex) when (ex is SharingRejected or InvalidDataException or JsonException ||
                 ex.GetBaseException() is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation } or
                     PostgresException { SqlState: PostgresErrorCodes.CheckViolation,
-                        ConstraintName: "MemberResponseCoverageMonotone" or "MemberReceiverStopMonotone" })
+                        ConstraintName: "MemberResponseCoverageMonotone" or "MemberReceiverStopMonotone"
+                            or "MemberConsumerRegistrationMonotone" })
             {
                 ct.ThrowIfCancellationRequested();
                 return false;
@@ -128,6 +139,7 @@ internal sealed partial class OrganizationPublications
         if (current is null || MemberServicePolicy.Pin(current) != pin ||
             current.Target.Grant.ConsumerId != consumer) return false;
 
+        if (!await MemberConsumerIndex.PinAsync(db, handle, consumer, ct, receiverId)) return false;
         var binding = current.Binding;
         var changed = await db.Database.ExecuteSqlAsync($"""
             UPDATE "MemberReceiverStops" s SET "StartedAt" = {current.CheckedAt}

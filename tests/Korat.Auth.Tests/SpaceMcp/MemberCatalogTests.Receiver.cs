@@ -39,6 +39,7 @@ public sealed partial class MemberCatalogTests
     [InlineData("cancelled")]
     [InlineData("invalidated")]
     [InlineData("withdrawn")]
+    [InlineData("index-closed")]
     [InlineData("terminated")]
     public async Task MemberStartIsSingleUseAndRecheckedBeforeSubscribe(string outcome)
     {
@@ -48,6 +49,7 @@ public sealed partial class MemberCatalogTests
         var start = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var calls = new List<string>();
         var confirmations = new List<CancellationToken>();
+        var indexed = true;
         var policy = new Policy(pin, target)
         {
             Reserve = (_, _, _, _) => Task.FromResult(true),
@@ -60,7 +62,7 @@ public sealed partial class MemberCatalogTests
             {
                 confirmations.Add(token);
                 return Task.CompletedTask;
-            })
+            }, _ => Task.FromResult(indexed), _ => Task.CompletedTask)
         };
         await using var routing = OpeningRoutingTable(_ => calls.Add("subscribe"));
         var grain = OpeningFixture(policy, OpeningHandle, routing, _ =>
@@ -80,6 +82,7 @@ public sealed partial class MemberCatalogTests
             case "cancelled": request.Cancel(); break;
             case "invalidated": Invalidate(grain); break;
             case "withdrawn": policy.Current = pin with { Stamp = "withdrawn" }; break;
+            case "index-closed": indexed = false; break;
             case "terminated": await grain.TerminateAsync().WaitAsync(TestTimeout); break;
         }
         if (outcome == "lost") start.SetException(new InvalidOperationException("private start error"));
@@ -114,7 +117,7 @@ public sealed partial class MemberCatalogTests
             {
                 Interlocked.Increment(ref confirmations);
                 return Task.CompletedTask;
-            })
+            }, _ => Task.FromResult(true), _ => Task.CompletedTask)
         };
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         OpeningInbox? inbox = null;

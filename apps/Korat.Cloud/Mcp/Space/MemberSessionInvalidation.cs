@@ -43,6 +43,8 @@ internal sealed class MemberSessionInvalidation(
         public int BlockedReceivers { get; internal set; }
         public int DrainedReceivers { get; internal set; }
         public int UnknownReceivers { get; internal set; }
+        public int ClosedRegistrations { get; internal set; }
+        public int UnknownRegistrations { get; internal set; }
         public int Unknown { get; internal set; }
     }
 
@@ -290,6 +292,9 @@ internal sealed class MemberSessionInvalidation(
             ct.ThrowIfCancellationRequested();
             // One handle can own many backends. Count each handle on this
             // page once, independently of the transport and aggregator.
+            if (group.First().Registration == MemberOpeningRecovery.RegistrationHistory.Closed)
+                page.ClosedRegistrations++;
+            else page.UnknownRegistrations++;
             switch (group.First().Receiver)
             {
                 case MemberOpeningRecovery.ReceiverHistory.Blocked: page.BlockedReceivers++; break;

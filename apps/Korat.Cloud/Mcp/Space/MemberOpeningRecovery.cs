@@ -29,6 +29,7 @@ internal sealed class MemberOpeningRecovery(IDbContextFactory<KoratDbContext> da
     internal enum HttpStop { Pending, NoRegisteredWork, Confirmed }
     internal enum ResponseHistory { Unknown, Pending, NoWrites, AllReturned }
     internal enum ReceiverHistory { Unknown, Planned, Started, Blocked, Drained }
+    internal enum RegistrationHistory { Unknown, Open, Closed }
 
     internal sealed record Item(string Handle, MemberServicePin Pin, ConsumerId Consumer,
         Guid ActivationVersion, MemberBackendIntent? Backend)
@@ -42,6 +43,7 @@ internal sealed class MemberOpeningRecovery(IDbContextFactory<KoratDbContext> da
         internal ResponseHistory ResponseWrites { get; init; } = ResponseHistory.Unknown;
         // A registration can still be in flight without an upstream session.
         internal ReceiverHistory Receiver { get; init; } = ReceiverHistory.Unknown;
+        internal RegistrationHistory Registration { get; init; } = RegistrationHistory.Unknown;
         // An inconsistent child can advance the seek position, never identify
         // a receiver or acquire a receipt. Its parent may still be verified.
         internal string? DisputedSessionId { get; init; }
@@ -84,8 +86,8 @@ internal sealed class MemberOpeningRecovery(IDbContextFactory<KoratDbContext> da
         {
             return await ScanAsync(item.OrganizationId, item.ActivationId, grantId, after, limit, seal: true, ct);
         }
-        catch (PostgresException ex) when (ex.SqlState is PostgresErrorCodes.SerializationFailure
-            or PostgresErrorCodes.DeadlockDetected)
+        catch (Exception ex) when (ex.GetBaseException() is PostgresException
+            { SqlState: PostgresErrorCodes.SerializationFailure or PostgresErrorCodes.DeadlockDetected })
         {
             // A competing admission or close committed outside this snapshot.
             // Revisit the session scan with a fresh view of the winning row.
@@ -251,10 +253,36 @@ internal sealed class MemberOpeningRecovery(IDbContextFactory<KoratDbContext> da
                 rows[limit - 1].Backend?.SessionId)
             : null;
         await ReadResponsesAsync(db, items, ct);
+        await ReadRegistrationsAsync(db, items, seal, ct);
         await ReadReceiversAsync(db, items, seal, ct);
         var sealedCount = seal ? await SealUnopenedAsync(db, target, items, ct) : 0;
         await tx.CommitAsync(ct);
         return new(items, next) { Skipped = Math.Min(rows.Length, limit) - items.Count, Sealed = sealedCount };
+    }
+
+    private static async Task ReadRegistrationsAsync(KoratDbContext db, List<Item> items, bool seal,
+        CancellationToken ct)
+    {
+        if (items.Count == 0 ||
+            await MemberConsumerIndex.SchemaAsync(db, ct) != MemberConsumerIndex.Schema.Indexed) return;
+        // Each parent on this page passed OriginalTarget.Verify in this same
+        // snapshot. The registration belongs to that immutable parent and its
+        // original receiver, even when several children span a page boundary.
+        var handles = items.Select(i => i.Handle).Distinct().ToArray();
+        var consumer = items[0].Consumer.Value;
+        var registrations = db.Set<MemberConsumerRegistration>().Where(i =>
+            handles.Contains(i.Handle) && i.ConsumerId == consumer &&
+            db.Set<MemberReceiverStop>().Any(s => s.Handle == i.Handle && s.ReceiverId == i.ReceiverId));
+        if (seal)
+            await registrations.Where(i => !i.Closed)
+                .ExecuteUpdateAsync(set => set.SetProperty(i => i.Closed, true), ct);
+        var states = await registrations.ToDictionaryAsync(i => i.Handle, i => i.Closed, ct);
+        for (var index = 0; index < items.Count; index++)
+        {
+            var item = items[index];
+            if (states.TryGetValue(item.Handle, out var closed))
+                items[index] = item with { Registration = closed ? RegistrationHistory.Closed : RegistrationHistory.Open };
+        }
     }
 
     private static async Task ReadReceiversAsync(KoratDbContext db, List<Item> items, bool seal,
@@ -444,7 +472,7 @@ internal sealed class MemberOpeningRecovery(IDbContextFactory<KoratDbContext> da
 
     // Retirement rotates the activation version. Recreate the opening stamp
     // from the historical request and grant, independent of today's directory.
-    private static MemberServicePin OriginalPin(MemberActivation a, MemberServiceRequest r, MemberClient client,
+    internal static MemberServicePin OriginalPin(MemberActivation a, MemberServiceRequest r, MemberClient client,
         DateTimeOffset approvedAt, Guid openingVersion)
     {
         var key = new MemberBindingKey(a.Id, a.AuthorizationId, a.AccountId, r.ApplicationId, r.ClientId,

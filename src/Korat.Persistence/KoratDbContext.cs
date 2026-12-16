@@ -69,6 +69,7 @@ public sealed class KoratDbContext(DbContextOptions<KoratDbContext> options) : D
         MemberHttpExecution.Configure(modelBuilder);
         MemberResponseWrite.Configure(modelBuilder);
         MemberReceiverStop.Configure(modelBuilder);
+        MemberConsumerRegistration.Configure(modelBuilder);
         MemberPublisherStop.Configure(modelBuilder);
         MemberInvalidationProgress.Configure(modelBuilder);
         modelBuilder.Entity<SpaceRecord>(e =>

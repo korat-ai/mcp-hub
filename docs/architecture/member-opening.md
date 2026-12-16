@@ -5,7 +5,8 @@ in isolated tests. Member connections and recovery remain disabled in the
 deployed host.
 
 [Admission](../../apps/Korat.Cloud/Web/Spaces/OrganizationPublications.Opening.cs)
-commits a handle before registration and a separate session ID before each
+commits a handle and its [consumer registration](member-consumer-index.md)
+together, then commits a separate session ID before each
 possible backend wake or open. Withdrawal rotates the activation version.
 The handle retains the opening version and equality stamp. An interrupted
 caller can leave either reservation behind without sending anything.
@@ -28,8 +29,8 @@ Release database locks before contacting a grain or waiting on a peer.
 - Retry only a confirmed serialization rollback or deadlock, with the
   same keys. A duplicate, cancellation or [unknown commit outcome](https://learn.microsoft.com/ef/core/miscellaneous/connection-resiliency#transaction-commit-failure-and-the-idempotency-issue)
   stops dispatch. Retain any committed row for reconciliation.
-- Check authority again after the handle acknowledgement and before
-  registry work. Check it again around wake and open. Account for
+- Check authority and the exact registration after the handle acknowledgement
+  and again around wake and open. Account for
   [interleaved grain turns](https://learn.microsoft.com/dotnet/orleans/grains/request-scheduling#reentrancy)
   after each wait. Withdrawal can still race the last check before send.
   A receiver must reject such a late open even when it arrives after close.

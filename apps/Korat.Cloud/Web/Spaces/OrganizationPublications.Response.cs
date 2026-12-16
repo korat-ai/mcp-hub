@@ -63,7 +63,7 @@ internal sealed partial class OrganizationPublications
                         h.GrantId == pin.GrantId && h.ConsumerId == consumer.Value &&
                         h.ActivationVersion == binding.ActivationVersion && h.Stamp == pin.Stamp &&
                         a.IssuedAt <= h.CreatedAt && h.CreatedAt <= started
-                    select h).AnyAsync(ct)) return null;
+                    select h).AnyAsync(ct) || !await MemberConsumerIndex.PinAsync(db, handle, consumer, ct)) return null;
 
         // The insert advances coverage in the same transaction. Losing the
         // commit response leaves a pending write and never grants permission.
