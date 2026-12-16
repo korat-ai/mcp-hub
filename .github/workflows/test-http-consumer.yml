@@ -86,6 +86,7 @@ on:
       - 'tests/Korat.Protocol.Tests/RelayFrameLegacyCompatTests.cs'
       - 'tests/Korat.Persistence.Tests/**'
       - 'tests/release/check_product_tests.py'
+      - 'tests/release/prepare-test-nats.sh'
 
 permissions:
   contents: read
@@ -134,7 +135,12 @@ jobs:
         with:
           global-json-file: global.json
 
+      - name: Prepare the test broker
+        run: bash tests/release/prepare-test-nats.sh "$RUNNER_TEMP/test-nats"
+
       - name: Test HTTP consumer and Auth
+        env:
+          KORAT_TEST_NATS_SERVER: ${{ runner.temp }}/test-nats/nats-server
         run: |
           set -eu
           test "$(dotnet --version)" = "$(jq -er .sdk.version global.json)"

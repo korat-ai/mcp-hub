@@ -1,3 +1,5 @@
+using System.ComponentModel;
+using System.Diagnostics;
 using System.Globalization;
 using System.Threading.Channels;
 using Google.Protobuf;
@@ -17,6 +19,7 @@ namespace Korat.Auth.Tests;
 public sealed partial class NatsRecipientIntegrationTests
 {
     private const string LocalPortVariable = "KORAT_TEST_NATS_PORT";
+    private const string LocalServerVariable = "KORAT_TEST_NATS_SERVER";
 
     [SkippableFact]
     public Task ReplacedSpaceStream_ReceivesOnlyItsBoundSessionOverNats() =>
@@ -24,6 +27,12 @@ public sealed partial class NatsRecipientIntegrationTests
 
     internal static async Task WithBrokerAsync(Func<string, Task> verify)
     {
+        if (Environment.GetEnvironmentVariable(LocalServerVariable) is { } executable)
+        {
+            await WithLocalBrokerAsync(executable, verify);
+            return;
+        }
+
         var isCi = Environment.GetEnvironmentVariable("CI") is not null ||
                    Environment.GetEnvironmentVariable("GITHUB_ACTIONS") is not null;
         if (!isCi && Environment.GetEnvironmentVariable(LocalPortVariable) is { } localPort)
@@ -53,6 +62,93 @@ public sealed partial class NatsRecipientIntegrationTests
             using var startup = new CancellationTokenSource(TimeSpan.FromMinutes(2));
             await nats.StartAsync(startup.Token);
             await verify(nats.GetConnectionString());
+        }
+    }
+
+    private static async Task WithLocalBrokerAsync(string executable, Func<string, Task> verify)
+    {
+        if (!Path.IsPathFullyQualified(executable) || !File.Exists(executable))
+        {
+            throw new InvalidOperationException($"{LocalServerVariable} must be an absolute path to a NATS server executable.");
+        }
+
+        using var process = new Process
+        {
+            StartInfo = new ProcessStartInfo(executable)
+            {
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                ArgumentList = { "-a", "127.0.0.1", "-p", "-1" },
+            },
+        };
+
+        // NATS reports the OS-assigned port and readiness on stderr.
+        const string listeningMarker = "Listening for client connections on 127.0.0.1:";
+        var readyPort = new TaskCompletionSource<ushort>(TaskCreationOptions.RunContinuationsAsynchronously);
+        ushort boundPort = 0;
+        process.ErrorDataReceived += (_, args) =>
+        {
+            if (args.Data is not { } line)
+            {
+                readyPort.TrySetResult(0);
+                return;
+            }
+
+            var marker = line.IndexOf(listeningMarker, StringComparison.Ordinal);
+            if (marker >= 0)
+            {
+                ushort.TryParse(line.AsSpan(marker + listeningMarker.Length), NumberStyles.None,
+                    CultureInfo.InvariantCulture, out boundPort);
+            }
+            else if (boundPort != 0 && line.EndsWith("Server is ready", StringComparison.Ordinal))
+            {
+                readyPort.TrySetResult(boundPort);
+            }
+        };
+
+        if (!process.Start())
+        {
+            throw new InvalidOperationException($"Failed to start the executable configured by {LocalServerVariable}.");
+        }
+
+        try
+        {
+            process.BeginOutputReadLine();
+            process.BeginErrorReadLine();
+            ushort port;
+            try
+            {
+                port = await readyPort.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            }
+            catch (TimeoutException ex)
+            {
+                throw new TimeoutException("The local NATS server did not become ready within 15 seconds.", ex);
+            }
+
+            if (port == 0)
+            {
+                throw new InvalidOperationException("The local NATS server closed its startup output before reporting readiness.");
+            }
+
+            await verify(FormattableString.Invariant($"nats://127.0.0.1:{port}"));
+        }
+        finally
+        {
+            try
+            {
+                if (!process.HasExited)
+                {
+                    process.Kill();
+                }
+            }
+            catch (Exception ex) when ((ex is InvalidOperationException or Win32Exception) && process.HasExited)
+            {
+                // The process exited after the check and before the request to stop it.
+            }
+
+            using var shutdown = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            await process.WaitForExitAsync(shutdown.Token);
         }
     }
 

@@ -74,7 +74,12 @@ jobs:
           node-version: '24'
           package-manager-cache: false
 
+      - name: Prepare the test broker
+        run: bash tests/release/prepare-test-nats.sh "$RUNNER_TEMP/test-nats"
+
       - name: Test sharing, catalog and persistence
+        env:
+          KORAT_TEST_NATS_SERVER: ${{ runner.temp }}/test-nats/nats-server
         run: |
           set -eu
           test "$(dotnet --version)" = "$(jq -er .sdk.version global.json)"

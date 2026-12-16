@@ -138,9 +138,14 @@ has finished. A fresh frame on the same subject follows them through the
 same sequential subscription loop. The recording writer must see only the
 fresh frame. A second connection address remains usable throughout.
 
-Run the broker case with Docker available. The product checks require a
-passing result, including on release builds. Outside CI, a disposable Core
-NATS instance bound to loopback can be selected with `KORAT_TEST_NATS_PORT`.
+The Linux pull request and release jobs verify the checksum of the
+[NATS Server 2.9.25 archive](https://github.com/nats-io/nats-server/releases/tag/v2.9.25)
+and pass the absolute executable path in `KORAT_TEST_NATS_SERVER`.
+Each broker case starts a separate process on a random loopback port.
+A setup error fails the check. The release requires a passing result.
+
+Without this setting the fixture uses Docker by default. Outside CI, a
+disposable Core NATS instance bound to loopback can be selected with `KORAT_TEST_NATS_PORT`.
 Use a dedicated instance with no other workloads. The test sends synthetic
 messages and does not use deployed services.
 

@@ -453,6 +453,29 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
                 self.assertEqual(result.returncode, 7)
                 self.assertEqual(calls.read_text().splitlines(), expected)
 
+    def test_linux_auth_jobs_prepare_their_own_test_broker(self):
+        checks = yaml.safe_load(WORKFLOW.with_name("test-http-consumer.yml").read_text())
+        for job in [checks["jobs"]["http_consumer"], JOBS["product_tests"]]:
+            steps = job["steps"]
+            prepare = next(i for i, s in enumerate(steps) if "prepare-test-nats.sh" in s.get("run", ""))
+            test = next(i for i, s in enumerate(steps) if "--auth-postgres-bin" in s.get("run", ""))
+            self.assertLess(prepare, test)
+            self.assertFalse(steps[prepare].get("continue-on-error"))
+            self.assertEqual(steps[prepare]["run"], 'bash tests/release/prepare-test-nats.sh "$RUNNER_TEMP/test-nats"')
+            self.assertEqual(steps[test]["env"]["KORAT_TEST_NATS_SERVER"],
+                             "${{ runner.temp }}/test-nats/nats-server")
+
+    def test_bad_broker_archive_stops_before_extraction(self):
+        self.fake("curl", 'printf "incomplete"')
+        self.fake("tar", 'touch "$RUNNER_TEMP/extracted"')
+        directory = self.root / "test-nats"
+        script = Path(__file__).with_name("prepare-test-nats.sh")
+        result = subprocess.run(["bash", script, directory], env=self.env, cwd=self.root, capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual((directory / "server.tar.gz").read_bytes(), b"incomplete")
+        self.assertFalse((self.root / "extracted").exists())
+        self.assertFalse((directory / "nats-server").exists())
+
     def test_required_product_results(self):
         report = self.root / "suite.trx"
         required = {"Example.AuthTests", "Example.PersistenceTests"}
