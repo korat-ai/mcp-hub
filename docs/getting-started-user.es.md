@@ -76,14 +76,28 @@ Si vuelves a iniciar la conexión desde la misma aplicación con los mismos
 permisos y la misma URL de retorno, consulta **Tus solicitudes activas**.
 Cada solicitud conserva su fecha límite en UTC. La fecha de aprobación de
 la publicación indica cuándo se revisó el servicio. Consulta el estado de la
-solicitud para saber si el propietario ya respondió. Solo puedes elegir una
-publicación sin solicitud activa. **Cancelar este intento** mantiene las
-solicitudes anteriores. Para retirar una de ellas, ve al catálogo.
+solicitud para saber si el propietario ya respondió. Solo puedes enviar una
+nueva solicitud para una publicación sin solicitud activa. **Cancelar este
+intento** mantiene las solicitudes anteriores. Para retirar una de ellas,
+ve al catálogo.
 
-La solicitud y su aprobación caducan 24 horas después del envío. Si cambia
-el registro de la aplicación, vuelve a empezar desde ella. Esta prueba
-registra la decisión. La aplicación aún no puede conectarse al servicio
-compartido.
+El piloto de conexión para empleados está desactivado de forma predeterminada.
+Se aplica a un único servicio revisado y a una única aplicación en una
+instalación separada. Tras la aprobación de una solicitud del piloto, tanto
+el empleado como el propietario ven un aviso para que el empleado vuelva
+a la aplicación. Como empleado, vuelve a iniciar la conexión desde la misma
+aplicación, comprueba el servicio aprobado en **Tus solicitudes activas** y
+elige **Conectar**. Ambas cuentas ven que se registró la confirmación.
+Otra solicitud con permisos distintos para la misma aplicación y servicio
+no sustituye automáticamente a la que ya se confirmó.
+Comprueba la conexión en la propia aplicación. Si ya se usó
+la aprobación y la conexión falló, retira la solicitud y envía otra desde
+la aplicación.
+
+La solicitud y su aprobación caducan 24 horas después del envío. Si se
+reinicia el servidor con el mismo registro, la solicitud conserva su fecha
+límite original. Si cambia el registro, envía una nueva solicitud desde
+la aplicación.
 
 ## Comparte una ficha después de la revisión
 

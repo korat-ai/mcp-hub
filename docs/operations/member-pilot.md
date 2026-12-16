@@ -1,0 +1,153 @@
+# Employee connection pilot
+
+Use a separate, agreed HTTPS installation with disposable PostgreSQL, synthetic
+accounts and one reviewed source named **Runbooks** that serves a synthetic
+read-only runbook.
+Keep the pilot disabled elsewhere. Use separate browser profiles for the Space
+owner, reviewer and employee, and one pre-registered public test app. Follow the
+[team sharing setup](organization-sharing.md#before-enabling-the-pilot) and
+[reviewed listing exercise](reviewed-services.md#trial-with-three-separate-accounts)
+to obtain a current publication for that employee.
+
+## Prepare and enable
+
+1. Back up the database and drain web writers. Apply the existing migrations
+   through the build's latest migration in one migration job. Follow the
+   [reviewed service upgrade notes](reviewed-services.md#upgrade-before-testing-this-build)
+   and [HTTP worker history checks](reviewed-services.md#http-worker-stop-records).
+   The pilot adds no migration. Upgrade all web writers and receiving peers
+   before starting the pilot. Use a host environment other than `Development`
+   or `Testing`.
+2. Use persistent PostgreSQL via `ConnectionStrings:Korat` and a verified work
+   SSO setup with `Sso:Issuer`, `Sso:ClientId`, `Sso:ClientSecret`,
+   `Sso:AllowedClients` and `Organizations:LinkedAccountsIssuer`. Point
+   `Korat:Cli:PublicOrigin` at the installation's HTTPS origin without a path,
+   query, fragment or user information. Configure the persistent OpenIddict
+   signing certificate with `OpenIddict:SigningKeyPath` or
+   `OpenIddict:SigningKeyBase64`. Persist the Data Protection key ring with
+   `Korat:DataProtectionKeyPath` or the clustered PostgreSQL key store. Share
+   the same issuer, certificate and key ring across serving nodes.
+3. Set the following startup configuration on each serving node and restart.
+   Verify the regular PostgreSQL host starts the expiry and recovery workers
+   and can record completion. Use the same values across the installation.
+
+| Setting | Value |
+| --- | --- |
+| `Organizations:Enabled` | `true` for the isolated organization |
+| `Organizations:MemberConsentEnabled` and `Organizations:MemberRequestsEnabled` | `true` |
+| `Organizations:MemberExpiryEnabled` | `true` to schedule the expiry worker |
+| `Organizations:MemberRecoveryEnabled` and `Organizations:MemberCompletionEnabled` | `true` for scheduled invalidation and its completion checks |
+| `Organizations:MemberHttpCoverageEnabled` | `true` to record new member HTTP work |
+| `Organizations:MemberPilot:OrganizationId` and `Organizations:MemberPilot:SourceRevision` | Nonzero GUIDs for the organization and the reviewed source revision |
+| `Organizations:MemberPilot:SpaceId` and `Organizations:MemberPilot:ServerId` | Exact Space and MCP server IDs |
+| `Organizations:MemberPilot:ClientId` | Exact configured `Korat:Cloud:SpaceMcpOAuth:ClientId` |
+| `Organizations:MemberPilot:RedirectUri` | One literal entry in `Korat:Cloud:SpaceMcpOAuth:RedirectUris` with no user information or fragment |
+| `Organizations:MemberPilot:Enabled` | `true` only after preparing the isolated installation. Defaults to off. |
+
+For the approved source, use `serverId` and `sourceRevision` from the owner’s
+source list under **Account → Team sharing → Services**. In the management
+response for `GET /api/organization-sharing/services` these are in
+`managed[].sources[]`. The request card’s **Reviewed revision** identifies
+the reviewed publication candidate.
+
+Use double underscores in environment variable names, for example
+`Organizations__MemberPilot__Enabled`. Startup checks the pilot settings,
+browser keys and exact migration history before seeding the app. Check the
+[reviewed source requirements](reviewed-services.md#source-identity) separately.
+The scope must match at confirmation and when resolving current access for
+exchange or runtime. The existing publication, employee assignment and app
+registration must also remain valid. Ordinary consent and request review can
+still be available outside the configured pilot scope.
+
+Before enabling the pilot, rehearse the transition with an existing owner
+connection and test renewal after enabling it on the isolated host. An older
+owner app may have omitted `redirect_uri` because it registered only one
+callback. Its existing code or refresh token can lack the callback evidence
+needed by the pilot issuer. If exchange or renewal is refused in that case,
+start a fresh connection and repeat owner consent from the app. Verify the
+new connection before admitting employees. Leave historical authorizations
+intact during the transition.
+
+## Verify both roles and the MCP result
+
+1. From the registered app start authorization for the shared `/mcp` address
+   and `korat:mcp`. Use a code response in the query, the exact registered
+   callback, fresh state and a canonical PKCE S256 challenge.
+   Sign in as the employee. Select the reviewed service and request access.
+   Confirm the receipt in **Catalog → Your service requests**. Check that
+   the app received no code and that no member grant or session exists.
+2. Sign in separately as the owner. In **Access → Permissions → Service access
+   requests**, check the employee, app, publication reference, reviewed revision
+   and deadline. Approve the request. Both accounts should see the instruction
+   for the employee to return to the app. Approval alone produces no code or
+   session. The deadline remains 24 hours from submission.
+3. Restart the host with the same registration, database and keys. Start a new
+   attempt from the same app with the exact callback, resource and scopes, and
+   fresh state and S256 again. In **Your active requests**, check the original
+   request and deadline, then choose **Connect** on the approved service.
+   Verify that confirmation commits before the callback. Both accounts should
+   see that confirmation was recorded. Verify code exchange in the app
+   separately. If a callback is lost after confirmation, check the app and
+   request status first. If the approval was used and the app has no connection,
+   withdraw the request and send a new one.
+4. Verify MCP discovery separately from a read. Expect
+   `runbooks__get_runbook` from the **Runbooks** service. Call it with
+   `runbook_id` set to `release-rollback` and compare the result with the
+   [fixture](../../sdks/conformance/runbooks-v1.json). It has the title
+   **Synthetic release rollback runbook** and marker
+   `SYNTHETIC-RUNBOOK-RELEASE-ROLLBACK-v1`. Check that another source cannot be
+   reached and that an independent owner connection still works.
+5. Withdraw as the employee and verify the next call is refused. In a separate
+   run, have the owner close the employee's assignment. Check that selective
+   cleanup reaches its recorded outcome and that the owner can still use the
+   service. With the pilot off, check a fresh attempt, an old confirmation
+   form and an outstanding member code or refresh token. Expect the member
+   exchange to be refused and the independent owner connection to keep working.
+   Keep pending cleanup visible.
+
+Approval and confirmation have separate meanings. A recorded confirmation
+does not establish that the app connected or the service returned a document.
+For two approved requests with different scopes in the same app, confirm one
+and check that the other shows an existing confirmation. There must be no
+automatic replacement. When the first request is withdrawn, a still-current
+second approval can offer its own confirmation. A different service, source
+revision or client outside this pilot cannot offer the confirmation step.
+
+If an older approved request has no original state and S256 proof, withdraw
+it and send a new request from the app.
+
+Startup preserves a semantically unchanged registration. Callback
+strings must match exactly, regardless of order. An actual application
+registration change, including a callback string change, requires a new
+request. Reverting the change does not restore the old approval.
+
+Use the targeted tests on disposable migrated PostgreSQL and require zero
+skips. See the [local test database setup](reviewed-services.md#recovery-after-selective-withdrawal).
+
+```sh
+dotnet test tests/Korat.Auth.Tests --filter 'FullyQualifiedName~OrganizationPublicationWebTests.MemberPilot|FullyQualifiedName~OrganizationPublicationWebTests.ClientRestart'
+(cd apps/Korat.App && npm test -- tests/routes/service-requests.test.tsx)
+```
+
+Record the build, app, discovery and read result separately without cookies,
+authorization URLs, callback parameters or tokens. The web tests use
+in-process hosts and synthetic routing. Evidence from the specific app and
+an isolated installation requires a separate run.
+
+## Stop or roll back
+
+Withdraw pilot requests or close the selected assignment through the app before
+ending the exercise. Verify that further member calls are rejected. Disable
+`Organizations:MemberPilot:Enabled` across all serving nodes and drain in-flight
+work. Keep expiry, recovery, completion, the database and compatible receiving
+peers available while invalidations are outstanding. If access must stop
+immediately, block pilot client traffic while the compatible workers finish
+cleanup. Turning the pilot off closes admission and issuance. The stored
+requests and decisions need separate withdrawal and retention.
+
+Before reverting any writer, verify recorded cleanup and owner continuity.
+Preserve approvals, grants, revocations and HTTP execution history. Keep
+the compatible schema and repair forward when the downgrade requires empty
+history. Follow the [HTTP history rollback constraints](reviewed-services.md#http-worker-stop-records)
+and [reviewed service reversal](reviewed-services.md#verification-and-reversal)
+before any schema reversal.

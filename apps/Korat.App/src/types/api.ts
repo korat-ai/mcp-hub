@@ -290,6 +290,7 @@ export interface ServiceRequestDto {
   id: string;
   version: string;
   status: ServiceRequestStatus;
+  confirmation?: 'returnToApp' | 'confirmed' | 'otherConfirmed' | 'unavailable' | null;
   employeeId: string;
   employeeName: string | null;
   ownerId: string;

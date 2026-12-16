@@ -17,7 +17,12 @@ const serviceName = 'Runbooks';
 const endpoint = '/api/organization-sharing/service-requests';
 const receivedHeading = 'Service access requests';
 const sentHeading = 'Your service requests';
-const approvalLimit = 'Approved. Connection is not available yet.';
+const approvalSaved = 'Request approved.';
+const employeeNextStep = 'Start the connection again in the same app, then select and confirm this service.';
+const ownerNextStep = 'The employee needs to start the connection again in the same app, then select and confirm this service.';
+const confirmationRecorded = 'Confirmation for this service was recorded.';
+const otherRequestConfirmed = 'Another request for this service is already confirmed in this app. It won’t be replaced automatically.';
+const confirmationUnavailable = 'This request can’t be confirmed in the app yet.';
 
 function request(overrides: Partial<ServiceRequestDto> = {}): ServiceRequestDto {
   const now = Date.now();
@@ -165,6 +170,7 @@ describe('employee and owner service requests', () => {
     act(() => approve.focus());
     await fixture.user.keyboard('{Enter}');
     const modal = await screen.findByRole('dialog', { name: 'Approve the request for Runbooks?' });
+    expect(modal).toHaveAccessibleDescription('This records your approval. The employee can see your decision in their service requests.');
     expect(within(modal).getByText(second.revision)).toBeVisible();
     expect(within(modal).getByText('Callback number').nextElementSibling).toHaveTextContent('2');
     expect(within(modal).queryByText(first.revision)).toBeNull();
@@ -174,20 +180,167 @@ describe('employee and owner service requests', () => {
 
     act(() => setLanguage('ru'));
     expect(screen.getByRole('dialog', { name: 'Одобрить запрос к сервису «Runbooks»?' })).toBe(modal);
+    expect(modal).toHaveAccessibleDescription('Одобрение сохранится. Сотрудник увидит ваше решение в списке своих запросов.');
     expect(within(modal).getByRole('button', { name: 'Одобрить' })).toBe(confirm);
     expect(within(modal).getByText('Номер адреса возврата').nextElementSibling).toHaveTextContent('2');
     expect(confirm).toHaveFocus();
     act(() => setLanguage('es'));
     expect(screen.getByRole('dialog', { name: '¿Aprobar la solicitud para Runbooks?' })).toBe(modal);
+    expect(modal).toHaveAccessibleDescription('Se guardará tu aprobación. El empleado podrá ver tu decisión en su lista de solicitudes.');
     expect(within(modal).getByRole('button', { name: 'Aprobar' })).toHaveFocus();
     expect(within(modal).getByText('Número de URL de retorno').nextElementSibling).toHaveTextContent('2');
     expect(within(modal).getByText(second.revision)).toBeVisible();
 
+    fixture.decision.mockImplementationOnce(() => {
+      fixture.response.received = [first, { ...second, status: 'approved', confirmation: 'returnToApp' }];
+      return new HttpResponse(null, { status: 204 });
+    });
     await fixture.user.keyboard('{Enter}');
-    expect(await screen.findByText('Solicitud aprobada. La conexión aún no está disponible.')).toBeVisible();
+    expect(await screen.findByText('Solicitud aprobada.')).toBeVisible();
     expect(await summary('Solicitudes de acceso a servicios', first.id)).toHaveTextContent('Pendiente');
-    expect(await summary('Solicitudes de acceso a servicios', second.id)).toHaveTextContent('Aprobada');
+    const approved = await summary('Solicitudes de acceso a servicios', second.id);
+    expect(approved).toHaveTextContent('Aprobada');
+    expect(within(approved).getByText('El empleado debe volver a iniciar la conexión desde la misma aplicación y, después, seleccionar y confirmar este servicio.')).toBeVisible();
+    expect(within(approved.parentElement!).queryByRole('link', { hidden: true })).not.toBeInTheDocument();
+    act(() => setLanguage('ru'));
+    expect(within(approved).getByText('Сотруднику нужно заново начать подключение в том же приложении, затем выбрать и подтвердить этот сервис.')).toBeVisible();
+    act(() => setLanguage('en'));
+    expect(within(approved).getByText(ownerNextStep)).toBeVisible();
     expect(fixture.calls).toMatchObject([{ id: second.id, action: 'approve', body: { accountId: owner, version: second.version } }]);
+  });
+
+  it('tells the employee to start again in the same app and replaces that instruction after confirmation', async () => {
+    const row = request({ status: 'approved', confirmation: 'returnToApp' });
+    const fixture = renderRequests('sent', [row]);
+    const approved = await summary(sentHeading, row.id);
+
+    expect(approved).toHaveTextContent('Approved');
+    expect(approved).toHaveTextContent(row.clientName);
+    expect(within(approved).getByText(employeeNextStep)).toBeVisible();
+    expect(within(approved.parentElement!).queryByRole('link', { hidden: true })).not.toBeInTheDocument();
+
+    act(() => setLanguage('ru'));
+    expect(within(approved).getByText('Заново начните подключение в том же приложении, затем выберите и подтвердите этот сервис.')).toBeVisible();
+    act(() => setLanguage('es'));
+    expect(within(approved).getByText('Vuelve a iniciar la conexión desde la misma aplicación. Luego selecciona y confirma este servicio.')).toBeVisible();
+
+    act(() => setLanguage('en'));
+    fixture.response.sent = [{ ...row, confirmation: 'confirmed' }];
+    await fixture.user.click(screen.getByRole('button', { name: 'Refresh requests' }));
+    expect(await screen.findByText(confirmationRecorded)).toBeVisible();
+    expect(screen.queryByText(employeeNextStep)).not.toBeInTheDocument();
+    expect(fixture.calls).toEqual([]);
+  });
+
+  it.each([
+    ['sent', sentHeading],
+    ['received', receivedHeading],
+  ] as const)('shows the historical confirmation without another step for %s requests', async (role, heading) => {
+    const row = request({ status: 'approved', confirmation: 'confirmed' });
+    const fixture = renderRequests(role, [row]);
+    const approved = await summary(heading, row.id);
+
+    expect(within(approved).getByText(confirmationRecorded)).toBeVisible();
+    expect(approved).toHaveTextContent('Approved');
+    await fixture.user.click(approved);
+    const card = within(approved.parentElement!);
+    expect(card.queryByText(/start the connection again|connected|application cannot connect/i)).not.toBeInTheDocument();
+    expect(card.queryByRole('link')).not.toBeInTheDocument();
+
+    act(() => setLanguage('ru'));
+    expect(card.getByText('Подтверждение этого сервиса зафиксировано.')).toBeVisible();
+    act(() => setLanguage('es'));
+    expect(card.getByText('Se registró la confirmación de este servicio.')).toBeVisible();
+  });
+
+  it.each([
+    ['sent', sentHeading],
+    ['received', receivedHeading],
+  ] as const)('explains why confirmation is unavailable and drops the explanation on expiry for %s requests', async (role, heading) => {
+    const expiresAt = new Date(Date.now() + 3_600_000).toISOString();
+    const confirmed = request({ status: 'approved', confirmation: 'confirmed', offlineAccess: true });
+    const other = request({
+      id: '44000000-1111-4111-a111-111111111112',
+      status: 'approved', confirmation: 'otherConfirmed', expiresAt,
+    });
+    const unavailable = request({
+      id: '44000000-1111-4111-a111-111111111113', publicationId: '66000000-1111-4111-a111-111111111113',
+      name: 'Release notes', status: 'approved', confirmation: 'unavailable', expiresAt,
+    });
+    const fixture = renderRequests(role, [confirmed, other, unavailable]);
+    const confirmedSummary = await summary(heading, confirmed.id);
+    const otherSummary = await summary(heading, other.id);
+    const unavailableSummary = await summary(heading, unavailable.id);
+
+    expect(within(confirmedSummary).getByText(confirmationRecorded)).toBeVisible();
+    expect(within(otherSummary).getByText(otherRequestConfirmed)).toBeVisible();
+    expect(within(unavailableSummary).getByText(confirmationUnavailable)).toBeVisible();
+    for (const card of [otherSummary, unavailableSummary]) {
+      expect(card).toHaveTextContent('Approved');
+      expect(within(card).queryByText(confirmationRecorded)).not.toBeInTheDocument();
+      expect(within(card.parentElement!).queryByRole('link', { hidden: true })).not.toBeInTheDocument();
+    }
+
+    act(() => setLanguage('ru'));
+    expect(within(otherSummary).getByText('В этом приложении уже подтверждён другой запрос к тому же сервису. Автоматической замены не будет.')).toBeVisible();
+    expect(within(unavailableSummary).getByText('Этот запрос пока нельзя подтвердить в приложении.')).toBeVisible();
+    act(() => setLanguage('es'));
+    expect(within(otherSummary).getByText('En esta aplicación ya se confirmó otra solicitud para el mismo servicio. No se sustituirá automáticamente.')).toBeVisible();
+    expect(within(unavailableSummary).getByText('Esta solicitud aún no se puede confirmar en la aplicación.')).toBeVisible();
+    act(() => setLanguage('en'));
+
+    vi.spyOn(Date, 'now').mockReturnValue(Date.parse(expiresAt));
+    await waitFor(() => {
+      expect(otherSummary).toHaveTextContent('Expired');
+      expect(unavailableSummary).toHaveTextContent('Expired');
+    }, { timeout: 2_000 });
+    expect(within(otherSummary).queryByText(otherRequestConfirmed)).not.toBeInTheDocument();
+    expect(within(unavailableSummary).queryByText(confirmationUnavailable)).not.toBeInTheDocument();
+    expect(within(confirmedSummary).getByText(confirmationRecorded)).toBeVisible();
+    expect(fixture.calls).toEqual([]);
+  });
+
+  it.each([undefined, null, 'futureState'])('keeps approval visible without instructions for confirmation %s', async (confirmation) => {
+    const row = request({ status: 'approved' });
+    const fixture = renderRequests('sent', [row]);
+    fixture.reads.mockImplementation(() => HttpResponse.json({
+      ...fixture.response, sent: [{ ...row, confirmation }],
+    }));
+    const approved = await summary(sentHeading, row.id);
+    expect(approved).toHaveTextContent('Approved');
+    await fixture.user.click(approved);
+    const card = within(approved.parentElement!);
+    expect(card.getByRole('button', { name: 'Withdraw request' })).toBeVisible();
+    expect(card.queryByText(/start the connection again|confirmation for this service|application cannot connect/i)).not.toBeInTheDocument();
+    expect(card.queryByText(otherRequestConfirmed)).not.toBeInTheDocument();
+    expect(card.queryByText(confirmationUnavailable)).not.toBeInTheDocument();
+    expect(card.queryByRole('link')).not.toBeInTheDocument();
+  });
+
+  it('removes confirmation guidance when the deadline passes on the open page', async () => {
+    const row = request({ status: 'approved', confirmation: 'returnToApp' });
+    const fixture = renderRequests('sent', [row]);
+    const approved = await summary(sentHeading, row.id);
+    expect(within(approved).getByText(employeeNextStep)).toBeVisible();
+    await fixture.user.click(approved);
+    const card = within(approved.parentElement!);
+    expect(card.getByRole('button', { name: 'Withdraw request' })).toBeVisible();
+
+    vi.spyOn(Date, 'now').mockReturnValue(Date.parse(row.expiresAt));
+    await waitFor(() => expect(approved).toHaveTextContent('Expired'), { timeout: 2_000 });
+    expect(card.queryByText(employeeNextStep)).not.toBeInTheDocument();
+    expect(card.queryByRole('button', { name: 'Withdraw request' })).not.toBeInTheDocument();
+    expect(fixture.calls).toEqual([]);
+  });
+
+  it.each(['pending', 'denied', 'withdrawn', 'expired'] as const)('ignores confirmation on a %s request', async (status) => {
+    const row = request({ status, confirmation: 'confirmed' });
+    const fixture = renderRequests('received', [row]);
+    const disclosure = await summary(receivedHeading, row.id);
+    await fixture.user.click(disclosure);
+    const card = within(disclosure.parentElement!);
+    expect(card.queryByText(confirmationRecorded)).not.toBeInTheDocument();
+    expect(card.queryByText(ownerNextStep)).not.toBeInTheDocument();
   });
 
   it('closes and restores focus on cancellation without sending a decision', async () => {
@@ -310,7 +463,7 @@ describe('employee and owner service requests', () => {
     await fixture.user.click(dialog.getByRole('button', { name: 'Approve' }));
     expect(await screen.findByText(/this request changed/i)).toBeVisible();
     expect(await summary(receivedHeading, row.id)).toHaveTextContent('Denied');
-    expect(screen.queryByText(approvalLimit)).toBeNull();
+    expect(screen.queryByText(approvalSaved)).toBeNull();
     expect(fixture.calls).toMatchObject([{ id: row.id, action: 'approve', body: { accountId: owner, version: row.version } }]);
   });
 
@@ -378,7 +531,7 @@ describe('employee and owner service requests', () => {
     const retry = within(await openDialog(fixture, row.id, receivedHeading, 'Approve'));
     expect(fixture.calls).toHaveLength(1);
     await fixture.user.click(retry.getByRole('button', { name: 'Approve' }));
-    expect(await screen.findByText(approvalLimit)).toBeVisible();
+    expect(await screen.findByText(approvalSaved)).toBeVisible();
     expect(fixture.calls).toHaveLength(2);
   });
 

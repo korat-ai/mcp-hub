@@ -3,11 +3,12 @@
 [Team sharing](organization-sharing.md) lets an owner invite a colleague into a
 Space. In **Account → Team sharing → Services** the same owner can nominate one
 listing for one colleague. A different employee must approve its inclusion in
-that colleague's catalog. The catalog has no button to connect a shared
-listing. Only an owner can obtain credentials or call a tool. A separate
-[employee consent trial](#employee-consent-trial) can record a decision
-for an application that initiates authorization. The [service request
-trial](#service-request-trial) can also ask the owner to review that choice.
+that colleague's catalog. The catalog shows the listing and request status.
+The [employee consent trial](#employee-consent-trial) records the employee's
+choice. The [service request trial](#service-request-trial) adds owner review.
+Both trials can run with member connections disabled. A separate
+[employee connection pilot](member-pilot.md) lets the employee confirm access
+from the registered app after owner approval. The pilot is off by default.
 
 ## Trial with three separate accounts
 
@@ -84,6 +85,7 @@ do not cover your proxy or log collectors.
 ## Service request trial
 
 Use an isolated installation and keep the approved listing from step 4.
+Leave `Organizations:MemberPilot:Enabled` off for this exercise.
 Apply the [request migration and rollout steps](../architecture/member-connection.md#request-rollout-and-reversal)
 before enabling this second switch. Use a pre-registered public test client
 with an explicit, exact registered callback. Keep all three sign-ins separate.
@@ -100,17 +102,17 @@ with an explicit, exact registered callback. Keep all three sign-ins separate.
    Approve after the original form expires. If the work sign-in has expired,
    renew it and reopen the queue. The deadline stays fixed at 24 hours from
    submission.
-3. Refresh as the employee. Check that approval explicitly leaves connection
-   unavailable. Choose **Withdraw request**, confirm, then refresh as the
-   owner. Repeat with a new request and choose **Deny** instead. Verify no
-   new client credentials, grant, consumer or tool session. Check the
+3. Refresh as the employee. Expect **Approved** without confirmation guidance.
+   Choose **Withdraw request**, confirm, then refresh as the owner. Repeat
+   with a new request and choose **Deny** instead. Verify no new client
+   credentials, grant, consumer or tool session. Check the
    `organization.member_service_request` audit trail and confirm that the
    existing owner's authorizations are unchanged.
-4. If a response was lost, refresh the queue before retrying. A changed app
-   registration requires a fresh request from the client. Restarting a node
-   can update even an unchanged registration. Never restore a decision by
-   matching on the public client ID. Check removal of a listing and expired
-   requests separately. No decision may make a missing service reappear.
+4. If a response was lost, refresh the queue before retrying. A restart with
+   the same registration preserves the request. A changed registration
+   requires a fresh request from the app, even if the public client ID is
+   unchanged. Check removal of a listing and expired requests separately.
+   No decision may make a missing service reappear.
 
 See the [browser API](../architecture/member-connection.md#request-api)
 for the expected version and status codes. This queue is separate from
@@ -159,13 +161,12 @@ Leave them readable and withdrawable and never backfill guessed values.
 Keep proof records with their receipts. The downgrade requires an empty
 proof table. If any proofs exist, retain the schema and fix forward.
 
-The [confirmation flow](../architecture/member-connection.md#confirm-an-approved-publication-in-the-isolated-host)
-is registered only in isolated tests. Verify that the shipped host still
-shows status without a connect action after approval, even with both trial
-switches enabled. No production setting enables issuance. Do not insert
-test activations into a live database.
+The normal host registers the [confirmation flow](../architecture/member-connection.md#confirm-an-approved-publication-in-the-isolated-host)
+only for the configured [employee connection pilot](member-pilot.md).
+For the default case, verify that enabling both trial switches leaves the
+approval visible without confirmation guidance or employee issuance.
 
-The [isolated exchange](../architecture/member-connection.md#exchange-a-code-and-renew-access-in-the-isolated-host)
+The [token exchange](../architecture/member-connection.md#exchange-a-code-and-renew-access-in-the-isolated-host)
 also checks current assignments and company membership at renewal. A former
 employee's valid OAuth records can remain visible until cleanup. Restoring an
 account does not revive them. Close the previous assignment, withdraw the
@@ -255,7 +256,9 @@ during index removal. The downgrade removes the derived queue and the
 trigger. It keeps revocations and grants. Reapplying backfills outstanding
 work from the beginning, so retries must remain safe. Pending work cannot
 be retired from an empty registry, a timeout or a locally closed row.
-The current application has no scheduled production runner.
+The PostgreSQL host can schedule recovery with
+`Organizations:MemberRecoveryEnabled`. Keep it running while pilot cleanup
+is outstanding. See [how to stop the pilot](member-pilot.md#stop-or-roll-back).
 
 ## Opening attempts
 
@@ -338,13 +341,12 @@ to distinguish local exit from end-to-end closure.
 Apply [AddMemberHttpExecutions](../../src/Korat.Persistence/Migrations/20261215175826_AddMemberHttpExecutions.cs)
 after publisher stops, before starting this build. Check the execution table,
 receipt count, foreign key and three triggers on a restored test database.
-Existing counts must remain null. The public entry point still disables
-employee access even if configuration includes the coverage setting.
+Existing counts must remain null. The coverage setting alone does not
+enable employee entry.
 
-On the isolated member host, leave `Organizations:MemberHttpCoverageEnabled`
-off until every node that might receive a frame supports registration.
-Enabling the setting affects new HTTP admissions only. Workers must honor
-a stored count even if the setting is turned off later.
+Enable `Organizations:MemberHttpCoverageEnabled` for the pilot only after
+every receiving node supports registration. It covers new HTTP admissions.
+Workers must honor stored counts when the setting is turned off later.
 
 Before reverting a writer, stop new covered admissions, drain outstanding
 transactions and preserve the database. Treat coverage as unknown for
@@ -474,7 +476,9 @@ dotnet test tests/Korat.Auth.Tests --filter 'FullyQualifiedName~OrganizationPubl
 (cd apps/Korat.App && npm test -- tests/routes/account-services.test.tsx tests/routes/service-requests.test.tsx)
 ```
 
-First disable the request and consent trials and drain all in-flight writes.
+If the employee connection pilot ran here, follow its
+[stop and rollback procedure](member-pilot.md#stop-or-roll-back) first. Disable
+the request and consent trials and drain all in-flight writes.
 To stop showing listings, switch off the organization feature on all nodes.
 This stops invitations as well. Disabling the feature preserves decisions.
 Before a schema downgrade, withdraw all publications or detach the bindings,

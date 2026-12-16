@@ -4,7 +4,9 @@ This opt-in workflow covers organization enrollment and assignment to a Space
 ([#20](https://github.com/korat-ai/mcp-hub/issues/20) and [#21](https://github.com/korat-ai/mcp-hub/issues/21)).
 The user who owns the personal Space stays its owner. Accepting an invitation
 creates an assignment to that Space. The member still needs independent client
-consent and tool authorization. The existing OAuth and MCP paths remain owner-only.
+consent and tool authorization. OAuth and MCP access are owner-only by default.
+The separate [employee connection pilot](member-pilot.md) can admit an
+employee after owner approval and fresh confirmation in the registered app.
 
 ## Before enabling the pilot
 

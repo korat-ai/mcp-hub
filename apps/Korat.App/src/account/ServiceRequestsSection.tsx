@@ -19,7 +19,7 @@ import type { MeDto, ServiceRequestDto, ServiceRequestsDto } from '@/types/api';
 
 const titles = { approve: 'approveTitle', deny: 'denyTitle', withdraw: 'withdrawTitle' } as const;
 const hints = { approve: 'approveHint', deny: 'denyHint', withdraw: 'withdrawHint' } as const;
-const done = { approve: 'approvalLimit', deny: 'requestDenied', withdraw: 'requestWithdrawn' } as const;
+const done = { approve: 'requestApproved', deny: 'requestDenied', withdraw: 'requestWithdrawn' } as const;
 type Feedback = { kind: 'notice' | 'blocked' | 'success'; message: keyof typeof serviceRequestMessages.en };
 
 const noRequests: readonly ServiceRequestDto[] = [];
@@ -181,6 +181,23 @@ function RequestsForAccount({ accountId, direction, me }: {
         <ul className="space-y-2">
           {rows.map(row => {
             const status = requestStatus(row, now);
+            let confirmationMessage: string | undefined;
+            if (status === 'approved') {
+              switch (row.confirmation) {
+                case 'returnToApp':
+                  confirmationMessage = direction === 'sent' ? t.employeeReturnToApp : t.ownerReturnToApp;
+                  break;
+                case 'confirmed':
+                  confirmationMessage = t.confirmationRecorded;
+                  break;
+                case 'otherConfirmed':
+                  confirmationMessage = t.otherRequestConfirmed;
+                  break;
+                case 'unavailable':
+                  confirmationMessage = t.confirmationUnavailable;
+                  break;
+              }
+            }
             return (
               <li key={row.id} className="overflow-hidden rounded-xl border border-border bg-card">
                 <details data-request-id={row.id} className="group">
@@ -196,11 +213,11 @@ function RequestsForAccount({ accountId, direction, me }: {
                       <Badge variant={status === 'pending' ? 'secondary' : 'outline'}>{t[status]}</Badge>
                       <ChevronDown aria-hidden="true" className="size-4 text-muted-foreground group-open:rotate-180" />
                     </span>
+                    {confirmationMessage && (
+                      <span className="min-w-0 basis-full text-sm text-muted-foreground wrap-anywhere">{confirmationMessage}</span>
+                    )}
                   </summary>
                   <div className="space-y-3 border-t border-border px-3 py-3 sm:px-4">
-                    {status === 'approved' && (
-                      <p className="text-sm text-muted-foreground">{t.connectionUnavailable}</p>
-                    )}
                     <RequestFacts request={row} />
                     <div className="flex flex-wrap gap-2">
                       {availableActions(row, direction, now).map(action => (

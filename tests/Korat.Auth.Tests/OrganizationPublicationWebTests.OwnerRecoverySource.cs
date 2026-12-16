@@ -120,29 +120,6 @@ public sealed partial class OrganizationPublicationWebTests
                     null, opening.Policy, ForwardToSourceAsync);
             }
 
-            async Task<ISpaceMcpAggregatorGrain> OpenOwnerAsync(SpaceMcpPrincipal principal, McpServer server,
-                string handle, SessionId backendId, SessionGrain receiver)
-            {
-                Assert.Equal(principal.SpaceId, server.SpaceId);
-                // Seed the same pre-existing owner grant used in the admission tests.
-                var grant = new Grant
-                {
-                    Id = GrantId.New(), SpaceId = principal.SpaceId, ConsumerId = principal.ConsumerIdentity,
-                    McpServerId = server.Id, ApprovedDefinitionDigest = McpServerDefinition.Digest(server),
-                    ApprovedByUserId = principal.Owner, ApprovedAt = clock.Now
-                };
-                await repository.UpsertGrantAsync(grant, ct);
-                await ReceiveAsync(receiver, new RelaySession
-                {
-                    Id = backendId, SpaceId = principal.SpaceId, ConsumerId = principal.ConsumerIdentity,
-                    GrantId = grant.Id, McpServerId = server.Id, ClientNodeId = SessionAdmission.AggregatorSentinelNodeId,
-                    PublisherNodeId = server.PublisherNodeId, HomeGatewayId = GatewayId.New(),
-                    AgentConnectionId = SpaceMcpConsumerIdentity.SyntheticConnectionId(handle)
-                });
-                return await MemberCatalogTests.RunbookFixtureAsync(principal, server, backendId.Value,
-                    repository, null, ForwardToSourceAsync);
-            }
-
             var memberHandle = await routes.OpenAsync(client, "/mcp", old.Tokens.Access!, old.Principal, async handle =>
             {
                 var grain = await OpenMemberAsync(old.Opening, old.Principal, handle, memberId, memberReceiver);
@@ -155,9 +132,11 @@ public sealed partial class OrganizationPublicationWebTests
             var colleagueHandle = await routes.OpenAsync(client, "/mcp", independent.Tokens.Access!, independent.Principal,
                 async handle => await OpenMemberAsync(independent.Opening, independent.Principal, handle, colleagueId, colleagueReceiver), ct);
             var ownerHandle = await routes.OpenAsync(client, ownerPath, ownerTokens.Access!, ownerPrincipal,
-                handle => OpenOwnerAsync(ownerPrincipal, sharedServer, handle, ownerId, ownerReceiver), ct);
+                handle => OpenRunbookOwnerAsync(ownerPrincipal, sharedServer, handle, ownerId, ownerReceiver,
+                    repository, clock, ForwardToSourceAsync, ct), ct);
             var personalHandle = await routes.OpenAsync(client, personalPath, personalTokens.Access!, personalPrincipal,
-                handle => OpenOwnerAsync(personalPrincipal, personalServer, handle, personalId, personalReceiver), ct);
+                handle => OpenRunbookOwnerAsync(personalPrincipal, personalServer, handle, personalId, personalReceiver,
+                    repository, clock, ForwardToSourceAsync, ct), ct);
             Assert.Equal(5, new[] { memberHandle, peerHandle, colleagueHandle, ownerHandle, personalHandle }.Distinct().Count());
 
             async Task<(int Status, byte[] Body)> SendAsync(string path, string access, string body, string? handle = null)
@@ -266,6 +245,30 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Null(await committed.Set<MemberActivation>().AsNoTracking()
                 .Where(a => a.Id == old.Opening.Pin.ActivationId).Select(a => a.InvalidationCompletedAt).SingleAsync(ct));
         }, readerCluster: routes.Cluster);
+    }
+
+    private static async Task<ISpaceMcpAggregatorGrain> OpenRunbookOwnerAsync(SpaceMcpPrincipal principal, McpServer server,
+        string handle, SessionId backendId, SessionGrain receiver, EfMetadataRepository repository, ReviewClock clock,
+        Func<string, string, string, CancellationToken, Task<string?>> forward, CancellationToken ct)
+    {
+        Assert.Equal(principal.SpaceId, server.SpaceId);
+        // Seed the same pre-existing owner grant used in the admission tests.
+        var grant = new Grant
+        {
+            Id = GrantId.New(), SpaceId = principal.SpaceId, ConsumerId = principal.ConsumerIdentity,
+            McpServerId = server.Id, ApprovedDefinitionDigest = McpServerDefinition.Digest(server),
+            ApprovedByUserId = principal.Owner, ApprovedAt = clock.Now
+        };
+        await repository.UpsertGrantAsync(grant, ct);
+        await ReceiveAsync(receiver, new RelaySession
+        {
+            Id = backendId, SpaceId = principal.SpaceId, ConsumerId = principal.ConsumerIdentity,
+            GrantId = grant.Id, McpServerId = server.Id, ClientNodeId = SessionAdmission.AggregatorSentinelNodeId,
+            PublisherNodeId = server.PublisherNodeId, HomeGatewayId = GatewayId.New(),
+            AgentConnectionId = SpaceMcpConsumerIdentity.SyntheticConnectionId(handle)
+        });
+        return await MemberCatalogTests.RunbookFixtureAsync(principal, server, backendId.Value,
+            repository, null, forward);
     }
 
     private static JsonObject ControlDocument(string title, string marker) => new()

@@ -194,10 +194,10 @@ public static class KoratAuthorizeEndpoints
         }
 
         // OpenIddict allows omission only for a single registered callback.
-        // Pin it privately in the isolated issuer without making the client
-        // repeat a parameter it did not send at authorization.
+        // Keep the approved address private even before the pilot starts.
+        // Owner renewals must retain their original callback across rollout.
         string? implicitCallback = null;
-        if (request.RedirectUri is null && ctx.RequestServices.GetService<MemberAuthorizationIssuer>() != null)
+        if (request.RedirectUri is null)
         {
             if (await applications.GetRedirectUrisAsync(consent.Application, ct) is not [var sole] ||
                 string.IsNullOrWhiteSpace(sole))

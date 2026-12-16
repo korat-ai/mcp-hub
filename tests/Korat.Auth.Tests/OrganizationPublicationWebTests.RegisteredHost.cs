@@ -20,6 +20,7 @@ using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using OpenIddict.Server;
@@ -36,6 +37,23 @@ public sealed partial class OrganizationPublicationWebTests
     private static Task WithRegisteredEntryAsync(Func<WebApplication, WebApplication, WebApplication, ReviewClock, Task> run,
         bool dcr = true, IClusterClient? readerCluster = null, bool memberHttpCoverage = false,
         IInterceptor? readerObserver = null, Action<WebApplication>? beforeReaderEntry = null) =>
+        WithRegisteredDeploymentAsync(async (start, clock) =>
+        {
+            await using var writer = await start(true);
+            await using var reader = await start(true, readerCluster, readerObserver, beforeReaderEntry);
+            await using var closed = await start(false);
+            await run(writer, reader, closed, clock);
+            AssertNoClusterCalls(writer);
+            AssertNoClusterCalls(closed);
+            if (readerCluster is null) AssertNoClusterCalls(reader);
+        }, dcr, memberHttpCoverage);
+
+    private delegate Task<WebApplication> StartRegisteredHost(bool multiServiceFixture = false,
+        IClusterClient? cluster = null, IInterceptor? observer = null, Action<WebApplication>? beforeEntry = null,
+        Action<IConfiguration>? pilot = null);
+
+    private static Task WithRegisteredDeploymentAsync(Func<StartRegisteredHost, ReviewClock, Task> run,
+        bool dcr = true, bool memberHttpCoverage = false) =>
         WithFreshDatabaseAsync(async connection =>
         {
             using var rsa = RSA.Create(2048);
@@ -43,12 +61,14 @@ public sealed partial class OrganizationPublicationWebTests
             using var cert = EntryCertificate(rsa, clock.Now);
             var keys = new EphemeralDataProtectionProvider();
 
-            async Task<WebApplication> StartHostAsync(bool enable, IClusterClient? cluster = null,
-                IInterceptor? observer = null, Action<WebApplication>? beforeEntry = null)
+            async Task<WebApplication> StartHostAsync(bool multiServiceFixture, IClusterClient? cluster,
+                IInterceptor? observer, Action<WebApplication>? beforeEntry, Action<IConfiguration>? pilot)
             {
+                Assert.False(multiServiceFixture && pilot != null);
                 var builder = EntryBuilder();
                 builder.Configuration["Korat:Cloud:SpaceMcpDcr:Enabled"] = dcr.ToString();
                 builder.Configuration["Organizations:MemberHttpCoverageEnabled"] = memberHttpCoverage.ToString();
+                pilot?.Invoke(builder.Configuration);
                 var services = builder.Services;
                 services.AddDataProtection().UseEphemeralDataProtectionProvider();
                 services.AddSingleton<IDataProtectionProvider>(keys);
@@ -62,7 +82,7 @@ public sealed partial class OrganizationPublicationWebTests
                 services.AddSingleton<IAuditLog, AuditLogger>();
                 services.AddSingleton(cluster ?? DispatchProxy.Create<IClusterClient, EntryClusterBoundary>());
                 SpaceMcpTelemetry.AddCloudTelemetry(services, builder.Configuration);
-                var entry = enable
+                var entry = multiServiceFixture
                     ? SpaceWebEntry.Register(builder, useInMemoryStore: false, cert, enableMemberEntry: true)
                     : SpaceWebEntry.Register(builder, useInMemoryStore: false, cert);
                 OrganizationSsoHost.UseSyntheticProvider(builder);
@@ -73,6 +93,7 @@ public sealed partial class OrganizationPublicationWebTests
                 {
                     _ = app.Services.GetRequiredService<ISsoTokenValidator>();
                     await using (var db = Database(app)) await db.Database.MigrateAsync();
+                    await SpaceWebEntry.CheckPilotAsync(app.Services, persistentKeys: true, CancellationToken.None);
                     await SpaceMcpOAuthClientSeeder.SeedAsync(app.Services, app.Logger, CancellationToken.None);
                     beforeEntry?.Invoke(app);
                     SpaceWebEntry.UseAuthorizationPipeline(app);
@@ -80,7 +101,7 @@ public sealed partial class OrganizationPublicationWebTests
                     app.MapGet("/test/csrf", (HttpContext context, IAntiforgery csrf) =>
                         Results.Text(csrf.GetAndStoreTokens(context).RequestToken!));
                     await app.StartAsync();
-                    AssertRegistration(app, enable, dcr);
+                    AssertRegistration(app, multiServiceFixture || pilot != null, dcr);
                     return app;
                 }
                 catch
@@ -90,13 +111,7 @@ public sealed partial class OrganizationPublicationWebTests
                 }
             }
 
-            await using var writer = await StartHostAsync(true);
-            await using var reader = await StartHostAsync(true, readerCluster, readerObserver, beforeReaderEntry);
-            await using var closed = await StartHostAsync(false);
-            await run(writer, reader, closed, clock);
-            AssertNoClusterCalls(writer);
-            AssertNoClusterCalls(closed);
-            if (readerCluster is null) AssertNoClusterCalls(reader);
+            await run(StartHostAsync, clock);
         });
 
     private static void AssertNoClusterCalls(WebApplication host) =>

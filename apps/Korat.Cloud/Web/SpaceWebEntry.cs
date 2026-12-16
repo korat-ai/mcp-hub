@@ -9,12 +9,12 @@ using Korat.Cloud.Web.Oauth;
 using Korat.Cloud.Web.Spaces;
 using Korat.Domain.Persistence;
 using Korat.Persistence;
+using Microsoft.EntityFrameworkCore;
 
 namespace Korat.Cloud.Web;
 
-// Program and the isolated web host use the same credentials, policy registration
-// and routes. Only the isolated host opts into employee issuance and admission.
-// No environment variable, consent switch or request can enable that opt-in.
+// The normal host only registers employee issuance for an explicitly
+// configured service and application. Approval by itself gives no access.
 internal sealed class SpaceWebEntry
 {
     private readonly bool _canShare;
@@ -28,7 +28,20 @@ internal sealed class SpaceWebEntry
     }
 
     internal static SpaceWebEntry Register(WebApplicationBuilder builder, bool useInMemoryStore,
-        X509Certificate2? signingCert, bool enableMemberEntry = false)
+        X509Certificate2? signingCert)
+    {
+        var client = ClientOptions(builder);
+        var pilot = MemberEntryPilot.Read(builder, client);
+        if (pilot != null) builder.Services.AddSingleton(pilot);
+        return Register(builder, useInMemoryStore, signingCert, pilot != null, client);
+    }
+
+    private static SpaceMcpOAuthOptions ClientOptions(WebApplicationBuilder builder) =>
+        builder.Configuration.GetSection("Korat:Cloud:SpaceMcpOAuth").Get<SpaceMcpOAuthOptions>() ?? new();
+
+    // Lower-level composition is also exercised by multi-service protocol fixtures.
+    internal static SpaceWebEntry Register(WebApplicationBuilder builder, bool useInMemoryStore,
+        X509Certificate2? signingCert, bool enableMemberEntry, SpaceMcpOAuthOptions? client = null)
     {
         var ssoRegistered = builder.AddBrowserSignIn();
         var canShare = !useInMemoryStore && ssoRegistered;
@@ -85,9 +98,7 @@ internal sealed class SpaceWebEntry
         // same scoped SpaceSlugService/ICliTokenService per-request lifetime.
         builder.Services.AddScoped<SpaceMcpDispatcher>();
         // The pre-registered MCP OAuth client config. Same plain-singleton binding style as above.
-        builder.Services.AddSingleton(
-            builder.Configuration.GetSection("Korat:Cloud:SpaceMcpOAuth").Get<SpaceMcpOAuthOptions>()
-                ?? new SpaceMcpOAuthOptions());
+        builder.Services.AddSingleton(client ?? ClientOptions(builder));
 
         // The limiter needs the trusted proxy decision and DCR bounds at registration
         // time. As in Program, later changes do not affect these startup limits.
@@ -96,6 +107,19 @@ internal sealed class SpaceWebEntry
         builder.Services.AddKoratRateLimiting(trustForwardedIp, builder.Environment.IsEnvironment("Testing"),
             dcr.RegisterRateLimitPerMinute, dcr.RegisterSubnetRateLimitPerMinute);
         return new SpaceWebEntry(canShare, trustForwardedIp);
+    }
+
+    internal static async Task CheckPilotAsync(IServiceProvider services, bool persistentKeys, CancellationToken ct)
+    {
+        if (services.GetService<MemberEntryPilot>() == null) return;
+        if (!persistentKeys || !services.GetRequiredService<MemberHttpCoverage>().Enabled)
+            throw new InvalidOperationException("Employee pilot requires persistent browser keys and session history.");
+
+        var factory = services.GetRequiredService<IDbContextFactory<KoratDbContext>>();
+        await using var db = await factory.CreateDbContextAsync(ct);
+        var applied = await db.Database.GetAppliedMigrationsAsync(ct);
+        if (!db.Database.GetMigrations().SequenceEqual(applied, StringComparer.Ordinal))
+            throw new InvalidOperationException("Employee pilot requires the matching database migration history.");
     }
 
     internal static void UseAuthorizationPipeline(WebApplication app)

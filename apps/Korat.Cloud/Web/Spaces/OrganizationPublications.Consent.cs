@@ -103,7 +103,11 @@ internal sealed partial class OrganizationPublications
     internal static string ConsentFingerprint(RecipientPublication publication) =>
         Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(publication)));
 
-    internal async Task<Guid> DecideConsentAsync(SharingActor caller, MemberConsentCommand command, CancellationToken ct)
+    internal async Task<Guid> DecideConsentAsync(SharingActor caller, MemberConsentCommand command, CancellationToken ct) =>
+        (await SaveConsentAsync(caller, command, ct)).Revision;
+
+    internal async Task<(Guid Revision, bool CanReturn)> SaveConsentAsync(
+        SharingActor caller, MemberConsentCommand command, CancellationToken ct)
     {
         if (command.AttemptId == Guid.Empty || command.PublicationId == Guid.Empty ||
             command.PublicationId.HasValue != (command.Fingerprint != null) ||
@@ -122,6 +126,7 @@ internal sealed partial class OrganizationPublications
         var expiresAt = new DateTimeOffset(command.ExpiresAt.UtcTicks / 10 * 10, TimeSpan.Zero);
         List<Action> mirrors = [];
         var revision = Guid.NewGuid();
+        MemberServiceRequest? submitted = null;
         for (var attempt = 0; ; attempt++)
         {
             try
@@ -162,7 +167,7 @@ internal sealed partial class OrganizationPublications
                     Fingerprint = command.Fingerprint
                 };
                 if (command.Request is { } request)
-                    await StageRequestAsync(db, chain, mirrors, caller, decision, command.ClientId,
+                    submitted = await StageRequestAsync(db, chain, mirrors, caller, decision, command.ClientId,
                         request, authority!, selected!, ct);
                 db.Add(decision);
                 if (command.Proof != null) db.Add(command.Proof.ForDecision(decision.AttemptId));
@@ -192,7 +197,7 @@ internal sealed partial class OrganizationPublications
             }
         }
         foreach (var mirror in mirrors) mirror();
-        return revision;
+        return (revision, submitted != null && command.Proof != null && (pilot == null || pilot.Includes(submitted)));
     }
 
     private static async Task PinRegistrationAsync(KoratDbContext db, string applicationId, string clientId,
