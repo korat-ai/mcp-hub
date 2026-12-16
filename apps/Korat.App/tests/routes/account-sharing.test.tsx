@@ -404,6 +404,40 @@ describe('Account → Team sharing', () => {
 });
 
 describe('Access removal history', () => {
+  it('distinguishes repeated removals and dates permission checks independently of closing access', async () => {
+    const user = userEvent.setup();
+    signedInAs(owner);
+    const checked = '2026-12-15T09:00:00Z';
+    const latest = '2026-12-16T10:05:55Z';
+    const earlier = '2026-12-16T10:05:04Z';
+    const records = [latest, latest, earlier].map((stamp, index) => ({
+      ...summary, assignmentId: invite(index + 1).id, closedAt: stamp, status: 'completed', completedAt: checked,
+    }));
+    server.use(
+      http.get(path, () => HttpResponse.json(ownerOverview())),
+      http.get(removals, () => HttpResponse.json({ items: records, next: null })),
+    );
+    renderRoute();
+    await user.click(await screen.findByRole('button', { name: 'Access removal history' }));
+    const rows = await screen.findAllByRole('button', { name: /Anna/ });
+    expect(rows).toHaveLength(3);
+    const closureTimes = rows.map((row) => row.querySelector('time')!.textContent);
+    expect(closureTimes[0]).not.toEqual(closureTimes[2]);
+    expect(closureTimes[0]).toEqual(closureTimes[1]);
+    expect(new Set(rows.map((row) => row.textContent)).size).toBe(3);
+    for (const [language, label] of [
+      ['en', 'Permission checks completed'], ['ru', 'Проверка разрешений завершена'],
+      ['es', 'Verificación de permisos completada'],
+    ] as const) {
+      act(() => setLanguage(language));
+      for (const [index, row] of rows.entries()) {
+        expect(row.querySelector('time')).toHaveAttribute('datetime', records[index].closedAt);
+        expect(within(row).getByText(label).querySelector('time')).toHaveAttribute('datetime', checked);
+        expect(row).not.toHaveTextContent(records[index].assignmentId);
+      }
+    }
+  });
+
   it('uses the server aggregate across pages and keeps the open removal on a language change', async () => {
     const user = userEvent.setup();
     signedInAs(owner);
@@ -492,7 +526,7 @@ describe('Access removal history', () => {
     expect(screen.getByText('Ждём подтверждения завершения обращения.')).toBeVisible();
     expect(screen.getByText('Проверка заняла слишком много времени. Hub повторит её.')).toBeVisible();
     expect(row.querySelector('time')).toHaveTextContent(new Intl.DateTimeFormat('ru', {
-      dateStyle: 'medium', timeStyle: 'short',
+      dateStyle: 'medium', timeStyle: 'medium',
     }).format(new Date(closedAt)));
     act(() => setLanguage('es'));
     expect(screen.getByRole('button', { name: 'Historial de revocaciones' })).toHaveAttribute('aria-expanded', 'true');

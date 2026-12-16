@@ -79,7 +79,7 @@ export function SharingRemovalHistory({ scope, open, revision, onOpenChange }: {
 function HistoryContents({ scope, revision }: { scope: SharingRemovalScope; revision: number }) {
   const t = useMessages(removalHistoryMessages);
   const locale = useLocale();
-  const date = useMemo(() => new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }), [locale]);
+  const date = useMemo(() => new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'medium' }), [locale]);
   const number = useMemo(() => new Intl.NumberFormat(locale), [locale]);
   const [detailRead, setDetailRead] = useState({
     revision: 0,
@@ -113,6 +113,15 @@ function HistoryContents({ scope, revision }: { scope: SharingRemovalScope; revi
         if (!summaries.has(item.assignmentId)) summaries.set(item.assignmentId, item);
       }
     }
+  }
+  // Same-second removals can straddle pages. Number tied rows in display order
+  // without presenting internal assignment IDs as user-facing references.
+  const stamps = new Map<string, number>();
+  const closedStamp = (row: SharingRemovalSummary) =>
+    validTime(row.closedAt) ? date.format(new Date(row.closedAt)) : t.unknownTime;
+  for (const row of summaries.values()) {
+    const stamp = closedStamp(row);
+    stamps.set(stamp, (stamps.get(stamp) ?? 0) + 1);
   }
   const details = useQuery({
     ...readOptions,
@@ -206,12 +215,13 @@ function HistoryContents({ scope, revision }: { scope: SharingRemovalScope; revi
           : summaries.size === 0 ? <p className="text-muted-foreground">{t.empty}</p>
             : (
               <ul className="space-y-2">
-                {Array.from(summaries.values(), (summary) => {
+                {Array.from(summaries.values(), (summary, index) => {
                   const selected = selection === summary.assignmentId;
                   const detailSummary = detailRead.summaries.get(summary.assignmentId);
                   const visibleSummary = selected ? freshSummary : undefined;
                   return (
                     <RemovalRow key={summary.assignmentId}
+                      position={(stamps.get(closedStamp(summary)) ?? 0) > 1 ? index + 1 : null}
                       summary={visibleSummary ?? detailSummary ?? summary}
                       statusUnavailable={!visibleSummary && (detailSummary === null || (selected && detailsFailed))}
                       expanded={selected} onToggle={() => select(summary.assignmentId)}
@@ -257,8 +267,9 @@ function HistoryContents({ scope, revision }: { scope: SharingRemovalScope; revi
   );
 }
 
-function RemovalRow({ summary, statusUnavailable, expanded, onToggle, t, date, number, children }: {
+function RemovalRow({ summary, position, statusUnavailable, expanded, onToggle, t, date, number, children }: {
   summary: SharingRemovalSummary;
+  position: number | null;
   statusUnavailable: boolean;
   expanded: boolean;
   onToggle: () => void;
@@ -276,10 +287,11 @@ function RemovalRow({ summary, statusUnavailable, expanded, onToggle, t, date, n
           <span className="min-w-0 flex-1 space-y-1 [overflow-wrap:anywhere]">
             <span className="block font-medium">{summary.recipientName || t.unknownRecipient}</span>
             <span className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
+              {position !== null && <span>{formatMessage(t.entryPosition, { position: number.format(position) })}</span>}
               <HistoryTime value={summary.closedAt} date={date} fallback={t.unknownTime}
                 label={summary.status === 'cancelled' ? t.invitationCancelledOn : t.accessClosedOn} />
               {!statusUnavailable && summary.status === 'completed' && (
-                <HistoryTime value={summary.completedAt} label={t.completedOn} date={date} />
+                <HistoryTime value={summary.completedAt} label={t.checksCompletedOn} date={date} />
               )}
             </span>
             <span className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
