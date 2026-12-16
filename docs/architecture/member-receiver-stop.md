@@ -64,11 +64,18 @@ or attest to cleanup. There is no timeout that promotes a start to a drain.
    termination or an observed disposal failure prevents confirmation.
    The ordinary subscription path retains best-effort cleanup.
 4. Successful cleanup invokes only that entry's callback with an independent
-   three-second wait budget. A conditional update stores the first completion
-   for its exact receiver. An absent acknowledgement leaves no local claim
-   of durable success. A later read can observe a committed update. Neither
-   a foreground wait nor an Orleans deactivation callback is required for
-   the worker to find unfinished work after a restart.
+   three-second wait budget. The [original receiver](../../apps/Korat.Cloud/Mcp/Space/MemberReceiverReservation.cs)
+   records its first drain with a conditional update. If the database provider
+   reports a transient failure, the callback waits 50–150 ms and retries the
+   update once in a fresh context. Both attempts use the same deadline,
+   handle, receiver ID and observation time. Cancellation stops the retry.
+   The reservation, start, subscription and admitted writes are never replayed.
+5. A lost reply can follow a successful commit. The condition on `DrainedAt`
+   prevents a second write from changing the timestamp. Recovery reads the
+   durable record before deciding completion. If neither attempt commits,
+   or the receiving process exits before storing the receipt, the removal
+   stays pending. A replacement worker cannot attest to another receiver's
+   local cleanup.
 
 A drain is bounded by what the local client and callback report. It cannot
 prove server-side unsubscribe, delivery to a device, recall of bytes already
@@ -103,7 +110,7 @@ for a dedicated loopback broker and the release test runner for PostgreSQL.
 
 ```sh
 dotnet test tests/Korat.Auth.Tests/Korat.Auth.Tests.csproj \
-  --filter 'FullyQualifiedName~.OrganizationPublicationWebTests.Receiver|FullyQualifiedName~.OrganizationPublicationWebTests.RegisteredCrossHost|FullyQualifiedName~.OrganizationPublicationWebTests.MemberRecoveryWorker|FullyQualifiedName~.SessionRoutingTableTests.|FullyQualifiedName~.SpaceMcp.MemberCatalogTests.'
+  --filter 'FullyQualifiedName~.OrganizationPublicationWebTests.Receiver|FullyQualifiedName~.OrganizationPublicationWebTests.RegisteredCrossHost|FullyQualifiedName~.OrganizationPublicationWebTests.MemberRecoveryWorker|FullyQualifiedName~.OrganizationPublicationWebTests.PilotWorker|FullyQualifiedName~.SessionRoutingTableTests.|FullyQualifiedName~.SpaceMcp.MemberCatalogTests.'
 ```
 
 - [Start and withdrawal](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ReceiverOrder.cs)
@@ -112,6 +119,10 @@ dotnet test tests/Korat.Auth.Tests/Korat.Auth.Tests.csproj \
   refusal to lose history.
 - [Recovery tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ReceiverRecovery.cs)
   separate a missing start reply from a lost confirmation before or after commit.
+  [Retry tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ReceiverRetry.cs)
+  interrupt the update before execution or after commit, advance the clock and
+  check both the original row and a second receiver. They also cover a second
+  failure, cancellation and errors classified as permanent by the provider.
   [Callback tests](../../tests/Korat.Auth.Tests/SpaceMcp/MemberCatalogTests.Receiver.cs)
   and [adapter tests](../../tests/Korat.Auth.Tests/SessionRoutingTableTests.ReceiverNats.cs)
   inject failures and cancellations into otherwise controlled lifecycles.
@@ -121,3 +132,9 @@ dotnet test tests/Korat.Auth.Tests/Korat.Auth.Tests.csproj \
   share PostgreSQL and exercise a held HTTP write through TestServer with
   synthetic backend adapters. These are separate tests in one process per
   case. Neither exercises an actual Orleans cluster or a desktop client.
+- [Hosted recovery](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.PilotWorker.cs)
+  uses a two-silo Orleans test cluster, a live NATS subscription and a replacement
+  HTTPS host running the normal background service. It covers an opening whose
+  synthetic source declines backend admission. The receiver can discover
+  withdrawal during its own periodic check or via the worker. The test checks
+  the durable outcome without attributing teardown to one of those paths.

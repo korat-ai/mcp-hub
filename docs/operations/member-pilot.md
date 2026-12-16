@@ -121,11 +121,12 @@ strings must match exactly, regardless of order. An actual application
 registration change, including a callback string change, requires a new
 request. Reverting the change does not restore the old approval.
 
-Use the targeted tests on disposable migrated PostgreSQL and require zero
-skips. See the [local test database setup](reviewed-services.md#recovery-after-selective-withdrawal).
+Use the targeted tests on disposable migrated PostgreSQL and an isolated
+Core NATS broker. Require zero skips. See the [local test database setup](reviewed-services.md#recovery-after-selective-withdrawal)
+and [receiver test setup](../architecture/member-receiver-stop.md#reproduce-on-synthetic-data).
 
 ```sh
-dotnet test tests/Korat.Auth.Tests --filter 'FullyQualifiedName~OrganizationPublicationWebTests.MemberPilot|FullyQualifiedName~OrganizationPublicationWebTests.ClientRestart|FullyQualifiedName~OrganizationPublicationWebTests.PilotWebOwner'
+dotnet test tests/Korat.Auth.Tests --filter 'FullyQualifiedName~OrganizationPublicationWebTests.MemberPilot|FullyQualifiedName~OrganizationPublicationWebTests.ClientRestart|FullyQualifiedName~OrganizationPublicationWebTests.PilotWebOwner|FullyQualifiedName~OrganizationPublicationWebTests.PilotWorker'
 (cd apps/Korat.App && npm test -- tests/routes/service-requests.test.tsx)
 ```
 
@@ -150,10 +151,18 @@ After the employee confirms, finish the old removal. Check the original
 timestamp in the owner's history on both hosts, a single completion event,
 the employee's new permission and the colleague's original catalog entry.
 
-The test uses a synthetic identity provider and a simulated notification
-recipient. It advances the recovery worker one page at a time. A deployed
-trial must also verify inter-server delivery, the background scheduler and
-actual tool responses from one shared service.
+This test uses a synthetic identity provider and a simulated notification
+recipient. It advances the recovery worker one page at a time and explicitly
+resubmits the original receipt.
+
+The separate [background service test](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.PilotWorker.cs)
+lets the original receiver retry one transient storage failure. The replacement
+host processes the queue automatically. With a stored receipt the owner sees
+one completion. If both writes fail the owner sees a pending check and the
+employee still has no access. The hosts and two Orleans silos run in one process
+with a synthetic source that declines backend admission. In the deployed trial,
+verify inter-server delivery, the scheduler and actual tool responses from one
+shared service.
 
 ## Stop or roll back
 

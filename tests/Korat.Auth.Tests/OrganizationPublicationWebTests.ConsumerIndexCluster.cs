@@ -50,64 +50,30 @@ public sealed partial class OrganizationPublicationWebTests
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
             var ct = timeout.Token;
             var admissions = new ConcurrentQueue<string>();
-            var builder = new InProcessTestClusterBuilder(2);
-            builder.Options.ConfigureFileLogging = false;
-            builder.ConfigureHost(host => host.Services.AddSerializer(serializers =>
-                serializers.AddJsonSerializer(isSupported: t => t.Namespace?.StartsWith("Korat") == true)));
-            builder.ConfigureSilo((_, silo) => silo.ConfigureServices(services =>
-            {
-                services.AddSingleton(opening.Databases);
-                services.AddSingleton(opening.Policy);
-                services.AddSingleton(_ => new NatsConnection(NatsUrl.ToOpts(url, "index-silo") with
-                    { RetryOnInitialConnect = false, MaxReconnectRetry = 0 }));
-                services.AddSingleton(sp => Broker.NewTable(sp.GetRequiredService<NatsConnection>()));
-                services.AddSingleton(InvalidationFake<IMetadataRepository>((m, _) =>
-                    throw new InvalidOperationException(m.Name)));
-                services.AddSingleton<SessionTerminator>();
-                services.AddSingleton(InvalidationFake<ISessionAdmission>((m, args) =>
-                {
-                    Assert.Equal(nameof(ISessionAdmission.AdmitAsync), m.Name);
-                    admissions.Enqueue(Assert.IsType<ConsumerPrincipal>(args![1]).MemberHandle!);
-                    return Task.FromResult<AdmissionResult>(new AdmissionResult.Denied("synthetic"));
-                }));
-            }));
-            await using var cluster = builder.Build();
+            await using var cluster = ConsumerCluster(opening, url, admissions);
             await cluster.DeployAsync().WaitAsync(ct);
             var silos = cluster.GetActiveSilos().Select(s => s.SiloAddress).ToArray();
             Assert.Equal(2, silos.Distinct().Count());
             Assert.All(silos, s => Assert.True(IPAddress.IsLoopback(s.Endpoint.Address)));
 
-            GrainAddress Locate(IAddressable grain)
-            {
-                Assert.True(cluster.TryGetGrainContext(grain.GetGrainId(), out var context));
-                return context.Address;
-            }
-
-            static Task<T> Place<T>(SiloAddress silo, Func<Task<T>> call)
-            {
-                RequestContext.Set(IPlacementDirector.PlacementHintKey, silo);
-                try { return call(); }
-                finally { RequestContext.Remove(IPlacementDirector.PlacementHintKey); }
-            }
-
             var registry = cluster.Client.GetGrain<ISpaceMcpConsumerSessionsGrain>(opening.Consumer.Value);
-            Assert.Empty(await Place(silos[0], registry.ListAsync).WaitAsync(ct));
-            var initial = Locate(registry);
+            Assert.Empty(await PlaceOn(silos[0], registry.ListAsync).WaitAsync(ct));
+            var initial = LocationIn(cluster, registry);
             Assert.Equal(silos[0], initial.SiloAddress);
             var session = cluster.Client.GetGrain<ISpaceMcpAggregatorGrain>(handle);
             var ctx = new SpaceMcpSessionContext(opening.Consumer, opening.Target.Server.SpaceId,
                 new(opening.Pin.OwnerId));
-            var initializing = Place(silos[1], () => session.InitializeMemberAsync(ctx, opening.Pin, "{}"));
+            var initializing = PlaceOn(silos[1], () => session.InitializeMemberAsync(ctx, opening.Pin, "{}"));
             try
             {
                 if (await Task.WhenAny(pause.Written.Task, initializing).WaitAsync(ct) == initializing)
                     await initializing;
                 Assert.False(initializing.IsCompleted);
-                Assert.Equal(silos[1], Locate(session).SiloAddress);
+                Assert.Equal(silos[1], LocationIn(cluster, session).SiloAddress);
                 Assert.Equal(handle, Assert.Single(await registry.ListAsync().WaitAsync(ct)));
                 await cluster.DeactivateAsync(registry.GetGrainId()).WaitAsync(ct);
-                var pending = await Place(silos[0], registry.ListAsync).WaitAsync(ct);
-                var replacement = Locate(registry);
+                var pending = await PlaceOn(silos[0], registry.ListAsync).WaitAsync(ct);
+                var replacement = LocationIn(cluster, registry);
                 Assert.Equal(silos[0], replacement.SiloAddress);
                 Assert.NotEqual(initial.ActivationId, replacement.ActivationId);
                 Assert.Equal(handle, Assert.Single(pending));
@@ -146,8 +112,8 @@ public sealed partial class OrganizationPublicationWebTests
             var current = withdraw ? await opening.Reapprove() : opening;
             var fresh = MintIntentHandle();
             var next = cluster.Client.GetGrain<ISpaceMcpAggregatorGrain>(fresh);
-            await Place(silos[1], () => next.InitializeMemberAsync(ctx, current.Pin, "{}")).WaitAsync(ct);
-            Assert.Equal(silos[1], Locate(next).SiloAddress);
+            await PlaceOn(silos[1], () => next.InitializeMemberAsync(ctx, current.Pin, "{}")).WaitAsync(ct);
+            Assert.Equal(silos[1], LocationIn(cluster, next).SiloAddress);
             Assert.Equal(fresh, Assert.Single(admissions));
             Assert.Equal(current.Pin, (await next.GetBindingAsync().WaitAsync(ct))?.Member);
             Assert.Equal(fresh, Assert.Single(await registry.ListAsync().WaitAsync(ct)));
@@ -157,5 +123,45 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Null(await next.GetBindingAsync().WaitAsync(ct));
             Assert.Equal(2, await db.Set<MemberConsumerRegistration>().CountAsync(r => r.Closed, ct));
         }, pause));
+    }
+
+    private static InProcessTestCluster ConsumerCluster(ApprovedOpening opening, string url,
+        ConcurrentQueue<string> admissions)
+    {
+        var builder = new InProcessTestClusterBuilder(2);
+        builder.Options.ConfigureFileLogging = false;
+        builder.ConfigureHost(host => host.Services.AddSerializer(serializers =>
+            serializers.AddJsonSerializer(isSupported: t => t.Namespace?.StartsWith("Korat") == true)));
+        builder.ConfigureSilo((_, silo) => silo.ConfigureServices(services =>
+        {
+            services.AddSingleton(opening.Databases);
+            services.AddSingleton(opening.Policy);
+            services.AddSingleton(_ => new NatsConnection(NatsUrl.ToOpts(url, "index-silo") with
+                { RetryOnInitialConnect = false, MaxReconnectRetry = 0 }));
+            services.AddSingleton(sp => Broker.NewTable(sp.GetRequiredService<NatsConnection>()));
+            services.AddSingleton(InvalidationFake<IMetadataRepository>((m, _) =>
+                throw new InvalidOperationException(m.Name)));
+            services.AddSingleton<SessionTerminator>();
+            services.AddSingleton(InvalidationFake<ISessionAdmission>((m, args) =>
+            {
+                Assert.Equal(nameof(ISessionAdmission.AdmitAsync), m.Name);
+                admissions.Enqueue(Assert.IsType<ConsumerPrincipal>(args![1]).MemberHandle!);
+                return Task.FromResult<AdmissionResult>(new AdmissionResult.Denied("synthetic"));
+            }));
+        }));
+        return builder.Build();
+    }
+
+    private static GrainAddress LocationIn(InProcessTestCluster cluster, IAddressable grain)
+    {
+        Assert.True(cluster.TryGetGrainContext(grain.GetGrainId(), out var context));
+        return context.Address;
+    }
+
+    private static Task<T> PlaceOn<T>(SiloAddress silo, Func<Task<T>> call)
+    {
+        RequestContext.Set(IPlacementDirector.PlacementHintKey, silo);
+        try { return call(); }
+        finally { RequestContext.Remove(IPlacementDirector.PlacementHintKey); }
     }
 }

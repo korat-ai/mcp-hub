@@ -1,3 +1,4 @@
+using System.Data.Common;
 using Korat.Cloud.Web.Spaces;
 using Korat.Domain;
 using Korat.Persistence;
@@ -101,12 +102,30 @@ internal sealed partial class MemberServicePolicy
         async Task ConfirmAsync(CancellationToken token)
         {
             if (Volatile.Read(ref state) != 2) return;
+            var now = clock.GetUtcNow();
+            try
+            {
+                await RecordDrainAsync(now, token);
+            }
+            catch (Exception error) when (!token.IsCancellationRequested &&
+                error is DbException { IsTransient: true } or
+                    InvalidOperationException { InnerException: DbException { IsTransient: true } })
+            {
+                // EF can wrap a transient provider failure. Only replay this conditional
+                // write, once, with a fresh context and the original cleanup deadline.
+                // If the first attempt committed, DrainedAt is already set.
+                await Task.Delay(Random.Shared.Next(50, 151), token);
+                await RecordDrainAsync(now, token);
+            }
+        }
+
+        async Task RecordDrainAsync(DateTimeOffset now, CancellationToken token)
+        {
             // This can run after the activation, request, and grant have
             // ended. There is no lookup of the current route or authority.
             await using var scope = scopes.CreateAsyncScope();
             var factory = scope.ServiceProvider.GetRequiredService<IDbContextFactory<KoratDbContext>>();
             await using var db = await factory.CreateDbContextAsync(token);
-            var now = clock.GetUtcNow();
             await db.Set<MemberReceiverStop>()
                 .Where(s => s.Handle == handle && s.ReceiverId == receiver &&
                     s.StartedAt != null && s.StartedAt <= now && s.BlockedAt == null && s.DrainedAt == null)

@@ -2,6 +2,8 @@ using System.Net;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using Korat.Cloud.Gateways;
+using Korat.Cloud.Maintenance;
 using Korat.Cloud.Mcp.Space;
 using Korat.Cloud.Observability;
 using Korat.Cloud.Security.Audit;
@@ -50,7 +52,7 @@ public sealed partial class OrganizationPublicationWebTests
 
     private delegate Task<WebApplication> StartRegisteredHost(bool multiServiceFixture = false,
         IClusterClient? cluster = null, IInterceptor? observer = null, Action<WebApplication>? beforeEntry = null,
-        Action<IConfiguration>? pilot = null);
+        Action<IConfiguration>? pilot = null, SessionRoutingTable? recoveryTable = null);
 
     private static Task WithRegisteredDeploymentAsync(Func<StartRegisteredHost, ReviewClock, Task> run,
         bool dcr = true, bool memberHttpCoverage = false, bool useHttps = false) =>
@@ -64,7 +66,8 @@ public sealed partial class OrganizationPublicationWebTests
             var keyDirectory = useHttps ? Directory.CreateTempSubdirectory("pilot-web-") : null;
 
             async Task<WebApplication> StartHostAsync(bool multiServiceFixture, IClusterClient? cluster,
-                IInterceptor? observer, Action<WebApplication>? beforeEntry, Action<IConfiguration>? pilot)
+                IInterceptor? observer, Action<WebApplication>? beforeEntry, Action<IConfiguration>? pilot,
+                SessionRoutingTable? recoveryTable)
             {
                 Assert.False(multiServiceFixture && pilot != null);
                 var builder = EntryBuilder(listener);
@@ -92,6 +95,13 @@ public sealed partial class OrganizationPublicationWebTests
                 var entry = multiServiceFixture
                     ? SpaceWebEntry.Register(builder, useInMemoryStore: false, cert, enableMemberEntry: true)
                     : SpaceWebEntry.Register(builder, useInMemoryStore: false, cert);
+                if (recoveryTable is not null)
+                {
+                    Assert.NotNull(cluster);
+                    services.AddSingleton(recoveryTable);
+                    services.AddSingleton<SessionTerminator>();
+                    MemberInvalidationService.Register(services, builder.Configuration);
+                }
                 OrganizationSsoHost.UseSyntheticProvider(builder);
                 services.Configure<OpenIddictServerOptions>(o => o.TimeProvider = clock);
 
