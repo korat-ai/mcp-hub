@@ -28,6 +28,7 @@ function open(path = grants) {
       userId: owner, displayName: 'Anna', email: 'anna@example.test', providers: [], pendingEmailChange: null,
     })),
     http.get('/api/version', () => HttpResponse.json({})),
+    http.get('/api/organization-sharing/service-requests', () => new HttpResponse(null, { status: 404 })),
   );
   render(<ThemeProvider><QueryClientProvider client={client}>
     <RouterProvider router={router} />

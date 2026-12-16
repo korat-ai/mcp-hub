@@ -110,7 +110,7 @@ async function recordCommand(request: Request, commands: unknown[]) {
 afterEach(() => {
   document.cookie = '__Host-XSRF-TOKEN=; Max-Age=0; path=/; Secure';
   vi.restoreAllMocks();
-  setLanguage('auto');
+  act(() => setLanguage('auto'));
 });
 
 describe('Account → Team sharing', () => {

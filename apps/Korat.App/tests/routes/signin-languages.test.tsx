@@ -23,6 +23,10 @@ function renderSignIn(initialEntry: string = signInPath) {
   });
   const history = createMemoryHistory({ initialEntries: [initialEntry] });
   const router = createRouter({ routeTree, basepath: '/app', history });
+  server.use(
+    http.get('/api/auth/me', () => new HttpResponse(null, { status: 401 })),
+    http.get('/api/version', () => HttpResponse.json({ version: 'test' })),
+  );
   render(
     <ThemeProvider>
       <QueryClientProvider client={query}>

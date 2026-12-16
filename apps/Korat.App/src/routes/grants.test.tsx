@@ -38,6 +38,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
 const mockGrantsList = vi.fn();
 const mockGrantsRevoke = vi.fn();
+const ownerId = 'aa000000-1111-4111-a111-111111111111';
 
 vi.mock('@/lib/api', () => ({
   api: {
@@ -45,7 +46,12 @@ vi.mock('@/lib/api', () => ({
       list: (...args: unknown[]) => mockGrantsList(...args),
       revoke: (...args: unknown[]) => mockGrantsRevoke(...args),
     },
-    auth: { me: vi.fn() },
+    auth: { me: async () => ({
+      userId: ownerId, displayName: 'Anna', primaryEmail: 'anna@example.test', pendingEmailChange: null,
+    }) },
+    organizationSharing: {
+      serviceRequests: { list: async () => ({ accountId: ownerId, sent: [], received: [] }) },
+    },
     cli: { tokens: { list: vi.fn() } },
   },
   ApiError: class ApiError extends Error {
