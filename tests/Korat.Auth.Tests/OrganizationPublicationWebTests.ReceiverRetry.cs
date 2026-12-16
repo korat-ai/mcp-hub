@@ -39,6 +39,13 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Equal(afterUpdate ? [1, 0] : new[] { 1 }, fault.UpdatedRows);
             Assert.Equal(firstWriteAt, await ReadReceiverDrainAsync(opening, original, ct));
             Assert.Null(await ReadReceiverDrainAsync(opening, other, ct));
+
+            // Keep the interceptor armed. An unrelated receiver must still be able to
+            // finish independently without consuming another attempt for the first one.
+            await other.ConfirmAsync(ct);
+            Assert.Equal(firstWriteAt.AddSeconds(1), await ReadReceiverDrainAsync(opening, other, ct));
+            Assert.Equal(firstWriteAt, await ReadReceiverDrainAsync(opening, original, ct));
+            fault.AssertRetriedWithNewContext();
         }, fault);
     }
 
@@ -162,9 +169,8 @@ public sealed partial class OrganizationPublicationWebTests
 
             var receiver = Assert.IsType<MemberTransferTarget>(target);
             var parameters = command.Parameters.Cast<DbParameter>();
-            Assert.Contains(parameters, p => Equals(p.Value, receiver.Handle));
-            Assert.Contains(parameters, p => Equals(p.Value, receiver.ReceiverId));
-            return true;
+            return parameters.Any(p => Equals(p.Value, receiver.Handle)) &&
+                parameters.Any(p => Equals(p.Value, receiver.ReceiverId));
         }
 
         public override ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(DbCommand command,
