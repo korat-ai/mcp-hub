@@ -74,6 +74,8 @@ cannot demonstrate how an older app will behave during the upgrade.
    that differs from the Space ID. If the page shows an employee offer
    alongside the owner's Spaces, use the separate owner section for
    the owner's connection. Cancel if either ID differs or is unavailable.
+   In a long list, scroll within the Space choices or use the arrow keys
+   to change the selection. Tab moves from that group to the decision.
 2. Before enabling the pilot, check whether the original client supplied
    `redirect_uri`. Older clients with one registered callback could omit it.
    If the client omitted it or its behavior is unknown, start a fresh

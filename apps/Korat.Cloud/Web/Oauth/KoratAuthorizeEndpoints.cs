@@ -456,55 +456,40 @@ public static class KoratAuthorizeEndpoints
             ? $"""<p class="dcr-badge"><span aria-hidden="true">⚠</span> {copy.UnverifiedWarning}</p>"""
             : "";
         var title = string.Format(CultureInfo.InvariantCulture, copy.Title, client);
-        if (consent.FixedSpace is null && consent.Choices.Count == 0)
-            return $$"""
-                <!DOCTYPE html><html lang="{{language}}"><head><meta charset="utf-8">
-                <meta name="viewport" content="width=device-width, initial-scale=1"><title>{{title}}</title>
-                <style>body { font: 1rem/1.6 system-ui; max-width: 32rem; margin: 3rem auto; padding: 0 1rem; overflow-wrap: anywhere; }</style>
-                </head><body><main><h1>{{copy.Heading}}</h1>{{dcrBadge}}<p>{{clientDisplay}}</p>
-                {{clientId}}{{hint}}{{reconnectHint}}</main></body></html>
-                """;
         var fixedDetails = consent.FixedSpace is { } fixedSpace ? OwnerConsentFields.FixedSpace(fixedSpace, fieldCopy) : "";
+        var empty = consent.FixedSpace is null && consent.Choices.Count == 0;
+        var introduction = $$"""
+            <h1>{{copy.Heading}}</h1>
+            <section class="context">
+              {{dcrBadge}}
+              <div class="owner-context">
+                <p>{{(empty ? clientDisplay : accessRequest)}}</p>
+                {{clientId}}
+                {{fixedDetails}}
+              </div>
+            </section>
+            {{hint}}
+            """;
+        if (empty)
+            return ConsentDocument.Render(language, title, introduction + reconnectHint);
+
         var picker = consent.FixedSpace is null
             ? OwnerConsentFields.Picker(consent.Choices, copy.ChooseSpace, fieldCopy, selectSingle: true)
             : "";
-        return $$"""
-            <!DOCTYPE html>
-            <html lang="{{language}}">
-            <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-            <title>{{title}}</title>
-            <style>
-              body { font-family: system-ui, sans-serif; max-width: 32rem; margin: clamp(1rem, 8vw, 4rem) auto; padding: 0 1rem; }
-              .card { border: 1px solid #ddd; border-radius: 8px; padding: clamp(1rem, 5vw, 1.5rem); overflow-wrap: anywhere; }
-              .scope { font-family: monospace; background: #f4f4f4; padding: 0 .3rem; border-radius: 4px; }
-              .dcr-badge { background: #fff4e5; border: 1px solid #e8a33d; border-radius: 6px; padding: .6rem .8rem; font-size: .9rem; }
-              #registration-ref dd, #fixed-space dd { margin: 0 0 .35rem; }
-              .actions { display: flex; flex-wrap: wrap; gap: .75rem; margin-top: 1.5rem; }
-              button { min-height: 2.75rem; padding: .6rem 1.4rem; border-radius: 6px; border: 1px solid #888; cursor: pointer; font: inherit; }
-              button[value="allow"] { background: #1a7f37; color: #fff; border-color: #1a7f37; }
-              :focus-visible { outline: 2px solid #2559bd; outline-offset: 2px; }
-              {{OwnerConsentFields.Styles}}
-            </style></head>
-            <body><main class="card">
-            <h1>{{copy.Heading}}</h1>
-            {{dcrBadge}}
-            {{hint}}
-            <p>{{accessRequest}}</p>
-            {{clientId}}
-            {{fixedDetails}}
-            <p>{{copy.PermissionDetails}}</p>
+        return ConsentDocument.Render(language, title, $$"""
+            {{introduction}}
+            <p class="owner-permissions">{{copy.PermissionDetails}}</p>
             <form method="post" action="/connect/authorize">
-            {{picker}}
-            {{reconnectHint}}
-            {{hiddenFields}}
-            <input type="hidden" name="__RequestVerificationToken" value="{{token}}" />
-            <div class="actions">
-              <button type="submit" name="submit" value="allow">{{copy.Allow}}</button>
-              <button type="submit" name="submit" value="deny" formnovalidate>{{copy.Deny}}</button>
-            </div>
+              {{picker}}
+              {{reconnectHint}}
+              {{hiddenFields}}
+              <input type="hidden" name="__RequestVerificationToken" value="{{token}}" />
+              <div class="actions owner-actions">
+                <button type="submit" name="submit" value="allow">{{copy.Allow}}</button>
+                <button type="submit" name="submit" value="deny" formnovalidate>{{copy.Deny}}</button>
+              </div>
             </form>
-            </main></body></html>
-            """;
+            """);
     }
 
     private sealed record ConsentPageCopy(
@@ -521,7 +506,7 @@ public static class KoratAuthorizeEndpoints
         public static ConsentPageCopy For(string language) => language switch
         {
             WebLanguage.Russian => new(
-                Title: "Разрешить доступ для {0} — Korat",
+                Title: "Разрешить доступ для {0}",
                 Heading: "Разрешение на доступ",
                 FixedRequest: "{0} запрашивает разрешение {2} на доступ к MCP-инструментам этого пространства ({1}).",
                 PickerRequest: "{0} запрашивает разрешение {2} на доступ к MCP-инструментам пространства, которое вы выберете ниже ({1}).",
@@ -531,7 +516,7 @@ public static class KoratAuthorizeEndpoints
                 Allow: "Разрешить",
                 Deny: "Отклонить"),
             WebLanguage.Spanish => new(
-                Title: "Autorizar a {0} — Korat",
+                Title: "Autorizar a {0}",
                 Heading: "Autorizar acceso",
                 FixedRequest: "{0} solicita el permiso {2} para acceder a las herramientas MCP de este espacio ({1}).",
                 PickerRequest: "{0} solicita permiso {2} para acceder a las herramientas MCP del espacio que selecciones abajo ({1}).",
@@ -541,7 +526,7 @@ public static class KoratAuthorizeEndpoints
                 Allow: "Permitir",
                 Deny: "Denegar"),
             _ => new(
-                Title: "Authorize {0} — Korat",
+                Title: "Authorize {0}",
                 Heading: "Authorize access",
                 FixedRequest: "{0} is requesting scope {2} to access the MCP tools in this Space ({1}).",
                 PickerRequest: "{0} is requesting access to the MCP tools of the Space you select below ({1}) with scope {2}.",

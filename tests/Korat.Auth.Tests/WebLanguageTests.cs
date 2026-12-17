@@ -110,6 +110,21 @@ public sealed class WebLanguageTests
     }
 
     [Fact]
+    public void OwnerCanChooseTheLastOfManyMatchingSpacesWithoutLosingEarlierChoices()
+    {
+        var spaces = Enumerable.Range(1, 41)
+            .Select(i => new KoratAuthorizeEndpoints.SpaceChoice($"space-{i:D2}", "Atlas"))
+            .ToArray();
+        var consent = new KoratAuthorizeEndpoints.ConsentRequestContext(
+            null, spaces, "https://app.example.test/mcp", "editor", new object(), "Editor", false);
+
+        var html = KoratAuthorizeEndpoints.RenderConsentPage(CreateRequest("en"), consent, "fixture");
+
+        AssertOwnerChoices(html, spaces, singleDefault: false);
+        Assert.DoesNotContain("<script", html);
+    }
+
+    [Fact]
     public void OnlyOrdinarySingleSpaceIsAlreadyChosen()
     {
         var space = new KoratAuthorizeEndpoints.SpaceChoice("space-a", "Atlas");
