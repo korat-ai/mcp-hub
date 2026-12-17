@@ -206,6 +206,12 @@ export const api = {
       .map(normalizeConsumerId<SessionDto>),
   },
   auth: {
+    signinOptions: async (signal: AbortSignal) => {
+      const data = await request<{ workSignIn?: unknown } | null | undefined>('/api/auth/signin-options', {
+        cache: 'no-store', redirect: 'error', expectedStatus: 200, referrerPolicy: 'no-referrer', signal,
+      });
+      return data?.workSignIn === true;
+    },
     me: () => request<ProfileResponse>('/api/auth/me', { cache: 'no-store' }).then(normalizeProfile),
     updateMe: (body: { displayName: string }) =>
       request<ProfileResponse>('/api/auth/me', { method: 'PUT', json: body }).then(normalizeProfile),

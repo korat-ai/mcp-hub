@@ -108,11 +108,15 @@ internal static class OrganizationSsoHost
     internal static HttpClient CreateClient(WebApplication app) =>
         app.Services.GetService<PilotWebListener>()?.CreateClient(app) ?? app.GetTestClient();
 
-    public static async Task<HttpClient> SignInAsync(WebApplication app, string subject)
+    public static Task<HttpClient> SignInAsync(WebApplication app, string subject) =>
+        SignInAsync(app, subject, null);
+
+    internal static async Task<HttpClient> SignInAsync(WebApplication app, string subject, string? returnUrl)
     {
         var client = CreateClient(app);
         client.BaseAddress = new Uri("https://hub.example.test");
-        using var challenge = await client.GetAsync("/signin/korat");
+        var path = returnUrl is null ? "/signin/korat" : QueryHelpers.AddQueryString("/signin/korat", "returnUrl", returnUrl);
+        using var challenge = await client.GetAsync(path);
         Assert.Equal(HttpStatusCode.Redirect, challenge.StatusCode);
         var query = QueryHelpers.ParseQuery(challenge.Headers.Location!.Query);
         client.DefaultRequestHeaders.Add("Cookie", Cookies(challenge));
@@ -124,7 +128,7 @@ internal static class OrganizationSsoHost
         client.DefaultRequestHeaders.Add("Cookie", Cookies(callback));
         using var finish = await client.GetAsync(callback.Headers.Location);
         Assert.Equal(HttpStatusCode.Redirect, finish.StatusCode);
-        Assert.Equal("/app/", finish.Headers.Location?.OriginalString);
+        Assert.True((returnUrl ?? "/app/") == finish.Headers.Location?.OriginalString, "Unexpected destination after work sign-in.");
         client.DefaultRequestHeaders.Remove("Cookie");
         client.DefaultRequestHeaders.Add("Cookie", Cookies(finish));
         var proof = finish.Headers.GetValues("Set-Cookie").Select(value => SetCookieHeaderValue.Parse(value))

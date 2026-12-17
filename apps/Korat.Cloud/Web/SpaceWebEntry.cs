@@ -133,6 +133,12 @@ internal sealed class SpaceWebEntry
     {
         var sharingEnabled = _canShare && OrganizationSsoProof.Configured(app.Configuration);
         app.MapSigninInitiationEndpoints();
+        // A signed-out browser only needs to know whether this installation offers work sign-in.
+        app.MapGet("/api/auth/signin-options", (HttpContext context) =>
+        {
+            context.Response.Headers.CacheControl = "private, no-store";
+            return Results.Ok(new { workSignIn = sharingEnabled && OrganizationSsoProof.Configured(app.Configuration) });
+        }).RequireRateLimiting(RateLimiterRegistration.AuthMePolicy);
         if (sharingEnabled) app.MapOrganizationSharing();
         app.MapPersonalCatalog(sharingEnabled);
         app.MapSpaceMcpEndpoints();

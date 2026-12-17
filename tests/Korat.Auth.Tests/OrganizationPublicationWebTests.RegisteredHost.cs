@@ -55,7 +55,8 @@ public sealed partial class OrganizationPublicationWebTests
         Action<IConfiguration>? pilot = null, SessionRoutingTable? recoveryTable = null);
 
     private static Task WithRegisteredDeploymentAsync(Func<StartRegisteredHost, ReviewClock, Task> run,
-        bool dcr = true, bool memberHttpCoverage = false, bool useHttps = false) =>
+        bool dcr = true, bool memberHttpCoverage = false, bool useHttps = false,
+        Action<IConfiguration>? configureStartup = null) =>
         WithFreshDatabaseAsync(async connection =>
         {
             using var rsa = RSA.Create(2048);
@@ -71,6 +72,7 @@ public sealed partial class OrganizationPublicationWebTests
             {
                 Assert.False(multiServiceFixture && pilot != null);
                 var builder = EntryBuilder(listener);
+                configureStartup?.Invoke(builder.Configuration);
                 builder.Configuration["Korat:Cloud:SpaceMcpDcr:Enabled"] = dcr.ToString();
                 builder.Configuration["Organizations:MemberHttpCoverageEnabled"] = memberHttpCoverage.ToString();
                 pilot?.Invoke(builder.Configuration);

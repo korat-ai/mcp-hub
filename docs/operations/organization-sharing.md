@@ -37,6 +37,19 @@ linked account alone cannot satisfy this check. After ten minutes sign in
 through SSO again. This window measures the local exchange. The identity
 provider controls MFA and may reuse its existing session.
 
+## Start from a signed-out browser
+
+Open the registered app in a fresh profile. On the Hub sign-in page choose
+**Sign in with a work account**. After sign-in, check the original app and
+Space or service before approving anything. Repeat in a separate profile
+for the other account. An existing saved consent may keep its original date.
+
+The public `GET /api/auth/signin-options` returns only the Boolean
+`workSignIn`. It describes this installation's team sharing setup. It does
+not check the identity provider's availability or anyone's membership.
+If the option is missing, check the setup above and reload the page.
+The existing sign-in methods remain available while this check loads.
+
 ## Walk through one assignment
 
 1. Use two separate browser profiles. In **Account → Team sharing**
