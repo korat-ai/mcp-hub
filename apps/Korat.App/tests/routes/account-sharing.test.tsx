@@ -363,6 +363,97 @@ describe('Account → Team sharing', () => {
     ]);
   });
 
+  it.each(['after a clock tick', 'immediately before confirming'])('closes an expired incoming decline %s', async (timing) => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+    try {
+      const now = new Date('2026-12-17T10:00:00Z');
+      const expires = new Date(now.getTime() + 500);
+      vi.setSystemTime(now);
+      const user = userEvent.setup();
+      document.cookie = csrfCookie;
+      signedInAs(colleague);
+      const state = overview(colleague);
+      const pending = { ...invite(19), expiresAt: expires.toISOString() };
+      state.received.push(pending);
+      server.use(
+        http.get(path, () => HttpResponse.json(state)),
+        http.post(`${path}/invitations/${pending.id}/decline`, () => new HttpResponse(null, { status: 204 })),
+      );
+
+      renderRoute();
+      const decline = await screen.findByRole('button', { name: spaceAction('Decline', 'Space ID', spaceId) });
+      await user.click(decline);
+      const dialog = screen.getByRole('dialog', { name: `Decline the invitation to ${spaceName}?` });
+      const fetch = vi.spyOn(globalThis, 'fetch');
+
+      if (timing === 'after a clock tick') {
+        act(() => vi.advanceTimersByTime(1_000));
+        expect(screen.getByText('Expired', { exact: true })).toBeVisible();
+      } else {
+        // The wall clock reaches the exact deadline while the row still uses the previous tick.
+        vi.setSystemTime(expires);
+        expect(screen.getByText('Pending', { exact: true })).toBeVisible();
+        expect(dialog).toBeVisible();
+        await user.click(within(dialog).getByRole('button', { name: 'Decline invitation' }));
+      }
+
+      expect(fetch).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ method: 'POST' }));
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      expect(screen.getByRole('alert')).toHaveTextContent('This item has changed');
+      act(() => vi.advanceTimersByTime(1_000));
+      const expired = screen.getByText('Expired', { exact: true });
+      expect(within(expired.closest('li')!).queryByRole('button')).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('closes the old decline after a cache replacement without loading and submits only the new invitation', async () => {
+    const user = userEvent.setup();
+    document.cookie = csrfCookie;
+    signedInAs(colleague);
+    let state = overview(colleague);
+    const original = invite(20);
+    const replacement = { ...original, id: invite(21).id };
+    state.received = [original];
+    const commands: unknown[] = [];
+    const requests: string[] = [];
+    server.use(
+      http.get(path, () => HttpResponse.json(state)),
+      http.post(`${path}/invitations/:id/decline`, async ({ params, request }) => {
+        await recordCommand(request, commands);
+        requests.push(String(params.id));
+        state = { ...state, received: state.received.filter(({ id }) => id !== params.id) };
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+
+    const { client } = renderRoute();
+    const decline = spaceAction('Decline', 'Space ID', spaceId);
+    const originalTrigger = await screen.findByRole('button', { name: decline });
+    await user.click(originalTrigger);
+    expect(screen.getByRole('dialog', { name: `Decline the invitation to ${spaceName}?` })).toBeVisible();
+    const fetch = vi.spyOn(globalThis, 'fetch');
+
+    const queryKey = ['organization-sharing', colleague];
+    state = { ...state, received: [replacement] };
+    act(() => { client.setQueryData(queryKey, state); });
+    await waitFor(() => expect(originalTrigger).not.toBeInTheDocument());
+    expect(client.getQueryState(queryKey)?.fetchStatus).toBe('idle');
+    expect(screen.queryByText('Loading team sharing…')).not.toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(fetch).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ method: 'POST' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('This item has changed');
+
+    await user.click(screen.getByRole('button', { name: decline }));
+    const newDialog = screen.getByRole('dialog', { name: `Decline the invitation to ${spaceName}?` });
+    await user.click(within(newDialog).getByRole('button', { name: 'Decline invitation' }));
+    expect(await screen.findByText('Invitation declined.')).toBeVisible();
+    await waitFor(() => expect(screen.queryByRole('button', { name: decline })).not.toBeInTheDocument());
+    expect(requests).toEqual([replacement.id]);
+    expect(commands).toEqual([{ accountId: colleague, operationId: expect.stringMatching(uuid) }]);
+  });
+
   it.each([
     ['en', 'Turn off sharing', 'Cancel', 'Space ID', 'Sharing is off.'],
     ['ru', 'Отключить общий доступ', 'Отмена', 'ID пространства', 'Общий доступ отключён.'],

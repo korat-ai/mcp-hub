@@ -112,6 +112,7 @@ function AccountIdCard({ accountId }: { accountId: string }) {
 }
 
 type Operation = { action: SharingAction; identity: SharingOperationIdentity };
+type PendingConfirmation = { action: SharingAction; overview: OrganizationSharingDto };
 
 function SharingOverview({ overview, refresh, visible }: {
   overview: OrganizationSharingDto;
@@ -126,7 +127,7 @@ function SharingOverview({ overview, refresh, visible }: {
   const confirmationTrigger = useRef<HTMLElement | null>(null);
   const feedback = useRef<HTMLDivElement>(null);
   const [busy, setBusy] = useState(false);
-  const [pendingConfirmation, setPendingConfirmation] = useState<SharingAction>();
+  const [pendingConfirmation, setPendingConfirmation] = useState<PendingConfirmation>();
   const [retryOperation, setRetryOperation] = useState<Operation>();
   const [signInStatus, setSignInStatus] = useState<401 | 403>();
   const [failure, setFailure] = useState<SharingMessageKey>();
@@ -134,8 +135,13 @@ function SharingOverview({ overview, refresh, visible }: {
   const [openHistory, setOpenHistory] = useState<string | null>(null);
   const [historyRevision, setHistoryRevision] = useState(0);
 
-  // A pending confirmation was created from the previous read.
-  if (!visible && pendingConfirmation) setPendingConfirmation(undefined);
+  // A fast refresh can replace the list without a visible loading state.
+  const confirmation = pendingConfirmation?.action.confirmation;
+  if (pendingConfirmation && (!visible || pendingConfirmation.overview !== overview
+    || (confirmation?.kind === 'decline' && invitationIsExpired(confirmation.invitation, now)))) {
+    setPendingConfirmation(undefined);
+    if (visible) setFailure('itemChanged');
+  }
 
   async function execute(operation: Operation) {
     if (running.current) return;
@@ -177,7 +183,7 @@ function SharingOverview({ overview, refresh, visible }: {
   function requestAction(action: SharingAction, trigger?: HTMLElement) {
     if (action.confirmation) {
       confirmationTrigger.current = trigger ?? (document.activeElement as HTMLElement | null);
-      setPendingConfirmation(action);
+      setPendingConfirmation({ action, overview });
     } else {
       run(action);
     }
@@ -195,7 +201,6 @@ function SharingOverview({ overview, refresh, visible }: {
   if (signInStatus) return <SharingSignIn workAccount={signInStatus === 403} />;
 
   const actionsDisabled = busy || Boolean(retryOperation);
-  const confirmation = pendingConfirmation?.confirmation;
   const recipient = confirmation && 'recipient' in confirmation ? confirmation.recipient : undefined;
   const confirmationDescription = confirmation && (
     <>
@@ -266,7 +271,7 @@ function SharingOverview({ overview, refresh, visible }: {
                             onClick={(event) => requestAction({
                               run: (identity) => api.organizationSharing.respond(invite.id, 'decline', identity),
                               success: 'invitationDeclined',
-                              confirmation: { kind: 'decline', name: invite.spaceName, spaceId: invite.spaceId },
+                              confirmation: { kind: 'decline', name: invite.spaceName, spaceId: invite.spaceId, invitation: invite },
                             }, event.currentTarget)}>
                             <span id={declineId}>{t.decline}</span>
                           </Button>
@@ -312,12 +317,19 @@ function SharingOverview({ overview, refresh, visible }: {
           confirmLabel={t[CONFIRMATION_LABELS[confirmation.kind]]}
           destructive
           onConfirm={() => {
+            // A click can arrive between the expiry instant and the next clock tick.
+            if (confirmation.kind === 'decline' && invitationIsExpired(confirmation.invitation, Date.now())) {
+              setPendingConfirmation(undefined);
+              setFailure('itemChanged');
+              return;
+            }
             confirmationTrigger.current = null;
-            run(pendingConfirmation);
+            run(pendingConfirmation.action);
           }}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
-            (confirmationTrigger.current ?? feedback.current)?.focus({ preventScroll: true });
+            const trigger = confirmationTrigger.current;
+            (trigger?.isConnected ? trigger : feedback.current)?.focus({ preventScroll: true });
           }}
         />
       )}

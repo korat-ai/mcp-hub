@@ -19,7 +19,8 @@ export interface SharingAction {
   success: SharingMessageKey;
   onSuccess?: () => void;
   confirmation?: { name: string; spaceId: string } & (
-    | { kind: 'decline' | 'disable' }
+    | { kind: 'decline'; invitation: SharingInvitationDto }
+    | { kind: 'disable' }
     | { kind: 'revoke' | 'withdraw'; recipient: SharingRecipient }
   );
 }
