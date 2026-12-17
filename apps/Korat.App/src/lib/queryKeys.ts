@@ -25,6 +25,7 @@ export const queryKeys = {
   },
   // Account UI (SP3) — auth self-service + CLI token management
   auth: {
+    signinOptions: () => ['auth', 'signin-options'] as const,
     me:       () => ['auth', 'me'] as const,
     sessions: () => ['auth', 'sessions'] as const,
     sessionsFor: (accountId: string) => [...queryKeys.auth.sessions(), accountId] as const,

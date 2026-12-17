@@ -40,6 +40,7 @@ const emptyGrants: GrantDto[] = [];
 const emptySessions: SessionDto[] = [];
 
 const handlers = [
+  http.get('/api/auth/signin-options', () => HttpResponse.json({ workSignIn: false })),
   http.get('/api/space', () => HttpResponse.json(emptySpace)),
   http.get('/api/grants', () => HttpResponse.json(emptyGrants)),
   http.get('/api/sessions', () => HttpResponse.json(emptySessions)),
