@@ -51,6 +51,37 @@ the search term in memory. A similarly named service must never take the
 place of the original selection. The approval time is the decision time,
 displayed in the browser's time zone and chosen UI language.
 
+### Finding the right application
+
+If two shared rows have the same visible service and Space names, the list
+and inspector show a publication reference. Use the first eight hex digits
+as on the app's review form, or the full reference when the prefix repeats
+in the catalog. Keep the opaque publication ID as the selection key. When
+the listing's names have changed since selection, offer fresh results.
+
+After the listing check, refresh the same inbox used by **Your service
+requests**. An earlier read cannot establish the next step for this visit.
+Wait for an explicit refresh or decision already in progress to settle.
+Keep the inspector free of instructions while the inbox is loading or
+the result of an update is uncertain. Hide the previous inbox when a
+catalog or listing read detects an account change. A user without a
+personal Space can still review requests through the independent inbox.
+
+**Requests for this service** displays only the current employee's sent
+rows for this publication and revision. The reviewed timestamp, service
+name, organization, Space and mode must also match. Preserve each request
+ID even when several apps share a display name or a client has requested
+multiple scopes. **View request** expands and focuses that exact disclosure
+in the existing queue. Opening it sends no decision. A registration change
+applies to the account, so it cannot identify the affected service.
+
+Only an unexpired approval with an explicit `returnToApp` hint directs the
+employee to confirm in the same app. Check expiry at receipt and while
+the page remains open. An approval on its own establishes the
+owner's decision. A confirmation records a browser decision. Check the client
+and the service independently for a connection and a completed read. The
+[employee pilot](../operations/member-pilot.md) describes these checks.
+
 ## Verification and limits
 
 Run the `OrganizationPublicationWebTests` class with a disposable PostgreSQL

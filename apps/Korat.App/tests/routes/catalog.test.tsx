@@ -3,11 +3,13 @@ import { createMemoryHistory, createRouter, RouterProvider } from '@tanstack/rea
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ThemeProvider } from '@/components/layout/ThemeProvider';
+import { catalogMessages } from '@/i18n/catalog';
+import { serviceRequestMessages } from '@/i18n/serviceRequests';
 import { queryKeys } from '@/lib/queryKeys';
 import { routeTree } from '@/routeTree.gen';
-import type { CatalogDto, SharedServiceListing } from '@/types/api';
+import type { CatalogDto, ServiceRequestDto, ServiceRequestsDto, SharedServiceListing } from '@/types/api';
 import { server } from '../setup';
 
 const owner = 'aa000000-1111-4111-a111-111111111111';
@@ -25,6 +27,9 @@ const offlineId = 'owner-local-publisher';
 const offlineName = 'Runbook Index';
 const path = '/api/catalog';
 const listingPath = (id: string) => `/api/organization-sharing/services/${id}/listing`;
+const requestsPath = '/api/organization-sharing/service-requests';
+const catalogText = catalogMessages.en;
+const requestText = serviceRequestMessages.en;
 
 function emptyCatalog(accountId: string = owner): CatalogDto {
   return {
@@ -57,8 +62,37 @@ function mockListings() {
   server.use(http.get(listingPath(':id'), ({ params }) => HttpResponse.json(listing(String(params.id)))));
 }
 
+function serviceRequest(index: number, overrides: Partial<ServiceRequestDto> = {}): ServiceRequestDto {
+  const now = Date.now();
+  return {
+    id: `44a00000-1111-4111-a111-${String(index).padStart(12, '0')}`,
+    version: '55a00000-1111-4111-a111-111111111111',
+    status: 'approved', confirmation: 'returnToApp',
+    employeeId: owner, employeeName: 'Synthetic User', ownerId: colleague, ownerName: 'Synthetic Owner',
+    clientId: 'release-console', clientName: 'Release Console',
+    organizationName, spaceName, publicationId: sameId, revision, name: ownName, mode: 'anonymousHttp', approvedAt,
+    resource: 'https://example.test/mcp/synthetic-release', offlineAccess: false,
+    submittedAt: new Date(now - 60_000).toISOString(), expiresAt: new Date(now + 86_400_000).toISOString(),
+    ...overrides,
+  };
+}
+
+function serviceQueue(sent: ServiceRequestDto[], overrides: Partial<ServiceRequestsDto> = {}) {
+  return HttpResponse.json({ accountId: owner, sent, received: [], ...overrides });
+}
+
 function details() {
   return within(screen.getByRole('region', { name: 'Service details' }));
+}
+
+function requestHints() {
+  const inspector = screen.queryByRole('region', { name: 'Service details' });
+  return inspector && within(inspector).queryByRole('region', { name: catalogText.listingRequests });
+}
+
+async function findRequestHints() {
+  const inspector = await screen.findByRole('region', { name: 'Service details' });
+  return within(await within(inspector).findByRole('region', { name: catalogText.listingRequests }));
 }
 
 async function sharedRow(name = ownName) {
@@ -78,8 +112,10 @@ function productionQueryClient() {
 function renderCatalog({
   account = () => owner, initialEntry = '/app/catalog', mobile = false,
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+  serviceRequests = () => new HttpResponse(null, { status: 404 }),
 }: {
   account?: () => string | null; initialEntry?: string; mobile?: boolean; client?: QueryClient;
+  serviceRequests?: () => Response | Promise<Response>;
 } = {}) {
   vi.stubGlobal('matchMedia', (media: string) => ({
     matches: media === '(min-width: 1024px)' && !mobile,
@@ -94,7 +130,7 @@ function renderCatalog({
       }) : new HttpResponse(null, { status: 401 });
     }),
     http.get('/api/version', () => HttpResponse.json({ version: 'test' })),
-    http.get('/api/organization-sharing/service-requests', () => new HttpResponse(null, { status: 404 })),
+    http.get(requestsPath, serviceRequests),
   );
   const history = createMemoryHistory({ initialEntries: [initialEntry] });
   const router = createRouter({ routeTree, basepath: '/app', history });
@@ -113,6 +149,412 @@ afterEach(() => {
   onlineManager.setOnline(true);
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+describe('shared catalog request guidance', () => {
+  beforeEach(() => {
+    server.use(http.get(path, () => HttpResponse.json(fullCatalog())));
+    mockListings();
+  });
+
+  it('distinguishes identical service and Space labels even when both publication references start alike', async () => {
+    const data = fullCatalog();
+    data.shared.services[1] = { ...data.shared.services[0], id: otherId };
+    const ref = (id: string) => id.replaceAll('-', '');
+    server.use(http.get(path, () => HttpResponse.json(data)),
+      http.get(listingPath(otherId), () => HttpResponse.json(listing(sameId, { id: otherId }))));
+    const { user } = renderCatalog({ serviceRequests: () => serviceQueue([
+      serviceRequest(1, { clientName: 'First app' }),
+      serviceRequest(2, { publicationId: otherId, clientName: 'Second app' }),
+    ]) });
+    const shared = within(await screen.findByRole('region', { name: 'Shared with you' }));
+    expect(shared.getByRole('button', { name: new RegExp(ref(sameId)) })).toBeVisible();
+    await user.click(shared.getByRole('button', { name: new RegExp(ref(otherId)) }));
+    const hints = await findRequestHints();
+    expect(await hints.findByText('Second app')).toBeVisible();
+    expect(hints.queryByText('First app')).toBeNull();
+    expect(details().getByText(ref(otherId))).toBeVisible();
+    expect(details().queryByText(ref(sameId))).toBeNull();
+  });
+
+  it('distinguishes matching display labels even when the browser collapses whitespace', async () => {
+    const data = fullCatalog();
+    data.shared.services[1] = { ...data.shared.services[0], id: otherId, name: 'Release  Rollback', spaceName: ' Release Space ' };
+    server.use(http.get(path, () => HttpResponse.json(data)));
+    renderCatalog();
+    const shared = within(await screen.findByRole('region', { name: catalogText.shared }));
+    for (const id of [sameId, otherId]) {
+      expect(shared.getByRole('button', { name: new RegExp(id.replaceAll('-', '')) })).toBeVisible();
+    }
+  });
+
+  it.each(['listing', 'catalog'])('removes the former employee’s requests if the %s read detects a different account', async source => {
+    let account = owner;
+    server.use(
+      http.get(path, () => HttpResponse.json({ ...fullCatalog(), accountId: account })),
+      http.get(listingPath(sameId), () => HttpResponse.json(listing(sameId, { accountId: account }))),
+    );
+    const { user } = renderCatalog({
+      account: () => account,
+      client: productionQueryClient(),
+      serviceRequests: () => serviceQueue([serviceRequest(1, { clientName: 'Former employee app' })]),
+    });
+    await user.click(await sharedRow());
+    expect(await (await findRequestHints()).findByText(requestText.employeeReturnToApp)).toBeVisible();
+    account = colleague;
+    await user.click(source === 'listing' ? await sharedRow() : screen.getByRole('button', { name: catalogText.refresh }));
+    await screen.findByRole('link', { name: source === 'listing' ? catalogText.continueSso : catalogText.signIn });
+    expect(screen.queryByText(requestText.employeeReturnToApp)).toBeNull();
+    expect(screen.queryByText('Former employee app')).toBeNull();
+  });
+
+  it.each([{ name: 'Changed service' }, { spaceName: 'Changed Space' }])(
+    'rechecks the catalog instead of mixing old and new labels for %o', async changed => {
+      server.use(http.get(listingPath(sameId), () => HttpResponse.json(listing(sameId, changed))));
+      const { user } = renderCatalog({ serviceRequests: () => serviceQueue([serviceRequest(1, changed)]) });
+      await user.click(await sharedRow());
+      expect(await details().findByRole('alert')).toHaveTextContent('Could not verify the shared listing.');
+      expect(requestHints()).toBeNull();
+      expect(details().getByRole('button', { name: 'Back to refreshed results' })).toBeVisible();
+    },
+  );
+
+  it('expires an approval that elapsed during the read before the next clock tick', async () => {
+    const start = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+    const approval = serviceRequest(1, { expiresAt: new Date(start + 200).toISOString() });
+    let selected = false;
+    const { user } = renderCatalog({ serviceRequests: () => {
+      if (!selected) return serviceQueue([]);
+      clock.mockReturnValue(start + 400);
+      return serviceQueue([approval]);
+    } });
+    await screen.findByText(requestText.empty);
+    selected = true;
+    await user.click(await sharedRow());
+    const hints = await findRequestHints();
+    await hints.findByRole('button', { name: catalogText.viewListingRequest });
+    expect(hints.getByText(requestText.expired)).toBeVisible();
+    expect(screen.queryByText(requestText.employeeReturnToApp)).toBeNull();
+  });
+
+  it('does not attribute an account-wide registration change to a selected publication', async () => {
+    const { user } = renderCatalog({ serviceRequests: () => serviceQueue([], { registrationChanged: true }) });
+    await user.click(await sharedRow());
+    const hints = await findRequestHints();
+    expect(await hints.findByText(catalogText.listingRequestsRegistrationChanged)).toBeVisible();
+    expect(hints.queryByText(catalogText.listingRequestsFirstStep)).toBeNull();
+    expect(hints.queryByRole('button')).toBeNull();
+  });
+
+  it('matches only consistent sent requests and opens the exact independent request without a write', async () => {
+    const pending = serviceRequest(1, { status: 'pending', confirmation: null });
+    const approved = serviceRequest(2, { clientId: 'release-preview' });
+    const anotherApp = serviceRequest(3, { clientId: 'incident-assistant', clientName: 'Incident Assistant', confirmation: 'confirmed' });
+    const sameApplication = serviceRequest(4, { clientId: approved.clientId, status: 'denied', confirmation: null });
+    const inconsistencies: Partial<ServiceRequestDto>[] = [
+      { publicationId: otherId }, { revision: otherId }, { mode: 'localProfile' },
+      { approvedAt: '2026-05-01T13:47:29.1234568+00:00' }, { name: 'Old label' },
+      { spaceName: 'Other Space' }, { organizationName: 'Other Organization' },
+    ];
+    const sent = [pending, approved, anotherApp, sameApplication,
+      ...inconsistencies.map((overrides, index) => serviceRequest(index + 5, overrides))];
+    const received = [serviceRequest(20, { employeeId: colleague, ownerId: owner })];
+    const write = vi.fn(() => new HttpResponse(null, { status: 204 }));
+    let reads = 0;
+    server.use(http.post(`${requestsPath}/:id/:action`, write));
+    const { user, history } = renderCatalog({ serviceRequests: () => {
+      reads++;
+      return serviceQueue(sent, { received });
+    } });
+    const queue = await screen.findByRole('region', { name: requestText.sent });
+    const requestDetails = (id: string) => queue.querySelector<HTMLDetailsElement>(`[data-request-id="${id}"]`);
+    await waitFor(() => expect(requestDetails(approved.id)).toBeInTheDocument());
+    expect(requestHints()).toBeNull();
+    const beforeSelection = reads;
+
+    await user.click(await sharedRow());
+    const hints = await findRequestHints();
+    const buttons = await hints.findAllByRole('button', { name: catalogText.viewListingRequest });
+    expect(buttons).toHaveLength(4);
+    expect(hints.getAllByText('Release Console')).toHaveLength(3);
+    expect(hints.getByText('Incident Assistant')).toBeVisible();
+    expect(hints.getAllByText('release-preview')).toHaveLength(2);
+    expect(hints.getByText(requestText.pending)).toBeVisible();
+    expect(hints.getByText(requestText.employeeReturnToApp)).toBeVisible();
+    expect(hints.getByText(requestText.confirmationRecorded)).toBeVisible();
+    expect(hints.queryByRole('link')).toBeNull();
+    expect(reads).toBeGreaterThan(beforeSelection);
+
+    const approvedRow = hints.getByText(requestText.employeeReturnToApp).closest('li');
+    if (!approvedRow) throw new Error('Missing approved catalog request row');
+    const viewApproved = within(approvedRow).getByRole('button', { name: catalogText.viewListingRequest });
+    viewApproved.focus();
+    await user.keyboard('{Enter}');
+    await waitFor(() => {
+      expect(requestDetails(approved.id)).toHaveAttribute('open');
+      expect(requestDetails(approved.id)?.querySelector('summary')).toHaveFocus();
+    });
+    expect(requestDetails(pending.id)).not.toHaveAttribute('open');
+    expect(requestDetails(anotherApp.id)).not.toHaveAttribute('open');
+    expect(requestDetails(sameApplication.id)).not.toHaveAttribute('open');
+    expect(history.location.href).toBe('/app/catalog');
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it('waits for the verified listing and a distinct queue read even when the initial queue response arrives late', async () => {
+    const earlyQueue = deferred();
+    const selectedListing = deferred();
+    const freshQueue = deferred();
+    const calls: string[] = [];
+    let reads = 0;
+    server.use(http.get(listingPath(sameId), async () => {
+      calls.push('listing');
+      await selectedListing.promise;
+      return HttpResponse.json(listing());
+    }));
+    const { user } = renderCatalog({ serviceRequests: async () => {
+      if (++reads === 1) {
+        calls.push('initial queue');
+        await earlyQueue.promise;
+        return serviceQueue([serviceRequest(1, { clientName: 'Earlier application' })]);
+      }
+      calls.push('fresh queue');
+      await freshQueue.promise;
+      return serviceQueue([serviceRequest(2, { clientName: 'Current application', confirmation: 'confirmed' })]);
+    } });
+
+    try {
+      await waitFor(() => expect(calls).toEqual(['initial queue']));
+      await user.click(await sharedRow());
+      await waitFor(() => expect(calls).toEqual(['initial queue', 'listing']));
+      expect(requestHints()).toBeNull();
+      await act(async () => selectedListing.resolve());
+      await waitFor(() => expect(calls).toContain('fresh queue'));
+      await act(async () => earlyQueue.resolve());
+      const hints = await findRequestHints();
+      expect(hints.getByText(requestText.checking)).toBeVisible();
+      expect(hints.queryByRole('button', { name: catalogText.viewListingRequest })).toBeNull();
+      expect(screen.queryByText(/Earlier application/)).toBeNull();
+
+      await act(async () => freshQueue.resolve());
+      expect(await hints.findByText('Current application')).toBeVisible();
+      expect(hints.getByText(requestText.confirmationRecorded)).toBeVisible();
+      expect(hints.queryByText(requestText.employeeReturnToApp)).toBeNull();
+      expect(calls).toEqual(['initial queue', 'listing', 'fresh queue']);
+    } finally {
+      earlyQueue.resolve();
+      selectedListing.resolve();
+      freshQueue.resolve();
+    }
+  });
+
+  it('ignores a late queue response after switching between same-named shared publications', async () => {
+    const data = fullCatalog();
+    data.shared.services[1] = { ...data.shared.services[1], name: ownName };
+    const slow = deferred();
+    const old = serviceRequest(1, { clientName: 'Old application' });
+    const fresh = serviceRequest(2, {
+      publicationId: otherId, mode: 'localProfile', spaceName: 'Customer Success', clientName: 'Selected application',
+    });
+    let reads = 0;
+    server.use(http.get(path, () => HttpResponse.json(data)), http.get(listingPath(':id'), ({ params }) =>
+      HttpResponse.json(listing(String(params.id), { name: ownName }))));
+    const { user } = renderCatalog({ serviceRequests: async () => {
+      switch (++reads) {
+        case 1: return serviceQueue([]);
+        case 2:
+          await slow.promise;
+          return serviceQueue([old]);
+        default: return serviceQueue([fresh]);
+      }
+    } });
+    const queue = await screen.findByRole('region', { name: requestText.sent });
+    expect(await within(queue).findByText(requestText.empty)).toBeVisible();
+    const shared = within(await screen.findByRole('region', { name: 'Shared with you' }));
+    await user.click(shared.getByRole('button', { name: /Release Rollback, Release Space/ }));
+    try {
+      await waitFor(() => expect(reads).toBe(2));
+      expect((await findRequestHints()).queryByRole('button', { name: catalogText.viewListingRequest })).toBeNull();
+      await user.click(shared.getByRole('button', { name: /Release Rollback, Customer Success/ }));
+      const active = await findRequestHints();
+      expect(await active.findByText('Selected application')).toBeVisible();
+      await act(async () => slow.resolve());
+      await waitFor(() => expect(queue.querySelector(`[data-request-id="${fresh.id}"] > summary`)).toHaveTextContent(fresh.clientName));
+      expect(active.getByText('Selected application')).toBeVisible();
+      expect(screen.queryByText(/Old application/)).toBeNull();
+    } finally {
+      slow.resolve();
+    }
+  });
+
+  it('does not accept an in-progress manual queue refresh as the read for a new selection', async () => {
+    const manualRead = deferred();
+    const currentRead = deferred();
+    const early = serviceRequest(1, { clientName: 'Before selection' });
+    const current = { ...early, clientName: 'After selection', confirmation: 'confirmed' as const };
+    let reads = 0;
+    const { user } = renderCatalog({ serviceRequests: async () => {
+      switch (++reads) {
+        case 1: return serviceQueue([]);
+        case 2:
+          await manualRead.promise;
+          return serviceQueue([early]);
+        default:
+          await currentRead.promise;
+          return serviceQueue([current]);
+      }
+    } });
+    const queue = within(await screen.findByRole('region', { name: requestText.sent }));
+    expect(await queue.findByText(requestText.empty)).toBeVisible();
+    await user.click(queue.getByRole('button', { name: requestText.refresh }));
+    try {
+      await waitFor(() => expect(reads).toBe(2));
+      await user.click(await sharedRow());
+      const hints = await findRequestHints();
+      expect(hints.getByText(requestText.checking)).toBeVisible();
+      await act(async () => manualRead.resolve());
+      await waitFor(() => {
+        expect(hints.queryByText('Before selection')).toBeNull();
+        expect(reads).toBe(3);
+      });
+      expect(hints.queryByRole('button', { name: catalogText.viewListingRequest })).toBeNull();
+      expect(hints.queryByText(requestText.employeeReturnToApp)).toBeNull();
+
+      await act(async () => currentRead.resolve());
+      expect(await hints.findByText('After selection')).toBeVisible();
+      expect(hints.getByText(requestText.confirmationRecorded)).toBeVisible();
+    } finally {
+      manualRead.resolve();
+      currentRead.resolve();
+    }
+  });
+
+  it('shows only the owner decision for missing or unknown guidance and expires an explicit instruction while open', async () => {
+    const nullHint = serviceRequest(1, { clientName: 'No app guidance', confirmation: null });
+    const unknown = { ...serviceRequest(2, { clientName: 'Unknown app guidance' }), confirmation: 'future-confirmation' };
+    const approved = serviceRequest(3, {
+      clientName: 'App with verified guidance', expiresAt: new Date(Date.now() + 120_000).toISOString(),
+    });
+    const reads = vi.fn(() => HttpResponse.json({ accountId: owner, sent: [nullHint, unknown, approved], received: [] }));
+    const { user } = renderCatalog({ serviceRequests: reads });
+    await user.click(await sharedRow());
+    const hints = await findRequestHints();
+    expect(await hints.findByText(requestText.employeeReturnToApp)).toBeVisible();
+    expect(hints.getAllByText(requestText.approved)).toHaveLength(3);
+    expect(hints.getAllByText(catalogText.listingRequestOwnerApproved)).toHaveLength(2);
+    expect(hints.queryByText(requestText.confirmationRecorded)).toBeNull();
+    const beforeExpiry = reads.mock.calls.length;
+
+    vi.spyOn(Date, 'now').mockReturnValue(Date.parse(approved.expiresAt));
+
+    expect(await hints.findByText(requestText.expired, undefined, { timeout: 2_000 })).toBeVisible();
+    expect(hints.queryByText(requestText.employeeReturnToApp)).toBeNull();
+    expect(hints.getAllByText(requestText.approved)).toHaveLength(2);
+    expect(reads).toHaveBeenCalledTimes(beforeExpiry);
+  });
+
+  it('hides a prior instruction on queue read failure and only shows first-time help after a successful read', async () => {
+    const approved = serviceRequest(1);
+    const recheck = deferred();
+    let result: 'approved' | 'failed' | 'empty' = 'approved';
+    const { user } = renderCatalog({ serviceRequests: async () => {
+      if (result === 'failed') {
+        await recheck.promise;
+        return new HttpResponse(null, { status: 503 });
+      }
+      return serviceQueue(result === 'approved' ? [approved] : []);
+    } });
+    await user.click(await sharedRow());
+    expect(await (await findRequestHints()).findByText(requestText.employeeReturnToApp)).toBeVisible();
+    const queue = within(screen.getByRole('region', { name: requestText.sent }));
+
+    result = 'failed';
+    try {
+      await user.click(queue.getByRole('button', { name: requestText.refresh }));
+      expect(await queue.findByText(requestText.checking)).toBeVisible();
+      expect(screen.queryByText(requestText.employeeReturnToApp)).toBeNull();
+      expect(screen.queryByText(catalogText.listingRequestsFirstStep)).toBeNull();
+    } finally {
+      await act(async () => recheck.resolve());
+    }
+    expect(await queue.findByText(requestText.loadFailed)).toBeVisible();
+    const failed = await findRequestHints();
+    expect(await failed.findByText(catalogText.listingRequestsUnavailable)).toBeVisible();
+    expect(failed.queryByRole('button', { name: catalogText.viewListingRequest })).toBeNull();
+    expect(failed.queryByText(catalogText.listingRequestsFirstStep)).toBeNull();
+
+    result = 'empty';
+    await user.click(queue.getByRole('button', { name: requestText.refresh }));
+    expect(await queue.findByText(requestText.empty)).toBeVisible();
+    expect(await (await findRequestHints()).findByText(catalogText.listingRequestsFirstStep)).toBeVisible();
+  });
+
+  it('hides instructions through an offline queue interruption and uses the recorded result after reconnect', async () => {
+    const interrupted = deferred();
+    const approved = serviceRequest(1);
+    let reads = 0;
+    const { user } = renderCatalog({ serviceRequests: async () => {
+      const read = ++reads;
+      if (read === 3) await interrupted.promise;
+      return serviceQueue([read <= 3 ? approved : { ...approved, confirmation: 'confirmed' }]);
+    } });
+    await screen.findByRole('region', { name: requestText.sent });
+    const row = await sharedRow();
+    await user.click(row);
+    expect(await (await findRequestHints()).findByText(requestText.employeeReturnToApp)).toBeVisible();
+    await user.click(row);
+    try {
+      await waitFor(() => expect(reads).toBe(3));
+      act(() => onlineManager.setOnline(false));
+      expect(await screen.findByText(catalogText.offlineNotice)).toBeVisible();
+      expect(requestHints()).toBeNull();
+      expect(screen.queryByText(requestText.employeeReturnToApp)).toBeNull();
+      await act(async () => interrupted.resolve());
+      expect(requestHints()).toBeNull();
+    } finally {
+      interrupted.resolve();
+      act(() => onlineManager.setOnline(true));
+    }
+    const reconnected = await findRequestHints();
+    expect(await reconnected.findByText(requestText.confirmationRecorded)).toBeVisible();
+    expect(reconnected.queryByText(requestText.employeeReturnToApp)).toBeNull();
+  });
+
+  it.each([{ outcome: 'recorded', succeeds: true }, { outcome: 'uncertain', succeeds: false }])('suppresses approval guidance during a withdrawal with a $outcome outcome', async ({ succeeds }) => {
+    const holdDecision = deferred();
+    const approved = serviceRequest(1);
+    let withdrawn = false;
+    const withdraw = vi.fn(async () => {
+      await holdDecision.promise;
+      withdrawn = succeeds;
+      return new HttpResponse(null, { status: succeeds ? 204 : 503 });
+    });
+    server.use(http.post(`${requestsPath}/${approved.id}/withdraw`, withdraw));
+    const { user } = renderCatalog({ serviceRequests: () => serviceQueue([
+      withdrawn ? { ...approved, status: 'withdrawn', confirmation: null } : approved,
+    ]) });
+    await user.click(await sharedRow());
+    const hints = await findRequestHints();
+    expect(await hints.findByText(requestText.employeeReturnToApp)).toBeVisible();
+    await user.click(hints.getByRole('button', { name: catalogText.viewListingRequest }));
+    const queue = within(screen.getByRole('region', { name: requestText.sent }));
+    await user.click(await queue.findByRole('button', { name: requestText.withdraw }));
+    const confirm = within(await screen.findByRole('dialog')).getByRole('button', { name: requestText.withdraw });
+    try {
+      await user.click(confirm);
+      await waitFor(() => expect(withdraw).toHaveBeenCalledTimes(1));
+      expect(screen.queryByText(requestText.employeeReturnToApp)).toBeNull();
+      const pendingHints = requestHints();
+      if (pendingHints) expect(within(pendingHints).queryByRole('button', { name: catalogText.viewListingRequest })).toBeNull();
+    } finally {
+      await act(async () => holdDecision.resolve());
+    }
+    expect(await queue.findByText(succeeds ? requestText.requestWithdrawn : requestText.writeFailed)).toBeVisible();
+    const finished = await findRequestHints();
+    expect(await finished.findByText(succeeds ? requestText.withdrawn : catalogText.listingRequestsUnavailable)).toBeVisible();
+    expect(finished.queryByText(requestText.employeeReturnToApp)).toBeNull();
+  });
 });
 
 describe('MCP Catalog', () => {
@@ -156,6 +598,7 @@ describe('MCP Catalog', () => {
     expect(inspect().getByText(/requires separate access/)).toBeVisible();
     expect(screen.queryByText(revision)).toBeNull();
     expect(inspect().queryByRole('button', { name: 'Space connection instructions' })).toBeNull();
+    expect(requestHints()).toBeNull();
     expect(inspect().queryByRole('link')).toBeNull();
     expect(screen.queryByText(endpoint)).toBeNull();
 

@@ -5,7 +5,8 @@ import {
   createMemoryHistory, createRouter, createRootRoute, createRoute, RouterProvider, Outlet,
 } from '@tanstack/react-router';
 import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { setLanguage } from '@/i18n';
+import { formatMessage, locales, setLanguage } from '@/i18n';
+import { accessMessages } from '@/i18n/access';
 import type { OAuthConsentDto } from '@/types/api';
 import { ConnectedAppsPage } from './connected-apps';
 
@@ -68,7 +69,7 @@ function renderPage() {
       <RouterProvider router={router} />
     </QueryClientProvider>,
   );
-  return { user: userEvent.setup(), queryClient };
+  return { user: userEvent.setup(), queryClient, router };
 }
 
 function deferred<T>() {
@@ -117,7 +118,177 @@ describe('Connected apps', () => {
     renderPage();
 
     expect(await screen.findByText(/no connected apps/i)).toBeVisible();
+    expect(screen.queryByRole('searchbox')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', rowAction)).not.toBeInTheDocument();
+    expect(revokeConsent).not.toHaveBeenCalled();
+  });
+
+  it.each(locales)('filters the saved list and clears by keyboard in %s without requests', async (locale) => {
+    setLanguage(locale);
+    const t = accessMessages[locale];
+    const matching = { ...primary, clientDisplayName: 'Re\u0301sumé   Desktop', spaceName: 'Atlas   Operations' };
+    const sameApp = { ...lookalike, clientDisplayName: matching.clientDisplayName, spaceName: 'Pilot' };
+    const sameSpace = {
+      ...matching, id: 'consent-only-ci', clientDisplayName: 'Build Agent', clientId: 'ci-agent',
+    };
+    listConsents.mockResolvedValue([sameApp, matching, sameSpace]);
+    const { user, router } = renderPage();
+
+    const search = await screen.findByRole('searchbox', { name: t.searchApps });
+    expect(screen.getByText(t.savedConsents)).toBeVisible();
+    expect(screen.getByText(t.reconnectTitle)).toBeVisible();
+    const initialRows = screen.getAllByRole('listitem');
+    expect(within(initialRows[0]).getByText(sameApp.clientId)).toBeVisible();
+    expect(within(initialRows[1]).getByText(matching.clientId)).toBeVisible();
+    expect(within(initialRows[1]).getByText(dateLabel(matching, locale))).toBeVisible();
+    expect(within(initialRows[2]).getByText(sameSpace.clientId)).toBeVisible();
+    const storage = { ...window.localStorage };
+
+    await user.type(search, '  RÉSUMÉ   desktop  ATLAS ');
+    expect(search).toHaveValue('  RÉSUMÉ   desktop  ATLAS ');
+    expect(screen.getAllByRole('listitem')).toHaveLength(1);
+    expect(screen.getByText(matching.clientId)).toBeVisible();
+    expect(screen.getByRole('status')).toHaveTextContent(formatMessage(t.appSearchResults, { count: 1, total: 3 }));
+    expect(router.state.location.href).toBe('/connected-apps');
+    expect({ ...window.localStorage }).toEqual(storage);
+
+    await user.clear(search);
+    await user.type(search, `${sameSpace.clientId} ${sameSpace.spaceId}`);
+    expect(screen.getAllByRole('listitem')).toHaveLength(1);
+    expect(screen.getByText(sameSpace.clientId)).toBeVisible();
+
+    for (const term of [sameSpace.id, dateLabel(matching, locale)]) {
+      await user.clear(search);
+      await user.type(search, term);
+      expect(screen.queryByRole('listitem')).not.toBeInTheDocument();
+      expect(screen.getByText(t.noAppMatches)).toBeVisible();
+      expect(screen.queryByText(t.noApps)).not.toBeInTheDocument();
+      expect(screen.getByText(t.reconnectTitle)).toBeVisible();
+    }
+
+    await user.tab();
+    const clear = screen.getByRole('button', { name: t.clearAppSearch });
+    expect(clear).toHaveFocus();
+    await user.keyboard('{Enter}');
+    expect(search).toHaveValue('');
+    expect(search).toHaveFocus();
+    const restored = screen.getAllByRole('listitem');
+    expect(within(restored[0]).getByText(sameApp.clientId)).toBeVisible();
+    expect(within(restored[1]).getByText(matching.clientId)).toBeVisible();
+    expect(within(restored[2]).getByText(sameSpace.clientId)).toBeVisible();
+    expect(router.state.location.href).toBe('/connected-apps');
+    expect({ ...window.localStorage }).toEqual(storage);
+    expect(listConsents.mock.calls).toEqual([[]]);
+    expect(revokeConsent).not.toHaveBeenCalled();
+  });
+
+  it('matches Unicode casing and canonical accents while treating punctuation literally', async () => {
+    const matching = { ...primary, clientDisplayName: '[ΟΣ] Cafe\u0301+ Straße' };
+    const other = { ...lookalike, clientDisplayName: '[ΟΣ] Cafés' };
+    listConsents.mockResolvedValue([matching, other]);
+    const { user } = renderPage();
+
+    const search = await screen.findByRole('searchbox');
+    await user.type(search, 'σ] CAFÉ+');
+    expect(screen.getAllByRole('listitem')).toHaveLength(1);
+    expect(screen.getByText(matching.clientId)).toBeVisible();
+
+    await user.clear(search);
+    await user.type(search, 'STRAẞE');
+    expect(screen.getByText(matching.clientId)).toBeVisible();
+
+    await user.clear(search);
+    await user.type(search, '.');
+    expect(screen.queryByRole('listitem')).not.toBeInTheDocument();
+    expect(screen.getByText(accessMessages.en.noAppMatches)).toBeVisible();
+  });
+
+  it('reviews only the consent selected in the filtered list and never retargets it after a refresh', async () => {
+    const replacement = { ...primary, id: 'consent-replacement' };
+    listConsents.mockResolvedValue([lookalike, primary]);
+    const { user, queryClient } = renderPage();
+
+    const search = await screen.findByRole('searchbox');
+    await user.type(search, `${primary.clientId} Runbooks`);
+    const action = screen.getByRole('button', rowAction);
+    await user.click(action);
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog).toHaveTextContent(primary.clientId);
+    expect(dialog).toHaveTextContent(primary.spaceId);
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      expect(action).toHaveFocus();
+    });
+    expect(revokeConsent).not.toHaveBeenCalled();
+
+    await user.click(action);
+    await screen.findByRole('dialog');
+    await refresh(queryClient, [replacement, lookalike]);
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(search).toHaveValue(`${primary.clientId} Runbooks`);
+    expect(revokeConsent).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole('button', rowAction));
+    const confirmation = within(await screen.findByRole('dialog')).getByRole('button', confirmAction);
+    await waitFor(() => expect(confirmation).toBeEnabled());
+    await user.click(confirmation);
+    await waitFor(() => expect(revokeConsent.mock.calls).toEqual([[replacement.id]]));
+  });
+
+  it.each([
+    { suffix: '00000002', ambiguous: false },
+    { suffix: '00000001', ambiguous: true },
+  ])('protects visually identical labels when filtered (ambiguous: $ambiguous)', async ({ suffix, ambiguous }) => {
+    const first = { ...primary, id: 'consent-first-00000001', clientDisplayName: ' Atlas  ' };
+    const second = { ...first, id: `consent-second-${suffix}`, clientDisplayName: 'Atlas' };
+    listConsents.mockResolvedValue([first, lookalike, second]);
+    const { user } = renderPage();
+
+    function expectProtectedActions(firstAction: HTMLElement, secondAction: HTMLElement) {
+      if (ambiguous) {
+        expect(firstAction).toBeDisabled();
+        expect(secondAction).toBeDisabled();
+      } else {
+        expect(firstAction).toBeEnabled();
+        expect(secondAction).toBeEnabled();
+        expect(firstAction).toHaveAccessibleDescription(/…00000001/);
+        expect(secondAction).toHaveAccessibleDescription(/…00000002/);
+      }
+    }
+
+    const [firstAction, otherAction, secondAction] = await screen.findAllByRole('button', rowAction);
+    expectProtectedActions(firstAction, secondAction);
+    expect(otherAction).toBeEnabled();
+
+    const search = screen.getByRole('searchbox');
+    await user.type(search, 'atlas');
+    expect(screen.getAllByRole('listitem')).toHaveLength(2);
+    const [filteredFirst, filteredSecond] = screen.getAllByRole('button', rowAction);
+    expectProtectedActions(filteredFirst, filteredSecond);
+    if (!ambiguous) {
+      await user.clear(search);
+      await user.type(search, '00000002');
+      expect(screen.queryByRole('listitem')).not.toBeInTheDocument();
+      expect(screen.getByText(accessMessages.en.noAppMatches)).toBeVisible();
+    }
+    expect(revokeConsent).not.toHaveBeenCalled();
+  });
+
+  it('closes review when copied names look alike and their references match', async () => {
+    const original = { ...primary, clientDisplayName: 'Atlas', id: 'first-12345678' };
+    const copied = { ...original, clientDisplayName: 'A\u00adt\u200bl\u2060a\ufeffs', id: 'second-12345678' };
+    listConsents.mockResolvedValue([original]);
+    const { user, queryClient } = renderPage();
+    await user.type(await screen.findByRole('searchbox'), 'atlas');
+    await user.click(screen.getByRole('button', rowAction));
+    await screen.findByRole('dialog');
+
+    await refresh(queryClient, [original, copied]);
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    const results = screen.getAllByRole('button', rowAction);
+    expect(results).toHaveLength(2);
+    for (const action of results) expect(action).toBeDisabled();
     expect(revokeConsent).not.toHaveBeenCalled();
   });
 

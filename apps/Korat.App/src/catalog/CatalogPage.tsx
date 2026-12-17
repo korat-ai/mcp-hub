@@ -10,7 +10,7 @@ import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { formatMessage, useLocale, useMessages } from '@/i18n';
 import { catalogMessages } from '@/i18n/catalog';
-import { apiErrorCode } from '@/lib/api';
+import { ApiError, apiErrorCode } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { catalogEntries, catalogQueryKey, isAuthFailure, sharedListingQueryKey, useCatalog, useSharedListing } from './catalog';
 import type { CatalogEntry, SharedCatalogEntry } from './catalog';
@@ -58,7 +58,6 @@ export function CatalogPage() {
           {me.isPaused ? <CatalogOffline /> : me.isPending ? <CatalogLoading /> : <CatalogLoadError error={me.error} />}
         </>
       )}
-      <ServiceRequestsSection direction="sent" />
     </section>
   );
 }
@@ -316,7 +315,7 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
     return () => window.removeEventListener('keydown', onKey);
   }, [data, blockedInspector, offline, refreshing, setupEntry, showingMobileDetail, desktop, backToResults, refresh]);
 
-  return (
+  const content = (
     <>
       <CatalogHeader refreshing={refreshing && !offline} onRefresh={() => { void refresh(); }} />
       {offline ? <CatalogOffline /> : refreshing || (!data && !query.error && !catalogBlocked) ? <CatalogLoading refreshing={query.isFetchedAfterMount} /> : (
@@ -364,7 +363,7 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
             </section>}
             {sharedEntry || blockedInspector ? (
               <CatalogSharedInspector mobileOpen={showingMobileDetail || blockedInspector} headingRef={headingRef} onBack={backToResults}
-                data={!checkingListing && listing.isSuccess ? listing.data : undefined} failure={listingFailure}
+                data={!checkingListing && listing.isSuccess ? listing.data : undefined} reference={sharedEntry?.reference} failure={listingFailure}
                 onRetry={retryListing} onRefreshResults={blockedInspector ? backToResults : undefined} />
             ) : selectedEntry && selectedEntry.kind !== 'listing' ? (
               <CatalogInspector entry={selectedEntry} mobileOpen={showingMobileDetail}
@@ -385,6 +384,11 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
       )}
     </>
   );
+
+  // A catalog or listing response may discover a changed account before /me.
+  // An ordinary 403 on the personal catalog still permits an independent inbox.
+  if (listingBlock?.kind === 'auth' || (query.error instanceof ApiError && query.error.status === 401)) return content;
+  return <ServiceRequestsSection direction="sent">{content}</ServiceRequestsSection>;
 }
 
 function CatalogGroup({ label, entries, selectedKey, selectedRowRef, onSelect }: {
