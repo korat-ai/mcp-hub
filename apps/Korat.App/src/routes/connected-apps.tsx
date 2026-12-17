@@ -1,7 +1,7 @@
-import { useCallback, useId, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { onlineManager, useQueryClient } from '@tanstack/react-query';
 import { createFileRoute } from '@tanstack/react-router';
-import { Plug } from 'lucide-react';
+import { Plug, Search, X } from 'lucide-react';
 import { formatMessage, useMessages } from '@/i18n';
 import { accessMessages } from '@/i18n/access';
 import { Button } from '@/components/ui/button';
@@ -41,23 +41,36 @@ function hasSelection(rows: ConsentRow[], target: ConsentRow) {
   );
 }
 
-function consentIdentity(consent: OAuthConsentDto) {
+function consentDisplay(consent: OAuthConsentDto, t: Messages) {
   const app = consent.clientDisplayName?.trim() ? consent.clientDisplayName : consent.clientId || null;
   const space = consent.spaceName?.trim() ? consent.spaceName : consent.spaceId || null;
   return {
-    app,
+    app: app ?? t.unnamedApp,
     appId: consent.clientId === app ? null : consent.clientId,
-    space,
+    space: space ?? t.unnamedSpace,
     spaceId: consent.spaceId === space ? null : consent.spaceId,
   };
 }
 
+function visibleText(text: string | null) {
+  // Copied labels can contain optional breaks and invisible word separators.
+  // Compare their display text without changing the original consent or its identifiers.
+  return (text ?? '').replace(/[\u00ad\u200b\u2060\ufeff]/g, '').normalize()
+    .replace(/[\t\n\r ]+/g, ' ').trim();
+}
+
+function searchText(text: string | null) {
+  // Handle both forms of Greek sigma and both capitalizations of German sharp S.
+  return visibleText(text).toLowerCase().toUpperCase().normalize();
+}
+
 // Only add a short reference when the visible app, Space and time are identical.
 // A null reference means even that suffix is ambiguous. Writes always use the full ID.
-function consentRows(consents: OAuthConsentDto[]): ConsentRow[] {
+function consentRows(consents: OAuthConsentDto[], t: Messages): ConsentRow[] {
   const groups = new Map<string, Map<string, number>>();
   const entries = consents.map(consent => {
-    const summary = JSON.stringify([consentIdentity(consent), formatTimestamp(consent.createdAt)]);
+    const { app, appId, space, spaceId } = consentDisplay(consent, t);
+    const summary = JSON.stringify([app, appId, space, spaceId, formatTimestamp(consent.createdAt)].map(visibleText));
     const group = groups.get(summary) ?? new Map<string, number>();
     groups.set(summary, group);
     const suffix = consent.id.length > 8 ? consent.id.slice(-8) : '';
@@ -77,7 +90,7 @@ function ConsentDetails({ consent, t, dateId, compact = false }: {
   dateId?: string;
   compact?: boolean;
 }) {
-  const { app, appId, space, spaceId } = consentIdentity(consent);
+  const { app, appId, space, spaceId } = consentDisplay(consent, t);
   return (
     <span className={compact
       ? 'grid min-w-0 gap-2 rounded-lg bg-muted/50 p-3'
@@ -85,12 +98,12 @@ function ConsentDetails({ consent, t, dateId, compact = false }: {
     >
       <span className="grid min-w-0 content-start gap-0.5">
         <span className="eyebrow text-muted-foreground">{t.client}</span>
-        <bdi className="font-medium text-foreground wrap-anywhere">{app ?? t.unnamedApp}</bdi>
+        <bdi className="font-medium text-foreground wrap-anywhere">{app}</bdi>
         {appId && <bdi className="font-mono text-xs text-muted-foreground wrap-anywhere">{appId}</bdi>}
       </span>
       <span className="grid min-w-0 content-start gap-0.5">
         <span className="eyebrow text-muted-foreground">{t.space}</span>
-        <bdi className="font-medium text-foreground wrap-anywhere">{space ?? t.unnamedSpace}</bdi>
+        <bdi className="font-medium text-foreground wrap-anywhere">{space}</bdi>
         {spaceId && <bdi className="font-mono text-xs text-muted-foreground wrap-anywhere">{spaceId}</bdi>}
       </span>
       <span id={dateId} className="grid min-w-0 content-start gap-0.5">
@@ -113,6 +126,8 @@ function ConnectedAppsPage() {
   const queryClient = useQueryClient();
   const revoke = useRevokeOAuthConsent();
   const [target, setTarget] = useState<ConsentRow | null>(null);
+  const [search, setSearch] = useState('');
+  const searchInput = useRef<HTMLInputElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const reconnectHelp = useRef<HTMLElement>(null);
   const datePrefix = useId();
@@ -122,9 +137,9 @@ function ConnectedAppsPage() {
   }), []);
   const online = useSyncExternalStore(subscribeOnline, isOnline);
   const offline = !online || consents.isPaused;
-  const rows = consentRows(consents.data ?? []);
+  const rows = useMemo(() => consentRows(consents.data ?? [], t), [consents.data, t]);
 
-  // Compare the underlying consent so a language change keeps the selection.
+  // Search changes only the visible rows. Review depends on the original consent and its reference.
   if (target && (offline || consents.isError || !hasSelection(rows, target))) {
     setTarget(null);
   }
@@ -155,17 +170,24 @@ function ConnectedAppsPage() {
     );
   }
 
+  const terms = searchText(search).split(/\s+/).filter(Boolean);
+  const matchedRows = terms.length === 0 ? rows : rows.filter(consent => {
+    const { app, appId, space, spaceId } = consentDisplay(consent, t);
+    const fields = [app, appId, space, spaceId].map(searchText);
+    return terms.every(term => fields.some(field => field.includes(term)));
+  });
+
   function confirmRevoke() {
     if (!target || revoke.isPending) return;
     const current = queryClient.getQueryState<OAuthConsentDto[]>(consentListKey);
-    if (!isOnline() || current?.status !== 'success' || !hasSelection(consentRows(current.data ?? []), target)) {
+    if (!isOnline() || current?.status !== 'success' || !hasSelection(consentRows(current.data ?? [], t), target)) {
       setTarget(null);
       return;
     }
     if (current.fetchStatus !== 'idle') return;
 
     setTarget(null);
-    revoke.mutate({ consentId: target.id, clientName: consentIdentity(target).app ?? t.unnamedApp });
+    revoke.mutate({ consentId: target.id, clientName: consentDisplay(target, t).app });
   }
 
   return (
@@ -179,40 +201,79 @@ function ConnectedAppsPage() {
         </details>
       </section>
 
-      <ul role="list" className="min-w-0 divide-y divide-border rounded-xl border border-border bg-card text-sm">
-        {rows.map((consent, index) => {
-          const { app, appId, space, spaceId } = consentIdentity(consent);
-          const dateId = datePrefix + '-' + index;
-          const ambiguous = consent.reference === null;
-          const revoking = revoke.isPending && revoke.variables?.consentId === consent.id;
-          return (
-            <li key={consent.id} className="grid min-w-0 items-start gap-3 px-4 py-3 sm:grid-cols-[minmax(0,1fr)_auto]">
-              <ConsentDetails consent={consent} t={t} dateId={dateId} />
-              <div className="grid min-w-0 gap-1 sm:justify-items-end">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="min-h-11 w-full border-destructive/25 text-destructive hover:text-destructive sm:w-auto"
-                  aria-label={formatMessage(t.revokeAppAction, {
-                    app: appId ? `${app} (${appId})` : app ?? t.unnamedApp,
-                    space: spaceId ? `${space} (${spaceId})` : space ?? t.unnamedSpace,
-                  })}
-                  aria-describedby={dateId}
-                  disabled={revoke.isPending || ambiguous}
-                  onClick={(event) => {
-                    trigger.current = event.currentTarget;
-                    setTarget({ ...consent });
-                    void consents.refetch({ cancelRefetch: false });
-                  }}
-                >
-                  {revoking ? '…' : t.revoke}
-                </Button>
-                {ambiguous && <p className="max-w-40 text-xs text-muted-foreground">{t.ambiguousConsent}</p>}
-              </div>
-            </li>
-          );
-        })}
-      </ul>
+      <div className="min-w-0 space-y-2">
+        <div className="relative">
+          <Search aria-hidden="true" className="pointer-events-none absolute top-1/2 left-3.5 size-4 -translate-y-1/2 text-muted-foreground" />
+          <input
+            type="search"
+            ref={searchInput}
+            aria-label={t.searchApps}
+            placeholder={t.appSearchPlaceholder}
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            autoComplete="off"
+            spellCheck={false}
+            className="h-11 w-full rounded-lg border border-input bg-card pr-12 pl-10 text-base outline-none placeholder:text-sm placeholder-shown:pr-3 focus-visible:ring-2 focus-visible:ring-ring sm:text-sm [&::-webkit-search-cancel-button]:appearance-none"
+          />
+          {search && (
+            <Button
+              variant="ghost"
+              size="icon"
+              type="button"
+              aria-label={t.clearAppSearch}
+              className="absolute top-1/2 right-0 min-h-11 min-w-11 -translate-y-1/2"
+              onClick={() => {
+                setSearch('');
+                searchInput.current?.focus();
+              }}
+            >
+              <X aria-hidden="true" />
+            </Button>
+          )}
+        </div>
+        <p role="status" className="text-sm text-muted-foreground">
+          {formatMessage(t.appSearchResults, { count: matchedRows.length, total: rows.length })}
+        </p>
+      </div>
+
+      {matchedRows.length === 0 ? (
+        <EmptyState icon={Search} title={t.noAppMatches} hint={t.noAppMatchesHint} />
+      ) : (
+        <ul role="list" className="min-w-0 divide-y divide-border rounded-xl border border-border bg-card text-sm">
+          {matchedRows.map((consent, index) => {
+            const { app, appId, space, spaceId } = consentDisplay(consent, t);
+            const dateId = datePrefix + '-' + index;
+            const ambiguous = consent.reference === null;
+            const revoking = revoke.isPending && revoke.variables?.consentId === consent.id;
+            return (
+              <li key={consent.id} className="grid min-w-0 items-start gap-3 px-4 py-3 sm:grid-cols-[minmax(0,1fr)_auto]">
+                <ConsentDetails consent={consent} t={t} dateId={dateId} />
+                <div className="grid min-w-0 gap-1 sm:justify-items-end">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="min-h-11 w-full border-destructive/25 text-destructive hover:text-destructive sm:w-auto"
+                    aria-label={formatMessage(t.revokeAppAction, {
+                      app: appId ? `${app} (${appId})` : app,
+                      space: spaceId ? `${space} (${spaceId})` : space,
+                    })}
+                    aria-describedby={dateId}
+                    disabled={revoke.isPending || ambiguous}
+                    onClick={(event) => {
+                      trigger.current = event.currentTarget;
+                      setTarget({ ...consent });
+                      void consents.refetch({ cancelRefetch: false });
+                    }}
+                  >
+                    {revoking ? '…' : t.revoke}
+                  </Button>
+                  {ambiguous && <p className="max-w-40 text-xs text-muted-foreground">{t.ambiguousConsent}</p>}
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
 
       <ConfirmDialog
         open={target !== null}
