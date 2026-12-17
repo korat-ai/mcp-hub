@@ -15,6 +15,7 @@ const owner = 'aa000000-1111-4111-a111-111111111111';
 const colleague = 'bb000000-1111-4111-b111-111111111111';
 const organization = { id: 'ab000000-1111-4111-a111-111111111111', name: 'Release team' };
 const spaceId = 'cc000000-1111-4111-c111-111111111111';
+const secondSpaceId = 'cc000000-1111-4111-c111-111111111112';
 const bindingId = 'dd000000-1111-4111-d111-111111111111';
 const newBindingId = 'dd000000-1111-4111-d111-111111111112';
 const spaceName = 'Runbooks';
@@ -25,6 +26,12 @@ const completedAt = '2026-12-16T10:06:00Z';
 const assignmentId = '1a000000-1111-4111-a111-111111111111';
 const csrfCookie = '__Host-XSRF-TOKEN=synthetic-sharing-csrf; path=/; Secure';
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+function spaceAction(action: string, spaceIdLabel: string, id: string, name = spaceName) {
+  return (accessibleName: string) => accessibleName.startsWith(action)
+    && accessibleName.includes(name)
+    && accessibleName.includes(`${spaceIdLabel}: ${id}`);
+}
 
 function invite(index: number): SharingInvitationDto {
   return {
@@ -178,7 +185,8 @@ describe('Account → Team sharing', () => {
     expect(await screen.findByText('Pending', { exact: true })).toBeVisible();
     const expiration = screen.getByText('Expires').querySelector('time');
     expect(expiration).toHaveAttribute('datetime', invited.expiresAt);
-    expect(screen.getByRole('button', { name: 'Turn off sharing' })).toBeDisabled();
+    const disable = spaceAction('Turn off sharing', 'Space ID', spaceId);
+    expect(screen.getByRole('button', { name: disable })).toBeDisabled();
 
     // A later read can show a recipient who accepted in a different browser session.
     invited.status = 'accepted';
@@ -200,7 +208,7 @@ describe('Account → Team sharing', () => {
     expect(await screen.findByRole('button', { name: /Anna/ })).toBeVisible();
     expect(historyReads).toBeGreaterThanOrEqual(2);
     const readsBeforeConfirmation = historyReads;
-    await user.click(screen.getByRole('button', { name: 'Turn off sharing' }));
+    await user.click(screen.getByRole('button', { name: disable }));
     const disableDialog = screen.getByRole('dialog', { name: 'Turn off sharing for Runbooks?' });
     expect(disableDialog).toHaveAccessibleDescription(/lose access to.*removal history.*turning sharing back on.*won’t restore.*check it.*before turning off sharing/i);
     act(() => setLanguage('ru'));
@@ -234,8 +242,13 @@ describe('Account → Team sharing', () => {
     signedInAs(colleague);
     const state = overview(colleague);
     const accepted = invite(2);
-    const declined = { ...invite(3), spaceName: 'QA' };
-    const expired = { ...invite(4), spaceName: 'Old Space', expiresAt: '2020-01-01T00:00:00Z' };
+    const declined = { ...invite(3), spaceId: secondSpaceId, spaceName: 'QA' };
+    const expired = {
+      ...invite(4),
+      spaceId: 'cc000000-1111-4111-c111-111111111113',
+      spaceName: 'Old Space',
+      expiresAt: '2020-01-01T00:00:00Z',
+    };
     state.received.push(accepted, declined, expired);
     const commands: unknown[] = [];
     server.use(
@@ -259,16 +272,147 @@ describe('Account → Team sharing', () => {
     expect(await screen.findByText('Account ID copied.')).toBeVisible();
     const expiredRow = screen.getByText('Old Space').closest('li')!;
     expect(within(expiredRow).getByText('Expired', { exact: true })).toBeVisible();
-    expect(within(expiredRow).queryByRole('button', { name: 'Accept invitation' })).toBeNull();
-    await user.click(within(screen.getByText(spaceName).closest('li')!).getByRole('button', { name: 'Accept invitation' }));
+    expect(within(expiredRow).queryByRole('button')).toBeNull();
+    await user.click(screen.getByRole('button', { name: spaceAction('Accept invitation', 'Space ID', spaceId) }));
     expect(await screen.findByText('Active assignment')).toBeVisible();
-    await user.click(within(screen.getByText('QA').closest('li')!).getByRole('button', { name: 'Decline' }));
+    await user.click(screen.getByRole('button', { name: spaceAction('Decline', 'Space ID', secondSpaceId, 'QA') }));
     await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Decline invitation' }));
     expect(await screen.findByText('Invitation declined.')).toBeVisible();
     expect(screen.queryByText('QA')).toBeNull();
     expect(commands).toEqual([
       { accountId: colleague, operationId: expect.stringMatching(uuid) },
       { accountId: colleague, operationId: expect.stringMatching(uuid) },
+    ]);
+  });
+
+  it.each([
+    ['en', 'Accept invitation', 'Decline', 'Decline invitation', 'Cancel', 'Space ID', 'Active assignment'],
+    ['ru', 'Принять приглашение', 'Отклонить', 'Отклонить приглашение', 'Отмена', 'ID пространства', 'Доступ активен'],
+    ['es', 'Aceptar invitación', 'Rechazar', 'Rechazar invitación', 'Cancelar', 'ID del espacio', 'Acceso activo'],
+  ] as const)('acts on only the selected incoming invitation for two same-named Spaces in %s', async (
+    locale, accept, decline, confirmDecline, cancel, spaceIdLabel, activeAssignment,
+  ) => {
+    act(() => setLanguage(locale));
+    const user = userEvent.setup();
+    document.cookie = csrfCookie;
+    signedInAs(colleague);
+    const state = overview(colleague);
+    const first = invite(17);
+    const second = { ...first, id: invite(18).id, spaceId: secondSpaceId };
+    state.received.push(first, second);
+    const commands: unknown[] = [];
+    const requests: string[] = [];
+    server.use(
+      http.get(path, () => HttpResponse.json(state)),
+      http.post(`${path}/invitations/:invitationId/:decision`, async ({ params, request }) => {
+        await recordCommand(request, commands);
+        requests.push(new URL(request.url).pathname);
+        const invitation = state.received.find(({ id }) => id === params.invitationId);
+        if (invitation && params.decision === 'accept') {
+          invitation.status = 'accepted';
+          invitation.expiresAt = null;
+        } else if (invitation && params.decision === 'decline') {
+          state.received = state.received.filter(({ id }) => id !== invitation.id);
+        } else {
+          return new HttpResponse(null, { status: 404 });
+        }
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+
+    renderRoute();
+    for (const id of [spaceId, secondSpaceId]) {
+      const acceptButton = await screen.findByRole('button', { name: spaceAction(accept, spaceIdLabel, id) });
+      const row = within(acceptButton.closest('li')!);
+      expect(row.getByText(id, { exact: true })).toBeVisible();
+      expect(row.getByText(spaceName, { exact: true })).toBeVisible();
+      expect(row.getByText(organization.name)).toBeVisible();
+      expect(row.getByRole('button', { name: spaceAction(decline, spaceIdLabel, id) })).toBeEnabled();
+    }
+
+    const declineSecond = screen.getByRole('button', { name: spaceAction(decline, spaceIdLabel, secondSpaceId) });
+    await user.click(declineSecond);
+    const dialog = screen.getByRole('dialog', { name: new RegExp(spaceName) });
+    expect(within(dialog).getByText(secondSpaceId, { exact: true })).toBeVisible();
+    expect(dialog).toHaveAccessibleDescription(expect.stringContaining(`${spaceIdLabel}: ${secondSpaceId}`));
+    await user.click(within(dialog).getByRole('button', { name: cancel }));
+    await waitFor(() => expect(declineSecond).toHaveFocus());
+    expect(requests).toEqual([]);
+
+    await user.click(screen.getByRole('button', { name: spaceAction(accept, spaceIdLabel, spaceId) }));
+    const active = await screen.findByText(activeAssignment, { exact: true });
+    const activeRow = within(active.closest('li')!);
+    expect(activeRow.getByText(spaceId, { exact: true })).toBeVisible();
+    expect(activeRow.queryByRole('button')).toBeNull();
+    expect(requests).toEqual([`${path}/invitations/${first.id}/accept`]);
+
+    await user.click(screen.getByRole('button', { name: spaceAction(decline, spaceIdLabel, secondSpaceId) }));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: confirmDecline }));
+    await waitFor(() => {
+      expect(screen.getByText(activeAssignment, { exact: true })).toBeVisible();
+      expect(screen.getByText(spaceId, { exact: true })).toBeVisible();
+      expect(screen.queryByText(secondSpaceId, { exact: true })).toBeNull();
+    });
+    expect(requests).toEqual([
+      `${path}/invitations/${first.id}/accept`,
+      `${path}/invitations/${second.id}/decline`,
+    ]);
+    expect(commands).toEqual([
+      { accountId: colleague, operationId: expect.stringMatching(uuid) },
+      { accountId: colleague, operationId: expect.stringMatching(uuid) },
+    ]);
+  });
+
+  it.each([
+    ['en', 'Turn off sharing', 'Cancel', 'Space ID', 'Sharing is off.'],
+    ['ru', 'Отключить общий доступ', 'Отмена', 'ID пространства', 'Общий доступ отключён.'],
+    ['es', 'Desactivar el acceso del equipo', 'Cancelar', 'ID del espacio', 'El acceso del equipo está desactivado.'],
+  ] as const)('turns off sharing only for the selected same-named Space in %s', async (
+    locale, disable, cancel, spaceIdLabel, sharingOff,
+  ) => {
+    act(() => setLanguage(locale));
+    const user = userEvent.setup();
+    document.cookie = csrfCookie;
+    signedInAs(owner);
+    const state = ownerOverview();
+    state.ownedSpaces.push({ spaceId: secondSpaceId, name: spaceName, organizationId: organization.id, bindingId: newBindingId });
+    const commands: unknown[] = [];
+    const requests: string[] = [];
+    server.use(
+      http.get(path, () => HttpResponse.json(state)),
+      http.post(`${path}/spaces/:spaceId/disable`, async ({ params, request }) => {
+        await recordCommand(request, commands);
+        requests.push(new URL(request.url).pathname);
+        const selected = state.ownedSpaces.find((space) => space.spaceId === params.spaceId);
+        if (!selected) return new HttpResponse(null, { status: 404 });
+        selected.organizationId = null;
+        selected.bindingId = null;
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+
+    renderRoute();
+    const first = await screen.findByRole('button', { name: spaceAction(disable, spaceIdLabel, spaceId) });
+    const second = screen.getByRole('button', { name: spaceAction(disable, spaceIdLabel, secondSpaceId) });
+    expect(first).toBeEnabled();
+    await user.click(second);
+    const dialog = screen.getByRole('dialog', { name: new RegExp(spaceName) });
+    expect(within(dialog).getByText(secondSpaceId, { exact: true })).toBeVisible();
+    expect(dialog).toHaveAccessibleDescription(expect.stringContaining(`${spaceIdLabel}: ${secondSpaceId}`));
+    await user.click(within(dialog).getByRole('button', { name: cancel }));
+    await waitFor(() => expect(second).toHaveFocus());
+    expect(requests).toEqual([]);
+
+    await user.click(second);
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: disable }));
+    const off = await screen.findByText(sharingOff, { exact: true });
+    const card = within(off.closest<HTMLElement>('[data-slot="card"]')!);
+    expect(card.getByText(secondSpaceId, { exact: true })).toBeVisible();
+    expect(card.queryByRole('button', { name: new RegExp(`^${disable}`) })).toBeNull();
+    expect(screen.getByRole('button', { name: spaceAction(disable, spaceIdLabel, spaceId) })).toBeEnabled();
+    expect(requests).toEqual([`${path}/spaces/${secondSpaceId}/disable`]);
+    expect(commands).toEqual([
+      { accountId: owner, operationId: expect.stringMatching(uuid), organizationId: organization.id, bindingId: newBindingId },
     ]);
   });
 
@@ -305,11 +449,12 @@ describe('Account → Team sharing', () => {
     expect(screen.queryByRole('button', { name: 'Access removal history' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Send invitation' })).toBeNull();
     expect(screen.queryByRole('textbox', { name: 'Colleague’s account ID' })).toBeNull();
-    expect(screen.getByRole('button', { name: 'Turn off sharing' })).toBeDisabled();
+    const disable = spaceAction('Turn off sharing', 'Space ID', spaceId);
+    expect(screen.getByRole('button', { name: disable })).toBeDisabled();
     expect(screen.getByText('Accepted', { exact: true })).toBeVisible();
     await user.click(screen.getByRole('button', { name: `Revoke assignment Account ID: ${colleague} Space: ${spaceName} Space ID: ${spaceId}` }));
     await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Revoke assignment' }));
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Turn off sharing' })).toBeEnabled());
+    await waitFor(() => expect(screen.getByRole('button', { name: disable })).toBeEnabled());
     expect(commands).toEqual([{ accountId: owner, operationId: expect.stringMatching(uuid) }]);
   });
 
@@ -358,7 +503,6 @@ describe('Account → Team sharing', () => {
     document.cookie = csrfCookie;
     signedInAs(owner);
     const state = ownerOverview();
-    const secondSpaceId = 'cc000000-1111-4111-c111-111111111112';
     state.ownedSpaces.push({ spaceId: secondSpaceId, name: spaceName, organizationId: organization.id, bindingId: newBindingId });
     const first: SharingInvitationDto = { ...invite(12), status: 'accepted', expiresAt: null, recipientName: 'Anna' };
     const second = { ...first, id: invite(13).id, spaceId: secondSpaceId };
@@ -408,8 +552,10 @@ describe('Account → Team sharing', () => {
 
     await user.click(screen.getByRole('button', { name: revokeName(secondSpaceId) }));
     await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: action }));
-    await waitFor(() => expect(screen.queryByRole('button', { name: revokeName(secondSpaceId) })).toBeNull());
-    expect(screen.getByRole('button', { name: revokeName(spaceId) })).toBeEnabled();
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: revokeName(spaceId) })).toBeEnabled();
+      expect(screen.queryByRole('button', { name: revokeName(secondSpaceId) })).toBeNull();
+    });
     expect(revoked).toEqual([second.id]);
     expect(commands).toEqual([{ accountId: owner, operationId: expect.stringMatching(uuid) }]);
   });
@@ -555,9 +701,10 @@ describe('Account → Team sharing', () => {
       }),
     );
     renderRoute();
-    await user.click(await screen.findByRole('button', { name: 'Accept invitation' }));
+    const accept = spaceAction('Accept invitation', 'Space ID', spaceId);
+    await user.click(await screen.findByRole('button', { name: accept }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Could not confirm the result');
-    expect(screen.getByRole('button', { name: 'Accept invitation' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: accept })).toBeDisabled();
     await user.click(screen.getByRole('button', { name: 'Retry action' }));
     expect(await screen.findByText('You have no invitations or shared Space assignments.')).toBeVisible();
     expect(screen.getByRole('alert')).toHaveTextContent('This item has changed');

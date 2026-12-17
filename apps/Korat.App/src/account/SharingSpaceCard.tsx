@@ -18,18 +18,25 @@ export interface SharingAction {
   run: (identity: SharingOperationIdentity) => Promise<void>;
   success: SharingMessageKey;
   onSuccess?: () => void;
-  confirmation?:
-    | { kind: 'decline' | 'disable'; name: string }
-    | { kind: 'revoke' | 'withdraw'; name: string; spaceId: string; recipient: SharingRecipient };
+  confirmation?: { name: string; spaceId: string } & (
+    | { kind: 'decline' | 'disable' }
+    | { kind: 'revoke' | 'withdraw'; recipient: SharingRecipient }
+  );
 }
 
 type Organizations = OrganizationSharingDto['organizations'];
 
 const inputClass = 'w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50';
 
-export function InvitationDetails({ invitation, now, recipient }: {
+export function SpaceIdLabel({ spaceId }: { spaceId: string }) {
+  const t = useMessages(sharingMessages);
+  return <>{t.spaceId}: <bdi dir="ltr"><code>{spaceId}</code></bdi></>;
+}
+
+export function InvitationDetails({ invitation, now, recipient, detailsId }: {
   invitation: SharingInvitationDto;
   now: number;
+  detailsId?: string;
   recipient?: SharingRecipient & { detailsId: string; spaceName: string };
 }) {
   const t = useMessages(sharingMessages);
@@ -50,7 +57,12 @@ export function InvitationDetails({ invitation, now, recipient }: {
             <p className="text-xs text-muted-foreground">{t.recipientAccountId}: <code dir="ltr">{recipient.accountId}</code></p>
             <p className="text-xs text-muted-foreground">{t.recipientSpace}: <bdi>{recipient.spaceName}</bdi></p>
           </div>
-        ) : <p className="break-words font-medium">{invitation.spaceName}</p>}
+        ) : (
+          <div id={detailsId} className="min-w-0 space-y-1 wrap-anywhere">
+            <p className="font-medium"><bdi>{invitation.spaceName}</bdi></p>{' '}
+            <p className="text-xs text-muted-foreground"><SpaceIdLabel spaceId={invitation.spaceId} /></p>
+          </div>
+        )}
         <Badge variant={accepted ? 'default' : 'secondary'}>
           {accepted ? (recipient ? t.accepted : t.activeAssignment) : expired ? t.expired : t.pending}
         </Badge>
@@ -182,7 +194,9 @@ export function SharingSpaceCard({ space, accountId, organizations, invitations,
 }) {
   const t = useMessages(sharingMessages);
   const controlId = useId();
+  const spaceNameId = `${controlId}-space-name`;
   const spaceIdentityId = `${controlId}-space-id`;
+  const disableActionId = `${controlId}-disable`;
   const organization = organizations.find(({ id }) => id === space.organizationId);
   const binding = space.organizationId && space.bindingId
     ? { organizationId: space.organizationId, bindingId: space.bindingId }
@@ -197,9 +211,9 @@ export function SharingSpaceCard({ space, accountId, organizations, invitations,
   return (
     <Card>
       <CardHeader>
-        <h5 className="wrap-anywhere font-semibold"><bdi>{space.name}</bdi></h5>
+        <h5 id={spaceNameId} className="wrap-anywhere font-semibold"><bdi>{space.name}</bdi></h5>
         <p id={spaceIdentityId} className="wrap-anywhere text-xs text-muted-foreground">
-          {t.spaceId}: <bdi dir="ltr"><code>{space.spaceId}</code></bdi>
+          <SpaceIdLabel spaceId={space.spaceId} />
         </p>
         <p className="break-words text-muted-foreground">
           {organization?.name ?? (space.organizationId ? t.organizationSharing : t.sharingOff)}
@@ -263,11 +277,15 @@ export function SharingSpaceCard({ space, accountId, organizations, invitations,
         {canManage && binding && (
           <div className="space-y-2 border-t border-border pt-4">
             {liveAssignments && <p className="text-xs text-muted-foreground">{t.mustClearAssignments}</p>}
-            <Button variant="outline" size="sm" disabled={disabled || liveAssignments} onClick={() => onAction({
-              run: (identity) => api.organizationSharing.disable(space.spaceId, { ...identity, ...binding }),
-              success: 'sharingDisabled',
-              confirmation: { kind: 'disable', name: space.name },
-            })}>{t.disableSharing}</Button>
+            <Button variant="outline" size="sm" disabled={disabled || liveAssignments}
+              aria-labelledby={`${disableActionId} ${spaceNameId} ${spaceIdentityId}`}
+              onClick={(event) => onAction({
+                run: (identity) => api.organizationSharing.disable(space.spaceId, { ...identity, ...binding }),
+                success: 'sharingDisabled',
+                confirmation: { kind: 'disable', name: space.name, spaceId: space.spaceId },
+              }, event.currentTarget)}>
+              <span id={disableActionId}>{t.disableSharing}</span>
+            </Button>
           </div>
         )}
       </CardContent>
