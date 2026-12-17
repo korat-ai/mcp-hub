@@ -73,7 +73,10 @@ name, organization, Space and mode must also match. Preserve each request
 ID even when several apps share a display name or a client has requested
 multiple scopes. **View request** expands and focuses that exact disclosure
 in the existing queue. Opening it sends no decision. A registration change
-applies to the account, so it cannot identify the affected service.
+applies to the account, so it cannot identify the affected service. Keep
+that notice separate. If a fresh read has no matching requests, explain how
+to start a connection in a registered app and select the service. Withhold
+that guidance while loading or after a failed read.
 
 Only an unexpired approval with an explicit `returnToApp` hint directs the
 employee to confirm in the same app. Check expiry at receipt and while

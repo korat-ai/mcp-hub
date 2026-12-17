@@ -5,7 +5,7 @@ import { Link } from '@tanstack/react-router';
 import { ChevronDown, RefreshCw } from 'lucide-react';
 import { useMe } from '@/account/hooks';
 import { normalizeAccountId } from '@/account/organizationSharing';
-import { availableActions, requestHint, requestStatus, SentRequestsContext, serviceRequestsKey, stillReviewable, useServiceRequests } from '@/account/serviceRequests';
+import { availableActions, requestHint, requestStatus, SentRequestsContext, serviceRequestsKey, stillReviewable, useServiceRequests, withdrawalConfirmationHint } from '@/account/serviceRequests';
 import type { SentRequestState, ServiceRequestDirection, ServiceRequestTarget } from '@/account/serviceRequests';
 import { ConfirmDialog } from '@/components/domain/ConfirmDialog';
 import { Badge } from '@/components/ui/badge';
@@ -102,6 +102,7 @@ function RequestsForAccount({ accountId, direction, me, children }: {
 
   const active = confirmation && stillReviewable(rows, direction, confirmation, now) ? confirmation : undefined;
   if (confirmation && !active) setConfirmation(undefined);
+  const confirmationHint = active?.action === 'withdraw' ? withdrawalConfirmationHint(active.request, now) : undefined;
 
   function verifiedAccount() {
     const account = queryClient.getQueryState<MeDto>(queryKeys.auth.me());
@@ -283,7 +284,9 @@ function RequestsForAccount({ accountId, direction, me, children }: {
           if (trigger.current?.isConnected) trigger.current.focus();
           else heading.current?.focus();
         }}>
-        {active && <RequestFacts request={active.request} />}
+        {active && (
+          <RequestFacts request={active.request} review={{ confirmation: confirmationHint && t[confirmationHint] }} />
+        )}
       </ConfirmDialog>
     </section>
   );
@@ -305,10 +308,15 @@ function RequestsForAccount({ accountId, direction, me, children }: {
   );
 }
 
-function RequestFacts({ request }: { request: ServiceRequestDto }) {
+function RequestFacts({ request, review }: {
+  request: ServiceRequestDto;
+  review?: { confirmation?: string };
+}) {
   const t = useMessages(serviceRequestMessages);
   return (
     <dl className="grid min-w-0 gap-x-5 gap-y-2.5 text-sm min-[480px]:grid-cols-2">
+      {review && <Fact label={t.requestReference}><Reference id={request.id} /></Fact>}
+      {review?.confirmation && <Fact label={t.appConfirmation}>{review.confirmation}</Fact>}
       <Fact label={t.employee}><Reference id={request.employeeId} label={request.employeeName} /></Fact>
       <Fact label={t.owner}><Reference id={request.ownerId} label={request.ownerName} /></Fact>
       <Fact label={t.client}><Reference id={request.clientId} label={request.clientName} /></Fact>

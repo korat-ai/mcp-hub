@@ -253,6 +253,8 @@ describe('employee and owner service requests', () => {
     await fixture.user.keyboard('{Enter}');
     const modal = await screen.findByRole('dialog', { name: 'Approve the request for Runbooks?' });
     expect(modal).toHaveAccessibleDescription('This records your approval. The employee can see your decision in their service requests.');
+    expect(within(modal).getByText('Request reference').nextElementSibling).toHaveTextContent(second.id);
+    expect(within(modal).queryByText(first.id)).not.toBeInTheDocument();
     expect(within(modal).getByText(second.revision)).toBeVisible();
     expect(within(modal).getByText('Callback number').nextElementSibling).toHaveTextContent('2');
     expect(within(modal).queryByText(first.revision)).toBeNull();
@@ -263,12 +265,14 @@ describe('employee and owner service requests', () => {
     act(() => setLanguage('ru'));
     expect(screen.getByRole('dialog', { name: 'Одобрить запрос к сервису «Runbooks»?' })).toBe(modal);
     expect(modal).toHaveAccessibleDescription('Одобрение сохранится. Сотрудник увидит ваше решение в списке своих запросов.');
+    expect(within(modal).getByText('Идентификатор запроса').nextElementSibling).toHaveTextContent(second.id);
     expect(within(modal).getByRole('button', { name: 'Одобрить' })).toBe(confirm);
     expect(within(modal).getByText('Номер адреса возврата').nextElementSibling).toHaveTextContent('2');
     expect(confirm).toHaveFocus();
     act(() => setLanguage('es'));
     expect(screen.getByRole('dialog', { name: '¿Aprobar la solicitud para Runbooks?' })).toBe(modal);
     expect(modal).toHaveAccessibleDescription('Se guardará tu aprobación. El empleado podrá ver tu decisión en su lista de solicitudes.');
+    expect(within(modal).getByText('Referencia de la solicitud').nextElementSibling).toHaveTextContent(second.id);
     expect(within(modal).getByRole('button', { name: 'Aprobar' })).toHaveFocus();
     expect(within(modal).getByText('Número de URL de retorno').nextElementSibling).toHaveTextContent('2');
     expect(within(modal).getByText(second.revision)).toBeVisible();
@@ -289,6 +293,54 @@ describe('employee and owner service requests', () => {
     act(() => setLanguage('en'));
     expect(within(approved).getByText(ownerNextStep)).toBeVisible();
     expect(fixture.calls).toMatchObject([{ id: second.id, action: 'approve', body: { accountId: owner, version: second.version } }]);
+  });
+
+  it('carries the reference and confirmation of each same-service withdrawal into the dialog', async () => {
+    const confirmed = request({ status: 'approved', confirmation: 'confirmed', offlineAccess: true });
+    const other = request({
+      ...confirmed,
+      id: '44000000-1111-4111-a111-111111111112',
+      version: '55000000-1111-4111-a111-111111111112',
+      confirmation: 'otherConfirmed',
+      offlineAccess: false,
+    });
+    const fixture = renderRequests('sent', [confirmed, other]);
+    const firstSummary = await summary(sentHeading, confirmed.id);
+    act(() => firstSummary.focus());
+    await fixture.user.keyboard('{Enter}');
+    const firstWithdraw = within(firstSummary.parentElement!).getByRole('button', { name: 'Withdraw request' });
+    act(() => firstWithdraw.focus());
+    await fixture.user.keyboard('{Enter}');
+    const firstDialog = within(await screen.findByRole('dialog'));
+    expect(firstDialog.getByText('Request reference').nextElementSibling).toHaveTextContent(confirmed.id);
+    expect(firstDialog.getByText('App confirmation').nextElementSibling).toHaveTextContent(confirmationRecorded);
+    expect(firstDialog.getByText('offline_access')).toBeVisible();
+
+    await fixture.user.keyboard('{Escape}');
+    await waitFor(() => expect(firstWithdraw).toHaveFocus());
+    expect(fixture.calls).toEqual([]);
+
+    const otherDialog = within(await openDialog(fixture, other.id, sentHeading, 'Withdraw request'));
+    expect(otherDialog.getByText('Request reference').nextElementSibling).toHaveTextContent(other.id);
+    expect(otherDialog.getByText('App confirmation').nextElementSibling).toHaveTextContent(otherRequestConfirmed);
+    expect(otherDialog.queryByText(confirmed.id)).not.toBeInTheDocument();
+    expect(otherDialog.queryByText('offline_access')).not.toBeInTheDocument();
+    expect(otherDialog.queryByText(employeeNextStep)).not.toBeInTheDocument();
+
+    act(() => setLanguage('ru'));
+    expect(otherDialog.getByText('Идентификатор запроса').nextElementSibling).toHaveTextContent(other.id);
+    expect(otherDialog.getByText('Подтверждение в приложении').nextElementSibling)
+      .toHaveTextContent('В этом приложении уже подтверждён другой запрос к тому же сервису. Автоматической замены не будет.');
+    act(() => setLanguage('es'));
+    expect(otherDialog.getByText('Referencia de la solicitud').nextElementSibling).toHaveTextContent(other.id);
+    expect(otherDialog.getByText('Confirmación en la aplicación').nextElementSibling)
+      .toHaveTextContent('En esta aplicación ya se confirmó otra solicitud para el mismo servicio. No se sustituirá automáticamente.');
+    act(() => setLanguage('en'));
+
+    await fixture.user.click(otherDialog.getByRole('button', { name: 'Withdraw request' }));
+    expect(await screen.findByText('Request withdrawn.')).toBeVisible();
+    expect(await summary(sentHeading, confirmed.id)).toHaveTextContent(confirmationRecorded);
+    expect(fixture.calls).toMatchObject([{ id: other.id, action: 'withdraw', body: { accountId: employee, version: other.version } }]);
   });
 
   it('tells the employee to start again in the same app and replaces that instruction after confirmation', async () => {
@@ -446,21 +498,50 @@ describe('employee and owner service requests', () => {
     expect(fixture.calls).toEqual([]);
   });
 
-  it('rejects the same name and request version if the candidate changed', async () => {
+  it.each([
+    { revision: '77000000-1111-4111-a111-111111111199' },
+    { name: 'New title' },
+    { employeeName: null },
+    { ownerName: 'Different owner label' },
+    { clientName: 'Another app label' },
+  ])('requires a fresh review when displayed facts change at the same version (%j)', async changed => {
     const row = request();
     const fixture = renderRequests('received', [row]);
     const dialog = within(await openDialog(fixture, row.id, receivedHeading, 'Approve'));
-    fixture.response.received = [{ ...row, revision: '77000000-1111-4111-a111-111111111199' }];
+    fixture.response.received = [{ ...row, ...changed }];
     await fixture.user.click(dialog.getByRole('button', { name: 'Approve' }));
     expect(await screen.findByText(/this request changed/i)).toBeVisible();
     expect(fixture.calls).toEqual([]);
+  });
+
+  it('requires a new withdrawal review after confirmation changes without a request version change', async () => {
+    const row = request({ status: 'approved', confirmation: 'returnToApp' });
+    const fixture = renderRequests('sent', [row]);
+    const dialog = within(await openDialog(fixture, row.id, sentHeading, 'Withdraw request'));
+    const previousConfirmation = dialog.queryByText('App confirmation')?.nextElementSibling;
+    expect(dialog.queryByText(employeeNextStep)).not.toBeInTheDocument();
+
+    fixture.response.sent = [{ ...row, confirmation: 'confirmed' }];
+    await fixture.user.click(dialog.getByRole('button', { name: 'Withdraw request' }));
+    expect(await screen.findByText(/this request changed/i)).toBeVisible();
+    expect(fixture.calls).toEqual([]);
+    expect(previousConfirmation).toHaveTextContent('Confirmation for this request has not been recorded yet.');
+    expect(await summary(sentHeading, row.id)).toHaveTextContent(confirmationRecorded);
+
+    const updated = within(await openDialog(fixture, row.id, sentHeading, 'Withdraw request'));
+    expect(updated.getByText('App confirmation').nextElementSibling).toHaveTextContent(confirmationRecorded);
+    await fixture.user.click(updated.getByRole('button', { name: 'Withdraw request' }));
+    expect(await screen.findByText('Request withdrawn.')).toBeVisible();
+    expect(fixture.calls).toMatchObject([{ id: row.id, action: 'withdraw', body: { accountId: employee, version: row.version } }]);
   });
 
   it('withdraws after a concurrent approval using the originally confirmed version', async () => {
     const row = request();
     const fixture = renderRequests('sent', [row]);
     const dialog = within(await openDialog(fixture, row.id, sentHeading, 'Withdraw request'));
-    fixture.response.sent = [{ ...row, status: 'approved', version: '55000000-1111-4111-a111-111111111122' }];
+    fixture.response.sent = [{
+      ...row, status: 'approved', version: '55000000-1111-4111-a111-111111111122', confirmation: 'returnToApp',
+    }];
     await fixture.user.click(dialog.getByRole('button', { name: 'Withdraw request' }));
     expect(await screen.findByText('Request withdrawn.')).toBeVisible();
     expect(fixture.calls).toMatchObject([{ id: row.id, action: 'withdraw', body: { accountId: employee, version: row.version } }]);
