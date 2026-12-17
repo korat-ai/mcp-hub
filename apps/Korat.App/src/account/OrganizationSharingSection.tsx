@@ -1,5 +1,5 @@
 import { AccountReadPaused } from '@/account/AccountReadPaused';
-import { useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { Link } from '@tanstack/react-router';
 import { ArrowRight, Copy, Users } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -114,6 +114,12 @@ function AccountIdCard({ accountId }: { accountId: string }) {
 type Operation = { action: SharingAction; identity: SharingOperationIdentity };
 type PendingConfirmation = { action: SharingAction; overview: OrganizationSharingDto };
 
+function focusFeedback(element: HTMLDivElement | null) {
+  // The fixed mobile navigation can cover a message at the viewport edge.
+  element?.focus({ preventScroll: true });
+  element?.scrollIntoView?.({ block: 'center' });
+}
+
 function SharingOverview({ overview, refresh, visible }: {
   overview: OrganizationSharingDto;
   refresh: () => Promise<unknown>;
@@ -126,6 +132,7 @@ function SharingOverview({ overview, refresh, visible }: {
   const running = useRef(false);
   const confirmationTrigger = useRef<HTMLElement | null>(null);
   const feedback = useRef<HTMLDivElement>(null);
+  const focusResult = useRef(false);
   const [busy, setBusy] = useState(false);
   const [pendingConfirmation, setPendingConfirmation] = useState<PendingConfirmation>();
   const [retryOperation, setRetryOperation] = useState<Operation>();
@@ -134,6 +141,15 @@ function SharingOverview({ overview, refresh, visible }: {
   const [success, setSuccess] = useState<SharingMessageKey>();
   const [openHistory, setOpenHistory] = useState<string | null>(null);
   const [historyRevision, setHistoryRevision] = useState(0);
+
+  // A slow refresh unmounts the busy message that received focus as the dialog closed.
+  useEffect(() => {
+    if (!focusResult.current || busy || !visible) return;
+    focusResult.current = false;
+    if (document.activeElement === document.body || document.activeElement === feedback.current) {
+      focusFeedback(feedback.current);
+    }
+  }, [busy, visible, failure, success]);
 
   // A fast refresh can replace the list without a visible loading state.
   const confirmation = pendingConfirmation?.action.confirmation;
@@ -146,6 +162,7 @@ function SharingOverview({ overview, refresh, visible }: {
   async function execute(operation: Operation) {
     if (running.current) return;
     running.current = true;
+    focusResult.current = Boolean(operation.action.confirmation);
     setBusy(true);
     setPendingConfirmation(undefined);
     setRetryOperation(undefined);
@@ -317,19 +334,20 @@ function SharingOverview({ overview, refresh, visible }: {
           confirmLabel={t[CONFIRMATION_LABELS[confirmation.kind]]}
           destructive
           onConfirm={() => {
+            confirmationTrigger.current = null;
             // A click can arrive between the expiry instant and the next clock tick.
             if (confirmation.kind === 'decline' && invitationIsExpired(confirmation.invitation, Date.now())) {
               setPendingConfirmation(undefined);
               setFailure('itemChanged');
               return;
             }
-            confirmationTrigger.current = null;
             run(pendingConfirmation.action);
           }}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
             const trigger = confirmationTrigger.current;
-            (trigger?.isConnected ? trigger : feedback.current)?.focus({ preventScroll: true });
+            if (trigger?.isConnected) trigger.focus({ preventScroll: true });
+            else focusFeedback(feedback.current);
           }}
         />
       )}

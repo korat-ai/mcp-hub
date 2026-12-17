@@ -403,6 +403,12 @@ describe('Account → Team sharing', () => {
       act(() => vi.advanceTimersByTime(1_000));
       const expired = screen.getByText('Expired', { exact: true });
       expect(within(expired.closest('li')!).queryByRole('button')).not.toBeInTheDocument();
+      // Dialog restores focus on the next task, outside the fake clock interval.
+      await act(async () => { await new Promise<void>((resolve) => setTimeout(resolve, 0)); });
+      await waitFor(() => {
+        expect(document.activeElement).not.toBe(document.body);
+        expect(document.activeElement).toContainElement(screen.getByRole('alert'));
+      });
     } finally {
       vi.useRealTimers();
     }
@@ -451,6 +457,49 @@ describe('Account → Team sharing', () => {
     expect(await screen.findByText('Invitation declined.')).toBeVisible();
     await waitFor(() => expect(screen.queryByRole('button', { name: decline })).not.toBeInTheDocument());
     expect(requests).toEqual([replacement.id]);
+    expect(commands).toEqual([{ accountId: colleague, operationId: expect.stringMatching(uuid) }]);
+  });
+
+  it('focuses the decline result when a pending refresh finishes', async () => {
+    const user = userEvent.setup();
+    document.cookie = csrfCookie;
+    signedInAs(colleague);
+    const pending = invite(22);
+    const state = { ...overview(colleague), received: [pending] };
+    let releaseRefresh!: () => void;
+    const refreshGate = new Promise<void>((resolve) => { releaseRefresh = resolve; });
+    const commands: unknown[] = [];
+    server.use(
+      http.get(path, async () => {
+        if (!state.received.length) await refreshGate;
+        return HttpResponse.json(state);
+      }),
+      http.post(`${path}/invitations/${pending.id}/decline`, async ({ request }) => {
+        await recordCommand(request, commands);
+        state.received = [];
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+
+    renderRoute();
+    const decline = spaceAction('Decline', 'Space ID', spaceId);
+    await user.click(await screen.findByRole('button', { name: decline }));
+    const dialog = screen.getByRole('dialog', { name: `Decline the invitation to ${spaceName}?` });
+    try {
+      await user.click(within(dialog).getByRole('button', { name: 'Decline invitation' }));
+      expect(await screen.findByText('Loading team sharing…')).toBeVisible();
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    } finally {
+      releaseRefresh();
+    }
+
+    const status = await screen.findByText('Invitation declined.');
+    expect(status).toHaveRole('status');
+    await waitFor(() => {
+      expect(document.activeElement).not.toBe(document.body);
+      expect(document.activeElement).toContainElement(status);
+    });
+    expect(screen.queryByRole('button', { name: decline })).not.toBeInTheDocument();
     expect(commands).toEqual([{ accountId: colleague, operationId: expect.stringMatching(uuid) }]);
   });
 
