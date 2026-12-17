@@ -188,12 +188,13 @@ describe('Account → Team sharing', () => {
     expect(historyReads).toBe(0);
     await user.click(screen.getByRole('button', { name: 'Access removal history' }));
     expect(await screen.findByText('No removals recorded for this Space.')).toBeVisible();
-    const revoke = screen.getByRole('button', { name: `Revoke assignment Account ID: ${colleague} Space: ${spaceName}` });
+    const revokeName = `Revoke assignment Account ID: ${colleague} Space: ${spaceName} Space ID: ${spaceId}`;
+    const revoke = screen.getByRole('button', { name: revokeName });
     await user.click(revoke);
     await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }));
     await waitFor(() => expect(revoke).toHaveFocus());
     expect(commands).toHaveLength(2);
-    await user.click(screen.getByRole('button', { name: `Revoke assignment Account ID: ${colleague} Space: ${spaceName}` }));
+    await user.click(screen.getByRole('button', { name: revokeName }));
     await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Revoke assignment' }));
     expect(await screen.findByText('No invitations or assignments for this Space.')).toBeVisible();
     expect(await screen.findByRole('button', { name: /Anna/ })).toBeVisible();
@@ -306,7 +307,7 @@ describe('Account → Team sharing', () => {
     expect(screen.queryByRole('textbox', { name: 'Colleague’s account ID' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Turn off sharing' })).toBeDisabled();
     expect(screen.getByText('Accepted', { exact: true })).toBeVisible();
-    await user.click(screen.getByRole('button', { name: `Revoke assignment Account ID: ${colleague} Space: ${spaceName}` }));
+    await user.click(screen.getByRole('button', { name: `Revoke assignment Account ID: ${colleague} Space: ${spaceName} Space ID: ${spaceId}` }));
     await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Revoke assignment' }));
     await waitFor(() => expect(screen.getByRole('button', { name: 'Turn off sharing' })).toBeEnabled());
     expect(commands).toEqual([{ accountId: owner, operationId: expect.stringMatching(uuid) }]);
@@ -334,7 +335,7 @@ describe('Account → Team sharing', () => {
     );
 
     renderRoute();
-    await user.click(await screen.findByRole('button', { name: `Withdraw invitation Account ID: ${colleague} Space: ${spaceName}` }));
+    await user.click(await screen.findByRole('button', { name: `Withdraw invitation Account ID: ${colleague} Space: ${spaceName} Space ID: ${spaceId}` }));
     expect(screen.queryByText('Hidden pending profile')).toBeNull();
     const dialog = within(screen.getByRole('dialog'));
     expect(dialog.getByText(/if the colleague accepts before withdrawal completes/i)).toBeVisible();
@@ -346,11 +347,79 @@ describe('Account → Team sharing', () => {
   });
 
   it.each([
-    ['en', 'Revoke assignment', 'Profile name', 'Account ID', 'Space', 'Revoke this colleague’s assignment to Runbooks?'],
-    ['ru', 'Отозвать доступ', 'Имя в профиле', 'ID учётной записи', 'Пространство', 'Отозвать доступ коллеги к «Runbooks»?'],
-    ['es', 'Revocar acceso', 'Nombre del perfil', 'ID de la cuenta', 'Espacio', '¿Revocar el acceso de tu colega a «Runbooks»?'],
+    ['en', 'Revoke assignment', 'Cancel', 'Account ID', 'Space ID'],
+    ['ru', 'Отозвать доступ', 'Отмена', 'ID учётной записи', 'ID пространства'],
+    ['es', 'Revocar acceso', 'Cancelar', 'ID de la cuenta', 'ID del espacio'],
+  ] as const)('distinguishes two Spaces before removing the same colleague in %s', async (
+    locale, action, cancel, accountLabel, spaceIdLabel,
+  ) => {
+    act(() => setLanguage(locale));
+    const user = userEvent.setup();
+    document.cookie = csrfCookie;
+    signedInAs(owner);
+    const state = ownerOverview();
+    const secondSpaceId = 'cc000000-1111-4111-c111-111111111112';
+    state.ownedSpaces.push({ spaceId: secondSpaceId, name: spaceName, organizationId: organization.id, bindingId: newBindingId });
+    const first: SharingInvitationDto = { ...invite(12), status: 'accepted', expiresAt: null, recipientName: 'Anna' };
+    const second = { ...first, id: invite(13).id, spaceId: secondSpaceId };
+    state.sent.push(first, second);
+    const commands: unknown[] = [];
+    const revoked: string[] = [];
+    server.use(
+      http.get(path, () => HttpResponse.json(state)),
+      http.get(`${path}/removals/:bindingId`, () => HttpResponse.json({ items: [] })),
+      http.post(`${path}/invitations/:invitationId/revoke`, async ({ params, request }) => {
+        await recordCommand(request, commands);
+        const invitationId = String(params.invitationId);
+        revoked.push(invitationId);
+        state.sent = state.sent.filter((invitation) => invitation.id !== invitationId);
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+
+    renderRoute();
+    const accountIdentity = `${accountLabel}: ${colleague}`;
+    const spaceIdentity = (id: string) => `${spaceIdLabel}: ${id}`;
+    const revokeName = (id: string) => (name: string) => name.startsWith(action)
+      && name.includes('Anna') && name.includes(accountIdentity) && name.includes(spaceName)
+      && name.includes(spaceIdentity(id));
+
+    for (const [id, otherId] of [[spaceId, secondSpaceId], [secondSpaceId, spaceId]]) {
+      const trigger = await screen.findByRole('button', { name: revokeName(id) });
+      const card = within(trigger.closest<HTMLElement>('[data-slot="card"]')!);
+      expect(card.getByRole('heading', { name: spaceName })).toBeVisible();
+      expect(card.getByText(organization.name)).toBeVisible();
+      expect(card.getByText(id, { exact: true })).toBeVisible();
+      expect(card.getByText(colleague, { exact: true })).toBeVisible();
+      expect(card.queryByText(otherId, { exact: true })).toBeNull();
+
+      await user.click(trigger);
+      const dialog = screen.getByRole('dialog', { name: new RegExp(spaceName) });
+      expect(within(dialog).getByText(id, { exact: true })).toBeVisible();
+      expect(within(dialog).getByText(colleague, { exact: true })).toBeVisible();
+      expect(dialog).toHaveAccessibleDescription(expect.stringContaining(spaceIdentity(id)));
+      expect(dialog).toHaveAccessibleDescription(expect.stringContaining(accountIdentity));
+      expect(dialog).not.toHaveAccessibleDescription(expect.stringContaining(otherId));
+      await user.click(within(dialog).getByRole('button', { name: cancel }));
+      await waitFor(() => expect(trigger).toHaveFocus());
+      expect(revoked).toEqual([]);
+      expect(commands).toEqual([]);
+    }
+
+    await user.click(screen.getByRole('button', { name: revokeName(secondSpaceId) }));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: action }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: revokeName(secondSpaceId) })).toBeNull());
+    expect(screen.getByRole('button', { name: revokeName(spaceId) })).toBeEnabled();
+    expect(revoked).toEqual([second.id]);
+    expect(commands).toEqual([{ accountId: owner, operationId: expect.stringMatching(uuid) }]);
+  });
+
+  it.each([
+    ['en', 'Revoke assignment', 'Profile name', 'Account ID', 'Space', 'Space ID', 'Revoke this colleague’s assignment to Runbooks?'],
+    ['ru', 'Отозвать доступ', 'Имя в профиле', 'ID учётной записи', 'Пространство', 'ID пространства', 'Отозвать доступ коллеги к «Runbooks»?'],
+    ['es', 'Revocar acceso', 'Nombre del perfil', 'ID de la cuenta', 'Espacio', 'ID del espacio', '¿Revocar el acceso de tu colega a «Runbooks»?'],
   ] as const)('distinguishes namesakes in the list and confirms the selected assignment in %s', async (
-    locale, action, profileLabel, accountLabel, spaceLabel, title,
+    locale, action, profileLabel, accountLabel, spaceLabel, spaceIdLabel, title,
   ) => {
     act(() => setLanguage(locale));
     const user = userEvent.setup();
@@ -375,7 +444,8 @@ describe('Account → Team sharing', () => {
     );
 
     renderRoute();
-    const buttonName = (id: string) => `${action} ${profileLabel}: ${profile} ${accountLabel}: ${id} ${spaceLabel}: ${spaceName}`;
+    const buttonName = (id: string) =>
+      `${action} ${profileLabel}: ${profile} ${accountLabel}: ${id} ${spaceLabel}: ${spaceName} ${spaceIdLabel}: ${spaceId}`;
     await screen.findByRole('button', { name: buttonName(colleague) });
     const trigger = screen.getByRole('button', { name: buttonName(otherAccount) });
     act(() => trigger.focus());

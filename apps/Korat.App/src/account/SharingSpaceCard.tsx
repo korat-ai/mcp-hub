@@ -20,7 +20,7 @@ export interface SharingAction {
   onSuccess?: () => void;
   confirmation?:
     | { kind: 'decline' | 'disable'; name: string }
-    | { kind: 'revoke' | 'withdraw'; name: string; recipient: SharingRecipient };
+    | { kind: 'revoke' | 'withdraw'; name: string; spaceId: string; recipient: SharingRecipient };
 }
 
 type Organizations = OrganizationSharingDto['organizations'];
@@ -182,6 +182,7 @@ export function SharingSpaceCard({ space, accountId, organizations, invitations,
 }) {
   const t = useMessages(sharingMessages);
   const controlId = useId();
+  const spaceIdentityId = `${controlId}-space-id`;
   const organization = organizations.find(({ id }) => id === space.organizationId);
   const binding = space.organizationId && space.bindingId
     ? { organizationId: space.organizationId, bindingId: space.bindingId }
@@ -196,7 +197,10 @@ export function SharingSpaceCard({ space, accountId, organizations, invitations,
   return (
     <Card>
       <CardHeader>
-        <h5 className="wrap-anywhere font-semibold">{space.name}</h5>
+        <h5 className="wrap-anywhere font-semibold"><bdi>{space.name}</bdi></h5>
+        <p id={spaceIdentityId} className="wrap-anywhere text-xs text-muted-foreground">
+          {t.spaceId}: <bdi dir="ltr"><code>{space.spaceId}</code></bdi>
+        </p>
         <p className="break-words text-muted-foreground">
           {organization?.name ?? (space.organizationId ? t.organizationSharing : t.sharingOff)}
         </p>
@@ -234,12 +238,13 @@ export function SharingSpaceCard({ space, accountId, organizations, invitations,
                   <InvitationDetails invitation={invitation} now={now}
                     recipient={{ ...recipient, detailsId, spaceName: space.name }} />
                   {canManage && (
-                    <Button variant="outline" size="sm" disabled={disabled} aria-labelledby={`${actionId} ${detailsId}`}
+                    <Button variant="outline" size="sm" disabled={disabled}
+                      aria-labelledby={`${actionId} ${detailsId} ${spaceIdentityId}`}
                       onClick={(event) => onAction({
                         run: (identity) => api.organizationSharing.respond(invitation.id, 'revoke', identity),
                         success: accepted ? 'assignmentRevoked' : 'invitationRevoked',
                         onSuccess: historyKey ? () => onHistoryChange(historyKey) : undefined,
-                        confirmation: { kind: accepted ? 'revoke' : 'withdraw', name: space.name, recipient },
+                        confirmation: { kind: accepted ? 'revoke' : 'withdraw', name: space.name, spaceId: space.spaceId, recipient },
                       }, event.currentTarget)}>
                       <span id={actionId}>{accepted ? t.revokeAssignment : t.withdrawInvitation}</span>
                     </Button>

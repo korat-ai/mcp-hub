@@ -312,8 +312,10 @@ public sealed class OrganizationSharingWebTests
         Assert.Null(legacy.RecipientName);
     });
 
-    [Fact]
-    public Task TwoPendingInvitationsRemainIndependentAfterFirstOrganizationJoin() => WithFreshDatabaseAsync(async connection =>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task TwoPendingInvitationsRemainIndependentAfterFirstOrganizationJoin(bool sameName) => WithFreshDatabaseAsync(async connection =>
     {
         await using var app = await Host(connection);
         using var owner = await Login(app, "marina");
@@ -325,13 +327,14 @@ public sealed class OrganizationSharingWebTests
         await using (var db = factory.CreateDbContext())
         {
             var key = manager.AccountId.ToString("N");
-            db.Spaces.Add(new SpaceRecord { Id = "other", DisplayName = "Second", OwnerUserId = key });
+            db.Spaces.Add(new SpaceRecord { Id = "other", DisplayName = sameName ? first.Name : "Second", OwnerUserId = key });
             db.SpaceMembers.Add(new SpaceMemberRecord { UserId = key, SpaceId = "other", Role = SpaceMemberRole.Owner });
             await db.SaveChangesAsync();
         }
         Assert.Equal(NoContent, await Send(owner, Spaces("other") + "/enable",
             new { manager.AccountId, first.OrganizationId, operationId = Guid.NewGuid() }));
         var second = (await Overview(owner)).OwnedSpaces.Single(s => s.SpaceId == "other");
+        Assert.Equal(sameName, first.Name == second.Name);
         foreach (var space in new[] { first, second })
             Assert.Equal(NoContent, await Send(owner, Spaces(space.SpaceId) + "/invite",
                 Target(manager.AccountId, space, colleague.AccountId)));
@@ -343,12 +346,25 @@ public sealed class OrganizationSharingWebTests
         Assert.Equal(NoContent, await Send(guest, Invite(incoming[0].Id) + "/accept", Command(colleague.AccountId)));
         Assert.Equal(2, (await Overview(guest)).Received.Count);
         Assert.Equal(NoContent, await Send(guest, Invite(incoming[1].Id) + "/accept", Command(colleague.AccountId)));
-        var path = await store.ResolveAsync(actor, incoming[1].SpaceId);
+        var sent = (await Overview(owner)).Sent;
+        Assert.Equal(2, sent.Count);
+        // Cover both removal orders without relying on the order of the overview.
+        var removed = Assert.Single(sent, i => i.SpaceId == (sameName ? second : first).SpaceId);
+        var retained = Assert.Single(sent, i => i.SpaceId == (sameName ? first : second).SpaceId);
+        Assert.All(sent, i =>
+        {
+            Assert.Equal("accepted", i.Status);
+            Assert.Equal(colleague.AccountId, i.RecipientId);
+        });
+        Assert.Equal(sameName, removed.SpaceName == retained.SpaceName);
+        var path = await store.ResolveAsync(actor, retained.SpaceId);
         Assert.NotNull(path);
-        Assert.Equal(NoContent, await Send(owner, Invite(incoming[0].Id) + "/revoke", Command(manager.AccountId)));
-        Assert.Null(await store.ResolveAsync(actor, incoming[0].SpaceId));
-        Assert.Equal(path, await store.ResolveAsync(actor, incoming[1].SpaceId));
-        Assert.Equal(incoming[1].Id, Assert.Single((await Overview(guest)).Received).Id);
+        Assert.NotNull(await store.ResolveAsync(actor, removed.SpaceId));
+        Assert.Equal(NoContent, await Send(owner, Invite(removed.Id) + "/revoke", Command(manager.AccountId)));
+        Assert.Null(await store.ResolveAsync(actor, removed.SpaceId));
+        Assert.Equal(path, await store.ResolveAsync(actor, retained.SpaceId));
+        Assert.Equal(retained.Id, Assert.Single((await Overview(owner)).Sent).Id);
+        Assert.Equal(retained.Id, Assert.Single((await Overview(guest)).Received).Id);
     });
 
     [Fact]
