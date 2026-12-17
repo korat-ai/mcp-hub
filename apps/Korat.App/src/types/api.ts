@@ -498,12 +498,12 @@ export interface PatchedNodeDto {
 export interface OAuthConsentDto {
   id: string;
   clientId: string | null;
-  /** Resolved OpenIddict application display name. Falls back to clientId/shortId in the UI. */
+  /** Both the display name and clientId can be missing for a removed application. */
   clientDisplayName: string | null;
   spaceId: string;
-  /** Resolved Space display name. Falls back to spaceId/shortId in the UI. */
+  /** Resolved Space display name. Falls back to spaceId. */
   spaceName: string;
-  createdAt: string;
+  createdAt: string | null;
 }
 
 // ── /api/version ──────────────────────────────────────────────────────────────

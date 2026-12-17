@@ -59,14 +59,34 @@ exchange or runtime. The existing publication, employee assignment and app
 registration must also remain valid. Ordinary consent and request review can
 still be available outside the configured pilot scope.
 
-Before enabling the pilot, rehearse the transition with an existing owner
-connection and test renewal after enabling it on the isolated host. An older
-owner app may have omitted `redirect_uri` because it registered only one
-callback. Its existing code or refresh token can lack the callback evidence
-needed by the pilot issuer. If exchange or renewal is refused in that case,
-start a fresh connection and repeat owner consent from the app. Verify the
-new connection before admitting employees. Leave historical authorizations
-intact during the transition.
+## Check existing owner connections before admitting employees
+
+Repeat this check for each participating app and version on the isolated
+installation. Start with an existing owner connection. A brand new account
+cannot demonstrate how an older app will behave during the upgrade.
+
+1. In **Access → Connected apps**, match the app and Space to the owner's
+   connection. Check both identifiers when names coincide. The date belongs
+   to the saved consent. The same row and date can survive a new approval.
+   They cannot tell you whether the app can renew or use the connection.
+2. Before enabling the pilot, check whether the original client supplied
+   `redirect_uri`. Older clients with one registered callback could omit it.
+   If the client omitted it or its behavior is unknown, start a fresh
+   connection **from the app** on the upgraded build with the pilot off.
+   Use the same owner account and Space. Complete the usual consent screen
+   and confirm that the app retained the new connection. An ordinary renewal
+   with the pilot off is insufficient for this case. Leave prior consents
+   intact. Revocation can close the owner's other sessions for that app
+   in the same Space.
+3. With the pilot on, verify renewal in that app and repeat the owner's
+   read of the [synthetic fixture](../../sdks/conformance/runbooks-v1.json).
+   Record renewal and the matching read separately. If renewal is refused,
+   repeat consent from the app and recheck both outcomes. If either remains
+   unverified, hold the rollout for that app.
+
+Record only the build, app version, fixture labels, whether the callback
+was explicit, implicit or unknown, whether a new consent was requested,
+and the two outcomes. Do not collect browser links, session data or tokens.
 
 ## Verify both roles and the MCP result
 
