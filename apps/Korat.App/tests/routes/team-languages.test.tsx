@@ -18,6 +18,7 @@ const serviceId = 'synthetic-service';
 const sourceRevision = '443a68b4';
 const serviceName = 'Rollback {name} / 東京';
 const spaceName = 'Release / فريق';
+const spaceId = 'a7000000-1111-4111-a111-111111111116';
 const organizationName = 'Ops & Support';
 const sharingPath = '/api/organization-sharing';
 const servicesPath = `${sharingPath}/services`;
@@ -74,7 +75,7 @@ const localized = [
   {
     locale: 'ru', accountSections: 'Разделы учётной записи', sharing: 'Общий доступ',
     pendingInvite: 'Ожидает ответа', expires: 'Действует до', copyId: 'Скопировать ID учётной записи',
-    copied: 'ID учётной записи скопирован.', decline: 'Отклонить',
+    copied: 'ID учётной записи скопирован.', decline: 'Отклонить', spaceIdLabel: 'ID пространства',
     declineInvitation: 'Отклонить приглашение', declineTitle: `Отклонить приглашение в «${spaceName}»?`, cancel: 'Отмена',
     reviewer: 'Проверяющий', pendingReview: 'Ожидает проверки', approve: 'Одобрить',
     approveTitle: `Одобрить «${serviceName}»?`, approveDescription: /не предоставит доступ к инструментам/,
@@ -87,7 +88,7 @@ const localized = [
   {
     locale: 'es', accountSections: 'Secciones de la cuenta', sharing: 'Acceso del equipo',
     pendingInvite: 'Pendiente', expires: 'Vence el', copyId: 'Copiar ID de la cuenta',
-    copied: 'Se copió el ID de la cuenta.', decline: 'Rechazar',
+    copied: 'Se copió el ID de la cuenta.', decline: 'Rechazar', spaceIdLabel: 'ID del espacio',
     declineInvitation: 'Rechazar invitación', declineTitle: `¿Rechazar la invitación a «${spaceName}»?`, cancel: 'Cancelar',
     reviewer: 'Revisor', pendingReview: 'Pendiente de revisión', approve: 'Aprobar',
     approveTitle: `¿Aprobar «${serviceName}»?`, approveDescription: /ni autoriza el uso de las herramientas/,
@@ -269,7 +270,7 @@ describe('localized team sharing routes', () => {
     setLanguage('en');
     const expiresAt = '2099-03-29T19:42:21.000Z';
     const invite: SharingInvitationDto = {
-      id: 'synthetic-invite', spaceId: 'synthetic-space', spaceName,
+      id: 'synthetic-invite', spaceId, spaceName,
       organizationId: 'organization', organizationName, recipientId: recipient,
       status: 'pending', expiresAt,
     };
@@ -286,16 +287,23 @@ describe('localized team sharing routes', () => {
     await user.click(await screen.findByRole('button', { name: 'Copy account ID' }));
     expect(copy).toHaveBeenCalledExactlyOnceWith(recipient);
     expect(screen.getByText('Account ID copied.')).toBeVisible();
-    await user.click(screen.getByRole('button', { name: 'Decline' }));
-    expect(screen.getByRole('dialog', { name: `Decline the invitation to ${spaceName}?` })).toBeVisible();
+    await user.click(screen.getByRole('button', { name: `Decline ${spaceName} Space ID: ${spaceId}` }));
+    const englishDialog = screen.getByRole('dialog', { name: `Decline the invitation to ${spaceName}?` });
+    expect(englishDialog).toBeVisible();
+    expect(englishDialog).toHaveAccessibleDescription(expect.stringContaining(`Space ID: ${spaceId}`));
 
     act(() => setLanguage(labels.locale));
-    const changedDialog = within(screen.getByRole('dialog', { name: labels.declineTitle }));
-    expect(changedDialog.getByRole('button', { name: labels.cancel })).toBeVisible();
+    const changedDialog = screen.getByRole('dialog', { name: labels.declineTitle });
+    const localizedSpaceId = `${labels.spaceIdLabel}: ${spaceId}`;
+    const localizedDecline = `${labels.decline} ${spaceName} ${localizedSpaceId}`;
+    expect(changedDialog).toBe(englishDialog);
+    expect(changedDialog).toHaveAccessibleDescription(expect.stringContaining(localizedSpaceId));
+    expect(within(changedDialog).getByText(spaceId, { exact: true })).toBeVisible();
+    expect(within(changedDialog).getByRole('button', { name: labels.cancel })).toBeVisible();
     expect(commands).toHaveLength(0);
     await user.keyboard('{Escape}');
     expect(screen.queryByRole('dialog')).toBeNull();
-    expect(screen.getByRole('button', { name: labels.decline })).toHaveFocus();
+    expect(screen.getByRole('button', { name: localizedDecline })).toHaveFocus();
     expect(screen.getByRole('button', { name: labels.copyId })).toBeVisible();
     expect(screen.getByText(labels.copied)).toBeVisible();
     expect(screen.getByText(labels.pendingInvite)).toBeVisible();
@@ -308,7 +316,7 @@ describe('localized team sharing routes', () => {
     expect(router.state.location.pathname).toBe('/account/sharing');
     expect(router.state.location.searchStr).toBe('?context=team');
 
-    await user.click(screen.getByRole('button', { name: labels.decline }));
+    await user.click(screen.getByRole('button', { name: localizedDecline }));
     const dialog = within(screen.getByRole('dialog', { name: labels.declineTitle }));
     await user.click(dialog.getByRole('button', { name: labels.declineInvitation }));
     expect(await screen.findByRole('link', { name: labels.continueSso })).toHaveAttribute('href', '/signin/korat?returnUrl=%2Fapp%2Faccount%2Fsharing');
@@ -447,12 +455,12 @@ describe('localized team sharing routes', () => {
   it.each(['account', 'invitations'])('hides an invitation and its open confirmation when the %s check is paused', async (source) => {
     setLanguage('en');
     const invite: SharingInvitationDto = {
-      id: 'invitation', spaceId: 'space', spaceName, organizationId: 'organization', organizationName,
+      id: 'invitation', spaceId, spaceName, organizationId: 'organization', organizationName,
       recipientId: recipient, status: 'pending', expiresAt: '2099-03-29T19:42:21.000Z',
     };
     server.use(http.get(sharingPath, () => HttpResponse.json(sharing(recipient, { received: [invite] }))));
     const { client, user } = renderTeam(() => recipient, '/app/account/sharing');
-    await user.click(await screen.findByRole('button', { name: 'Decline' }));
+    await user.click(await screen.findByRole('button', { name: `Decline ${spaceName} Space ID: ${spaceId}` }));
     expect(screen.getByRole('dialog')).toBeVisible();
     const accountKey = queryKeys.auth.me();
     const sharingKey = ['organization-sharing', recipient] as const;
@@ -463,9 +471,10 @@ describe('localized team sharing routes', () => {
       await pauseRefresh(client, pausedKey);
       act(() => setLanguage('es'));
       expect(screen.queryByText(spaceName)).not.toBeInTheDocument();
+      expect(screen.queryByText(spaceId)).not.toBeInTheDocument();
       expect(screen.queryByText(recipient)).not.toBeInTheDocument();
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-      expect(screen.queryByRole('button', { name: 'Rechazar' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /^(Aceptar invitación|Rechazar)\b/ })).not.toBeInTheDocument();
       if (source === 'account') expect(screen.queryByText('Synthetic Account')).not.toBeInTheDocument();
       await user.click(screen.getByRole('button', { name: 'Reintentar' }));
       expect(client.getQueryState(pausedKey)?.fetchStatus).toBe('paused');
@@ -474,7 +483,7 @@ describe('localized team sharing routes', () => {
       act(() => onlineManager.setOnline(true));
     }
 
-    expect(await screen.findByRole('button', { name: 'Rechazar' })).toBeVisible();
+    expect(await screen.findByRole('button', { name: `Rechazar ${spaceName} ID del espacio: ${spaceId}` })).toBeVisible();
     expect(client.getQueryState(pausedKey)?.dataUpdateCount).toBeGreaterThan(previousRead ?? 0);
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
@@ -516,7 +525,7 @@ describe('localized team sharing routes', () => {
   it('preserves a completed invitation action through a paused result refresh', async () => {
     setLanguage('es');
     const invite: SharingInvitationDto = {
-      id: 'invitation', spaceId: 'space', spaceName, organizationId: 'organization', organizationName,
+      id: 'invitation', spaceId, spaceName, organizationId: 'organization', organizationName,
       recipientId: recipient, status: 'pending', expiresAt: '2099-03-29T19:42:21.000Z',
     };
     let finishAction!: () => void;
@@ -533,7 +542,7 @@ describe('localized team sharing routes', () => {
       }),
     );
     const { client, user } = renderTeam(() => recipient, '/app/account/sharing');
-    const accept = await screen.findByRole('button', { name: 'Aceptar invitación' });
+    const accept = await screen.findByRole('button', { name: `Aceptar invitación ${spaceName} ID del espacio: ${spaceId}` });
     await user.click(accept);
     expect(accept).toBeDisabled();
     try {
@@ -543,6 +552,7 @@ describe('localized team sharing routes', () => {
       await waitFor(() => expect(client.getQueryState(['organization-sharing', recipient])?.fetchStatus).toBe('paused'));
       const retry = await screen.findByRole('button', { name: 'Reintentar' });
       expect(screen.queryByText(spaceName)).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /^(Aceptar invitación|Rechazar)\b/ })).not.toBeInTheDocument();
       await user.click(retry);
     } finally {
       finishAction();
@@ -550,7 +560,7 @@ describe('localized team sharing routes', () => {
     }
 
     expect(await screen.findByText('Invitación aceptada.')).toBeVisible();
-    expect(screen.queryByRole('button', { name: 'Aceptar invitación' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Aceptar invitación\b/ })).not.toBeInTheDocument();
     expect(commands).toEqual([{ accountId: recipient, operationId: expect.stringMatching(uuid) }]);
   });
 
