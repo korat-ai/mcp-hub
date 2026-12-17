@@ -59,41 +59,38 @@ exchange or runtime. The existing publication, employee assignment and app
 registration must also remain valid. Ordinary consent and request review can
 still be available outside the configured pilot scope.
 
-## Check existing owner connections before admitting employees
+## Check owner access on the pilot build
 
-Repeat this check for each participating app and version on the isolated
-installation. Start with an existing owner connection. A brand new account
-cannot demonstrate how an older app will behave during the upgrade.
+For stage 7, the owner may connect the app again after an upgrade or a
+rollback. The pilot can start with a new connection. Renewal of a connection
+from a previous release is outside this acceptance check.
 
-1. In **Access → Connected apps**, match the app and Space to the owner's
-   connection. Check both identifiers when names coincide. The date belongs
-   to the saved consent. The same row and date can survive a new approval.
-   They cannot tell you whether the app can renew or use the connection.
-   When prompted by the app, compare the full client ID and Space ID on
-   the confirmation page with this entry. A fixed address can use a slug
-   that differs from the Space ID. If the page shows an employee offer
-   alongside the owner's Spaces, use the separate owner section for
-   the owner's connection. Cancel if either ID differs or is unavailable.
-   In a long list, scroll within the Space choices or use the arrow keys
-   to change the selection. Tab moves from that group to the decision.
-2. Before enabling the pilot, check whether the original client supplied
-   `redirect_uri`. Older clients with one registered callback could omit it.
-   If the client omitted it or its behavior is unknown, start a fresh
-   connection **from the app** on the upgraded build with the pilot off.
-   Use the same owner account and Space. Complete the usual consent screen
-   and confirm that the app retained the new connection. An ordinary renewal
-   with the pilot off is insufficient for this case. Leave prior consents
-   intact. Revocation can close the owner's other sessions for that app
-   in the same Space.
-3. With the pilot on, verify renewal in that app and repeat the owner's
-   read of the [synthetic fixture](../../sdks/conformance/runbooks-v1.json).
-   Record renewal and the matching read separately. If renewal is refused,
-   repeat consent from the app and recheck both outcomes. If either remains
-   unverified, hold the rollout for that app.
+1. Start the connection from the registered app. Sign in as the Space owner.
+   Match the full client ID and Space ID to the intended app and Space.
+   A fixed address can use a slug that differs from the Space ID. If the page
+   also shows an employee offer, use the separate owner section. In a long
+   list, use the arrow keys to choose a Space, then Tab to the decision.
+   Check the selected ID beside the buttons. Cancel if either ID is missing
+   or differs from the expected value.
+2. Complete the usual consent flow. Establish the owner's independent access
+   to the reviewed service and read the
+   [synthetic fixture](../../sdks/conformance/runbooks-v1.json).
+   Compare the result with the fixture and keep this connection for the
+   selective removal check below.
+3. During the removal exercise below, repeat the owner's read on the same
+   build without signing in again. On the two-server setup, also confirm
+   that the other authorized employee can still read.
 
-Record only the build, app version, fixture labels, whether the callback
-was explicit, implicit or unknown, whether a new consent was requested,
-and the two outcomes. Do not collect browser links, session data or tokens.
+If the app prompts for consent after an upgrade, start from the app and
+choose the intended account and Space again. Older clients with one
+registered callback could omit `redirect_uri`. A new connection is also
+appropriate when that behavior is unknown. Reconnecting does not require
+revoking consent. Revocation can close other sessions for this app and Space.
+
+**Access → Connected apps** shows the date of the saved consent. The same
+row and date can survive a new approval. Verify use with a read. Record only
+the build, app version, fixture labels and outcome. Omit links, session data
+and tokens.
 
 ## Verify both roles and the MCP result
 
@@ -255,7 +252,8 @@ immediately, block pilot client traffic while the compatible workers finish
 cleanup. Turning the pilot off closes admission and issuance. The stored
 requests and decisions need separate withdrawal and retention.
 
-Before reverting any writer, verify recorded cleanup and owner continuity.
+Before reverting any writer, verify recorded cleanup and the independent
+owner read on the running build.
 Preserve approvals, grants, revocations and HTTP execution history. Keep
 the compatible schema and repair forward when the downgrade requires empty
 history. Follow the [HTTP history rollback constraints](reviewed-services.md#http-worker-stop-records)
