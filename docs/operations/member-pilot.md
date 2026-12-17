@@ -69,6 +69,11 @@ cannot demonstrate how an older app will behave during the upgrade.
    connection. Check both identifiers when names coincide. The date belongs
    to the saved consent. The same row and date can survive a new approval.
    They cannot tell you whether the app can renew or use the connection.
+   When prompted by the app, compare the full client ID and Space ID on
+   the confirmation page with this entry. A fixed address can use a slug
+   that differs from the Space ID. If the page shows an employee offer
+   alongside the owner's Spaces, use the separate owner section for
+   the owner's connection. Cancel if either ID differs or is unavailable.
 2. Before enabling the pilot, check whether the original client supplied
    `redirect_uri`. Older clients with one registered callback could omit it.
    If the client omitted it or its behavior is unknown, start a fresh
@@ -132,6 +137,13 @@ and the two outcomes. Do not collect browser links, session data or tokens.
    Keep pending cleanup visible.
 
 ### If the owner still sees a pending removal
+
+In **Account → Sharing**, check the removal history before turning off
+sharing. Disabling it makes that history unavailable here. A new sharing
+binding starts a new history. If the account needs a fresh work sign-in,
+use the link on the history screen, then reopen the record for the same
+Space. For a temporary read error, refresh the history. Neither action
+requires a second removal.
 
 Check the original removal in the owner's history. A server write that was
 already approved can finish after access closes. If the database briefly

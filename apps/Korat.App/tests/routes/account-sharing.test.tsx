@@ -16,6 +16,7 @@ const colleague = 'bb000000-1111-4111-b111-111111111111';
 const organization = { id: 'ab000000-1111-4111-a111-111111111111', name: 'Release team' };
 const spaceId = 'cc000000-1111-4111-c111-111111111111';
 const bindingId = 'dd000000-1111-4111-d111-111111111111';
+const newBindingId = 'dd000000-1111-4111-d111-111111111112';
 const spaceName = 'Runbooks';
 const path = '/api/organization-sharing';
 const removals = `${path}/removals/${bindingId}`;
@@ -124,6 +125,7 @@ describe('Account → Team sharing', () => {
     const commands: unknown[] = [];
     const invited = invite(1);
     let historyReads = 0;
+    let enables = 0;
 
     server.use(
       http.get(path, ({ request }) => {
@@ -134,11 +136,12 @@ describe('Account → Team sharing', () => {
         historyReads++;
         return HttpResponse.json({ items: state.sent.length ? [] : [summary] });
       }),
+      http.get(`${path}/removals/${newBindingId}`, () => HttpResponse.json({ items: [] })),
       http.post(`${path}/spaces/${spaceId}/enable`, async ({ request }) => {
         await recordCommand(request, commands);
         if (!state.organizations.length) state.organizations.push(organization);
         space.organizationId = organization.id;
-        space.bindingId = bindingId;
+        space.bindingId = enables++ === 0 ? bindingId : newBindingId;
         return new HttpResponse(null, { status: 204 });
       }),
       http.post(`${path}/spaces/${spaceId}/invite`, async ({ request }) => {
@@ -195,12 +198,25 @@ describe('Account → Team sharing', () => {
     expect(await screen.findByText('No invitations or assignments for this Space.')).toBeVisible();
     expect(await screen.findByRole('button', { name: /Anna/ })).toBeVisible();
     expect(historyReads).toBeGreaterThanOrEqual(2);
+    const readsBeforeConfirmation = historyReads;
     await user.click(screen.getByRole('button', { name: 'Turn off sharing' }));
-    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Turn off sharing' }));
+    const disableDialog = screen.getByRole('dialog', { name: 'Turn off sharing for Runbooks?' });
+    expect(disableDialog).toHaveAccessibleDescription(/lose access to.*removal history.*turning sharing back on.*won’t restore.*check it.*before turning off sharing/i);
+    act(() => setLanguage('ru'));
+    expect(disableDialog).toHaveAccessibleDescription(/история отключений.*станет недоступна.*прежние записи не вернутся.*сверьте его в истории до отключения/i);
+    act(() => setLanguage('es'));
+    expect(disableDialog).toHaveAccessibleDescription(/perderás acceso al historial.*no se recuperarán.*consúltalo en el historial antes de desactivar/i);
+    act(() => setLanguage('en'));
+    expect(historyReads).toBe(readsBeforeConfirmation);
+    await user.click(within(disableDialog).getByRole('button', { name: 'Turn off sharing' }));
     expect(await screen.findByText('Sharing is off.')).toBeVisible();
     await user.selectOptions(screen.getByRole('combobox', { name: 'Organization' }), organization.id);
     await user.click(screen.getByRole('button', { name: 'Enable sharing' }));
     expect(await screen.findByText(organization.name)).toBeVisible();
+    await user.click(await screen.findByRole('button', { name: 'Access removal history' }));
+    expect(await screen.findByText('No removals recorded for this Space.')).toBeVisible();
+    expect(screen.queryByText('Anna')).toBeNull();
+    expect(historyReads).toBe(readsBeforeConfirmation);
     expect(commands).toEqual([
       { accountId: owner, operationId: expect.stringMatching(uuid), organizationName: organization.name },
       { accountId: owner, operationId: expect.stringMatching(uuid), organizationId: organization.id, bindingId, recipientId: colleague },
@@ -481,6 +497,62 @@ describe('Account → Team sharing', () => {
 });
 
 describe('Access removal history', () => {
+  it.each([401, 403].flatMap(status => [
+    [status, 'list', false],
+    [status, 'details', false],
+    [status, 'list', true],
+    [status, 'details', true],
+  ] as const))('offers sign-in for %i from %s, after refresh: %s', async (status, failedRead, afterRefresh) => {
+    const user = userEvent.setup();
+    signedInAs(owner);
+    let allowed = afterRefresh;
+    const deny = () => new HttpResponse(null, { status });
+    server.use(
+      http.get(path, () => HttpResponse.json(ownerOverview())),
+      http.get(removals, () => !allowed && failedRead === 'list' ? deny() : HttpResponse.json({ items: [summary] })),
+      http.get(`${removals}/${assignmentId}`, () => !allowed && failedRead === 'details'
+        ? deny() : HttpResponse.json({ summary, items: [completedEntry] })),
+    );
+    renderRoute();
+    await user.click(await screen.findByRole('button', { name: 'Access removal history' }));
+    if (afterRefresh || failedRead === 'details') {
+      await user.click(await screen.findByRole('button', { name: /Anna/ }));
+    }
+    if (afterRefresh) {
+      expect(await screen.findByText('Metrics directory')).toBeVisible();
+      allowed = false;
+      await user.click(screen.getByRole('button', { name: /^Refresh$/ }));
+    }
+
+    expect(await screen.findByRole('link', { name: 'Continue with SSO' })).toHaveAttribute(
+      'href', '/signin/korat?returnUrl=%2Fapp%2Faccount%2Fsharing',
+    );
+    expect(screen.getByText(/work account again.*removal history/i)).toBeVisible();
+    expect(screen.queryByText('Anna')).toBeNull();
+    expect(screen.queryByText('Metrics directory')).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Refresh$/ })).toBeNull();
+
+    act(() => setLanguage('ru'));
+    expect(screen.getByText(/войдите заново.*рабочую учётную запись.*историю отключений/i)).toBeVisible();
+    act(() => setLanguage('es'));
+    expect(screen.getByText(/vuelve a iniciar sesión.*cuenta de trabajo.*historial de revocaciones/i)).toBeVisible();
+  });
+
+  it('retries a temporarily unavailable history list and displays a fresh empty list', async () => {
+    const user = userEvent.setup();
+    signedInAs(owner);
+    const list = vi.fn()
+      .mockReturnValueOnce(new HttpResponse(null, { status: 503 }))
+      .mockImplementation(() => HttpResponse.json({ items: [] }));
+    server.use(http.get(path, () => HttpResponse.json(ownerOverview())), http.get(removals, list));
+    renderRoute();
+    await user.click(await screen.findByRole('button', { name: 'Access removal history' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load removal history');
+    await user.click(screen.getByRole('button', { name: /^Refresh$/ }));
+    expect(await screen.findByText('No removals recorded for this Space.')).toBeVisible();
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+
   it.each([
     ['en', 'Access removal history', 'Refresh', 'Final result pending', 'No check result yet',
       'Checking earlier requests', 'Waiting for confirmation that the request has finished.', 'Last checked'],
@@ -768,14 +840,13 @@ describe('Access removal history', () => {
     expect(row).toHaveTextContent('Status unavailable');
 
     await user.click(row);
-    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load removal history');
+    expect(await screen.findByRole('link', { name: 'Continue with SSO' })).toBeVisible();
     expect(screen.queryByText('Anna')).toBeNull();
     expect(screen.queryByText('Metrics directory')).toBeNull();
     expect(screen.queryByText('old protected value')).toBeNull();
     expect(screen.queryByText('Disconnection complete')).toBeNull();
-    await user.click(screen.getByRole('button', { name: 'Refresh' }));
-    await waitFor(() => expect(listRead).toBe(2));
-    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load removal history');
+    expect(screen.queryByRole('button', { name: 'Refresh' })).toBeNull();
+    expect(listRead).toBe(1);
     expect(screen.queryByText('No removals recorded for this Space.')).toBeNull();
   });
 
@@ -807,7 +878,7 @@ describe('Access removal history', () => {
       await user.click(screen.getByRole('button', { name: 'Next page' }));
       await waitFor(() => expect(pageStarted).toBe(true));
       await user.click(screen.getByRole('button', { name: 'Refresh' }));
-      expect(await screen.findByRole('alert')).toHaveTextContent('Could not load removal history');
+      expect(await screen.findByRole('link', { name: 'Continue with SSO' })).toBeVisible();
       expect(screen.queryByText('Anna')).toBeNull();
       expect(screen.queryByText('Metrics directory')).toBeNull();
     } finally {

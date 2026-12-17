@@ -1,6 +1,7 @@
 import { useMessages, useLocale, formatMessage } from '@/i18n';
 import { accessMessages } from '@/i18n/access';
 import { useState } from 'react';
+import type { ComponentProps } from 'react';
 import { createFileRoute } from '@tanstack/react-router';
 import { Ban, Shield } from 'lucide-react';
 import { ServiceRequestsSection } from '@/account/ServiceRequestsSection';
@@ -22,6 +23,7 @@ import { useRevokeGrant } from '@/hooks/useRevokeGrant';
 import { formatTimestamp, relativeFromNow } from '@/lib/time';
 import { getIdValue } from '@/lib/api';
 import { shortId } from '@/lib/format';
+import { cn } from '@/lib/utils';
 import type { GrantDto, GrantStatus } from '@/types/api';
 
 function canRevoke(status: GrantStatus): boolean {
@@ -59,6 +61,15 @@ function GrantsPage() {
   );
 }
 
+function GrantCell({ label, className, children, ...props }: ComponentProps<typeof TableCell> & { label: string }) {
+  return (
+    <TableCell {...props} role="cell" className={cn('max-md:min-w-0 max-md:wrap-anywhere max-md:p-0 max-md:whitespace-normal', className)}>
+      <span aria-hidden="true" className="mb-0.5 block font-sans text-xs text-muted-foreground md:hidden">{label}</span>
+      {children}
+    </TableCell>
+  );
+}
+
 function GrantsTable({ grants }: { grants: ReturnType<typeof useGrants> }) {
   const t = useMessages(accessMessages);
   const locale = useLocale();
@@ -85,7 +96,7 @@ function GrantsTable({ grants }: { grants: ReturnType<typeof useGrants> }) {
 
   if (grants.data.length === 0) {
     return (
-      <EmptyState icon={Shield} title={t.noGrants} hint={t.noGrantsHint} />
+      <EmptyState icon={Shield} title={t.noPersonalGrants} hint={t.noPersonalGrantsHint} />
     );
   }
 
@@ -112,13 +123,15 @@ function GrantsTable({ grants }: { grants: ReturnType<typeof useGrants> }) {
     <>
       <div className="mb-3 flex items-center justify-between gap-2">
         {(server || agent) ? (
-          <ActiveFilterChip
-            label={chipLabel}
-            dimension={server ? t.server : t.consumer}
-            onClear={() =>
-              navigate({ search: () => ({ server: undefined, agent: undefined }) })
-            }
-          />
+          <div className="min-w-0 max-md:[&_[data-slot=badge]]:h-auto max-md:[&_[data-slot=badge]]:max-w-full max-md:[&_[data-slot=badge]]:flex-wrap max-md:[&_[data-slot=badge]]:wrap-anywhere max-md:[&_[data-slot=badge]]:whitespace-normal">
+            <ActiveFilterChip
+              label={chipLabel}
+              dimension={server ? t.server : t.consumer}
+              onClear={() =>
+                navigate({ search: () => ({ server: undefined, agent: undefined }) })
+              }
+            />
+          </div>
         ) : (
           <span />
         )}
@@ -128,63 +141,68 @@ function GrantsTable({ grants }: { grants: ReturnType<typeof useGrants> }) {
       </div>
 
       {rows.length === 0 ? (
-        <EmptyState
-          icon={Shield}
-          title={t.noGrantResults}
-          hint={
-            server
-              ? formatMessage(t.noServerGrant, { name: chipLabel })
-              : agent
-                ? formatMessage(t.noAgentGrant, { name: chipLabel })
-                : t.clearGrants
-          }
-        />
+        <div className="min-w-0 wrap-anywhere">
+          <EmptyState
+            icon={Shield}
+            title={t.noGrantResults}
+            hint={
+              server
+                ? formatMessage(t.noServerGrant, { name: chipLabel })
+                : agent
+                  ? formatMessage(t.noAgentGrant, { name: chipLabel })
+                  : t.clearGrants
+            }
+          />
+        </div>
       ) : (
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead className="eyebrow">{t.consumer}</TableHead>
-              <TableHead className="eyebrow">{t.server}</TableHead>
-              <TableHead className="eyebrow">{t.status}</TableHead>
-              <TableHead className="eyebrow text-right">{t.granted}</TableHead>
-              <TableHead className="eyebrow text-right"> </TableHead>
+        // Keep the table's roles and column headers when CSS stacks rows as cards.
+        <Table role="table" className="max-md:block">
+          <TableHeader role="rowgroup" className="max-md:sr-only">
+            <TableRow role="row">
+              <TableHead role="columnheader" className="eyebrow">{t.consumer}</TableHead>
+              <TableHead role="columnheader" className="eyebrow">{t.server}</TableHead>
+              <TableHead role="columnheader" className="eyebrow">{t.status}</TableHead>
+              <TableHead role="columnheader" className="eyebrow text-right">{t.granted}</TableHead>
+              <TableHead role="columnheader" className="eyebrow text-right"> </TableHead>
             </TableRow>
           </TableHeader>
-          <TableBody>
+          <TableBody role="rowgroup" className="max-md:grid max-md:gap-3">
             {rows.map((g) => {
               const grantId = getIdValue(g.id);
               const agentId = getIdValue(g.consumerId);
               const serverId = getIdValue(g.mcpServerId);
               return (
-                <TableRow key={grantId}>
-                  <TableCell>
+                <TableRow key={grantId} role="row"
+                  className="max-md:grid max-md:min-w-0 max-md:gap-3 max-md:rounded-xl max-md:border-0 max-md:bg-card max-md:p-3 max-md:ring-1 max-md:ring-inset max-md:ring-border">
+                  <GrantCell label={t.consumer}>
                     <EntityLink
                       name={g.agentName}
                       rawId={agentId}
                       to={g.agentName ? '/grants' : undefined}
                       search={g.agentName ? { agent: agentId } : undefined}
                     />
-                  </TableCell>
-                  <TableCell>
+                  </GrantCell>
+                  <GrantCell label={t.server}>
                     <EntityLink
                       name={g.serverName}
                       rawId={serverId}
                       to={g.serverName ? '/servers/$serverId' : undefined}
                       params={g.serverName ? { serverId } : undefined}
                     />
-                  </TableCell>
-                  <TableCell><GrantStatusBadge status={g.status} /></TableCell>
-                  <TableCell
-                    className="text-right font-mono text-muted-foreground"
+                  </GrantCell>
+                  <GrantCell label={t.status}><GrantStatusBadge status={g.status} /></GrantCell>
+                  <GrantCell label={t.granted}
+                    className="font-mono text-muted-foreground md:text-right"
                     title={formatTimestamp(g.approvedAt)}
                   >
                     {relativeFromNow(g.approvedAt)}
-                  </TableCell>
-                  <TableCell className="text-right">
+                  </GrantCell>
+                  <TableCell role="cell" className={canRevoke(g.status) ? 'text-right max-md:p-0' : 'text-right max-md:sr-only'}>
                     {canRevoke(g.status) ? (
                       <Button
                         variant="destructive"
                         size="xs"
+                        className="max-md:h-auto max-md:min-h-11 max-md:w-full max-md:whitespace-normal"
                         disabled={revoke.isPending && revoke.variables?.grantId === grantId}
                         onClick={() => setTarget(g)}
                       >

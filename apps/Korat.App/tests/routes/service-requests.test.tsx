@@ -53,7 +53,7 @@ function request(overrides: Partial<ServiceRequestDto> = {}): ServiceRequestDto 
 
 type Call = { id: string; action: string; body: unknown; csrf: string | null };
 
-function renderRequests(role: 'sent' | 'received', entries = [request()]) {
+function renderRequests(role: 'sent' | 'received', entries = [request()], retryAccount = false) {
   let accountId = role === 'sent' ? employee : owner;
   const response: ServiceRequestsDto = {
     accountId, sent: role === 'sent' ? entries : [], received: role === 'received' ? entries : [],
@@ -83,7 +83,7 @@ function renderRequests(role: 'sent' | 'received', entries = [request()]) {
       return decision(id, action);
     }),
   );
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: retryAccount ? 1 : false, retryDelay: 0 } } });
   const history = createMemoryHistory({ initialEntries: [role === 'sent' ? '/app/catalog' : '/app/grants'] });
   const router = createRouter({ routeTree, history, basepath: '/app' });
   const user = userEvent.setup();
@@ -93,7 +93,7 @@ function renderRequests(role: 'sent' | 'received', entries = [request()]) {
       <ThemeProvider><RouterProvider router={router} /></ThemeProvider>
     </QueryClientProvider>,
   );
-  return { user, response, calls, reads, decision, changeAccount: (id: string) => { accountId = id; } };
+  return { user, response, calls, reads, decision, router, changeAccount: (id: string) => { accountId = id; } };
 }
 
 async function summary(heading: string, id: string) {
@@ -119,6 +119,88 @@ afterEach(() => {
 });
 
 describe('employee and owner service requests', () => {
+  it('scopes empty personal grants next to a confirmed employee request and links to sharing', async () => {
+    const row = request({ status: 'approved', confirmation: 'confirmed' });
+    const fixture = renderRequests('received', [row]);
+    server.use(
+      http.get('/api/grants', () => HttpResponse.json([])),
+      http.get('/api/organization-sharing', () => HttpResponse.json({
+        accountId: owner, organizations: [], ownedSpaces: [], sent: [], received: [],
+      })),
+    );
+
+    expect(await screen.findByText(confirmationRecorded)).toBeVisible();
+    expect(await screen.findByText('No personal permissions yet')).toBeVisible();
+    expect(screen.queryByText('No permissions yet')).not.toBeInTheDocument();
+    for (const [language, personal, hint, link] of [
+      ['en', 'No personal permissions yet', /personal Space.*approve a request/,
+        'Manage employee access in Team sharing'],
+      ['ru', 'Личных разрешений пока нет', /личного Пространства.*одобрите заявку/,
+        'Управлять доступом сотрудника в разделе «Общий доступ»'],
+      ['es', 'Aún no hay permisos personales', /Espacio personal.*apruebes una solicitud/,
+        'Administrar el acceso del empleado en Acceso del equipo'],
+    ] as const) {
+      act(() => setLanguage(language));
+      expect(screen.getByText(personal)).toBeVisible();
+      expect(screen.getByText(hint)).toBeVisible();
+      expect(screen.getByRole('link', { name: link })).toHaveAttribute('href', '/app/account/sharing');
+    }
+    act(() => setLanguage('en'));
+    await fixture.user.click(screen.getByRole('link', { name: 'Manage employee access in Team sharing' }));
+    expect(fixture.router.history.location.pathname).toBe('/app/account/sharing');
+    expect(await screen.findByRole('heading', { name: 'Team sharing' })).toBeVisible();
+  });
+
+  it.each([403, 404])('preserves the personal permissions empty state without organizational access (%i)', async (status) => {
+    const fixture = renderRequests('received', []);
+    fixture.reads.mockReturnValue(new HttpResponse(null, { status }));
+    server.use(http.get('/api/grants', () => HttpResponse.json([])));
+    expect(await screen.findByText('No personal permissions yet')).toBeVisible();
+    await waitFor(() => expect(fixture.reads).toHaveBeenCalledOnce());
+    if (status === 403) {
+      expect(await screen.findByRole('link', { name: 'Continue with work sign-in' })).toBeVisible();
+    } else {
+      expect(screen.queryByRole('region', { name: receivedHeading })).not.toBeInTheDocument();
+    }
+    expect(screen.queryByRole('link', { name: 'Manage employee access in Team sharing' })).not.toBeInTheDocument();
+  });
+
+  it('lets the owner retry the initial account read without losing the personal grants', async () => {
+    const row = request();
+    const fixture = renderRequests('received', [row], true);
+    const account = vi.fn()
+      .mockReturnValueOnce(new HttpResponse(null, { status: 503 }))
+      .mockReturnValueOnce(new HttpResponse(null, { status: 503 }))
+      .mockImplementation(() => HttpResponse.json({
+        userId: owner, primaryEmail: 'fixture@example.test', displayName: null,
+        providers: [], pendingEmailChange: null,
+      }));
+    const grants = vi.fn(() => HttpResponse.json([{
+      id: 'personal-grant', consumerId: 'personal-app', mcpServerId: 'personal-server',
+      agentName: 'Personal App', serverName: 'Personal Server',
+      status: 'Active', approvedAt: '2026-07-14T13:12:13Z', revokedAt: null,
+    }]));
+    server.use(http.get('/api/auth/me', account), http.get('/api/grants', grants));
+
+    const personal = await screen.findByRole('link', { name: 'Personal App' });
+    await waitFor(() => expect(account).toHaveBeenCalledTimes(2));
+    const note = await screen.findByText('Could not check your account for service requests.');
+    expect(note).toHaveRole('alert');
+    expect(screen.queryByText(row.name)).not.toBeInTheDocument();
+    expect(fixture.reads).not.toHaveBeenCalled();
+
+    act(() => setLanguage('ru'));
+    expect(screen.getByRole('button', { name: 'Повторить проверку учётной записи' })).toBeVisible();
+    act(() => setLanguage('es'));
+    expect(screen.getByRole('button', { name: 'Volver a verificar la cuenta' })).toBeVisible();
+    act(() => setLanguage('en'));
+    await fixture.user.click(screen.getByRole('button', { name: 'Retry account check' }));
+    expect(await summary(receivedHeading, row.id)).toHaveTextContent(row.name);
+    expect(screen.getByRole('link', { name: 'Personal App' })).toBe(personal);
+    expect(account).toHaveBeenCalledTimes(3);
+    expect(grants).toHaveBeenCalledOnce();
+  });
+
   it.each(['pending', 'approved'] as const)('withdraws a %s employee request even when ordinary catalog is denied', async (status) => {
     document.cookie = '__Host-XSRF-TOKEN=synthetic-csrf; path=/; Secure';
     const row = request({ status, offlineAccess: true, mode: 'localProfile' });

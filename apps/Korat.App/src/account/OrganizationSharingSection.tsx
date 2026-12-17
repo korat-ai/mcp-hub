@@ -14,8 +14,8 @@ import type { OrganizationSharingDto, SharingOperationIdentity } from '@/types/a
 import { invitationIsExpired, useOrganizationSharingPage } from './organizationSharing';
 import { InvitationDetails, SharingSpaceCard } from './SharingSpaceCard';
 import type { SharingAction } from './SharingSpaceCard';
+import { SharingSignIn } from './SharingSignIn';
 
-const RETURN_URL = encodeURIComponent('/app/account/sharing');
 const CONFIRMATION_LABELS = {
   decline: 'declineInvitation',
   revoke: 'revokeAssignment',
@@ -62,28 +62,10 @@ function statusOf(error: unknown) {
   return error instanceof ApiError ? error.status : undefined;
 }
 
-function SharingSignIn({ status }: { status: 401 | 403 }) {
-  const t = useMessages(sharingMessages);
-  return (
-    <Card>
-      <CardContent className="space-y-3">
-        <p role="status">
-          {status === 403 ? t.signInForManagement : t.signInForSharing}
-        </p>
-        <Button asChild>
-          {status === 403 ? (
-            <a href={`/signin/korat?returnUrl=${RETURN_URL}`}>{t.continueSso}</a>
-          ) : <a href={`/app/signin?returnUrl=${RETURN_URL}`}>{t.signIn}</a>}
-        </Button>
-      </CardContent>
-    </Card>
-  );
-}
-
 function SharingLoadError({ error, refresh }: { error: Error; refresh: () => Promise<unknown> }) {
   const t = useMessages(sharingMessages);
   const status = statusOf(error);
-  if (status === 401 || status === 403) return <SharingSignIn status={status} />;
+  if (status === 401 || status === 403) return <SharingSignIn workAccount={status === 403} />;
   if (status === 404) {
     return <p role="status" className="text-sm text-muted-foreground">{t.unavailable}</p>;
   }
@@ -209,7 +191,7 @@ function SharingOverview({ overview, refresh, visible }: {
   }
 
   if (!visible) return null;
-  if (signInStatus) return <SharingSignIn status={signInStatus} />;
+  if (signInStatus) return <SharingSignIn workAccount={signInStatus === 403} />;
 
   const actionsDisabled = busy || Boolean(retryOperation);
   const confirmation = pendingConfirmation?.confirmation;

@@ -364,6 +364,29 @@ describe('GrantsPage — filtered empty state', () => {
 // ---------------------------------------------------------------------------
 
 describe('GrantsPage — revoke flow', () => {
+  it('keeps one labelled action per personal grant in the responsive layout', async () => {
+    const longServer = 'Personal server '.repeat(12).trim();
+    mockGrantsList.mockResolvedValue([{ ...GRANT_1, serverName: longServer }, GRANT_NO_NAMES]);
+    renderPage();
+    expect(await screen.findByRole('link', { name: longServer })).toHaveAttribute('href', '/servers/srv-111');
+
+    const table = screen.getByRole('table');
+    const row = within(table).getByRole('row', { name: new RegExp(longServer) });
+    expect(row).toHaveClass('max-md:grid');
+    expect(within(table).getByRole('columnheader', { name: 'Server' })).toBeInTheDocument();
+    for (const label of ['Consumer', 'Server', 'Status', 'Granted']) {
+      expect(within(row).getByText(label)).toHaveAttribute('aria-hidden', 'true');
+    }
+    expect(within(table).getAllByRole('button', { name: 'Revoke' })).toHaveLength(1);
+    expect(within(table).getByRole('button', { name: 'Revoke' })).toHaveClass('max-md:min-h-11');
+
+    fireEvent.click(within(row).getByRole('button', { name: 'Revoke' }));
+    const dialog = await screen.findByRole('dialog', { name: `Revoke Claude Agent's access to ${longServer}?` });
+    expect(mockGrantsRevoke).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Revoke' }));
+    await waitFor(() => expect(mockGrantsRevoke).toHaveBeenCalledExactlyOnceWith('grant-001'));
+  });
+
   it('opens a confirm dialog naming the agent and server', async () => {
     renderPage();
     await screen.findByText('Claude Agent');
@@ -412,7 +435,7 @@ describe('GrantsPage — global empty state', () => {
   it('renders empty state when no grants at all', async () => {
     mockGrantsList.mockResolvedValue([]);
     renderPage();
-    expect(await screen.findByText('No permissions yet')).toBeInTheDocument();
+    expect(await screen.findByText('No personal permissions yet')).toBeInTheDocument();
   });
 });
 

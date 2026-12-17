@@ -40,7 +40,7 @@ on:
       - 'apps/Korat.Cloud/Program.cs'
       - 'apps/Korat.Cloud/Web/SpaceWebEntry.cs'
       - 'apps/Korat.Cloud/Web/Auth/BrowserSignInRegistration.cs'
-      - 'apps/Korat.Cloud/Web/Oauth/SpaceAuthorizationRegistration.cs'
+      - 'apps/Korat.Cloud/Web/Oauth/**'
       - 'apps/Korat.Cloud/Web/Mcp/Space/**'
       - 'apps/Korat.Cloud/Web/Spaces/OrganizationPublications.AssignmentRetirement.cs'
       - 'apps/Korat.Cloud/Web/Spaces/OrganizationPublications.Expiry.cs'

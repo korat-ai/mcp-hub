@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import type { ReactNode } from 'react';
 import { onlineManager, useQueryClient } from '@tanstack/react-query';
+import { Link } from '@tanstack/react-router';
 import { ChevronDown, RefreshCw } from 'lucide-react';
 import { useMe } from '@/account/hooks';
 import { normalizeAccountId } from '@/account/organizationSharing';
@@ -28,8 +29,20 @@ const statusOf = (error: unknown) => error instanceof ApiError ? error.status : 
 const isAuthError = (error: unknown) => statusOf(error) === 401 || statusOf(error) === 403;
 
 export function ServiceRequestsSection({ direction, children }: { direction: ServiceRequestDirection; children?: ReactNode }) {
+  const t = useMessages(serviceRequestMessages);
   const me = useMe();
   const accountId = typeof me.data?.userId === 'string' ? normalizeAccountId(me.data.userId) : undefined;
+  if (!accountId && direction === 'received' && me.isError && !isAuthError(me.error)) {
+    return (
+      <div className="space-y-2">
+        <p role="alert" className="text-sm text-destructive">{t.accountLoadFailed}</p>
+        <Button type="button" variant="outline" className="h-auto min-h-10 whitespace-normal"
+          disabled={me.isFetching} onClick={() => void me.refetch({ cancelRefetch: false })}>
+          <RefreshCw aria-hidden="true" /> {t.retryAccount}
+        </Button>
+      </div>
+    );
+  }
   return accountId ? (
     <RequestsForAccount key={accountId} accountId={accountId} direction={direction} me={me}>{children}</RequestsForAccount>
   ) : children;
@@ -204,6 +217,11 @@ function RequestsForAccount({ accountId, direction, me, children }: {
         <p role="status" className="text-sm">{t.registrationChanged}</p>
       )}
       {ready && rows.length === 0 && <p className="text-sm text-muted-foreground">{t.empty}</p>}
+      {direction === 'received' && rows.length > 0 && (
+        <Button asChild variant="link" className="h-auto min-h-10 max-w-full justify-start px-0 text-left whitespace-normal">
+          <Link to="/account/sharing">{t.manageEmployeeAccess}</Link>
+        </Button>
+      )}
       {rows.length > 0 && (
         <ul className="space-y-2">
           {rows.map(row => {

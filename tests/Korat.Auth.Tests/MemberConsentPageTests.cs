@@ -206,7 +206,7 @@ public sealed class MemberConsentPageTests
         Assert.DoesNotContain(selectable.Key!, existing.Value);
         Assert.True(existing.Index < html.IndexOf("<form", StringComparison.Ordinal));
         Assert.Contains($"<legend>{legend}</legend>", html);
-        var radio = Assert.Single(Regex.Matches(html, """<input type="radio"[^>]*>""")).Value;
+        var radio = Assert.Single(Regex.Matches(html, """<input type="radio" name="korat_publication"[^>]*>""")).Value;
         Assert.Contains("""name="korat_publication" value="fresh-key" required""", radio);
         Assert.DoesNotContain(" checked", radio);
         Assert.Contains("publication-0-ref", radio);
@@ -216,7 +216,7 @@ public sealed class MemberConsentPageTests
         Assert.Contains("""name="submit" value="member_request" """, html);
         Assert.Contains("""name="submit" value="member_deny" formnovalidate""", html);
         Assert.Contains("""id="owned-consent" method="post" """, html);
-        Assert.Contains("""<option value="personal-space">Personal Space</option>""", html);
+        WebLanguageTests.AssertOwnerChoices(html, consent.Choices, singleDefault: false);
         Assert.Contains("""name="submit" value="allow" """, html);
         Assert.Single(Regex.Matches(html, """<a href="/app/catalog">"""));
         Assert.DoesNotContain("<script", html);
@@ -469,6 +469,30 @@ public sealed class MemberConsentPageTests
         }
     }
 
+    [Theory]
+    [InlineData("en", "Access → Connected apps")]
+    [InlineData("ru", "Доступы → Приложения")]
+    [InlineData("es", "Acceso → Aplicaciones conectadas")]
+    public void OwnedNamesakesShowTheirOwnIdsOnlyInTheOwnerForm(string language, string appList)
+    {
+        var consent = Consent(owned:
+        [
+            new("83aeb986611b4e3ebbf6892e145b9001", "Atlas"),
+            new("83aeb986611b4e3ebbf6892e145b9002", "Atlas"),
+        ]);
+        var html = MemberConsentPage.Render(Context(language), consent,
+            new("attempt", "Employee", [Publication]), OAuthFields, Antiforgery);
+
+        var owner = Assert.Single(Regex.Matches(html, """<form id="owned-consent"[^>]*>.*?</form>""", RegexOptions.Singleline));
+        WebLanguageTests.AssertOwnerChoices(owner.Value, consent.Choices, singleDefault: false);
+        Assert.Contains(appList, owner.Value);
+        Assert.DoesNotContain("korat_publication", owner.Value);
+        var outside = html.Remove(owner.Index, owner.Length);
+        Assert.Contains("<bdi>synthetic-client</bdi>", outside);
+        Assert.All(consent.Choices, space => Assert.DoesNotContain(space.Id, outside));
+        Assert.DoesNotContain("name=\"korat_space\"", outside);
+    }
+
     [Fact]
     public void MemberAndOwnerFormsPostSeparateChoicesWithOriginalFieldsAndAntiforgery()
     {
@@ -510,9 +534,8 @@ public sealed class MemberConsentPageTests
 
         Assert.DoesNotContain("korat_member_attempt", owned);
         Assert.DoesNotContain("korat_publication", owned);
-        Assert.Contains("""<select id="korat-space" name="korat_space" required>""", owned);
-        Assert.Contains("""<option value="" selected disabled>Select a Space you own</option>""", owned);
-        Assert.Contains("""<option value="mine">Personal</option>""", owned);
+        Assert.Contains("<legend>Select a Space you own</legend>", owned);
+        WebLanguageTests.AssertOwnerChoices(owned, [new("mine", "Personal")], singleDefault: false);
         Assert.Contains("""name="submit" value="allow" """, owned);
         Assert.Contains("""name="submit" value="deny" formnovalidate>""", owned);
         Assert.Contains("every MCP tool", owned);

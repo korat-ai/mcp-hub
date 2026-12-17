@@ -8,6 +8,7 @@ import { removalHistoryMessages } from '@/i18n/removalHistory';
 import { api, ApiError } from '@/lib/api';
 import type { SharingRemovalEntry, SharingRemovalScope, SharingRemovalSummary } from '@/types/api';
 import { removalScopeKey } from './organizationSharing';
+import { SharingSignIn } from './SharingSignIn';
 
 type Messages = typeof removalHistoryMessages.en;
 
@@ -154,8 +155,11 @@ function HistoryContents({ scope, revision }: { scope: SharingRemovalScope; revi
       }
     },
   });
+  const listStatus = list.error instanceof ApiError ? list.error.status : undefined;
+  const detailStatus = details.error instanceof ApiError ? details.error.status : undefined;
+  const needsSignIn = [listStatus, detailStatus].some(status => status === 401 || status === 403);
   const detailsFailed = details.isError || details.isPaused;
-  const historyUnavailable = details.error instanceof ApiError && [401, 403, 404, 409].includes(details.error.status);
+  const historyUnavailable = detailStatus === 404 || detailStatus === 409;
   const detailPage = details.isFetchedAfterMount && details.isSuccess && details.fetchStatus === 'idle'
     ? details.data : undefined;
   const freshSummary = detailPage?.summary;
@@ -193,6 +197,10 @@ function HistoryContents({ scope, revision }: { scope: SharingRemovalScope; revi
       cursors: nextCursors,
       paging: true,
     }));
+  }
+
+  if (needsSignIn) {
+    return <div className="mt-2"><SharingSignIn workAccount message={t.authRequired} /></div>;
   }
 
   return (

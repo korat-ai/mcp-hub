@@ -76,7 +76,7 @@ export const sharingMessages = defineMessages({
     mustClearAssignments: 'Withdraw pending invitations and revoke active assignments to turn off sharing.',
     disableSharing: 'Turn off sharing',
     disableTitle: 'Turn off sharing for {name}?',
-    disableDescription: 'You can enable sharing for this Space again later.',
+    disableDescription: 'You’ll lose access to the current removal history for this Space. Turning sharing back on starts a new history and won’t restore these records. If you’re waiting for a removal result, check it in the history before turning off sharing.',
     sharingDisabled: 'Sharing turned off for this Space.',
   },
   ru: {
@@ -154,7 +154,7 @@ export const sharingMessages = defineMessages({
     mustClearAssignments: 'Чтобы отключить общий доступ, отмените приглашения без ответа и отзовите действующий доступ.',
     disableSharing: 'Отключить общий доступ',
     disableTitle: 'Отключить общий доступ к «{name}»?',
-    disableDescription: 'Вы сможете снова включить общий доступ к этому Пространству.',
+    disableDescription: 'История отключений для текущего общего доступа к Пространству станет недоступна. Если включить общий доступ снова, начнётся новая история, а прежние записи не вернутся. Если вы ждёте итога проверки, сверьте его в истории до отключения общего доступа.',
     sharingDisabled: 'Общий доступ к Пространству отключён.',
   },
   es: {
@@ -232,7 +232,7 @@ export const sharingMessages = defineMessages({
     mustClearAssignments: 'Retira las invitaciones pendientes y revoca los accesos activos para desactivar el acceso del equipo.',
     disableSharing: 'Desactivar el acceso del equipo',
     disableTitle: '¿Desactivar el acceso del equipo a «{name}»?',
-    disableDescription: 'Puedes volver a activar el acceso del equipo a este Espacio más adelante.',
+    disableDescription: 'Perderás acceso al historial de revocaciones actual de este Espacio. Si vuelves a activar el acceso del equipo, se iniciará un historial nuevo y no se recuperarán estos registros. Si estás esperando el resultado de una revocación, consúltalo en el historial antes de desactivar el acceso del equipo.',
     sharingDisabled: 'Se desactivó el acceso del equipo a este Espacio.',
   },
 });

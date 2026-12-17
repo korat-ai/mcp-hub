@@ -98,7 +98,7 @@ internal static class MemberConsentPage
             ? $"""<code>{KoratOAuthConstants.McpScope}</code>, <code>offline_access</code>"""
             : $"""<code>{KoratOAuthConstants.McpScope}</code>""";
         var owned = consent.Choices.Count > 0
-            ? OwnedForm(consent, copy, hiddenFields, csrfField)
+            ? OwnedForm(consent, copy, OwnerConsentFields.Copy.For(language), hiddenFields, csrfField)
             : "";
 
         return Document(language, copy.Heading, $$"""
@@ -314,10 +314,9 @@ internal static class MemberConsentPage
     }
 
     private static string OwnedForm(
-        KoratAuthorizeEndpoints.ConsentRequestContext consent, Copy copy, string hiddenFields, string csrfField)
+        KoratAuthorizeEndpoints.ConsentRequestContext consent, Copy copy, OwnerConsentFields.Copy fieldCopy,
+        string hiddenFields, string csrfField)
     {
-        var choices = string.Concat(consent.Choices.Select(space =>
-            $"<option value=\"{Encode(space.Id)}\">{Encode(space.DisplayName)}</option>"));
         return $$"""
             <details class="owned">
               <summary>{{copy.OwnedSummary}}</summary>
@@ -329,11 +328,8 @@ internal static class MemberConsentPage
                   <div><dt>{{copy.Scope}}</dt><dd><code>{{KoratOAuthConstants.McpScope}}</code>, <code>offline_access</code></dd></div>
                   <div><dt>{{copy.Resource}}</dt><dd><code><bdi>{{Encode(consent.Resource)}}</bdi></code></dd></div>
                 </dl>
-                <label for="korat-space">{{copy.Space}}</label>
-                <select id="korat-space" name="korat_space" required>
-                  <option value="" selected disabled>{{copy.ChooseSpace}}</option>
-                  {{choices}}
-                </select>
+                {{OwnerConsentFields.Picker(consent.Choices, copy.ChooseSpace, fieldCopy, selectSingle: false)}}
+                {{OwnerConsentFields.ReconnectHint(fieldCopy)}}
                 <div class="actions">
                   <button type="submit" name="submit" value="allow" aria-describedby="owned-effect">{{copy.Allow}}</button>
                   <button type="submit" name="submit" value="deny" formnovalidate>{{copy.Deny}}</button>
@@ -436,7 +432,7 @@ internal static class MemberConsentPage
             }
             .effect p + p { margin-top: .3rem; }
             .actions { display: flex; flex-wrap: wrap; gap: .55rem; margin-top: .9rem; }
-            button, select { font: inherit; color: inherit; min-height: 2.75rem; max-inline-size: 100%; }
+            button { font: inherit; color: inherit; min-height: 2.75rem; max-inline-size: 100%; }
             button {
               min-inline-size: 0; padding: .45rem .85rem; border: 1px solid #b5a798; border-radius: .5rem;
               background: var(--quiet); cursor: pointer; font-weight: 650; overflow-wrap: anywhere;
@@ -449,10 +445,7 @@ internal static class MemberConsentPage
             .owned .effect { margin-top: 0; }
             .permissions { margin-block: .75rem; }
             .permissions div + div { margin-top: .25rem; }
-            select {
-              display: block; inline-size: 100%; min-inline-size: 0; margin-top: .25rem; padding: .35rem;
-              border: 1px solid #b5a798; border-radius: .5rem; background: var(--paper);
-            }
+            {{OwnerConsentFields.Styles}}
             @media (forced-colors: active) {
               .option:has(input:checked) { border-color: Highlight; }
               :focus-visible, .option:focus-within { outline-color: Highlight; }
