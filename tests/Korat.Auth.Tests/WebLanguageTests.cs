@@ -81,8 +81,8 @@ public sealed class WebLanguageTests
             ]));
         var choices = new KoratAuthorizeEndpoints.SpaceChoice[]
         {
-            new("synthetic-a", new string('a', 256) + injection),
-            new("synthetic-b", "Runbooks"),
+            new("83aeb986611b4e3ebbf6892e145b9001", new string('a', 256) + injection),
+            new("83aeb986611b4e3ebbf6892e145b9002", "Runbooks"),
         };
         var consent = new KoratAuthorizeEndpoints.ConsentRequestContext(
             null, choices, resource, "synthetic-client", new object(), injection, IsDcrClient: true);
@@ -113,7 +113,7 @@ public sealed class WebLanguageTests
     public void OwnerCanChooseTheLastOfManyMatchingSpacesWithoutLosingEarlierChoices()
     {
         var spaces = Enumerable.Range(1, 41)
-            .Select(i => new KoratAuthorizeEndpoints.SpaceChoice($"space-{i:D2}", "Atlas"))
+            .Select(i => new KoratAuthorizeEndpoints.SpaceChoice($"83aeb986611b4e3ebbf6892e145b90{i:x2}", "Atlas"))
             .ToArray();
         var consent = new KoratAuthorizeEndpoints.ConsentRequestContext(
             null, spaces, "https://app.example.test/mcp", "editor", new object(), "Editor", false);
@@ -127,7 +127,7 @@ public sealed class WebLanguageTests
     [Fact]
     public void OnlyOrdinarySingleSpaceIsAlreadyChosen()
     {
-        var space = new KoratAuthorizeEndpoints.SpaceChoice("space-a", "Atlas");
+        var space = new KoratAuthorizeEndpoints.SpaceChoice("83aeb986611b4e3ebbf6892e145b9001", "Atlas");
         var consent = new KoratAuthorizeEndpoints.ConsentRequestContext(
             null, [space], "https://app.example.test/mcp", "editor", new object(), "Editor", false);
 
@@ -137,14 +137,18 @@ public sealed class WebLanguageTests
     }
 
     [Theory]
-    [InlineData("en", "renew access while you’re away")]
-    [InlineData("ru", "продлевать доступ без вашего участия")]
-    [InlineData("es", "renovar el acceso sin que estés presente")]
-    public void OwnerCanMatchNamesakesByTheSamePublicIdsEvenWhenOnlyTheLastCharacterDiffers(string language, string renewal)
+    [InlineData("en", "renew access while you’re away", "Selected Space ID")]
+    [InlineData("ru", "продлевать доступ без вашего участия", "ID выбранного пространства")]
+    [InlineData("es", "renovar el acceso sin que estés presente", "ID del espacio seleccionado")]
+    public void OwnerCanMatchNamesakesByTheSamePublicIdsEvenWhenOnlyTheLastCharacterDiffers(
+        string language, string renewal, string selectedSpaceIdLabel)
     {
         const string label = "Operations <West>";
-        var prefix = new string('x', 96) + "&";
-        var spaces = new KoratAuthorizeEndpoints.SpaceChoice[] { new(prefix + "2", label), new(prefix + "1", label) };
+        var spaces = new KoratAuthorizeEndpoints.SpaceChoice[]
+        {
+            new("83aeb986611b4e3ebbf6892e145b9002", label),
+            new("83aeb986611b4e3ebbf6892e145b9001", label),
+        };
         foreach (var id in new[] { "editor<&1>", "editor<&2>" })
         {
             var consent = new KoratAuthorizeEndpoints.ConsentRequestContext(
@@ -156,6 +160,10 @@ public sealed class WebLanguageTests
             Assert.DoesNotContain(id, html);
             Assert.DoesNotContain(label, html);
             AssertOwnerChoices(html, spaces, singleDefault: false);
+            var confirmations = Regex.Matches(html,
+                """</label>\s*<div class="consent-space-confirmation">\s*<strong>([^<]+)</strong>\s*<code class="consent-space-id"><bdi>([^<]+)</bdi></code>""");
+            Assert.Equal(spaces.Select(space => space.Id), confirmations.Select(match => match.Groups[2].Value));
+            Assert.All(confirmations, match => Assert.Equal(selectedSpaceIdLabel, match.Groups[1].Value));
             var empty = KoratAuthorizeEndpoints.RenderOwnerPage(
                 CreateRequest(language), consent with { Choices = [] }, "fixture", null);
             Assert.Contains($"<bdi>{WebUtility.HtmlEncode(id)}</bdi>", empty);
