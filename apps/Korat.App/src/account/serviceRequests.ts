@@ -1,7 +1,8 @@
+import { createContext } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { normalizeAccountId } from '@/account/organizationSharing';
 import { api, ApiError } from '@/lib/api';
-import type { ServiceRequestAction, ServiceRequestDto, ServiceRequestStatus } from '@/types/api';
+import type { ServiceRequestAction, ServiceRequestDto, ServiceRequestStatus, SharedServiceListing } from '@/types/api';
 
 export type ServiceRequestDirection = 'sent' | 'received';
 export type ServiceRequestTarget = { request: ServiceRequestDto; action: ServiceRequestAction };
@@ -60,6 +61,38 @@ export function useServiceRequests(accountId: string, enabled: boolean) {
 export function requestStatus(row: ServiceRequestDto, now: number): ServiceRequestStatus {
   return (row.status === 'pending' || row.status === 'approved') && Date.parse(row.expiresAt) <= now
     ? 'expired' : row.status;
+}
+
+export function requestHint(row: ServiceRequestDto, direction: ServiceRequestDirection, now: number) {
+  if (requestStatus(row, now) !== 'approved') return;
+  switch (row.confirmation) {
+    case 'returnToApp': return direction === 'sent' ? 'employeeReturnToApp' : 'ownerReturnToApp';
+    case 'confirmed': return 'confirmationRecorded';
+    case 'otherConfirmed': return 'otherRequestConfirmed';
+    case 'unavailable': return 'confirmationUnavailable';
+  }
+}
+
+// The inspector can read the employee's own queue and open a disclosure.
+// All writes and uncertainty about their outcome stay with the queue.
+export type SentRequestState =
+  | { kind: 'checking' | 'unavailable' | 'hidden' }
+  | { kind: 'ready'; rows: readonly ServiceRequestDto[]; registrationChanged: boolean };
+
+export const SentRequestsContext = createContext<{
+  accountId: string;
+  state: SentRequestState;
+  now: number;
+  refresh?: () => Promise<boolean>;
+  open: (request: ServiceRequestDto) => void;
+} | null>(null);
+
+export function requestsForListing(rows: readonly ServiceRequestDto[], listing: SharedServiceListing) {
+  return rows.filter(row =>
+    guid(row.employeeId) === guid(listing.accountId) && guid(row.publicationId) === guid(listing.id)
+    && guid(row.revision) === guid(listing.revision) && row.mode === listing.mode
+    && row.approvedAt === listing.approvedAt && row.organizationName === listing.organizationName
+    && row.spaceName === listing.spaceName && row.name === listing.name);
 }
 
 export function availableActions(

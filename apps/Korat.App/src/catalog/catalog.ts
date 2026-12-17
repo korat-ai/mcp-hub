@@ -14,7 +14,7 @@ interface CatalogEntryBase {
 export type CatalogEntry = CatalogEntryBase & (
   | { kind: 'setup'; spaceId: string }
   | { kind: 'offline'; serverId: string }
-  | { kind: 'listing'; id: string; sharedMode: SharedServiceMode }
+  | { kind: 'listing'; id: string; sharedMode: SharedServiceMode; reference?: string }
 );
 
 export type SharedCatalogEntry = Extract<CatalogEntry, { kind: 'listing' }>;
@@ -62,7 +62,7 @@ export function useSharedListing({ accountId, entry, visit, catalogUpdatedAt, re
         if (!actualAccountId) throw new Error('Invalid service listing account');
         if (actualAccountId !== accountId) throw new ApiError(401, 'Account changed');
         if (Object.keys(data).length !== 8 || data.id !== entry.id || data.mode !== entry.sharedMode
-          || !hasText(data.name) || !hasText(data.spaceName) || !hasText(data.organizationName)
+          || data.name !== entry.name || data.spaceName !== entry.spaceName || !hasText(data.organizationName)
           || !isGuid(data.revision) || !isUtcTimestamp(data.approvedAt)) {
           throw new Error('Invalid service listing');
         }
@@ -132,8 +132,26 @@ export function catalogEntries({ owned, shared }: CatalogDto): CatalogEntry[] {
 
   if (shared.status !== 'ready') return entries;
 
+  // Only show a publication reference for otherwise indistinguishable rows.
+  // Use the same eight-hex or full reference as the application's review form.
+  const repeated = new Set<string>();
+  const seen = new Set<string>();
+  const displayed = (value: string) => value.normalize().trim().replace(/\s+/g, ' ');
+  const label = (name: string, space: string) => JSON.stringify([displayed(name), displayed(space)]);
+  for (const { id, name, spaceName } of shared.services) {
+    for (const key of [label(name, spaceName), id.slice(0, 8).toLowerCase()]) {
+      if (seen.has(key)) repeated.add(key);
+      seen.add(key);
+    }
+  }
+  function reference(id: string, name: string, spaceName: string) {
+    if (!isGuid(id) || !repeated.has(label(name, spaceName))) return;
+    const compact = id.replaceAll('-', '').toLowerCase();
+    const prefix = compact.slice(0, 8);
+    return repeated.has(prefix) ? compact : prefix;
+  }
   return entries.concat(shared.services.map(({ id, name, spaceName, mode }) => ({
     key: `shared:${id}`, id, name, spaceName, mode: mode === 'localProfile' ? 'local' : 'http',
-    sharedMode: mode, kind: 'listing',
+    sharedMode: mode, kind: 'listing', reference: reference(id, name, spaceName),
   })));
 }

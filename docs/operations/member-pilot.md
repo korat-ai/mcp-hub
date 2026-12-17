@@ -96,18 +96,24 @@ and the two outcomes. Do not collect browser links, session data or tokens.
    Sign in as the employee. Select the reviewed service and request access.
    Confirm the receipt in **Catalog → Your service requests**. Check that
    the app received no code and that no member grant or session exists.
+   Open the same service under **Shared with you**. In **Requests for this
+   service**, match the app and deadline. Choose **View request** and check
+   that it opens the pending request you just submitted.
 2. Sign in separately as the owner. In **Access → Permissions → Service access
    requests**, check the employee, app, publication reference, reviewed revision
    and deadline. Approve the request. Both accounts should see the instruction
    for the employee to return to the app. Approval alone produces no code or
    session. The deadline remains 24 hours from submission.
+   Reopen the employee's listing and check the instruction for that app.
+   A different app with a pending request must still show its own status.
 3. Restart the host with the same registration, database and keys. Start a new
    attempt from the same app with the exact callback, resource and scopes, and
    fresh state and S256 again. In **Your active requests**, check the original
    request and deadline, then choose **Connect** on the approved service.
    Verify that confirmation commits before the callback. Both accounts should
    see that confirmation was recorded. Verify code exchange in the app
-   separately. If a callback is lost after confirmation, check the app and
+   separately. Reopen the listing and check that the same request no longer
+   asks the employee to confirm. If a callback is lost after confirmation, check the app and
    request status first. If the approval was used and the app has no connection,
    withdraw the request and send a new one.
 4. Verify MCP discovery separately from a read. Expect
