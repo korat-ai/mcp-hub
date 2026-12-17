@@ -28,6 +28,7 @@ on:
       - 'apps/Korat.Cloud/Mcp/Space/MemberConsumer*.cs'
       - 'apps/Korat.Cloud/Mcp/Space/MemberServicePolicy.cs'
       - 'apps/Korat.Cloud/Mcp/Space/MemberReceiverReservation.cs'
+      - 'apps/Korat.Cloud/Mcp/Space/MemberReceiptConfirmation.cs'
       - 'apps/Korat.Cloud/Mcp/Space/MemberTransferStore.cs'
       - 'apps/Korat.Cloud/Mcp/Space/MemberSessionAuthority.cs'
       - 'apps/Korat.Cloud/Mcp/Space/MemberInvalidationQueue.cs'

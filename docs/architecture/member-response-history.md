@@ -25,8 +25,12 @@ and [employee offboarding](https://github.com/korat-ai/mcp-hub/issues/85).
    performs one buffered write after commit, with no transaction held.
    When the server write returns normally it invokes the callback for
    that single attempt. The original approval can already have ended.
-   A fresh context conditionally writes the first confirmation with an
-   independent three-second budget. A late or repeated callback cannot
+   A fresh context conditionally records the first confirmation. After
+   a transient database failure the [confirmation helper](../../apps/Korat.Cloud/Mcp/Space/MemberReceiptConfirmation.cs)
+   waits 50–150 ms and tries that update once more in another context.
+   Both attempts share the original three-second deadline, write identity
+   and observation time. Cancellation, a permanent error or an update
+   matching zero rows stops the callback. A late or repeated callback cannot
    change the recorded time or confirm another attempt.
 4. [Recovery](../../apps/Korat.Cloud/Mcp/Space/MemberOpeningRecovery.cs)
    reads history in the same repeatable-read snapshot as the verified
@@ -49,7 +53,9 @@ and [employee offboarding](https://github.com/korat-ai/mcp-hub/issues/85).
 | Withdrawal follows admission | The authorized write may still finish. A later request needs a fresh decision. |
 | Lost admission reply or cancellation after commit | The original attempt remains pending, even if output never started. |
 | Partial write with an exception or stop before confirmation | The outcome is unknown. Never retry the body. |
-| Database commits confirmation but its reply is lost | Read the committed row on the next pass. No repeat delivery. |
+| The database reports a transient error before recording the return | Retry the original conditional update once. The application sends no second response. |
+| The database commits confirmation but its reply is lost | A repeat update matches zero rows. Recovery reads the committed timestamp. |
+| Neither attempt records confirmation | The response remains pending. The recovery worker cannot infer a return from elapsed time. |
 
 The record covers return from the application HTTP write. A client can
 disconnect without the application observing an exception. It does not
@@ -91,8 +97,9 @@ The history stores binding identifiers and timestamps. It stores no request
 credentials, input, error text or response body. The counter is local to
 one handle. Long-lived connections accumulate an attempt per buffered reply.
 The recovery query counts the rows for each handle on a bounded page. Its
-cost still grows with that handle's history. Retention, capacity testing and
-an independent proof of a final activation transition remain open.
+cost still grows with that handle's history. Keep the original rows for the
+[completion decision](member-invalidation-completion.md). Capacity testing
+and a retention policy for large histories remain open.
 
 ## Reproduction
 
@@ -109,3 +116,12 @@ The [cross-host tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTe
 hold a response on one TestServer while another withdraws access. They use
 the registered HTTP route and a synthetic backend. They observe the HTTP
 obligation separately from the routing subscription.
+
+[Confirmation tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ResponseConfirmationRetry.cs)
+interrupt the database command before execution and after a committed
+update. A second response on the same handle must keep its own outcome.
+[Combined recovery tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.InvalidationCompletionCombined.cs)
+hold back a response, a transfer or an HTTP worker confirmation on the
+same opening. They check stored observations and one completion event.
+These tests exercise the application methods directly on a temporary
+database. They do not send a tool request between machines.

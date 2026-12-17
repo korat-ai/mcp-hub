@@ -85,19 +85,23 @@ internal sealed partial class OrganizationPublications
     // The request scope and assignment may both have ended. Keep only the
     // original write identity, a context factory and the clock for confirmation.
     private static MemberResponseAdmission ReceiptFor(IDbContextFactory<KoratDbContext> databases,
-        TimeProvider time, MemberResponseWrite write) => new(async ct =>
+        TimeProvider time, MemberResponseWrite write)
     {
-        await using var db = await databases.CreateDbContextAsync(ct);
-        var now = time.GetUtcNow();
-        if (now < write.ReservedAt) return;
-        await db.Set<MemberResponseWrite>().Where(w =>
-            w.Handle == write.Handle && w.AttemptId == write.AttemptId &&
-            w.ActivationId == write.ActivationId && w.ActivationVersion == write.ActivationVersion &&
-            w.GrantId == write.GrantId && w.ConsumerId == write.ConsumerId &&
-            w.Stamp == write.Stamp && w.ReservedAt == write.ReservedAt &&
-            w.ConfirmedAt == null)
-            .ExecuteUpdateAsync(s => s.SetProperty(w => w.ConfirmedAt, now), ct);
-        // A duplicate, lost acknowledgement or unmatched update never
-        // authorizes a retry. Recovery reads the committed row independently.
-    });
+        return new(ct => MemberReceiptConfirmation.RecordAsync(time, RecordReturnAsync, ct));
+
+        async Task RecordReturnAsync(DateTimeOffset returnedAt, CancellationToken ct)
+        {
+            if (returnedAt < write.ReservedAt) return;
+            await using var db = await databases.CreateDbContextAsync(ct);
+            // A lost reply after commit leaves the first timestamp intact.
+            // Zero matching rows ends this callback. Recovery reads the row independently.
+            await db.Set<MemberResponseWrite>().Where(w =>
+                w.Handle == write.Handle && w.AttemptId == write.AttemptId &&
+                w.ActivationId == write.ActivationId && w.ActivationVersion == write.ActivationVersion &&
+                w.GrantId == write.GrantId && w.ConsumerId == write.ConsumerId &&
+                w.Stamp == write.Stamp && w.ReservedAt == write.ReservedAt &&
+                w.ConfirmedAt == null)
+                .ExecuteUpdateAsync(s => s.SetProperty(w => w.ConfirmedAt, returnedAt), ct);
+        }
+    }
 }

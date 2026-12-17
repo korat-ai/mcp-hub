@@ -125,6 +125,19 @@ and the two outcomes. Do not collect browser links, session data or tokens.
    exchange to be refused and the independent owner connection to keep working.
    Keep pending cleanup visible.
 
+### If the owner still sees a pending removal
+
+Check the original removal in the owner's history. A server write that was
+already approved can finish after access closes. If the database briefly
+fails to record that return, the server can retry the same [confirmation](../architecture/member-response-history.md)
+once within the original three seconds. It never repeats the read or resends
+the document. If the record is still missing, leave the result pending.
+Reconnecting the employee creates a separate history and cannot settle an
+earlier response. A recorded return tells the owner that the server finished
+writing. Client receipt needs separate evidence from the app.
+
+### Check the employee's next action
+
 Approval and confirmation have separate meanings. A recorded confirmation
 does not establish that the app connected or the service returned a document.
 For two approved requests with different scopes in the same app, confirm one
@@ -158,6 +171,7 @@ and [receiver test setup](../architecture/member-receiver-stop.md#reproduce-on-s
 
 ```sh
 dotnet test tests/Korat.Auth.Tests --filter 'FullyQualifiedName~OrganizationPublicationWebTests.MemberPilot|FullyQualifiedName~OrganizationPublicationWebTests.ClientRestart|FullyQualifiedName~OrganizationPublicationWebTests.PilotWeb|FullyQualifiedName~OrganizationPublicationWebTests.PilotWorker'
+dotnet test tests/Korat.Auth.Tests --filter 'FullyQualifiedName~OrganizationPublicationWebTests.ResponseConfirmationRetry|FullyQualifiedName~OrganizationPublicationWebTests.InvalidationCompletionCombined'
 (cd apps/Korat.App && npm test -- tests/routes/service-requests.test.tsx)
 ```
 

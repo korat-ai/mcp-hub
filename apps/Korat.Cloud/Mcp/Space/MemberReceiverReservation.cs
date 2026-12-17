@@ -1,4 +1,3 @@
-using System.Data.Common;
 using Korat.Cloud.Web.Spaces;
 using Korat.Domain;
 using Korat.Persistence;
@@ -99,25 +98,9 @@ internal sealed partial class MemberServicePolicy
             return true;
         }
 
-        async Task ConfirmAsync(CancellationToken token)
-        {
-            if (Volatile.Read(ref state) != 2) return;
-            var now = clock.GetUtcNow();
-            try
-            {
-                await RecordDrainAsync(now, token);
-            }
-            catch (Exception error) when (!token.IsCancellationRequested &&
-                error is DbException { IsTransient: true } or
-                    InvalidOperationException { InnerException: DbException { IsTransient: true } })
-            {
-                // EF can wrap a transient provider failure. Only replay this conditional
-                // write, once, with a fresh context and the original cleanup deadline.
-                // If the first attempt committed, DrainedAt is already set.
-                await Task.Delay(Random.Shared.Next(50, 151), token);
-                await RecordDrainAsync(now, token);
-            }
-        }
+        Task ConfirmAsync(CancellationToken token) => Volatile.Read(ref state) == 2
+            ? MemberReceiptConfirmation.RecordAsync(clock, RecordDrainAsync, token)
+            : Task.CompletedTask;
 
         async Task RecordDrainAsync(DateTimeOffset now, CancellationToken token)
         {
