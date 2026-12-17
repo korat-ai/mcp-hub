@@ -114,6 +114,14 @@ with an explicit, exact registered callback. Keep all three sign-ins separate.
    unchanged. Check removal of a listing and expired requests separately.
    No decision may make a missing service reappear.
 
+Try two requests with the same app and service names. Match the request ID
+from the queue to the final dialog and compare the requested scopes. Before
+withdrawing an approved request, check whether the app confirmation is for
+this request or another one. A recorded confirmation is historical evidence.
+Check the current connection separately. If that evidence or a displayed
+name changes during the review, reopen the updated request. Cancelling the
+dialog sends no decision.
+
 See the [browser API](../architecture/member-connection.md#request-api)
 for the expected version and status codes. This queue is separate from
 publisher access requests and from publication review.

@@ -54,7 +54,7 @@ function catalog(): CatalogDto {
   };
 }
 
-function renderCatalog(options: { mobile?: boolean } = {}) {
+function renderCatalog(options: { mobile?: boolean; serviceRequests?: () => Response } = {}) {
   vi.stubGlobal('matchMedia', (media: string) => ({
     matches: media === '(min-width: 1024px)' && !options.mobile,
     media, addEventListener: vi.fn(), removeEventListener: vi.fn(),
@@ -64,7 +64,7 @@ function renderCatalog(options: { mobile?: boolean } = {}) {
       userId: accountId, displayName: 'Synthetic User', primaryEmail: 'synthetic@example.test',
     })),
     http.get('/api/version', () => HttpResponse.json({ version: 'test' })),
-    http.get('/api/organization-sharing/service-requests', () => new HttpResponse(null, { status: 404 })),
+    http.get('/api/organization-sharing/service-requests', options.serviceRequests ?? (() => new HttpResponse(null, { status: 404 }))),
     http.get(listingPath, () => HttpResponse.json({
       accountId, id: serviceId, name: serviceName, spaceName: sharedSpace, organizationName,
       mode: 'localProfile', revision: '33110000-1111-4111-a111-333333333333', approvedAt,
@@ -118,6 +118,8 @@ const cases = [
     noMatches: 'No matching services',
     refresh: 'Refresh catalog',
     unauthorized: 'Sign in again to view your catalog.',
+    registrationChanged: 'An app registration changed on your account.',
+    registeredAppGuidance: 'To continue, start the connection in a registered app, then choose the service you need.',
   },
   {
     locale: 'ru',
@@ -144,6 +146,8 @@ const cases = [
     noMatches: 'Сервисы не найдены',
     refresh: 'Обновить каталог',
     unauthorized: 'Войдите снова, чтобы открыть каталог.',
+    registrationChanged: 'В вашей учётной записи изменилась регистрация одного из приложений.',
+    registeredAppGuidance: 'Чтобы продолжить, начните подключение в зарегистрированном приложении, затем выберите нужный сервис.',
   },
   {
     locale: 'es',
@@ -170,10 +174,27 @@ const cases = [
     noMatches: 'No hay servicios que coincidan',
     refresh: 'Actualizar catálogo',
     unauthorized: 'Vuelve a iniciar sesión para ver tu catálogo.',
+    registrationChanged: 'Cambió el registro de una aplicación en tu cuenta.',
+    registeredAppGuidance: 'Para continuar, inicia la conexión en una aplicación registrada y elige el servicio que necesitas.',
   },
 ] as const;
 
 describe('Catalog in English, Russian and Spanish', () => {
+  it.each(cases)('$locale offers the registered app step separately from the account-wide notice', async ({
+    locale, shared, details, listingOnly, registrationChanged, registeredAppGuidance,
+  }) => {
+    setLanguage(locale);
+    server.use(http.get('/api/catalog', () => HttpResponse.json(catalog())));
+    const { user } = renderCatalog({ serviceRequests: () => HttpResponse.json({
+      accountId, sent: [], received: [], registrationChanged: true,
+    }) });
+    const results = within(await screen.findByRole('region', { name: shared }));
+    await user.click(results.getByRole('button', { name: `${serviceName}, ${sharedSpace}, ${listingOnly}` }));
+    const inspector = within(await screen.findByRole('region', { name: details }));
+    expect(await inspector.findByText(registrationChanged)).toHaveAttribute('role', 'status');
+    expect(inspector.getByText(registeredAppGuidance)).toBeVisible();
+  });
+
   it.each(cases)('$locale keeps identical URLs, setup payloads and ownership boundaries', async ({
     locale, heading, search, owned, shared, details, listingOnly, organization, approval, execution, setup, dialogName, tomlOption,
     otherClients, copyUrl, copyToml, copyJson, copied, copyFailed, offline, serverDetails, noMatches, refresh, unauthorized,

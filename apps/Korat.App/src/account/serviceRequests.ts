@@ -73,6 +73,11 @@ export function requestHint(row: ServiceRequestDto, direction: ServiceRequestDir
   }
 }
 
+export function withdrawalConfirmationHint(row: ServiceRequestDto, now: number) {
+  const hint = requestHint(row, 'sent', now);
+  return hint === 'employeeReturnToApp' ? 'confirmationNotRecorded' : hint;
+}
+
 // The inspector can read the employee's own queue and open a disclosure.
 // All writes and uncertainty about their outcome stay with the queue.
 export type SentRequestState =
@@ -111,9 +116,13 @@ export function stillReviewable(
   const expected = target.request;
   return rows.some(row => row.id === expected.id
     && (row.version === expected.version && row.status === expected.status
+        && (target.action !== 'withdraw'
+          || withdrawalConfirmationHint(row, now) === withdrawalConfirmationHint(expected, now))
       || allowConcurrentApproval && direction === 'sent' && target.action === 'withdraw'
         && expected.status === 'pending' && row.status === 'approved' && row.version !== expected.version)
     && row.employeeId === expected.employeeId && row.ownerId === expected.ownerId && row.clientId === expected.clientId
+    && row.employeeName === expected.employeeName && row.ownerName === expected.ownerName
+    && row.name === expected.name && row.clientName === expected.clientName
     && (row.callbackNumber ?? null) === (expected.callbackNumber ?? null)
     && row.organizationName === expected.organizationName && row.spaceName === expected.spaceName
     && row.publicationId === expected.publicationId && row.revision === expected.revision && row.mode === expected.mode

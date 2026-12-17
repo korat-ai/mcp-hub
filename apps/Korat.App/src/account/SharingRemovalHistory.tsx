@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { ChevronDown, History, RefreshCw } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
@@ -51,10 +51,12 @@ function HistoryTime({ value, label, fallback, date }: {
   return fallback ? <span>{label} · {fallback}</span> : null;
 }
 
-export function SharingRemovalHistory({ scope, open, revision, onOpenChange }: {
+export function SharingRemovalHistory({ scope, open, revision, confirmedAssignmentId, resultRequest, onOpenChange }: {
   scope: SharingRemovalScope;
   open: boolean;
   revision: number;
+  confirmedAssignmentId?: string;
+  resultRequest?: number;
   onOpenChange: (open: boolean) => void;
 }) {
   const t = useMessages(removalHistoryMessages);
@@ -71,27 +73,41 @@ export function SharingRemovalHistory({ scope, open, revision, onOpenChange }: {
         </Button>
       </h6>
       <div id={`${id}-history`} hidden={!open}>
-        {open && <HistoryContents key={JSON.stringify([...removalScopeKey(scope), revision])} scope={scope} revision={revision} />}
+        {open && (
+          <HistoryContents key={JSON.stringify([...removalScopeKey(scope), revision])} scope={scope} revision={revision}
+            confirmedAssignmentId={confirmedAssignmentId} resultRequest={resultRequest} />
+        )}
       </div>
     </section>
   );
 }
 
-function HistoryContents({ scope, revision }: { scope: SharingRemovalScope; revision: number }) {
+function HistoryContents({ scope, revision, confirmedAssignmentId, resultRequest }: {
+  scope: SharingRemovalScope;
+  revision: number;
+  confirmedAssignmentId?: string;
+  resultRequest?: number;
+}) {
   const t = useMessages(removalHistoryMessages);
   const locale = useLocale();
   const date = useMemo(() => new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'medium' }), [locale]);
   const number = useMemo(() => new Intl.NumberFormat(locale), [locale]);
+  const resultRegion = useRef<HTMLDivElement>(null);
+  const resultRow = useRef<HTMLButtonElement>(null);
+  const focusedResult = useRef<{ request: number; rowFocused: boolean }>(undefined);
   const [detailRead, setDetailRead] = useState({
     revision: 0,
-    selection: null as string | null,
+    listRevision: 0,
+    resultRequest,
+    selection: (resultRequest ? confirmedAssignmentId ?? null : null) as string | null,
     cursors: [null] as Array<string | null>,
     paging: false,
-    summaries: new Map<string, SharingRemovalSummary | null>(),
+    summaries: new Map<string, { summary?: SharingRemovalSummary; failed: boolean }>(),
   });
   const { selection, cursors } = detailRead;
+  const selectedResult = selection !== null && selection === confirmedAssignmentId;
   const cursor = cursors.at(-1) ?? null;
-  const scopeKey = ['sharing-removals', ...removalScopeKey(scope), revision];
+  const scopeKey = ['sharing-removals', ...removalScopeKey(scope), revision, detailRead.listRevision];
   const list = useInfiniteQuery({
     ...readOptions,
     initialPageParam: null as string | null,
@@ -115,19 +131,25 @@ function HistoryContents({ scope, revision }: { scope: SharingRemovalScope; revi
       }
     }
   }
+  // An exact detail read can find the confirmed removal before the list has paged to it.
+  const exactSummary = listReady && confirmedAssignmentId ? detailRead.summaries.get(confirmedAssignmentId)?.summary : undefined;
+  const rows = exactSummary && !summaries.has(exactSummary.assignmentId)
+    ? [exactSummary, ...summaries.values()] : [...summaries.values()];
   // Same-second removals can straddle pages. Number tied rows in display order
   // without presenting internal assignment IDs as user-facing references.
   const stamps = new Map<string, number>();
   const closedStamp = (row: SharingRemovalSummary) =>
     validTime(row.closedAt) ? date.format(new Date(row.closedAt)) : t.unknownTime;
-  for (const row of summaries.values()) {
+  for (const row of rows) {
     const stamp = closedStamp(row);
     stamps.set(stamp, (stamps.get(stamp) ?? 0) + 1);
   }
   const details = useQuery({
     ...readOptions,
     queryKey: [...scopeKey, 'details', detailRead.revision, selection],
-    enabled: selection !== null && summaries.has(selection),
+    enabled: listReady && selection !== null && (
+      selectedResult || summaries.has(selection) || exactSummary?.assignmentId === selection
+    ),
     queryFn: async ({ signal }) => {
       if (selection === null) throw new Error('Missing removal selection');
       const assignmentId = selection;
@@ -136,7 +158,12 @@ function HistoryContents({ scope, revision }: { scope: SharingRemovalScope; revi
         // Keep the latest detail aggregate without changing the outcome of the scoped list read.
         setDetailRead((current) => current.revision === detailRead.revision ? {
           ...current,
-          summaries: new Map(current.summaries).set(assignmentId, summary),
+          // Keep the last detail label, including an explicitly withheld name.
+          // A failed read only invalidates the status and permission details.
+          summaries: new Map(current.summaries).set(assignmentId, {
+            summary: summary ?? current.summaries.get(assignmentId)?.summary,
+            failed: summary === null,
+          }),
         } : current);
       }
       try {
@@ -160,19 +187,62 @@ function HistoryContents({ scope, revision }: { scope: SharingRemovalScope; revi
   const needsSignIn = [listStatus, detailStatus].some(status => status === 401 || status === 403);
   const detailsFailed = details.isError || details.isPaused;
   const historyUnavailable = detailStatus === 404 || detailStatus === 409;
+  if (resultRequest !== detailRead.resultRequest) {
+    // A new detail query clears its previous error. After access was lost,
+    // require a new list as well so the old rows cannot reappear underneath it.
+    const reread = needsSignIn || historyUnavailable || listFailed;
+    setDetailRead({
+      ...detailRead,
+      resultRequest,
+      revision: detailRead.revision + 1,
+      listRevision: detailRead.listRevision + (reread ? 1 : 0),
+      summaries: reread ? new Map() : detailRead.summaries,
+      selection: confirmedAssignmentId ?? null,
+      cursors: [null],
+      paging: false,
+    });
+  }
   const detailPage = details.isFetchedAfterMount && details.isSuccess && details.fetchStatus === 'idle'
     ? details.data : undefined;
-  const freshSummary = detailPage?.summary;
+  function visibleDetails(summary?: SharingRemovalSummary) {
+    if (!summary) return;
+    // A later list page can catch up to an earlier exact lookup. Respect a
+    // withheld name in either response, including in the live announcement.
+    const listed = summaries.get(summary.assignmentId);
+    return listed && !listed.recipientName ? { ...summary, recipientName: null } : summary;
+  }
+  const freshSummary = visibleDetails(detailPage?.summary);
   const next = detailPage?.next;
   const canGoNext = typeof next === 'string' && next.length > 0 && !cursors.includes(next);
   const canGoPrevious = !details.isFetching && cursors.length > 1;
   const loading = !listFailed && (!listReady || list.isFetchingNextPage);
+  const awaitingExactRow = selectedResult && !rows.some((row) => row.assignmentId === selection);
+
+  useEffect(() => {
+    if (resultRequest === undefined || !selectedResult) return;
+    const row = resultRow.current;
+    const previous = focusedResult.current;
+    const focusStarted = previous?.request === resultRequest;
+    if (focusStarted) {
+      const lostRow = previous.rowFocused && !row && (historyUnavailable || needsSignIn)
+        && document.activeElement === document.body;
+      const foundRow = !previous.rowFocused && row && (
+        document.activeElement === resultRegion.current || document.activeElement === document.body
+      );
+      if (!lostRow && !foundRow) return;
+    }
+    const target = row ?? resultRegion.current;
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView?.({ block: 'center' });
+    focusedResult.current = { request: resultRequest, rowFocused: row !== null };
+  }, [resultRequest, selectedResult, awaitingExactRow, listReady, historyUnavailable, needsSignIn]);
 
   function refresh() {
     if (list.isFetching) return;
     setDetailRead((current) => ({
+      ...current,
       revision: current.revision + 1,
-      selection: historyUnavailable ? null : current.selection,
+      selection: historyUnavailable && !selectedResult ? null : current.selection,
       cursors: [null],
       paging: false,
       summaries: new Map(),
@@ -199,12 +269,24 @@ function HistoryContents({ scope, revision }: { scope: SharingRemovalScope; revi
     }));
   }
 
+  const detailError = (
+    <div className="space-y-2">
+      <p role="alert" className="text-destructive">{t.detailsFailed}</p>
+      <Button type="button" size="sm" variant="outline" className="h-auto min-h-9 whitespace-normal"
+        onClick={() => void details.refetch({ cancelRefetch: false })}>{t.retryDetails}</Button>
+    </div>
+  );
+
   if (needsSignIn) {
-    return <div className="mt-2"><SharingSignIn workAccount message={t.authRequired} /></div>;
+    return (
+      <div ref={resultRegion} role="group" tabIndex={-1} aria-label={t.title} className="mt-2">
+        <SharingSignIn workAccount message={t.authRequired} />
+      </div>
+    );
   }
 
   return (
-    <div className="mt-2 space-y-3 rounded-lg bg-muted/30 p-2 sm:p-3">
+    <div ref={resultRegion} role="group" tabIndex={-1} aria-label={t.title} className="mt-2 space-y-3 rounded-lg bg-muted/30 p-2 sm:p-3">
       <div className="flex flex-wrap items-center justify-end gap-2">
         <Button type="button" size="sm" variant="outline" className="h-auto min-h-9 whitespace-normal aria-disabled:opacity-50"
           aria-disabled={list.isFetching} onClick={refresh}>
@@ -218,31 +300,30 @@ function HistoryContents({ scope, revision }: { scope: SharingRemovalScope; revi
             status: statusMessage(t, freshSummary.status, freshSummary.completedAt),
           }) : t.loaded}
       </p>
+      {listReady && !historyUnavailable && awaitingExactRow && (
+        detailsFailed ? detailError : <p role="status" className="text-muted-foreground">{t.detailsLoading}</p>
+      )}
       {listFailed || historyUnavailable ? <p role="alert" className="text-destructive">{t.loadFailed}</p>
         : !listReady ? <p className="text-muted-foreground">{t.loading}</p>
-          : summaries.size === 0 ? <p className="text-muted-foreground">{t.empty}</p>
+          : rows.length === 0 ? !awaitingExactRow && <p className="text-muted-foreground">{t.empty}</p>
             : (
               <ul className="space-y-2">
-                {Array.from(summaries.values(), (summary, index) => {
+                {rows.map((summary, index) => {
                   const selected = selection === summary.assignmentId;
+                  const confirmed = confirmedAssignmentId === summary.assignmentId;
                   const detailSummary = detailRead.summaries.get(summary.assignmentId);
                   const visibleSummary = selected ? freshSummary : undefined;
                   return (
                     <RemovalRow key={summary.assignmentId}
                       position={(stamps.get(closedStamp(summary)) ?? 0) > 1 ? index + 1 : null}
-                      summary={visibleSummary ?? detailSummary ?? summary}
-                      statusUnavailable={!visibleSummary && (detailSummary === null || (selected && detailsFailed))}
+                      summary={visibleSummary ?? visibleDetails(detailSummary?.summary) ?? summary}
+                      statusUnavailable={!visibleSummary && (detailSummary?.failed || (selected && detailsFailed))}
+                      confirmed={confirmed} buttonRef={confirmed ? resultRow : undefined}
                       expanded={selected} onToggle={() => select(summary.assignmentId)}
                       t={t} date={date} number={number}>
                       {selected && (
                         <>
-                          {detailsFailed ? (
-                            <div className="space-y-2">
-                              <p role="alert" className="text-destructive">{t.detailsFailed}</p>
-                              <Button type="button" size="sm" variant="outline" className="h-auto min-h-9 whitespace-normal"
-                                onClick={() => void details.refetch({ cancelRefetch: false })}>{t.retryDetails}</Button>
-                            </div>
-                          ) : detailPage ? (
+                          {detailsFailed ? detailError : detailPage ? (
                             <RemovalEntries t={t} date={date} entries={detailPage.items} summary={detailPage.summary} />
                           ) : <p role="status" className="text-muted-foreground">{t.detailsLoading}</p>}
                           {(detailRead.paging || canGoNext) && (
@@ -275,10 +356,12 @@ function HistoryContents({ scope, revision }: { scope: SharingRemovalScope; revi
   );
 }
 
-function RemovalRow({ summary, position, statusUnavailable, expanded, onToggle, t, date, number, children }: {
+function RemovalRow({ summary, position, statusUnavailable, confirmed, buttonRef, expanded, onToggle, t, date, number, children }: {
   summary: SharingRemovalSummary;
   position: number | null;
   statusUnavailable: boolean;
+  confirmed: boolean;
+  buttonRef?: React.Ref<HTMLButtonElement>;
   expanded: boolean;
   onToggle: () => void;
   t: Messages;
@@ -289,7 +372,7 @@ function RemovalRow({ summary, position, statusUnavailable, expanded, onToggle, 
   const id = useId();
   return (
     <li className="min-w-0 rounded-md border border-border bg-card">
-      <button type="button" className="w-full rounded-md px-3 py-2.5 text-left hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:outline-none"
+      <button ref={buttonRef} type="button" className="w-full rounded-md px-3 py-2.5 text-left hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:outline-none"
         aria-expanded={expanded} aria-controls={`${id}-details`} onClick={onToggle}>
         <span className="flex items-start gap-2">
           <span className="min-w-0 flex-1 space-y-1 [overflow-wrap:anywhere]">
@@ -309,9 +392,14 @@ function RemovalRow({ summary, position, statusUnavailable, expanded, onToggle, 
           </span>
           <ChevronDown aria-hidden="true" className={`mt-0.5 size-4 shrink-0 text-muted-foreground ${expanded ? 'rotate-180' : ''}`} />
         </span>
-        <Badge variant="secondary" className="mt-2 h-auto max-w-full text-left whitespace-normal">
-          {statusUnavailable ? t.unknownStatus : statusMessage(t, summary.status, summary.completedAt)}
-        </Badge>
+        <span className="mt-2 flex flex-wrap gap-1">
+          <Badge variant="secondary" className="h-auto max-w-full text-left whitespace-normal">
+            {statusUnavailable ? t.unknownStatus : statusMessage(t, summary.status, summary.completedAt)}
+          </Badge>
+          {confirmed && (
+            <Badge variant="outline" className="h-auto max-w-full text-left whitespace-normal">{t.yourSelection}</Badge>
+          )}
+        </span>
       </button>
       <div id={`${id}-details`} hidden={!expanded} className="min-w-0 space-y-2 border-t border-border px-3 py-2.5">
         {children}

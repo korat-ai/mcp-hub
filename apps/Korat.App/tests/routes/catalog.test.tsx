@@ -30,6 +30,7 @@ const listingPath = (id: string) => `/api/organization-sharing/services/${id}/li
 const requestsPath = '/api/organization-sharing/service-requests';
 const catalogText = catalogMessages.en;
 const requestText = serviceRequestMessages.en;
+const registeredAppGuidance = 'To continue, start the connection in a registered app, then choose the service you need.';
 
 function emptyCatalog(accountId: string = owner): CatalogDto {
   return {
@@ -239,12 +240,31 @@ describe('shared catalog request guidance', () => {
   });
 
   it('does not attribute an account-wide registration change to a selected publication', async () => {
-    const { user } = renderCatalog({ serviceRequests: () => serviceQueue([], { registrationChanged: true }) });
-    await user.click(await sharedRow());
+    const data = fullCatalog();
+    data.shared.services[1] = { ...data.shared.services[0], id: otherId };
+    server.use(http.get(path, () => HttpResponse.json(data)),
+      http.get(listingPath(otherId), () => HttpResponse.json(listing(sameId, { id: otherId }))));
+    const anotherPublication = serviceRequest(1);
+    const staleRevision = serviceRequest(2, { publicationId: otherId, revision: sameId });
+    const matching = serviceRequest(3, { publicationId: otherId, status: 'pending', confirmation: null });
+    let rows = [anotherPublication, staleRevision];
+    const { user } = renderCatalog({ serviceRequests: () => serviceQueue(rows, { registrationChanged: true }) });
+    const shared = within(await screen.findByRole('region', { name: catalogText.shared }));
+    await user.click(shared.getByRole('button', { name: new RegExp(otherId.replaceAll('-', '')) }));
     const hints = await findRequestHints();
     expect(await hints.findByText(catalogText.listingRequestsRegistrationChanged)).toBeVisible();
+    expect(hints.getByText(registeredAppGuidance)).toBeVisible();
     expect(hints.queryByText(catalogText.listingRequestsFirstStep)).toBeNull();
+    expect(hints.queryByText(requestText.approved)).toBeNull();
     expect(hints.queryByRole('button')).toBeNull();
+
+    rows = [...rows, matching];
+    await user.click(screen.getByRole('button', { name: catalogText.refresh }));
+    const refreshed = await findRequestHints();
+    expect(await refreshed.findByText(requestText.pending)).toBeVisible();
+    expect(refreshed.getByText(catalogText.listingRequestsRegistrationChanged)).toBeVisible();
+    expect(refreshed.queryByText(registeredAppGuidance)).toBeNull();
+    expect(refreshed.queryByText(requestText.approved)).toBeNull();
   });
 
   it('matches only consistent sent requests and opens the exact independent request without a write', async () => {
@@ -454,27 +474,29 @@ describe('shared catalog request guidance', () => {
     expect(reads).toHaveBeenCalledTimes(beforeExpiry);
   });
 
-  it('hides a prior instruction on queue read failure and only shows first-time help after a successful read', async () => {
+  it.each(['approved', 'registrationChanged'] as const)('hides the %s instruction through a failed queue refresh', async (initial) => {
     const approved = serviceRequest(1);
     const recheck = deferred();
-    let result: 'approved' | 'failed' | 'empty' = 'approved';
+    let result: typeof initial | 'failed' | 'empty' = initial;
     const { user } = renderCatalog({ serviceRequests: async () => {
       if (result === 'failed') {
         await recheck.promise;
         return new HttpResponse(null, { status: 503 });
       }
-      return serviceQueue(result === 'approved' ? [approved] : []);
+      return serviceQueue(result === 'approved' ? [approved] : [], { registrationChanged: result === 'registrationChanged' });
     } });
     await user.click(await sharedRow());
-    expect(await (await findRequestHints()).findByText(requestText.employeeReturnToApp)).toBeVisible();
+    const priorInstruction = initial === 'approved' ? requestText.employeeReturnToApp : registeredAppGuidance;
+    expect(await (await findRequestHints()).findByText(priorInstruction)).toBeVisible();
     const queue = within(screen.getByRole('region', { name: requestText.sent }));
 
     result = 'failed';
     try {
       await user.click(queue.getByRole('button', { name: requestText.refresh }));
       expect(await queue.findByText(requestText.checking)).toBeVisible();
-      expect(screen.queryByText(requestText.employeeReturnToApp)).toBeNull();
+      expect(screen.queryByText(priorInstruction)).toBeNull();
       expect(screen.queryByText(catalogText.listingRequestsFirstStep)).toBeNull();
+      expect(screen.queryByText(catalogText.listingRequestsRegistrationChanged)).toBeNull();
     } finally {
       await act(async () => recheck.resolve());
     }
@@ -483,11 +505,14 @@ describe('shared catalog request guidance', () => {
     expect(await failed.findByText(catalogText.listingRequestsUnavailable)).toBeVisible();
     expect(failed.queryByRole('button', { name: catalogText.viewListingRequest })).toBeNull();
     expect(failed.queryByText(catalogText.listingRequestsFirstStep)).toBeNull();
+    expect(failed.queryByText(registeredAppGuidance)).toBeNull();
+    expect(failed.queryByText(catalogText.listingRequestsRegistrationChanged)).toBeNull();
 
     result = 'empty';
     await user.click(queue.getByRole('button', { name: requestText.refresh }));
     expect(await queue.findByText(requestText.empty)).toBeVisible();
     expect(await (await findRequestHints()).findByText(catalogText.listingRequestsFirstStep)).toBeVisible();
+    expect(screen.queryByText(registeredAppGuidance)).toBeNull();
   });
 
   it('hides instructions through an offline queue interruption and uses the recorded result after reconnect', async () => {

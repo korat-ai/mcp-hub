@@ -30,8 +30,10 @@ export function ListingRequests({ state, now, onOpen }: {
           {state.registrationChanged && <p role="status" className="text-sm">{t.listingRequestsRegistrationChanged}</p>}
           {state.rows.length > 0 ? (
             <ListingRequestRows rows={state.rows} now={now} onOpen={onOpen} />
-          ) : !state.registrationChanged && (
-            <p className="text-sm text-muted-foreground">{t.listingRequestsFirstStep}</p>
+          ) : (
+            <p className="text-sm text-muted-foreground">
+              {state.registrationChanged ? t.listingRequestsContinueInApp : t.listingRequestsFirstStep}
+            </p>
           )}
         </>
       )}
