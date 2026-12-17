@@ -285,7 +285,9 @@ export const api = {
 };
 
 function postSharingCommand(path: string, json: SharingOperationIdentity) {
-  return request<void>(`${ORGANIZATION_SHARING_PATH}${path}`, { method: 'POST', json });
+  return request<void>(`${ORGANIZATION_SHARING_PATH}${path}`, {
+    method: 'POST', json, redirect: 'error', expectedStatus: 204,
+  });
 }
 
 function readSharingRemovals<T>(

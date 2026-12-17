@@ -9,7 +9,8 @@ import type { SharingMessageKey } from '@/i18n/sharing';
 import { api } from '@/lib/api';
 import { formatTimestamp } from '@/lib/time';
 import type { OrganizationSharingDto, SharingBinding, SharingInvitationDto, SharingOperationIdentity, SharingSpaceDto } from '@/types/api';
-import { invitationIsExpired, normalizeAccountId, removalScopeKey } from './organizationSharing';
+import { invitationIsExpired, normalizeAccountId, removalScopeForSpace, removalScopeKey } from './organizationSharing';
+import type { ConfirmedRemoval } from './organizationSharing';
 import { SharingRemovalHistory } from './SharingRemovalHistory';
 
 type SharingRecipient = { accountId: string; profileName?: string };
@@ -18,6 +19,7 @@ export interface SharingAction {
   run: (identity: SharingOperationIdentity) => Promise<void>;
   success: SharingMessageKey;
   onSuccess?: () => void;
+  removal?: ConfirmedRemoval;
   confirmation?: { name: string; spaceId: string } & (
     | { kind: 'decline'; invitation: SharingInvitationDto }
     | { kind: 'disable' }
@@ -181,7 +183,7 @@ function InviteForm({ spaceId, accountId, binding, disabled, onAction }: {
 }
 
 export function SharingSpaceCard({ space, accountId, organizations, invitations, now, disabled, onAction,
-  openHistory, historyRevision, onHistoryChange }: {
+  openHistory, historyRevision, confirmedRemoval, resultRequest, onHistoryChange }: {
   space: SharingSpaceDto;
   accountId: string;
   organizations: Organizations;
@@ -191,6 +193,8 @@ export function SharingSpaceCard({ space, accountId, organizations, invitations,
   onAction: (action: SharingAction, trigger?: HTMLElement) => void;
   openHistory: string | null;
   historyRevision: number;
+  confirmedRemoval?: ConfirmedRemoval;
+  resultRequest?: number;
   onHistoryChange: (key: string | null) => void;
 }) {
   const t = useMessages(sharingMessages);
@@ -204,10 +208,9 @@ export function SharingSpaceCard({ space, accountId, organizations, invitations,
     : undefined;
   const canManage = Boolean(organization || space.needsReset);
   const liveAssignments = invitations.some((invitation) => !invitationIsExpired(invitation, now));
-  const removalScope = organization && binding && !space.needsReset
-    ? { ...binding, accountId, spaceId: space.spaceId }
-    : undefined;
+  const removalScope = removalScopeForSpace(accountId, organizations, space);
   const historyKey = removalScope ? JSON.stringify(removalScopeKey(removalScope)) : null;
+  const confirmedAssignmentId = confirmedRemoval?.scopeKey === historyKey ? confirmedRemoval.assignmentId : undefined;
 
   return (
     <Card>
@@ -258,7 +261,8 @@ export function SharingSpaceCard({ space, accountId, organizations, invitations,
                       onClick={(event) => onAction({
                         run: (identity) => api.organizationSharing.respond(invitation.id, 'revoke', identity),
                         success: accepted ? 'assignmentRevoked' : 'invitationRevoked',
-                        onSuccess: historyKey ? () => onHistoryChange(historyKey) : undefined,
+                        removal: historyKey && invitation.organizationId === space.organizationId
+                          ? { scopeKey: historyKey, assignmentId: invitation.id } : undefined,
                         confirmation: { kind: accepted ? 'revoke' : 'withdraw', name: space.name, spaceId: space.spaceId, recipient },
                       }, event.currentTarget)}>
                       <span id={actionId}>{accepted ? t.revokeAssignment : t.withdrawInvitation}</span>
@@ -272,6 +276,7 @@ export function SharingSpaceCard({ space, accountId, organizations, invitations,
 
         {removalScope && (
           <SharingRemovalHistory scope={removalScope} open={openHistory === historyKey} revision={historyRevision}
+            confirmedAssignmentId={confirmedAssignmentId} resultRequest={confirmedAssignmentId ? resultRequest : undefined}
             onOpenChange={(open) => onHistoryChange(open ? historyKey : null)} />
         )}
 

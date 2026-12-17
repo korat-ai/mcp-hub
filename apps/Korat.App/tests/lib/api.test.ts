@@ -24,6 +24,22 @@ describe('api wrapper', () => {
     expect(out).toBeUndefined();
   });
 
+  it('only acknowledges the direct no-content response to a sharing decision', async () => {
+    const statuses = [200, 202, 204];
+    const modes: RequestRedirect[] = [];
+    server.use(http.post('/api/organization-sharing/invitations/invite/revoke', ({ request }) => {
+      modes.push(request.redirect);
+      return new HttpResponse(null, { status: statuses.shift() });
+    }));
+    const revoke = () => api.organizationSharing.respond('invite', 'revoke', {
+      accountId: 'owner', operationId: 'operation',
+    });
+    await expect(revoke()).rejects.toThrow('Unexpected response status');
+    await expect(revoke()).rejects.toThrow('Unexpected response status');
+    await expect(revoke()).resolves.toBeUndefined();
+    expect(modes).toEqual(['error', 'error', 'error']);
+  });
+
   it('accepts IdValue or string in mutations', async () => {
     server.use(http.post('/api/grants/g2/revoke', () => new HttpResponse(null, { status: 204 })));
     await expect(api.grants.revoke('g2')).resolves.toBeUndefined();

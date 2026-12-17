@@ -11,7 +11,8 @@ import { sharingMessages } from '@/i18n/sharing';
 import type { SharingMessageKey } from '@/i18n/sharing';
 import { api, ApiError } from '@/lib/api';
 import type { OrganizationSharingDto, SharingOperationIdentity } from '@/types/api';
-import { invitationIsExpired, useOrganizationSharingPage } from './organizationSharing';
+import { invitationIsExpired, removalScopeForSpace, removalScopeKey, useOrganizationSharingPage } from './organizationSharing';
+import type { ConfirmedRemoval } from './organizationSharing';
 import { InvitationDetails, SharingSpaceCard, SpaceIdLabel } from './SharingSpaceCard';
 import type { SharingAction } from './SharingSpaceCard';
 import { SharingSignIn } from './SharingSignIn';
@@ -53,7 +54,10 @@ export function OrganizationSharingSection() {
       {fetchStatus === 'paused' ? <AccountReadPaused onRetry={refresh} />
         : loading ? <p role="status" className="text-sm text-muted-foreground">{t.loading}</p>
           : error && <SharingLoadError error={error} refresh={refresh} />}
-      {data && <SharingOverview key={data.accountId} overview={data} refresh={refresh} visible={showingData} />}
+      {data && (
+        <SharingOverview key={data.accountId} overview={data} visible={showingData}
+          refresh={() => refresh({ cancelRefetch: true })} />
+      )}
     </section>
   );
 }
@@ -141,6 +145,22 @@ function SharingOverview({ overview, refresh, visible }: {
   const [success, setSuccess] = useState<SharingMessageKey>();
   const [openHistory, setOpenHistory] = useState<string | null>(null);
   const [historyRevision, setHistoryRevision] = useState(0);
+  const [confirmedRemoval, setConfirmedRemoval] = useState<ConfirmedRemoval>();
+  const [resultRequest, setResultRequest] = useState<number>();
+  const resultRequests = useRef(0);
+  // A temporary overview reload unmounts the history. Remember the receipt,
+  // but never replay the user's earlier focus request when the list returns.
+  if (!visible && resultRequest !== undefined) setResultRequest(undefined);
+  const removalInScope = confirmedRemoval && ownedSpaces.some((space) => {
+    const scope = removalScopeForSpace(accountId, organizations, space);
+    return scope && JSON.stringify(removalScopeKey(scope)) === confirmedRemoval.scopeKey;
+  });
+
+  if (visible && confirmedRemoval && !removalInScope) {
+    setOpenHistory(null);
+    setConfirmedRemoval(undefined);
+    setResultRequest(undefined);
+  }
 
   // A slow refresh unmounts the busy message that received focus as the dialog closed.
   useEffect(() => {
@@ -168,12 +188,20 @@ function SharingOverview({ overview, refresh, visible }: {
     setRetryOperation(undefined);
     setSuccess(undefined);
     setFailure(undefined);
+    setConfirmedRemoval(undefined);
+    setResultRequest(undefined);
 
     try {
       await operation.action.run(operation.identity);
       operation.action.onSuccess?.();
       setSuccess(operation.action.success);
       await refresh();
+      const removal = operation.action.removal;
+      if (removal) {
+        setOpenHistory(removal.scopeKey);
+        setHistoryRevision((revision) => revision + 1);
+        setConfirmedRemoval(removal);
+      }
     } catch (error) {
       const status = statusOf(error);
       if (status === 401 || status === 403) {
@@ -243,6 +271,12 @@ function SharingOverview({ overview, refresh, visible }: {
         <div ref={feedback} tabIndex={-1} className="sticky top-2 z-10 space-y-2 rounded-md border border-border bg-card px-4 py-3 text-sm">
           {failure ? <p role="alert" className="text-destructive">{t[failure]}</p> : (
             <p role="status">{busy ? t.updating : success && t[success]}</p>
+          )}
+          {!busy && success && removalInScope && (
+            <Button variant="outline" size="sm" className="min-h-9" onClick={() => {
+              setOpenHistory(confirmedRemoval.scopeKey);
+              setResultRequest(++resultRequests.current);
+            }}>{t.showRemovalResult}</Button>
           )}
           {retryOperation && (
             <div className="flex flex-wrap gap-2">
@@ -318,8 +352,11 @@ function SharingOverview({ overview, refresh, visible }: {
             onAction={requestAction}
             openHistory={openHistory}
             historyRevision={historyRevision}
+            confirmedRemoval={removalInScope ? confirmedRemoval : undefined}
+            resultRequest={resultRequest}
             onHistoryChange={(key) => {
               setOpenHistory(key);
+              setResultRequest(undefined);
               setHistoryRevision((revision) => revision + 1);
             }}
           />
