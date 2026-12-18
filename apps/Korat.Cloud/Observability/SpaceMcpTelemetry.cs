@@ -8,6 +8,14 @@ using OpenTelemetry.Trace;
 
 namespace Korat.Cloud.Observability;
 
+internal enum MemberToolResponseOutcome
+{
+    Withheld,
+    WriteInterrupted,
+    WriteReturnedConfirmed,
+    WriteReturnedConfirmationUnknown,
+}
+
 /// <summary>Opt-in operational signals for authenticated Space-MCP tool requests.</summary>
 public sealed class SpaceMcpTelemetry(bool enabled)
 {
@@ -16,8 +24,11 @@ public sealed class SpaceMcpTelemetry(bool enabled)
     internal const string CallSpanName = "korat.space_mcp.tool.call";
     internal const string CallsName = "korat.space_mcp.tool.calls";
     internal const string DurationName = "korat.space_mcp.tool.duration";
+    internal const string MemberResponsesName = "korat.space_mcp.member.tool_responses";
     internal const string OutcomeKey = "korat.outcome";
     internal const string ReasonKey = "korat.reason";
+    internal const string ResponseKey = "korat.response";
+    internal const string DispatchReasonKey = "korat.dispatch.reason";
 
     private const string Unknown = "unknown";
     private static readonly ActivitySource Source = new(SourceName);
@@ -26,6 +37,8 @@ public sealed class SpaceMcpTelemetry(bool enabled)
         Meter.CreateCounter<long>(CallsName, "{call}", "Authenticated Space-MCP tool calls.");
     private static readonly Histogram<double> Duration =
         Meter.CreateHistogram<double>(DurationName, "s", "Space-MCP tool call handling time after authentication and parsing.");
+    private static readonly Counter<long> MemberResponses =
+        Meter.CreateCounter<long>(MemberResponsesName, "{response}", "Buffered member Space-MCP tool response outcomes.");
 
     internal bool Enabled { get; } = enabled;
 
@@ -83,6 +96,34 @@ public sealed class SpaceMcpTelemetry(bool enabled)
                 Activity.Current?.Context ?? default, tags, startTime: DateTimeOffset.UtcNow - elapsed);
             if (outcome == "failed")
                 activity?.SetStatus(ActivityStatusCode.Error);
+        }
+        catch (Exception)
+        {
+            // A listener or exporter failure must never change the outcome returned by MCP.
+        }
+    }
+
+    internal void RecordMemberResponse(MemberToolResponseOutcome outcome, SpaceMcpToolCallReason reason)
+    {
+        if (!Enabled)
+            return;
+
+        var responseName = outcome switch
+        {
+            MemberToolResponseOutcome.Withheld => "withheld",
+            MemberToolResponseOutcome.WriteInterrupted => "write_interrupted",
+            MemberToolResponseOutcome.WriteReturnedConfirmed => "write_returned_confirmed",
+            MemberToolResponseOutcome.WriteReturnedConfirmationUnknown => "write_returned_confirmation_unknown",
+            _ => null,
+        };
+        if (responseName is null)
+            return;
+
+        try
+        {
+            MemberResponses.Add(1,
+                new KeyValuePair<string, object?>(ResponseKey, responseName),
+                new KeyValuePair<string, object?>(DispatchReasonKey, Classify(reason).Reason));
         }
         catch (Exception)
         {
