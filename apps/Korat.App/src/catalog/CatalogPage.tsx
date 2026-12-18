@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { Ref, RefObject } from 'react';
-import { onlineManager, useQueryClient } from '@tanstack/react-query';
+import { focusManager, onlineManager, useQueryClient } from '@tanstack/react-query';
 import { LibraryBig, RefreshCw, Search, X } from 'lucide-react';
 import { useMe } from '@/account/hooks';
 import { normalizeAccountId } from '@/account/organizationSharing';
@@ -27,6 +27,11 @@ type ListingBlock = { kind: 'auth' | 'unavailable' } | { kind: 'retryable'; entr
 
 function stopListingRetry(block: ListingBlock | undefined): ListingBlock | undefined {
   return block?.kind === 'retryable' && block.retrying ? { ...block, retrying: false } : block;
+}
+
+function isRetryableCatalogFailure(error: unknown): boolean {
+  // Match the listing reader's failure categories for an explicit recovery.
+  return !isAuthFailure(error) && !(error instanceof ApiError && error.status === 404);
 }
 
 function subscribeToDesktop(callback: () => void) {
@@ -179,11 +184,17 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
   const [search, setSearch] = useState('');
   const [selected, setSelected] = useState<string | null>();
   const [listingVisit, setListingVisit] = useState(0);
+  const latestListingVisit = useRef(0);
+  const startListingVisit = useCallback(() => {
+    latestListingVisit.current++;
+    setListingVisit(latestListingVisit.current);
+  }, []);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [setup, setSetup] = useState<{ key: string; loadedAt: number }>();
   const searchRef = useRef<HTMLInputElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const rowRef = useRef<HTMLButtonElement>(null);
+  const pendingRowFocus = useRef(false);
   const setupTriggerRef = useRef<HTMLButtonElement>(null);
   const offline = !online || accountPaused || query.isPaused;
   const refreshing = query.isFetching || checkingAccount || verifying;
@@ -203,18 +214,22 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
     ? matches.find(({ kind }) => kind !== 'listing')
     : matches.find(({ key }) => key === selected);
   const showingMobileDetail = mobileOpen && selectedEntry?.key === selected;
+  const retryingListing = listingBlock?.kind === 'retryable' && listingBlock.retrying;
   const explicitRetry = !offline && !refreshing && listingBlock?.kind === 'retryable' && listingBlock.retrying ? listingBlock.entry : undefined;
   const sharedEntry = selectedEntry?.kind === 'listing' && (desktop || showingMobileDetail) ? selectedEntry : explicitRetry;
-  const retryInspectorOpen = explicitRetry !== undefined;
+  // The search field contains only the user's filter. Keep the field mounted while
+  // verifying the profile for a reminder, but withhold all catalog and inspector data.
+  const preservingSearch = !offline && !catalogBlocked && !verifying && checkingAccount
+    && query.isSuccess && query.isFetchedAfterMount && !query.isFetching
+    && (desktop || !mobileOpen);
   const { listing, queryKey: listingKey } = useSharedListing({
-    accountId, entry: sharedEntry, visit: listingVisit, catalogUpdatedAt: query.dataUpdatedAt, refreshOnFocus: retryInspectorOpen,
+    accountId, entry: sharedEntry, visit: listingVisit, catalogUpdatedAt: query.dataUpdatedAt, refreshOnFocus: false,
     expectedRevision: () => sharedEntry?.id === returnRevision.current?.id ? returnRevision.current?.revision : undefined,
     onFailure: (failure, entry) => {
       clearReturn();
       setListingBlock(failure === 'retryable' ? { kind: 'retryable', entry, retrying: false } : { kind: failure });
     },
   });
-  const { refetch: refreshListing } = listing;
   const checkingListing = listing.isFetching || listing.isPaused || !listing.isFetchedAfterMount;
   const blockedInspector = listingBlock?.kind === 'unavailable' || listingBlock?.kind === 'retryable';
   const listingFailure = listingBlock?.kind === 'unavailable' ? 'unavailable'
@@ -224,19 +239,27 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
     : undefined;
 
   function selectEntry(entry: CatalogEntry) {
+    pendingRowFocus.current = false;
     setReturnMissing(false);
     returnRevision.current = undefined;
     setSelected(entry.key);
-    if (entry.kind === 'listing') setListingVisit((visit) => visit + 1);
+    if (entry.kind === 'listing') startListingVisit();
     setMobileOpen(true);
     if (!desktop) focusNextFrame(headingRef);
   }
 
   function handleGuideAction(source: SharedServiceListing, action: GuideAction) {
     // A refresh can start before React removes the previous controls.
+    if (latestListingVisit.current !== listingVisit) return false;
     const catalog = client.getQueryState(catalogQueryKey(accountId));
     const detail = client.getQueryState(listingKey);
-    if (!data || catalog?.status !== 'success' || catalog.fetchStatus !== 'idle' || catalog.data !== data
+    const currentCatalog = data !== undefined && catalog?.status === 'success' && catalog.data === data;
+    // An explicit retry can verify this exact listing even after a retryable catalog failure.
+    // The old results remain blocked and may not provide any guide controls.
+    const currentRetry = explicitRetry !== undefined && source.id === explicitRetry.id
+      && normalizeAccountId(source.accountId) === accountId && (catalog?.status === 'success'
+        || (catalog?.status === 'error' && isRetryableCatalogFailure(catalog.error)));
+    if ((!currentCatalog && !currentRetry) || catalog?.fetchStatus !== 'idle'
       || detail?.status !== 'success' || detail.fetchStatus !== 'idle' || detail.data !== source) return false;
     if (action !== 'copy') returnRevision.current = { id: source.id, revision: source.revision };
     if (action === 'request') rememberReturn(source);
@@ -252,7 +275,12 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
   // catalog read before offering an explicit return, including on window focus.
   useEffect(() => {
     if (!returnHint) return;
-    if (query.isError || catalogBlocked) { clearReturn(); return; }
+    if (catalogBlocked) {
+      // Failure clears the old hint. A guide opened after successful retry may create a new one.
+      if ((!retryingListing && !verifying) || (query.isError && !isRetryableCatalogFailure(query.error))) clearReturn();
+      return;
+    }
+    if (query.isError) { clearReturn(); return; }
     if (offline || verifying || query.isFetching || !query.isFetchedAfterMount || !query.isSuccess) return;
     if (query.data.shared.status === 'signIn') return;
     if (!catalogEntries(query.data).some(entry => entry.kind === 'listing' && entry.id === returnHint.publicationId)) {
@@ -268,7 +296,7 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
     });
     return () => { current = false; };
   }, [accountId, catalogBlocked, clearReturn, offline, onRefreshAccount, query.data, query.dataUpdatedAt,
-    query.isError, query.isFetchedAfterMount, query.isFetching, query.isSuccess, returnHint, returnSelectionOpen, verifying]);
+    query.error, query.isError, query.isFetchedAfterMount, query.isFetching, query.isSuccess, returnHint, returnSelectionOpen, retryingListing, verifying]);
 
   const returnCandidate = returnHint && data && !returnSelectionOpen
     && returnVerified?.hint === returnHint && returnVerified.updatedAt === query.dataUpdatedAt
@@ -279,6 +307,7 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
     if (!returnCandidate || !returnHint || verifying) return;
     if (returnHint.expiresAt <= Date.now()) { clearReturn(); return; }
     const expected = returnHint;
+    pendingRowFocus.current = false;
     setSelected(null);
     setMobileOpen(false);
     const connection = disconnections.current;
@@ -306,7 +335,7 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
       setSearch('');
       returnRevision.current = { id: entry.id, revision: expected.revision };
       setSelected(entry.key);
-      setListingVisit(visit => visit + 1);
+      startListingVisit();
       setMobileOpen(true);
       focusReturnedRef.current = true;
     } finally {
@@ -323,11 +352,12 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
 
   function retryListing() {
     if (listingBlock?.kind !== 'retryable' || offline) return;
-    setListingVisit((visit) => visit + 1);
+    startListingVisit();
     setListingBlock({ ...listingBlock, retrying: true });
   }
 
   const refresh = useCallback(async () => {
+    pendingRowFocus.current = false;
     setSetup(undefined);
     void client.invalidateQueries({ queryKey: serviceRequestsKey(accountId), exact: true });
     if (!catalogBlocked) {
@@ -355,6 +385,8 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
         setListingBlock(undefined);
       } else if (isAuthFailure(fresh.error) && sameConnection()) {
         setListingBlock({ kind: 'auth' });
+      } else if (fresh.isError && !isRetryableCatalogFailure(fresh.error) && sameConnection()) {
+        setListingBlock({ kind: 'unavailable' });
       }
     } finally {
       setVerifying(false);
@@ -367,8 +399,27 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
       return;
     }
     setMobileOpen(false);
-    focusNextFrame(rowRef.current?.isConnected ? rowRef : searchRef);
-  }, [catalogBlocked, refresh]);
+    if (returnSelectionOpen) {
+      // Closing the mobile guide starts an account check, which removes the rows.
+      pendingRowFocus.current = true;
+      setReturnVerified(undefined);
+      focusNextFrame(searchRef);
+    } else {
+      focusNextFrame(rowRef.current?.isConnected ? rowRef : searchRef);
+    }
+  }, [catalogBlocked, refresh, returnSelectionOpen]);
+
+  useEffect(() => {
+    if (!pendingRowFocus.current || !data || (returnHint && !returnCandidate)) return;
+    const frame = window.requestAnimationFrame(() => {
+      if (!pendingRowFocus.current) return;
+      pendingRowFocus.current = false;
+      if (document.activeElement === document.body || document.activeElement === searchRef.current) {
+        (rowRef.current?.isConnected ? rowRef.current : searchRef.current)?.focus();
+      }
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [data, returnCandidate, returnHint]);
 
   useEffect(() => {
     if (data && focusResultsAfterRefreshRef.current) {
@@ -383,18 +434,32 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
 
   const showingSharedListing = sharedEntry !== undefined;
   useEffect(() => {
-    if (!showingSharedListing && !returnHint) return;
-    // React Query handles a tab becoming visible. The window can also regain focus while it stays visible.
+    if (!retryingListing && !showingSharedListing && !returnHint) return;
     function onFocus() {
-      if (retryInspectorOpen) void refreshListing({ cancelRefetch: false });
-      else void refreshCatalog({ cancelRefetch: false });
+      if (!isOnline()) return;
+      if (retryingListing) {
+        // A new visit checks the exact listing and mounts a fresh inbox, even if
+        // the listing response is identical. During an account check it waits for
+        // the profile to finish, without starting a read of the blocked catalog.
+        startListingVisit();
+      } else if (!catalogBlocked) {
+        void refreshCatalog({ cancelRefetch: false });
+      }
     }
+    // The ordinary catalog handles tab visibility itself. Retry visits handle
+    // visibility and window focus explicitly so both invalidate older controls.
+    const unsubscribe = retryingListing
+      ? focusManager.subscribe(focused => { if (focused) onFocus(); })
+      : undefined;
     window.addEventListener('focus', onFocus);
-    return () => window.removeEventListener('focus', onFocus);
-  }, [showingSharedListing, retryInspectorOpen, refreshListing, refreshCatalog, returnHint]);
+    return () => {
+      unsubscribe?.();
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [catalogBlocked, retryingListing, showingSharedListing, refreshCatalog, returnHint, startListingVisit]);
 
   useEffect(() => {
-    if ((!data && !blockedInspector) || offline || refreshing || setupEntry) return;
+    if ((!data && !blockedInspector && !preservingSearch) || offline || (refreshing && !preservingSearch) || setupEntry) return;
 
     function onKey(event: KeyboardEvent) {
       if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
@@ -402,6 +467,7 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
       if (target instanceof HTMLElement && target.closest('[role="menu"], [role="dialog"]')) return;
       if (event.key === 'Escape') {
         if (target === searchRef.current) {
+          pendingRowFocus.current = false;
           setSearch('');
         } else if (blockedInspector || (showingMobileDetail && !desktop)) {
           backToResults();
@@ -416,13 +482,14 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
         void refresh();
         return;
       }
+      pendingRowFocus.current = false;
       if (!desktop) setMobileOpen(false);
       focusNextFrame(searchRef);
     }
 
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [data, blockedInspector, offline, refreshing, setupEntry, showingMobileDetail, desktop, backToResults, refresh]);
+  }, [data, blockedInspector, offline, refreshing, preservingSearch, setupEntry, showingMobileDetail, desktop, backToResults, refresh]);
 
   const content = (
     <>
@@ -435,14 +502,14 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
             {returnText.returnToService}
           </Button>
           <Button type="button" variant="ghost" size="icon" className="min-h-11 min-w-11" aria-label={returnText.dismiss}
-            onClick={() => { clearReturn(); focusNextFrame(searchRef); }}><X aria-hidden="true" /></Button>
+            onClick={() => { pendingRowFocus.current = false; clearReturn(); focusNextFrame(searchRef); }}><X aria-hidden="true" /></Button>
         </div>
       )}
-      {offline ? <CatalogOffline /> : refreshing || (!data && !query.error && !catalogBlocked) ? <CatalogLoading refreshing={query.isFetchedAfterMount} /> : (
+      {offline ? <CatalogOffline /> : !preservingSearch && (refreshing || (!data && !query.error && !catalogBlocked)) ? <CatalogLoading refreshing={query.isFetchedAfterMount} /> : (
         listingBlock?.kind === 'auth' ? <CatalogLoadError listingAuthFailed /> :
-        (data || blockedInspector) ? (
+        (data || blockedInspector || preservingSearch) ? (
           <div className={blockedInspector ? 'max-w-xl' : COLUMN_LAYOUT}>
-            {data && <section aria-label={t.results} className={cn('min-w-0 space-y-4', showingMobileDetail && 'hidden min-[1024px]:block')}>
+            {(data || preservingSearch) && <section aria-label={data ? t.results : undefined} className={cn('min-w-0 space-y-4', showingMobileDetail && 'hidden min-[1024px]:block')}>
               <div className="relative">
                 <Search aria-hidden="true" className="pointer-events-none absolute top-1/2 left-3.5 size-4 -translate-y-1/2 text-muted-foreground" />
                 <input
@@ -451,7 +518,12 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
                   aria-label={t.search}
                   placeholder={t.searchPlaceholder}
                   value={search}
-                  onChange={(event) => setSearch(event.target.value)}
+                  onPointerDown={() => { pendingRowFocus.current = false; }}
+                  onClick={() => { pendingRowFocus.current = false; }}
+                  onChange={(event) => {
+                    pendingRowFocus.current = false;
+                    setSearch(event.target.value);
+                  }}
                   autoComplete="off"
                   spellCheck={false}
                   className="h-11 w-full rounded-lg border border-input bg-card pr-12 pl-10 text-base outline-none sm:text-sm focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-search-cancel-button]:appearance-none"
@@ -459,6 +531,7 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
                 {search ? (
                   <Button variant="ghost" size="icon" type="button" aria-label={t.clearSearch}
                     className="absolute top-1/2 right-1.5 -translate-y-1/2" onClick={() => {
+                      pendingRowFocus.current = false;
                       setSearch('');
                       searchRef.current?.focus();
                     }}>
@@ -468,20 +541,29 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
                   <kbd aria-hidden="true" className="pointer-events-none absolute top-1/2 right-3 hidden -translate-y-1/2 rounded border border-border px-1.5 font-mono text-xs text-muted-foreground min-[1024px]:inline-block">/</kbd>
                 )}
               </div>
-              <CatalogResultCount count={matches.length} filtered={terms.length > 0} />
-              {entries.length === 0 || matches.length === 0 ? (
-                <CatalogEmpty filtered={entries.length > 0} />
+              {data ? (
+                <>
+                  <CatalogResultCount count={matches.length} filtered={terms.length > 0} />
+                  {entries.length === 0 || matches.length === 0 ? (
+                    <CatalogEmpty filtered={entries.length > 0} />
+                  ) : (
+                    <>
+                      <CatalogGroup label={t.owned} entries={matches.filter(({ kind }) => kind !== 'listing')}
+                        selectedKey={selectedEntry?.key} selectedRowRef={rowRef} onSelect={selectEntry} />
+                      <CatalogGroup label={t.shared} entries={matches.filter(({ kind }) => kind === 'listing')}
+                        selectedKey={selectedEntry?.key} selectedRowRef={rowRef} onSelect={selectEntry} />
+                    </>
+                  )}
+                  {data.shared.status === 'signIn' && <SharedCatalogSignIn />}
+                </>
               ) : (
                 <>
-                  <CatalogGroup label={t.owned} entries={matches.filter(({ kind }) => kind !== 'listing')}
-                    selectedKey={selectedEntry?.key} selectedRowRef={rowRef} onSelect={selectEntry} />
-                  <CatalogGroup label={t.shared} entries={matches.filter(({ kind }) => kind === 'listing')}
-                    selectedKey={selectedEntry?.key} selectedRowRef={rowRef} onSelect={selectEntry} />
+                  <p role="status" className="text-sm text-muted-foreground">{t.refreshing}</p>
+                  <Skeleton aria-hidden="true" className="h-36 w-full rounded-xl" />
                 </>
               )}
-              {data.shared.status === 'signIn' && <SharedCatalogSignIn />}
             </section>}
-            {sharedEntry || blockedInspector ? (
+            {preservingSearch ? <Skeleton aria-hidden="true" className="hidden h-56 min-[1024px]:block" /> : sharedEntry || blockedInspector ? (
               <CatalogSharedInspector mobileOpen={showingMobileDetail || blockedInspector} headingRef={headingRef} onBack={backToResults}
                 data={!checkingListing && listing.isSuccess ? listing.data : undefined} reference={sharedEntry?.reference} failure={listingFailure}
                 onRetry={retryListing} onRefreshResults={blockedInspector ? backToResults : undefined} onGuideAction={handleGuideAction} />

@@ -12,6 +12,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { useNow } from '@/hooks/useNow';
 import { formatMessage, useMessages } from '@/i18n';
+import { catalogMessages } from '@/i18n/catalog';
 import { serviceRequestMessages } from '@/i18n/serviceRequests';
 import { api, ApiError } from '@/lib/api';
 import { queryKeys } from '@/lib/queryKeys';
@@ -55,6 +56,7 @@ function RequestsForAccount({ accountId, direction, me, children }: {
   children?: ReactNode;
 }) {
   const t = useMessages(serviceRequestMessages);
+  const catalog = useMessages(catalogMessages);
   const headingId = useId();
   const queryClient = useQueryClient();
   const query = useServiceRequests(accountId, me.isSuccess);
@@ -252,6 +254,9 @@ function RequestsForAccount({ accountId, direction, me, children }: {
                     </span>
                     {hint && (
                       <span className="min-w-0 basis-full text-sm text-muted-foreground wrap-anywhere">{t[hint]}</span>
+                    )}
+                    {direction === 'sent' && hint === 'confirmationRecorded' && (
+                      <span className="min-w-0 basis-full text-sm text-muted-foreground wrap-anywhere">{catalog.confirmedAppCheck}</span>
                     )}
                   </summary>
                   <div className="space-y-3 border-t border-border px-3 py-3 sm:px-4">

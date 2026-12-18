@@ -21,6 +21,7 @@ const approvalSaved = 'Request approved.';
 const employeeNextStep = 'Start the connection again in the same app, then select and confirm this service.';
 const ownerNextStep = 'The employee needs to start the connection again in the same app, then select and confirm this service.';
 const confirmationRecorded = 'Confirmation for this service was recorded.';
+const confirmedAppCheck = 'Check whether the service works in that app. If it does, you don’t need a new request.';
 const otherRequestConfirmed = 'Another request for this service is already confirmed in this app. It won’t be replaced automatically.';
 const confirmationUnavailable = 'This request can’t be confirmed in the app yet.';
 
@@ -362,6 +363,7 @@ describe('employee and owner service requests', () => {
     fixture.response.sent = [{ ...row, confirmation: 'confirmed' }];
     await fixture.user.click(screen.getByRole('button', { name: 'Refresh requests' }));
     expect(await screen.findByText(confirmationRecorded)).toBeVisible();
+    expect(screen.getByText(confirmedAppCheck)).toBeVisible();
     expect(screen.queryByText(employeeNextStep)).not.toBeInTheDocument();
     expect(fixture.calls).toEqual([]);
   });
@@ -369,7 +371,7 @@ describe('employee and owner service requests', () => {
   it.each([
     ['sent', sentHeading],
     ['received', receivedHeading],
-  ] as const)('shows the historical confirmation without another step for %s requests', async (role, heading) => {
+  ] as const)('shows recorded confirmation with app-check guidance only for the employee (%s)', async (role, heading) => {
     const row = request({ status: 'approved', confirmation: 'confirmed' });
     const fixture = renderRequests(role, [row]);
     const approved = await summary(heading, row.id);
@@ -380,11 +382,38 @@ describe('employee and owner service requests', () => {
     const card = within(approved.parentElement!);
     expect(card.queryByText(/start the connection again|connected|application cannot connect/i)).not.toBeInTheDocument();
     expect(card.queryByRole('link')).not.toBeInTheDocument();
+    if (role === 'sent') {
+      expect(screen.getByText('Personal catalog unavailable. This account has no personal Space.')).toBeVisible();
+      expect(card.getAllByRole('button')).toEqual([card.getByRole('button', { name: 'Withdraw request' })]);
+    } else {
+      expect(card.queryByRole('button')).not.toBeInTheDocument();
+    }
 
-    act(() => setLanguage('ru'));
-    expect(card.getByText('Подтверждение этого сервиса зафиксировано.')).toBeVisible();
-    act(() => setLanguage('es'));
-    expect(card.getByText('Se registró la confirmación de este servicio.')).toBeVisible();
+    for (const [language, recorded, appCheck] of [
+      ['en', confirmationRecorded, confirmedAppCheck],
+      ['ru', 'Подтверждение этого сервиса зафиксировано.',
+        'Проверьте, работает ли сервис в этом приложении. Если работает, новая заявка не нужна.'],
+      ['es', 'Se registró la confirmación de este servicio.',
+        'Comprueba si el servicio funciona en esa aplicación. Si funciona, no hace falta otra solicitud.'],
+    ] as const) {
+      act(() => setLanguage(language));
+      expect(within(approved).getByText(recorded)).toBeVisible();
+      if (role === 'sent') expect(within(approved).getByText(appCheck)).toBeVisible();
+      else expect(card.queryByText(appCheck)).not.toBeInTheDocument();
+    }
+    expect(fixture.calls).toEqual([]);
+    if (role === 'sent') {
+      act(() => setLanguage('en'));
+      fixture.response.sent = [{ ...row, status: 'withdrawn' }];
+      await fixture.user.click(screen.getByRole('button', { name: 'Refresh requests' }));
+      expect(await screen.findByText('Withdrawn')).toBeVisible();
+      const closed = await summary(sentHeading, row.id);
+      const closedCard = within(closed.parentElement!);
+      expect(closedCard.queryByText(confirmationRecorded)).not.toBeInTheDocument();
+      expect(closedCard.queryByText(confirmedAppCheck)).not.toBeInTheDocument();
+      expect(closedCard.queryByRole('button', { hidden: true })).not.toBeInTheDocument();
+      expect(fixture.calls).toEqual([]);
+    }
   });
 
   it.each([
@@ -412,6 +441,7 @@ describe('employee and owner service requests', () => {
     for (const card of [otherSummary, unavailableSummary]) {
       expect(card).toHaveTextContent('Approved');
       expect(within(card).queryByText(confirmationRecorded)).not.toBeInTheDocument();
+      expect(within(card).queryByText(confirmedAppCheck)).not.toBeInTheDocument();
       expect(within(card.parentElement!).queryByRole('link', { hidden: true })).not.toBeInTheDocument();
     }
 
@@ -451,30 +481,39 @@ describe('employee and owner service requests', () => {
     expect(card.queryByRole('link')).not.toBeInTheDocument();
   });
 
-  it('removes confirmation guidance when the deadline passes on the open page', async () => {
-    const row = request({ status: 'approved', confirmation: 'returnToApp' });
+  it.each([
+    ['returnToApp', employeeNextStep],
+    ['confirmed', confirmedAppCheck],
+  ] as const)('removes %s guidance when the deadline passes on the open page', async (confirmation, guidance) => {
+    const row = request({ status: 'approved', confirmation });
     const fixture = renderRequests('sent', [row]);
     const approved = await summary(sentHeading, row.id);
-    expect(within(approved).getByText(employeeNextStep)).toBeVisible();
+    expect(within(approved).getByText(guidance)).toBeVisible();
     await fixture.user.click(approved);
     const card = within(approved.parentElement!);
     expect(card.getByRole('button', { name: 'Withdraw request' })).toBeVisible();
 
     vi.spyOn(Date, 'now').mockReturnValue(Date.parse(row.expiresAt));
     await waitFor(() => expect(approved).toHaveTextContent('Expired'), { timeout: 2_000 });
-    expect(card.queryByText(employeeNextStep)).not.toBeInTheDocument();
+    expect(card.queryByText(guidance)).not.toBeInTheDocument();
     expect(card.queryByRole('button', { name: 'Withdraw request' })).not.toBeInTheDocument();
     expect(fixture.calls).toEqual([]);
   });
 
-  it.each(['pending', 'denied', 'withdrawn', 'expired'] as const)('ignores confirmation on a %s request', async (status) => {
-    const row = request({ status, confirmation: 'confirmed' });
-    const fixture = renderRequests('received', [row]);
-    const disclosure = await summary(receivedHeading, row.id);
-    await fixture.user.click(disclosure);
-    const card = within(disclosure.parentElement!);
-    expect(card.queryByText(confirmationRecorded)).not.toBeInTheDocument();
-    expect(card.queryByText(ownerNextStep)).not.toBeInTheDocument();
+  describe.each([
+    ['sent', sentHeading],
+    ['received', receivedHeading],
+  ] as const)('%s requests', (role, heading) => {
+    it.each(['pending', 'denied', 'withdrawn', 'expired'] as const)('ignores confirmation on a %s request', async (status) => {
+      const row = request({ status, confirmation: 'confirmed' });
+      const fixture = renderRequests(role, [row]);
+      const disclosure = await summary(heading, row.id);
+      await fixture.user.click(disclosure);
+      const card = within(disclosure.parentElement!);
+      expect(card.queryByText(confirmationRecorded)).not.toBeInTheDocument();
+      expect(card.queryByText(ownerNextStep)).not.toBeInTheDocument();
+      expect(card.queryByText(confirmedAppCheck)).not.toBeInTheDocument();
+    });
   });
 
   it('closes and restores focus on cancellation without sending a decision', async () => {
