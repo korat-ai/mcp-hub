@@ -59,39 +59,38 @@ exchange or runtime. The existing publication, employee assignment and app
 registration must also remain valid. Ordinary consent and request review can
 still be available outside the configured pilot scope.
 
-## Check existing owner connections before admitting employees
+## Check owner access on the pilot build
 
-Repeat this check for each participating app and version on the isolated
-installation. Start with an existing owner connection. A brand new account
-cannot demonstrate how an older app will behave during the upgrade.
+For stage 7, the owner may connect the app again after an upgrade or a
+rollback. The pilot can start with a new connection. Renewal of a connection
+from a previous release is outside this acceptance check.
 
-1. In **Access → Connected apps**, match the app and Space to the owner's
-   connection. Check both identifiers when names coincide. The date belongs
-   to the saved consent. The same row and date can survive a new approval.
-   They cannot tell you whether the app can renew or use the connection.
-   When prompted by the app, compare the full client ID and Space ID on
-   the confirmation page with this entry. A fixed address can use a slug
-   that differs from the Space ID. If the page shows an employee offer
-   alongside the owner's Spaces, use the separate owner section for
-   the owner's connection. Cancel if either ID differs or is unavailable.
-2. Before enabling the pilot, check whether the original client supplied
-   `redirect_uri`. Older clients with one registered callback could omit it.
-   If the client omitted it or its behavior is unknown, start a fresh
-   connection **from the app** on the upgraded build with the pilot off.
-   Use the same owner account and Space. Complete the usual consent screen
-   and confirm that the app retained the new connection. An ordinary renewal
-   with the pilot off is insufficient for this case. Leave prior consents
-   intact. Revocation can close the owner's other sessions for that app
-   in the same Space.
-3. With the pilot on, verify renewal in that app and repeat the owner's
-   read of the [synthetic fixture](../../sdks/conformance/runbooks-v1.json).
-   Record renewal and the matching read separately. If renewal is refused,
-   repeat consent from the app and recheck both outcomes. If either remains
-   unverified, hold the rollout for that app.
+1. Start the connection from the registered app. Sign in as the Space owner.
+   Match the full client ID and Space ID to the intended app and Space.
+   A fixed address can use a slug that differs from the Space ID. If the page
+   also shows an employee offer, use the separate owner section.
+   Check both identifiers against the pilot settings. If the owner has
+   already granted consent, compare them with **Access → Connected apps**
+   as well. Cancel if either ID is missing or differs from the expected value.
+2. Complete the usual consent flow. Establish the owner's independent access
+   to the reviewed service and read the
+   [synthetic fixture](../../sdks/conformance/runbooks-v1.json).
+   Compare the result with the fixture and keep this connection for the
+   selective removal check below.
+3. During the removal exercise below, repeat the owner's read on the same
+   build without signing in again. On the two-server setup, also confirm
+   that the other authorized employee can still read.
 
-Record only the build, app version, fixture labels, whether the callback
-was explicit, implicit or unknown, whether a new consent was requested,
-and the two outcomes. Do not collect browser links, session data or tokens.
+If the app prompts for consent after an upgrade, start from the app and
+choose the intended account and Space again. Older clients with one
+registered callback could omit `redirect_uri`. A new connection is also
+appropriate when that behavior is unknown. Reconnecting does not require
+revoking consent. Revocation can close other sessions for this app and Space.
+
+**Access → Connected apps** shows the date of the saved consent. The same
+row and date can survive a new approval. Verify use with a read. Record only
+the build, app version, fixture labels and outcome. Omit links, session data
+and tokens.
 
 ## Verify both roles and the MCP result
 
@@ -122,8 +121,14 @@ again under the same name must require a new selection.
    and deadline. Approve the request. Both accounts should see the instruction
    for the employee to return to the app. Approval alone produces no code or
    session. The deadline remains 24 hours from submission.
-   Reopen the employee's listing and check the instruction for that app.
-   A different app with a pending request must still show its own status.
+   Reopen the employee's listing. Match the app ID and request reference.
+   Open **Resume in this app** and copy the configured shared address.
+   Check the original callback number (if shown), resource and scopes in **View
+   request**. Both inboxes must still show the same approval and deadline.
+   Another app with a pending request keeps its own status, even if its name
+   matches. In separate cases, change the registration or return a listing
+   address different from the approved resource. Each must hide the copy
+   action for that approval. Keep the original registration for step 3.
 3. Restart the host with the same registration, database and keys. Start a new
    attempt from the same app with the exact callback, resource and scopes, and
    fresh state and S256 again. In **Your active requests**, check the original
@@ -131,9 +136,16 @@ again under the same name must require a new selection.
    Verify that confirmation commits before the callback. Both accounts should
    see that confirmation was recorded. Verify code exchange in the app
    separately. Reopen the listing and check that the same request no longer
-   asks the employee to confirm. If a callback is lost after confirmation, check the app and
-   request status first. If the approval was used and the app has no connection,
-   withdraw the request and send a new one.
+   asks the employee to confirm. If a callback is lost after confirmation
+   or a session ends during an upgrade, check the original app and request
+   status first. Keep a working connection intact. If the approval was
+   consumed and the app cannot reconnect, the employee can withdraw that
+   specific request. After a fresh check, **How to request again** appears
+   when all requests for this listing have expired or been withdrawn.
+   Submit from the app and check that the new pending request has a new
+   reference and requires an owner decision. The old record must remain
+   visible. Use a separate test identity for this recovery check so the
+   original connected employee can continue to step 4.
 4. Verify MCP discovery separately from a read. Expect
    `runbooks__get_runbook` from the **Runbooks** service. Call it with
    `runbook_id` set to `release-rollback` and compare the result with the

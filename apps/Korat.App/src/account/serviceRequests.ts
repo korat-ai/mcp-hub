@@ -87,17 +87,21 @@ export type SentRequestState =
 export const SentRequestsContext = createContext<{
   accountId: string;
   state: SentRequestState;
+  isCurrent: () => boolean;
   now: number;
   refresh?: () => Promise<boolean>;
   open: (request: ServiceRequestDto) => void;
 } | null>(null);
 
 export function requestsForListing(rows: readonly ServiceRequestDto[], listing: SharedServiceListing) {
-  return rows.filter(row =>
+  const sameRevision = rows.filter(row =>
     guid(row.employeeId) === guid(listing.accountId) && guid(row.publicationId) === guid(listing.id)
-    && guid(row.revision) === guid(listing.revision) && row.mode === listing.mode
+    && guid(row.revision) === guid(listing.revision));
+  const matching = sameRevision.filter(row => row.mode === listing.mode
     && row.approvedAt === listing.approvedAt && row.organizationName === listing.organizationName
     && row.spaceName === listing.spaceName && row.name === listing.name);
+  // A rename between the two reads can hide a live request. Do not infer an empty history.
+  return { rows: matching, inconsistent: sameRevision.length !== matching.length };
 }
 
 export function availableActions(

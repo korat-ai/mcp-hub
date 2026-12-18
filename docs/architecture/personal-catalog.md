@@ -88,7 +88,7 @@ service and publication reference before submitting. The guide neither
 selects a client nor checks that its callback is configured. Opening it
 and copying the address make no request to the server.
 
-Opening the guide also starts a 30-minute return window. Keep only the
+Opening a guide to submit a request starts a 30-minute return window. Keep only the
 account, publication and reviewed revision IDs and an expiry time in tab
 session storage. A second guide replaces the first. If storage is blocked,
 the employee can still select a service manually. The reminder contains
@@ -104,6 +104,45 @@ the page remains open. An approval on its own establishes the
 owner's decision. A confirmation records a browser decision. Check the client
 and the service independently for a connection and a completed read. The
 [employee pilot](../operations/member-pilot.md) describes these checks.
+
+## Returning from an app or an upgrade
+
+An upgrade can end a session. Preserve the owner's decision, the original
+deadline and the employee's request history. A lost client connection alone
+does not change the request state. Use the fresh listing and inbox above to
+decide what the employee can do next.
+
+- **Resume in this app** belongs to one unexpired approval with
+  `returnToApp`. Keep it beside the app and request references, including
+  when two apps have the same name. To offer a copy action, require the
+  installation's verified address to match the request resource exactly.
+  Copy the listing address. Never construct a link from an app name,
+  callback, or saved request. The employee can compare the original app
+  settings in **View request**. Expiry or revalidation closes the disclosure.
+- **Confirmation recorded** means the employee has already used that
+  approval. Check the original app for a connection before taking further
+  action. A different scope with `otherConfirmed` cannot replace it.
+  These states do not offer another confirmation.
+- **How to request again** is available when every matching request has
+  expired or been withdrawn. Keep the earlier decisions visible. A new
+  submission in the app requires a fresh owner decision. A denial stays
+  visible without a prompt to reapply.
+
+The listing and the inbox are two reads. If a label, mode or approval
+timestamp disagrees for the same publication and revision, keep the full
+inbox available and ask for a catalog refresh. Do not interpret the mismatch
+as permission to start again. On open and copy, check the current account,
+catalog, listing and request states even if a refresh has just started and
+the previous controls are still visible. Opening either guide keeps the
+selected revision fixed for this visit. A replacement needs a new selection.
+
+The application checks the account, client, callback, resource, scope and
+approval again during [confirmation](member-connection.md). Help never
+launches a client, submits a form or alters a decision. Resuming an
+approval does not write a new return reminder. The account-wide
+registration warning suppresses copy actions across the listing because
+the inbox does not identify which application changed. Older servers
+without an address keep their existing text guidance.
 
 ## Verification and limits
 
