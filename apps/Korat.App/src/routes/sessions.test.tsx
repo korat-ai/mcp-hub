@@ -14,8 +14,8 @@
  *  - Empty state when no sessions at all.
  *  - Error state.
  */
-import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
+import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import {
   createMemoryHistory,
   createRouter,
@@ -25,6 +25,8 @@ import {
   Outlet,
 } from '@tanstack/react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { setLanguage } from '@/i18n';
+import type { SessionCloseReason } from '@/types/api';
 
 // ---------------------------------------------------------------------------
 // Mock api module
@@ -167,6 +169,11 @@ function renderPage(initialEntry = '/sessions') {
 beforeEach(() => {
   vi.clearAllMocks();
   mockSessionsList.mockResolvedValue([]);
+  setLanguage('en');
+});
+
+afterEach(() => {
+  act(() => setLanguage('auto'));
 });
 
 describe('SessionsPage — empty state', () => {
@@ -347,5 +354,180 @@ describe('SessionsPage — chip clear navigation', () => {
     });
     expect(await screen.findByText('claude-flagship')).toBeInTheDocument();
     expect(screen.getByText('gpt-bridge')).toBeInTheDocument();
+  });
+});
+
+describe('SessionsPage — localized connection history', () => {
+  // List the expected visible labels separately from the implementation. The type
+  // ensures a new client-side contract reason also needs an expectation.
+  const reasons: Record<SessionCloseReason, [string, string, string]> = {
+    Completed: ['Session completed', 'Сеанс завершён', 'Sesión finalizada'],
+    Revoked: ['Access revoked', 'Доступ отозван', 'Acceso revocado'],
+    ServerDisabled: ['Server disabled', 'Сервер отключён', 'Servidor desactivado'],
+    ServerUnavailable: ['Server unavailable', 'Сервер недоступен', 'Servidor no disponible'],
+    PublisherOffline: ['Publisher node offline', 'Узел издателя не в сети', 'Nodo publicador sin conexión'],
+    PayloadLimitExceeded: ['Data size limit exceeded', 'Превышен лимит размера данных', 'Límite de tamaño de datos excedido'],
+    CryptoFailure: ['Encryption error', 'Ошибка шифрования', 'Error de cifrado'],
+    UserClosed: ['Closed by the user', 'Закрыт пользователем', 'Cierre por el usuario'],
+    ServiceRestart: ['Session did not resume', 'Сеанс не возобновился', 'No se reanudó la sesión'],
+    Error: ['Connection error', 'Ошибка соединения', 'Error de conexión'],
+    Abandoned: ['Session closed automatically', 'Сеанс закрыт автоматически', 'Cierre automático de la sesión'],
+  };
+  const restartHints = [
+    'If access is still valid, reconnect in the app with the same account and select the previous Space.',
+    'Если доступ сохранился, подключитесь в приложении с тем же аккаунтом и выберите прежнее Пространство.',
+    'Si conservas el acceso, vuelve a conectarte en la aplicación con la misma cuenta y selecciona el mismo espacio.',
+  ];
+
+  it.each([
+    ['en', 0, 'Reason unavailable'],
+    ['ru', 1, 'Причина недоступна'],
+    ['es', 2, 'Motivo no disponible'],
+  ] as const)('shows all contract reasons and safe fallbacks in %s', async (language, index, unknownLabel) => {
+    const namedReasons = Object.entries(reasons);
+    const unknownReasons = ['FutureCloseReason', '__proto__', 'constructor', 'reconnectHint', '', 42, { unexpected: true }];
+    const cases = [
+      ...namedReasons.map(([reason, expected]) => ({ reason, expected: expected[index] })),
+      ...unknownReasons.map(reason => ({ reason, expected: unknownLabel })),
+      { reason: null, expected: '—' },
+      { reason: undefined, expected: '—' },
+    ];
+    const records = cases.map(({ reason }, i) => ({
+      ...SESSION_BETA,
+      id: { value: `history-${i}` },
+      agentName: `client-${i}`,
+      closeReason: reason,
+    }));
+    mockSessionsList.mockResolvedValue(records);
+    setLanguage(language);
+    renderPage();
+    await screen.findByRole('link', { name: records[0].agentName });
+
+    for (const [i, { reason, expected }] of cases.entries()) {
+      const row = screen.getByRole('link', { name: records[i].agentName }).closest('tr')!;
+      expect(within(row).getAllByRole('cell')).toHaveLength(7);
+      expect(within(row).getByText(expected)).toBeVisible();
+      if (typeof reason === 'string' && reason) expect(within(row).queryByText(reason)).toBeNull();
+    }
+    expect(screen.getAllByText(restartHints[index])).toHaveLength(1);
+  });
+
+  it('only provides reconnection guidance for a completed close on restart', async () => {
+    const cases = [
+      { agentName: 'restart-complete', closeReason: 'ServiceRestart' },
+      { agentName: 'restart-failed', closeReason: 'ServiceRestart', status: 'Failed', effectiveStatus: 'Failed' },
+      { agentName: 'restart-denied', closeReason: 'ServiceRestart', status: 'Denied', effectiveStatus: 'Denied' },
+      { agentName: 'restart-active', closeReason: 'ServiceRestart', status: 'Active', effectiveStatus: 'Active' },
+      { agentName: 'restart-effective-failed', closeReason: 'ServiceRestart', effectiveStatus: 'Failed' },
+      { agentName: 'restart-raw-failed', closeReason: 'ServiceRestart', status: 'Failed' },
+      { agentName: 'restart-no-end', closeReason: 'ServiceRestart', endedAt: null },
+      { agentName: 'restart-missing-end', closeReason: 'ServiceRestart', endedAt: undefined },
+      { agentName: 'restart-invalid-end', closeReason: 'ServiceRestart', endedAt: 'invalid timestamp' },
+      { agentName: 'restart-contradictory', closeReason: 'ServiceRestart', endedAt: '2026-06-15T08:00:00Z' },
+      { agentName: 'normal-end', closeReason: 'Completed' },
+      { agentName: 'access-revoked', closeReason: 'Revoked' },
+      { agentName: 'abandoned', closeReason: 'Abandoned' },
+    ];
+    mockSessionsList.mockResolvedValue(cases.map((entry, i) => ({
+      ...SESSION_BETA, id: { value: `restart-${i}` }, ...entry,
+    })));
+    renderPage();
+    await screen.findByRole('link', { name: 'restart-complete' });
+
+    const eligible = screen.getByRole('link', { name: 'restart-complete' }).closest('tr')!;
+    expect(within(eligible).getByText(restartHints[0])).toBeVisible();
+    for (const { agentName } of cases.slice(1)) {
+      const row = screen.getByRole('link', { name: agentName }).closest('tr')!;
+      expect(within(row).queryByText(restartHints[0])).toBeNull();
+    }
+  });
+
+  it('distinguishes clients with the same visible name even when the other client is filtered out', async () => {
+    const first = { ...SESSION_ALPHA, consumerId: '1'.repeat(32), agentName: 'Release desk' };
+    const second = { ...SESSION_BETA, consumerId: '1'.repeat(31) + '2', agentName: 'Release \u200b desk' };
+    mockSessionsList.mockResolvedValue([first, second]);
+    renderPage('/sessions?agentName=Release%20desk');
+    await screen.findByRole('link', { name: first.agentName });
+    const table = screen.getByRole('table');
+    expect(within(table).getByText(first.consumerId)).toBeVisible();
+    expect(within(table).queryByText(second.consumerId)).toBeNull();
+  });
+
+  it('preserves the exact grant target when the display name has no visible characters', async () => {
+    const id = 'client-1234567890';
+    mockSessionsList.mockResolvedValue([{ ...SESSION_ALPHA, consumerId: id, agentName: ' \u200b ' }]);
+    renderPage('/sessions');
+    const link = await screen.findByRole('link', { name: id.slice(0, 12) });
+    expect(link).toHaveAttribute('href', '/grants?agent=' + id);
+  });
+
+  it('does not repeat the client id for multiple sessions by one client', async () => {
+    mockSessionsList.mockResolvedValue([SESSION_ALPHA, { ...SESSION_ALPHA, id: { value: 'second-session' } }]);
+    renderPage('/sessions');
+    expect(await screen.findAllByRole('link', { name: SESSION_ALPHA.agentName })).toHaveLength(2);
+    expect(screen.queryByText(SESSION_ALPHA.consumerId)).toBeNull();
+  });
+
+  it('keeps the same filtered rows, names, links, count, metrics and dates while changing language', async () => {
+    const restarted = {
+      ...SESSION_BETA,
+      id: { value: 'rest-1234567890' },
+      agentName: 'Local Assistant',
+      consumerId: 'client-1234567890',
+      bytesClientToServer: 1024,
+      bytesServerToClient: 2048,
+      closeReason: 'ServiceRestart',
+    };
+    const revoked = {
+      ...restarted,
+      id: { value: 'revo-9876543210' },
+      consumerId: 'client-9876543210',
+      closeReason: 'Revoked',
+      publisherNodeId: null,
+      publisherNodeName: null,
+    };
+    mockSessionsList.mockResolvedValue([
+      restarted,
+      revoked,
+      { ...SESSION_ALPHA, agentName: 'Local Assistant Preview' },
+    ]);
+    renderPage('/sessions?agentName=Local%20Assistant');
+    await screen.findByText('Session did not resume');
+
+    const assertions = [
+      ['en', 'Close reason', 'Session did not resume', 'Access revoked', 'Closed', 'Clear filter', 'cloud-terminated'],
+      ['ru', 'Причина закрытия', 'Сеанс не возобновился', 'Доступ отозван', 'Закрыт', 'Сбросить фильтр', 'через облако'],
+      ['es', 'Motivo de cierre', 'No se reanudó la sesión', 'Acceso revocado', 'Cerrada', 'Quitar filtro', 'conexión en la nube'],
+    ] as const;
+    for (const [i, [language, heading, restartLabel, revokedLabel, status, clearFilter, cloudLabel]] of assertions.entries()) {
+      act(() => setLanguage(language));
+      const table = screen.getByRole('table');
+      expect(within(table).getByRole('columnheader', { name: heading })).toBeInTheDocument();
+      expect(within(table).getAllByRole('row')).toHaveLength(3);
+      const row = within(table).getByText(restartLabel).closest('tr')!;
+      const revokedRow = within(table).getByText(revokedLabel).closest('tr')!;
+      expect(within(row).getByText(restartHints[i])).toBeVisible();
+      expect(within(revokedRow).queryByText(restartHints[i])).toBeNull();
+      expect(within(row).getByText(status)).toBeVisible();
+      expect(within(row).getByText(restarted.serverName)).toBeVisible();
+      expect(within(row).getByTitle(restarted.id.value)).toBeVisible();
+      expect(within(row).getByText(restarted.consumerId)).toBeVisible();
+      expect(within(revokedRow).getByText(revoked.consumerId)).toBeVisible();
+      expect(within(row).getByRole('link', { name: restarted.agentName })).toHaveAttribute('href', '/grants?agent=client-1234567890');
+      expect(within(revokedRow).getByRole('link', { name: restarted.agentName })).toHaveAttribute('href', '/grants?agent=client-9876543210');
+      expect(within(row).getByRole('link', { name: restarted.serverName })).toHaveAttribute('href', '/servers/srv-222');
+      expect(within(row).getByRole('link', { name: restarted.publisherNodeName })).toHaveAttribute('href', '/nodes/node-bbb');
+      expect(within(revokedRow).getByText(cloudLabel, { exact: false })).toBeVisible();
+      const date = (iso: string) => new Date(iso).toLocaleString(language);
+      const quantity = (value: number) => value.toLocaleString(language, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+      expect(within(row).getByText(date(restarted.startedAt))).toBeVisible();
+      expect(within(row).getByText(date(restarted.endedAt))).toBeVisible();
+      expect(within(row).getByText(`${quantity(1)} kB`, { exact: false })).toBeVisible();
+      expect(within(row).getByText(`${quantity(2)} kB`, { exact: false })).toBeVisible();
+      expect(screen.getByText('2', { exact: true })).toBeVisible();
+      expect(screen.getByTestId('active-filter-chip')).toHaveTextContent(restarted.agentName);
+      expect(screen.getByRole('button', { name: clearFilter })).toBeVisible();
+      expect(screen.queryByRole('link', { name: 'Local Assistant Preview' })).toBeNull();
+    }
   });
 });
