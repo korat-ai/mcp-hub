@@ -6,7 +6,9 @@ on:
       - '.github/workflows/test-publisher-sdks.yml'
       - 'LICENSE'
       - 'sdks/conformance/**'
+      - 'sdks/go/**'
       - 'sdks/python/**'
+      - 'sdks/rust/**'
       - 'sdks/typescript/**'
 
 permissions:
@@ -54,3 +56,32 @@ jobs:
         run: |
           python -m pip install --only-binary=:all: uv==0.11.2
           bash sdks/conformance/check-python.sh
+
+  native:
+    name: Go ${{ matrix.go }} and Rust ${{ matrix.rust }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - go: '1.25.14'
+            rust: '1.88.0'
+          - go: '1.26.2'
+            rust: '1.95.0'
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      RUSTUP_TOOLCHAIN: ${{ matrix.rust }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version: ${{ matrix.go }}
+          cache: false
+      - name: Install the Rust toolchain
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy --no-self-update
+      - name: Test, package and exchange Runbooks calls between Go and Rust
+        run: python3 sdks/conformance/check-native.py
