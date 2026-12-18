@@ -19,7 +19,7 @@ public sealed class UserProvisioningService(
     ILogger<UserProvisioningService> logger) : IUserProvisioningService
 {
     public async Task<(User User, SpaceRecord Space)> CreateUserWithDefaultSpaceAsync(
-        string email, string displayName, CancellationToken ct, bool isAdmin = false, UserId? userId = null)
+        string email, string? displayName, CancellationToken ct, bool isAdmin = false, UserId? userId = null)
     {
         // SP1 parity: normalize email before persisting (trim + lowercase), matching the
         // invite-code normalization in commit 95adbad. Prevents identity-split where
@@ -41,7 +41,9 @@ public sealed class UserProvisioningService(
             IsAdmin = isAdmin,
         };
 
-        var spaceName = BuildSpaceName(displayName, normalizedEmail);
+        // A work login may have no displayable name. An address or the local
+        // part of that address could identify the employee on a shared screen.
+        var spaceName = displayName is null ? "My space" : BuildSpaceName(displayName, normalizedEmail);
 
         var space = new SpaceRecord
         {

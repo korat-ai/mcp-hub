@@ -1,3 +1,4 @@
+using System.Security.Claims;
 using Korat.Cloud.Web.Auth.Security;
 using Korat.Domain.Auth;
 using Microsoft.AspNetCore.Authentication;
@@ -87,7 +88,7 @@ public static class SigninInitiationEndpoints
             };
             if (providerEnum is null) return Results.NotFound();
 
-            var providerUserId = principal.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+            var providerUserId = principal.FindFirst(ClaimTypes.NameIdentifier)?.Value;
             if (providerUserId is null) return Results.Redirect("/app/signin?error=signin_failed");
 
             // email_verified is case-insensitive: Google's claim is mapped from a JSON boolean,
@@ -95,25 +96,38 @@ public static class SigninInitiationEndpoints
             // A `== "true"` check silently failed every Google verification (signin AND link).
             var emailVerified = bool.TryParse(principal.FindFirst("email_verified")?.Value, out var ev) && ev;
 
+            var mappedName = principal.FindFirst(ClaimTypes.Name)?.Value;
+            var isKoratSso = providerEnum == LoginProvider.KoratSso;
             var signinReq = new CanonicalSigninRequest(
                 Provider: providerEnum.Value,
                 ProviderUserId: providerUserId,
-                Email: principal.FindFirst(System.Security.Claims.ClaimTypes.Email)?.Value,
+                Email: principal.FindFirst(ClaimTypes.Email)?.Value,
                 EmailVerified: emailVerified,
-                DisplayName: principal.FindFirst(System.Security.Claims.ClaimTypes.Name)?.Value,
-                ReturnUrl: state.ReturnUrl);
+                DisplayName: mappedName,
+                ReturnUrl: state.ReturnUrl)
+            {
+                OidcName = isKoratSso ? UniqueClaimValue(principal, "name") : null,
+                HasConflictingDisplayName = isKoratSso && mappedName != UniqueClaimValue(principal, ClaimTypes.Name),
+            };
 
             // "Connect provider" (027): link the proven identity to the already-authenticated
             // user instead of signing in. The live session is re-checked inside LinkAsync.
             if (state.LinkUserId is { } linkUserId)
                 return await canonical.LinkAsync(ctx, signinReq, linkUserId, ct);
 
-            var proof = providerEnum == LoginProvider.KoratSso
+            var proof = isKoratSso
                 ? ctx.RequestServices.GetService<OrganizationSsoProof>()
                 : null;
             return await canonical.CompleteAsync(ctx, signinReq, proof, ct);
         }).RequireRateLimiting(RateLimiterRegistration.SigninProviderPolicy);
 
         return app;
+    }
+
+    private static string? UniqueClaimValue(ClaimsPrincipal principal, string claimType)
+    {
+        var values = principal.FindAll(claimType).Select(claim => claim.Value)
+            .Distinct(StringComparer.Ordinal).Take(2).ToArray();
+        return values.Length == 1 ? values[0] : null;
     }
 }

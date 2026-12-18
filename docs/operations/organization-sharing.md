@@ -98,6 +98,16 @@ to distinguish people with the same name. A pending invitation, a binding
 waiting for reset or an unavailable profile shows just the account ID.
 When in doubt, cancel and check the ID with the colleague.
 
+At first work registration, the browser sign-in handler prefers a usable
+mapped display name and otherwise checks the standard OpenID Connect
+`name` field. The chosen name also seeds the new personal Space title.
+If neither field supplies a suitable name, the profile stays unnamed and
+the Space starts as **My space**. The signed-in employee can still see
+their own address in the account header and set a display name in
+**Profile**. A later sign-in leaves that choice and existing Space titles
+alone. Earlier titles may contain an address. Check them before sharing.
+Display names have no role in matching accounts or authorizing access.
+
 The [overview](../../src/Korat.Persistence/EfOrganizationSharing.Overview.cs)
 can return `sent[].recipientName` only for an accepted assignment. It checks
 the original manager, binding, administration epoch, recipient login,
