@@ -22,6 +22,7 @@ import { Badge } from '@/components/ui/badge';
 import { useGrants } from '@/hooks/useGrants';
 import { useRevokeGrant } from '@/hooks/useRevokeGrant';
 import { formatTimestamp, relativeFromNow } from '@/lib/time';
+import { visibleName } from '@/lib/format';
 import { getIdValue } from '@/lib/api';
 import { queryKeys } from '@/lib/queryKeys';
 import { cn } from '@/lib/utils';
@@ -33,10 +34,6 @@ type GrantSelection = {
   grant: GrantDto;
   filter: GrantsSearch;
 };
-
-function visibleName(name: string | undefined) {
-  return name?.replace(/[\u00ad\u200b\u2060\ufeff]/g, '').normalize().replace(/\s+/g, ' ').trim() ?? '';
-}
 
 function grantDetails(grant: GrantDto) {
   const grantId = getIdValue(grant.id);
