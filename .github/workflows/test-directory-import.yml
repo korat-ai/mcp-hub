@@ -11,6 +11,16 @@ on:
       - 'src/Korat.Domain/Korat.Domain.csproj'
       - 'src/Korat.Persistence/DirectoryImport/**'
       - 'src/Korat.Persistence/EfOrganizationDirectory*.cs'
+      - 'src/Korat.Persistence/EfOrganizationSharing*.cs'
+      - 'src/Korat.Persistence/SharingContracts.cs'
+      - 'src/Korat.Persistence/SharingDirectoryStatus.cs'
+      - 'apps/Korat.Cloud/Web/Spaces/OrganizationSharingEndpoints*.cs'
+      - 'apps/Korat.App/src/account/DirectoryStatusSection.tsx'
+      - 'apps/Korat.App/src/account/OrganizationSharingSection.tsx'
+      - 'apps/Korat.App/src/account/organizationSharing.ts'
+      - 'apps/Korat.App/src/i18n/directoryStatus.ts'
+      - 'apps/Korat.App/src/types/api.ts'
+      - 'apps/Korat.App/tests/routes/account-sharing.test.tsx'
       - 'src/Korat.Persistence/OrganizationRecords.cs'
       - 'src/Korat.Persistence/KoratDbContext.cs'
       - 'src/Korat.Persistence/Korat.Persistence.csproj'
@@ -23,11 +33,36 @@ on:
       - 'tests/release/check_product_tests.py'
       - 'docs/architecture/directory-import.md'
       - 'docs/architecture/directory-automation.md'
+      - 'docs/architecture/directory-status.md'
 
 permissions:
   contents: read
 
 jobs:
+  sharing_view:
+    name: Directory status in team sharing
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: apps/Korat.App
+    steps:
+      - name: Check out pull request
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Node 24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Build and test the team sharing route
+        run: |
+          set -eu
+          npm ci
+          npm run build
+          npm test -- tests/routes/account-sharing.test.tsx --passWithNoTests=false
+
   directory:
     name: Directory reconciliation (PostgreSQL 16)
     runs-on: ubuntu-24.04
@@ -98,6 +133,11 @@ jobs:
               importer + ".ActiveScheduleRejectsOneOffRunsEvenBetweenTicksAndReleasesAfterStopping",
               importer + ".CancellationDuringSubscriptionReadTakesPrecedenceOverAProviderFailure",
               importer + ".CancellationDuringSaveDoesNotExposeStorageErrors",
+              importer + ".MonitorOnlyShowsCompletedAttemptsForTheSameInstallationOrganizationAndConnector",
+              importer + ".SnapshotStatusTracksMemberFreshnessAtTheExclusiveDeadlineAndClockRollback",
+              importer + ".FailedObservationClockCannotMaskAJobResultOrLeaveThePreviousSuccessVisible",
+              importer + ".DirectoryStatusUsesRealLocalAuthorityAndExactOrganizationEvenForMatchingNames",
+              importer + ".DirectoryStatusKeepsPersistedSnapshotSeparateFromAutomationAcrossExpiryAndRestart",
           }
           for name in ("Domain", "Persistence"):
               root = ET.parse(work / (name + ".trx")).getroot()

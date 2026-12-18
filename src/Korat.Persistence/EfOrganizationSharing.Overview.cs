@@ -43,7 +43,11 @@ public sealed partial class EfOrganizationSharing
         var now = clock.GetUtcNow();
         var organizations = directories.Values
             .Where(row => Administrator(policies[row.Id], caller.Identity, now) != null)
-            .Select(row => new SharingOrganization(row.Id, row.DisplayName!)).OrderBy(o => o.Name).ThenBy(o => o.Id).ToList();
+            .Select(row => new SharingOrganization(row.Id, row.DisplayName!)
+            {
+                Directory = SharingDirectoryStatus.Read(policies[row.Id], now, monitor)
+            })
+            .OrderBy(o => o.Name).ThenBy(o => o.Id).ToList();
         var sent = new List<SharingInvite>();
         var received = new List<SharingInvite>();
         var current = new Dictionary<string, SharingBinding>();

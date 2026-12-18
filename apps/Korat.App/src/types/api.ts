@@ -231,9 +231,27 @@ export interface SharingSpaceDto {
   needsReset?: boolean;
 }
 
+export type DirectorySnapshotState = 'current' | 'stale' | 'unconfirmed';
+
+export type DirectoryAttemptOutcome = 'unavailable' | 'notIncluded' | 'notYetActive' | 'expired'
+  | 'revoked' | 'noChanges' | 'completed' | 'invalidExport' | 'sourceUnavailable' | 'writeUnconfirmed';
+
+export interface OrganizationDirectoryStatusDto {
+  checkedAt: string;
+  snapshot?: {
+    observedAt: string;
+    validUntil: string;
+    state: DirectorySnapshotState;
+  } | null;
+  lastAttempt?: {
+    finishedAt: string;
+    outcome: DirectoryAttemptOutcome;
+  } | null;
+}
+
 export interface OrganizationSharingDto {
   accountId: string;
-  organizations: Array<{ id: string; name: string }>;
+  organizations: Array<{ id: string; name: string; directory?: OrganizationDirectoryStatusDto | null }>;
   ownedSpaces: SharingSpaceDto[];
   sent: SharingInvitationDto[];
   received: SharingInvitationDto[];

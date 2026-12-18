@@ -5,8 +5,10 @@ import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ThemeProvider } from '@/components/layout/ThemeProvider';
+import { setLanguage } from '@/i18n';
+import { queryKeys } from '@/lib/queryKeys';
 import { routeTree } from '@/routeTree.gen';
-import type { OrganizationSharingDto, SharingInvitationDto } from '@/types/api';
+import type { DirectoryAttemptOutcome, OrganizationDirectoryStatusDto, OrganizationSharingDto, SharingInvitationDto } from '@/types/api';
 import { server } from '../setup';
 
 const owner = 'aa000000-1111-4111-a111-111111111111';
@@ -18,6 +20,18 @@ const spaceName = 'Runbooks';
 const path = '/api/organization-sharing';
 const csrfCookie = '__Host-XSRF-TOKEN=synthetic-sharing-csrf; path=/; Secure';
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const checkedAt = '2026-12-18T10:00:00Z';
+const observedAt = '2026-12-16T12:00:00Z';
+const validUntil = '2026-12-17T12:00:00Z';
+const finishedAt = '2026-12-18T09:59:00Z';
+
+function directoryStatus(outcome: DirectoryAttemptOutcome = 'noChanges'): OrganizationDirectoryStatusDto {
+  return {
+    checkedAt,
+    snapshot: { observedAt, validUntil, state: 'stale' },
+    lastAttempt: { finishedAt, outcome },
+  };
+}
 
 function invite(index: number): SharingInvitationDto {
   return {
@@ -77,6 +91,7 @@ async function recordCommand(request: Request, commands: unknown[]) {
 
 afterEach(() => {
   document.cookie = '__Host-XSRF-TOKEN=; Max-Age=0; path=/; Secure';
+  act(() => setLanguage('auto'));
   vi.restoreAllMocks();
 });
 
@@ -294,11 +309,16 @@ describe('Account → Team sharing', () => {
 
   it('rejects overview data from another account without rendering it', async () => {
     signedInAs(owner);
-    server.use(http.get(path, () => HttpResponse.json({ ...overview(colleague), received: [invite(6)] })));
+    server.use(http.get(path, () => HttpResponse.json({
+      ...overview(colleague),
+      received: [invite(6)],
+      organizations: [{ ...organization, directory: directoryStatus() }],
+    })));
     renderRoute();
     expect(await screen.findByText('Sign in to view your team sharing details.')).toBeVisible();
     expect(screen.queryByText(colleague)).toBeNull();
     expect(screen.queryByText(spaceName)).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Employee directory status' })).toBeNull();
     expect(screen.queryByRole('link', { name: 'Team sharing' })).toBeNull();
   });
 
@@ -355,5 +375,284 @@ describe('Account → Team sharing', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('This item has changed');
     expect(commands).toHaveLength(2);
     expect(commands[0]).toEqual(commands[1]);
+  });
+});
+
+describe('Account → Employee directory status', () => {
+  it('distinguishes equal organization names and reports source, check and attempt times independently', async () => {
+    signedInAs(owner);
+    const secondId = 'ab000000-1111-4111-a111-222222222222';
+    const currentUntil = '2026-12-19T12:00:00Z';
+    const state = overview(owner);
+    state.organizations = [
+      { ...organization, directory: directoryStatus() },
+      { id: secondId, name: organization.name, directory: {
+        checkedAt,
+        snapshot: { observedAt, validUntil: currentUntil, state: 'current' },
+      } },
+      { id: 'ab000000-1111-4111-a111-333333333333', name: 'Local only', directory: null },
+      { id: 'ab000000-1111-4111-a111-444444444444', name: 'Older server shape' },
+    ];
+    let reads = 0;
+    server.use(http.get(path, ({ request }) => {
+      reads++;
+      expect(request.cache).toBe('no-store');
+      return HttpResponse.json(state);
+    }));
+
+    renderRoute();
+    const section = within(await screen.findByRole('region', { name: 'Employee directory status' }));
+    expect(section.getAllByRole('heading', { name: organization.name })).toHaveLength(2);
+    expect(section.getAllByRole('listitem')).toHaveLength(2);
+    expect(section.queryByText('Local only')).toBeNull();
+    expect(section.queryByText('Older server shape')).toBeNull();
+    expect(section.getByText(/only the last finished attempt on this server/i)).toHaveTextContent('cleared on restart');
+
+    const first = section.getByText(organization.id).closest('li')!;
+    expect(within(first).getByText('Stale at check')).toBeVisible();
+    expect(within(first).getByText('Stale at check').closest('p')?.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
+    expect(within(first).getByText('No export was offered')).toBeVisible();
+    expect(within(first).getByText('No export was offered').closest('p')?.querySelector('svg')).toBeNull();
+    expect(within(first).getByText('Ask your directory operator for a fresh verified export.')).toBeVisible();
+    expect(Array.from(first.querySelectorAll('time'), element => element.getAttribute('datetime'))).toEqual([
+      checkedAt, observedAt, validUntil, finishedAt,
+    ]);
+    const second = section.getByText(secondId).closest('li')!;
+    expect(within(second).getByText('Current at check')).toBeVisible();
+    expect(within(second).getByText('Current at check').closest('p')?.querySelector('svg')).toBeNull();
+    expect(within(second).getByText('No finished attempt recorded.')).toBeVisible();
+    expect(Array.from(second.querySelectorAll('time'), element => element.getAttribute('datetime'))).toEqual([
+      checkedAt, observedAt, currentUntil,
+    ]);
+    expect(section.getAllByRole('button')).toEqual([section.getByRole('button', { name: 'Refresh status' })]);
+    expect(reads).toBe(1);
+  });
+
+  it('renders each bounded outcome and keeps an unconfirmed snapshot separate from the attempt', async () => {
+    signedInAs(owner);
+    const examples = [
+      ['unavailable', 'Automation approval unavailable', 'Ask your operator to check the automation approval.'],
+      ['notIncluded', 'Automation was not included in approval', 'Ask your operator to check the automation approval.'],
+      ['notYetActive', 'Approval was not yet active', 'Ask your operator to check the automation approval.'],
+      ['expired', 'Approval expired', 'Ask your operator to check the automation approval.'],
+      ['revoked', 'Approval revoked', 'Ask your operator to check the automation approval.'],
+      ['noChanges', 'No export was offered', 'Check the source data observation time.'],
+      ['completed', 'Attempt completed', 'Check the source data observation time.'],
+      ['invalidExport', 'Approved export rejected', 'Ask your operator to check the approved export.'],
+      ['sourceUnavailable', 'Export source unavailable', 'Ask your operator to check the export source.'],
+      ['writeUnconfirmed', 'Write unconfirmed', 'Ask your operator to reconcile the same operation before restarting automation.'],
+    ] as const satisfies ReadonlyArray<readonly [DirectoryAttemptOutcome, string, string]>;
+    const state = overview(owner);
+    state.organizations = examples.map(([outcome], index) => ({
+      id: `ab000000-1111-4111-a111-${String(index).padStart(12, '0')}`,
+      name: `Test org ${index}`,
+      directory: {
+        checkedAt,
+        snapshot: index === 6 ? {
+          observedAt: '2026-12-18T11:00:00Z', validUntil: '2026-12-19T11:00:00Z', state: 'unconfirmed',
+        } : null,
+        lastAttempt: { finishedAt, outcome },
+      },
+    }));
+    server.use(http.get(path, () => HttpResponse.json(state)));
+
+    renderRoute();
+    const section = within(await screen.findByRole('region', { name: 'Employee directory status' }));
+    for (const [index, [, label, action]] of examples.entries()) {
+      const item = within(section.getByRole('heading', { name: `Test org ${index}` }).closest('li')!);
+      expect(item.getByText(label)).toBeVisible();
+      const icon = item.getByText(label).closest('p')?.querySelector('svg[aria-hidden="true"]');
+      if (index === 5 || index === 6) expect(icon).toBeNull();
+      else expect(icon).not.toBeNull();
+      expect(item.getByText(action)).toBeVisible();
+      expect(item.getByText(index === 6 ? 'Freshness unconfirmed' : 'No snapshot recorded.')).toBeVisible();
+    }
+    expect(section.getByText('Ask your operator to check the source timestamp and server clock.')).toBeVisible();
+  });
+
+  it('does not render a directory section for organizations without reported status', async () => {
+    signedInAs(owner);
+    server.use(http.get(path, () => HttpResponse.json({
+      ...overview(owner), organizations: [organization, { ...organization, id: colleague, directory: null }],
+    })));
+
+    renderRoute();
+    expect(await screen.findByText(owner)).toBeVisible();
+    expect(screen.queryByRole('region', { name: 'Employee directory status' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Refresh status' })).toBeNull();
+  });
+
+  it('refreshes the same overview and removes the previous status while role loss is being checked', async () => {
+    const user = userEvent.setup();
+    signedInAs(owner);
+    let reads = 0;
+    let complete!: () => void;
+    const pending = new Promise<void>(resolve => { complete = resolve; });
+    server.use(http.get(path, async () => {
+      reads++;
+      if (reads === 1) return HttpResponse.json({
+        ...overview(owner), organizations: [{ ...organization, directory: directoryStatus() }],
+      });
+      await pending;
+      return HttpResponse.json(overview(owner));
+    }));
+
+    renderRoute();
+    try {
+      await user.click(await screen.findByRole('button', { name: 'Refresh status' }));
+      await waitFor(() => expect(reads).toBe(2));
+      expect(screen.getByText('Loading team sharing…')).toBeVisible();
+      expect(screen.queryByText(organization.name)).toBeNull();
+      expect(screen.queryByText(organization.id)).toBeNull();
+      expect(screen.queryByText('Stale at check')).toBeNull();
+    } finally {
+      complete();
+    }
+    expect(await screen.findByText(owner)).toBeVisible();
+    expect(screen.queryByRole('region', { name: 'Employee directory status' })).toBeNull();
+    expect(reads).toBe(2);
+  });
+
+  it('hides the previous status after a failed refresh and displays only the successful retry result', async () => {
+    const user = userEvent.setup();
+    signedInAs(owner);
+    let reads = 0;
+    server.use(http.get(path, () => {
+      reads++;
+      if (reads === 2) return new HttpResponse(null, { status: 503 });
+      return HttpResponse.json({
+        ...overview(owner), organizations: [{ ...organization, directory: directoryStatus(reads === 1 ? 'noChanges' : 'completed') }],
+      });
+    }));
+
+    renderRoute();
+    expect(await screen.findByText('No export was offered')).toBeVisible();
+    await user.click(screen.getByRole('button', { name: 'Refresh status' }));
+    expect(await screen.findByText('Could not load team sharing.')).toBeVisible();
+    expect(screen.queryByRole('region', { name: 'Employee directory status' })).toBeNull();
+    expect(screen.queryByText(organization.id)).toBeNull();
+    expect(screen.queryByText('No export was offered')).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Reload team sharing' }));
+    expect(await screen.findByText('Attempt completed')).toBeVisible();
+    expect(screen.queryByText('No export was offered')).toBeNull();
+    expect(reads).toBe(3);
+  });
+
+  it('disables directory refresh until a sharing mutation and its post-write read finish', async () => {
+    const user = userEvent.setup();
+    document.cookie = csrfCookie;
+    signedInAs(owner);
+    const state = overview(owner);
+    state.organizations.push({ ...organization, directory: directoryStatus() });
+    const invitation = invite(10);
+    state.received.push(invitation);
+    let reads = 0;
+    let writing = false;
+    let complete!: () => void;
+    const pending = new Promise<void>(resolve => { complete = resolve; });
+    server.use(
+      http.get(path, () => {
+        reads++;
+        return HttpResponse.json(state);
+      }),
+      http.post(`${path}/invitations/${invitation.id}/accept`, async () => {
+        writing = true;
+        await pending;
+        invitation.status = 'accepted';
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+
+    renderRoute();
+    try {
+      await user.click(await screen.findByRole('button', { name: 'Accept invitation' }));
+      await waitFor(() => expect(writing).toBe(true));
+      const refresh = screen.getByRole('button', { name: 'Refresh status' });
+      expect(refresh).toBeDisabled();
+      await user.click(refresh);
+      expect(reads).toBe(1);
+    } finally {
+      complete();
+    }
+    expect(await screen.findByText('Invitation accepted.')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Refresh status' })).toBeEnabled();
+    expect(reads).toBe(2);
+  });
+
+  it('does not render the former account’s status as the new account overview is read', async () => {
+    signedInAs(owner);
+    let currentAccount = owner;
+    let requestedNewAccount = false;
+    let complete!: () => void;
+    const pending = new Promise<void>(resolve => { complete = resolve; });
+    server.use(http.get(path, async () => {
+      if (currentAccount === owner) return HttpResponse.json({
+        ...overview(owner), organizations: [{ ...organization, directory: directoryStatus() }],
+      });
+      requestedNewAccount = true;
+      await pending;
+      return HttpResponse.json(overview(colleague));
+    }));
+
+    const { client } = renderRoute();
+    await screen.findByRole('region', { name: 'Employee directory status' });
+    currentAccount = colleague;
+    signedInAs(colleague);
+    try {
+      await act(() => client.invalidateQueries({ queryKey: queryKeys.auth.me() }));
+      await waitFor(() => expect(requestedNewAccount).toBe(true));
+      expect(screen.queryByText(organization.name)).toBeNull();
+      expect(screen.queryByText(organization.id)).toBeNull();
+      expect(screen.queryByRole('region', { name: 'Employee directory status' })).toBeNull();
+    } finally {
+      complete();
+    }
+    expect(await screen.findByText(colleague)).toBeVisible();
+    expect(screen.queryByRole('region', { name: 'Employee directory status' })).toBeNull();
+  });
+
+  it('renders a generic message for unknown status values or malformed timestamps without raw details', async () => {
+    signedInAs(owner);
+    server.use(http.get(path, () => HttpResponse.json({
+      ...overview(owner), organizations: [{ ...organization, directory: {
+        checkedAt: 'unexpected internal error',
+        snapshot: { observedAt, validUntil, state: 'unknownState' },
+        lastAttempt: { finishedAt, outcome: 'unknownOutcomeCode' },
+      } }],
+    })));
+
+    renderRoute();
+    const section = within(await screen.findByRole('region', { name: 'Employee directory status' }));
+    expect(section.getByText('Freshness unconfirmed')).toBeVisible();
+    expect(section.getByText('Outcome unknown')).toBeVisible();
+    expect(section.getByText('Unknown')).toBeVisible();
+    expect(screen.queryByText('unknownState')).toBeNull();
+    expect(screen.queryByText('unknownOutcomeCode')).toBeNull();
+    expect(screen.queryByText('unexpected internal error')).toBeNull();
+  });
+
+  it('localizes status, actionable messages and timestamps in Russian and Spanish', async () => {
+    setLanguage('ru');
+    signedInAs(owner);
+    server.use(http.get(path, () => HttpResponse.json({
+      ...overview(owner), organizations: [{ ...organization, directory: directoryStatus('writeUnconfirmed') }],
+    })));
+
+    renderRoute();
+    const russian = within(await screen.findByRole('region', { name: 'Состояние каталога сотрудников' }));
+    expect(russian.getByRole('button', { name: 'Обновить состояние' })).toBeVisible();
+    expect(russian.getByText('Устарел на момент проверки')).toBeVisible();
+    expect(russian.getByText('Запись не подтверждена')).toBeVisible();
+    expect(russian.getByText(/сверить результат той же операции/)).toBeVisible();
+    const russianTimes = Array.from(russian.getByText(organization.id).closest('li')!.querySelectorAll('time'), time => time.textContent);
+
+    act(() => setLanguage('es'));
+    const spanish = within(screen.getByRole('region', { name: 'Estado del directorio de empleados' }));
+    expect(spanish.getByRole('button', { name: 'Actualizar estado' })).toBeVisible();
+    expect(spanish.getByText('Caducada al comprobar')).toBeVisible();
+    expect(spanish.getByText('Escritura sin confirmar')).toBeVisible();
+    expect(spanish.getByText(/concilie la misma operación/)).toBeVisible();
+    const spanishTimes = Array.from(spanish.getByText(organization.id).closest('li')!.querySelectorAll('time'), time => time.textContent);
+    expect(spanishTimes).not.toEqual(russianTimes);
   });
 });

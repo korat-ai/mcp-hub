@@ -39,8 +39,9 @@ Choose one mode per source. `RunOnceAsync` makes one attempt. `RunAsync`
 starts immediately, reports each outcome and coalesces missed ticks.
 The loop holds the job even between ticks. Calling `RunAsync` on a busy
 job throws `InvalidOperationException`. The host coordinates replicas and
-restarts. The library supplies no web endpoint, provider connection or
-entitlement issuer.
+restarts. The library supplies no scheduling endpoint, provider connection
+or entitlement issuer. Local administrators can [check directory freshness
+and the last attempt](directory-status.md) in Team sharing.
 
 Use the same host clock across the subscription policy, scheduler and
 repository. On cancellation, stop waiting and reconcile any uncertain
