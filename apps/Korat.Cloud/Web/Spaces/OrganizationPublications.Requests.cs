@@ -112,7 +112,7 @@ internal sealed partial class OrganizationPublications
             throw new SharingRejected(Unavailable);
     }
 
-    private static async Task StageRequestAsync(KoratDbContext db, ITransactionalAuditLog chain,
+    private static async Task<MemberServiceRequest> StageRequestAsync(KoratDbContext db, ITransactionalAuditLog chain,
         List<Action> mirrors, SharingActor caller, MemberConsentDecision decision, string clientId,
         MemberRequestIntent intent, PublicationAuthority authority, RecipientPublication selected, CancellationToken ct)
     {
@@ -158,6 +158,7 @@ internal sealed partial class OrganizationPublications
         }
         db.Add(request);
         mirrors.Add(await StageRequestAuditAsync(db, chain, request, caller, "submit", ct));
+        return request;
     }
 
     private static Task<Action> StageRequestAuditAsync(KoratDbContext db, ITransactionalAuditLog chain,

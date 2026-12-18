@@ -115,6 +115,7 @@ internal sealed partial class OrganizationPublications
         if (saved is null) return null;
         var activation = saved.Activation;
         var request = saved.Request;
+        if (pilot != null && !pilot.Includes(request)) return null;
         if (activation.Version == Guid.Empty || activation.ApprovedVersion != request.Version ||
             activation.AssignmentId != request.AssignmentId || activation.MemberGeneration != request.MemberGeneration ||
             activation.RevocationReason != null || activation.InvalidationCompletedAt != null ||

@@ -16,7 +16,8 @@ internal sealed partial class OrganizationPublications
 {
     // Called only inside the serializable activation transaction. A new request
     // can outlive a previous registration or a shorter assignment. Never replace
-    // another live approval or a legacy grant for the same consumer.
+    // another live approval or a legacy grant for the same consumer. A new
+    // publication on the same assignment needs its own durable withdrawal proof.
     private async Task RetireSupersededActivationAsync(KoratDbContext db, GrantRecord grant,
         MemberServiceRequest replacement, List<Action> mirrors, SharingActor caller, CancellationToken ct)
     {
@@ -32,12 +33,11 @@ internal sealed partial class OrganizationPublications
         var reason = previous.Request.RegistrationInvalidatedAt <= now ? "registration_changed" :
             previous.Activation.ExpiresAt <= now || previous.Activation.PathExpiresAt <= now ? "expired" :
             await ReplacesClosedAssignmentAsync(db, previous.Request, replacement, previous.Activation.IssuedAt, ct)
-                ? "assignment_closed" : null;
+                ? "assignment_closed" :
+            await WithdrawnPublicationReplacements(db, now).AnyAsync(p => p.RequestId == replacement.Id &&
+                p.ActivationId == previous.Activation.Id, ct) ? "publication_withdrawn" : null;
         if (reason is null) throw new SharingRejected(Conflict);
         await RetireForRequestAsync(db, chain, previous.Request, mirrors, caller, now, reason, ct);
-        // Flush the update before inserting the replacement into the same
-        // partial unique index. The caller still owns rollback of both writes.
-        await db.SaveChangesAsync(ct);
     }
 
     // An employee can receive a new assignment before the old grant's expiry.
@@ -90,16 +90,36 @@ internal sealed partial class OrganizationPublications
         var activation = await db.Set<MemberActivation>().SingleOrDefaultAsync(a => a.RequestId == request.Id, ct);
         if (activation is null || activation.RevokedAt is not null) return;
         if (request.EmployeeId != caller.Identity.User.Value) throw new SharingRejected(Conflict);
-        mirrors.Add(await StageRetirementAsync(db, chain, request, activation, caller.Identity.User, now, reason, ct));
+        mirrors.Add(await RetireAndRequeueAsync(db, chain, request, activation, caller.Identity.User, now, reason, ct));
+    }
+
+    private static async Task<Action> RetireAndRequeueAsync(KoratDbContext db, ITransactionalAuditLog chain,
+        MemberServiceRequest request, MemberActivation activation, UserId? revokedBy, DateTimeOffset now,
+        string reason, CancellationToken ct)
+    {
+        var mirror = await StageRetirementAsync(db, chain, request, activation, revokedBy, now, reason, ct);
+        // Flush before inserting a replacement into the same partial unique
+        // index. The trigger schedules work but preserves a prior cursor. Fence
+        // that cursor in this transaction before a previous page can save it.
+        await db.SaveChangesAsync(ct);
+        await MemberInvalidationQueue.ReleasePriorScanAsync(db, request.OrganizationId, activation.Id, ct);
+        return mirror;
     }
 
     private static async Task<Action> StageRetirementAsync(KoratDbContext db, ITransactionalAuditLog chain,
         MemberServiceRequest request, MemberActivation activation, UserId? revokedBy, DateTimeOffset now,
         string reason, CancellationToken ct)
     {
-        // Automatic retirement requires an expired approval or assignment.
-        if (revokedBy is null && (reason != "expired" || (activation.ExpiresAt > now && activation.PathExpiresAt > now)))
-            throw new SharingRejected(Conflict);
+        if (revokedBy is null)
+        {
+            var allowed = reason switch
+            {
+                "expired" => activation.ExpiresAt <= now || activation.PathExpiresAt <= now,
+                "assignment_closed" => await db.ClosedRecipientActivations().AnyAsync(id => id == activation.Id, ct),
+                _ => false
+            };
+            if (!allowed) throw new SharingRejected(Conflict);
+        }
         if (request.Status != "approved" || request.Version != activation.ApprovedVersion ||
             request.Id != activation.RequestId || activation.RevokedAt != null || activation.AccountId != request.EmployeeId ||
             activation.AssignmentId != request.AssignmentId || activation.MemberGeneration != request.MemberGeneration ||
@@ -128,7 +148,8 @@ internal sealed partial class OrganizationPublications
             Action: AuditActions.MemberActivationRevoked, TargetType: "member_activation",
             TargetId: activation.Id.ToString("N"), SpaceId: request.SpaceId,
             ActorType: revokedBy.HasValue ? AuditActorTypes.User : AuditActorTypes.System,
-            ActorId: revokedBy?.ToString() ?? "member-expiry", AuthKind: revokedBy.HasValue ? "sso" : AuditAuthKinds.Internal,
+            ActorId: revokedBy?.ToString() ?? (reason == "assignment_closed" ? "member-assignment" : "member-expiry"),
+            AuthKind: revokedBy.HasValue ? "sso" : AuditAuthKinds.Internal,
             DetailsJson: AuditDetails.Json(new { reason, requestId = request.Id, publicationId = request.PublicationId })), ct);
     }
 

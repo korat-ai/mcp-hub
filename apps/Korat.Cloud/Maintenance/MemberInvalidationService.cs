@@ -2,6 +2,7 @@ using System.Diagnostics.Metrics;
 using Korat.Cloud.Gateways;
 using Korat.Cloud.Mcp.Space;
 using Korat.Cloud.Observability;
+using Korat.Cloud.Web.Spaces;
 using Korat.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -22,6 +23,17 @@ internal sealed class MemberInvalidationService(IServiceScopeFactory scopes, Tim
         "korat.member.recovery.publisher.stops", "{observation}", "Local publisher stop records seen on saved recovery pages.");
     private static readonly Counter<long> HttpStops = KoratTelemetry.Meter.CreateCounter<long>(
         "korat.member.recovery.http.stops", "{observation}", "Local HTTP stop evidence seen on saved recovery pages.");
+    private static readonly Counter<long> ResponseHandles = KoratTelemetry.Meter.CreateCounter<long>(
+        "korat.member.recovery.response.handles", "{observation}", "Employee response history per handle on saved recovery pages.");
+    private static readonly Counter<long> ReceiverStops = KoratTelemetry.Meter.CreateCounter<long>(
+        "korat.member.recovery.receiver.stops", "{observation}", "Original Space receivers on saved recovery pages.");
+    private static readonly Counter<long> Registrations = KoratTelemetry.Meter.CreateCounter<long>(
+        "korat.member.recovery.registrations", "{observation}", "Employee consumer registrations on saved recovery pages.");
+
+    private static readonly Counter<long> TransferHandles = KoratTelemetry.Meter.CreateCounter<long>(
+        "korat.member.recovery.transfer.handles", "{observation}", "Inter-node transfer history per handle on saved recovery pages.");
+    private static readonly Counter<long> OpeningHistories = KoratTelemetry.Meter.CreateCounter<long>(
+        "korat.member.recovery.openings", "{observation}", "Original opening history at the end of a saved grant scan.");
 
     internal static void Register(IServiceCollection services, IConfiguration configuration)
     {
@@ -33,7 +45,11 @@ internal sealed class MemberInvalidationService(IServiceScopeFactory scopes, Tim
             sp.GetRequiredService<IDbContextFactory<KoratDbContext>>(),
             sp.GetRequiredService<IClusterClient>(),
             sp.GetRequiredService<SessionTerminator>()));
-        services.TryAddScoped<MemberInvalidationRunner>();
+        var completion = configuration.GetValue<bool>("Organizations:MemberCompletionEnabled");
+        services.TryAddScoped(sp => new MemberInvalidationRunner(
+            sp.GetRequiredService<MemberInvalidationQueue>(),
+            sp.GetRequiredService<MemberSessionInvalidation>(),
+            sp.GetRequiredService<OrganizationPublications>()) { CompletionEnabled = completion });
         services.AddHostedService<MemberInvalidationService>();
     }
 
@@ -68,12 +84,39 @@ internal sealed class MemberInvalidationService(IServiceScopeFactory scopes, Tim
                 // A saved checkpoint allows the next organization to run.
                 // No turn, even an empty pass, proves remote shutdown.
                 delay = Busy;
-                RecordStops(PublisherStops, turn.Page.PendingPublisherStops, "pending");
-                RecordStops(PublisherStops, turn.Page.ConfirmedPublisherStops, "confirmed");
-                RecordStops(HttpStops, turn.Page.PendingHttpStops, "pending");
-                RecordStops(HttpStops, turn.Page.ConfirmedHttpStops, "confirmed");
-                RecordStops(HttpStops, turn.Page.HttpWithoutRegisteredWork, "no_registered_work");
-                Record(turn.Page.Unknown > 0 ? "uncertain" : "checkpointed");
+                RecordObservations(PublisherStops, turn.Page.PendingPublisherStops, "pending");
+                RecordObservations(PublisherStops, turn.Page.ConfirmedPublisherStops, "confirmed");
+                RecordObservations(HttpStops, turn.Page.PendingHttpStops, "pending");
+                RecordObservations(HttpStops, turn.Page.ConfirmedHttpStops, "confirmed");
+                RecordObservations(HttpStops, turn.Page.HttpWithoutRegisteredWork, "no_registered_work");
+                RecordObservations(ResponseHandles, turn.Page.PendingResponses, "pending");
+                RecordObservations(ResponseHandles, turn.Page.ReturnedResponses, "returned");
+                RecordObservations(ResponseHandles, turn.Page.HandlesWithoutResponses, "no_writes");
+                RecordObservations(ResponseHandles, turn.Page.UnknownResponses, "unknown");
+                RecordObservations(ReceiverStops, turn.Page.PendingReceivers, "pending");
+                RecordObservations(ReceiverStops, turn.Page.BlockedReceivers, "blocked");
+                RecordObservations(ReceiverStops, turn.Page.DrainedReceivers, "drained");
+                RecordObservations(ReceiverStops, turn.Page.UnknownReceivers, "unknown");
+                RecordObservations(Registrations, turn.Page.ClosedRegistrations, "closed");
+                RecordObservations(Registrations, turn.Page.UnknownRegistrations, "unknown");
+                RecordObservations(TransferHandles, turn.Page.HandlesWithoutTransfers, "no_transfers");
+                RecordObservations(TransferHandles, turn.Page.SettledTransfers, "all_settled");
+                RecordObservations(TransferHandles, turn.Page.PendingTransfers, "pending");
+                RecordObservations(TransferHandles, turn.Page.UnknownTransfers, "unknown");
+                if (turn.Page.Openings is { } history)
+                    RecordObservations(OpeningHistories, 1, history switch
+                    {
+                        MemberOpeningRecovery.OpeningHistory.NoOpenings => "no_openings",
+                        MemberOpeningRecovery.OpeningHistory.Recorded => "recorded",
+                        MemberOpeningRecovery.OpeningHistory.AwaitingRetirement => "awaiting_retirement",
+                        _ => "unknown"
+                    });
+                Record(turn.Completed ? "completed" :
+                    turn.Page.Openings is MemberOpeningRecovery.OpeningHistory.Unknown or
+                        MemberOpeningRecovery.OpeningHistory.AwaitingRetirement ||
+                    turn.Page.PendingTransfers > 0 || turn.Page.UnknownTransfers > 0 ||
+                    turn.Page.Unknown > 0 || turn.Page.PendingResponses > 0 || turn.Page.UnknownRegistrations > 0 ||
+                    turn.Page.PendingReceivers > 0 || turn.Page.UnknownReceivers > 0 ? "uncertain" : "checkpointed");
             }
             catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
             {
@@ -91,7 +134,7 @@ internal sealed class MemberInvalidationService(IServiceScopeFactory scopes, Tim
         catch (Exception) { /* A failing meter listener must not interrupt recovery. */ }
     }
 
-    private static void RecordStops(Counter<long> counter, int count, string outcome)
+    private static void RecordObservations(Counter<long> counter, int count, string outcome)
     {
         if (count == 0) return;
         try { counter.Add(count, new KeyValuePair<string, object?>("korat.outcome", outcome)); }

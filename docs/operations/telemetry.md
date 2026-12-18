@@ -68,9 +68,16 @@ tag is `korat.outcome`.
 | --- | --- |
 | `idle` | The worker found no claimable work. Another worker might hold a lease. |
 | `checkpointed` | A page was saved with no unknown operations reported for that page. |
+| `completed` | The optional [full decision](../architecture/member-invalidation-completion.md) committed for one original approval. |
 | `uncertain` | A page was saved with one or more unresolved operations. |
 | `lost_claim` | The checkpoint was refused. Another worker may now own the task. |
 | `failed` | The turn ended with an error or exceeded its cancellation budget. |
+
+The final decision reads a new snapshot. Its `completed` outcome takes
+precedence when a missing confirmation has arrived since the last page.
+All other page counters describe only that page. A clean tail can be
+`checkpointed` while an earlier item still requires attention. The saved
+completion time and audit event are the durable result for that approval.
 
 During [opening recovery](../architecture/member-opening.md#evidence-for-an-individual-attempt),
 a previously admitted session still needs transport confirmation, even
@@ -93,6 +100,65 @@ confirmed contributes `confirmed`. A covered zero with no rows contributes
 `no_registered_work`. Uncertain evidence contributes `pending`. A repeat
 pass can observe the same session again. No identifiers or payloads are
 included. The counter cannot establish final delivery to an employee.
+
+The [employee response history](../architecture/member-response-history.md)
+uses `korat.member.recovery.response.handles`. Each saved page counts one
+observation per handle, even when it has several upstream sessions. The
+only tag is `korat.outcome`. A value of `no_writes` requires explicit
+coverage from opening and zero attempts. A value of `returned` requires
+every write to have returned at the Hub. Unconfirmed writes contribute
+`pending`. Missing coverage or inconsistent totals contribute `unknown`.
+Both cause an `uncertain` turn. One handle can be present on several
+pages. A lost checkpoint emits no response measurements. No label
+identifies the user, request or connection.
+
+The [original Space receiver](../architecture/member-receiver-stop.md)
+reports `korat.member.recovery.receiver.stops`. The only tag is
+`korat.outcome`. A plan prevented from starting contributes `blocked`.
+An original registration with confirmed local cleanup contributes `drained`.
+An unsealed plan or unconfirmed start contributes `pending`. An opening
+without verifiable receiver history contributes `unknown`. The last two
+make the turn `uncertain` even when HTTP output has finished. Each handle
+counts once per saved page. Repeated scans can count it again. A lost
+checkpoint emits no observations. A drained receiver does not establish
+client delivery or completion of the entire withdrawal.
+
+The [consumer index](../architecture/member-consumer-index.md) reports
+`korat.member.recovery.registrations` with the single tag `korat.outcome`.
+Each verified handle contributes once per saved opening page. A durable
+closure contributes `closed`. Missing or unverified registration history
+contributes `unknown` and makes the turn `uncertain`. A later scan can count
+the same handle again. Index closure alone says nothing about local delivery.
+
+For inter-node employee replies, `korat.member.recovery.transfer.handles` counts
+each handle once per saved opening page. Its only tag is `korat.outcome`.
+A covered handle with zero attempts contributes `no_transfers`. When every
+attempt matches the original receiver and backend, unfinished work contributes
+`pending`. The handle contributes `all_settled` once each attempt has a
+recorded outcome. The sender can withhold before publication without a claim.
+The original receiver can withhold after a claim or confirm that the callback
+returned. A publication alone leaves the attempt pending. Missing coverage,
+inconsistent totals or disputed identities contribute `unknown`. Both
+`pending` and `unknown` make the turn `uncertain`. A repeat scan can count
+the handle again. Device receipt remains unobserved.
+
+For [employee openings](../architecture/member-opening-history.md),
+`korat.member.recovery.openings` records one observation at the end of a
+saved grant scan, including an empty scan. The only tag is `korat.outcome`.
+For a retired approval, `no_openings` means verified coverage from issuance
+with zero reservations. `recorded` means a positive matching count. Neither
+outcome proves the entire withdrawal has finished. `awaiting_retirement`
+means a closed assignment still has its original approval. An enabled
+[recovery worker](../architecture/member-assignment-retirement.md) normally
+retires a matching approval before measuring the first page. Missing or
+inconsistent history and measurement timeouts contribute `unknown`. The
+last two outcomes make the turn `uncertain`. A later pass can observe the
+same grant again. A lost claim contributes no opening observation.
+
+An owner investigating one case can open [removal history](../architecture/member-removal-history.md)
+on the sharing page. The last saved observation and the next worker retry have separate
+timestamps. A timeout describes the Hub's check. It cannot establish how long the
+upstream service took. Keep these per-person details out of metric tags.
 
 In the external monitoring system, look for sustained failures or uncertainty
 and for the disappearance of all turns on an enabled worker. A stopped worker

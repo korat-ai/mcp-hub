@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { LanguagePicker } from '@/components/layout/LanguagePicker';
 import { browserLocale, formatMessage, getLocale, setLanguage, useMessages } from '@/i18n';
 import { shell } from '@/i18n/shell';
+import { sharingMessages } from '@/i18n/sharing';
 import { formatTimestamp, relativeFromNow } from '@/lib/time';
 
 function Header() {
@@ -156,7 +157,7 @@ describe('browser language and explicit preference', () => {
     expect(formatTimestamp(iso)).toEqual(new Date(iso).toLocaleString('es'));
     expect(relativeFromNow(iso, Date.parse(iso) + 60000)).toBe('hace 1 minuto');
     const name = 'WiKi {id} / $& <owner>';
-    expect(formatMessage(shell.es.spaceOf, { name, id: 'ignore' })).toBe('Espacio de ' + name);
+    expect(formatMessage(sharingMessages.es.declineTitle, { name, id: 'ignore' })).toBe('¿Rechazar la invitación a «' + name + '»?');
   });
 });
 

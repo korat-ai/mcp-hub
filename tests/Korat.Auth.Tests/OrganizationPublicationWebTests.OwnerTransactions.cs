@@ -178,7 +178,7 @@ public sealed partial class OrganizationPublicationWebTests
         });
 
     [Fact]
-    public Task OwnerAssignmentCloseReplayAndReplacementPreserveTheOriginalClaimAndCursor() =>
+    public Task OwnerAssignmentCloseReplayKeepsProgressAndReplacementRestartsOnlyTheOldApproval() =>
         WithRegisteredEntryAsync(async (writer, reader, _, _) =>
         {
             using var owner = await SignInAsync(writer, "owner");
@@ -218,15 +218,20 @@ public sealed partial class OrganizationPublicationWebTests
             await AssertOriginalOwnerTransactionClaimAsync(reader, claim);
 
             // Reconfirm the same client and source on a newly accepted assignment.
-            // Retirement of the old grant must keep the close-created work intact.
+            // Retirement keeps the old job but fences its pre-retirement page.
             await WithdrawStaleAsync(owner, publication);
             var replacementAssignment = await InviteAsync(owner, space, employee);
             Assert.NotEqual(assignment, replacementAssignment);
             var replacementPublication = await PublishForRenewalAsync(owner, reviewer, review, replacementAssignment, source.Id.Value);
             var replacement = await IssueOwnerTransactionActivationAsync(reader, owner, employee, browser, tokens, replacementPublication);
             Assert.NotEqual(original.Id, replacement.Id);
+            Assert.False(await queue.SaveAsync(claim, TimeSpan.FromMinutes(5), default));
+            var fresh = await AssignmentRetirementClaimAsync(reader, original.Id);
+            Assert.NotEqual(claim.ClaimId, fresh.ClaimId);
+            AssertFreshAssignmentScan(fresh);
+            var resumed = await SaveAssignmentScanAsync(reader, queue, fresh, default);
             await AssertReplayAsync();
-            await AssertOriginalOwnerTransactionClaimAsync(reader, claim);
+            await AssertOriginalOwnerTransactionClaimAsync(reader, resumed);
             await using (var read = Database(reader))
             {
                 var old = await read.Set<MemberActivation>().AsNoTracking().SingleAsync(a => a.Id == original.Id);
@@ -240,8 +245,8 @@ public sealed partial class OrganizationPublicationWebTests
             }
             await AssertEntryStatusAsync(reader, replacement.Tokens.Access, BadRequest);
             Assert.Null(await queue.ClaimAsync(TimeSpan.FromMinutes(5), default));
-            claim.RegistryAfter++;
-            Assert.True(await queue.SaveAsync(claim, TimeSpan.FromMinutes(5), default));
+            resumed.RegistryAfter++;
+            Assert.True(await queue.SaveAsync(resumed, TimeSpan.FromMinutes(5), default));
 
             async Task AssertReplayAsync()
             {

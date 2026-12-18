@@ -178,12 +178,11 @@ describe('Account → Team sharing → Services', () => {
       await act(async () => { await client.invalidateQueries({ queryKey: queryKeys.auth.me() }); });
     }
     async function confirm(label: string) {
-      await user.click(await screen.findByRole('button', { name: label }));
+      const trigger = label === 'Withdraw' ? `Withdraw ${summary.name}. Publication ID ${serviceId}` : label;
+      await user.click(await screen.findByRole('button', { name: trigger }));
       const dialog = within(await screen.findByRole('dialog'));
-      if (label === 'Submit for review' || label === 'Approve') {
-        expect(dialog.getByText('Source version')).toBeVisible();
-        expect(dialog.getByText(sourceRevision)).toBeVisible();
-      }
+      expect(dialog.getByText('Source version')).toBeVisible();
+      expect(dialog.getByText(sourceRevision)).toBeVisible();
       await user.click(dialog.getByRole('button', { name: label }));
     }
 
@@ -197,7 +196,7 @@ describe('Account → Team sharing → Services', () => {
 
     await changeAccount(reviewer);
     expect(await screen.findByRole('button', { name: 'Reject' })).toBeVisible();
-    expect(screen.queryByRole('button', { name: 'Withdraw' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Withdraw/ })).toBeNull();
     await confirm('Approve');
     expect(await screen.findByText('Service approved for the recipient’s catalog.')).toBeVisible();
 

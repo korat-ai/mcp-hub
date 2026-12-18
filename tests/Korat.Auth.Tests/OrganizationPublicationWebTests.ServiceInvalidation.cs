@@ -16,7 +16,7 @@ public sealed partial class OrganizationPublicationWebTests
     [InlineData(false)]
     [InlineData(true)]
     public Task ServiceInvalidationRestartsAndRetriesOnlyTheWithdrawnActivation(bool replaceBinding) =>
-        WithRenewalHostsAsync(async (writer, reader, _) =>
+        WithRenewalHostsAsync(async (writer, reader, clock) =>
         {
             using var owner = await SignInAsync(writer, "owner");
             using var reviewer = await SignInAsync(writer, "reviewer");
@@ -103,7 +103,8 @@ public sealed partial class OrganizationPublicationWebTests
                 if (id.Value == "invalidated-000") throw new TimeoutException("Synthetic lost close reply");
             }
             MemberInvalidationRunner Runner() => new(new(dbs), new(dbs, _ => registry, Aggregator, CloseBackend)
-            { OperationTimeout = registryUnavailable ? TimeSpan.FromMilliseconds(100) : TimeSpan.FromSeconds(5) })
+            { OperationTimeout = registryUnavailable ? TimeSpan.FromMilliseconds(100) : TimeSpan.FromSeconds(5) },
+                RecoveryPublications(dbs, clock))
             {
                 PageTimeout = TimeSpan.FromMinutes(1), ClaimLifetime = TimeSpan.FromMinutes(2),
                 RetryDelay = TimeSpan.FromHours(1)

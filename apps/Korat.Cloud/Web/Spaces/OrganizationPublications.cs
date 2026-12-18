@@ -13,7 +13,7 @@ namespace Korat.Cloud.Web.Spaces;
 
 internal sealed partial class OrganizationPublications(
     IDbContextFactory<KoratDbContext> factory, EfOrganizationSharing sharing,
-    TimeProvider clock, IAuditLog audit)
+    TimeProvider clock, IAuditLog audit, MemberEntryPilot? pilot = null)
 {
     public async Task ApplyAsync(SharingActor caller, Guid operationId, string action, Guid? publicationId,
         AssignPublication? request, CancellationToken ct)

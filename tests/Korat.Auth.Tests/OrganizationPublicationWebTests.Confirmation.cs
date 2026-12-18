@@ -1,3 +1,5 @@
+using System.Data;
+using System.Data.Common;
 using System.Text.RegularExpressions;
 using Korat.Cloud.Web.Oauth;
 using Korat.Persistence;
@@ -5,6 +7,7 @@ using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using OpenIddict.EntityFrameworkCore.Models;
 using static Korat.Auth.Tests.TestPostgres;
 using static System.Net.HttpStatusCode;
@@ -107,13 +110,16 @@ public sealed partial class OrganizationPublicationWebTests
             AssertConsentCallback(responseToFresh, next.Hidden["state"]);
         });
 
-    [Fact]
-    public Task MemberConfirmationTwoReplicasCompetingForOneApprovalReturnOnlyOneCode() =>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task MemberConfirmationTwoReplicasCompetingForOneApprovalReturnOnlyOneCode(bool waitAtApproval) =>
         WithFreshDatabaseAsync(async connection =>
         {
+            var start = new ConfirmationStartBarrier();
             var keys = new EphemeralDataProtectionProvider();
-            await using var first = await StartConsentHostAsync(connection, issuance: true, keys: keys);
-            await using var second = await StartConsentHostAsync(connection, issuance: true, keys: keys);
+            await using var first = await StartConsentHostAsync(connection, issuance: true, keys: keys, observer: start);
+            await using var second = await StartConsentHostAsync(connection, issuance: true, keys: keys, observer: start);
             first.Configuration[RequestSwitch] = second.Configuration[RequestSwitch] = "true";
             await RegisterConsentClientAsync(first);
             using var owner = await SignInAsync(first, "owner");
@@ -126,15 +132,33 @@ public sealed partial class OrganizationPublicationWebTests
 
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
             await using var db = Database(first);
-            await using var blocker = await db.Database.BeginTransactionAsync(timeout.Token);
-            await db.Database.ExecuteSqlAsync($"""
-                SELECT "Id" FROM "MemberServiceRequests" WHERE "Id" = {approval.Id} FOR UPDATE
-                """, timeout.Token);
-            var left = PostConsentAsync(b, one.Submit("member_activate", null));
-            var right = PostConsentAsync(a, two.Submit("member_activate", null));
-            await WaitForActivationLockAsync(db, 2, timeout.Token, left, right);
-            await blocker.CommitAsync(timeout.Token);
-            var results = await Task.WhenAll(left, right);
+            // Exercise the regular HTTP race and two blocked activations while the approval is held.
+            await using var blocker = waitAtApproval ? await db.Database.BeginTransactionAsync(timeout.Token) : null;
+            if (blocker is not null)
+            {
+                await db.Database.ExecuteSqlAsync($"""
+                    SELECT "Id" FROM "MemberServiceRequests" WHERE "Id" = {approval.Id} FOR UPDATE
+                    """, timeout.Token);
+                start.Enable(timeout.Token);
+            }
+            HttpResponseMessage[] results;
+            try
+            {
+                var left = PostConsentAsync(b, one.Submit("member_activate", null));
+                var right = PostConsentAsync(a, two.Submit("member_activate", null));
+                if (blocker is not null)
+                {
+                    await WaitForActivationLockAsync(db, 2, timeout.Token, left, right);
+                    Assert.Equal(2, start.Arrivals);
+                    await blocker.CommitAsync(timeout.Token);
+                }
+                results = await Task.WhenAll(left, right).WaitAsync(timeout.Token);
+            }
+            finally
+            {
+                // An early response can end the test while its peer is still waiting at the barrier.
+                await timeout.CancelAsync();
+            }
             using var responseA = results[0];
             using var responseB = results[1];
             var winner = Assert.Single(results, r => r.StatusCode == Redirect);
@@ -144,6 +168,31 @@ public sealed partial class OrganizationPublicationWebTests
             var code = QueryHelpers.ParseQuery(winner.Headers.Location!.Query)["code"].ToString();
             await AssertConfirmationCommittedAsync(second.Services, approval, code);
         });
+
+    // Both HTTP requests refresh the same browser session. Wait until both refreshes
+    // finish before either transaction takes its snapshot.
+    private sealed class ConfirmationStartBarrier : DbTransactionInterceptor
+    {
+        private readonly TaskCompletionSource bothReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private CancellationToken deadline;
+        private int arrivals;
+
+        public int Arrivals => Volatile.Read(ref arrivals);
+        public void Enable(CancellationToken timeout) => deadline = timeout;
+
+        public override async ValueTask<InterceptionResult<DbTransaction>> TransactionStartingAsync(
+            DbConnection connection, TransactionStartingEventData eventData,
+            InterceptionResult<DbTransaction> result, CancellationToken cancellationToken = default)
+        {
+            if (deadline.CanBeCanceled && eventData.IsolationLevel == IsolationLevel.Serializable)
+            {
+                if (Interlocked.Increment(ref arrivals) == 2) bothReady.TrySetResult();
+                using var stop = CancellationTokenSource.CreateLinkedTokenSource(deadline, cancellationToken);
+                await bothReady.Task.WaitAsync(stop.Token);
+            }
+            return result;
+        }
+    }
 
     [Fact]
     public Task MemberConfirmationIsOptInAndLeavesOwnerAuthorizationAlone() =>

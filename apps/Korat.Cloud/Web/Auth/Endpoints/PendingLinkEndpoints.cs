@@ -11,9 +11,8 @@ public static class PendingLinkEndpoints
     {
         app.MapGet("/api/auth/pending-link", (HttpContext ctx, IPendingLinkService pending) =>
         {
-            if (!ctx.Request.Cookies.TryGetValue(CanonicalSigninHandler.PendingLinkCookieName, out var raw))
-                return Results.NotFound();
-            var link = pending.TryRead(raw);
+            ctx.Response.Headers.CacheControl = "private, no-store";
+            var link = PendingLinkCookies.Read(ctx, pending);
             if (link is null) return Results.NotFound();
             return Results.Ok(new { provider = link.Provider.ToString(), email = link.Email, displayName = link.DisplayName });
         }).RequireRateLimiting(RateLimiterRegistration.AuthDefaultPolicy);
@@ -21,9 +20,10 @@ public static class PendingLinkEndpoints
         app.MapPost("/api/auth/pending-link/confirm",
             async (HttpContext ctx, IPendingLinkService pending, ISessionService sessions, Korat.Persistence.KoratDbContext db, ILogger<PendingLinkEndpointsLog> logger, TimeProvider time, CancellationToken ct) =>
         {
-            if (!ctx.Request.Cookies.TryGetValue(CanonicalSigninHandler.PendingLinkCookieName, out var raw))
+            if (!ctx.Request.Cookies.ContainsKey(CanonicalSigninHandler.PendingLinkCookieName)
+                && !PendingLinkCookies.HasWorkPrompt(ctx))
                 return Results.BadRequest(new { error = "no-pending-link" });
-            var link = pending.TryRead(raw);
+            var link = PendingLinkCookies.Read(ctx, pending);
             if (link is null) return Results.BadRequest(new { error = "expired" });
 
             var userIsActive = await db.Users.AnyAsync(
@@ -68,21 +68,27 @@ public static class PendingLinkEndpoints
                 Path = "/",
                 MaxAge = SessionService.SlidingWindow,
             });
-            // __Host- cookie delete requires Secure+Path=/ to be accepted by browser
-            ctx.Response.Cookies.Delete(CanonicalSigninHandler.PendingLinkCookieName, new CookieOptions
+            PendingLinkCookies.Clear(ctx, link);
+            if (link.WorkAppAttempt is Guid attempt)
             {
-                Path = "/", Secure = true, HttpOnly = true, SameSite = SameSiteMode.Lax,
-            });
+                // The new session carries no team proof. The user can choose ordinary
+                // work sign-in again before returning to the registered app.
+                ctx.Response.Headers.CacheControl = "private, no-store";
+                var continuation = ctx.RequestServices.GetService<WorkAppReturn>();
+                var workReturnUrl = continuation is null ? null : await continuation.TakeAsync(attempt, link.ExpiresAt, ct);
+                return Results.Ok(new { workReturnUrl });
+            }
             return Results.NoContent();
         }).RequireRateLimiting(RateLimiterRegistration.AuthDefaultPolicy)
           .RequireAntiforgeryValidation();
 
-        app.MapPost("/api/auth/pending-link/cancel", (HttpContext ctx) =>
+        app.MapPost("/api/auth/pending-link/cancel", async (HttpContext ctx, IPendingLinkService pending, CancellationToken ct) =>
         {
-            ctx.Response.Cookies.Delete(CanonicalSigninHandler.PendingLinkCookieName, new CookieOptions
-            {
-                Path = "/", Secure = true, HttpOnly = true, SameSite = SameSiteMode.Lax,
-            });
+            var link = PendingLinkCookies.Read(ctx, pending);
+            if (link is null && PendingLinkCookies.HasWorkPrompt(ctx)) return Results.BadRequest(new { error = "expired" });
+            if (link?.WorkAppAttempt is Guid attempt && ctx.RequestServices.GetService<WorkAppReturn>() is { } continuation)
+                await continuation.ForgetAsync(attempt, ct);
+            PendingLinkCookies.Clear(ctx, link);
             return Results.NoContent();
         }).RequireRateLimiting(RateLimiterRegistration.AuthDefaultPolicy)
           .RequireAntiforgeryValidation();

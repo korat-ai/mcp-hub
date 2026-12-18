@@ -28,6 +28,7 @@ function open(path = grants) {
       userId: owner, displayName: 'Anna', email: 'anna@example.test', providers: [], pendingEmailChange: null,
     })),
     http.get('/api/version', () => HttpResponse.json({})),
+    http.get('/api/organization-sharing/service-requests', () => new HttpResponse(null, { status: 404 })),
   );
   render(<ThemeProvider><QueryClientProvider client={client}>
     <RouterProvider router={router} />
@@ -141,18 +142,23 @@ describe('access administration across languages', () => {
     );
     setLanguage('ru');
     const { user, history } = open();
-    await user.click(await screen.findByRole('button', { name: 'Отозвать' }));
+    await user.click(await screen.findByRole('button', {
+      name: 'Отозвать у клиента «Equipo {server}» доступ к серверу «Отчёты · julio»',
+    }));
     const dialog = screen.getByRole('dialog');
     expect(dialog).toHaveAccessibleName('Отозвать у клиента «Equipo {server}» доступ к серверу «Отчёты · julio»?');
+    expect(within(dialog).getByText('g-1')).toBeVisible();
     expect(screen.queryByText('Other service')).toBeNull();
     act(() => setLanguage('es'));
     expect(screen.getByRole('dialog')).toBe(dialog);
     expect(dialog).toHaveAccessibleName('¿Revocar el acceso de Equipo {server} a Отчёты · julio?');
+    expect(within(dialog).getByText('g-1')).toBeVisible();
+    expect(within(dialog).getByText('source-key')).toBeVisible();
     expect(writes).toEqual([]);
     expect(history.location.href).toBe(grants);
     await user.click(within(dialog).getByRole('button', { name: 'Revocar' }));
     expect(await screen.findByText('Revocado')).toBeVisible();
-    expect(screen.queryByRole('button', { name: 'Revocar' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Revocar\b/ })).toBeNull();
     expect(writes).toEqual(['/api/grants/g-1/revoke']);
   });
 
@@ -160,7 +166,9 @@ describe('access administration across languages', () => {
     server.use(http.get('/api/grants', () => HttpResponse.json([fixture])));
     setLanguage('es');
     const { user, client } = open();
-    await user.click(await screen.findByRole('button', { name: 'Revocar' }));
+    await user.click(await screen.findByRole('button', {
+      name: 'Revocar el acceso de Equipo {server} a Отчёты · julio',
+    }));
     expect(screen.getByRole('dialog')).toBeVisible();
     act(() => onlineManager.setOnline(false));
     await act(async () => { await client.refetchQueries({ queryKey: queryKeys.grants.all }); });
@@ -169,6 +177,7 @@ describe('access administration across languages', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
     act(() => onlineManager.setOnline(true));
     expect(await screen.findByText(agent)).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Revocar el acceso de Equipo {server} a Отчёты · julio' })).toBeEnabled();
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 

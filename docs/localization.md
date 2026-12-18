@@ -69,6 +69,29 @@ identifiers, API inputs and audit facts unchanged. Make decisions by stable
 IDs and status codes. Never authorize by localized text or copy a raw
 server response into an error message.
 
+### Personal Space titles
+
+On first registration, keep a suitable initial name as the entire title.
+For example, the same Space reads **Ana O’Connor** for a Spanish-speaking
+owner and a Russian-speaking colleague. If the name is missing or unsuitable,
+generate an independent display label such as **Korat · 1234abcd**.
+Its suffix is unrelated to account, directory or Space IDs. Equal titles are
+possible. Continue to use the existing IDs and publication references on
+decision screens.
+
+Treat every saved title as data, including `default`, `My space` and older
+English titles. There is no reliable way to tell whether a person typed
+one of those titles. The default Space flag controls routing. Never use it
+as proof that a title was generated. Changing the interface language or
+editing a profile must leave the saved title alone. Omit the sidebar
+title while loading or if the stored value is blank.
+
+Check the sidebar, catalog, invitation, decision and removal history with
+different owner and employee languages. Change language while a decision is
+pending and verify its exact target again after reopening the page.
+
+### Status and actions
+
 When a verification pauses or fails, hide the affected stale identity and
 actions. Dismiss pending confirmations when their target disappears. Keep
 the same target and any entered values through a language change. A browser

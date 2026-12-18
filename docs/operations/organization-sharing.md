@@ -4,7 +4,9 @@ This opt-in workflow covers organization enrollment and assignment to a Space
 ([#20](https://github.com/korat-ai/mcp-hub/issues/20) and [#21](https://github.com/korat-ai/mcp-hub/issues/21)).
 The user who owns the personal Space stays its owner. Accepting an invitation
 creates an assignment to that Space. The member still needs independent client
-consent and tool authorization. The existing OAuth and MCP paths remain owner-only.
+consent and tool authorization. OAuth and MCP access are owner-only by default.
+The separate [employee connection pilot](member-pilot.md) can admit an
+employee after owner approval and fresh confirmation in the registered app.
 
 ## Before enabling the pilot
 
@@ -35,6 +37,32 @@ linked account alone cannot satisfy this check. After ten minutes sign in
 through SSO again. This window measures the local exchange. The identity
 provider controls MFA and may reuse its existing session.
 
+## Start from a signed-out browser
+
+Open the registered app in a fresh profile. On the Hub sign-in page choose
+**Sign in with a work account**. After sign-in, check the original app and
+Space or service before approving anything. Repeat in a separate profile
+for the other account. An existing saved consent may keep its original date.
+
+If the verified address already belongs to a personal account, check the
+account and provider before linking them. You can cancel. After confirming,
+choose **Continue with your work account** and complete work sign-in again.
+If prompted, recheck shared publications from the application page. Check
+that the original application and personal Space are still yours. You have
+not approved a service or sent the owner a request by linking accounts.
+
+Use the latest tab. When the prompt expires, a server restarts, or an old
+page cannot resume, reopen the connection from the original application.
+If the link already succeeded, sign in with the work account. Do not create
+another personal account. Deploy the matching web files and server together
+on each replica. Allow unfinished prompts to restart during an upgrade.
+
+The public `GET /api/auth/signin-options` returns only the Boolean
+`workSignIn`. It describes this installation's team sharing setup. It does
+not check the identity provider's availability or anyone's membership.
+If the option is missing, check the setup above and reload the page.
+The existing sign-in methods remain available while this check loads.
+
 ## Walk through one assignment
 
 1. Use two separate browser profiles. In **Account → Team sharing**
@@ -49,8 +77,11 @@ provider controls MFA and may reuse its existing session.
    invitation is bound to a specific account link. The first acceptance can
    enroll a local member. Once managed synchronization has started, the
    directory must already contain an eligible member.
-4. Repeat for a second Space. Revoke the first assignment and refresh both
-   profiles. Only the second assignment should remain. Withdrawal wins even
+4. Repeat for a second Space. Compare the full account ID and Space in the
+   list and the confirmation dialog. Two people may share a profile name.
+   Cancel once and check focus returns to the selected row. Revoke the first
+   assignment and refresh both profiles. Only the second assignment should
+   remain. Withdrawal wins even
    if the recipient accepts a pending invitation while the dialog is open.
    A closed invitation cannot be reused. Revocation leaves the organization
    member, other Spaces and personal ownership intact.
@@ -58,6 +89,38 @@ provider controls MFA and may reuse its existing session.
    inactive. After restoring the same owner's authority, close outstanding
    invitations, revoke assignments and turn sharing off. Enabling it again
    creates a new binding. Reissue invitations as needed.
+
+## Choosing the right person
+
+An active owner can see an optional profile name beside a colleague's
+account ID in **Team sharing**. The name is editable. Use the verified ID
+to distinguish people with the same name. A pending invitation, a binding
+waiting for reset or an unavailable profile shows just the account ID.
+When in doubt, cancel and check the ID with the colleague.
+
+At first work registration, the browser sign-in handler prefers a usable
+mapped display name and otherwise checks the standard OpenID Connect
+`name` field. If neither field supplies a suitable name, the work profile
+stays unnamed. The signed-in employee can still see
+their own address in the account header and set a display name in
+**Profile**. A later sign-in leaves that choice and existing Space titles
+alone. Earlier titles may contain an address. Check them before sharing.
+Display names have no role in matching accounts or authorizing access.
+
+For both personal and work sign-ins, a new Space keeps the initial
+displayable name in every language. Without one, it gets a neutral title
+such as **Korat · 1234abcd**. The suffix is a random display aid. Two
+Spaces can have the same title. Confirm the full ID on invitations and
+the publication reference when selecting a service. Older [stored titles](../localization.md#personal-space-titles)
+remain unchanged, including `default`.
+
+The [overview](../../src/Korat.Persistence/EfOrganizationSharing.Overview.cs)
+can return `sent[].recipientName` only for an accepted assignment. It checks
+the original manager, binding, administration epoch, recipient login,
+active account and membership generation in the same snapshot. A missing
+or unsuitable label stays empty. Incoming invitations have no such label.
+Revoke the selected invitation by its ID. If someone has joined again, the
+replacement has its own ID and requires a new decision.
 
 ## API and failure handling
 
