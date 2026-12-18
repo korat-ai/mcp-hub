@@ -5,25 +5,6 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Korat.Auth.Tests;
 
-/// <summary>Unit tests for the BuildSpaceName fallback chain.</summary>
-public class BuildSpaceNameTests
-{
-    [Theory]
-    [InlineData("Alice",    "alice@x.io",    "Alice's space")]
-    [InlineData("  Bob  ",  "bob@x.io",      "Bob's space")]   // trim
-    [InlineData(null,       "carol@x.io",    "carol's space")]  // fallback → local-part
-    [InlineData("",         "dave@x.io",     "dave's space")]   // empty → fallback
-    [InlineData("   ",      "eve@x.io",      "eve's space")]    // whitespace → fallback
-    [InlineData(null,       "noemail",       "noemail's space")] // no @, whole string
-    [InlineData(null,       "",              "My space")]        // ultimate fallback
-    [InlineData(null,       "@x.io",         "My space")]        // empty local-part → ultimate fallback
-    public void BuildSpaceName_FallbackChain(string? displayName, string email, string expected)
-    {
-        var result = UserProvisioningService.BuildSpaceName(displayName, email);
-        Assert.Equal(expected, result);
-    }
-}
-
 public class UserProvisioningTests
 {
     private static (UserProvisioningService svc, KoratDbContext db) Build()
@@ -61,9 +42,47 @@ public class UserProvisioningTests
 
         Assert.Equal("alice@example.com", user.PrimaryEmail);
         Assert.Equal("Alice", user.DisplayName);
-        Assert.Equal("Alice's space", space.DisplayName);
+        Assert.Equal("Alice", space.DisplayName);
         Assert.True(space.IsDefault);
         Assert.Equal(user.Id.Value.ToString("N"), space.OwnerUserId);
+    }
+
+    [Theory]
+    [InlineData("  Боб O’Райли  ", "Боб O’Райли")]
+    [InlineData("Ana O'Connor", "Ana O'Connor")]
+    [InlineData("李 明", "李 明")]
+    [InlineData("Мария · فريق", "Мария · فريق")]
+    [InlineData("default", "default")]
+    [InlineData("Leo's space", "Leo's space")]
+    public async Task NewSpaceUsesTheOriginalNameWithoutAddingWords(string supplied, string expected)
+    {
+        var (svc, db) = Build();
+        var (user, space) = await svc.CreateUserWithDefaultSpaceAsync("person@example.test", supplied, default);
+        Assert.Equal(supplied, user.DisplayName);
+        Assert.Equal(expected, space.DisplayName);
+        Assert.Equal(expected, (await db.Spaces.AsNoTracking().SingleAsync()).DisplayName);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData(" ")]
+    [InlineData("person@example.test")]
+    [InlineData(" ANOTHER@example.test ")]
+    [InlineData("https://example.test")]
+    [InlineData("www.example.test")]
+    [InlineData("urn:test:123")]
+    [InlineData("abc\n")]
+    [InlineData("abc\u202Edef")]
+    [InlineData("abc\U000E0001def")]
+    [InlineData("58a5f50b-4172-4842-919e-328672d32df8")]
+    public async Task UnusableNameGetsAnIndependentTitleWithoutChangingTheProfile(string? supplied)
+    {
+        var (svc, db) = Build();
+        var (user, space) = await svc.CreateUserWithDefaultSpaceAsync("person@example.test", supplied, default);
+        Assert.Equal(supplied, user.DisplayName);
+        Assert.Matches("^Korat · [0-9a-f]{8}$", space.DisplayName);
+        Assert.Equal(space.DisplayName, (await db.Spaces.AsNoTracking().SingleAsync()).DisplayName);
     }
 
     [Fact]

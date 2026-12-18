@@ -100,13 +100,19 @@ When in doubt, cancel and check the ID with the colleague.
 
 At first work registration, the browser sign-in handler prefers a usable
 mapped display name and otherwise checks the standard OpenID Connect
-`name` field. The chosen name also seeds the new personal Space title.
-If neither field supplies a suitable name, the profile stays unnamed and
-the Space starts as **My space**. The signed-in employee can still see
+`name` field. If neither field supplies a suitable name, the work profile
+stays unnamed. The signed-in employee can still see
 their own address in the account header and set a display name in
 **Profile**. A later sign-in leaves that choice and existing Space titles
 alone. Earlier titles may contain an address. Check them before sharing.
 Display names have no role in matching accounts or authorizing access.
+
+For both personal and work sign-ins, a new Space keeps the initial
+displayable name in every language. Without one, it gets a neutral title
+such as **Korat · 1234abcd**. The suffix is a random display aid. Two
+Spaces can have the same title. Confirm the full ID on invitations and
+the publication reference when selecting a service. Older [stored titles](../localization.md#personal-space-titles)
+remain unchanged, including `default`.
 
 The [overview](../../src/Korat.Persistence/EfOrganizationSharing.Overview.cs)
 can return `sent[].recipientName` only for an accepted assignment. It checks
