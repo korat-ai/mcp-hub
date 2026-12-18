@@ -40,9 +40,19 @@ public sealed class ScimDirectoryImporter
         _configuration = configuration;
     }
 
+    internal DirectorySource Source => _configuration.Source;
+
     public Task<long> ApplyAsync(Guid operationId, ScimExportManifest manifest,
         IReadOnlyList<ReadOnlyMemory<byte>> userPages, IReadOnlyList<ReadOnlyMemory<byte>> groupPages,
-        CancellationToken ct = default)
+        CancellationToken ct = default) =>
+        ApplyCoreAsync(operationId, manifest, userPages, groupPages, null, ct);
+
+    internal Task<long> ApplyScheduledAsync(ApprovedDirectoryExport export, DirectoryWriteGuard guard, CancellationToken ct) =>
+        ApplyCoreAsync(export.OperationId, export.Manifest, export.UserPages, export.GroupPages, guard, ct);
+
+    private Task<long> ApplyCoreAsync(Guid operationId, ScimExportManifest manifest,
+        IReadOnlyList<ReadOnlyMemory<byte>> userPages, IReadOnlyList<ReadOnlyMemory<byte>> groupPages,
+        DirectoryWriteGuard? guard, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(manifest);
@@ -61,7 +71,7 @@ public sealed class ScimDirectoryImporter
         var change = Project(manifest, users, groups, ct);
         ct.ThrowIfCancellationRequested();
         return _directory.ApplyImportAsync(operationId, _configuration, change,
-            [.. manifest.RemovedObjectIds.Order(StringComparer.Ordinal)], ct);
+            [.. manifest.RemovedObjectIds.Order(StringComparer.Ordinal)], ct, guard);
     }
 
     /// <summary>Apply an independently authenticated suspension even if a full export cannot be obtained.</summary>

@@ -8,10 +8,11 @@ UTF-8 pages it describes. A successful change updates organization membership.
 Space assignments, publication review, consent and MCP grants have their
 [own lifecycle](access-lifecycle.md).
 
-The library has no provider credentials, network client, scheduler, public
-endpoint or setup UI. It does not query Active Directory or implement an
-Entra provisioning endpoint. Connector authentication, verified account
-linking and production rollout remain upstream work.
+The importer runs on demand. A host can opt into
+[recurring imports](directory-automation.md). Neither path supplies provider
+credentials, a network client, an Entra provisioning endpoint or setup UI.
+Connector authentication, verified account linking and production rollout
+remain upstream work.
 
 ## What the connector must establish
 

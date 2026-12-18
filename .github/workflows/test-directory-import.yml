@@ -22,6 +22,7 @@ on:
       - 'tests/Korat.Persistence.Tests/Korat.Persistence.Tests.csproj'
       - 'tests/release/check_product_tests.py'
       - 'docs/architecture/directory-import.md'
+      - 'docs/architecture/directory-automation.md'
 
 permissions:
   contents: read
@@ -86,6 +87,17 @@ jobs:
               importer + ".CompleteEmptyExportRequiresExactExplicitRemovalOfAllKnownPeople",
               importer + ".FailedAccountForeignKeyRollsBackMembersWatermarkReceiptAndInvalidation",
               importer + ".Postgres_TwentyThousandEmployeesMoveWithoutDuplicatingAccounts",
+              importer + ".AutomationExpiryAndUnavailablePreserveFreshnessAndTenantState",
+              importer + ".AutomationRenewalPreservesManualSuspensionAndReconciliation",
+              importer + ".AutomationConflictRechecksAgreementBeforeRetry",
+              importer + ".ConfirmedConflictRejectsAnObsoleteExportWithoutStoppingTheSchedule",
+              importer + ".AutomationConcurrentJobsWithSameOperationCommitOnce",
+              importer + ".AutomationFailedWriteLeavesManualRecoveryAndPendingIntact",
+              importer + ".HostedAgreementMustCoverTheBoundInstallationSourceFeatureAndInstant",
+              importer + ".TimedJobRechecksAfterRenewalAndStopsAfterUncertainWrite",
+              importer + ".ActiveScheduleRejectsOneOffRunsEvenBetweenTicksAndReleasesAfterStopping",
+              importer + ".CancellationDuringSubscriptionReadTakesPrecedenceOverAProviderFailure",
+              importer + ".CancellationDuringSaveDoesNotExposeStorageErrors",
           }
           for name in ("Domain", "Persistence"):
               root = ET.parse(work / (name + ".trx")).getroot()
