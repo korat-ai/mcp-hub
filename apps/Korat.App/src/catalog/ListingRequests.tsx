@@ -1,5 +1,5 @@
-import { useId } from 'react';
-import { requestHint, requestStatus, requestsForListing } from '@/account/serviceRequests';
+import { useEffect, useId, useRef, type Ref } from 'react';
+import { requestHint, requestStatus, requestsForListing, sameReturnRequest } from '@/account/serviceRequests';
 import type { SentRequestState } from '@/account/serviceRequests';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -9,24 +9,40 @@ import { serviceRequestMessages } from '@/i18n/serviceRequests';
 import { formatTimestamp } from '@/lib/time';
 import type { ServiceRequestDto, SharedServiceListing } from '@/types/api';
 import { RequestGuide, ResumeGuide } from './RequestGuide';
+import { InstructionsUnavailable } from './InstructionsUnavailable';
 import { verifiedRequestEndpoint } from './requestGuideEndpoint';
 import type { GuideAction } from './catalog';
 
-export function ListingRequests({ state, now, onOpen, listing, onGuideAction }: {
+export function ListingRequests({ state, now, onOpen, listing, onGuideAction, instructionsTarget, onInstructionsReady,
+  onInstructionsUnavailable }: {
   state: SentRequestState;
   now: number;
   onOpen: (request: ServiceRequestDto) => void;
   listing: SharedServiceListing;
   onGuideAction: (action: GuideAction) => boolean;
+  instructionsTarget?: ServiceRequestDto;
+  onInstructionsReady?: (request: ServiceRequestDto, button: HTMLButtonElement) => void;
+  onInstructionsUnavailable?: (request: ServiceRequestDto, element: HTMLParagraphElement) => void;
 }) {
   const headingId = useId();
   const t = useMessages(catalogMessages);
   const requests = useMessages(serviceRequestMessages);
 
-  if (state.kind === 'hidden') return null;
-
   const listingKey = [listing.accountId, listing.id, listing.revision, listing.requestEndpoint];
   const { rows, inconsistent } = requestsForListing(state.kind === 'ready' ? state.rows : [], listing);
+  const endpoint = verifiedRequestEndpoint(listing);
+  const target = instructionsTarget && state.kind === 'ready' && !state.registrationChanged && !inconsistent
+    ? rows.find(row => sameReturnRequest(row, instructionsTarget, now) && endpoint && row.resource === endpoint)
+    : undefined;
+  const resumeButton = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (target && instructionsTarget && resumeButton.current) onInstructionsReady?.(instructionsTarget, resumeButton.current);
+  }, [target, instructionsTarget, onInstructionsReady]);
+
+  if (state.kind === 'hidden' && !instructionsTarget) return null;
+
+  const targetMissing = Boolean(instructionsTarget && state.kind !== 'checking' && !target);
   const canStart = state.kind === 'ready' && !state.registrationChanged && !inconsistent && rows.every(row => {
     const status = requestStatus(row, now);
     return status === 'withdrawn' || status === 'expired';
@@ -36,16 +52,20 @@ export function ListingRequests({ state, now, onOpen, listing, onGuideAction }: 
     <section aria-labelledby={headingId} className="min-w-0 space-y-2 border-b border-border pb-3">
       <h4 id={headingId} className="text-sm font-semibold">{t.listingRequests}</h4>
       {state.kind === 'checking' && <p role="status" className="text-sm text-muted-foreground">{requests.checking}</p>}
-      {state.kind === 'unavailable' && <p role="status" className="text-sm">{t.listingRequestsUnavailable}</p>}
-      {state.kind === 'ready' && (
+      {targetMissing && instructionsTarget && (
+        <InstructionsUnavailable onReady={element => onInstructionsUnavailable?.(instructionsTarget, element)} />
+      )}
+      {!instructionsTarget && state.kind === 'unavailable' && <p role="status" className="text-sm">{t.listingRequestsUnavailable}</p>}
+      {!targetMissing && state.kind === 'ready' && (
         <>
           {state.registrationChanged && <p role="status" className="text-sm">{t.listingRequestsRegistrationChanged}</p>}
           {inconsistent && <p role="status" className="text-sm">{t.listingRequestsChanged}</p>}
           {rows.length > 0 && (
             <ListingRequestRows rows={rows} now={now} onOpen={onOpen} listing={listing}
+              target={target} resumeButton={target ? resumeButton : undefined}
               addressBlocked={state.registrationChanged || inconsistent} onGuideAction={onGuideAction} />
           )}
-          {canStart && (
+          {!instructionsTarget && canStart && (
             <RequestGuide key={JSON.stringify([...listingKey, rows.map(row => [row.id, row.version, row.expiresAt])])}
               listing={listing} onGuideAction={onGuideAction} newRequest={rows.length > 0} />
           )}
@@ -76,13 +96,15 @@ function compactReferences(ids: readonly string[]) {
   };
 }
 
-function ListingRequestRows({ rows, now, onOpen, listing, addressBlocked, onGuideAction }: {
+function ListingRequestRows({ rows, now, onOpen, listing, addressBlocked, onGuideAction, target, resumeButton }: {
   rows: readonly ServiceRequestDto[];
   now: number;
   onOpen: (request: ServiceRequestDto) => void;
   listing: SharedServiceListing;
   addressBlocked: boolean;
   onGuideAction: (action: GuideAction) => boolean;
+  target?: ServiceRequestDto;
+  resumeButton?: Ref<HTMLButtonElement>;
 }) {
   const detailsPrefix = useId();
   const t = useMessages(catalogMessages);
@@ -93,7 +115,7 @@ function ListingRequestRows({ rows, now, onOpen, listing, addressBlocked, onGuid
 
   return (
     <ul role="list" className="divide-y divide-border">
-      {rows.map(row => {
+      {(target ? [target] : rows).map(row => {
         const status = requestStatus(row, now);
         const hint = requestHint(row, 'sent', now);
         const appDescriptionId = `${detailsPrefix}-${row.id}-app`;
@@ -138,7 +160,7 @@ function ListingRequestRows({ rows, now, onOpen, listing, addressBlocked, onGuid
             {canResume && (
               <ResumeGuide key={JSON.stringify([listing.accountId, listing.id, listing.revision, row.id, row.version,
                 row.clientId, endpoint, row.expiresAt])} endpoint={endpoint} describedBy={describedBy}
-                onGuideAction={onGuideAction} expiresAt={Date.parse(row.expiresAt)} />
+                onGuideAction={onGuideAction} expiresAt={Date.parse(row.expiresAt)} buttonRef={resumeButton} />
             )}
             <Button type="button" variant="outline" size="sm" className="h-auto min-h-11 whitespace-normal"
               aria-describedby={describedBy} onClick={() => onOpen(row)}>
