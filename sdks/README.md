@@ -14,6 +14,11 @@ process that owns the tool.
 | [Swift](swift/README.md) | iOS 16+ or macOS 13+, foreground | Swift package |
 | [Kotlin](kotlin/README.md) | Android API 26+, foreground | Android library |
 
+If your Hub operator offers [publisher SDK downloads](../docs/sdk-downloads.md),
+use node setup to select a staged version, then verify the package before
+adding it to your app. The table lists build targets. Availability and tested
+platforms depend on the release.
+
 A publisher runs tools on behalf of a service. The SDK accepts tool requests
 inside a session already admitted by its host. Application clients consume the
 authorized MCP endpoint using standard MCP initialize, discovery and call
@@ -81,5 +86,5 @@ before using the adapter.
 These are local builds. The checks do not publish packages, register a
 device, exercise a live Hub or demonstrate an application client's sign-in.
 Device lifecycle, host integration, authorized application clients and signed
-downloads require separate checks. The [Rust stdio publisher](../runtimes/rust-publisher/README.md)
+release downloads require separate checks. The [Rust stdio publisher](../runtimes/rust-publisher/README.md)
 is a separate executable with its own platform and deployment requirements.

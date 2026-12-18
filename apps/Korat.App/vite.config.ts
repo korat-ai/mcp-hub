@@ -79,6 +79,7 @@ export default defineConfig({
     proxy: {
       '/api': 'http://localhost:5191',
       '/downloads/v1': 'http://localhost:5191',
+      '/downloads/sdk/v1': 'http://localhost:5191',
     },
   },
 });

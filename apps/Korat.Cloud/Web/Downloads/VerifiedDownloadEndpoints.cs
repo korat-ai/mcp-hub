@@ -6,16 +6,39 @@ namespace Korat.Cloud.Web.Downloads;
 internal static class VerifiedDownloadEndpoints
 {
     public const string RoutePrefix = "/downloads/v1";
+    public const string SdkRoutePrefix = "/downloads/sdk/v1";
     private const string BinaryContentType = "application/octet-stream";
+
+    public static bool IsDownloadPath(PathString path) =>
+        path.StartsWithSegments(RoutePrefix) || path.StartsWithSegments(SdkRoutePrefix);
 
     public static async Task MapVerifiedDownloadEndpointsAsync(this WebApplication app, TimeProvider clock)
     {
-        var directory = app.Configuration["Korat:Downloads:Directory"];
-        var publicKey = app.Configuration["Korat:Downloads:TrustedPublicKey"];
-        if (string.IsNullOrWhiteSpace(directory) && string.IsNullOrWhiteSpace(publicKey))
-            return;
+        var cli = await TryLoadCatalogAsync(app, clock, "Korat:Downloads", VerifiedDownloadCatalog.LoadAsync);
+        if (cli is not null)
+        {
+            var routes = MapCatalogRoutes(app, clock, RoutePrefix, cli);
+            routes.MapGet("/artifacts/{version}/{platform}", (string version, string platform) =>
+                ArtifactResult(cli, version, platform));
+        }
 
-        VerifiedDownloadCatalog catalog;
+        var sdkCatalog = await TryLoadCatalogAsync(app, clock, "Korat:Downloads:Sdks", VerifiedDownloadCatalog.LoadSdksAsync);
+        if (sdkCatalog is not null)
+        {
+            var routes = MapCatalogRoutes(app, clock, SdkRoutePrefix, sdkCatalog);
+            routes.MapGet("/artifacts/{sdk}/{version}", (string sdk, string version) =>
+                ArtifactResult(sdkCatalog, version, sdk));
+        }
+    }
+
+    private static async Task<VerifiedDownloadCatalog?> TryLoadCatalogAsync(WebApplication app, TimeProvider clock,
+        string configurationSection, Func<string, string, DateTimeOffset, Task<VerifiedDownloadCatalog>> loadCatalog)
+    {
+        var directory = app.Configuration[configurationSection + ":Directory"];
+        var publicKey = app.Configuration[configurationSection + ":TrustedPublicKey"];
+        if (string.IsNullOrWhiteSpace(directory) && string.IsNullOrWhiteSpace(publicKey))
+            return null;
+
         try
         {
             if (string.IsNullOrWhiteSpace(directory) || !Path.IsPathFullyQualified(directory)
@@ -27,23 +50,28 @@ internal static class VerifiedDownloadEndpoints
                 && IsInsideDirectory(directory, Path.GetFullPath(webRoot)))
                 throw new InvalidDataException("The staging directory must be outside the static web root.");
 
-            catalog = await VerifiedDownloadCatalog.LoadAsync(directory, publicKey, clock.GetUtcNow());
+            return await loadCatalog(directory, publicKey, clock.GetUtcNow());
         }
         catch (InvalidDataException ex)
         {
-            app.Logger.LogWarning("The verified download catalog was rejected. {Reason}", ex.Message);
-            return;
+            app.Logger.LogWarning("The verified download catalog ({Catalog}) was rejected. {Reason}",
+                configurationSection, ex.Message);
+            return null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException
             or CryptographicException or JsonException or ArgumentException)
         {
             // Keep the Hub available and avoid logging paths, key contents, or manifest data.
-            app.Logger.LogWarning("The verified download catalog was rejected ({ErrorType}). Download routes are unavailable.",
-                ex.GetType().Name);
-            return;
+            app.Logger.LogWarning("The verified download catalog ({Catalog}) was rejected ({ErrorType}). Download routes are unavailable.",
+                configurationSection, ex.GetType().Name);
+            return null;
         }
+    }
 
-        var routes = app.MapGroup(RoutePrefix);
+    private static RouteGroupBuilder MapCatalogRoutes(WebApplication app, TimeProvider clock,
+        string routePrefix, VerifiedDownloadCatalog catalog)
+    {
+        var routes = app.MapGroup(routePrefix);
         routes.AddEndpointFilter(async (context, next) =>
         {
             var headers = context.HttpContext.Response.Headers;
@@ -55,11 +83,13 @@ internal static class VerifiedDownloadEndpoints
         });
         routes.MapGet("/manifest.json", () => Results.Bytes(catalog.Manifest, "application/json"));
         routes.MapGet("/manifest.sig", () => Results.Bytes(catalog.Signature, BinaryContentType));
-        routes.MapGet("/artifacts/{version}/{platform}", (string version, string platform) =>
-            catalog.Find(version, platform) is { } artifact
-                ? Results.Bytes(artifact.Bytes, BinaryContentType, artifact.FileName)
-                : Results.NotFound());
+        return routes;
     }
+
+    private static IResult ArtifactResult(VerifiedDownloadCatalog catalog, string version, string target) =>
+        catalog.Find(version, target) is { } artifact
+            ? Results.Bytes(artifact.Bytes, BinaryContentType, artifact.FileName)
+            : Results.NotFound();
 
     private static bool IsInsideDirectory(string path, string directory)
     {
