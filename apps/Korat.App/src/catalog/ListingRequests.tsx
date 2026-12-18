@@ -7,12 +7,15 @@ import { useMessages } from '@/i18n';
 import { catalogMessages } from '@/i18n/catalog';
 import { serviceRequestMessages } from '@/i18n/serviceRequests';
 import { formatTimestamp } from '@/lib/time';
-import type { ServiceRequestDto } from '@/types/api';
+import type { ServiceRequestDto, SharedServiceListing } from '@/types/api';
+import { RequestGuide } from './RequestGuide';
 
-export function ListingRequests({ state, now, onOpen }: {
+export function ListingRequests({ state, now, onOpen, listing, onStartGuide }: {
   state: SentRequestState;
   now: number;
   onOpen: (request: ServiceRequestDto) => void;
+  listing: SharedServiceListing;
+  onStartGuide: () => void;
 }) {
   const headingId = useId();
   const t = useMessages(catalogMessages);
@@ -30,10 +33,11 @@ export function ListingRequests({ state, now, onOpen }: {
           {state.registrationChanged && <p role="status" className="text-sm">{t.listingRequestsRegistrationChanged}</p>}
           {state.rows.length > 0 ? (
             <ListingRequestRows rows={state.rows} now={now} onOpen={onOpen} />
+          ) : !state.registrationChanged ? (
+            <RequestGuide key={JSON.stringify([listing.accountId, listing.id, listing.revision])}
+              listing={listing} onStart={onStartGuide} />
           ) : (
-            <p className="text-sm text-muted-foreground">
-              {state.registrationChanged ? t.listingRequestsContinueInApp : t.listingRequestsFirstStep}
-            </p>
+            <p className="text-sm text-muted-foreground">{t.listingRequestsContinueInApp}</p>
           )}
         </>
       )}

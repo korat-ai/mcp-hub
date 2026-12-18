@@ -330,6 +330,7 @@ export interface SharedServiceListing extends SharedServiceSummary {
   organizationName: string;
   revision: string;
   approvedAt: string;
+  requestEndpoint?: string;
 }
 
 export interface CatalogService {

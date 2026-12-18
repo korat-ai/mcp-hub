@@ -41,12 +41,13 @@ function isUtcTimestamp(value: unknown): value is string {
 
 export const sharedListingQueryKey = (accountId: string) => ['shared-service-listing', accountId] as const;
 
-export function useSharedListing({ accountId, entry, visit, catalogUpdatedAt, refreshOnFocus, onFailure }: {
+export function useSharedListing({ accountId, entry, visit, catalogUpdatedAt, refreshOnFocus, expectedRevision, onFailure }: {
   accountId: string;
   entry: SharedCatalogEntry | undefined;
   visit: number;
   catalogUpdatedAt: number;
   refreshOnFocus: boolean;
+  expectedRevision: () => string | undefined;
   onFailure: (failure: ListingFailure, entry: SharedCatalogEntry) => void;
 }) {
   const instance = useId();
@@ -61,11 +62,15 @@ export function useSharedListing({ accountId, entry, visit, catalogUpdatedAt, re
         const actualAccountId = typeof data?.accountId === 'string' ? normalizeAccountId(data.accountId) : undefined;
         if (!actualAccountId) throw new Error('Invalid service listing account');
         if (actualAccountId !== accountId) throw new ApiError(401, 'Account changed');
-        if (Object.keys(data).length !== 8 || data.id !== entry.id || data.mode !== entry.sharedMode
+        if (Object.keys(data).some(key => !['accountId', 'id', 'revision', 'name', 'spaceName', 'organizationName', 'mode', 'approvedAt', 'requestEndpoint'].includes(key))
+          || data.id !== entry.id || data.mode !== entry.sharedMode
           || data.name !== entry.name || data.spaceName !== entry.spaceName || !hasText(data.organizationName)
           || !isGuid(data.revision) || !isUtcTimestamp(data.approvedAt)) {
           throw new Error('Invalid service listing');
         }
+        // Opening the guide pins the revision without changing this visit's query key.
+        const revision = expectedRevision();
+        if (revision && data.revision !== revision) throw new ApiError(404, 'Publication changed');
         return data;
       } catch (error) {
         if (!signal.aborted) {

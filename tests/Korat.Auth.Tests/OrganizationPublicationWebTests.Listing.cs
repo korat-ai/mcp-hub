@@ -2,12 +2,15 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Korat.Cloud.Web.Auth;
+using Korat.Cloud.Web.Auth.Options;
+using Korat.Cloud.Web.Oauth;
 using Korat.Cloud.Web.Spaces;
 using Korat.Persistence;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using static Korat.Auth.Tests.TestPostgres;
 using static System.Net.HttpStatusCode;
 
@@ -29,7 +32,7 @@ public sealed partial class OrganizationPublicationWebTests
     // Verify the wire contract independently of the server projection. Revision
     // and time identify the persisted decision, not the current source or read.
     private static async Task<Guid> AssertListingAsync(KoratDbContext db, Account recipient, Guid id,
-        SharingSpace space, string mode = "anonymousHttp", string organization = "Support")
+        SharingSpace space, string mode = "anonymousHttp", string organization = "Support", string? requestEndpoint = null)
     {
         var row = await db.Set<OrganizationPublication>().AsNoTracking().SingleAsync(p => p.Id == id);
         Assert.True(row.Approved);
@@ -41,6 +44,12 @@ public sealed partial class OrganizationPublicationWebTests
         Assert.True(response.Headers.CacheControl?.NoStore);
         var json = await response.Content.ReadFromJsonAsync<JsonElement>();
         string[] fields = ["accountId", "id", "name", "spaceName", "organizationName", "mode", "revision", "approvedAt"];
+        if (requestEndpoint is not null)
+        {
+            fields = [..fields, "requestEndpoint"];
+            Assert.True(json.TryGetProperty("requestEndpoint", out var endpoint), "Missing configured request endpoint.");
+            Assert.Equal(requestEndpoint, endpoint.GetString());
+        }
         Assert.Equal(fields.Order(), json.EnumerateObject().Select(p => p.Name).Order());
         Assert.Equal(recipient.Id, json.GetProperty("accountId").GetGuid());
         Assert.Equal(id, json.GetProperty("id").GetGuid());
@@ -56,6 +65,109 @@ public sealed partial class OrganizationPublicationWebTests
         Assert.Equal(row.DecidedAt, approved);
         return revision;
     }
+
+    [Fact]
+    public Task ListingOffersTheConfiguredSharedAddressOnlyWithMemberRequestsEnabled() =>
+        WithFreshDatabaseAsync(async connection =>
+        {
+            const string guideHeader = "X-Korat-Request-Guide";
+            var clock = new ReviewClock();
+            await using var app = await StartConsentHostAsync(connection, clock: clock, catalog: new CatalogReader());
+            using var owner = await SignInAsync(app, "owner");
+            using var reviewer = await SignInAsync(app, "reviewer");
+            using var employee = await SignInAsync(app, "employee");
+            using var colleague = await SignInAsync(app, "colleague");
+            var space = await EnableAsync(owner);
+            var review = await InviteAsync(owner, space, reviewer);
+            var recipient = await InviteAsync(owner, space, employee);
+            await InviteAsync(owner, space, colleague);
+            await AddSourceAsync(app, space.SpaceId);
+            var id = await SubmitAsync(owner, owner, await AssignmentAsync(owner, review, recipient));
+            app.Configuration[RequestSwitch] = "true";
+            employee.Client.DefaultRequestHeaders.Add(guideHeader, "1");
+            await AssertListingDeniedAsync(employee.Client, id);
+            Assert.Equal(NoContent, await ActAsync(reviewer, id, "approve"));
+
+            await using var db = Database(app);
+            var auditCount = await db.AuditEvents.CountAsync();
+            employee.Client.DefaultRequestHeaders.Host = "unrelated.example.test";
+            employee.Client.DefaultRequestHeaders.Add("X-Forwarded-Host", "forwarded.example.test");
+            var options = app.Services.GetRequiredService<IOptions<CliOptions>>().Value;
+
+            // Older clients require the unchanged set of fields, even when both
+            // request switches and the configured origin make the guide available.
+            employee.Client.DefaultRequestHeaders.Remove(guideHeader);
+            await AssertListingAsync(db, employee, id, space);
+            foreach (string[] unsupported in new[]
+            {
+                new[] { "" }, new[] { "0" }, new[] { "2" }, new[] { "01" },
+                new[] { "1, 1" }, new[] { "1", "1" }, new[] { "1", "2" }
+            })
+            {
+                Assert.True(employee.Client.DefaultRequestHeaders.TryAddWithoutValidation(guideHeader, unsupported));
+                await AssertListingAsync(db, employee, id, space);
+                employee.Client.DefaultRequestHeaders.Remove(guideHeader);
+            }
+            employee.Client.DefaultRequestHeaders.Add(guideHeader, "1");
+
+            // The fixture has no employee issuance pilot. The address still guides a request.
+            await AssertListingAsync(db, employee, id, space, requestEndpoint: ConsentOrigin + "/mcp");
+            options.PublicOrigin = "https://SelfHosted.example.test:8443/";
+            await AssertListingAsync(db, employee, id, space, requestEndpoint: "https://SelfHosted.example.test:8443/mcp");
+            options.PublicOrigin = "https://selfhosted.example.test:443";
+            await AssertListingAsync(db, employee, id, space, requestEndpoint: "https://selfhosted.example.test:443/mcp");
+
+            Assert.DoesNotContain("requestEndpoint", await employee.Client.GetStringAsync(Services));
+            Assert.DoesNotContain("requestEndpoint", await employee.Client.GetStringAsync("/api/catalog"));
+            foreach (var other in new[] { owner, reviewer, colleague })
+            {
+                other.Client.DefaultRequestHeaders.Add(guideHeader, "1");
+                await AssertListingDeniedAsync(other.Client, id);
+            }
+            using var anonymous = app.GetTestClient();
+            anonymous.DefaultRequestHeaders.Add(guideHeader, "1");
+            await AssertListingDeniedAsync(anonymous, id, Unauthorized);
+            employee.Client.DefaultRequestHeaders.Authorization = new("Bearer", "synthetic");
+            await AssertListingDeniedAsync(employee.Client, id, Forbidden);
+            employee.Client.DefaultRequestHeaders.Authorization = null;
+
+            foreach (var key in new[] { RequestSwitch, MemberConsentWorkflow.EnabledKey })
+            {
+                foreach (var disabled in new[] { "false", null, "invalid" })
+                {
+                    app.Configuration[key] = disabled;
+                    await AssertListingAsync(db, employee, id, space);
+                }
+                app.Configuration[key] = "true";
+            }
+            foreach (var invalid in new[]
+            {
+                null, "", " ", "not-a-url", "http://hub.example.test", "//hub.example.test",
+                "https://hub.example.test/path", "https://hub.example.test/path/..", "https://hub.example.test/.",
+                "https://hub.example.test/%2e", "https://hub.example.test/%2e%2e/", "https:///",
+                "https://hub.example.test:65536",
+                "https://hub.example.test//", "https://hub.example.test?", "https://hub.example.test#",
+                "https://hub.example.test/?query=1", "https://hub.example.test/#fragment",
+                "https://synthetic@hub.example.test", "https://@hub.example.test",
+                " https://hub.example.test", "https://hub.example.test ", "https://hub.example.test\\"
+            })
+            {
+                options.PublicOrigin = invalid;
+                await AssertListingAsync(db, employee, id, space);
+            }
+
+            options.PublicOrigin = ConsentOrigin;
+            await AssertListingAsync(db, employee, id, space, requestEndpoint: ConsentOrigin + "/mcp");
+            Assert.False(await db.AgentClients.AnyAsync());
+            Assert.False(await db.Grants.AnyAsync());
+            Assert.False(await db.Set<MemberServiceRequest>().AnyAsync());
+            Assert.False(await db.Set<MemberConsentDecision>().AnyAsync());
+            Assert.Equal(auditCount, await db.AuditEvents.CountAsync());
+            Assert.Equal(NoContent, await ActAsync(owner, id, "withdraw"));
+            await AssertListingDeniedAsync(employee.Client, id);
+            clock.Now += OrganizationSsoProof.Lifetime;
+            await AssertListingDeniedAsync(employee.Client, id, Forbidden);
+        });
 
     [Fact]
     public Task ListingNeverFollowsASameNamedServiceWhenOneTeamWithdraws() =>

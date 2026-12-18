@@ -290,6 +290,8 @@ export const api = {
       }),
       listing: (id: string, signal: AbortSignal) =>
         request<SharedServiceListing>(`${SHARED_SERVICES_PATH}/${encodeURIComponent(id)}/listing`, {
+          // Older Catalog tabs validate the original response shape strictly.
+          headers: { 'X-Korat-Request-Guide': '1' },
           cache: 'no-store', redirect: 'error', expectedStatus: 200, signal,
         }),
       assign: (body: SharingOperationIdentity & SharedServiceAssignment) =>

@@ -94,6 +94,19 @@ and tokens.
 
 ## Verify both roles and the MCP result
 
+Before step 1, sign in as the employee and open **Catalog → Shared with
+you**. Select the approved service with no previous request. On the
+configured HTTPS site, open **How to request access**. Check the shared
+address and the publication reference against the review form in the
+registered app. If copying is unavailable, select the address manually.
+Opening the guide alone must leave both inboxes empty.
+
+Keep that tab available. After submission, return to its catalog within
+30 minutes. If the card is still open, check the refreshed status.
+Otherwise choose **Return to service** or find the listing manually if
+the browser cannot keep the reminder. A withdrawn service published
+again under the same name must require a new selection.
+
 1. From the registered app start authorization for the shared `/mcp` address
    and `korat:mcp`. Use a code response in the query, the exact registered
    callback, fresh state and a canonical PKCE S256 challenge.
