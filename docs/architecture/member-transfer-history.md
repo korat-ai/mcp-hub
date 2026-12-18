@@ -39,6 +39,36 @@ requires separate evidence for each connection.
    withdrawal. Retry only the outcome confirmation, at most once with a
    fresh context. Never resend the body to resolve an uncertain result.
 
+## Two replies on a closing connection
+
+Anna's first reply is already in the application writer when Marina removes
+her. A second reply is waiting in the same inbox. Closing the registration
+seals admission immediately. Wait for the first callback to return. A
+failed callback leaves its attempt pending, even if a duplicate follows.
+
+The [channel reader](https://learn.microsoft.com/en-us/dotnet/api/system.threading.channels.channelreader-1.readallasync?view=net-10.0)
+can still yield buffered messages after cancellation. The receiver distinguishes
+three points in delivery.
+
+- For an attempt already being claimed, keep the original eight-second claim
+  deadline independent of reader cancellation. A canceled permission check
+  before the writer starts permits a refusal only after a successful claim.
+- For messages dequeued during shutdown, retain only attempt and session
+  identifiers, up to one configured inbox capacity. Await unsubscribe.
+  Include tagged frames left in the local channel, including arrivals during
+  unsubscribe. Match the closed original registration, receiver, attempt
+  and session in storage. Only the reader winning the claim can record
+  `Withheld`. Never look up the new occupant or replay a body.
+- For everything the reader never saw, keep the outstanding reservation.
+  A duplicate cannot settle a prior claim whose result was lost.
+
+After unsubscribe, the metadata callbacks share one eight-second wait budget.
+Storage may finish later. The remaining channel and its terminal state still
+need inspection. A failed unsubscribe, premature channel end observed by the
+reader or failed write prevents the original receiver's drain confirmation.
+Drain and transfer history are separate requirements for completion. A
+software update can require a fresh connection while retaining this history.
+
 ## Reading the result
 
 | Observation in PostgreSQL | What the worker knows |
@@ -69,6 +99,22 @@ subscription cannot turn pending work into evidence of completion.
 
 Use the [isolated PostgreSQL and NATS setup](member-receiver-stop.md#reproduce-on-synthetic-data).
 Verify the selected cases ran with zero skips.
+
+For the closure cases, use an isolated PostgreSQL fixture. The inbox is an
+in-memory channel with controlled cancellation and unsubscribe. The tests
+cover the [adapter](../../tests/Korat.Auth.Tests/SessionRoutingTableTests.TransferClose.cs),
+[claim and admission](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.TransferClose.cs)
+and [the owner's final decision](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.TransferCloseCompletion.cs).
+Check the colleague's existing permission while the first write is held.
+Check for a single audit event on success and none after an ambiguous write.
+
+```sh
+dotnet test tests/Korat.Auth.Tests/Korat.Auth.Tests.csproj \
+  --filter 'FullyQualifiedName~.OrganizationPublicationWebTests.TransferClose|FullyQualifiedName~.SessionRoutingTableTests.TransferClose'
+```
+
+Keep the separate broker and two-host checks. The in-memory channel does
+not demonstrate what a remote device received.
 
 ```sh
 dotnet test tests/Korat.Auth.Tests/Korat.Auth.Tests.csproj \

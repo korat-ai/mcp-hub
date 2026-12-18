@@ -64,18 +64,42 @@ public sealed partial class SessionRoutingTable
         }
     }
 
+    private async Task WithholdClosedTransferAsync(AgentStreamEntry entry, Guid attempt, string session,
+        CancellationToken budget)
+    {
+        // Closing clears the backend bindings. The original entry and the database
+        // still identify this particular attempt, even if the address is reused.
+        if (entry.TransferTarget is not { } target || attempt == Guid.Empty ||
+            session.Length != 32 || !session.All(char.IsAsciiHexDigitLower) ||
+            entry.Connection != SpaceMcpConsumerIdentity.SyntheticConnectionId(target.Handle)) return;
+        lock (_agentRegistrationGate)
+        {
+            if (!entry.Closed) return;
+        }
+
+        var transfer = new MemberTransfer(attempt, target, session);
+        if (await ClaimTransferAsync(transfer, budget))
+            await ConfirmTransferAsync(transfer, MemberTransferOutcome.Withheld, budget);
+    }
+
     private async Task ReceiveTransferAsync(AgentStreamEntry entry, GatewayToNodeMessage message,
         MemberTransfer transfer, CancellationToken ct)
     {
-        // Win the original attempt once. The writer still enforces the
-        // registration, binding and current approval after its queue.
-        if (!await ClaimTransferAsync(transfer, ct)) return;
+        // The frame is already out of the inbox. Give its one claim a bounded
+        // lifetime independent of reader shutdown. Only the writer can admit it.
+        if (!await ClaimTransferAsync(transfer, CancellationToken.None)) return;
         var began = false;
         var returned = false;
         try
         {
+            if (ct.IsCancellationRequested) return;
             returned = await WriteToAgentRegistrationAsync(entry, message, ct, authorize: null,
                 beginTransferWrite: () => began = true);
+        }
+        catch (OperationCanceledException) when (!began && ct.IsCancellationRequested)
+        {
+            // The permission check uses a linked deadline. Shutdown interrupted it
+            // before any write, so this is a refusal, not a failed reader.
         }
         finally
         {
@@ -86,16 +110,18 @@ public sealed partial class SessionRoutingTable
         }
     }
 
-    private async Task ConfirmTransferAsync(MemberTransfer transfer, MemberTransferOutcome outcome)
+    private async Task ConfirmTransferAsync(MemberTransfer transfer, MemberTransferOutcome outcome,
+        CancellationToken shutdownBudget = default)
     {
         if (_transfers is null) return;
-        for (var i = 0; i < 2; i++)
+        for (var i = 0; i < 2 && !shutdownBudget.IsCancellationRequested; i++)
         {
             try
             {
                 // A closing subscription cancels the reader token. Confirm
                 // independently. Only the acknowledgement may be repeated.
-                using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                using var budget = CancellationTokenSource.CreateLinkedTokenSource(shutdownBudget);
+                budget.CancelAfter(TimeSpan.FromSeconds(3));
                 if (await _transfers.FinishAsync(transfer, outcome, budget.Token)) return;
             }
             catch (Exception) { /* A fresh context can verify an ambiguous commit. */ }

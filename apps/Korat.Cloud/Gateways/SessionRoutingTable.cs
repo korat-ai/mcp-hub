@@ -407,7 +407,8 @@ public sealed partial class SessionRoutingTable : IAsyncDisposable
             var subscription = await (_backplane switch
             {
                 NatsRelayBackplane nats when entry.TransferTarget is not null =>
-                    nats.SubscribeTransferAsync(entry.Connection, Transfer, cancellationToken),
+                    nats.SubscribeTransferAsync(entry.Connection, Transfer, cancellationToken,
+                        (attempt, session, budget) => WithholdClosedTransferAsync(entry, attempt, session, budget)),
                 NatsRelayBackplane nats when entry.ConfirmDrained is not null =>
                     nats.SubscribeObservedConnectionAsync(entry.Connection, Receive, cancellationToken),
                 _ => _backplane.SubscribeConnectionAsync(entry.Connection, Receive, cancellationToken)
