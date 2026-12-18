@@ -78,6 +78,26 @@ that notice separate. If a fresh read has no matching requests, explain how
 to start a connection in a registered app and select the service. Withhold
 that guidance while loading or after a failed read.
 
+**How to request access** appears when the current inbox has no match,
+the app registration is unchanged and the [listing response](member-connection.md)
+includes the shared address for this installation. Check the exact browser
+origin and the path `/mcp` before offering Copy. Keep the ordinary
+instructions when the address is absent or unsuitable. The employee opens
+a registered app, enters that address and checks the organization, Space,
+service and publication reference before submitting. The guide neither
+selects a client nor checks that its callback is configured. Opening it
+and copying the address make no request to the server.
+
+Opening the guide also starts a 30-minute return window. Keep only the
+account, publication and reviewed revision IDs and an expiry time in tab
+session storage. A second guide replaces the first. If storage is blocked,
+the employee can still select a service manually. The reminder contains
+no service name. Show it only after checking the current account and
+catalog. **Return to service** checks them again, opens the exact publication,
+verifies the reviewed revision and refreshes the inbox. Never follow a
+replacement by name. A dismissed or expired hint conveys no access.
+No application credentials, consent or sign-in state travel in the hint.
+
 Only an unexpired approval with an explicit `returnToApp` hint directs the
 employee to confirm in the same app. Check expiry at receipt and while
 the page remains open. An approval on its own establishes the

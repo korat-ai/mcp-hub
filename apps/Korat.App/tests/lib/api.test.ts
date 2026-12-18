@@ -4,6 +4,29 @@ import { server } from '../setup';
 import { ApiError, api, getIdValue } from '@/lib/api';
 
 describe('api wrapper', () => {
+  it('opts in to the request guide only on the selected shared listing', async () => {
+    const header = 'X-Korat-Request-Guide';
+    const id = '66110000-1111-4111-a111-111111111111';
+    const services = '/api/organization-sharing/services';
+    const calls: Array<[string, string | null]> = [];
+    server.use(...['/api/catalog', services, `${services}/${id}/listing`, '/api/organization-sharing/service-requests']
+      .map(path => http.get(path, ({ request }) => {
+        calls.push([path, request.headers.get(header)]);
+        return HttpResponse.json({});
+      })));
+    const signal = new AbortController().signal;
+    await api.catalog.list(signal);
+    await api.organizationSharing.services.list(signal);
+    await api.organizationSharing.services.listing(id, signal);
+    await api.organizationSharing.serviceRequests.list(signal);
+    expect(calls).toEqual([
+      ['/api/catalog', null],
+      [services, null],
+      [`${services}/${id}/listing`, '1'],
+      ['/api/organization-sharing/service-requests', null],
+    ]);
+  });
+
   it('returns parsed JSON on 200', async () => {
     const data = await api.space.get();
     expect(data.displayName).toBe('Test Space');

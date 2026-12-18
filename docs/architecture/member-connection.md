@@ -34,11 +34,21 @@ can predate a concurrent withdrawal. Every later action needs a new read.
    for its exact server, source revision, definition digest, execution binding,
    publisher and independent reviewer. Reconcile the review and verify the
    recipient's current assignment through `SharedServiceAccess`.
-3. Return only `accountId`, `id`, `name`, `spaceName`, `organizationName`,
+3. By default return only `accountId`, `id`, `name`, `spaceName`, `organizationName`,
    `mode`, `revision` and UTC `approvedAt`. The publication ID identifies the
    assignment of roles and audience. Its single approved `CandidateId` is the
    opaque `revision`. `SourceRevision` tracks the source and `Version` tracks
    concurrent edits. Keep the server locator and execution binding private.
+4. A listing GET with the single header `X-Korat-Request-Guide: 1` opts in
+   to an optional `requestEndpoint` string. Require configured SSO, member
+   consent and service requests. Use the configured bare HTTPS public
+   origin with `/mcp` appended. Ignore the request host. Omit the field for
+   an invalid configuration or an older client that expects eight fields.
+   Keep the catalog, consent fingerprint and request record unchanged.
+   Use the browser's canonical origin in `PublicOrigin`, with a lowercase
+   hostname and no explicit default port. A trailing root slash is fine.
+   The server preserves the configured spelling for authorization. The
+   browser offers copying only for an exact same-origin HTTPS match.
 
 Return 404 for a missing or ineligible listing. Check the response account,
 selected ID and request lifetime before display. Drop late or invalid data,

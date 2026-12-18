@@ -142,11 +142,12 @@ export function CatalogInspector({ entry, mobileOpen, headingRef, onBack, onSetu
   );
 }
 
-export function CatalogSharedInspector({ mobileOpen, headingRef, onBack, data, reference, failure, onRetry, onRefreshResults }: InspectorNavigation & {
+export function CatalogSharedInspector({ mobileOpen, headingRef, onBack, data, reference, failure, onRetry, onRefreshResults, onStartGuide }: InspectorNavigation & {
   data: SharedServiceListing | undefined;
   reference?: string;
   failure?: 'unavailable' | 'retryable';
   onRetry: () => void;
+  onStartGuide: (listing: SharedServiceListing) => void;
   onRefreshResults?: () => void;
 }) {
   const t = useMessages(catalogMessages);
@@ -185,7 +186,7 @@ export function CatalogSharedInspector({ mobileOpen, headingRef, onBack, data, r
                 <dd className="min-w-0 text-xs wrap-anywhere"><code>{reference}</code></dd>
               </>}
             </dl>
-            <CurrentListingRequests listing={data} />
+            <CurrentListingRequests listing={data} onStartGuide={() => onStartGuide(data)} />
             <p className="text-sm text-muted-foreground">{isLocal ? t.listingLocalMode : t.listingRemoteMode}</p>
             <p className="text-sm text-muted-foreground">{t.listingDescription}</p>
           </>
@@ -209,7 +210,7 @@ export function CatalogSharedInspector({ mobileOpen, headingRef, onBack, data, r
   );
 }
 
-function CurrentListingRequests({ listing }: { listing: SharedServiceListing }) {
+function CurrentListingRequests({ listing, onStartGuide }: { listing: SharedServiceListing; onStartGuide: () => void }) {
   const inbox = useContext(SentRequestsContext);
   const refresh = inbox?.refresh;
   const [checked, setChecked] = useState<SharedServiceListing>();
@@ -229,7 +230,7 @@ function CurrentListingRequests({ listing }: { listing: SharedServiceListing }) 
       ? { ...state, rows: requestsForListing(state.rows, listing) }
       : { kind: 'checking' };
   }
-  return <ListingRequests state={state} now={inbox.now} onOpen={inbox.open} />;
+  return <ListingRequests state={state} now={inbox.now} onOpen={inbox.open} listing={listing} onStartGuide={onStartGuide} />;
 }
 
 export function CatalogInspectorPlaceholder() {

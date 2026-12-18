@@ -1,11 +1,13 @@
 import { focusManager, onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRouter, RouterProvider } from '@tanstack/react-router';
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ThemeProvider } from '@/components/layout/ThemeProvider';
 import { catalogMessages } from '@/i18n/catalog';
+import { catalogReturnMessages } from '@/i18n/catalogReturn';
+import { setLanguage } from '@/i18n';
 import { serviceRequestMessages } from '@/i18n/serviceRequests';
 import { queryKeys } from '@/lib/queryKeys';
 import { routeTree } from '@/routeTree.gen';
@@ -146,6 +148,7 @@ function renderCatalog({
 }
 
 afterEach(() => {
+  cleanup();
   focusManager.setFocused(undefined);
   onlineManager.setOnline(true);
   vi.unstubAllGlobals();
@@ -1364,5 +1367,321 @@ describe('MCP Catalog', () => {
     expect(screen.getByRole('searchbox', { name: 'Search services' })).toHaveValue('Disaster');
     expect(screen.queryByText('Disaster playbook')).toBeNull();
     expect(screen.queryByRole('region', { name: 'Service details' })).toBeNull();
+  });
+});
+
+
+describe('same-tab shared catalog return', () => {
+  const returnKey = 'korat:catalog-return';
+  const returnLabel = 'Return to service';
+  const dismissLabel = 'Dismiss return reminder';
+  function seedReturn(overrides: Record<string, unknown> = {}) {
+    sessionStorage.setItem(returnKey, JSON.stringify({
+      accountId: owner, publicationId: sameId, revision, expiresAt: Date.now() + 30 * 60_000, ...overrides,
+    }));
+  }
+  beforeEach(() => {
+    sessionStorage.clear();
+    server.use(http.get(path, () => HttpResponse.json(fullCatalog())));
+    mockListings();
+  });
+  afterEach(() => { sessionStorage.clear(); });
+
+  it.each([false, true])('offers explicit exact return and refreshes its requests on mobile=%s', async mobile => {
+    seedReturn();
+    let listingReads = 0;
+    let selected = false;
+    server.use(http.get(listingPath(sameId), () => {
+      listingReads++;
+      selected = true;
+      return HttpResponse.json(listing());
+    }));
+    const { user } = renderCatalog({ mobile, serviceRequests: () => serviceQueue(selected
+      ? [serviceRequest(1, { clientName: 'Current app' })] : []) });
+    const returnButton = await screen.findByRole('button', { name: returnLabel });
+    expect(listingReads).toBe(0);
+    expect(screen.queryByText('Current app')).toBeNull();
+    await user.click(returnButton);
+    const hints = await findRequestHints();
+    expect(await hints.findByText('Current app')).toBeVisible();
+    expect(listingReads).toBe(1);
+    await waitFor(() => expect(details().getByRole('heading', { name: ownName })).toHaveFocus());
+    expect(screen.queryByRole('button', { name: returnLabel })).toBeNull();
+  });
+
+  it('persists only opaque navigation fields after the explicit guide and survives a same-tab reload', async () => {
+    server.use(http.get(listingPath(sameId), () => HttpResponse.json(listing(sameId, { accountId: owner.replaceAll('-', '').toUpperCase(), requestEndpoint: 'https://localhost/mcp' }))));
+    const { user } = renderCatalog({ serviceRequests: () => serviceQueue([]) });
+    await user.type(await screen.findByRole('searchbox'), ownName);
+    await user.click(await sharedRow());
+    const guide = await screen.findByRole('button', { name: 'How to request access' });
+    expect(sessionStorage.getItem(returnKey)).toBeNull();
+    const before = Date.now();
+    await user.click(guide);
+    const persisted = JSON.parse(sessionStorage.getItem(returnKey)!);
+    expect(persisted).toEqual({ accountId: owner, publicationId: sameId, revision, expiresAt: expect.any(Number) });
+    expect(persisted.expiresAt).toBeGreaterThanOrEqual(before + 30 * 60_000);
+    expect(persisted.expiresAt).toBeLessThanOrEqual(Date.now() + 30 * 60_000);
+    expect(screen.getByRole('button', { name: 'Copy address' })).toBeVisible();
+    cleanup();
+    const returned = renderCatalog({ serviceRequests: () => serviceQueue([serviceRequest(1, { clientName: 'App after reload' })]) });
+    await returned.user.click(await screen.findByRole('button', { name: returnLabel }));
+    expect(await (await findRequestHints()).findByText('App after reload')).toBeVisible();
+    expect(screen.getByRole('searchbox')).toHaveValue('');
+  });
+
+  it.each(['', 'Disaster'])('offers the saved return after leaving mobile details with search=%j', async search => {
+    let catalogReads = 0;
+    server.use(http.get(path, () => {
+      catalogReads++;
+      return HttpResponse.json(fullCatalog());
+    }), http.get(listingPath(sameId), () => HttpResponse.json(listing(sameId, { requestEndpoint: 'https://localhost/mcp' }))));
+    const { user } = renderCatalog({ mobile: true, serviceRequests: () => serviceQueue([]) });
+    await user.click(await sharedRow());
+    await user.click(await screen.findByRole('button', { name: 'How to request access' }));
+    expect(screen.queryByRole('button', { name: returnLabel })).toBeNull();
+    await user.click(details().getByRole('button', { name: 'Back to results' }));
+    if (search) await user.type(await screen.findByRole('searchbox'), search);
+    const previousReads = catalogReads;
+    act(() => window.dispatchEvent(new Event('focus')));
+    await waitFor(() => expect(catalogReads).toBeGreaterThan(previousReads));
+    await user.click(await screen.findByRole('button', { name: returnLabel }));
+    expect(await details().findByRole('heading', { name: ownName })).toBeVisible();
+    expect(screen.getByRole('searchbox')).toHaveValue('');
+  });
+
+  it('keeps the guide revision on refresh of the same selection until a new explicit selection', async () => {
+    let activeRevision = revision;
+    let catalogReads = 0;
+    let accountReads = 0;
+    let queueReads = 0;
+    const read = vi.fn(() => HttpResponse.json(listing(sameId, {
+      revision: activeRevision, requestEndpoint: 'https://localhost/mcp',
+      organizationName: activeRevision === revision ? organizationName : 'New revision organization',
+    })));
+    server.use(http.get(path, () => {
+      catalogReads++;
+      return HttpResponse.json(fullCatalog());
+    }), http.get(listingPath(sameId), read));
+    const { user } = renderCatalog({
+      account: () => { accountReads++; return owner; },
+      serviceRequests: () => { queueReads++; return serviceQueue([]); },
+    });
+    await user.click(await sharedRow());
+    const guide = await screen.findByRole('button', { name: 'How to request access' });
+    expect(read).toHaveBeenCalledTimes(1);
+    const before = { catalogReads, accountReads, queueReads };
+    await user.click(guide);
+    expect(screen.getByRole('button', { name: 'Copy address' })).toBeVisible();
+    expect(read).toHaveBeenCalledTimes(1);
+    expect({ catalogReads, accountReads, queueReads }).toEqual(before);
+
+    activeRevision = otherId;
+    act(() => window.dispatchEvent(new Event('focus')));
+    await waitFor(() => expect(details().getByRole('alert')).toHaveTextContent(catalogText.listingUnavailable));
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(details().queryByText('New revision organization')).toBeNull();
+    expect(sessionStorage.getItem(returnKey)).toBeNull();
+    await user.click(screen.getByRole('button', { name: catalogText.backToRefreshedResults }));
+    await user.click(await sharedRow());
+    expect(await details().findByText('New revision organization')).toBeVisible();
+  });
+
+  it('requires a fresh account check even with a recently cached account', async () => {
+    seedReturn();
+    const client = productionQueryClient();
+    client.setQueryData(queryKeys.auth.me(), {
+      userId: owner, displayName: 'Synthetic User', primaryEmail: 'synthetic@example.test', providers: [], pendingEmailChange: null,
+    });
+    let accountReads = 0;
+    renderCatalog({ client, account: () => { accountReads++; return colleague; } });
+    await waitFor(() => expect(accountReads).toBeGreaterThan(0));
+    await waitFor(() => expect(sessionStorage.getItem(returnKey)).toBeNull());
+    expect(screen.queryByRole('button', { name: returnLabel })).toBeNull();
+    expect(screen.queryByRole('heading', { name: ownName })).toBeNull();
+  });
+
+  it('rechecks the account at explicit return and discards a switched account', async () => {
+    seedReturn();
+    let account = owner;
+    const read = vi.fn(() => HttpResponse.json(listing()));
+    server.use(http.get(listingPath(sameId), read));
+    const { user } = renderCatalog({ account: () => account });
+    const button = await screen.findByRole('button', { name: returnLabel });
+    account = colleague;
+    await user.click(button);
+    await waitFor(() => expect(sessionStorage.getItem(returnKey)).toBeNull());
+    expect(read).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: returnLabel })).toBeNull();
+  });
+
+  it('keeps only the opaque reminder while SSO is required and checks again after sign-in', async () => {
+    seedReturn();
+    const signedOut = fullCatalog();
+    signedOut.shared = { status: 'signIn', services: [] };
+    server.use(http.get(path, () => HttpResponse.json(signedOut)));
+    renderCatalog();
+    await screen.findByRole('link', { name: catalogText.continueSso });
+    expect(screen.queryByRole('button', { name: returnLabel })).toBeNull();
+    expect(sessionStorage.getItem(returnKey)).not.toBeNull();
+    cleanup();
+    server.use(http.get(path, () => HttpResponse.json(fullCatalog())));
+    const { user } = renderCatalog({ serviceRequests: () => serviceQueue([]) });
+    await user.click(await screen.findByRole('button', { name: returnLabel }));
+    expect(await details().findByRole('heading', { name: ownName })).toBeVisible();
+  });
+
+  it('expires a reminder while the route stays open', async () => {
+    seedReturn({ expiresAt: Date.now() + 600 });
+    renderCatalog();
+    await screen.findByRole('button', { name: returnLabel });
+    await waitFor(() => expect(screen.queryByRole('button', { name: returnLabel })).toBeNull());
+    expect(sessionStorage.getItem(returnKey)).toBeNull();
+  });
+
+  it('does not start a return when the clock has advanced past expiry before the timer runs', async () => {
+    const expiresAt = Date.now() + 30 * 60_000;
+    seedReturn({ expiresAt });
+    let accountReads = 0;
+    const read = vi.fn(() => HttpResponse.json(listing()));
+    server.use(http.get(listingPath(sameId), read));
+    const { user } = renderCatalog({ account: () => { accountReads++; return owner; } });
+    const button = await screen.findByRole('button', { name: returnLabel });
+    const before = accountReads;
+    vi.spyOn(Date, 'now').mockReturnValue(expiresAt + 1);
+    await user.click(button);
+    await waitFor(() => expect(sessionStorage.getItem(returnKey)).toBeNull());
+    expect(screen.queryByRole('button', { name: returnLabel })).toBeNull();
+    expect(accountReads).toBe(before);
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it.each(['not json', 'null', '[]'])('ignores malformed stored data %s', async raw => {
+    sessionStorage.setItem(returnKey, raw);
+    const { user } = renderCatalog();
+    await user.click(await sharedRow());
+    expect(await details().findByRole('heading', { name: ownName })).toBeVisible();
+    expect(sessionStorage.getItem(returnKey)).toBeNull();
+  });
+
+  it('dismisses the saved return across a route remount', async () => {
+    seedReturn();
+    const { user } = renderCatalog();
+    await user.click(await screen.findByRole('button', { name: dismissLabel }));
+    expect(sessionStorage.getItem(returnKey)).toBeNull();
+    await waitFor(() => expect(screen.getByRole('searchbox')).toHaveFocus());
+    cleanup();
+    renderCatalog();
+    await sharedRow();
+    expect(screen.queryByRole('button', { name: returnLabel })).toBeNull();
+  });
+
+  it.each([
+    { accountId: colleague }, { expiresAt: Date.now() - 1 }, { revision: 'invalid' },
+    { publicationId: 'invalid' }, { unexpectedName: 'Must never persist names' },
+    { expiresAt: Date.now() + 24 * 60 * 60_000 },
+  ])('discards an invalid or expired reminder: %o', async overrides => {
+    seedReturn(overrides);
+    renderCatalog();
+    await sharedRow();
+    expect(screen.queryByRole('button', { name: returnLabel })).toBeNull();
+    expect(sessionStorage.getItem(returnKey)).toBeNull();
+  });
+
+  it('never substitutes an identically named replacement publication', async () => {
+    seedReturn();
+    const catalog = fullCatalog();
+    catalog.shared.services = [{ ...catalog.shared.services[0], id: otherId }];
+    const read = vi.fn(() => HttpResponse.json(listing(sameId, { id: otherId })));
+    server.use(http.get(path, () => HttpResponse.json(catalog)), http.get(listingPath(otherId), read));
+    renderCatalog();
+    await sharedRow();
+    expect(screen.queryByRole('button', { name: returnLabel })).toBeNull();
+    await waitFor(() => expect(sessionStorage.getItem(returnKey)).toBeNull());
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it('rejects a changed revision at explicit return and permits a new ordinary selection', async () => {
+    seedReturn();
+    server.use(http.get(listingPath(sameId), () => HttpResponse.json(listing(sameId, { revision: otherId }))));
+    const { user } = renderCatalog({ serviceRequests: () => serviceQueue([]) });
+    await user.click(await screen.findByRole('button', { name: returnLabel }));
+    await waitFor(() => expect(details().getByRole('alert')).toHaveTextContent(catalogText.listingUnavailable));
+    expect(details().queryByRole('heading', { name: ownName })).toBeNull();
+    expect(sessionStorage.getItem(returnKey)).toBeNull();
+    await user.click(screen.getByRole('button', { name: catalogText.backToRefreshedResults }));
+    await user.click(await sharedRow());
+    expect(await details().findByRole('heading', { name: ownName })).toBeVisible();
+  });
+
+  it.each(['offline', 'failed catalog'])('withholds a former return button after %s', async failure => {
+    seedReturn();
+    const { user } = renderCatalog();
+    await screen.findByRole('button', { name: returnLabel });
+    if (failure === 'offline') act(() => onlineManager.setOnline(false));
+    else {
+      server.use(http.get(path, () => new HttpResponse(null, { status: 503 })));
+      await user.click(screen.getByRole('button', { name: catalogText.refresh }));
+      await screen.findByRole('alert');
+    }
+    expect(screen.queryByRole('button', { name: returnLabel })).toBeNull();
+  });
+
+  it('reports a publication disappearing at the click without selecting an owned namesake', async () => {
+    seedReturn();
+    const { user } = renderCatalog();
+    const button = await screen.findByRole('button', { name: returnLabel });
+    const current = fullCatalog();
+    current.shared.services = [];
+    server.use(http.get(path, () => HttpResponse.json(current)));
+    await user.click(button);
+    expect(await screen.findByText(catalogReturnMessages.en.unavailable)).toBeVisible();
+    expect(screen.queryByRole('heading', { name: ownName })).toBeNull();
+    expect(screen.queryByRole('button', { name: returnLabel })).toBeNull();
+    expect(sessionStorage.getItem(returnKey)).toBeNull();
+  });
+
+  it.each(['en', 'ru', 'es'] as const)('localizes the return and dismissal controls in %s', async locale => {
+    act(() => setLanguage(locale));
+    try {
+      seedReturn();
+      renderCatalog({ mobile: true });
+      expect(await screen.findByRole('button', { name: catalogReturnMessages[locale].returnToService })).toBeVisible();
+      expect(screen.getByRole('button', { name: catalogReturnMessages[locale].dismiss })).toBeVisible();
+    } finally { act(() => setLanguage('en')); }
+  });
+
+  it('does not resurrect a dismissed reminder after a blocked deletion and remount', async () => {
+    seedReturn();
+    const { user } = renderCatalog();
+    const button = await screen.findByRole('button', { name: dismissLabel });
+    const blocked = vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => { throw new DOMException('Blocked'); });
+    await user.click(button);
+    cleanup();
+    blocked.mockRestore();
+    renderCatalog();
+    await sharedRow();
+    expect(screen.queryByRole('button', { name: returnLabel })).toBeNull();
+    expect(sessionStorage.getItem(returnKey)).toBeNull();
+  });
+
+  it('keeps the guide and ordinary selection usable when storing a return is blocked', async () => {
+    server.use(http.get(listingPath(sameId), () => HttpResponse.json(listing(sameId, { requestEndpoint: 'https://localhost/mcp' }))));
+    const { user } = renderCatalog({ serviceRequests: () => serviceQueue([]) });
+    await user.click(await sharedRow());
+    const guide = await screen.findByRole('button', { name: 'How to request access' });
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('Blocked'); });
+    await user.click(guide);
+    expect(screen.getByRole('button', { name: 'Copy address' })).toBeVisible();
+    await user.click(await sharedRow('Disaster playbook'));
+    expect(await details().findByRole('heading', { name: 'Disaster playbook' })).toBeVisible();
+  });
+
+  it('keeps normal browsing usable when session storage is blocked', async () => {
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new DOMException('Blocked'); });
+    const { user } = renderCatalog();
+    await user.click(await sharedRow());
+    expect(await details().findByRole('heading', { name: ownName })).toBeVisible();
+    expect(screen.queryByRole('button', { name: returnLabel })).toBeNull();
   });
 });
