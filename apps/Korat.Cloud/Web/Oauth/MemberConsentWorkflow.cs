@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using Korat.Cloud.Web.Auth;
 using Korat.Cloud.Web.Auth.Security;
+using Korat.Cloud.Web.Auth.Services;
 using Korat.Cloud.Web.Spaces;
 using Korat.Domain.Auth;
 using Korat.Persistence;
@@ -123,6 +124,7 @@ internal sealed partial class MemberConsentWorkflow(
         {
             // A browser navigation from an external client may omit the Strict
             // organization cookie. Let the person retry from this origin or sign in.
+            ctx.RequestServices.GetService<WorkAppReturn>()?.RecordStart(ctx);
             var target = ctx.Request.Path + ctx.Request.QueryString;
             var href = "/signin/korat?returnUrl=" +
                 Uri.EscapeDataString(IsSafeReturnUrl.Check(target) ? target : "/app/catalog");

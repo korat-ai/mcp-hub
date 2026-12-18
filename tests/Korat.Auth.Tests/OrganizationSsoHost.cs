@@ -111,6 +111,14 @@ internal static class OrganizationSsoHost
     public static Task<HttpClient> SignInAsync(WebApplication app, string subject) =>
         SignInAsync(app, subject, null);
 
+    internal static string ProviderCallback(WebApplication app, string subject, Uri challenge)
+    {
+        var query = QueryHelpers.ParseQuery(challenge.Query);
+        var code = app.Services.GetRequiredService<TestIdentityProvider>().Issue(subject, query["nonce"].ToString());
+        return QueryHelpers.AddQueryString("/signin/korat/callback",
+            new Dictionary<string, string?> { ["code"] = code, ["state"] = query["state"].ToString() });
+    }
+
     internal static async Task<HttpClient> SignInAsync(WebApplication app, string subject, string? returnUrl)
     {
         var client = CreateClient(app);
@@ -118,11 +126,8 @@ internal static class OrganizationSsoHost
         var path = returnUrl is null ? "/signin/korat" : QueryHelpers.AddQueryString("/signin/korat", "returnUrl", returnUrl);
         using var challenge = await client.GetAsync(path);
         Assert.Equal(HttpStatusCode.Redirect, challenge.StatusCode);
-        var query = QueryHelpers.ParseQuery(challenge.Headers.Location!.Query);
         client.DefaultRequestHeaders.Add("Cookie", Cookies(challenge));
-        var code = app.Services.GetRequiredService<TestIdentityProvider>().Issue(subject, query["nonce"].ToString());
-        using var callback = await client.GetAsync(QueryHelpers.AddQueryString("/signin/korat/callback",
-            new Dictionary<string, string?> { ["code"] = code, ["state"] = query["state"].ToString() }));
+        using var callback = await client.GetAsync(ProviderCallback(app, subject, challenge.Headers.Location!));
         Assert.Equal(HttpStatusCode.Redirect, callback.StatusCode);
         client.DefaultRequestHeaders.Remove("Cookie");
         client.DefaultRequestHeaders.Add("Cookie", Cookies(callback));

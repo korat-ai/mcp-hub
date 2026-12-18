@@ -44,6 +44,19 @@ Open the registered app in a fresh profile. On the Hub sign-in page choose
 Space or service before approving anything. Repeat in a separate profile
 for the other account. An existing saved consent may keep its original date.
 
+If the verified address already belongs to a personal account, check the
+account and provider before linking them. You can cancel. After confirming,
+choose **Continue with your work account** and complete work sign-in again.
+If prompted, recheck shared publications from the application page. Check
+that the original application and personal Space are still yours. You have
+not approved a service or sent the owner a request by linking accounts.
+
+Use the latest tab. When the prompt expires, a server restarts, or an old
+page cannot resume, reopen the connection from the original application.
+If the link already succeeded, sign in with the work account. Do not create
+another personal account. Deploy the matching web files and server together
+on each replica. Allow unfinished prompts to restart during an upgrade.
+
 The public `GET /api/auth/signin-options` returns only the Boolean
 `workSignIn`. It describes this installation's team sharing setup. It does
 not check the identity provider's availability or anyone's membership.
