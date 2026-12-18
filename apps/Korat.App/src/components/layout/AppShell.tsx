@@ -24,7 +24,6 @@ import { useSpace } from '@/hooks/useSpace';
 import { useMe } from '@/account/hooks';
 import { Button } from '@/components/ui/button';
 import { agentPlatformEnabled } from '@/lib/features';
-import { resolveSpaceLabel } from './space-label';
 
 const CORE_NAV_ITEMS = [
   { to: '/', label: 'overview', icon: LayoutGrid },
@@ -136,17 +135,15 @@ function SpaceFooter() {
   const t = useMessages(shell);
   const spaceQuery = useSpace();
   const identity = useMe();
-  // Don't show the Space block to unauthenticated visitors (e.g. on /app/signin) —
-  // without a user it would otherwise fall back to the meaningless "default" label.
-  if (!identity.isSuccess || identity.isPaused || !identity.data || spaceQuery.isPaused || spaceQuery.isError) return null;
-  const me = identity.data;
-  const label = resolveSpaceLabel(spaceQuery.data?.displayName, me.displayName, me.primaryEmail, t.spaceOf);
+  if (!identity.isSuccess || identity.isPaused || !identity.data || !spaceQuery.isSuccess || spaceQuery.isPaused) return null;
+  const name = spaceQuery.data?.displayName;
+  if (!name?.trim()) return null;
   return (
-    <div className="border-t border-border/40 px-[18px] py-3 flex flex-col gap-0.5">
+    <div className="min-w-0 border-t border-border/40 px-[18px] py-3 flex flex-col gap-0.5">
       <span className="text-[10px] font-semibold uppercase tracking-widest text-muted-foreground">
         {t.space}
       </span>
-      <span className="text-[13px] font-medium leading-snug">{label}</span>
+      <bdi className="text-[13px] font-medium leading-snug wrap-anywhere whitespace-pre-wrap">{name}</bdi>
     </div>
   );
 }

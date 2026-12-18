@@ -212,6 +212,7 @@ public sealed class OrganizationSharingWebTests
 
     [Theory]
     [InlineData("Anna Moreno")]
+    [InlineData("Мария O’Connor")]
     [InlineData(null)]
     public Task AcceptedRecipientNameComesFromStandardIdToken(string? name) => WithFreshDatabaseAsync(async connection =>
     {
@@ -222,11 +223,12 @@ public sealed class OrganizationSharingWebTests
         var colleague = await Overview(guest);
         var title = Assert.Single(colleague.OwnedSpaces).Name;
         if (name == null) Assert.DoesNotContain("anna", title, StringComparison.OrdinalIgnoreCase);
-        else Assert.Contains(name, title);
+        else Assert.Equal(name, title);
 
         var space = await Enable(owner, manager);
         Assert.Equal(NoContent, await Send(owner, Spaces(space.SpaceId) + "/invite", Target(manager.AccountId, space, colleague.AccountId)));
         var pending = Assert.Single((await Overview(guest)).Received);
+        Assert.Equal(("Marina Costa", space.SpaceId), (pending.SpaceName, pending.SpaceId));
         Assert.Null(Assert.Single((await Overview(owner)).Sent).RecipientName);
 
         Assert.Equal(NoContent, await Send(guest, Invite(pending.Id) + "/accept", Command(colleague.AccountId)));
@@ -234,6 +236,7 @@ public sealed class OrganizationSharingWebTests
         Assert.Equal("accepted", accepted.Status);
         Assert.Equal(colleague.AccountId, accepted.RecipientId);
         Assert.Equal(name, accepted.RecipientName);
+        Assert.Equal((pending.SpaceName, pending.SpaceId), (accepted.SpaceName, accepted.SpaceId));
     });
 
     [Fact]

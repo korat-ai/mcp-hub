@@ -49,7 +49,7 @@ public sealed class OrganizationWorkProfileTests
     private static void AssertNamedProfile(User user, SpaceRecord space, string expected)
     {
         Assert.Equal(expected, user.DisplayName);
-        Assert.Contains(expected, space.DisplayName, StringComparison.Ordinal);
+        Assert.Equal(expected, space.DisplayName);
         Assert.DoesNotContain(Email, space.DisplayName, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain(Subject, space.DisplayName, StringComparison.OrdinalIgnoreCase);
     }
@@ -218,6 +218,7 @@ public sealed class OrganizationWorkProfileTests
 
     private static void AssertSafeGeneratedSpaceTitle(string title, string subject)
     {
+        Assert.Matches("^Korat · [0-9a-f]{8}$", title);
         Assert.False(string.IsNullOrWhiteSpace(title));
         Assert.InRange(title.Length, 1, DisplayNameRules.MaxLength);
         Assert.DoesNotContain("@", title);
