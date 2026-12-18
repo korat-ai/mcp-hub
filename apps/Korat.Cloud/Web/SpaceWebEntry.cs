@@ -77,6 +77,8 @@ internal sealed class SpaceWebEntry
         // Связь «субъект SSO → человек здесь». Scoped: ходит в базу через KoratDbContext.
         builder.Services.AddScoped<ISsoIdentityResolver, SsoIdentityResolver>();
         builder.Services.AddSingleton<IPendingLinkService, PendingLinkService>();
+        if (canShare && OrganizationSsoProof.Configured(settings))
+            builder.Services.AddScoped<WorkAppReturn>();
         builder.Services.AddSingleton<IOAuthStateProtector, OAuthStateProtector>();
         builder.Services.AddScoped<CanonicalSigninHandler>();
         builder.Services.AddScoped<OrganizationSsoProof>();

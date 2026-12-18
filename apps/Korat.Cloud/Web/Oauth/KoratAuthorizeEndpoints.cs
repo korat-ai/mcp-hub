@@ -71,7 +71,10 @@ public static class KoratAuthorizeEndpoints
 
         var owner = await ResolveCookieOwnerAsync(ctx, sessions, ct);
         if (owner is null)
+        {
+            ctx.RequestServices.GetService<WorkAppReturn>()?.RecordStart(ctx);
             return RedirectToSignin(ctx);
+        }
 
         var memberConsent = MemberConsentWorkflow.Enabled(ctx);
         var (error, consent) = await ValidateAsync(ctx, request, owner.Value, slugService, repository, dbFactory, applications,

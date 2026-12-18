@@ -124,6 +124,10 @@ function normalizeConsumerId<T extends { consumerId: string }>(row: ConsumerWire
   return { ...dto, consumerId } as T;
 }
 
+function pendingLinkHeaders(attempt: string | null): HeadersInit | undefined {
+  return attempt ? { 'X-Korat-Link-Attempt': attempt } : undefined;
+}
+
 export const api = {
   meta: {
     version: () => request<VersionDto>('/api/version'),
@@ -232,9 +236,25 @@ export const api = {
     requestMagicLink: (email: string) =>
       request<void>('/signin/magic-link', { method: 'POST', json: { email } }),
     pendingLink: {
-      read: () => request<{ provider: string; email: string; displayName: string | null }>('/api/auth/pending-link'),
-      confirm: () => request<void>('/api/auth/pending-link/confirm', { method: 'POST' }),
-      cancel: () => request<void>('/api/auth/pending-link/cancel', { method: 'POST' }),
+      read: (attempt: string | null, signal: AbortSignal) =>
+        request<{ provider: string; email: string; displayName: string | null }>('/api/auth/pending-link', {
+          headers: pendingLinkHeaders(attempt), cache: 'no-store', redirect: 'error', signal,
+        }),
+      confirm: async (attempt: string | null) => {
+        try {
+          return await request<{ workReturnUrl?: unknown } | undefined>('/api/auth/pending-link/confirm', {
+            method: 'POST', headers: pendingLinkHeaders(attempt), cache: 'no-store', redirect: 'error',
+          });
+        } catch (error) {
+          // An unreadable JSON success response may follow a completed link.
+          // Ask the user to restart the app connection instead of retrying it.
+          if (attempt && error instanceof SyntaxError) return undefined;
+          throw error;
+        }
+      },
+      cancel: (attempt: string | null) => request<void>('/api/auth/pending-link/cancel', {
+        method: 'POST', headers: pendingLinkHeaders(attempt), cache: 'no-store', redirect: 'error',
+      }),
     },
   },
   organizationSharing: {

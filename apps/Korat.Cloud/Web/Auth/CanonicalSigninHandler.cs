@@ -129,17 +129,14 @@ public sealed class CanonicalSigninHandler(
                 var pending = new PendingLink(byEmail.Id, req.Provider, req.ProviderUserId,
                                               normalisedEmail, req.DisplayName,
                                               time.GetUtcNow().AddMinutes(10));
-                var token = pendingLinks.Issue(pending);
-                ctx.Response.Cookies.Append(PendingLinkCookieName, token, new CookieOptions
-                {
-                    HttpOnly = true,
-                    Secure = true,
-                    SameSite = SameSiteMode.Lax,
-                    Path = "/",
-                    MaxAge = TimeSpan.FromMinutes(10),
-                });
+                if (proof is not null && req.Provider == LoginProvider.KoratSso &&
+                    ctx.RequestServices.GetService<WorkAppReturn>() is { } continuation)
+                    pending = await continuation.PrepareAsync(ctx, pending, req.ReturnUrl, ct);
+                PendingLinkCookies.Issue(ctx, pending, pendingLinks.Issue(pending));
                 logger.LogInformation("Pending cross-IdP link issued for user {UserId} via {Provider}", byEmail.Id, req.Provider);
-                return Results.Redirect("/app/signin/link-confirm");
+                ctx.Response.Headers.CacheControl = "private, no-store";
+                return Results.Redirect(pending.WorkAppAttempt is Guid attempt
+                    ? $"/app/signin/link-confirm#work={attempt:N}" : "/app/signin/link-confirm");
             }
 
             // New signup. Registration is open; Bootstrap:AdminEmail only decides whether the

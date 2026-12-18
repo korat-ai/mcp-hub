@@ -88,6 +88,31 @@ result. A name, list position or previous catalog selection cannot identify
 the approved publication. Explain in English, Russian and Spanish that the
 owner must still approve access.
 
+### First work sign-in for an existing personal account
+
+A signed-out browser and a personal session without team proof can both
+reach the work sign-in choice. Only a GET accepted by OpenIddict can issue
+a short-lived navigation receipt. Its protection purpose includes the digest
+of the exact local request. A changed request, a POST or a direct sign-in
+cannot create that receipt. The work provider and the application continue
+to use their existing validation paths.
+
+After the verified email matches an existing account, keep the destination
+protected in a [single-use Orleans activation](../../src/Korat.Grains/WorkAppReturnGrain.cs)
+for at most ten minutes. Its loss requires a restart from the client. No
+session or application permission depends on it. The prompt URL fragment
+contains a fresh random identifier. The matching header, latest browser
+attempt and protected pending link must agree. Confirming or cancelling
+clears only that prompt's protected payload. Hosts with the older protocol
+cannot process the new prompt. Deploy the frontend and backend together.
+
+Explicit confirmation creates an account session. A second explicit work
+sign-in supplies team proof. The continuation lives only in the current
+view and is omitted from the prompt URL, browser storage and query cache.
+When resuming, OpenIddict checks the request again. A same-origin recheck
+can be necessary before the browser sends the strict proof cookie. The
+employee must still choose a service and submit a separate decision.
+
 ### One attempt per member form
 
 GET creates no decision or pending database row. A protected
