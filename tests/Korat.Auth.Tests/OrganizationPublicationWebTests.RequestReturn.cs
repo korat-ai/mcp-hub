@@ -234,7 +234,8 @@ public sealed partial class OrganizationPublicationWebTests
 
             await using var db = Database(app);
             var beforeUpsert = await db.Set<MemberServiceRequest>().AsNoTracking().SingleAsync();
-            await SpaceMcpOAuthClientSeeder.UpsertAsync(applications, registration, CancellationToken.None);
+            await SpaceMcpOAuthClientSeeder.UpsertAsync(applications,
+                registration with { DisplayName = "Renamed editor" }, CancellationToken.None);
             var afterUpsert = await db.Set<MemberServiceRequest>().AsNoTracking().SingleAsync();
             Assert.Equal(beforeUpsert.Id, afterUpsert.Id);
             Assert.Null(beforeUpsert.RegistrationInvalidatedAt);

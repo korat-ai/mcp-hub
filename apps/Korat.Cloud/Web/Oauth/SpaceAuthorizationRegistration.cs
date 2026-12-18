@@ -1,5 +1,6 @@
 using System.Security.Cryptography.X509Certificates;
 using Korat.Cloud.Mcp.Space;
+using Korat.Cloud.Web.Spaces;
 using Korat.Persistence;
 using OpenIddict.Abstractions;
 
@@ -193,6 +194,19 @@ internal static class SpaceAuthorizationRegistration
                     MemberAuthorizationIssuer.AddTo(opts);
                     opts.Services.AddSingleton<IMemberServicePolicy, MemberServicePolicy>();
                     opts.Services.AddSingleton<IMemberSessionAuthority, MemberSessionAuthority>();
+                }
+                else
+                {
+                    // This installation may have served employees previously. Never let
+                    // their outstanding authorizations fall through to owner exchange.
+                    opts.AddEventHandler<OpenIddict.Server.OpenIddictServerEvents.HandleTokenRequestContext>(handler =>
+                        handler.UseInlineHandler(context =>
+                        {
+                            if (context.Principal?.Claims.Any(c => c.Type is OrganizationPublications.MemberKindClaim
+                                    or OrganizationPublications.MemberActivationClaim) == true)
+                                context.Reject(OpenIddictConstants.Errors.InvalidGrant);
+                            return default;
+                        }).SetOrder(OpenIddict.Server.OpenIddictServerHandlers.Exchange.AttachPrincipal.Descriptor.Order + 500));
                 }
 
                 var openIddictAspNetCore = opts.UseAspNetCore();

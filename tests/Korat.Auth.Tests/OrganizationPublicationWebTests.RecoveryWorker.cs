@@ -1,5 +1,7 @@
 using Korat.Cloud.Maintenance;
 using Korat.Cloud.Mcp.Space;
+using Korat.Cloud.Security.Audit;
+using Korat.Cloud.Web.Spaces;
 using Korat.Domain;
 using Korat.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -12,7 +14,7 @@ public sealed partial class OrganizationPublicationWebTests
 {
     [Fact]
     public Task MemberRecoveryWorkerRestartsAfterInterruptedBackendAndResumesTheSavedRegistryCursor() =>
-        WithWithdrawnServiceAsync(async (dbs, pin, consumer) =>
+        WithWithdrawnServiceAsync(async (dbs, pin, consumer, businessClock) =>
         {
             var registry = RecoveryRegistry();
             var handles = Enumerable.Range(0, 65).Select(i => $"handle-{i}").ToArray();
@@ -55,7 +57,8 @@ public sealed partial class OrganizationPublicationWebTests
                 check.Set<MemberInvalidationProgress>().AsNoTracking().SingleAsync(ct);
             var clock = new IdleNotificationClock(DateTimeOffset.UnixEpoch);
             var scopes = new List<IServiceProvider>();
-            IHost HostForRecovery() => RecoveryWorkerHost(dbs, clock, _ => registry, Lookup, Close, scopes.Add);
+            IHost HostForRecovery() => RecoveryWorkerHost(dbs, clock, _ => registry, Lookup, Close, scopes.Add,
+                businessClock);
             using (var first = HostForRecovery())
             {
                 await first.StartAsync(ct);
@@ -124,7 +127,7 @@ public sealed partial class OrganizationPublicationWebTests
 
     [Fact]
     public Task MemberRecoveryWorkerRotatesOrganizationsAndRetriesUncertainClosuresWithoutTouchingReplacement() =>
-        WithServiceFairnessAsync(async (dbs, north, south) =>
+        WithServiceFairnessAsync(async (dbs, north, south, businessClock) =>
         {
             using var measurements = new RecoveryMeasurements();
             var first = Assert.Single(north);
@@ -161,7 +164,7 @@ public sealed partial class OrganizationPublicationWebTests
             var clock = new IdleNotificationClock(DateTimeOffset.UnixEpoch);
             using var host = RecoveryWorkerHost(dbs, clock,
                 consumer => consumer == first.Binding.ConsumerId ? local : other, Lookup,
-                (id, _) => { backends.Add(id.Value); return Task.CompletedTask; });
+                (id, _) => { backends.Add(id.Value); return Task.CompletedTask; }, businessClock: businessClock);
             await host.StartAsync(ct);
             try
             {
@@ -213,15 +216,23 @@ public sealed partial class OrganizationPublicationWebTests
         await clock.WaitForTimerAsync(next, ct, checkpoint);
     }
 
-    private static IHost RecoveryWorkerHost(IDbContextFactory<KoratDbContext> dbs, TimeProvider clock,
+    private static IHost RecoveryWorkerHost(IDbContextFactory<KoratDbContext> dbs, TimeProvider schedulerClock,
         Func<string, ISpaceMcpConsumerSessionsGrain> registry, Func<string, ISpaceMcpAggregatorGrain> lookup,
-        Func<SessionId, CancellationToken, Task> close, Action<IServiceProvider>? onScope = null) =>
+        Func<SessionId, CancellationToken, Task> close, Action<IServiceProvider>? onScope = null,
+        TimeProvider? businessClock = null) =>
         new HostBuilder().UseDefaultServiceProvider(options => options.ValidateScopes = true)
             .ConfigureServices((context, services) =>
             {
                 context.Configuration["Organizations:MemberRecoveryEnabled"] = "true";
                 services.AddSingleton(dbs);
-                services.AddSingleton(clock);
+                services.AddSingleton(schedulerClock);
+                services.AddHttpContextAccessor();
+                services.AddSingleton<IAuditLog, AuditLogger>();
+                var publicationsClock = businessClock ?? TimeProvider.System;
+                services.AddScoped(_ => new EfOrganizationSharing(dbs, publicationsClock));
+                services.AddScoped(scope => new OrganizationPublications(dbs,
+                    scope.GetRequiredService<EfOrganizationSharing>(), publicationsClock,
+                    scope.GetRequiredService<IAuditLog>()));
                 services.AddScoped(scope =>
                 {
                     onScope?.Invoke(scope);

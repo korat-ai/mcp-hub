@@ -1,7 +1,8 @@
+import { createContext } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { normalizeAccountId } from '@/account/organizationSharing';
 import { api, ApiError } from '@/lib/api';
-import type { ServiceRequestAction, ServiceRequestDto, ServiceRequestStatus } from '@/types/api';
+import type { ServiceRequestAction, ServiceRequestDto, ServiceRequestStatus, SharedServiceListing } from '@/types/api';
 
 export type ServiceRequestDirection = 'sent' | 'received';
 export type ServiceRequestTarget = { request: ServiceRequestDto; action: ServiceRequestAction };
@@ -62,6 +63,47 @@ export function requestStatus(row: ServiceRequestDto, now: number): ServiceReque
     ? 'expired' : row.status;
 }
 
+export function requestHint(row: ServiceRequestDto, direction: ServiceRequestDirection, now: number) {
+  if (requestStatus(row, now) !== 'approved') return;
+  switch (row.confirmation) {
+    case 'returnToApp': return direction === 'sent' ? 'employeeReturnToApp' : 'ownerReturnToApp';
+    case 'confirmed': return 'confirmationRecorded';
+    case 'otherConfirmed': return 'otherRequestConfirmed';
+    case 'unavailable': return 'confirmationUnavailable';
+  }
+}
+
+export function withdrawalConfirmationHint(row: ServiceRequestDto, now: number) {
+  const hint = requestHint(row, 'sent', now);
+  return hint === 'employeeReturnToApp' ? 'confirmationNotRecorded' : hint;
+}
+
+// The inspector can read the employee's own queue and open a disclosure.
+// All writes and uncertainty about their outcome stay with the queue.
+export type SentRequestState =
+  | { kind: 'checking' | 'unavailable' | 'hidden' }
+  | { kind: 'ready'; rows: readonly ServiceRequestDto[]; registrationChanged: boolean };
+
+export const SentRequestsContext = createContext<{
+  accountId: string;
+  state: SentRequestState;
+  isCurrent: () => boolean;
+  now: number;
+  refresh?: () => Promise<boolean>;
+  open: (request: ServiceRequestDto) => void;
+} | null>(null);
+
+export function requestsForListing(rows: readonly ServiceRequestDto[], listing: SharedServiceListing) {
+  const sameRevision = rows.filter(row =>
+    guid(row.employeeId) === guid(listing.accountId) && guid(row.publicationId) === guid(listing.id)
+    && guid(row.revision) === guid(listing.revision));
+  const matching = sameRevision.filter(row => row.mode === listing.mode
+    && row.approvedAt === listing.approvedAt && row.organizationName === listing.organizationName
+    && row.spaceName === listing.spaceName && row.name === listing.name);
+  // A rename between the two reads can hide a live request. Do not infer an empty history.
+  return { rows: matching, inconsistent: sameRevision.length !== matching.length };
+}
+
 export function availableActions(
   row: ServiceRequestDto, direction: ServiceRequestDirection, now: number,
 ): ServiceRequestAction[] {
@@ -78,9 +120,13 @@ export function stillReviewable(
   const expected = target.request;
   return rows.some(row => row.id === expected.id
     && (row.version === expected.version && row.status === expected.status
+        && (target.action !== 'withdraw'
+          || withdrawalConfirmationHint(row, now) === withdrawalConfirmationHint(expected, now))
       || allowConcurrentApproval && direction === 'sent' && target.action === 'withdraw'
         && expected.status === 'pending' && row.status === 'approved' && row.version !== expected.version)
     && row.employeeId === expected.employeeId && row.ownerId === expected.ownerId && row.clientId === expected.clientId
+    && row.employeeName === expected.employeeName && row.ownerName === expected.ownerName
+    && row.name === expected.name && row.clientName === expected.clientName
     && (row.callbackNumber ?? null) === (expected.callbackNumber ?? null)
     && row.organizationName === expected.organizationName && row.spaceName === expected.spaceName
     && row.publicationId === expected.publicationId && row.revision === expected.revision && row.mode === expected.mode

@@ -70,7 +70,11 @@ public sealed class CallbackServerStreamWriter(
     Task IAsyncStreamWriter<GatewayToNodeMessage>.WriteAsync(GatewayToNodeMessage message, CancellationToken cancellationToken) =>
         WriteAsync(message);
 
-    public async Task WriteAsync(GatewayToNodeMessage message)
+    public Task WriteAsync(GatewayToNodeMessage message) => TryDeliverAsync(message);
+
+    // The stream contract swallows failed grain calls. A tracked receiver still needs
+    // the outcome of this exact call, even if a later delivery to the same writer succeeds.
+    internal async Task<bool> TryDeliverAsync(GatewayToNodeMessage message)
     {
         try
         {
@@ -98,11 +102,11 @@ public sealed class CallbackServerStreamWriter(
                     // sent by SessionRoutingTable to an ALREADY-OPEN backend session's
                     // ConnectionId — only Frame/CloseSession/PayloadLimitExceeded target an agent
                     // ConnectionId post-open. Ignore anything unexpected rather than throwing.
-                    logger.LogDebug(
-                        "CallbackServerStreamWriter ignored unexpected payload case={PayloadCase} grainKey={GrainKey}",
-                        message.PayloadCase, aggregatorGrainKey);
-                    break;
+                    logger.LogDebug("CallbackServerStreamWriter ignored unexpected payload case={PayloadCase}",
+                        message.PayloadCase);
+                    return false;
             }
+            return true;
         }
         catch (Exception ex)
         {
@@ -111,9 +115,10 @@ public sealed class CallbackServerStreamWriter(
             // trades "this one delivery might be lost on a transient grain-call failure" for "the
             // delivery leg stays registered for the rest of the MCP session" — the correct trade
             // for a synthetic leg with no reconnect path of its own.
-            logger.LogWarning(ex,
-                "CallbackServerStreamWriter: grain delivery failed (swallowed, leg not evicted) grainKey={GrainKey} payloadCase={PayloadCase}",
-                aggregatorGrainKey, message.PayloadCase);
+            logger.LogWarning(
+                "CallbackServerStreamWriter: grain delivery failed payloadCase={PayloadCase} errorType={ErrorType}",
+                message.PayloadCase, ex.GetType().Name);
+            return false;
         }
     }
 }

@@ -36,10 +36,16 @@ public sealed partial class EfOrganizationSharing
             && db.SpaceMembers.Any(m => m.SpaceId == s.Id && m.UserId == s.OwnerUserId && m.Role == SpaceMemberRole.Owner)
             && !db.SpaceMembers.Any(m => m.SpaceId == s.Id && m.UserId != s.OwnerUserId && m.Role == SpaceMemberRole.Owner))
             .ToDictionaryAsync(s => s.Id, ct);
-        var loginIds = scopes.Select(b => b.OwnerLoginId).Distinct().ToArray();
-        var owners = await db.ExternalLogins.AsNoTracking().Where(l => loginIds.Contains(l.Id)
-            && l.Provider == LoginProvider.KoratSso && db.Users.Any(u => u.Id == l.UserId && u.Status == UserStatus.Active))
-            .ToDictionaryAsync(l => l.Id, ct);
+        var outgoing = scopes.Where(b => b.OwnerId == actor && b.OwnerLoginId == caller.LoginId)
+            .Select(b => b.Id).ToHashSet();
+        var loginIds = scopes.Select(b => b.OwnerLoginId)
+            .Concat(invitations.Where(i => i.AcceptedAt != null && outgoing.Contains(i.BindingId))
+                .Select(i => i.RecipientLoginId)).Distinct().ToArray();
+        var people = await (from l in db.ExternalLogins.AsNoTracking()
+                            join u in db.Users on l.UserId equals u.Id
+                            where loginIds.Contains(l.Id) && l.Provider == LoginProvider.KoratSso &&
+                                u.Status == UserStatus.Active
+                            select new { l.Id, l.UserId, l.ProviderUserId, u.DisplayName }).ToDictionaryAsync(l => l.Id, ct);
         var now = clock.GetUtcNow();
         var organizations = directories.Values
             .Where(row => Administrator(policies[row.Id], caller.Identity, now) != null)
@@ -48,6 +54,8 @@ public sealed partial class EfOrganizationSharing
         var received = new List<SharingInvite>();
         var current = new Dictionary<string, SharingBinding>();
         var needsReset = new HashSet<string>();
+        var recordedManagers = organizations.Where(o => HasRecordedAdministrationEpoch(directories[o.Id], account))
+            .Select(o => o.Id).ToHashSet();
         var byBinding = invitations.ToLookup(i => i.BindingId);
         foreach (var binding in scopes)
         {
@@ -55,20 +63,29 @@ public sealed partial class EfOrganizationSharing
                 || !spaces.TryGetValue(binding.SpaceId, out var space)
                 || space.OwnerUserId != binding.OwnerId.ToString("N")) continue;
             var manager = binding.OwnerId == actor;
+            var showNames = false;
             if (manager)
             {
                 if (Administrator(directory, caller.Identity, now) == null) continue;
                 current.Add(binding.SpaceId, binding);
                 if (!IsManager(binding, directory, caller.Identity, caller.LoginId, now))
                     needsReset.Add(binding.SpaceId);
+                else
+                    showNames = recordedManagers.Contains(binding.OrganizationId);
             }
-            else if (!owners.TryGetValue(binding.OwnerLoginId, out var login)
+            else if (!people.TryGetValue(binding.OwnerLoginId, out var login)
                 || !IsManager(binding, directory, new(login.UserId, caller.Identity.Issuer, login.ProviderUserId),
                     login.Id, now)) continue;
             foreach (var invitation in byBinding[binding.Id])
             {
                 if (!invitation.IsOpen(now)) continue;
                 var dto = ToInvite(invitation, binding, space, directories[binding.OrganizationId].DisplayName!);
+                // A pending invitation may predate membership. Resolve only the
+                // exact accepted assignment, never a replacement login or account.
+                if (showNames && invitation.AcceptedAt is not null && invitation.MemberGeneration is > 0 &&
+                    people.TryGetValue(invitation.RecipientLoginId, out var link) && link.UserId.Value == invitation.RecipientId &&
+                    Eligible(directory, new(link.UserId, caller.Identity.Issuer, link.ProviderUserId), invitation.MemberGeneration, now))
+                    dto = dto with { RecipientName = DisplayLabel(link.DisplayName, link.ProviderUserId) };
                 if (manager) sent.Add(dto);
                 else if (IsRecipient(invitation, directory, caller, now)) received.Add(dto);
             }
@@ -77,7 +94,9 @@ public sealed partial class EfOrganizationSharing
         var mine = owned.Where(s => !attached.Contains(s.Id) || current.ContainsKey(s.Id))
             .Select(s => new SharingSpace(s.Id, s.DisplayName,
                 current.GetValueOrDefault(s.Id)?.OrganizationId, current.GetValueOrDefault(s.Id)?.Id, needsReset.Contains(s.Id))).ToList();
+        await ValidateCallerAsync(db, caller, false, ct);
         await tx.CommitAsync(ct);
+        if (caller.ProofExpiresAt <= clock.GetUtcNow()) throw new SharingRejected(SharingFailure.Unauthenticated);
         return new(actor, organizations, mine, sent, received);
     }
 

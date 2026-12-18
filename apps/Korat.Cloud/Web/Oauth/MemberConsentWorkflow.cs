@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using Korat.Cloud.Web.Auth;
 using Korat.Cloud.Web.Auth.Security;
+using Korat.Cloud.Web.Auth.Services;
 using Korat.Cloud.Web.Spaces;
 using Korat.Domain.Auth;
 using Korat.Persistence;
@@ -40,8 +41,8 @@ internal static class MemberRequestCallback
 }
 
 /// <summary>
-/// OpenIddict validates both requests before entry. The shipped service
-/// only records decisions. A separate issuer is composed in tests alone.
+/// OpenIddict validates both requests before entry. Confirmation is offered
+/// only when a separate issuer is registered and the request is eligible.
 /// </summary>
 internal sealed partial class MemberConsentWorkflow(
     OrganizationSsoProof proof, OrganizationPublications publications,
@@ -123,6 +124,7 @@ internal sealed partial class MemberConsentWorkflow(
         {
             // A browser navigation from an external client may omit the Strict
             // organization cookie. Let the person retry from this origin or sign in.
+            ctx.RequestServices.GetService<WorkAppReturn>()?.RecordStart(ctx);
             var target = ctx.Request.Path + ctx.Request.QueryString;
             var href = "/signin/korat?returnUrl=" +
                 Uri.EscapeDataString(IsSafeReturnUrl.Check(target) ? target : "/app/catalog");
@@ -202,7 +204,7 @@ internal sealed partial class MemberConsentWorkflow(
         var payload = JsonSerializer.Serialize(attempt);
         var offer = new MemberConsentOffer(protector.Protect(payload), account, rows, mode, callbackNumber,
             rows.Any(row => row.Existing?.ActivationKey != null) ? activationAttempts.Protect(payload) : null,
-            CanReturnToConnect: activation != null);
+            CanReturnToConnect: activation != null, ScopedPilot: ctx.RequestServices.GetService<MemberEntryPilot>() != null);
         var page = MemberConsentPage.Render(ctx, consent, offer, HiddenFields(ctx), antiforgeryToken);
         // Registration I/O and rendering may cross a deadline. Never turn
         // a timed-out read into an implicit invitation to submit again.
@@ -287,12 +289,13 @@ internal sealed partial class MemberConsentWorkflow(
             if (intent == null) return Unavailable(ctx);
         }
 
+        bool eligible;
         try
         {
             var command = new MemberConsentCommand(attempt.Id, attempt.ExpiresAt, registration.Id, consent.ClientId,
                 digest, registration.Version, confirm ? selected!.PublicationId : null, confirm ? selected!.Fingerprint : null,
                 intent, ProofFor(ctx.GetOpenIddictServerRequest(), caller.Identity.User.Value, registration.Id));
-            await publications.DecideConsentAsync(caller, command, ct);
+            eligible = (await publications.SaveConsentAsync(caller, command, ct)).CanReturn;
         }
         catch (SharingRejected rejection)
         {
@@ -308,7 +311,7 @@ internal sealed partial class MemberConsentWorkflow(
 
         // The owner has granted nothing. Never send a successful OAuth redirect
         // until exchange, admission and delivery support member authorization.
-        var canReturn = send && ctx.RequestServices.GetService<MemberAuthorizationIssuer>() != null &&
+        var canReturn = send && eligible && ctx.RequestServices.GetService<MemberAuthorizationIssuer>() != null &&
             CanActivate(ctx.GetOpenIddictServerRequest());
         return Results.Content(send ? MemberConsentPage.RequestResult(ctx, true, canReturn) : MemberConsentPage.Result(ctx, true),
             "text/html; charset=utf-8");

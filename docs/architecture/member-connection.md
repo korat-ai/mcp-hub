@@ -5,10 +5,12 @@ member's choice of client and service from the owner's permission to use it.
 The [catalog](personal-catalog.md) in [#51](https://github.com/korat-ai/mcp-hub/pull/51)
 supports selection. The [consent stage](https://github.com/korat-ai/mcp-hub/issues/21#issuecomment-7695174981)
 records a decision in the browser. The optional [owner review](#3-request-owner-review)
-keeps that decision separate from activation. In the shipped host only Space owners can obtain MCP credentials or
-pass [Space MCP authentication](../../apps/Korat.Cloud/Web/Mcp/Space/SpaceMcpAuth.cs).
-Keep member connections disabled until every serving replica enforces the
-grant and delivery checks below.
+keeps that decision separate from activation. The default host allows
+only Space owners to obtain MCP credentials and pass
+[Space MCP authentication](../../apps/Korat.Cloud/Web/Mcp/Space/SpaceMcpAuth.cs).
+The [employee connection pilot](../operations/member-pilot.md) enables the
+member path on a separate, agreed installation for one reviewed synthetic
+service and one registered application and callback.
 
 ## 1. Verify the selection
 
@@ -32,11 +34,21 @@ can predate a concurrent withdrawal. Every later action needs a new read.
    for its exact server, source revision, definition digest, execution binding,
    publisher and independent reviewer. Reconcile the review and verify the
    recipient's current assignment through `SharedServiceAccess`.
-3. Return only `accountId`, `id`, `name`, `spaceName`, `organizationName`,
+3. By default return only `accountId`, `id`, `name`, `spaceName`, `organizationName`,
    `mode`, `revision` and UTC `approvedAt`. The publication ID identifies the
    assignment of roles and audience. Its single approved `CandidateId` is the
    opaque `revision`. `SourceRevision` tracks the source and `Version` tracks
    concurrent edits. Keep the server locator and execution binding private.
+4. A listing GET with the single header `X-Korat-Request-Guide: 1` opts in
+   to an optional `requestEndpoint` string. Require configured SSO, member
+   consent and service requests. Use the configured bare HTTPS public
+   origin with `/mcp` appended. Ignore the request host. Omit the field for
+   an invalid configuration or an older client that expects eight fields.
+   Keep the catalog, consent fingerprint and request record unchanged.
+   Use the browser's canonical origin in `PublicOrigin`, with a lowercase
+   hostname and no explicit default port. A trailing root slash is fine.
+   The server preserves the configured spelling for authorization. The
+   browser offers copying only for an exact same-origin HTTPS match.
 
 Return 404 for a missing or ineligible listing. Check the response account,
 selected ID and request lifetime before display. Drop late or invalid data,
@@ -86,6 +98,31 @@ result. A name, list position or previous catalog selection cannot identify
 the approved publication. Explain in English, Russian and Spanish that the
 owner must still approve access.
 
+### First work sign-in for an existing personal account
+
+A signed-out browser and a personal session without team proof can both
+reach the work sign-in choice. Only a GET accepted by OpenIddict can issue
+a short-lived navigation receipt. Its protection purpose includes the digest
+of the exact local request. A changed request, a POST or a direct sign-in
+cannot create that receipt. The work provider and the application continue
+to use their existing validation paths.
+
+After the verified email matches an existing account, keep the destination
+protected in a [single-use Orleans activation](../../src/Korat.Grains/WorkAppReturnGrain.cs)
+for at most ten minutes. Its loss requires a restart from the client. No
+session or application permission depends on it. The prompt URL fragment
+contains a fresh random identifier. The matching header, latest browser
+attempt and protected pending link must agree. Confirming or cancelling
+clears only that prompt's protected payload. Hosts with the older protocol
+cannot process the new prompt. Deploy the frontend and backend together.
+
+Explicit confirmation creates an account session. A second explicit work
+sign-in supplies team proof. The continuation lives only in the current
+view and is omitted from the prompt URL, browser storage and query cache.
+When resuming, OpenIddict checks the request again. A same-origin recheck
+can be necessary before the browser sends the strict proof cookie. The
+employee must still choose a service and submit a separate decision.
+
 ### One attempt per member form
 
 GET creates no decision or pending database row. A protected
@@ -109,7 +146,7 @@ start over in the client. A sign-in redirect would lose the original POST.
 | --- | --- |
 | `member_confirm` | Require one `korat_publication` from the protected set. Revalidate it, commit the decision and show a localized receipt stating that no connection or access was granted. The browser stays on the site. |
 | `member_request` | On an eligible, separately protected form, commit the consent and one service request together. Link the employee to the catalog. No successful OAuth callback. |
-| `member_activate` (isolated tests only) | Confirm a single owner's approved version with a separately protected form. Return a code only after committing the complete decision. |
+| `member_activate` (employee pilot and isolated tests) | Confirm a single owner's approved version with a separately protected form. Return a code only after committing the complete decision. |
 | `member_deny` | Accept cancellation without a selection. Commit a denial for the whole attempt before returning OAuth `access_denied`. Choosing another row cannot replay that form. |
 | Invalid, stale or repeated submission | Do not save a new approval or fall back to owner authorization. Handle member validation failures locally with a 400, 403 or 409 and no stale listing data. Earlier OAuth validation can reject the request before the form handler runs. |
 
@@ -130,9 +167,11 @@ for different options and a race between confirmation and denial can commit
 at most one decision across replicas. Keep the decision revision distinct
 from the approved candidate and from the application registration. Check both
 the public client ID and the internal application ID against the live row.
-A deleted and recreated application cannot inherit a decision. Updating the
-registration, including re-seeding it on restart, may also change the version.
-In that case a previously opened form must be replaced. Save the actor,
+A deleted and recreated application cannot inherit a decision. Startup
+preserves the version when the seeded registration is semantically unchanged.
+Callback strings are compared exactly without regard to order. An actual
+registration update invalidates the original form and requires a new request.
+Save the actor,
 login, registration ID and version, request digest and timestamps. Only an
 approval carries the selected organization, Space, binding, assignment,
 membership generation, publication, candidate and fingerprint. A denial
@@ -179,10 +218,12 @@ do not change the canonical audit details.
    key ring across participating replicas. Require `Organizations:Enabled`,
    `Organizations:LinkedAccountsIssuer` matching `Sso:Issuer` and a working
    SSO scheme. Set `Organizations__MemberConsentEnabled=true` only on replicas
-   running the new version. Keep production off pending steps 3 and 4.
+   running the compatible version on the isolated installation.
 3. To roll back, disable the switch on every replica and drain in-flight
    requests. Verify a previously rendered member form cannot commit and
-   owner consent still works. Leave the additive schema and audit history
+   owner consent still works. If the employee pilot ran here, follow the
+   [pilot stop procedure](../operations/member-pilot.md#stop-or-roll-back)
+   before disabling its prerequisites. Leave the additive schema and audit history
    in place. The down migration refuses to drop unexpired replay records.
    An empty table cannot rule out outstanding, unsubmitted forms. Wait for
    them to expire before re-enabling, even after a brief rollback.
@@ -254,10 +295,12 @@ The catalog URL takes no OAuth parameters.
    the rendered page if the clock has regressed since the decision check.
    Reads do not expire, renew, consume or approve a request.
 4. Show the publication reference, original UTC deadline and status.
-   Never issue a new-request selection key for a match. Leave other choices unselected.
-   When all publications match, omit the selection instructions and send
-   action. Cancel denies only the new attempt. Withdrawal remains an explicit
-   operation in the catalog. A later visit reflects a concurrent decision.
+   Never issue a new-request selection key for a match. Offer **Connect**
+   separately for an eligible, unused pilot approval. Leave choices unselected.
+   When all publications match, omit the new-request selection instructions
+   and send action. Cancel denies only the new attempt. Withdrawal remains an
+   explicit operation in the catalog. A later visit reflects a concurrent
+   decision.
 
 This display is a snapshot. An open page can go stale. The existing
 serializable submission and live uniqueness constraint remain authoritative
@@ -271,7 +314,7 @@ queue, browser replay evidence and audit history.
 | --- | --- |
 | Browser attempt | Up to five minutes and bounded by the original SSO proof. Only the original browser can submit it. |
 | [MemberServiceRequest](../../src/Korat.Persistence/MemberServiceRequest.cs) | 24 hours from submission, including any approval. Normal logout or form expiry leaves review possible. Each read and decision requires the caller's own current SSO proof. |
-| Activation | An internal transaction binds a fresh decision to one approval. It cannot extend the original 24 hours or the assignment. The browser, exchange and runtime are still closed to members. |
+| Activation | An internal transaction binds a fresh decision to one approval. It cannot extend the original 24 hours or the assignment. The browser, exchange and runtime require explicit pilot opt-in on the normal host. |
 
 Pin the employee account and linked login, membership generations, organization,
 Space, binding, assignment, owner identity and administration epoch. Also pin
@@ -309,7 +352,7 @@ requires a personal Space for the employee.
 
 | Request | Response |
 | --- | --- |
-| GET | Current account, sent and received rows and a registration change hint. Omit stale or unrelated rows. Revalidate the account and selected row before a write. |
+| GET | Current account, sent and received rows and a registration change hint. For approved rows in a pilot, `confirmation` is `returnToApp` for a fresh attempt, `confirmed` for a saved confirmation, `otherConfirmed` for an existing confirmation with other scopes, or `unavailable` when ineligible. A missing or null field gives no guidance. Omit stale or unrelated rows. Revalidate the account and selected row before a write. |
 | POST `/{id}/approve` or `/{id}/deny` | Bound owner only. Require antiforgery, expected `accountId` and `version` in JSON. Return 204 on success. |
 | POST `/{id}/withdraw` | Bound employee only. Same body and protections. A withdrawn approval stays withdrawn after sign-in. |
 
@@ -331,8 +374,9 @@ bounded action. Preserve operator evidence for database invalidations.
 2. After all replicas run the reviewed version, opt into the
    [isolated exercise](../operations/reviewed-services.md#service-request-trial)
    with `Organizations__MemberConsentEnabled=true` and
-   `Organizations__MemberRequestsEnabled=true`. A startup upsert can rotate
-   the registration version. Check this before promising continuity.
+   `Organizations__MemberRequestsEnabled=true`. A restart preserves requests
+   for a semantically unchanged seeded registration. Changes to that
+   registration invalidate the earlier request.
 3. Disable requests on all replicas and drain writes for rollback. Existing
    authorizations and consent-only behavior remain available. Preserve request
    history and withdrawals. Schema downgrade rejects a nonempty table.
@@ -344,9 +388,10 @@ bounded action. Preserve operator evidence for database invalidations.
 
 The [isolated consent host](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ConsentHost.cs)
 can compose the [activation writer](../../apps/Korat.Cloud/Web/Spaces/OrganizationPublications.Activation.cs)
-with OpenIddict. Neither trial switch registers the issuer. In the shipped
-host approval, a return visit and a receipt still produce no member
-credentials, grant or connection.
+with OpenIddict. The normal host registers the member issuer only when the
+[configured pilot](../operations/member-pilot.md) passes startup checks.
+Owner approval and receipts grant no credentials. An eligible employee must
+confirm from a fresh attempt in the original application before exchange.
 
 1. Start one serializable PostgreSQL transaction on a fresh scoped context.
    Require a new attempt and a fresh request digest for this account and
@@ -438,7 +483,7 @@ production timing or end-to-end client delivery.
 
 ### Confirm an approved publication in the isolated host
 
-[Returning employees](../../apps/Korat.Cloud/Web/Oauth/MemberConsentWorkflow.Activation.cs)
+The pilot uses the same confirmation flow. [Returning employees](../../apps/Korat.Cloud/Web/Oauth/MemberConsentWorkflow.Activation.cs)
 use a fresh GET and antiforgery POST at `/connect/authorize`. Require the shared
 resource, a verified public registration with its literal callback, code response
 in the query, nonblank state and a canonical S256 challenge. A separate form for
@@ -493,8 +538,9 @@ or safe use through every client or replica.
 
 The [internal reader](../../apps/Korat.Cloud/Web/Spaces/OrganizationPublications.LiveBinding.cs)
 answers one question. Does the saved approval still cover this employee,
-application, Space and service? Only tests call the reader at this stage.
-The browser gates and owner checks stay in force.
+application, Space and service? Pilot exchange and runtime admission require
+the current binding, including the configured pilot scope. The browser gates
+and owner checks stay in force.
 
 1. Supply the activation and authorization IDs, account, internal application
    ID, public client ID, Space and target server. These are constraints on
@@ -535,9 +581,9 @@ verify an OAuth token or invalidate a running stream.
 ### Match a validated access principal to its service
 
 [This internal step](https://github.com/korat-ai/mcp-hub/issues/21#issuecomment-7700240824)
-is for an employee using two services through the same application. The app,
-user and Space are the same for both. A connection for one service must
-never be able to select the other. Only tests call this step so far.
+binds a validated employee connection to its approved service. Tests use the
+same app, employee and Space for two services to exercise isolation.
+The configured pilot limits the connection to one reviewed source.
 
 1. Supply the result of successful OpenIddict access token validation, the
    trusted installation issuer and the exact resource being requested. The
@@ -578,11 +624,11 @@ issuance.
 
 ### Exchange a code and renew access in the isolated host
 
-[Stage 7](https://github.com/korat-ai/mcp-hub/issues/21#issuecomment-7702652780)
-extends only the test issuer. No production switch registers it. Two independent
-ASP.NET Core TestServers share an issuer, ephemeral keys and one PostgreSQL
-database. They use reference tokens and zero refresh reuse leeway. No database
-migration is added for this step.
+The [exchange tests](https://github.com/korat-ai/mcp-hub/issues/21#issuecomment-7702652780)
+use two independent ASP.NET Core TestServers with one issuer, ephemeral keys
+and one PostgreSQL database. They use reference tokens and zero refresh reuse
+leeway. The pilot uses this exchange path with persistent keys and the
+configured service scope.
 
 1. OpenIddict validates the client, grant, callback, S256 and reuse rules.
    The [input reader](../../apps/Korat.Cloud/Web/Spaces/ExchangeInput.cs)
@@ -630,9 +676,10 @@ The [two-host scenarios](../../tests/Korat.Auth.Tests/OrganizationPublicationWeb
 include a colleague using the same service and application, and an owner
 using both shared and fixed URLs. After assignment closure, returning
 employees need a new assignment, publication, owner approval and confirmation.
-The obsolete request cannot be withdrawn by the new membership. Only the new
-confirmation retires the now inaccessible grant for that exact closed
-assignment. Old refresh tokens never attach to the replacement.
+The obsolete request cannot be withdrawn by the new membership. Either
+[recovery](member-assignment-retirement.md), expiry or a later confirmation
+can retire the inaccessible grant for that exact closed assignment.
+Old refresh tokens never attach to the replacement.
 
 [Handoff tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ExchangeHandoff.cs)
 observe the database from a second connection before and after commit. They
@@ -644,10 +691,9 @@ endpoints with synthetic accounts. Live clients and delivery remain separate.
 ## 4. Enforce one service through delivery in isolation
 
 The [service entry tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ServiceEntry.cs)
-register a member policy only in their isolated hosts. The default composition
-still rejects a valid employee credential. No new setting, schema, OAuth
-permission or owner grant lookup is required. The target is a single
-directly assigned service. Per-tool entitlements remain a separate decision.
+exercise the member policy in isolated hosts. The default composition
+rejects employee credentials. The configured pilot admits only the matching
+reviewed service. Per-tool entitlements remain a separate decision.
 
 ### How the registered web entry is tested
 
@@ -656,12 +702,11 @@ directly assigned service. Per-tool entitlements remain a separate decision.
 use the same [registration and routes](../../apps/Korat.Cloud/Web/SpaceWebEntry.cs),
 [browser sign-in](../../apps/Korat.Cloud/Web/Auth/BrowserSignInRegistration.cs)
 and [authorization server](../../apps/Korat.Cloud/Web/Oauth/SpaceAuthorizationRegistration.cs).
-The live application leaves employee issuance and service policies unregistered.
-Approving a request does not change this. Only the isolated host passes an
-explicit opt-in in code. It requires persistent storage, matching organization
-SSO, consent, requests, a signing certificate and an HTTPS public origin.
-It installs confirmation, exchange and both service policies together.
-The browser SSO validator also requires its configured list of allowed clients.
+The application leaves employee issuance and service policies unregistered
+by default. The [pilot configuration](../operations/member-pilot.md) installs
+confirmation, exchange and both service policies together. It also requires
+HTTP coverage, expiry, recovery and completion. The isolated protocol tests
+can exercise the same policies with multiple synthetic services.
 
 The [registered entry tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.RegisteredEntry.cs)
 use three in-process hosts with the same migrated PostgreSQL database, issuer,
@@ -688,6 +733,8 @@ an in-process cluster double, a synthetic instruction and local receivers.
 After a successful read, the test holds a second result while the owner
 removes the employee. The employee receives an empty 404 even after the
 result becomes available. The owner and a colleague can still read.
+After recovery retires the grant, a fresh request with the old credential
+receives an empty 401. Neither response carries the instruction.
 This leaves live startup, distributed delivery, remote shutdown and
 desktop client acceptance open.
 
@@ -768,7 +815,8 @@ underlying grant remains current.
 ### Open an approved service
 
 During [initialization](../../apps/Korat.Cloud/Mcp/Space/SpaceMcpAggregatorGrain.cs),
-reserve the employee handle before the first registry call. During
+reserve the employee handle and its [consumer registration](member-consumer-index.md)
+in one transaction before starting the receiver. During
 [admission](../../apps/Korat.Cloud/Gateways/Admission/SessionAdmission.cs),
 reserve a fresh child session ID before looking up or waking a publisher
 or opening the backend. Carry the same ID through open. Both writes
@@ -796,8 +844,9 @@ its organization. A schedule orders organizations by due time and ID.
 Within one organization an index orders activations by due time and ID.
 
 Closing an accepted Space assignment has a second scheduling path. The
-existing credential immediately loses its recipient path. The original
-grant and activation survive until their ordinary retirement. The current
+existing credential immediately loses its recipient path. When enabled,
+[recovery retires the original grant](member-assignment-retirement.md)
+without waiting for a new request or an expiry scan. The current
 approval captures one recipient assignment. A second publication, another
 Space or a new invitation for the same account has its own identity.
 
@@ -812,7 +861,10 @@ confirmation updates the request row, forcing an older snapshot to retry.
 It then verifies all outstanding activations, schedules the organization
 and inserts one work item per original activation. A missing or inconsistent
 item aborts the change. A duplicate operation returns the original receipt.
-Existing claims and scan positions survive replay and later retirement.
+Replaying the owner action preserves the claim and both scan positions.
+The first actual retirement restarts both scans for that activation.
+If a separate writer retired it, a stale worker cannot save its old page.
+Subsequent pages keep their positions across retries and owner replays.
 
 For example, service A is issued at 10:00:00. Another host issues
 service B at 10:00:02. The owner then closes their shared assignment
@@ -830,7 +882,8 @@ exercise the successful case and remove each fact in turn.
 The session and opening readers each verify the original identity in
 their own database snapshot. A closed, accepted invitation must still
 match its binding, employee login and generation, publication, request,
-activation, consumer and grant. This evidence authorizes cleanup only.
+activation, consumer and grant. The recovery writer independently verifies
+the original scope and claim in its retirement transaction.
 Missing or conflicting evidence leaves the work pending.
 
 1. Claim one due organization with [row locking and SKIP LOCKED](https://www.postgresql.org/docs/16/sql-select.html#SQL-FOR-UPDATE-SHARE).
@@ -838,7 +891,8 @@ Missing or conflicting evidence leaves the work pending.
    claim expiry. Recompute the organization's next turn with a floor of
    current database time. Commit before asking a session to shut down.
 2. The [runner](../../apps/Korat.Cloud/Mcp/Space/MemberInvalidationRunner.cs)
-   rereads the revoked pair or closed assignment, employee, owner, client, Space,
+   first checks for an outstanding assignment retirement. After that
+   transaction it rereads the revoked pair or closed assignment, employee, owner, client, Space,
    organization and service. The queue grants no authority. Each turn
    processes one [page](../../apps/Korat.Cloud/Mcp/Space/MemberSessionInvalidation.cs)
    of up to 64 registry entries, persisted sessions or opening attempts.
@@ -852,14 +906,16 @@ Missing or conflicting evidence leaves the work pending.
    cannot replace its successor's progress. Cancellation by the caller
    abandons the checkpoint. The claim is a scheduling mechanism only.
 
-The registry assigns increasing positions within a generation. Its
+The legacy in-memory registry assigns increasing positions within a generation. Its
 continuation stores numbers and the generation, keeping live handles out
 of the scheduling tables. Fix the last position at the start of each scan.
 A generation change restarts the registry without resetting the database
 cursor. A timeout or generation loss can yield the phase until the next
 pass. The database scan uses its own upper bound and [keyset pagination](https://learn.microsoft.com/ef/core/querying/pagination)
 by session ID in PostgreSQL order. [Interrupted opens](member-opening.md#resume-after-a-restart)
-have a separate position once the session scan ends. New and late records
+have a separate position once the session scan ends. This scan also closes
+[durable employee registrations](member-consumer-index.md) for verified
+openings, even after the in-memory registry disappears. New and late records
 behind a cursor are eligible on the next pass. A finished pass waits one minute by default.
 Even an empty scan cannot confirm that a remote session has stopped.
 
@@ -871,13 +927,12 @@ exercise competing schedules. [Restart checks](../../tests/Korat.Auth.Tests/Orga
 recreate workers around saved pages. [Competing workers](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ServiceWorkers.cs)
 check expiry after each row lock and a new approval of the same service.
 Neither a locally terminal row nor
-successful conditional teardown proves remote disposal. The runner never
-writes `InvalidationCompletedAt`. A future completion transaction must
-remove the associated progress, update or retire the organization schedule
-and preserve the historical activation. The current completion constraint
-requires a revoked activation, including for work scheduled earlier by
-assignment closure. Otherwise the runner would keep
-retrying a target that is already complete.
+successful conditional teardown proves remote disposal. The optional
+[completion transaction](member-invalidation-completion.md) rechecks the
+whole retired activation in a new snapshot. It records the first verified
+completion time and audit event, removes the work item and updates or
+retires the organization schedule. When completion is off or any outcome
+remains uncertain, the worker continues retrying.
 
 ### Resume pending work after a restart
 
@@ -908,7 +963,7 @@ See [external monitoring](../operations/telemetry.md#member-session-recovery).
 
 ### Before enabling member traffic
 
-Keep issuance, member service access and recovery disabled in production.
+Keep the pilot off on shared and production installations.
 Require compatible replicas and rejection of late opens by each receiving peer. Require
 durable confirmation of closure or verified expiry enforced by the peer,
 including failover tests with late opens and legacy sessions. Measure cost and latency of repeated

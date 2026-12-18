@@ -19,7 +19,7 @@ public sealed class UserProvisioningService(
     ILogger<UserProvisioningService> logger) : IUserProvisioningService
 {
     public async Task<(User User, SpaceRecord Space)> CreateUserWithDefaultSpaceAsync(
-        string email, string displayName, CancellationToken ct, bool isAdmin = false, UserId? userId = null)
+        string email, string? displayName, CancellationToken ct, bool isAdmin = false, UserId? userId = null)
     {
         // SP1 parity: normalize email before persisting (trim + lowercase), matching the
         // invite-code normalization in commit 95adbad. Prevents identity-split where
@@ -41,12 +41,17 @@ public sealed class UserProvisioningService(
             IsAdmin = isAdmin,
         };
 
-        var spaceName = BuildSpaceName(displayName, normalizedEmail);
+        // The stored title is shared across languages. A profile can contain an
+        // email, even when the user never supplied a name. Use an independent
+        // display suffix in that case, never a fragment of an account or routing ID.
+        var ownerId = resolvedUserId.Value.ToString("N");
+        var spaceName = AccountLabel.ForSharing(displayName, ownerId, normalizedEmail)
+            ?? "Korat · " + Guid.NewGuid().ToString("N")[..8];
 
         var space = new SpaceRecord
         {
             Id = spaceId,
-            OwnerUserId = resolvedUserId.Value.ToString("N"),
+            OwnerUserId = ownerId,
             DisplayName = spaceName,
             IsDefault = true,
             CreatedAt = now,
@@ -56,7 +61,7 @@ public sealed class UserProvisioningService(
         var member = new SpaceMemberRecord
         {
             SpaceId = spaceId,
-            UserId = resolvedUserId.Value.ToString("N"),
+            UserId = ownerId,
             Role = SpaceMemberRole.Owner,
             JoinedAt = now,
         };
@@ -71,30 +76,5 @@ public sealed class UserProvisioningService(
             "Provisioned user {UserId} with default Space {SpaceId}", resolvedUserId, spaceId);
 
         return (user, space);
-    }
-
-    /// <summary>
-    /// Derives a friendly space name from the user's display name with a
-    /// fallback chain:
-    ///   1. displayName (trimmed) when non-empty
-    ///   2. email local-part (before '@') when non-empty
-    ///   3. "My space"
-    /// Guarantees the result is never "'s space" with an empty name prefix.
-    /// </summary>
-    internal static string BuildSpaceName(string? displayName, string normalizedEmail)
-    {
-        var name = displayName?.Trim();
-        if (!string.IsNullOrEmpty(name))
-            return $"{name}'s space";
-
-        var atIdx = normalizedEmail.IndexOf('@', StringComparison.Ordinal);
-        // atIdx == -1 → no '@', use whole string; atIdx == 0 → empty local-part, skip.
-        var localPart = atIdx > 0 ? normalizedEmail[..atIdx]
-                      : atIdx < 0 ? normalizedEmail
-                      : string.Empty;
-        if (!string.IsNullOrEmpty(localPart))
-            return $"{localPart}'s space";
-
-        return "My space";
     }
 }

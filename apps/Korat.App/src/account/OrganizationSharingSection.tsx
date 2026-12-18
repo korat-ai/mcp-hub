@@ -1,5 +1,5 @@
 import { AccountReadPaused } from '@/account/AccountReadPaused';
-import { useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { Link } from '@tanstack/react-router';
 import { ArrowRight, Copy, Users } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -11,11 +11,12 @@ import { sharingMessages } from '@/i18n/sharing';
 import type { SharingMessageKey } from '@/i18n/sharing';
 import { api, ApiError } from '@/lib/api';
 import type { OrganizationSharingDto, SharingOperationIdentity } from '@/types/api';
-import { invitationIsExpired, useOrganizationSharingPage } from './organizationSharing';
-import { InvitationDetails, SharingSpaceCard } from './SharingSpaceCard';
+import { invitationIsExpired, removalScopeForSpace, removalScopeKey, useOrganizationSharingPage } from './organizationSharing';
+import type { ConfirmedRemoval } from './organizationSharing';
+import { InvitationDetails, SharingSpaceCard, SpaceIdLabel } from './SharingSpaceCard';
 import type { SharingAction } from './SharingSpaceCard';
+import { SharingSignIn } from './SharingSignIn';
 
-const RETURN_URL = encodeURIComponent('/app/account/sharing');
 const CONFIRMATION_LABELS = {
   decline: 'declineInvitation',
   revoke: 'revokeAssignment',
@@ -53,7 +54,10 @@ export function OrganizationSharingSection() {
       {fetchStatus === 'paused' ? <AccountReadPaused onRetry={refresh} />
         : loading ? <p role="status" className="text-sm text-muted-foreground">{t.loading}</p>
           : error && <SharingLoadError error={error} refresh={refresh} />}
-      {data && <SharingOverview key={data.accountId} overview={data} refresh={refresh} visible={showingData} />}
+      {data && (
+        <SharingOverview key={data.accountId} overview={data} visible={showingData}
+          refresh={() => refresh({ cancelRefetch: true })} />
+      )}
     </section>
   );
 }
@@ -62,28 +66,10 @@ function statusOf(error: unknown) {
   return error instanceof ApiError ? error.status : undefined;
 }
 
-function SharingSignIn({ status }: { status: 401 | 403 }) {
-  const t = useMessages(sharingMessages);
-  return (
-    <Card>
-      <CardContent className="space-y-3">
-        <p role="status">
-          {status === 403 ? t.signInForManagement : t.signInForSharing}
-        </p>
-        <Button asChild>
-          {status === 403 ? (
-            <a href={`/signin/korat?returnUrl=${RETURN_URL}`}>{t.continueSso}</a>
-          ) : <a href={`/app/signin?returnUrl=${RETURN_URL}`}>{t.signIn}</a>}
-        </Button>
-      </CardContent>
-    </Card>
-  );
-}
-
 function SharingLoadError({ error, refresh }: { error: Error; refresh: () => Promise<unknown> }) {
   const t = useMessages(sharingMessages);
   const status = statusOf(error);
-  if (status === 401 || status === 403) return <SharingSignIn status={status} />;
+  if (status === 401 || status === 403) return <SharingSignIn workAccount={status === 403} />;
   if (status === 404) {
     return <p role="status" className="text-sm text-muted-foreground">{t.unavailable}</p>;
   }
@@ -130,6 +116,13 @@ function AccountIdCard({ accountId }: { accountId: string }) {
 }
 
 type Operation = { action: SharingAction; identity: SharingOperationIdentity };
+type PendingConfirmation = { action: SharingAction; overview: OrganizationSharingDto };
+
+function focusFeedback(element: HTMLDivElement | null) {
+  // The fixed mobile navigation can cover a message at the viewport edge.
+  element?.focus({ preventScroll: true });
+  element?.scrollIntoView?.({ block: 'center' });
+}
 
 function SharingOverview({ overview, refresh, visible }: {
   overview: OrganizationSharingDto;
@@ -139,33 +132,76 @@ function SharingOverview({ overview, refresh, visible }: {
   const t = useMessages(sharingMessages);
   const { accountId, organizations, ownedSpaces, sent, received } = overview;
   const now = useNow(1_000);
+  const incomingId = useId();
   const running = useRef(false);
   const confirmationTrigger = useRef<HTMLElement | null>(null);
   const feedback = useRef<HTMLDivElement>(null);
+  const focusResult = useRef(false);
   const [busy, setBusy] = useState(false);
-  const [pendingConfirmation, setPendingConfirmation] = useState<SharingAction>();
+  const [pendingConfirmation, setPendingConfirmation] = useState<PendingConfirmation>();
   const [retryOperation, setRetryOperation] = useState<Operation>();
   const [signInStatus, setSignInStatus] = useState<401 | 403>();
   const [failure, setFailure] = useState<SharingMessageKey>();
   const [success, setSuccess] = useState<SharingMessageKey>();
+  const [openHistory, setOpenHistory] = useState<string | null>(null);
+  const [historyRevision, setHistoryRevision] = useState(0);
+  const [confirmedRemoval, setConfirmedRemoval] = useState<ConfirmedRemoval>();
+  const [resultRequest, setResultRequest] = useState<number>();
+  const resultRequests = useRef(0);
+  // A temporary overview reload unmounts the history. Remember the receipt,
+  // but never replay the user's earlier focus request when the list returns.
+  if (!visible && resultRequest !== undefined) setResultRequest(undefined);
+  const removalInScope = confirmedRemoval && ownedSpaces.some((space) => {
+    const scope = removalScopeForSpace(accountId, organizations, space);
+    return scope && JSON.stringify(removalScopeKey(scope)) === confirmedRemoval.scopeKey;
+  });
 
-  // A pending confirmation was created from the previous read.
-  if (!visible && pendingConfirmation) setPendingConfirmation(undefined);
+  if (visible && confirmedRemoval && !removalInScope) {
+    setOpenHistory(null);
+    setConfirmedRemoval(undefined);
+    setResultRequest(undefined);
+  }
+
+  // A slow refresh unmounts the busy message that received focus as the dialog closed.
+  useEffect(() => {
+    if (!focusResult.current || busy || !visible) return;
+    focusResult.current = false;
+    if (document.activeElement === document.body || document.activeElement === feedback.current) {
+      focusFeedback(feedback.current);
+    }
+  }, [busy, visible, failure, success]);
+
+  // A fast refresh can replace the list without a visible loading state.
+  const confirmation = pendingConfirmation?.action.confirmation;
+  if (pendingConfirmation && (!visible || pendingConfirmation.overview !== overview
+    || (confirmation?.kind === 'decline' && invitationIsExpired(confirmation.invitation, now)))) {
+    setPendingConfirmation(undefined);
+    if (visible) setFailure('itemChanged');
+  }
 
   async function execute(operation: Operation) {
     if (running.current) return;
     running.current = true;
+    focusResult.current = Boolean(operation.action.confirmation);
     setBusy(true);
     setPendingConfirmation(undefined);
     setRetryOperation(undefined);
     setSuccess(undefined);
     setFailure(undefined);
+    setConfirmedRemoval(undefined);
+    setResultRequest(undefined);
 
     try {
       await operation.action.run(operation.identity);
       operation.action.onSuccess?.();
       setSuccess(operation.action.success);
       await refresh();
+      const removal = operation.action.removal;
+      if (removal) {
+        setOpenHistory(removal.scopeKey);
+        setHistoryRevision((revision) => revision + 1);
+        setConfirmedRemoval(removal);
+      }
     } catch (error) {
       const status = statusOf(error);
       if (status === 401 || status === 403) {
@@ -189,10 +225,10 @@ function SharingOverview({ overview, refresh, visible }: {
     void execute({ action, identity: { accountId, operationId: crypto.randomUUID() } });
   }
 
-  function requestAction(action: SharingAction) {
+  function requestAction(action: SharingAction, trigger?: HTMLElement) {
     if (action.confirmation) {
-      confirmationTrigger.current = document.activeElement as HTMLElement | null;
-      setPendingConfirmation(action);
+      confirmationTrigger.current = trigger ?? (document.activeElement as HTMLElement | null);
+      setPendingConfirmation({ action, overview });
     } else {
       run(action);
     }
@@ -207,10 +243,26 @@ function SharingOverview({ overview, refresh, visible }: {
   }
 
   if (!visible) return null;
-  if (signInStatus) return <SharingSignIn status={signInStatus} />;
+  if (signInStatus) return <SharingSignIn workAccount={signInStatus === 403} />;
 
   const actionsDisabled = busy || Boolean(retryOperation);
-  const confirmation = pendingConfirmation?.confirmation;
+  const recipient = confirmation && 'recipient' in confirmation ? confirmation.recipient : undefined;
+  const confirmationDescription = confirmation && (
+    <>
+      {t[`${confirmation.kind}Description`]}{' '}
+      <span className="mt-3 block space-y-1 rounded-md border border-border px-3 py-2 text-left">
+        {recipient?.profileName && (
+          <span className="block font-medium text-foreground">
+            <span className="sr-only">{t.recipientProfileName}:</span>{' '}<bdi>{recipient.profileName}</bdi>
+          </span>
+        )}{' '}
+        {recipient && (
+          <span className="block text-xs">{t.recipientAccountId}: <code dir="ltr">{recipient.accountId}</code></span>
+        )}{' '}
+        <span className="block text-xs"><SpaceIdLabel spaceId={confirmation.spaceId} /></span>
+      </span>
+    </>
+  );
 
   return (
     <>
@@ -219,6 +271,12 @@ function SharingOverview({ overview, refresh, visible }: {
         <div ref={feedback} tabIndex={-1} className="sticky top-2 z-10 space-y-2 rounded-md border border-border bg-card px-4 py-3 text-sm">
           {failure ? <p role="alert" className="text-destructive">{t[failure]}</p> : (
             <p role="status">{busy ? t.updating : success && t[success]}</p>
+          )}
+          {!busy && success && removalInScope && (
+            <Button variant="outline" size="sm" className="min-h-9" onClick={() => {
+              setOpenHistory(confirmedRemoval.scopeKey);
+              setResultRequest(++resultRequests.current);
+            }}>{t.showRemovalResult}</Button>
           )}
           {retryOperation && (
             <div className="flex flex-wrap gap-2">
@@ -240,27 +298,39 @@ function SharingOverview({ overview, refresh, visible }: {
           <Card>
             <CardContent>
               <ul className="divide-y divide-border">
-                {received.map((invite) => (
-                  <li key={invite.id} className="flex flex-wrap items-center justify-between gap-3 py-3 first:pt-0 last:pb-0">
-                    <InvitationDetails invitation={invite} now={now} />
-                    {invite.status === 'pending' && !invitationIsExpired(invite, now) && (
-                      <div className="flex flex-wrap gap-2">
-                        <Button size="sm" disabled={actionsDisabled} onClick={() => {
-                          if (invitationIsExpired(invite, Date.now())) return;
-                          requestAction({
-                            run: (identity) => api.organizationSharing.respond(invite.id, 'accept', identity),
-                            success: 'invitationAccepted',
-                          });
-                        }}>{t.acceptInvitation}</Button>
-                        <Button size="sm" variant="outline" disabled={actionsDisabled} onClick={() => requestAction({
-                          run: (identity) => api.organizationSharing.respond(invite.id, 'decline', identity),
-                          success: 'invitationDeclined',
-                          confirmation: { kind: 'decline', name: invite.spaceName },
-                        })}>{t.decline}</Button>
-                      </div>
-                    )}
-                  </li>
-                ))}
+                {received.map((invite) => {
+                  const invitationId = `${incomingId}-${invite.id}`;
+                  const detailsId = `${invitationId}-space`;
+                  const acceptId = `${invitationId}-accept`;
+                  const declineId = `${invitationId}-decline`;
+                  return (
+                    <li key={invite.id} className="flex flex-wrap items-center justify-between gap-3 py-3 first:pt-0 last:pb-0">
+                      <InvitationDetails invitation={invite} now={now} detailsId={detailsId} />
+                      {invite.status === 'pending' && !invitationIsExpired(invite, now) && (
+                        <div className="flex flex-wrap gap-2">
+                          <Button size="sm" disabled={actionsDisabled} aria-labelledby={`${acceptId} ${detailsId}`}
+                            onClick={() => {
+                              if (invitationIsExpired(invite, Date.now())) return;
+                              requestAction({
+                                run: (identity) => api.organizationSharing.respond(invite.id, 'accept', identity),
+                                success: 'invitationAccepted',
+                              });
+                            }}>
+                            <span id={acceptId}>{t.acceptInvitation}</span>
+                          </Button>
+                          <Button size="sm" variant="outline" disabled={actionsDisabled} aria-labelledby={`${declineId} ${detailsId}`}
+                            onClick={(event) => requestAction({
+                              run: (identity) => api.organizationSharing.respond(invite.id, 'decline', identity),
+                              success: 'invitationDeclined',
+                              confirmation: { kind: 'decline', name: invite.spaceName, spaceId: invite.spaceId, invitation: invite },
+                            }, event.currentTarget)}>
+                            <span id={declineId}>{t.decline}</span>
+                          </Button>
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
               </ul>
             </CardContent>
           </Card>
@@ -280,6 +350,15 @@ function SharingOverview({ overview, refresh, visible }: {
             now={now}
             disabled={actionsDisabled}
             onAction={requestAction}
+            openHistory={openHistory}
+            historyRevision={historyRevision}
+            confirmedRemoval={removalInScope ? confirmedRemoval : undefined}
+            resultRequest={resultRequest}
+            onHistoryChange={(key) => {
+              setOpenHistory(key);
+              setResultRequest(undefined);
+              setHistoryRevision((revision) => revision + 1);
+            }}
           />
         ))}
       </section>
@@ -288,16 +367,24 @@ function SharingOverview({ overview, refresh, visible }: {
           open
           onOpenChange={(open) => { if (!open) setPendingConfirmation(undefined); }}
           title={formatMessage(t[`${confirmation.kind}Title`], { name: confirmation.name })}
-          description={t[`${confirmation.kind}Description`]}
+          description={confirmationDescription}
           confirmLabel={t[CONFIRMATION_LABELS[confirmation.kind]]}
           destructive
           onConfirm={() => {
             confirmationTrigger.current = null;
-            run(pendingConfirmation);
+            // A click can arrive between the expiry instant and the next clock tick.
+            if (confirmation.kind === 'decline' && invitationIsExpired(confirmation.invitation, Date.now())) {
+              setPendingConfirmation(undefined);
+              setFailure('itemChanged');
+              return;
+            }
+            run(pendingConfirmation.action);
           }}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
-            (confirmationTrigger.current ?? feedback.current)?.focus({ preventScroll: true });
+            const trigger = confirmationTrigger.current;
+            if (trigger?.isConnected) trigger.focus({ preventScroll: true });
+            else focusFeedback(feedback.current);
           }}
         />
       )}

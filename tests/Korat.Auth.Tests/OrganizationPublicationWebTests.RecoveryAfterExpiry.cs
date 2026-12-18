@@ -140,12 +140,14 @@ public sealed partial class OrganizationPublicationWebTests
         }
 
         internal void AssertOutcomes(params string[] expected) =>
+            AssertMeasurements(expected.Select(outcome => (outcome, 1L)).ToArray());
+
+        internal void AssertMeasurements(params (string Outcome, long Count)[] expected) =>
             Assert.Equal(expected, _seen.Select(item =>
             {
-                Assert.Equal(1, item.Count);
                 var tag = Assert.Single(item.Tags);
                 Assert.Equal("korat.outcome", tag.Key);
-                return Assert.IsType<string>(tag.Value);
+                return (Assert.IsType<string>(tag.Value), item.Count);
             }));
 
         public void Dispose() => _listener.Dispose();

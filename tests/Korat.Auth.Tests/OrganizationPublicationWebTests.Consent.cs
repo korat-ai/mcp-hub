@@ -346,6 +346,59 @@ public sealed partial class OrganizationPublicationWebTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public Task OwnerCanChooseTheRightSpaceAndAppWhenBothNamesMatch(bool hasMemberOffer) =>
+        WithFreshDatabaseAsync(async connection =>
+        {
+            await using var app = await StartConsentHostAsync(connection);
+            const string secondClient = "second-rehearsal-editor";
+            await RegisterConsentClientAsync(app);
+            await RegisterConsentClientAsync(app, secondClient);
+            using var person = await SignInAsync(app, "recipient");
+            using var colleague = await SignInAsync(app, "owner");
+            using var reviewer = await SignInAsync(app, "reviewer");
+            if (hasMemberOffer)
+                await ShareForConsentAsync(app, colleague, reviewer, person, "North");
+
+            await using var db = Database(app);
+            var original = await db.Spaces.SingleAsync(s => s.Id == person.PrivateSpaceId);
+            var selected = new SpaceRecord
+            {
+                Id = Guid.NewGuid().ToString("N"), OwnerUserId = original.OwnerUserId,
+                DisplayName = original.DisplayName, CreatedAt = original.CreatedAt, UpdatedAt = original.UpdatedAt,
+            };
+            db.Spaces.Add(selected);
+            await db.SaveChangesAsync();
+            using var browser = ConsentBrowser(app, person);
+            var html = await browser.GetStringAsync(ConsentUrl(client: secondClient));
+            Assert.Equal(hasMemberOffer, html.Contains("id=\"member-consent\"", StringComparison.Ordinal));
+            Assert.Contains($"<bdi>{secondClient}</bdi>", html);
+            var form = Assert.Single(Regex.Matches(html, @"<form\b.*?</form>", RegexOptions.Singleline),
+                item => item.Value.Contains("name=\"korat_space\"", StringComparison.Ordinal)).Value;
+            Assert.DoesNotContain(colleague.PrivateSpaceId, form);
+            var choices = new[] { original, selected }.OrderBy(s => s.Id, StringComparer.Ordinal)
+                .Select(s => new KoratAuthorizeEndpoints.SpaceChoice(s.Id, s.DisplayName)).ToArray();
+            WebLanguageTests.AssertOwnerChoices(form, choices, singleDefault: false);
+            var chosenRow = Assert.Single(Regex.Matches(form, @"<label\b.*?</label>", RegexOptions.Singleline),
+                item => item.Value.Contains($">{selected.Id}<", StringComparison.Ordinal));
+            var selection = Regex.Match(chosenRow.Value, "name=\"korat_space\" value=\"([^\"]+)\"");
+            Assert.True(selection.Success);
+            var fields = ParseConsentForm(form).Submit("allow", null);
+            fields.Add("korat_space", selection.Groups[1].Value);
+            using var response = await PostConsentAsync(browser, fields);
+            AssertConsentCallback(response, fields["state"]);
+
+            var consent = await db.Set<OpenIddictEntityFrameworkCoreAuthorization>()
+                .Include(item => item.Application).SingleAsync();
+            Assert.Equal(person.Id.ToString("N"), consent.Subject);
+            Assert.Equal(secondClient, consent.Application!.ClientId);
+            using var properties = System.Text.Json.JsonDocument.Parse(consent.Properties!);
+            Assert.Equal(selected.Id, properties.RootElement.GetProperty(KoratOAuthConstants.AuthorizationSpaceProperty).GetString());
+            Assert.False(await db.Set<MemberConsentDecision>().AnyAsync());
+        });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public Task ConsentDoesNotChangeOwnedOrFixedSpaceAuthorizationForTheSameApplication(bool requestEnabled) =>
         WithFreshDatabaseAsync(async connection =>
         {

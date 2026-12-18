@@ -5,10 +5,14 @@ in isolated tests. Member connections and recovery remain disabled in the
 deployed host.
 
 [Admission](../../apps/Korat.Cloud/Web/Spaces/OrganizationPublications.Opening.cs)
-commits a handle before registration and a separate session ID before each
+commits a handle and its [consumer registration](member-consumer-index.md)
+together, then commits a separate session ID before each
 possible backend wake or open. Withdrawal rotates the activation version.
 The handle retains the opening version and equality stamp. An interrupted
 caller can leave either reservation behind without sending anything.
+The same opening transaction reserves the [original Space receiver](member-receiver-stop.md).
+Recovery can prevent a late start on a plan after verified withdrawal.
+Once started, only that registration can confirm its local cleanup.
 
 ## Order a reservation against withdrawal
 
@@ -25,8 +29,8 @@ Release database locks before contacting a grain or waiting on a peer.
 - Retry only a confirmed serialization rollback or deadlock, with the
   same keys. A duplicate, cancellation or [unknown commit outcome](https://learn.microsoft.com/ef/core/miscellaneous/connection-resiliency#transaction-commit-failure-and-the-idempotency-issue)
   stops dispatch. Retain any committed row for reconciliation.
-- Check authority again after the handle acknowledgement and before
-  registry work. Check it again around wake and open. Account for
+- Check authority and the exact registration after the handle acknowledgement
+  and again around wake and open. Account for
   [interleaved grain turns](https://learn.microsoft.com/dotnet/orleans/grains/request-scheduling#reentrancy)
   after each wait. Withdrawal can still race the last check before send.
   A receiver must reject such a late open even when it arrives after close.
@@ -97,9 +101,9 @@ The [restart tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests
 use PostgreSQL, new workers and simulated peers. They cover a lost
 checkpoint after the insert, an admitted neighbor, late arrival, a new
 approval, an independent owner, a bad stamp and a blocked peer. Neither
-a sealed receipt nor a matching handle proves remote shutdown. The worker
-never marks the withdrawal complete. It stays out of deployed composition
-until remote closure or expiry is demonstrated.
+a sealed receipt nor a matching handle proves remote shutdown. An opt-in
+[completion check](member-invalidation-completion.md) revisits the
+whole approval after the cleanup pass.
 
 ### Evidence for an individual attempt
 
@@ -118,7 +122,7 @@ conflict out of that join could make an existing session look absent.
   Its address, lifecycle and receipt agree. A closed or failed session can
   have a sealed receipt and still have output in flight.
 - **Unknown.** History is absent, conflicting or incomplete. Keep it pending.
-  A read-only scan cannot establish a blocked attempt. A transaction failure
+  A read-only scan cannot create missing evidence. A transaction failure
   must not yield evidence for any item on that page.
 
 Both unresolved outcomes count towards uncertainty. A sealed receipt

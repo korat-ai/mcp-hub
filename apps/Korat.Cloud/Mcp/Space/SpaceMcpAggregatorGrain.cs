@@ -22,8 +22,8 @@ namespace Korat.Cloud.Mcp.Space;
 /// <see cref="NextListChangedAsync"/>, or <see cref="OnDeliveryAsync"/> demuxing another
 /// backend's response — from making progress on this grain's single-threaded turn.
 ///
-/// Initialization reserves the member handle, when applicable, before registering the session
-/// and its delivery leg. With the routing-table slot live, it discovers the Space's
+/// Initialization publishes the member handle and its registration atomically
+/// before installing the delivery leg. With the routing-table slot live, it discovers the Space's
 /// Published MCP servers, opens a backend relay session for each GRANTED one via
 /// <c>ISessionAdmission.AdmitAsync</c> with <c>ConsumerBindPolicy.ServerMinted</c> — Task 5:
 /// concurrently, bounded by <see cref="MaxConcurrentBackendOpens"/> and independently timed out
@@ -278,23 +278,26 @@ public sealed partial class SpaceMcpAggregatorGrain(
         if (_tornDown) throw new InvalidOperationException("Session has ended.");
         var handle = this.GetPrimaryKeyString();
         _syntheticConn = SpaceMcpConsumerIdentity.SyntheticConnectionId(handle);
-        if (ctx.Member is { } member)
-            await ReserveMemberHandleAsync(member, handle, ct);
+        var receiver = ctx.Member is { } member ? await ReserveMemberHandleAsync(member, handle, ct) : null;
 
-        // Index the session for revocation before installing a delivery leg or opening a
-        // backend. A failed member initialization invalidates the activation and requires
-        // a fresh handle. Owners retain their existing retry and teardown behavior.
-        var registry = GrainFactory.GetGrain<ISpaceMcpConsumerSessionsGrain>(ctx.ConsumerIdentity.Value);
+        // A member reservation already published the index entry. Sending
+        // another registration to the in-memory owner index would allow a late
+        // message to recreate it after a withdrawal or process exit.
         if (ctx.Member is { } pin)
         {
-            await RegisterMemberConsumerAsync(pin, () => registry.RegisterAsync(handle),
-                () => registry.UnregisterAsync(handle), ct);
+            if (receiver is null) throw new InvalidOperationException("Missing member registration.");
+            await StartMemberReceiverAsync(receiver, ct);
+            // Only the original routing entry can confirm a successful drain.
+            // A start interrupted before registration remains unresolved.
             ct.ThrowIfCancellationRequested();
-            if (_tornDown || _memberInvalidated || Member != pin)
+            var target = await ResolveMemberTargetAsync(pin.ServerId, ct);
+            ct.ThrowIfCancellationRequested();
+            if (_tornDown || _memberInvalidated || Member != pin || target is null)
                 throw new InvalidOperationException("Session has ended.");
         }
         else
         {
+            var registry = GrainFactory.GetGrain<ISpaceMcpConsumerSessionsGrain>(ctx.ConsumerIdentity.Value);
             await registry.RegisterAsync(handle);
             // A teardown during registration cannot see a not-yet-installed index entry.
             // Arm compensation before checking teardown so failed setup also removes it.
@@ -304,8 +307,10 @@ public sealed partial class SpaceMcpAggregatorGrain(
 
         // Both kinds of Space session use the same synthetic address namespace. Capture the
         // exact, initially empty receiver before subscribe can yield to teardown or replacement.
-        var delivery = _delivery = routingTable.BeginSpaceStreamRegistration(_syntheticConn,
-            new CallbackServerStreamWriter(grainFactory, handle, logger), ct);
+        var writer = new CallbackServerStreamWriter(grainFactory, handle, logger);
+        var delivery = _delivery = receiver is null
+            ? routingTable.BeginSpaceStreamRegistration(_syntheticConn, writer, ct)
+            : routingTable.BeginMemberStreamRegistration(_syntheticConn, writer, ct, receiver);
         await delivery.Registered;
         ct.ThrowIfCancellationRequested();
         // Registered also succeeds for a superseded, disposed subscription. Policy can yield again.

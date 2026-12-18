@@ -3,6 +3,7 @@ using Korat.Domain;
 using Korat.Domain.Auth;
 using Korat.Persistence;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 using Orleans;
 
 namespace Korat.Cloud.Mcp.Space;
@@ -35,6 +36,21 @@ internal sealed class MemberSessionInvalidation(
         public int PendingHttpStops { get; internal set; }
         public int ConfirmedHttpStops { get; internal set; }
         public int HttpWithoutRegisteredWork { get; internal set; }
+        public int PendingResponses { get; internal set; }
+        public int ReturnedResponses { get; internal set; }
+        public int HandlesWithoutResponses { get; internal set; }
+        public int UnknownResponses { get; internal set; }
+        public int PendingReceivers { get; internal set; }
+        public int BlockedReceivers { get; internal set; }
+        public int DrainedReceivers { get; internal set; }
+        public int UnknownReceivers { get; internal set; }
+        public int ClosedRegistrations { get; internal set; }
+        public int UnknownRegistrations { get; internal set; }
+        public int HandlesWithoutTransfers { get; internal set; }
+        public int SettledTransfers { get; internal set; }
+        public int PendingTransfers { get; internal set; }
+        public int UnknownTransfers { get; internal set; }
+        public MemberOpeningRecovery.OpeningHistory? Openings { get; internal set; }
         public int Unknown { get; internal set; }
     }
 
@@ -183,7 +199,7 @@ internal sealed class MemberSessionInvalidation(
             .Select(s => s.Id).FirstOrDefaultAsync(ct);
         if (item.BackendThrough is not { } through)
         {
-            await FinishSessionsAsync(db, item, target, ct);
+            await FinishSessionsAsync(db, item, target, page, ct);
             return;
         }
 
@@ -237,17 +253,34 @@ internal sealed class MemberSessionInvalidation(
             ct.ThrowIfCancellationRequested();
         }
         if (rows.Length > limit) return;
-        await FinishSessionsAsync(db, item, target, ct);
+        await FinishSessionsAsync(db, item, target, page, ct);
     }
 
     private static async Task FinishSessionsAsync(KoratDbContext db, MemberInvalidationProgress item,
-        Target target, CancellationToken ct)
+        Target target, Page page, CancellationToken ct)
     {
-        var hasOpenings = await db.Set<MemberHandleIntent>().AnyAsync(h =>
-            h.ActivationId == target.Activation.Id && h.GrantId == target.Activation.GrantId, ct);
+        // Finish the seek before measuring the grant. A slow count must
+        // leave a resumable opening scan, even on repeated page deadlines.
         item.BackendThrough = null;
-        item.BackendAfter = hasOpenings ? "" : null;
-        item.BackendDone = !hasOpenings;
+        item.BackendAfter = "";
+        page.Openings = MemberOpeningRecovery.OpeningHistory.Unknown;
+        MemberOpeningRecovery.OpeningSummary summary;
+        try
+        {
+            summary = await MemberOpeningRecovery.InspectOpeningsAsync(db, item.OrganizationId,
+                item.ActivationId, target.Activation.GrantId, ct);
+        }
+        catch (Exception ex) when (ex.GetBaseException() is TimeoutException or
+            PostgresException { SqlState: PostgresErrorCodes.QueryCanceled })
+        {
+            // A database deadline can precede the page budget. A caller
+            // cancellation still abandons the checkpoint in ProcessAsync.
+            page.Unknown++;
+            return;
+        }
+        page.Openings = summary.History;
+        item.BackendAfter = summary.HasHandles ? "" : null;
+        item.BackendDone = !summary.HasHandles;
     }
 
     private async Task OpeningsAsync(MemberInvalidationProgress item, Target target,
@@ -280,6 +313,33 @@ internal sealed class MemberSessionInvalidation(
         foreach (var group in recovered.Items.GroupBy(i => i.Handle))
         {
             ct.ThrowIfCancellationRequested();
+            // One handle can own many backends. Count each handle on this
+            // page once, independently of the transport and aggregator.
+            if (group.First().Registration == MemberOpeningRecovery.RegistrationHistory.Closed)
+                page.ClosedRegistrations++;
+            else page.UnknownRegistrations++;
+            switch (group.First().Receiver)
+            {
+                case MemberOpeningRecovery.ReceiverHistory.Blocked: page.BlockedReceivers++; break;
+                case MemberOpeningRecovery.ReceiverHistory.Drained: page.DrainedReceivers++; break;
+                case MemberOpeningRecovery.ReceiverHistory.Started:
+                case MemberOpeningRecovery.ReceiverHistory.Planned: page.PendingReceivers++; break;
+                default: page.UnknownReceivers++; break;
+            }
+            switch (group.First().Transfers)
+            {
+                case MemberOpeningRecovery.TransferHistory.NoTransfers: page.HandlesWithoutTransfers++; break;
+                case MemberOpeningRecovery.TransferHistory.AllSettled: page.SettledTransfers++; break;
+                case MemberOpeningRecovery.TransferHistory.Pending: page.PendingTransfers++; break;
+                default: page.UnknownTransfers++; break;
+            }
+            switch (group.First().ResponseWrites)
+            {
+                case MemberOpeningRecovery.ResponseHistory.AllReturned: page.ReturnedResponses++; break;
+                case MemberOpeningRecovery.ResponseHistory.NoWrites: page.HandlesWithoutResponses++; break;
+                case MemberOpeningRecovery.ResponseHistory.Pending: page.PendingResponses++; break;
+                default: page.UnknownResponses++; page.Unknown++; break;
+            }
             page.AggregatorAttempts++;
             try
             {

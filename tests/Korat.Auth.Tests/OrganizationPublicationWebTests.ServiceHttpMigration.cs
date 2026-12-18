@@ -24,7 +24,9 @@ public sealed partial class OrganizationPublicationWebTests
             await migrator.MigrateAsync(MemberPublisherStopsMigration);
             Assert.DoesNotContain(MemberHttpExecutionsMigration, await db.Database.GetAppliedMigrationsAsync());
 
-            var (handle, id) = await ReserveSessionOrderAsync(opening);
+            var handle = await InsertPreResponseHandleAsync(opening);
+            var id = SessionId.New();
+            Assert.True(await opening.BackendAsync(handle, id));
             var request = ReceiverRequest(opening, handle, id);
             request.Status = SessionStatus.Active;
             await using (var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable))
@@ -78,7 +80,7 @@ public sealed partial class OrganizationPublicationWebTests
             var saved = await db.Sessions.AsNoTracking().SingleAsync(s => s.Id == id.Value);
             Assert.Equal((closed.Status, closed.CloseReason, closed.StartedAt, closed.EndedAt),
                 (saved.Status, saved.CloseReason, saved.StartedAt, saved.EndedAt));
-        });
+        }, initialMigration: TransferMigration);
 
     [Theory]
     [InlineData(false, false)]
@@ -87,7 +89,19 @@ public sealed partial class OrganizationPublicationWebTests
     public Task ServiceHttpMigrationGuardsCoveredEmptyPendingAndConfirmedHistories(bool hasExecution, bool confirmed) =>
         WithApprovedOpeningAsync(async opening =>
         {
-            var session = await OpenCoveredHttpSessionAsync(opening);
+            // Exercise the HTTP rollback guard on the schema where it was introduced.
+            await using var db = await opening.Databases.CreateDbContextAsync();
+            var migrator = db.GetService<IMigrator>();
+            await migrator.MigrateAsync(MemberHttpExecutionsMigration);
+            var handle = await InsertPreResponseHandleAsync(opening);
+            var sessionId = SessionId.New();
+            Assert.True(await opening.BackendAsync(handle, sessionId));
+            var admitting = new EfMetadataRepository(opening.ReceiverDatabases, opening.Authority,
+                new MemberHttpCoverage(Enabled: true));
+            var session = await ReceiveAsync(Receiver(admitting, sessionId), ReceiverRequest(opening, handle, sessionId));
+            var initial = await db.Set<MemberSessionReceipt>().AsNoTracking().SingleAsync(r => r.SessionId == sessionId.Value);
+            Assert.False(initial.Sealed);
+            Assert.Equal(0, initial.HttpExecutionCount);
             var store = new EfMetadataRepository(opening.ReceiverDatabases, opening.Authority);
             var worker = Guid.NewGuid();
             if (hasExecution)
@@ -101,7 +115,6 @@ public sealed partial class OrganizationPublicationWebTests
 
             Assert.Equal(SessionStatus.Closed,
                 (await store.EndSessionAsync(session.Id, session, SessionCloseReason.Revoked))?.Status);
-            await using var db = await opening.Databases.CreateDbContextAsync();
             var id = session.Id.Value;
             var receipt = db.Set<MemberSessionReceipt>().AsNoTracking().Where(r => r.SessionId == id);
             var executions = db.Set<MemberHttpExecution>().Where(e => e.SessionId == id)
@@ -121,7 +134,6 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Equal(PostgresErrorCodes.CheckViolation, rewrite.SqlState);
             Assert.Equal("MemberHttpCoverageMonotone", rewrite.ConstraintName);
 
-            var migrator = db.GetService<IMigrator>();
             async Task AssertRollbackRefusedAsync(int? expectedCount)
             {
                 var error = await Assert.ThrowsAsync<PostgresException>(() => migrator.MigrateAsync(MemberPublisherStopsMigration));
@@ -150,5 +162,5 @@ public sealed partial class OrganizationPublicationWebTests
                 Assert.Null(retained.HttpExecutionCount);
                 Assert.Empty(await executions.ToArrayAsync());
             }
-        });
+        }, initialMigration: TransferMigration);
 }

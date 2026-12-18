@@ -96,6 +96,7 @@ public sealed class MemberServiceRequest
             b.Property(x => x.Mode).HasMaxLength(24);
             b.HasIndex(x => x.ConsentRevision).IsUnique();
             b.HasIndex(x => new { x.EmployeeId, x.EmployeeLoginId });
+            b.HasIndex(x => x.AssignmentId);
             b.HasIndex(x => new { x.OwnerId, x.OwnerLoginId });
             b.HasIndex(x => x.ApplicationId);
             // One immutable publication binds one recipient and reviewed candidate.

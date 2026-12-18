@@ -1,7 +1,7 @@
 using Korat.Domain;
 using Korat.Domain.Entities;
+using Korat.Persistence.Tests.Infrastructure;
 using Microsoft.EntityFrameworkCore;
-using Testcontainers.PostgreSql;
 using UserId = Korat.Domain.Auth.UserId;
 
 namespace Korat.Persistence.Tests;
@@ -11,8 +11,8 @@ namespace Korat.Persistence.Tests;
 ///
 /// These tests verify that filtered unique indexes actually reject duplicates — something the
 /// EF InMemory provider silently ignores. The pattern mirrors OrleansAdoNetSchemaTests:
-/// start a Testcontainers Postgres container, apply EF migrations, run assertions, then
-/// dispose. Tests are marked [SkippableFact] and skip cleanly when Docker is unavailable.
+/// create an isolated PostgreSQL database, apply EF migrations, run assertions, then
+/// dispose. With no local socket configured, the tests use Docker and skip if it is unavailable.
 ///
 /// Invariants verified:
 ///   - Two Pending access-requests for same (space, agent, server) → DB rejects second insert.
@@ -23,51 +23,22 @@ namespace Korat.Persistence.Tests;
 /// </summary>
 public sealed class DbEnforcedInvariantsTests : IAsyncLifetime
 {
-    private PostgreSqlContainer? _pg;
+    private readonly PostgresTestDatabase _database = new();
     private IDbContextFactory<KoratDbContext>? _factory;
     private EfMetadataRepository? _repo;
 
     // ── Lifecycle ──────────────────────────────────────────────────────────────
 
-    public async Task InitializeAsync()
+    public Task InitializeAsync() => _database.InitializeAsync(async connectionString =>
     {
-        try
-        {
-            _pg = new PostgreSqlBuilder("postgres:16-alpine").Build();
-            await _pg.StartAsync();
-        }
-        catch (Exception ex)
-        {
-            // Docker unavailable — mark as skipped via the shared field (checked in each test).
-            _dockerUnavailableReason = $"Docker/Postgres container unavailable: {ex.GetType().Name}: {ex.Message}";
-            return;
-        }
-
-        var connectionString = _pg.GetConnectionString();
         _factory = new PostgresDbContextFactory(connectionString);
         _repo = new EfMetadataRepository(_factory);
 
         // Apply EF migrations so the real schema (incl. filtered unique indexes) is in place.
         await _repo.EnsureCreatedAsync();
-    }
+    });
 
-    public async Task DisposeAsync()
-    {
-        if (_pg is not null)
-            await _pg.DisposeAsync();
-    }
-
-    // ── Skip guard ─────────────────────────────────────────────────────────────
-
-    private string? _dockerUnavailableReason;
-
-    private void SkipIfDockerUnavailable()
-    {
-        if (_dockerUnavailableReason is not null)
-            throw new SkipException(_dockerUnavailableReason);
-        if (_repo is null || _factory is null)
-            throw new SkipException("Repository not initialized.");
-    }
+    public Task DisposeAsync() => _database.DisposeAsync().AsTask();
 
     // ── Tests ──────────────────────────────────────────────────────────────────
 
@@ -78,7 +49,7 @@ public sealed class DbEnforcedInvariantsTests : IAsyncLifetime
     [SkippableFact]
     public async Task PendingAccessRequest_FilteredUniqueIndex_RejectsDuplicate()
     {
-        SkipIfDockerUnavailable();
+        _database.SkipIfDockerUnavailable();
 
         var spaceId = SpaceId.New();
         var agentId = ConsumerId.New();
@@ -104,7 +75,7 @@ public sealed class DbEnforcedInvariantsTests : IAsyncLifetime
     [SkippableFact]
     public async Task ActiveGrant_ApplicationLayerGuard_RejectsDuplicate()
     {
-        SkipIfDockerUnavailable();
+        _database.SkipIfDockerUnavailable();
 
         var spaceId = SpaceId.New();
         var agentId = ConsumerId.New();
@@ -134,7 +105,7 @@ public sealed class DbEnforcedInvariantsTests : IAsyncLifetime
     [SkippableFact]
     public async Task McpServer_UniqueDisplayNameIndex_RejectsDuplicate()
     {
-        SkipIfDockerUnavailable();
+        _database.SkipIfDockerUnavailable();
 
         var spaceId = SpaceId.New();
         var nodeId = NodeId.New();
@@ -157,7 +128,7 @@ public sealed class DbEnforcedInvariantsTests : IAsyncLifetime
     [SkippableFact]
     public async Task Space_DefaultFilteredUniqueIndex_RejectsDuplicateDefault()
     {
-        SkipIfDockerUnavailable();
+        _database.SkipIfDockerUnavailable();
 
         var ownerUserId = UserId.New().Value.ToString("N");
         var now = DateTimeOffset.UtcNow;
@@ -204,7 +175,7 @@ public sealed class DbEnforcedInvariantsTests : IAsyncLifetime
     [SkippableFact]
     public async Task ApproveAccessRequest_SequentialDoubleCalls_SecondCallRejected()
     {
-        SkipIfDockerUnavailable();
+        _database.SkipIfDockerUnavailable();
 
         var spaceId = SpaceId.New();
         var agentId = ConsumerId.New();
@@ -265,7 +236,7 @@ public sealed class DbEnforcedInvariantsTests : IAsyncLifetime
     [SkippableFact]
     public async Task ListPurgeableMcpServers_ReturnsPublishedWithLongOfflineOrMissingOwner()
     {
-        SkipIfDockerUnavailable();
+        _database.SkipIfDockerUnavailable();
         var space = SpaceId.New();
         var now = DateTimeOffset.UtcNow;
         var cutoff = now - TimeSpan.FromDays(7);
@@ -312,7 +283,7 @@ public sealed class DbEnforcedInvariantsTests : IAsyncLifetime
     [SkippableFact]
     public async Task ListReapableSessions_translates_on_postgres()
     {
-        SkipIfDockerUnavailable();
+        _database.SkipIfDockerUnavailable();
         var space = SpaceId.New();
         var now = DateTimeOffset.UtcNow;
         var cutoff = now - TimeSpan.FromHours(1);

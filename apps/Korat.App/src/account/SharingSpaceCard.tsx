@@ -9,23 +9,38 @@ import type { SharingMessageKey } from '@/i18n/sharing';
 import { api } from '@/lib/api';
 import { formatTimestamp } from '@/lib/time';
 import type { OrganizationSharingDto, SharingBinding, SharingInvitationDto, SharingOperationIdentity, SharingSpaceDto } from '@/types/api';
-import { invitationIsExpired, normalizeAccountId } from './organizationSharing';
+import { invitationIsExpired, normalizeAccountId, removalScopeForSpace, removalScopeKey } from './organizationSharing';
+import type { ConfirmedRemoval } from './organizationSharing';
+import { SharingRemovalHistory } from './SharingRemovalHistory';
+
+type SharingRecipient = { accountId: string; profileName?: string };
 
 export interface SharingAction {
   run: (identity: SharingOperationIdentity) => Promise<void>;
   success: SharingMessageKey;
   onSuccess?: () => void;
-  confirmation?: { kind: 'decline' | 'revoke' | 'withdraw' | 'disable'; name: string };
+  removal?: ConfirmedRemoval;
+  confirmation?: { name: string; spaceId: string } & (
+    | { kind: 'decline'; invitation: SharingInvitationDto }
+    | { kind: 'disable' }
+    | { kind: 'revoke' | 'withdraw'; recipient: SharingRecipient }
+  );
 }
 
 type Organizations = OrganizationSharingDto['organizations'];
 
 const inputClass = 'w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50';
 
-export function InvitationDetails({ invitation, now, sent = false }: {
+export function SpaceIdLabel({ spaceId }: { spaceId: string }) {
+  const t = useMessages(sharingMessages);
+  return <>{t.spaceId}: <bdi dir="ltr"><code>{spaceId}</code></bdi></>;
+}
+
+export function InvitationDetails({ invitation, now, recipient, detailsId }: {
   invitation: SharingInvitationDto;
   now: number;
-  sent?: boolean;
+  detailsId?: string;
+  recipient?: SharingRecipient & { detailsId: string; spaceName: string };
 }) {
   const t = useMessages(sharingMessages);
   const accepted = invitation.status === 'accepted';
@@ -35,14 +50,27 @@ export function InvitationDetails({ invitation, now, sent = false }: {
   return (
     <div className="min-w-0 space-y-1">
       <div className="flex flex-wrap items-center gap-2">
-        {sent ? <code className="min-w-0 break-all text-xs">{invitation.recipientId}</code> : (
-          <p className="break-words font-medium">{invitation.spaceName}</p>
+        {recipient ? (
+          <div id={recipient.detailsId} className="min-w-0 space-y-1 wrap-anywhere">
+            {recipient.profileName && (
+              <p className="font-medium">
+                <span className="sr-only">{t.recipientProfileName}:</span>{' '}<bdi>{recipient.profileName}</bdi>
+              </p>
+            )}
+            <p className="text-xs text-muted-foreground">{t.recipientAccountId}: <code dir="ltr">{recipient.accountId}</code></p>
+            <p className="text-xs text-muted-foreground">{t.recipientSpace}: <bdi>{recipient.spaceName}</bdi></p>
+          </div>
+        ) : (
+          <div id={detailsId} className="min-w-0 space-y-1 wrap-anywhere">
+            <p className="font-medium"><bdi>{invitation.spaceName}</bdi></p>{' '}
+            <p className="text-xs text-muted-foreground"><SpaceIdLabel spaceId={invitation.spaceId} /></p>
+          </div>
         )}
         <Badge variant={accepted ? 'default' : 'secondary'}>
-          {accepted ? (sent ? t.accepted : t.activeAssignment) : expired ? t.expired : t.pending}
+          {accepted ? (recipient ? t.accepted : t.activeAssignment) : expired ? t.expired : t.pending}
         </Badge>
       </div>
-      {!sent && <p className="break-words text-xs text-muted-foreground">{invitation.organizationName}</p>}
+      {!recipient && <p className="break-words text-xs text-muted-foreground">{invitation.organizationName}</p>}
       {!accepted && expiresAt && Number.isFinite(Date.parse(expiresAt)) && (
         <p className="text-xs text-muted-foreground">
           {expired ? t.expiredOn : t.expires} <time dateTime={expiresAt}>{formatTimestamp(expiresAt)}</time>
@@ -154,27 +182,43 @@ function InviteForm({ spaceId, accountId, binding, disabled, onAction }: {
   );
 }
 
-export function SharingSpaceCard({ space, accountId, organizations, invitations, now, disabled, onAction }: {
+export function SharingSpaceCard({ space, accountId, organizations, invitations, now, disabled, onAction,
+  openHistory, historyRevision, confirmedRemoval, resultRequest, onHistoryChange }: {
   space: SharingSpaceDto;
   accountId: string;
   organizations: Organizations;
   invitations: SharingInvitationDto[];
   now: number;
   disabled: boolean;
-  onAction: (action: SharingAction) => void;
+  onAction: (action: SharingAction, trigger?: HTMLElement) => void;
+  openHistory: string | null;
+  historyRevision: number;
+  confirmedRemoval?: ConfirmedRemoval;
+  resultRequest?: number;
+  onHistoryChange: (key: string | null) => void;
 }) {
   const t = useMessages(sharingMessages);
+  const controlId = useId();
+  const spaceNameId = `${controlId}-space-name`;
+  const spaceIdentityId = `${controlId}-space-id`;
+  const disableActionId = `${controlId}-disable`;
   const organization = organizations.find(({ id }) => id === space.organizationId);
   const binding = space.organizationId && space.bindingId
     ? { organizationId: space.organizationId, bindingId: space.bindingId }
     : undefined;
   const canManage = Boolean(organization || space.needsReset);
   const liveAssignments = invitations.some((invitation) => !invitationIsExpired(invitation, now));
+  const removalScope = removalScopeForSpace(accountId, organizations, space);
+  const historyKey = removalScope ? JSON.stringify(removalScopeKey(removalScope)) : null;
+  const confirmedAssignmentId = confirmedRemoval?.scopeKey === historyKey ? confirmedRemoval.assignmentId : undefined;
 
   return (
     <Card>
       <CardHeader>
-        <h5 className="break-words font-semibold">{space.name}</h5>
+        <h5 id={spaceNameId} className="wrap-anywhere font-semibold"><bdi>{space.name}</bdi></h5>
+        <p id={spaceIdentityId} className="wrap-anywhere text-xs text-muted-foreground">
+          <SpaceIdLabel spaceId={space.spaceId} />
+        </p>
         <p className="break-words text-muted-foreground">
           {organization?.name ?? (space.organizationId ? t.organizationSharing : t.sharingOff)}
         </p>
@@ -197,32 +241,57 @@ export function SharingSpaceCard({ space, accountId, organizations, invitations,
           <p className="border-t border-border pt-4 text-muted-foreground">{t.noSpaceInvitations}</p>
         ) : (
           <ul className="divide-y divide-border border-t border-border">
-            {invitations.map((invitation) => (
-              <li key={invitation.id} className="flex flex-wrap items-center justify-between gap-3 py-3 last:pb-0">
-                <InvitationDetails invitation={invitation} now={now} sent />
-                {canManage && (
-                  <Button variant="outline" size="sm" disabled={disabled} onClick={() => onAction({
-                    run: (identity) => api.organizationSharing.respond(invitation.id, 'revoke', identity),
-                    success: invitation.status === 'accepted' ? 'assignmentRevoked' : 'invitationRevoked',
-                    confirmation: {
-                      kind: invitation.status === 'accepted' ? 'revoke' : 'withdraw',
-                      name: space.name,
-                    },
-                  })}>{invitation.status === 'accepted' ? t.revokeAssignment : t.withdrawInvitation}</Button>
-                )}
-              </li>
-            ))}
+            {invitations.map((invitation) => {
+              const accepted = invitation.status === 'accepted';
+              const recipient: SharingRecipient = {
+                accountId: invitation.recipientId,
+                profileName: accepted && binding && organization && !space.needsReset
+                  ? invitation.recipientName?.trim() || undefined
+                  : undefined,
+              };
+              const actionId = `${controlId}-${invitation.id}-action`;
+              const detailsId = `${controlId}-${invitation.id}-recipient`;
+              return (
+                <li key={invitation.id} className="flex flex-wrap items-center justify-between gap-3 py-3 last:pb-0">
+                  <InvitationDetails invitation={invitation} now={now}
+                    recipient={{ ...recipient, detailsId, spaceName: space.name }} />
+                  {canManage && (
+                    <Button variant="outline" size="sm" disabled={disabled}
+                      aria-labelledby={`${actionId} ${detailsId} ${spaceIdentityId}`}
+                      onClick={(event) => onAction({
+                        run: (identity) => api.organizationSharing.respond(invitation.id, 'revoke', identity),
+                        success: accepted ? 'assignmentRevoked' : 'invitationRevoked',
+                        removal: historyKey && invitation.organizationId === space.organizationId
+                          ? { scopeKey: historyKey, assignmentId: invitation.id } : undefined,
+                        confirmation: { kind: accepted ? 'revoke' : 'withdraw', name: space.name, spaceId: space.spaceId, recipient },
+                      }, event.currentTarget)}>
+                      <span id={actionId}>{accepted ? t.revokeAssignment : t.withdrawInvitation}</span>
+                    </Button>
+                  )}
+                </li>
+              );
+            })}
           </ul>
         ))}
+
+        {removalScope && (
+          <SharingRemovalHistory scope={removalScope} open={openHistory === historyKey} revision={historyRevision}
+            confirmedAssignmentId={confirmedAssignmentId} resultRequest={confirmedAssignmentId ? resultRequest : undefined}
+            onOpenChange={(open) => onHistoryChange(open ? historyKey : null)} />
+        )}
 
         {canManage && binding && (
           <div className="space-y-2 border-t border-border pt-4">
             {liveAssignments && <p className="text-xs text-muted-foreground">{t.mustClearAssignments}</p>}
-            <Button variant="outline" size="sm" disabled={disabled || liveAssignments} onClick={() => onAction({
-              run: (identity) => api.organizationSharing.disable(space.spaceId, { ...identity, ...binding }),
-              success: 'sharingDisabled',
-              confirmation: { kind: 'disable', name: space.name },
-            })}>{t.disableSharing}</Button>
+            <Button variant="outline" size="sm" disabled={disabled || liveAssignments}
+              aria-labelledby={`${disableActionId} ${spaceNameId} ${spaceIdentityId}`}
+              onClick={(event) => onAction({
+                run: (identity) => api.organizationSharing.disable(space.spaceId, { ...identity, ...binding }),
+                success: 'sharingDisabled',
+                confirmation: { kind: 'disable', name: space.name, spaceId: space.spaceId },
+              }, event.currentTarget)}>
+              <span id={disableActionId}>{t.disableSharing}</span>
+            </Button>
           </div>
         )}
       </CardContent>

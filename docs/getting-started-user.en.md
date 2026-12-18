@@ -65,12 +65,24 @@ If you start again in the same app with the same permissions and callback,
 look under **Your active requests**. Each entry shows the original deadline
 in UTC. The publication approval date tells you when the service was
 reviewed. Check the request status to see whether its owner has replied.
-Only listings without an active request can be selected. **Cancel this
-attempt** leaves earlier requests in place. To withdraw one, use the catalog.
+You can send a new request only for a listing without an active request.
+**Cancel this attempt** leaves earlier requests in place. To withdraw one,
+use the catalog.
 
-The request and any approval expire 24 hours after submission. If the app
-registration changes, start again in the app. This trial records a decision.
-The app still cannot connect to the shared service.
+The employee connection pilot is off by default and applies to one reviewed
+service and app on a separate installation. For a request in that pilot,
+both accounts see that the employee needs to return to the app after approval.
+As the employee, start a fresh connection from the same app, check the
+approved service under **Your active requests**, then choose **Connect**.
+Both accounts can see that confirmation was recorded. A second request with
+different permissions cannot automatically replace an existing confirmation
+for the same app and service. Check the
+connection in the app itself. If the approval was used and the connection
+failed, withdraw the request and send a new one from the app.
+
+The request and its approval expire 24 hours after submission. A server restart
+with the same registration keeps the original request and deadline. If the
+app registration changes, send a new request from the app.
 
 ## Share a listing for review
 

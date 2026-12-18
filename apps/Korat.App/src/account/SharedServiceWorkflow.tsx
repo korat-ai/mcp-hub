@@ -13,7 +13,7 @@ export type ServiceCommand = { action: 'assign'; assignment: SharedServiceAssign
 
 export interface ServiceConfirmation {
   command: ServiceCommand;
-  serviceName: string;
+  serviceName?: string;
   version?: ServiceVersion;
   audience: { spaceName: string; accountId: string; name?: string | null };
 }
@@ -27,7 +27,7 @@ interface ServiceVersion {
 interface WorkflowControls {
   disabled: boolean;
   accountId: string;
-  onConfirm: (value: ServiceConfirmation) => void;
+  onConfirm: (value: ServiceConfirmation, trigger?: HTMLElement) => void;
 }
 
 const CONTROL_SELECT = 'h-10 w-full min-w-0 rounded-md border border-input bg-background px-2 text-sm focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50';
@@ -180,7 +180,7 @@ function RoleSelect({ label, members, value, onChange, disabled, exclude, includ
   );
 }
 
-export function ServiceVersionDetails({ mode, sourceRevision, profileRevision }: ServiceVersion) {
+export function ServiceVersionDetails({ mode, sourceRevision, profileRevision, publicationId }: ServiceVersion & { publicationId?: string }) {
   const t = useMessages(publicationMessages);
   return (
     <dl className="rounded-md border border-border bg-muted/35 px-3 py-2 text-xs space-y-2">
@@ -194,12 +194,22 @@ export function ServiceVersionDetails({ mode, sourceRevision, profileRevision }:
           <dd className="font-mono text-muted-foreground wrap-anywhere">{profileRevision}</dd>
         </div>
       )}
+      {publicationId && (
+        <div className="space-y-0.5">
+          <dt className="font-medium">{t.publicationId}</dt>
+          <dd className="font-mono text-muted-foreground wrap-anywhere">{publicationId}</dd>
+        </div>
+      )}
     </dl>
   );
 }
 
 export function SharedServiceWorkCard({ item, accountId, disabled, onConfirm }: WorkflowControls & { item: SharedServiceWork }) {
   const t = useMessages(publicationMessages);
+  // A stale row's name is a legacy placeholder. Only the server can still
+  // identify the exact definition for the owner after a role ends.
+  const serviceName = item.status === 'stale' ? item.retainedSourceName?.trim() || undefined : item.name;
+  const displayName = serviceName ?? t.unavailableService;
   const choices: SharedServiceAction[] = [];
   if (item.canSubmit) choices.push('submit');
   if (item.canDecide) choices.push('approve', 'reject');
@@ -215,10 +225,13 @@ export function SharedServiceWorkCard({ item, accountId, disabled, onConfirm }: 
     <Card className="h-full">
       <CardHeader>
         <div className="flex flex-wrap items-start justify-between gap-2">
-          <h5 className="min-w-0 font-medium wrap-anywhere">{item.name}</h5>
+          <h5 className="min-w-0 font-medium wrap-anywhere">{displayName}</h5>
           <Badge variant={item.status === 'approved' ? 'default' : 'outline'}>{t[item.status]}</Badge>
         </div>
-        <p className="text-muted-foreground wrap-anywhere">{item.spaceName} · {t[item.mode]}</p>
+        <dl className="flex flex-wrap gap-x-2 text-muted-foreground wrap-anywhere">
+          <dt>{t.space}</dt>
+          <dd className="min-w-0">{item.spaceName} · {t[item.mode]}</dd>
+        </dl>
       </CardHeader>
       <CardContent className="space-y-3">
         <dl className="space-y-1 text-sm">
@@ -226,7 +239,7 @@ export function SharedServiceWorkCard({ item, accountId, disabled, onConfirm }: 
             const displayName = name?.trim();
             const self = id === accountId;
             return (
-              <div key={role} className="grid grid-cols-[minmax(0,1fr)_minmax(0,2fr)] gap-2">
+              <div key={role} className="grid gap-x-2 min-[420px]:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
                 <dt className="text-muted-foreground wrap-anywhere">{t[role]}</dt>
                 <dd className="min-w-0 wrap-anywhere">
                   {displayName && <span className="block font-medium">{self ? formatMessage(t.namedYou, { name: displayName }) : displayName}</span>}
@@ -237,7 +250,7 @@ export function SharedServiceWorkCard({ item, accountId, disabled, onConfirm }: 
             );
           })}
         </dl>
-        <ServiceVersionDetails {...item} />
+        <ServiceVersionDetails {...item} publicationId={item.id} />
         {item.status === 'stale' && (
           <p className="text-muted-foreground">{t.staleExplanation}</p>
         )}
@@ -246,12 +259,13 @@ export function SharedServiceWorkCard({ item, accountId, disabled, onConfirm }: 
             {choices.map((action) => (
               <Button key={action} type="button" className="min-h-10" disabled={disabled}
                 variant={action === 'submit' || action === 'approve' ? 'default' : 'outline'}
-                onClick={() => onConfirm({
+                aria-label={action === 'withdraw' ? formatMessage(t.withdrawTarget, { name: displayName, id: item.id }) : undefined}
+                onClick={(event) => onConfirm({
                   command: { action, id: item.id },
-                  serviceName: item.name,
+                  serviceName,
                   audience: { spaceName: item.spaceName, accountId: item.recipientId, name: item.recipientName },
-                  version: action === 'approve' || action === 'submit' ? item : undefined,
-                })}>
+                  version: action === 'reject' ? undefined : item,
+                }, event.currentTarget)}>
                 {t[action]}
               </Button>
             ))}

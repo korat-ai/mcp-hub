@@ -57,6 +57,10 @@ public sealed partial class OrganizationPublicationWebTests
                 .OrganizationId;
 
             var reader = new MemberOpeningRecovery(databases);
+            Assert.Equal(66L, await check.Set<MemberOpeningCoverage>().Where(c => c.ActivationId == pin.ActivationId)
+                .Select(c => c.HandleCount).SingleAsync());
+            Assert.Equal(MemberOpeningRecovery.OpeningHistory.Recorded,
+                (await InspectOpeningHistoryAsync(opening, default)).History);
             var first = Assert.IsType<MemberOpeningRecovery.Page>(await reader.ReadAsync(org, pin.ActivationId, pin.GrantId));
             Assert.NotNull(first.Next);
             Assert.Null(await reader.ReadAsync(org, pin.ActivationId, pin.GrantId, new UnknownOpeningPosition()));
@@ -135,13 +139,20 @@ public sealed partial class OrganizationPublicationWebTests
 
     [Fact]
     public Task ServiceOpeningRecoveryDistinguishesAnEmptyWithdrawalFromAnInvalidStamp() =>
+        CheckOpeningStampAsync(matchingAlternateStamp: false);
+
+    [Fact]
+    public Task ServiceOpeningRecoveryRejectsAConsistentStampFromAnotherVersion() =>
+        CheckOpeningStampAsync(matchingAlternateStamp: true);
+
+    private static Task CheckOpeningStampAsync(bool matchingAlternateStamp) =>
         WithApprovedOpeningAsync(async opening =>
         {
             var pin = opening.Pin;
             await using var db = await opening.Databases.CreateDbContextAsync();
             var active = await db.Set<MemberActivation>().AsNoTracking().SingleAsync(a => a.Id == pin.ActivationId);
-            var org = await db.Set<MemberServiceRequest>().Where(r => r.Id == active.RequestId)
-                .Select(r => r.OrganizationId).SingleAsync();
+            var request = await db.Set<MemberServiceRequest>().SingleAsync(r => r.Id == active.RequestId);
+            var org = request.OrganizationId;
             var recovery = new MemberOpeningRecovery(opening.Databases);
             await opening.Withdraw();
             var empty = Assert.IsType<MemberOpeningRecovery.Page>(await recovery.ReadAsync(org, active.Id, pin.GrantId));
@@ -150,13 +161,28 @@ public sealed partial class OrganizationPublicationWebTests
 
             // A shape-valid row with a different opening version cannot
             // justify targeting a peer, even when every other field matches.
+            var client = new MemberClient(new(new(org), new(active.AccountId), active.MemberGeneration),
+                new(request.SpaceId), request.ClientId);
+            var approvedAt = await db.Grants.Where(g => g.Id == active.GrantId).Select(g => g.ApprovedAt).SingleAsync();
+            Assert.Equal(pin, MemberOpeningRecovery.OriginalPin(active, request, client, approvedAt, active.Version));
+            var otherVersion = Guid.NewGuid();
+            var alternate = MemberOpeningRecovery.OriginalPin(active, request, client, approvedAt, otherVersion);
+            Assert.NotEqual(pin.Stamp, alternate.Stamp);
             db.Add(new MemberHandleIntent
             {
                 Handle = new string('F', 32), ActivationId = active.Id, GrantId = active.GrantId,
-                Stamp = pin.Stamp, ActivationVersion = Guid.NewGuid(), ConsumerId = opening.Consumer.Value,
+                Stamp = matchingAlternateStamp ? alternate.Stamp : pin.Stamp,
+                ActivationVersion = otherVersion, ConsumerId = opening.Consumer.Value,
                 CreatedAt = active.IssuedAt
             });
             await db.SaveChangesAsync();
             Assert.Null(await recovery.ReadAsync(org, active.Id, pin.GrantId));
+            var corrupt = await InspectOpeningHistoryAsync(opening, default);
+            Assert.True(corrupt.HasHandles);
+            Assert.Equal(MemberOpeningRecovery.OpeningHistory.Unknown, corrupt.History);
+            var remaining = await SealOpeningEvidenceAsync(opening);
+            Assert.Empty(remaining.Items);
+            Assert.Equal(1, remaining.Skipped);
+            await AssertRestartStillPendingAsync(opening);
         });
 }

@@ -18,6 +18,7 @@ const serviceId = 'synthetic-service';
 const sourceRevision = '443a68b4';
 const serviceName = 'Rollback {name} / 東京';
 const spaceName = 'Release / فريق';
+const spaceId = 'a7000000-1111-4111-a111-111111111116';
 const organizationName = 'Ops & Support';
 const sharingPath = '/api/organization-sharing';
 const servicesPath = `${sharingPath}/services`;
@@ -74,26 +75,49 @@ const localized = [
   {
     locale: 'ru', accountSections: 'Разделы учётной записи', sharing: 'Общий доступ',
     pendingInvite: 'Ожидает ответа', expires: 'Действует до', copyId: 'Скопировать ID учётной записи',
-    copied: 'ID учётной записи скопирован.', decline: 'Отклонить',
+    copied: 'ID учётной записи скопирован.', decline: 'Отклонить', spaceIdLabel: 'ID пространства',
     declineInvitation: 'Отклонить приглашение', declineTitle: `Отклонить приглашение в «${spaceName}»?`, cancel: 'Отмена',
     reviewer: 'Проверяющий', pendingReview: 'Ожидает проверки', approve: 'Одобрить',
     approveTitle: `Одобрить «${serviceName}»?`, approveDescription: /не предоставит доступ к инструментам/,
     approved: 'Сервис одобрен для каталога получателя.', catalog: 'Ваш каталог', mode: 'Анонимный HTTP',
-    withdraw: 'Отозвать', withdrawTitle: `Отозвать «${serviceName}»?`, withdrawDescription: /запись о сервисе будет удалена из каталога/,
+    withdraw: 'Отозвать', withdrawTitle: `Отозвать «${serviceName}»?`,
+    withdrawTarget: `Отозвать «${serviceName}». ID публикации ${serviceId}`, withdrawDescription: /запись о сервисе будет удалена из каталога/,
     withdrawn: 'Сервис отозван.', emptyCatalog: 'С вами пока не поделились ни одним одобренным сервисом.',
     continueSso: 'Продолжить через SSO',
   },
   {
     locale: 'es', accountSections: 'Secciones de la cuenta', sharing: 'Acceso del equipo',
     pendingInvite: 'Pendiente', expires: 'Vence el', copyId: 'Copiar ID de la cuenta',
-    copied: 'Se copió el ID de la cuenta.', decline: 'Rechazar',
+    copied: 'Se copió el ID de la cuenta.', decline: 'Rechazar', spaceIdLabel: 'ID del espacio',
     declineInvitation: 'Rechazar invitación', declineTitle: `¿Rechazar la invitación a «${spaceName}»?`, cancel: 'Cancelar',
     reviewer: 'Revisor', pendingReview: 'Pendiente de revisión', approve: 'Aprobar',
     approveTitle: `¿Aprobar «${serviceName}»?`, approveDescription: /ni autoriza el uso de las herramientas/,
     approved: 'Se aprobó el servicio para el catálogo del destinatario.', catalog: 'Tu catálogo', mode: 'HTTP anónimo',
-    withdraw: 'Retirar', withdrawTitle: `¿Retirar «${serviceName}»?`, withdrawDescription: /se quitará la entrada del catálogo/,
+    withdraw: 'Retirar', withdrawTitle: `¿Retirar «${serviceName}»?`,
+    withdrawTarget: `Retirar «${serviceName}». ID de la publicación ${serviceId}`, withdrawDescription: /se quitará la entrada del catálogo/,
     withdrawn: 'Se retiró el servicio.', emptyCatalog: 'No han compartido ningún servicio aprobado contigo.',
     continueSso: 'Continuar con SSO',
+  },
+] as const;
+
+const localizedWithdrawal = [
+  {
+    locale: 'en', unavailable: 'Unavailable service', publicationId: 'Publication ID', space: 'Space',
+    recipient: 'Recipient', sourceVersion: 'Source version', profileVersion: 'Profile version',
+    withdraw: 'Withdraw', cancel: 'Cancel', title: (name: string) => `Withdraw ${name}?`,
+    target: (name: string, id: string) => `Withdraw ${name}. Publication ID ${id}`,
+  },
+  {
+    locale: 'ru', unavailable: 'Сервис недоступен', publicationId: 'ID публикации', space: 'Пространство',
+    recipient: 'Получатель', sourceVersion: 'Версия источника', profileVersion: 'Версия профиля',
+    withdraw: 'Отозвать', cancel: 'Отмена', title: (name: string) => `Отозвать «${name}»?`,
+    target: (name: string, id: string) => `Отозвать «${name}». ID публикации ${id}`,
+  },
+  {
+    locale: 'es', unavailable: 'Servicio no disponible', publicationId: 'ID de la publicación', space: 'Espacio',
+    recipient: 'Destinatario', sourceVersion: 'Versión del origen', profileVersion: 'Versión del perfil',
+    withdraw: 'Retirar', cancel: 'Cancelar', title: (name: string) => `¿Retirar «${name}»?`,
+    target: (name: string, id: string) => `Retirar «${name}». ID de la publicación ${id}`,
   },
 ] as const;
 
@@ -110,11 +134,143 @@ async function pauseRefresh(client: QueryClient, queryKey: readonly unknown[]) {
 }
 
 describe('localized team sharing routes', () => {
+  it.each(localizedWithdrawal)('identifies each publication before withdrawing it in $locale', async (labels) => {
+    setLanguage(labels.locale);
+    const withdrawnRequests: Array<{ id: string; body: unknown }> = [];
+    const sameRecipientName = 'Release Operator';
+    const previous = work({
+      id: 'a7000000-1111-4111-a111-111111111111',
+      recipientId: 'c7000000-1111-4111-c111-111111111111',
+      mode: 'localProfile', sourceRevision: 'e7000000-1111-4111-e111-111111111111',
+      profileRevision: 'e7000000-1111-4111-e111-111111111112',
+      name: 'Unavailable service', status: 'stale', canWithdraw: true,
+    });
+    const selected = {
+      ...previous, id: 'a7000000-1111-4111-a111-111111111112',
+      recipientId: 'c7000000-1111-4111-c111-111111111112',
+      profileRevision: 'e7000000-1111-4111-e111-111111111113',
+    };
+    const current = work({
+      id: 'a7000000-1111-4111-a111-111111111113',
+      recipientId: selected.recipientId, recipientName: sameRecipientName, status: 'approved', canWithdraw: true,
+    });
+    const otherCurrent = {
+      ...current, id: 'a7000000-1111-4111-a111-111111111114', recipientId: previous.recipientId,
+    };
+    const unchanged = work({
+      ...previous, id: 'a7000000-1111-4111-a111-111111111115',
+      retainedSourceName: 'Runbooks from the original review',
+    });
+    let rows = [previous, selected, current, otherCurrent, unchanged];
+    let account = owner;
+    server.use(
+      http.get(sharingPath, () => HttpResponse.json(sharing(account))),
+      http.get(servicesPath, () => HttpResponse.json(services(account, { work: account === owner ? rows : [] }))),
+      http.post(`${servicesPath}/:id/withdraw`, async ({ params, request }) => {
+        const id = String(params.id);
+        withdrawnRequests.push({ id, body: await record(request) });
+        rows = rows.filter((row) => row.id !== id);
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+
+    const { client, user } = renderTeam(() => account, '/app/account/services');
+    const firstTrigger = await screen.findByRole('button', { name: labels.target(labels.unavailable, previous.id) });
+    const secondTrigger = screen.getByRole('button', { name: labels.target(labels.unavailable, selected.id) });
+    for (const row of rows) {
+      const name = row.status === 'stale' ? row.retainedSourceName ?? labels.unavailable : row.name;
+      const trigger = screen.getByRole('button', { name: labels.target(name, row.id) });
+      const card = within(trigger.closest('li')!);
+      expect(card.getByRole('heading', { name })).toBeVisible();
+      expect(card.getByText(labels.space)).toBeVisible();
+      expect(card.getByText(new RegExp(row.spaceName))).toBeVisible();
+      expect(card.getByText(labels.recipient)).toBeVisible();
+      expect(card.getByText(row.recipientId)).toBeVisible();
+      expect(card.getByText(labels.publicationId)).toBeVisible();
+      expect(card.getByText(row.id)).toBeVisible();
+      expect(card.getByText(labels.sourceVersion)).toBeVisible();
+      expect(card.getByText(row.sourceRevision)).toBeVisible();
+      if (row.profileRevision) {
+        expect(card.getByText(labels.profileVersion)).toBeVisible();
+        expect(card.getByText(row.profileRevision)).toBeVisible();
+      }
+      if (row.recipientName) {
+        expect(card.getByText(row.recipientName)).toBeVisible();
+      } else {
+        expect(card.queryByText(sameRecipientName)).not.toBeInTheDocument();
+      }
+    }
+
+    // A pointer activation need not focus the trigger before opening the dialog.
+    act(() => firstTrigger.click());
+    const firstDialog = screen.getByRole('dialog', { name: labels.title(labels.unavailable) });
+    expect(firstDialog).toHaveAccessibleDescription(new RegExp(`${labels.publicationId} ${previous.id}`));
+    expect(within(firstDialog).getByText(previous.recipientId)).toBeVisible();
+    const cancel = within(firstDialog).getByRole('button', { name: labels.cancel });
+    await user.tab();
+    expect(cancel).toHaveFocus();
+    await user.tab();
+    expect(within(firstDialog).getByRole('button', { name: labels.withdraw })).toHaveFocus();
+    await user.click(cancel);
+    expect(firstTrigger).toHaveFocus();
+    expect(withdrawnRequests).toHaveLength(0);
+
+    const retained = unchanged.retainedSourceName!;
+    await user.click(screen.getByRole('button', { name: labels.target(retained, unchanged.id) }));
+    const retainedDialog = screen.getByRole('dialog', { name: labels.title(retained) });
+    expect(retainedDialog).toHaveAccessibleDescription(new RegExp(unchanged.id));
+    expect(within(retainedDialog).getByText(unchanged.sourceRevision)).toBeVisible();
+    expect(within(retainedDialog).queryByText(sameRecipientName)).not.toBeInTheDocument();
+    await user.keyboard('{Escape}');
+
+    const currentTrigger = screen.getByRole('button', { name: labels.target(current.name, current.id) });
+    await user.click(currentTrigger);
+    const currentDialog = screen.getByRole('dialog', { name: labels.title(current.name) });
+    expect(currentDialog).toHaveAccessibleDescription(new RegExp(`${labels.publicationId} ${current.id}`));
+    expect(within(currentDialog).getByText(current.recipientId)).toBeVisible();
+    expect(within(currentDialog).getByText(sameRecipientName)).toBeVisible();
+    expect(within(currentDialog).queryByText(otherCurrent.recipientId)).not.toBeInTheDocument();
+    await user.keyboard('{Escape}');
+    expect(withdrawnRequests).toHaveLength(0);
+
+    await user.click(secondTrigger);
+    const secondDialog = screen.getByRole('dialog', { name: labels.title(labels.unavailable) });
+    expect(secondDialog).toHaveAccessibleDescription(new RegExp(`${labels.publicationId} ${selected.id}`));
+    const details = within(secondDialog);
+    expect(details.getByText(labels.space)).toBeVisible();
+    expect(details.getByText(selected.spaceName)).toBeVisible();
+    expect(details.getByText(labels.recipient)).toBeVisible();
+    expect(details.getByText(selected.recipientId)).toBeVisible();
+    expect(details.getByText(labels.sourceVersion)).toBeVisible();
+    expect(details.getByText(selected.sourceRevision)).toBeVisible();
+    expect(details.getByText(labels.profileVersion)).toBeVisible();
+    expect(details.getByText(selected.profileRevision!)).toBeVisible();
+    expect(details.queryByText(previous.profileRevision!)).not.toBeInTheDocument();
+    expect(details.queryByText(previous.recipientId)).not.toBeInTheDocument();
+    expect(details.queryByText(current.name)).not.toBeInTheDocument();
+    expect(details.queryByText(sameRecipientName)).not.toBeInTheDocument();
+    await user.click(details.getByRole('button', { name: labels.withdraw }));
+    await waitFor(() => expect(withdrawnRequests).toEqual([
+      { id: selected.id, body: { accountId: owner, operationId: expect.stringMatching(uuid) } },
+    ]));
+    const remainingTrigger = await screen.findByRole('button', { name: labels.target(labels.unavailable, previous.id) });
+    expect(screen.queryByRole('button', { name: labels.target(labels.unavailable, selected.id) })).not.toBeInTheDocument();
+
+    await user.click(remainingTrigger);
+    expect(screen.getByRole('dialog', { name: labels.title(labels.unavailable) })).toBeVisible();
+    account = recipient;
+    await act(async () => { await client.invalidateQueries({ queryKey: queryKeys.auth.me() }); });
+    await waitFor(() => expect(client.getQueryState(['organization-sharing-services', recipient])?.status).toBe('success'));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: labels.target(labels.unavailable, previous.id) })).not.toBeInTheDocument();
+    expect(withdrawnRequests).toHaveLength(1);
+  });
+
   it.each(localized)('updates an open invitation dialog, date, and existing copy feedback in $locale', async (labels) => {
     setLanguage('en');
     const expiresAt = '2099-03-29T19:42:21.000Z';
     const invite: SharingInvitationDto = {
-      id: 'synthetic-invite', spaceId: 'synthetic-space', spaceName,
+      id: 'synthetic-invite', spaceId, spaceName,
       organizationId: 'organization', organizationName, recipientId: recipient,
       status: 'pending', expiresAt,
     };
@@ -131,16 +287,23 @@ describe('localized team sharing routes', () => {
     await user.click(await screen.findByRole('button', { name: 'Copy account ID' }));
     expect(copy).toHaveBeenCalledExactlyOnceWith(recipient);
     expect(screen.getByText('Account ID copied.')).toBeVisible();
-    await user.click(screen.getByRole('button', { name: 'Decline' }));
-    expect(screen.getByRole('dialog', { name: `Decline the invitation to ${spaceName}?` })).toBeVisible();
+    await user.click(screen.getByRole('button', { name: `Decline ${spaceName} Space ID: ${spaceId}` }));
+    const englishDialog = screen.getByRole('dialog', { name: `Decline the invitation to ${spaceName}?` });
+    expect(englishDialog).toBeVisible();
+    expect(englishDialog).toHaveAccessibleDescription(expect.stringContaining(`Space ID: ${spaceId}`));
 
     act(() => setLanguage(labels.locale));
-    const changedDialog = within(screen.getByRole('dialog', { name: labels.declineTitle }));
-    expect(changedDialog.getByRole('button', { name: labels.cancel })).toBeVisible();
+    const changedDialog = screen.getByRole('dialog', { name: labels.declineTitle });
+    const localizedSpaceId = `${labels.spaceIdLabel}: ${spaceId}`;
+    const localizedDecline = `${labels.decline} ${spaceName} ${localizedSpaceId}`;
+    expect(changedDialog).toBe(englishDialog);
+    expect(changedDialog).toHaveAccessibleDescription(expect.stringContaining(localizedSpaceId));
+    expect(within(changedDialog).getByText(spaceId, { exact: true })).toBeVisible();
+    expect(within(changedDialog).getByRole('button', { name: labels.cancel })).toBeVisible();
     expect(commands).toHaveLength(0);
     await user.keyboard('{Escape}');
     expect(screen.queryByRole('dialog')).toBeNull();
-    expect(screen.getByRole('button', { name: labels.decline })).toHaveFocus();
+    expect(screen.getByRole('button', { name: localizedDecline })).toHaveFocus();
     expect(screen.getByRole('button', { name: labels.copyId })).toBeVisible();
     expect(screen.getByText(labels.copied)).toBeVisible();
     expect(screen.getByText(labels.pendingInvite)).toBeVisible();
@@ -153,7 +316,7 @@ describe('localized team sharing routes', () => {
     expect(router.state.location.pathname).toBe('/account/sharing');
     expect(router.state.location.searchStr).toBe('?context=team');
 
-    await user.click(screen.getByRole('button', { name: labels.decline }));
+    await user.click(screen.getByRole('button', { name: localizedDecline }));
     const dialog = within(screen.getByRole('dialog', { name: labels.declineTitle }));
     await user.click(dialog.getByRole('button', { name: labels.declineInvitation }));
     expect(await screen.findByRole('link', { name: labels.continueSso })).toHaveAttribute('href', '/signin/korat?returnUrl=%2Fapp%2Faccount%2Fsharing');
@@ -195,7 +358,7 @@ describe('localized team sharing routes', () => {
 
     expect(await screen.findByText(labels.pendingReview)).toBeVisible();
     expect(screen.getByText(labels.reviewer)).toBeVisible();
-    expect(screen.queryByRole('button', { name: labels.withdraw })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: labels.withdrawTarget })).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: labels.approve }));
     const approve = within(screen.getByRole('dialog', { name: labels.approveTitle }));
     expect(approve.getByText(labels.approveDescription)).toBeVisible();
@@ -215,10 +378,10 @@ describe('localized team sharing routes', () => {
     expect(catalog.queryByText(sourceRevision)).not.toBeInTheDocument();
 
     await changeAccount(owner);
-    await user.click(await screen.findByRole('button', { name: labels.withdraw }));
+    await user.click(await screen.findByRole('button', { name: labels.withdrawTarget }));
     const withdraw = within(screen.getByRole('dialog', { name: labels.withdrawTitle }));
     expect(withdraw.getByText(labels.withdrawDescription)).toBeVisible();
-    expect(withdraw.queryByText(sourceRevision)).not.toBeInTheDocument();
+    expect(withdraw.getByText(sourceRevision)).toBeVisible();
     await user.click(withdraw.getByRole('button', { name: labels.withdraw }));
     expect(await screen.findByText(labels.withdrawn)).toBeVisible();
 
@@ -292,12 +455,12 @@ describe('localized team sharing routes', () => {
   it.each(['account', 'invitations'])('hides an invitation and its open confirmation when the %s check is paused', async (source) => {
     setLanguage('en');
     const invite: SharingInvitationDto = {
-      id: 'invitation', spaceId: 'space', spaceName, organizationId: 'organization', organizationName,
+      id: 'invitation', spaceId, spaceName, organizationId: 'organization', organizationName,
       recipientId: recipient, status: 'pending', expiresAt: '2099-03-29T19:42:21.000Z',
     };
     server.use(http.get(sharingPath, () => HttpResponse.json(sharing(recipient, { received: [invite] }))));
     const { client, user } = renderTeam(() => recipient, '/app/account/sharing');
-    await user.click(await screen.findByRole('button', { name: 'Decline' }));
+    await user.click(await screen.findByRole('button', { name: `Decline ${spaceName} Space ID: ${spaceId}` }));
     expect(screen.getByRole('dialog')).toBeVisible();
     const accountKey = queryKeys.auth.me();
     const sharingKey = ['organization-sharing', recipient] as const;
@@ -308,9 +471,10 @@ describe('localized team sharing routes', () => {
       await pauseRefresh(client, pausedKey);
       act(() => setLanguage('es'));
       expect(screen.queryByText(spaceName)).not.toBeInTheDocument();
+      expect(screen.queryByText(spaceId)).not.toBeInTheDocument();
       expect(screen.queryByText(recipient)).not.toBeInTheDocument();
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-      expect(screen.queryByRole('button', { name: 'Rechazar' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /^(Aceptar invitación|Rechazar)\b/ })).not.toBeInTheDocument();
       if (source === 'account') expect(screen.queryByText('Synthetic Account')).not.toBeInTheDocument();
       await user.click(screen.getByRole('button', { name: 'Reintentar' }));
       expect(client.getQueryState(pausedKey)?.fetchStatus).toBe('paused');
@@ -319,7 +483,7 @@ describe('localized team sharing routes', () => {
       act(() => onlineManager.setOnline(true));
     }
 
-    expect(await screen.findByRole('button', { name: 'Rechazar' })).toBeVisible();
+    expect(await screen.findByRole('button', { name: `Rechazar ${spaceName} ID del espacio: ${spaceId}` })).toBeVisible();
     expect(client.getQueryState(pausedKey)?.dataUpdateCount).toBeGreaterThan(previousRead ?? 0);
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
@@ -361,7 +525,7 @@ describe('localized team sharing routes', () => {
   it('preserves a completed invitation action through a paused result refresh', async () => {
     setLanguage('es');
     const invite: SharingInvitationDto = {
-      id: 'invitation', spaceId: 'space', spaceName, organizationId: 'organization', organizationName,
+      id: 'invitation', spaceId, spaceName, organizationId: 'organization', organizationName,
       recipientId: recipient, status: 'pending', expiresAt: '2099-03-29T19:42:21.000Z',
     };
     let finishAction!: () => void;
@@ -378,7 +542,7 @@ describe('localized team sharing routes', () => {
       }),
     );
     const { client, user } = renderTeam(() => recipient, '/app/account/sharing');
-    const accept = await screen.findByRole('button', { name: 'Aceptar invitación' });
+    const accept = await screen.findByRole('button', { name: `Aceptar invitación ${spaceName} ID del espacio: ${spaceId}` });
     await user.click(accept);
     expect(accept).toBeDisabled();
     try {
@@ -388,6 +552,7 @@ describe('localized team sharing routes', () => {
       await waitFor(() => expect(client.getQueryState(['organization-sharing', recipient])?.fetchStatus).toBe('paused'));
       const retry = await screen.findByRole('button', { name: 'Reintentar' });
       expect(screen.queryByText(spaceName)).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /^(Aceptar invitación|Rechazar)\b/ })).not.toBeInTheDocument();
       await user.click(retry);
     } finally {
       finishAction();
@@ -395,7 +560,7 @@ describe('localized team sharing routes', () => {
     }
 
     expect(await screen.findByText('Invitación aceptada.')).toBeVisible();
-    expect(screen.queryByRole('button', { name: 'Aceptar invitación' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Aceptar invitación\b/ })).not.toBeInTheDocument();
     expect(commands).toEqual([{ accountId: recipient, operationId: expect.stringMatching(uuid) }]);
   });
 

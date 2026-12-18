@@ -17,7 +17,7 @@ internal sealed record MemberConsentOption(
 internal sealed record MemberConsentOffer(
     string Attempt, string Account, IReadOnlyList<MemberConsentOption> Options,
     MemberRequestMode RequestMode = MemberRequestMode.Disabled, int? CallbackNumber = null,
-    string? ActivationAttempt = null, bool CanReturnToConnect = false);
+    string? ActivationAttempt = null, bool CanReturnToConnect = false, bool ScopedPilot = false);
 
 internal static class MemberConsentPage
 {
@@ -71,8 +71,12 @@ internal static class MemberConsentPage
         var hasExisting = existingRequests.Count > 0;
         var showChoices = !hasExisting || publications.Count > 0;
         var existing = hasExisting ? ExistingRequests(existingRequests, returning, request.Catalog) : "";
-        var requestChoices = hasActivation || offer.CanReturnToConnect
-            ? request with { Effect = activationCopy.RequestEffect } : request;
+        // The selection can include services outside a scoped pilot. Only the
+        // receipt, after the user has picked a service, can describe the next step.
+        var requestChoices = offer.ScopedPilot
+            ? request with { Effect = request.CatalogEffect }
+            : hasActivation || offer.CanReturnToConnect
+                ? request with { Effect = activationCopy.RequestEffect } : request;
         var choices = showChoices
             ? PublicationChoices(publications, hasExisting ? returning.ChooseAnother : copy.ChoosePublication,
                 copy, requestAvailable ? requestChoices : null)
@@ -94,10 +98,10 @@ internal static class MemberConsentPage
             ? $"""<code>{KoratOAuthConstants.McpScope}</code>, <code>offline_access</code>"""
             : $"""<code>{KoratOAuthConstants.McpScope}</code>""";
         var owned = consent.Choices.Count > 0
-            ? OwnedForm(consent, copy, hiddenFields, csrfField)
+            ? OwnedForm(consent, copy, OwnerConsentFields.Copy.For(language), hiddenFields, csrfField)
             : "";
 
-        return Document(language, copy.Heading, $$"""
+        return ConsentDocument.Render(language, copy.Heading, $$"""
             <h1>{{copy.Heading}}</h1>
             <p class="lede">{{copy.Intro}}</p>
             <section class="context" aria-label="{{Encode(copy.RequestDetails)}}">
@@ -144,7 +148,7 @@ internal static class MemberConsentPage
         var (heading, body) = recorded
             ? (copy.SavedHeading, copy.SavedBody)
             : (copy.UnavailableHeading, copy.UnavailableBody);
-        return Document(language, heading, $"<h1>{heading}</h1><p class=\"lede\">{body}</p>");
+        return ConsentDocument.Render(language, heading, $"<h1>{heading}</h1><p class=\"lede\">{body}</p>");
     }
 
     public static string RequestResult(HttpContext ctx, bool sent, bool canReturnToConnect = false)
@@ -153,7 +157,7 @@ internal static class MemberConsentPage
         var copy = RequestCopy.For(language);
         var heading = sent ? copy.Sent : copy.Conflict;
         var pending = canReturnToConnect ? ActivationCopy.For(language).RequestEffect : copy.Pending;
-        return Document(language, heading, $$"""
+        return ConsentDocument.Render(language, heading, $$"""
             <h1>{{heading}}</h1>
             <p class="lede">{{(sent ? pending : copy.CheckBeforeRetry)}}</p>
             <p class="actions"><a href="/app/catalog">{{copy.Catalog}}</a></p>
@@ -166,7 +170,7 @@ internal static class MemberConsentPage
     {
         var language = WebLanguage.Resolve(ctx.Request);
         var copy = ActivationCopy.For(language);
-        return Document(language, copy.CheckHeading, $$"""
+        return ConsentDocument.Render(language, copy.CheckHeading, $$"""
             <h1>{{copy.CheckHeading}}</h1>
             <p class="lede">{{copy.CheckBeforeRetry}}</p>
             <p class="actions"><a href="/app/catalog">{{RequestCopy.For(language).Catalog}}</a></p>
@@ -310,10 +314,9 @@ internal static class MemberConsentPage
     }
 
     private static string OwnedForm(
-        KoratAuthorizeEndpoints.ConsentRequestContext consent, Copy copy, string hiddenFields, string csrfField)
+        KoratAuthorizeEndpoints.ConsentRequestContext consent, Copy copy, OwnerConsentFields.Copy fieldCopy,
+        string hiddenFields, string csrfField)
     {
-        var choices = string.Concat(consent.Choices.Select(space =>
-            $"<option value=\"{Encode(space.Id)}\">{Encode(space.DisplayName)}</option>"));
         return $$"""
             <details class="owned">
               <summary>{{copy.OwnedSummary}}</summary>
@@ -325,11 +328,8 @@ internal static class MemberConsentPage
                   <div><dt>{{copy.Scope}}</dt><dd><code>{{KoratOAuthConstants.McpScope}}</code>, <code>offline_access</code></dd></div>
                   <div><dt>{{copy.Resource}}</dt><dd><code><bdi>{{Encode(consent.Resource)}}</bdi></code></dd></div>
                 </dl>
-                <label for="korat-space">{{copy.Space}}</label>
-                <select id="korat-space" name="korat_space" required>
-                  <option value="" selected disabled>{{copy.ChooseSpace}}</option>
-                  {{choices}}
-                </select>
+                {{OwnerConsentFields.Picker(consent.Choices, copy.ChooseSpace, fieldCopy, selectSingle: false)}}
+                {{OwnerConsentFields.ReconnectHint(fieldCopy)}}
                 <div class="actions">
                   <button type="submit" name="submit" value="allow" aria-describedby="owned-effect">{{copy.Allow}}</button>
                   <button type="submit" name="submit" value="deny" formnovalidate>{{copy.Deny}}</button>
@@ -343,123 +343,6 @@ internal static class MemberConsentPage
         $"""<input type="hidden" name="{name}" value="{Encode(value)}" />""";
 
     private static string Encode(string value) => WebUtility.HtmlEncode(value);
-
-    private static string Document(string language, string title, string body) => $$"""
-        <!doctype html>
-        <html lang="{{language}}">
-        <head>
-          <meta charset="utf-8">
-          <meta name="viewport" content="width=device-width, initial-scale=1">
-          <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'">
-          <title>{{title}} · Korat Hub</title>
-          <style>
-            :root {
-              color-scheme: light;
-              --paper: #fffefa;
-              --quiet: #f9f6ef;
-              --line: #ddd6c9;
-              --ink: #201b15;
-              --muted: #61584d;
-              --accent: #8e4c12;
-              --accent-hover: #753b09;
-              color: var(--ink);
-              background: #f1ede5;
-              font: 1rem/1.45 system-ui, sans-serif;
-            }
-            *, *::before, *::after { box-sizing: border-box; }
-            body, h1, h2, p, dl, dd { margin: 0; }
-            :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
-            header { background: var(--paper); border-bottom: 1px solid var(--line); }
-            .brand { max-width: 70rem; margin-inline: auto; padding: .85rem clamp(1rem, 4vw, 1.5rem); font-weight: 700; }
-            .brand::before {
-              content: ""; display: inline-block; width: .38rem; height: .38rem; margin-inline-end: .48rem;
-              background: var(--accent); border-radius: 50%; vertical-align: .15em;
-            }
-            main { max-width: 38rem; margin-inline: auto; padding: clamp(1rem, 4.5vw, 2.5rem) clamp(.85rem, 3vw, 1.25rem); }
-            .card {
-              padding: clamp(1.05rem, 5vw, 2rem); border: 1px solid var(--line); border-radius: 1rem;
-              background: var(--paper); box-shadow: 0 1px 2px #201b1512; overflow-wrap: anywhere;
-            }
-            h1 { font-size: clamp(1.55rem, 5vw, 2rem); line-height: 1.16; letter-spacing: -.02em; }
-            .lede { margin-top: .5rem; color: var(--muted); }
-            .context { margin-block: 1rem; border: 1px solid var(--line); border-radius: .65rem; background: var(--quiet); }
-            .warning { padding: .7rem .8rem; background: #fff0d5; color: #653204; border-radius: .6rem .6rem 0 0; }
-            .identity {
-              display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
-              gap: .45rem .9rem; padding: .7rem .8rem;
-            }
-            .application, .request-field { grid-column: 1 / -1; }
-            #request-permissions-note { border-top: 1px solid var(--line); padding: .55rem .8rem; color: var(--muted); font-size: .875rem; }
-            dt, .hint { color: var(--muted); font-size: .875rem; }
-            dd, legend, summary, .publication-name { font-weight: 650; }
-            fieldset { min-inline-size: 0; border: 0; padding: 0; margin: 0; }
-            legend { padding: 0; }
-            .hint { margin: .2rem 0 .65rem; }
-            .options { display: grid; gap: .5rem; }
-            .existing-requests { margin-block: 1rem; }
-            .existing-requests h2 { font-size: 1rem; font-weight: 650; margin-bottom: .55rem; }
-            .existing-requests ul { list-style: none; margin: 0; padding: 0; }
-            .existing-request {
-              background: var(--quiet); border: 1px solid var(--line); border-radius: .6rem; padding: .65rem .75rem;
-            }
-            .request-status { border-top: 1px solid var(--line); margin-top: .45rem; padding-top: .45rem; font-size: .9rem; }
-            .request-expiry, .existing-requests > p { color: var(--muted); font-size: .875rem; }
-            .existing-requests > p { margin-top: .45rem; }
-            .existing-requests a, .actions a { color: var(--accent); text-underline-offset: .15em; }
-            .existing-request:has(.activation) { border-color: #c9ad89; background: var(--paper); }
-            .activation { margin-top: .65rem; font-size: .875rem; }
-            .activation-identity {
-              display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
-              gap: .35rem .75rem; padding: .5rem .65rem; background: var(--quiet); border-radius: .4rem;
-            }
-            .activation p { margin-top: .5rem; }
-            .activation-offline { padding-inline-start: .55rem; border-inline-start: 2px solid var(--accent); }
-            .activation .actions { margin-top: .65rem; }
-            .option {
-              display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: .65rem;
-              border: 1px solid var(--line); border-radius: .6rem; padding: .65rem .75rem; cursor: pointer;
-            }
-            .option:hover { background: var(--quiet); }
-            .option:has(input:checked) { background: #fbf0dc; border-color: var(--accent); }
-            .option:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
-            .option input { margin: .23rem 0 0; accent-color: var(--accent); inline-size: 1rem; block-size: 1rem; cursor: pointer; }
-            .option-details { font-size: .875rem; color: var(--muted); }
-            .option-details > * { display: block; }
-            .publication-name { color: var(--ink); font-size: .95rem; }
-            .effect {
-              margin-top: 1rem; padding: .62rem .75rem; background: var(--quiet); border-inline-start: 2px solid var(--accent);
-              border-radius: 0 .5rem .5rem 0; font-size: .9rem;
-            }
-            .effect p + p { margin-top: .3rem; }
-            .actions { display: flex; flex-wrap: wrap; gap: .55rem; margin-top: .9rem; }
-            button, select { font: inherit; color: inherit; min-height: 2.75rem; max-inline-size: 100%; }
-            button {
-              min-inline-size: 0; padding: .45rem .85rem; border: 1px solid #b5a798; border-radius: .5rem;
-              background: var(--quiet); cursor: pointer; font-weight: 650; overflow-wrap: anywhere;
-            }
-            button:hover { background: #f0e8d9; }
-            .primary { background: var(--accent); color: var(--paper); border-color: var(--accent); }
-            .primary:hover { background: var(--accent-hover); }
-            .owned { border-top: 1px solid var(--line); margin-top: 1rem; }
-            summary { cursor: pointer; padding-block: .7rem; }
-            .owned .effect { margin-top: 0; }
-            .permissions { margin-block: .75rem; }
-            .permissions div + div { margin-top: .25rem; }
-            select {
-              display: block; inline-size: 100%; min-inline-size: 0; margin-top: .25rem; padding: .35rem;
-              border: 1px solid #b5a798; border-radius: .5rem; background: var(--paper);
-            }
-            @media (forced-colors: active) {
-              .option:has(input:checked) { border-color: Highlight; }
-              :focus-visible, .option:focus-within { outline-color: Highlight; }
-            }
-          </style>
-        </head>
-        <body><header><div class="brand">Korat Hub</div></header>
-          <main><div class="card">{{body}}</div></main>
-        </body>
-        </html>
-        """;
 
     private sealed record ExistingRequestCopy(
         string Heading, string Pending, string Approved, string PublicationApproved, string Expires, string ChooseAnother,
@@ -544,6 +427,7 @@ internal static class MemberConsentPage
 
     private sealed record RequestCopy(
         string RegisteredOnly, string CallbackNumber, string ChoiceHint, string Owner, string Revision, string Summary, string Effect,
+        string CatalogEffect,
         string Send, string Sent, string Pending, string Conflict, string CheckBeforeRetry, string Catalog)
     {
         public static RequestCopy For(string language) => language switch
@@ -555,6 +439,7 @@ internal static class MemberConsentPage
                 Owner: "Владелец пространства",
                 Revision: "Версия сервиса",
                 Summary: "Korat сохранит согласие. Владелец увидит указанные выше данные учётной записи и приложения, адрес ресурса, разрешения и сведения о выбранной публикации.",
+                CatalogEffect: "Запрос действует 24 часа с момента отправки. Решение владельца и дальнейшие действия появятся в каталоге.",
                 Effect: "Запрос действует 24 часа с момента отправки. Даже после одобрения приложение пока не подключится и не получит токены. Если время ожидания в приложении истечёт, проверьте статус в каталоге.",
                 Send: "Запросить доступ к сервису",
                 Sent: "Запрос отправлен. Вкладку можно закрыть.",
@@ -569,6 +454,7 @@ internal static class MemberConsentPage
                 Owner: "Propietario del espacio",
                 Revision: "Versión del servicio",
                 Summary: "Korat guardará tu consentimiento. El propietario verá los datos de cuenta y aplicación que aparecen aquí, la dirección del recurso, los permisos y la publicación elegida.",
+                CatalogEffect: "La solicitud caduca 24 horas después del envío. Consulta la decisión del propietario y los pasos siguientes en el catálogo.",
                 Effect: "La solicitud caduca 24 horas después del envío. Incluso si se aprueba, la aplicación aún no se conectará ni recibirá tokens. Si se agota el tiempo de espera en la aplicación, consulta el estado en el catálogo.",
                 Send: "Solicitar acceso al servicio",
                 Sent: "Solicitud enviada. Puedes cerrar esta pestaña.",
@@ -583,6 +469,7 @@ internal static class MemberConsentPage
                 Owner: "Space owner",
                 Revision: "Service revision",
                 Summary: "Korat will save your consent. The owner will see the account and app details shown here, the resource URL, requested permissions and the publication you choose.",
+                CatalogEffect: "The request expires 24 hours after you send it. Check the catalog for the owner’s decision and next steps.",
                 Effect: "The request expires 24 hours after you send it. Even if approved, the app cannot connect or receive tokens yet. If the app times out, check the status in the catalog.",
                 Send: "Request access to this service",
                 Sent: "Request sent. You can close this tab.",

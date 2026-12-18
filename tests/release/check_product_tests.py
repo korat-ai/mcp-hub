@@ -14,9 +14,17 @@ import xml.etree.ElementTree as ET
 
 
 AUTH_PROJECT = "Korat.Auth.Tests"
+PERSISTENCE_PROJECT = "Korat.Persistence.Tests"
+PILOT_WEB_CLASS = f"{AUTH_PROJECT}.OrganizationPublicationWebTests"
+# Other tests in this large class can still pass when a pilot scenario isn't discovered.
+PILOT_WEB_CASES = (
+    "PilotWebAnOpenConfirmationSurvivesHostReplacementWithoutReissuingPeerAccess",
+    "PilotWebOwnerSeesOneCompletionAfterMissedStopAndInterruptedConfirmation",
+)
 SUITES = {
     AUTH_PROJECT: (
         "OrganizationPublicationWebTests", "OrganizationSharingWebTests", "OrganizationSsoProofTests",
+        "WorkAppReturnGrainTests",
         "MemberConsentPageTests", "SentryScrubTests", "AuditChainTests", "AuditDetailsTests",
         "WebLanguageTests", "ResendEmailSenderTests", "ResendEmailChangeEmailSenderTests",
         "PublicationSourceRevisionTests", "SpaceMcp.SharedServiceAccessTests", "SpaceMcp.PublicationReviewTests",
@@ -33,7 +41,7 @@ SUITES = {
     "Korat.Cloud.ContractTests": (
         "AccessRequestDefinitionChangeContractTests", "MemberPublisherContractTests", "PublisherRegistrationTests",
     ),
-    "Korat.Persistence.Tests": (
+    PERSISTENCE_PROJECT: (
         "DbEnforcedInvariantsTests", "OrganizationDirectoryTests", "McpServerHttpCloudPostgresTests",
         "SpaceMcpSentinelReaperPostgresTests", "GrantRepositoryTests", "MemberActivationStorageTests",
     ),
@@ -46,34 +54,42 @@ def check_trx(path: Path, required: set[str]) -> None:
     for test in root.findall("./{*}TestDefinitions/{*}UnitTest"):
         method = test.find("{*}TestMethod")
         if method is not None:
-            definitions[test.attrib["id"]] = method.attrib["className"].split(",")[0]
+            definitions[test.attrib["id"]] = (method.attrib["className"].split(",")[0], method.get("name"))
 
     passed = Counter()
+    web_cases = Counter()
     for result in root.findall("./{*}Results/{*}UnitTestResult"):
-        name = definitions.get(result.attrib["testId"])
+        name, method = definitions.get(result.attrib["testId"], (None, None))
         if name not in required or result.get("outcome") != "Passed":
             raise ValueError(f"{path.name} has an unexpected result for {name}: {result.get('outcome')}")
         passed[name] += 1
+        if name == PILOT_WEB_CLASS:
+            web_cases[method] += 1
     missing = required.difference(passed)
     if missing:
         raise ValueError(f"{path.name} lacks passing results for {', '.join(sorted(missing))}")
+    if PILOT_WEB_CLASS in required:
+        for case in PILOT_WEB_CASES:
+            if web_cases[case] != 1:
+                raise ValueError(f"{path.name} expected one passing result for {case}, found {web_cases[case]}")
+        print(f"Verified pilot scenarios: {', '.join(PILOT_WEB_CASES)}")
     for name, count in sorted(passed.items()):
         print(f"{name} passed {count} cases")
 
 
 @contextmanager
-def auth_postgres(bin_directory: Path):
+def private_postgres(bin_directory: Path, *, username: str, suite: str):
     bin_directory = bin_directory.resolve()
     # A short, private directory keeps the socket within the Unix path length limit.
-    with tempfile.TemporaryDirectory(prefix="auth-pg-", dir="/tmp") as temporary:
+    with tempfile.TemporaryDirectory(prefix=f"{suite.lower()}-pg-", dir="/tmp") as temporary:
         root = Path(temporary)
         data = root / "data"
         subprocess.run([
-            bin_directory / "initdb", "-D", data, "--username=postgres",
+            bin_directory / "initdb", "-D", data, f"--username={username}",
             "--encoding=UTF8", "--locale=C", "--auth-local=trust", "--auth-host=reject",
         ], check=True, stdout=subprocess.DEVNULL)
         if (data / "PG_VERSION").read_text().strip() != "16":
-            raise RuntimeError("Auth tests require PostgreSQL 16")
+            raise RuntimeError(f"{suite} tests require PostgreSQL 16")
 
         server = subprocess.Popen([
             bin_directory / "postgres", "-D", data, "-c", "listen_addresses=",
@@ -84,18 +100,18 @@ def auth_postgres(bin_directory: Path):
             deadline = time.monotonic() + 30
             while time.monotonic() < deadline:
                 if (status := server.poll()) is not None:
-                    raise RuntimeError(f"Auth PostgreSQL exited during startup (status {status})")
+                    raise RuntimeError(f"{suite} PostgreSQL exited during startup (status {status})")
                 ready = subprocess.run([
                     bin_directory / "pg_isready", "-h", root, "-p", "5432",
-                    "-U", "postgres", "-d", "postgres", "-t", "1", "-q",
+                    "-U", username, "-d", "postgres", "-t", "1", "-q",
                 ], check=False)
                 if ready.returncode == 0:
                     break
                 time.sleep(0.1)
             else:
-                raise RuntimeError("Auth PostgreSQL was not ready within 30 seconds")
+                raise RuntimeError(f"{suite} PostgreSQL was not ready within 30 seconds")
 
-            yield f"Host={root};Port=5432;Username=postgres;Database=postgres"
+            yield root
         finally:
             server.send_signal(signal.SIGINT)  # PostgreSQL fast shutdown.
             try:
@@ -105,24 +121,44 @@ def auth_postgres(bin_directory: Path):
                 server.wait()
 
 
-def run_suite(directory: Path, project: str, *, auth_postgres_bin: Path | None = None) -> None:
+@contextmanager
+def auth_postgres(bin_directory: Path):
+    with private_postgres(bin_directory, username="postgres", suite="Auth") as root:
+        yield f"Host={root};Port=5432;Username=postgres;Database=postgres"
+
+
+def run_suite(
+    directory: Path,
+    project: str,
+    *,
+    auth_postgres_bin: Path | None = None,
+    persistence_postgres_bin: Path | None = None,
+) -> None:
     required = {f"{project}.{name}" for name in SUITES[project]}
     test_filter = "|".join(f"FullyQualifiedName~{name}." for name in sorted(required))
     report = f"{project}.trx"
-    postgres = (
-        auth_postgres(auth_postgres_bin)
-        if project == AUTH_PROJECT and auth_postgres_bin is not None
-        else nullcontext()
-    )
+    postgres = nullcontext()
+    if project == AUTH_PROJECT and auth_postgres_bin is not None:
+        postgres = auth_postgres(auth_postgres_bin)
+    elif project == PERSISTENCE_PROJECT and persistence_postgres_bin is not None:
+        import pwd
+
+        # Match the Persistence fixtures' Environment.UserName on Unix.
+        username = pwd.getpwuid(os.geteuid()).pw_name
+        postgres = private_postgres(persistence_postgres_bin, username=username, suite="Persistence")
     print(f"Starting {project}", flush=True)
     started = time.monotonic()
     try:
-        with postgres as connection_string:
-            env = (
-                {**os.environ, "KORAT_TEST_POSTGRES": connection_string}
-                if connection_string is not None
-                else None
-            )
+        with postgres as fixture:
+            env = None
+            if fixture is not None:
+                env = os.environ.copy()
+                if project == AUTH_PROJECT:
+                    env.pop("KORAT_TEST_POSTGRES_SOCKET", None)
+                    env["KORAT_TEST_POSTGRES"] = fixture
+                else:
+                    env.pop("KORAT_TEST_POSTGRES", None)
+                    env["KORAT_TEST_POSTGRES_SOCKET"] = str(fixture)
             subprocess.run([
                 "dotnet", "test", f"tests/{project}/{project}.csproj", "--filter", test_filter,
                 "--logger", f"trx;LogFileName={report}", "--results-directory", str(directory),
@@ -132,10 +168,19 @@ def run_suite(directory: Path, project: str, *, auth_postgres_bin: Path | None =
         print(f"Finished {project} in {time.monotonic() - started:.1f}s", flush=True)
 
 
-def main(directory: Path, *, project: str | None = None, auth_postgres_bin: Path | None = None) -> None:
+def main(
+    directory: Path,
+    *,
+    project: str | None = None,
+    auth_postgres_bin: Path | None = None,
+    persistence_postgres_bin: Path | None = None,
+) -> None:
     directory.mkdir(parents=True, exist_ok=False)
     for suite in (project,) if project is not None else SUITES:
-        run_suite(directory, suite, auth_postgres_bin=auth_postgres_bin)
+        run_suite(
+            directory, suite, auth_postgres_bin=auth_postgres_bin,
+            persistence_postgres_bin=persistence_postgres_bin,
+        )
 
 
 if __name__ == "__main__":
@@ -143,5 +188,11 @@ if __name__ == "__main__":
     parser.add_argument("directory", type=Path)
     parser.add_argument("--project", choices=SUITES, help="Run a single product test project")
     parser.add_argument("--auth-postgres-bin", type=Path, help="PostgreSQL 16 bin directory for the Auth suite")
+    parser.add_argument(
+        "--persistence-postgres-bin", type=Path, help="PostgreSQL 16 bin directory for the Persistence suite",
+    )
     args = parser.parse_args()
-    main(args.directory.resolve(), project=args.project, auth_postgres_bin=args.auth_postgres_bin)
+    main(
+        args.directory.resolve(), project=args.project, auth_postgres_bin=args.auth_postgres_bin,
+        persistence_postgres_bin=args.persistence_postgres_bin,
+    )

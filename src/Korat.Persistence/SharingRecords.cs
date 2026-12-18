@@ -45,6 +45,8 @@ internal sealed class SharingBinding
             b.Property(x => x.ClosedAt).IsConcurrencyToken();
             b.HasIndex(x => new { x.BindingId, x.RecipientId }).IsUnique().HasFilter("\"ClosedAt\" IS NULL");
             b.HasIndex(x => new { x.RecipientId, x.ClosedAt });
+            b.HasIndex(x => new { x.BindingId, x.ClosedAt, x.Id })
+                .HasFilter("\"ClosedAt\" IS NOT NULL");
         });
         model.Entity<SharingChange>(b =>
         {
@@ -54,6 +56,8 @@ internal sealed class SharingBinding
             b.Property(x => x.IntentDigest).HasMaxLength(64);
             b.HasOne<SharingBinding>().WithMany().HasForeignKey(x => x.BindingId).OnDelete(DeleteBehavior.Restrict);
             b.HasIndex(x => new { x.BindingId, x.RecordedAt });
+            b.HasIndex(x => new { x.BindingId, x.InvitationId })
+                .HasFilter("\"Action\" = 'revoke'");
         });
     }
 }

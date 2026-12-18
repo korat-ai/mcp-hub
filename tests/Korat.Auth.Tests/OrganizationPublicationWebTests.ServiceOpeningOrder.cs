@@ -7,6 +7,63 @@ namespace Korat.Auth.Tests;
 
 public sealed partial class OrganizationPublicationWebTests
 {
+    [Fact]
+    public Task ServiceOpeningCountsBothConcurrentHandlesForTheSameApproval()
+    {
+        var pause = new ServiceOpeningCommitPause();
+        return WithApprovedOpeningAsync(async opening =>
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+            var ct = timeout.Token;
+            var firstHandle = MintIntentHandle();
+            var secondHandle = MintIntentHandle();
+            var activationId = opening.Pin.ActivationId;
+            pause.Matches = db => db.ChangeTracker.Entries<MemberHandleIntent>()
+                .Any(h => h.Entity.Handle == firstHandle);
+
+            await using var observer = await opening.Databases.CreateDbContextAsync(ct);
+            var coverage = observer.Set<MemberOpeningCoverage>().AsNoTracking()
+                .Where(c => c.ActivationId == activationId);
+            var handles = observer.Set<MemberHandleIntent>().AsNoTracking()
+                .Where(h => h.ActivationId == activationId);
+            var first = opening.HandleAsync(firstHandle, ct);
+            Task<bool>? second = null;
+            try
+            {
+                try
+                {
+                    await pause.WaitForWriteAsync(first, ct);
+                    second = opening.HandleAsync(secondHandle, ct);
+                    await WaitForActivationLockAsync(observer, 1, ct, second);
+                    Assert.False(second.IsCompleted);
+                    Assert.Equal(0L, await coverage.Select(c => c.HandleCount).SingleAsync(ct));
+                    Assert.False(await handles.AnyAsync(ct));
+                }
+                finally { pause.Release(); }
+
+                var results = await Task.WhenAll(first, second!).WaitAsync(ct);
+                Assert.All(results, result => Assert.True(result));
+            }
+            catch
+            {
+                await timeout.CancelAsync();
+                await Record.ExceptionAsync(() => Task.WhenAll(first, second ?? Task.CompletedTask)
+                    .WaitAsync(TimeSpan.FromSeconds(5)));
+                throw;
+            }
+
+            await opening.Withdraw();
+            Assert.Equal(2L, await coverage.Select(c => c.HandleCount).SingleAsync(ct));
+            var persisted = await handles.Select(h => h.Handle).ToListAsync(ct);
+            Assert.Equal(2, persisted.Count);
+            Assert.Contains(firstHandle, persisted);
+            Assert.Contains(secondHandle, persisted);
+            var summary = await InspectOpeningHistoryAsync(opening, ct);
+            Assert.True(summary.HasHandles);
+            Assert.Equal(Korat.Cloud.Mcp.Space.MemberOpeningRecovery.OpeningHistory.Recorded, summary.History);
+        }, pause);
+    }
+
     [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]
@@ -85,6 +142,14 @@ public sealed partial class OrganizationPublicationWebTests
 
             var handles = await check.Set<MemberHandleIntent>().AsNoTracking()
                 .Where(h => h.ActivationId == original.Id).ToListAsync(ct);
+            var coverage = await check.Set<MemberOpeningCoverage>().AsNoTracking()
+                .SingleAsync(c => c.ActivationId == original.Id, ct);
+            Assert.Equal(original.Version, coverage.ActivationVersion);
+            Assert.Equal(backend || !withdrawFirst ? 1L : 0L, coverage.HandleCount);
+            Assert.Equal(backend || !withdrawFirst
+                    ? Korat.Cloud.Mcp.Space.MemberOpeningRecovery.OpeningHistory.Recorded
+                    : Korat.Cloud.Mcp.Space.MemberOpeningRecovery.OpeningHistory.NoOpenings,
+                (await InspectOpeningHistoryAsync(opening, ct)).History);
             if (backend || !withdrawFirst)
             {
                 var saved = Assert.Single(handles);
@@ -151,6 +216,8 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.False(await reservation.WaitAsync(ct));
             Assert.Equal(backend, await observer.Set<MemberHandleIntent>().AnyAsync(h => h.Handle == handle, ct));
             Assert.False(await observer.Set<MemberBackendIntent>().AnyAsync(b => b.SessionId == session.Value, ct));
+            Assert.Equal(backend ? 1L : 0L, await observer.Set<MemberOpeningCoverage>()
+                .Where(c => c.ActivationId == activation.Id).Select(c => c.HandleCount).SingleAsync(ct));
         }, pause);
     }
 

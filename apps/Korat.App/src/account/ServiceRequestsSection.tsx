@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import type { ReactNode } from 'react';
 import { onlineManager, useQueryClient } from '@tanstack/react-query';
+import { Link } from '@tanstack/react-router';
 import { ChevronDown, RefreshCw } from 'lucide-react';
 import { useMe } from '@/account/hooks';
 import { normalizeAccountId } from '@/account/organizationSharing';
-import { availableActions, requestStatus, serviceRequestsKey, stillReviewable, useServiceRequests } from '@/account/serviceRequests';
-import type { ServiceRequestDirection, ServiceRequestTarget } from '@/account/serviceRequests';
+import { availableActions, requestHint, requestStatus, SentRequestsContext, serviceRequestsKey, stillReviewable, useServiceRequests, withdrawalConfirmationHint } from '@/account/serviceRequests';
+import type { SentRequestState, ServiceRequestDirection, ServiceRequestTarget } from '@/account/serviceRequests';
 import { ConfirmDialog } from '@/components/domain/ConfirmDialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -19,7 +20,7 @@ import type { MeDto, ServiceRequestDto, ServiceRequestsDto } from '@/types/api';
 
 const titles = { approve: 'approveTitle', deny: 'denyTitle', withdraw: 'withdrawTitle' } as const;
 const hints = { approve: 'approveHint', deny: 'denyHint', withdraw: 'withdrawHint' } as const;
-const done = { approve: 'approvalLimit', deny: 'requestDenied', withdraw: 'requestWithdrawn' } as const;
+const done = { approve: 'requestApproved', deny: 'requestDenied', withdraw: 'requestWithdrawn' } as const;
 type Feedback = { kind: 'notice' | 'blocked' | 'success'; message: keyof typeof serviceRequestMessages.en };
 
 const noRequests: readonly ServiceRequestDto[] = [];
@@ -27,24 +28,41 @@ const isOnline = () => onlineManager.isOnline();
 const statusOf = (error: unknown) => error instanceof ApiError ? error.status : undefined;
 const isAuthError = (error: unknown) => statusOf(error) === 401 || statusOf(error) === 403;
 
-export function ServiceRequestsSection({ direction }: { direction: ServiceRequestDirection }) {
+export function ServiceRequestsSection({ direction, children }: { direction: ServiceRequestDirection; children?: ReactNode }) {
+  const t = useMessages(serviceRequestMessages);
   const me = useMe();
   const accountId = typeof me.data?.userId === 'string' ? normalizeAccountId(me.data.userId) : undefined;
-  return accountId ? <RequestsForAccount key={accountId} accountId={accountId} direction={direction} me={me} /> : null;
+  if (!accountId && direction === 'received' && me.isError && !isAuthError(me.error)) {
+    return (
+      <div className="space-y-2">
+        <p role="alert" className="text-sm text-destructive">{t.accountLoadFailed}</p>
+        <Button type="button" variant="outline" className="h-auto min-h-10 whitespace-normal"
+          disabled={me.isFetching} onClick={() => void me.refetch({ cancelRefetch: false })}>
+          <RefreshCw aria-hidden="true" /> {t.retryAccount}
+        </Button>
+      </div>
+    );
+  }
+  return accountId ? (
+    <RequestsForAccount key={accountId} accountId={accountId} direction={direction} me={me}>{children}</RequestsForAccount>
+  ) : children;
 }
 
-function RequestsForAccount({ accountId, direction, me }: {
+function RequestsForAccount({ accountId, direction, me, children }: {
   accountId: string;
   direction: ServiceRequestDirection;
   me: ReturnType<typeof useMe>;
+  children?: ReactNode;
 }) {
   const t = useMessages(serviceRequestMessages);
   const headingId = useId();
   const queryClient = useQueryClient();
   const query = useServiceRequests(accountId, me.isSuccess);
   const { refetch } = query;
-  const now = useNow(1_000);
+  // A request may already have expired between the previous tick and receipt.
+  const now = Math.max(useNow(1_000), query.dataUpdatedAt);
   const heading = useRef<HTMLHeadingElement>(null);
+  const disclosures = useRef(new Map<string, HTMLDetailsElement>());
   const trigger = useRef<HTMLButtonElement>(null);
   const epoch = useRef(0);
   const running = useRef(false);
@@ -84,6 +102,7 @@ function RequestsForAccount({ accountId, direction, me }: {
 
   const active = confirmation && stillReviewable(rows, direction, confirmation, now) ? confirmation : undefined;
   if (confirmation && !active) setConfirmation(undefined);
+  const confirmationHint = active?.action === 'withdraw' ? withdrawalConfirmationHint(active.request, now) : undefined;
 
   function verifiedAccount() {
     const account = queryClient.getQueryState<MeDto>(queryKeys.auth.me());
@@ -144,14 +163,40 @@ function RequestsForAccount({ accountId, direction, me }: {
     }
   }
 
-  if ((!seen && !visible) || availabilityStatus === 404) return null;
+  // A read already in flight when the employee selected a listing may
+  // predate its review. Do not interrupt a decision's own recheck or POST.
+  const refreshForListing = useCallback(async () => {
+    if (running.current || !isOnline()) return false;
+    const key = serviceRequestsKey(accountId);
+    const before = queryClient.getQueryState(key)?.dataUpdateCount ?? 0;
+    void queryClient.cancelQueries({ queryKey: key, exact: true });
+    const result = await refetch();
+    return result.isSuccess && (queryClient.getQueryState(key)?.dataUpdateCount ?? 0) > before;
+  }, [accountId, queryClient, refetch]);
 
+  function isCurrent() {
+    const current = queryClient.getQueryState<ServiceRequestsDto>(serviceRequestsKey(accountId));
+    return ready && !running.current && isOnline() && verifiedAccount()
+      && current?.status === 'success' && current.fetchStatus === 'idle' && current.data === query.data;
+  }
+
+  function openRequest(request: ServiceRequestDto) {
+    if (!isCurrent() || !rows.includes(request)) return;
+    const disclosure = disclosures.current.get(request.id);
+    if (!disclosure) return;
+    disclosure.open = true;
+    const summary = disclosure.querySelector('summary');
+    summary?.focus();
+    summary?.scrollIntoView?.({ block: 'center' });
+  }
+
+  const hidden = availabilityStatus === 404;
   const showSignIn = !offline && !refreshing && authRequired;
   const returnUrl = encodeURIComponent(direction === 'sent' ? '/app/catalog' : '/app/grants');
   const problem = offline ? 'offline' : busy || refreshing ? undefined : authRequired ? 'authRequired'
     : feedback?.kind === 'blocked' ? feedback.message : query.isError || me.isError ? 'loadFailed' : undefined;
 
-  return (
+  const section = (!seen && !visible) || hidden ? null : (
     <section aria-labelledby={headingId} className="min-w-0 space-y-3" data-service-requests={direction}>
       <header className="flex flex-wrap items-center justify-between gap-2">
         <h3 ref={heading} id={headingId} tabIndex={-1} className="text-lg font-semibold tracking-tight">{t[direction]}</h3>
@@ -177,13 +222,22 @@ function RequestsForAccount({ accountId, direction, me }: {
         <p role="status" className="text-sm">{t.registrationChanged}</p>
       )}
       {ready && rows.length === 0 && <p className="text-sm text-muted-foreground">{t.empty}</p>}
+      {direction === 'received' && rows.length > 0 && (
+        <Button asChild variant="link" className="h-auto min-h-10 max-w-full justify-start px-0 text-left whitespace-normal">
+          <Link to="/account/sharing">{t.manageEmployeeAccess}</Link>
+        </Button>
+      )}
       {rows.length > 0 && (
         <ul className="space-y-2">
           {rows.map(row => {
             const status = requestStatus(row, now);
+            const hint = requestHint(row, direction, now);
             return (
               <li key={row.id} className="overflow-hidden rounded-xl border border-border bg-card">
-                <details data-request-id={row.id} className="group">
+                <details data-request-id={row.id} className="group" ref={element => {
+                  if (element) disclosures.current.set(row.id, element);
+                  else disclosures.current.delete(row.id);
+                }}>
                   <summary className="flex min-h-12 cursor-pointer list-none flex-wrap items-center justify-between gap-2 px-3 py-2.5 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:px-4 [&::-webkit-details-marker]:hidden">
                     <span className="min-w-0 flex-1 basis-32">
                       <span className="block text-sm font-semibold wrap-anywhere">{row.name}</span>
@@ -196,11 +250,11 @@ function RequestsForAccount({ accountId, direction, me }: {
                       <Badge variant={status === 'pending' ? 'secondary' : 'outline'}>{t[status]}</Badge>
                       <ChevronDown aria-hidden="true" className="size-4 text-muted-foreground group-open:rotate-180" />
                     </span>
+                    {hint && (
+                      <span className="min-w-0 basis-full text-sm text-muted-foreground wrap-anywhere">{t[hint]}</span>
+                    )}
                   </summary>
                   <div className="space-y-3 border-t border-border px-3 py-3 sm:px-4">
-                    {status === 'approved' && (
-                      <p className="text-sm text-muted-foreground">{t.connectionUnavailable}</p>
-                    )}
                     <RequestFacts request={row} />
                     <div className="flex flex-wrap gap-2">
                       {availableActions(row, direction, now).map(action => (
@@ -234,16 +288,39 @@ function RequestsForAccount({ accountId, direction, me }: {
           if (trigger.current?.isConnected) trigger.current.focus();
           else heading.current?.focus();
         }}>
-        {active && <RequestFacts request={active.request} />}
+        {active && (
+          <RequestFacts request={active.request} review={{ confirmation: confirmationHint && t[confirmationHint] }} />
+        )}
       </ConfirmDialog>
     </section>
   );
+
+  if (direction !== 'sent') return section;
+  const state: SentRequestState = hidden ? { kind: 'hidden' }
+    : ready ? { kind: 'ready', rows, registrationChanged: query.data.registrationChanged === true }
+      : problem ? { kind: 'unavailable' } : { kind: 'checking' };
+  // An inspector opened during a manual refresh must wait for it, then
+  // verify the inbox again. The earlier operation cannot cover that visit.
+  const refresh = busy || feedback?.kind === 'blocked' ? undefined : refreshForListing;
+  return (
+    <>
+      <SentRequestsContext.Provider value={{ accountId, now, state, refresh, isCurrent, open: openRequest }}>
+        {children}
+      </SentRequestsContext.Provider>
+      {section}
+    </>
+  );
 }
 
-function RequestFacts({ request }: { request: ServiceRequestDto }) {
+function RequestFacts({ request, review }: {
+  request: ServiceRequestDto;
+  review?: { confirmation?: string };
+}) {
   const t = useMessages(serviceRequestMessages);
   return (
     <dl className="grid min-w-0 gap-x-5 gap-y-2.5 text-sm min-[480px]:grid-cols-2">
+      {review && <Fact label={t.requestReference}><Reference id={request.id} /></Fact>}
+      {review?.confirmation && <Fact label={t.appConfirmation}>{review.confirmation}</Fact>}
       <Fact label={t.employee}><Reference id={request.employeeId} label={request.employeeName} /></Fact>
       <Fact label={t.owner}><Reference id={request.ownerId} label={request.ownerName} /></Fact>
       <Fact label={t.client}><Reference id={request.clientId} label={request.clientName} /></Fact>

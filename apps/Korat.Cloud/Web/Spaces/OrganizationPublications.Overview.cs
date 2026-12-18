@@ -11,7 +11,7 @@ internal sealed record PublicationManagedDto(Guid BindingId, string SpaceName,
 internal sealed record PublicationWorkDto(Guid Id, Guid BindingId, string SpaceName, string Name, string Mode,
     Guid SourceRevision, Guid PublisherId, Guid ReviewerId, Guid RecipientId, string Status,
     bool CanSubmit, bool CanDecide, bool CanWithdraw, string? PublisherName, string? ReviewerName,
-    string? RecipientName, Guid? ProfileRevision);
+    string? RecipientName, Guid? ProfileRevision, string? RetainedSourceName);
 internal sealed record PublicationItemDto(Guid Id, string SpaceName, string Name, string Mode);
 internal sealed record PublicationOverview(Guid AccountId, List<PublicationManagedDto> Managed,
     List<PublicationWorkDto> Work, List<PublicationItemDto> Catalog);
@@ -70,13 +70,18 @@ internal sealed partial class OrganizationPublications
                 {
                     var status = authority is null ? "stale" : row.CandidateId is null ? "assigned"
                         : row.Approved is null ? "pending" : row.Approved.Value ? "approved" : "rejected";
+                    // The owner can identify an unchanged source already in Managed
+                    // after a role ends. A replacement must never label this row.
+                    var retainedSourceName = manager && authority is null && mayWithdraw &&
+                        row.InvalidatedAt is null && current is not null && current.MatchesDefinition(scope, row)
+                        ? EfOrganizationSharing.DisplayLabel(current.Snapshot.Server.DisplayName, row.ServerId) : null;
                     result.Work.Add(new(row.Id, id, scope.SpaceName,
                         authority is null ? "Unavailable service" : current!.Snapshot.Server.DisplayName,
                         row.Mode, row.SourceRevision, row.PublisherId, row.ReviewerId, row.RecipientId, status,
                         publisher && status == "assigned", reviewer && status == "pending",
                         mayWithdraw, authority?.Publisher.DisplayName,
                         authority?.Reviewer.DisplayName, authority?.Recipient.DisplayName,
-                        row.PublisherNode == null ? null : row.ExecutionBinding));
+                        row.PublisherNode == null ? null : row.ExecutionBinding, retainedSourceName));
                 }
 
                 if (authority != null && await authority.ForRecipientAsync(caller, ct) is { } resource)
@@ -93,6 +98,7 @@ internal sealed partial class OrganizationPublications
             : null;
         await sharing.ValidatePublicationCallerAsync(db, caller, false, ct);
         await tx.CommitAsync(ct);
+        if (caller.ProofExpiresAt <= clock.GetUtcNow()) throw new SharingRejected(SharingFailure.Unauthenticated);
         return (result, requests);
     }
 }

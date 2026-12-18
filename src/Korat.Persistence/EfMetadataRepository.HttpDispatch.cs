@@ -72,6 +72,7 @@ public sealed partial class EfMetadataRepository
             from s in MatchingSession(db, session)
             join r in db.Set<MemberSessionReceipt>() on s.Id equals r.SessionId
             join b in db.Set<MemberBackendIntent>() on s.Id equals b.SessionId
+            join h in DispatchableHandles(db) on new { b.Handle, s.ConsumerId } equals new { h.Handle, h.ConsumerId }
             join g in db.Grants on s.GrantId equals g.Id
             join a in db.Set<MemberActivation>() on g.Id equals a.GrantId
             join server in db.McpServers on s.McpServerId equals server.Id

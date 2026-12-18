@@ -29,7 +29,7 @@ public sealed partial class OrganizationPublicationWebTests
     private sealed record RequestRow(Guid Id, Guid Version, string Status, Guid EmployeeId, string? EmployeeName,
         Guid OwnerId, string? OwnerName, string ClientId, string ClientName, string OrganizationName, string SpaceName,
         Guid PublicationId, Guid Revision, string Name, string Mode, DateTimeOffset ApprovedAt, string Resource,
-        bool OfflineAccess, DateTimeOffset SubmittedAt, DateTimeOffset ExpiresAt, int? CallbackNumber);
+        bool OfflineAccess, DateTimeOffset SubmittedAt, DateTimeOffset ExpiresAt, int? CallbackNumber, string? Confirmation = null);
 
     private static async Task<Inbox> ReadRequestsAsync(Account account)
     {
@@ -332,7 +332,7 @@ public sealed partial class OrganizationPublicationWebTests
         });
 
     [Fact]
-    public Task RequestAfterApplicationUpsertNeedsFreshConsentEvenWithTheSamePublicId()
+    public Task RequestAfterApplicationChangeNeedsFreshConsentEvenWithTheSamePublicId()
         => WithFreshDatabaseAsync(async connection =>
         {
             await using var app = await StartConsentHostAsync(connection, catalog: new CatalogReader());
@@ -357,7 +357,7 @@ public sealed partial class OrganizationPublicationWebTests
                 var manager = scope.ServiceProvider.GetRequiredService<IOpenIddictApplicationManager>();
                 await SpaceMcpOAuthClientSeeder.UpsertAsync(manager, new SpaceMcpOAuthOptions
                 {
-                    ClientId = ConsentClientId, DisplayName = "Synthetic editor", RedirectUris = [ConsentCallback]
+                    ClientId = ConsentClientId, DisplayName = $"Synthetic editor {prior}", RedirectUris = [ConsentCallback]
                 }, CancellationToken.None);
                 var ownerView = await ReadRequestsAsync(owner);
                 Assert.Empty(ownerView.Received);

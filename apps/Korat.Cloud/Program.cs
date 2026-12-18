@@ -420,7 +420,7 @@ if (!builder.Environment.IsDevelopment() && !isTesting && !openIddictHasKey)
         "invalidate every JWT on restart.");
 }
 
-// Preserve the existing owner paths. Approval alone never enables employee entry.
+// The pilot is off by default. An approval alone never enables employee entry.
 var spaceWebEntry = SpaceWebEntry.Register(builder, useInMemoryStore,
     OpenIddictSigningKey.Resolve(builder.Configuration));
 
@@ -741,6 +741,10 @@ if (migrateOnly)
     app.Logger.LogInformation("migrate: schema applied, exiting without starting listeners");
     return;
 }
+
+// Do not change any client registration if this node is not ready for the pilot.
+await SpaceWebEntry.CheckPilotAsync(app.Services, clustered || !string.IsNullOrWhiteSpace(dpKeyPath),
+    CancellationToken.None);
 
 // Space-MCP inc-2a (Task 1): idempotent upsert of the single pre-registered MCP OAuth client.
 // Runs every boot (not only when migrations run) so a config change to the redirect URIs

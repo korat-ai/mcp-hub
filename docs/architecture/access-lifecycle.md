@@ -160,9 +160,9 @@ opening a session and before releasing results after an await. A policy read
 that starts after revocation commits must deny the affected path even if an
 invalidation has yet to arrive. Fence session registration with a final
 version check. Record pending termination until affected gateways acknowledge
-or their leases expire. Reconcile after a silo restart, since the current
-[consumer registry](../../apps/Korat.Cloud/Mcp/Space/SpaceMcpConsumerSessionsGrain.cs)
-holds an in-memory snapshot. Stop delivery on uncertain policy or a lost
+or their leases expire. Reconcile after a silo restart using both the
+legacy in-memory page and the [durable employee index](member-consumer-index.md).
+Stop delivery on uncertain policy or a lost
 lease. Already delivered bytes and upstream effects cannot be recalled.
 
 ## Upgrade and rollback
