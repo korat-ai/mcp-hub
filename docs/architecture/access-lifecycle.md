@@ -44,6 +44,10 @@ its own retry and reconciliation tests.
 
 ## People and directory changes
 
+The [SCIM export import contract](directory-import.md) describes the first
+implemented boundary, including the evidence a connector must provide and
+how to handle an interrupted read.
+
 An organization administrator configures an approved identity provider and
 a directory connector. Verify the issuer and subject and bind them to an
 internal account through an explicit linking flow. Require an organization

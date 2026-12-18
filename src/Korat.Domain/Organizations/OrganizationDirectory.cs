@@ -242,7 +242,8 @@ public sealed class OrganizationDirectory
                 continuing && prior!.Administrator, generation, department,
                 samePath ? prior!.DepartmentGeneration : Next, edges)
             {
-                ActiveSinceRevision = continuing ? prior!.ActiveSinceRevision : snapshot.Revision
+                ActiveSinceRevision = continuing ? prior!.ActiveSinceRevision : snapshot.Revision,
+                AdministrationEpoch = continuing ? prior!.AdministrationEpoch : 0
             };
         }
         foreach (var member in Members.Values)
