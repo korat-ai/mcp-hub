@@ -1,4 +1,4 @@
-import { useId, useState, type ReactNode } from 'react';
+import { useId, useState, type ReactNode, type Ref } from 'react';
 import { ChevronDown, Copy } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useMessages } from '@/i18n';
@@ -41,16 +41,17 @@ export function RequestGuide({ listing, onGuideAction, newRequest }: {
   );
 }
 
-export function ResumeGuide({ endpoint, describedBy, expiresAt, onGuideAction }: {
+export function ResumeGuide({ endpoint, describedBy, expiresAt, onGuideAction, buttonRef }: {
   endpoint: string;
   describedBy: string;
   expiresAt: number;
   onGuideAction: GuideHandler;
+  buttonRef?: Ref<HTMLButtonElement>;
 }) {
   const t = useMessages(catalogMessages);
   return (
     <GuideDisclosure title={t.resumeGuideTitle} describedBy={describedBy} expiresAt={expiresAt}
-      onOpen={() => onGuideAction('resume')}>
+      onOpen={() => onGuideAction('resume')} buttonRef={buttonRef}>
       <p>{t.resumeGuideOpenApp}</p>
       <GuideAddress endpoint={endpoint} describedBy={describedBy} expiresAt={expiresAt} onCopy={() => onGuideAction('copy')} />
       <p>{t.resumeGuideReview}</p>
@@ -59,12 +60,13 @@ export function ResumeGuide({ endpoint, describedBy, expiresAt, onGuideAction }:
   );
 }
 
-function GuideDisclosure({ title, onOpen, describedBy, expiresAt, children }: {
+function GuideDisclosure({ title, onOpen, describedBy, expiresAt, children, buttonRef }: {
   title: string;
   onOpen: () => boolean;
   describedBy?: string;
   expiresAt?: number;
   children: ReactNode;
+  buttonRef?: Ref<HTMLButtonElement>;
 }) {
   const contentId = useId();
   const [open, setOpen] = useState(false);
@@ -79,7 +81,7 @@ function GuideDisclosure({ title, onOpen, describedBy, expiresAt, children }: {
 
   return (
     <div className="min-w-0 space-y-3">
-      <Button type="button" variant="outline" className={cn(
+      <Button ref={buttonRef} type="button" variant="outline" className={cn(
         'h-auto min-h-11 max-w-full justify-between whitespace-normal text-left', !describedBy && 'w-full')}
         aria-expanded={open} aria-controls={contentId} aria-describedby={describedBy} onClick={toggle}>
         {title}

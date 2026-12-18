@@ -29,7 +29,17 @@ const isOnline = () => onlineManager.isOnline();
 const statusOf = (error: unknown) => error instanceof ApiError ? error.status : undefined;
 const isAuthError = (error: unknown) => statusOf(error) === 401 || statusOf(error) === 403;
 
-export function ServiceRequestsSection({ direction, children }: { direction: ServiceRequestDirection; children?: ReactNode }) {
+type ServiceRequestsProps = {
+  direction: ServiceRequestDirection;
+  children?: ReactNode;
+  onContinue?: (request: ServiceRequestDto) => void;
+  continuing?: boolean;
+  onRequestsRefreshed?: () => void;
+  onReviewStart?: () => void;
+};
+
+export function ServiceRequestsSection(props: ServiceRequestsProps) {
+  const { direction, children } = props;
   const t = useMessages(serviceRequestMessages);
   const me = useMe();
   const accountId = typeof me.data?.userId === 'string' ? normalizeAccountId(me.data.userId) : undefined;
@@ -45,15 +55,15 @@ export function ServiceRequestsSection({ direction, children }: { direction: Ser
     );
   }
   return accountId ? (
-    <RequestsForAccount key={accountId} accountId={accountId} direction={direction} me={me}>{children}</RequestsForAccount>
+    <RequestsForAccount key={accountId} accountId={accountId} me={me} {...props} />
   ) : children;
 }
 
-function RequestsForAccount({ accountId, direction, me, children }: {
+function RequestsForAccount({
+  accountId, direction, me, children, onContinue, continuing, onRequestsRefreshed, onReviewStart,
+}: ServiceRequestsProps & {
   accountId: string;
-  direction: ServiceRequestDirection;
   me: ReturnType<typeof useMe>;
-  children?: ReactNode;
 }) {
   const t = useMessages(serviceRequestMessages);
   const catalog = useMessages(catalogMessages);
@@ -132,7 +142,11 @@ function RequestsForAccount({ accountId, direction, me, children }: {
 
       // Read the current request and work-SSO authority before posting the decision.
       const latest = await refetch({ throwOnError: true });
-      if (!current() || !target) return;
+      if (!current()) return;
+      if (!target) {
+        if (verifiedAccount()) onRequestsRefreshed?.();
+        return;
+      }
       if (!verifiedAccount()) throw new ApiError(401, 'Account changed');
       const cached = queryClient.getQueryState<ServiceRequestsDto>(serviceRequestsKey(accountId));
       if (cached?.status !== 'success' || cached.fetchStatus !== 'idle' || cached.data !== latest.data
@@ -262,12 +276,26 @@ function RequestsForAccount({ accountId, direction, me, children }: {
                   <div className="space-y-3 border-t border-border px-3 py-3 sm:px-4">
                     <RequestFacts request={row} />
                     <div className="flex flex-wrap gap-2">
+                      {direction === 'sent' && onContinue && hint === 'employeeReturnToApp' && !query.data?.registrationChanged && (
+                        <Button type="button" variant="outline" className="h-auto min-h-11 whitespace-normal"
+                          disabled={continuing} onClick={() => {
+                            if (!isCurrent() || requestHint(row, 'sent', Date.now()) !== 'employeeReturnToApp') {
+                              setFeedback({ kind: 'notice', message: 'instructionsUnavailable' });
+                              return;
+                            }
+                            setFeedback(undefined);
+                            onContinue(row);
+                          }}>
+                          {t.continueInstructions}
+                        </Button>
+                      )}
                       {availableActions(row, direction, now).map(action => (
                         <Button key={action} type="button" variant={action === 'approve' ? 'default' : 'outline'}
                           className="min-h-10 h-auto whitespace-normal" onClick={event => {
                             if (running.current || !isOnline() || !verifiedAccount()
                               || !availableActions(row, direction, Date.now()).includes(action)) return;
                             trigger.current = event.currentTarget;
+                            onReviewStart?.();
                             setConfirmation({ request: row, action });
                           }}>
                           {t[action]}

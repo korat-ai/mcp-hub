@@ -124,13 +124,23 @@ export function stillReviewable(
           || withdrawalConfirmationHint(row, now) === withdrawalConfirmationHint(expected, now))
       || allowConcurrentApproval && direction === 'sent' && target.action === 'withdraw'
         && expected.status === 'pending' && row.status === 'approved' && row.version !== expected.version)
-    && row.employeeId === expected.employeeId && row.ownerId === expected.ownerId && row.clientId === expected.clientId
+    && sameRequestDetails(row, expected)
+    && availableActions(row, direction, now).includes(target.action));
+}
+
+function sameRequestDetails(row: ServiceRequestDto, expected: ServiceRequestDto) {
+  return row.employeeId === expected.employeeId && row.ownerId === expected.ownerId && row.clientId === expected.clientId
     && row.employeeName === expected.employeeName && row.ownerName === expected.ownerName
     && row.name === expected.name && row.clientName === expected.clientName
     && (row.callbackNumber ?? null) === (expected.callbackNumber ?? null)
     && row.organizationName === expected.organizationName && row.spaceName === expected.spaceName
     && row.publicationId === expected.publicationId && row.revision === expected.revision && row.mode === expected.mode
     && row.resource === expected.resource && row.offlineAccess === expected.offlineAccess
-    && row.approvedAt === expected.approvedAt && row.submittedAt === expected.submittedAt && row.expiresAt === expected.expiresAt
-    && availableActions(row, direction, now).includes(target.action));
+    && row.approvedAt === expected.approvedAt && row.submittedAt === expected.submittedAt && row.expiresAt === expected.expiresAt;
+}
+
+export function sameReturnRequest(row: ServiceRequestDto, expected: ServiceRequestDto, now: number) {
+  return row.id === expected.id && row.version === expected.version && sameRequestDetails(row, expected)
+    && requestHint(row, 'sent', now) === 'employeeReturnToApp'
+    && requestHint(expected, 'sent', now) === 'employeeReturnToApp';
 }

@@ -1,4 +1,4 @@
-import { focusManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { focusManager, onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRouter, RouterProvider } from '@tanstack/react-router';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -990,5 +990,514 @@ describe('Freshness across open guides', () => {
     expect(expanded).toHaveAttribute('data-request-id', second.id);
     expect(expanded).toHaveTextContent('offline_access');
     expect(expanded).toHaveTextContent('Callback number2');
+  });
+});
+
+describe('Returning to service instructions from an own approved request', () => {
+  const continueAction = 'How to continue';
+  const failureNotice = requests.instructionsUnavailable;
+
+  async function expectInstructionsWarning() {
+    const warning = await screen.findByText(failureNotice);
+    expect(warning).toBeVisible();
+    // A listing failure normally focuses the service heading on the next frame.
+    // A failed request shortcut needs to keep the explanation in focus instead.
+    await settleFocusFrame();
+    expect(warning).toHaveFocus();
+  }
+
+  async function openSentRequest(user: ReturnType<typeof userEvent.setup>, row: ServiceRequestDto) {
+    const queue = await screen.findByRole('region', { name: requests.sent });
+    const details = await waitFor(() => {
+      const matching = queue.querySelector<HTMLDetailsElement>(`details[data-request-id="${row.id}"]`);
+      expect(matching).not.toBeNull();
+      return matching!;
+    });
+    if (!details.open) await user.click(details.querySelector('summary')!);
+    return within(details);
+  }
+
+  it.each([false, true])('focuses the exact request in the exact shared service despite a search (mobile=%s)', async mobile => {
+    const otherPublication = '33110001-1111-4111-a111-111111111111';
+    const otherListing = { ...listing, id: otherPublication, requestEndpoint: 'https://unrelated.example.test/mcp' };
+    const otherServiceRequest = request('approved', {
+      id: '44c00000-1111-4111-a111-111111111111', publicationId: otherPublication, resource: otherListing.requestEndpoint,
+    });
+    const first = request('approved');
+    const target = request('approved', {
+      id: '44b00000-1111-4111-a111-111111111111', clientId: 'other-release-console', callbackNumber: 2, offlineAccess: true,
+    });
+    server.use(
+      http.get('/api/catalog', () => HttpResponse.json({
+        ...catalog,
+        owned: { ...catalog.owned, services: [{ id: 'personal-service', name: summary.name, mode: 'http', action: 'setup' }] },
+        shared: { status: 'ready', services: [{ ...summary, id: otherPublication }, summary] },
+      })),
+      http.get(`/api/organization-sharing/services/${otherPublication}/listing`, () => HttpResponse.json(otherListing)),
+      http.get(requestsPath, () => inbox([otherServiceRequest, first, target])),
+    );
+    const network = vi.fn();
+    server.events.on('request:start', ({ request }) => network(request.method, new URL(request.url).pathname));
+    const { user, history } = renderCatalog(mobile);
+    const search = await screen.findByRole('searchbox', { name: t.search });
+    await user.type(search, 'Unrelated search');
+    expect(await screen.findByText(t.noMatches)).toBeVisible();
+    const row = await openSentRequest(user, target);
+    const action = row.getByRole('button', { name: continueAction });
+    const write = vi.spyOn(navigator.clipboard, 'writeText');
+    network.mockClear();
+    action.focus();
+    await user.keyboard('{Enter}');
+
+    const inspector = within(await screen.findByRole('region', { name: t.listingRequests }));
+    const guides = await inspector.findAllByRole('button', { name: t.resumeGuideTitle });
+    const guide = guides.find(button => button.getAttribute('aria-describedby')?.split(' ')
+      .some(id => document.getElementById(id)?.querySelector(`code[title="${target.id}"]`)))!;
+    expect(guide).toBeDefined();
+    expect(guide).toHaveAttribute('aria-expanded', 'false');
+    await waitFor(() => expect(guide).toHaveFocus());
+    expect(within(guide.closest('li')!).getByTitle(target.clientId)).toBeVisible();
+    expect(inspector.queryByText(endpoint)).toBeNull();
+    expect(inspector.queryByText(otherListing.requestEndpoint)).toBeNull();
+    expect(write).not.toHaveBeenCalled();
+    expect(network.mock.calls).toEqual(expect.arrayContaining([
+      ['GET', '/api/auth/me'], ['GET', '/api/catalog'], ['GET', listingPath], ['GET', requestsPath],
+    ]));
+    expect(network.mock.calls).not.toContainEqual(['GET', `/api/organization-sharing/services/${otherPublication}/listing`]);
+    await user.keyboard('{Enter}');
+    const focusedRow = within(guide.closest('li')!);
+    expect(focusedRow.getByText(endpoint)).toBeVisible();
+    expect(write).not.toHaveBeenCalled();
+    await user.click(focusedRow.getByRole('button', { name: t.requestGuideCopyAddress }));
+    expect(write).toHaveBeenCalledExactlyOnceWith(endpoint);
+    await user.click(focusedRow.getByRole('button', { name: t.viewListingRequest }));
+    const expanded = document.querySelector<HTMLDetailsElement>(`details[data-request-id="${target.id}"]`)!;
+    expect(expanded.open).toBe(true);
+    expect(expanded.querySelector('summary')).toHaveFocus();
+    expect(expanded).toHaveTextContent('offline_access');
+    expect(network.mock.calls.every(([method]) => method === 'GET')).toBe(true);
+    expect(window.sessionStorage.getItem('korat:catalog-return')).toBeNull();
+    expect(history.location.href).toBe('/app/catalog');
+  });
+
+  it('offers instructions only for the current approval awaiting app confirmation', async () => {
+    const eligible = request('approved');
+    const histories: Partial<ServiceRequestDto>[] = [
+      { status: 'pending' }, { status: 'withdrawn' }, { status: 'denied' },
+      { expiresAt: new Date(Date.now() - 60_000).toISOString() },
+      { confirmation: 'confirmed' }, { confirmation: 'otherConfirmed' }, { confirmation: 'unavailable' },
+    ];
+    const rows = histories.map((fields, index) => request('approved', {
+      id: `44a00000-1111-4111-a111-11111111111${index + 2}`, ...fields,
+    }));
+    server.use(http.get(requestsPath, () => inbox([eligible, ...rows])));
+    const { user } = renderCatalog();
+    const open = await openSentRequest(user, eligible);
+    expect(open.getByRole('button', { name: continueAction })).toBeEnabled();
+    expect(open.getByRole('button', { name: requests.withdraw })).toBeEnabled();
+    for (const historical of rows) {
+      const row = await openSentRequest(user, historical);
+      expect(row.queryByRole('button', { name: continueAction })).toBeNull();
+    }
+  });
+
+  it.each(['new version', 'another approval', 'registration changed', 'expired', 'changed app'] as const)(
+    'refuses stale navigation when the inbox changes during the listing read (%s)', async change => {
+      const now = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+      const target = request('approved', { expiresAt: new Date(now + 60_000).toISOString() });
+      const newer = request('approved', { id: '44b00000-1111-4111-a111-111111111111' });
+      const nextVersion = '55b00000-1111-4111-a111-111111111111';
+      let latestRows = [target];
+      let registrationChanged = false;
+      let release!: () => void;
+      let begin!: () => void;
+      const pending = new Promise<void>(resolve => { release = resolve; });
+      const started = new Promise<void>(resolve => { begin = resolve; });
+      server.use(http.get(requestsPath, () => inbox(latestRows, registrationChanged)),
+        http.get(listingPath, async () => {
+          begin();
+          await pending;
+          return HttpResponse.json(listing);
+        }));
+      const network = vi.fn();
+      server.events.on('request:start', ({ request }) => network(request.method));
+      const { user } = renderCatalog();
+      try {
+        const row = await openSentRequest(user, target);
+        await user.click(row.getByRole('button', { name: continueAction }));
+        await started;
+        expect(screen.queryByRole('button', { name: t.resumeGuideTitle })).toBeNull();
+        if (change === 'new version') latestRows = [{ ...target, version: nextVersion }];
+        if (change === 'another approval') latestRows = [{ ...target, status: 'withdrawn', version: nextVersion }, newer];
+        if (change === 'registration changed') registrationChanged = true;
+        if (change === 'expired') clock.mockReturnValue(now + 61_000);
+        if (change === 'changed app') latestRows = [{ ...target, clientId: 'replacement-registration' }];
+      } finally {
+        release();
+      }
+      await expectInstructionsWarning();
+      expect(screen.queryByRole('button', { name: t.resumeGuideTitle })).toBeNull();
+      expect(screen.queryByRole('button', { name: t.newRequestGuideTitle })).toBeNull();
+      expect(screen.queryByRole('button', { name: t.requestGuideTitle })).toBeNull();
+      expect(screen.queryByRole('button', { name: t.requestGuideCopyAddress })).toBeNull();
+      expect(network.mock.calls.every(([method]) => method === 'GET')).toBe(true);
+      expect(window.sessionStorage.getItem('korat:catalog-return')).toBeNull();
+    },
+  );
+
+  it.each(['missing', 'ambiguous', 'changed revision', 'temporary failure'] as const)(
+    'requires a new successful check after a %s publication', async change => {
+      const target = request('approved');
+      let changed = false;
+      server.use(
+        http.get(requestsPath, () => inbox([target])),
+        http.get('/api/catalog', () => {
+          if (changed && change === 'missing') return HttpResponse.json({
+            ...catalog, shared: { status: 'ready', services: [] },
+            owned: { ...catalog.owned, services: [{ id: 'personal-service', name: summary.name, mode: 'http', action: 'setup' }] },
+          });
+          if (changed && change === 'ambiguous') return HttpResponse.json({
+            ...catalog, shared: { status: 'ready', services: [summary, { ...summary, id: publicationId.toUpperCase() }] },
+          });
+          return HttpResponse.json(catalog);
+        }),
+        http.get(listingPath, () => changed && change === 'temporary failure' ? new HttpResponse(null, { status: 503 })
+          : HttpResponse.json(changed && change === 'changed revision' ? { ...listing, revision: publicationId } : listing)),
+      );
+      const { user } = renderCatalog();
+      const row = await openSentRequest(user, target);
+      changed = true;
+      await user.click(row.getByRole('button', { name: continueAction }));
+      await expectInstructionsWarning();
+      expect(screen.queryByRole('button', { name: t.resumeGuideTitle })).toBeNull();
+      expect(screen.queryByRole('button', { name: t.requestGuideTitle })).toBeNull();
+      expect(screen.queryByRole('button', { name: t.requestGuideCopyAddress })).toBeNull();
+      changed = false;
+      // Try the exact same approval again once the publication can be verified.
+      if (change === 'temporary failure') {
+        await user.click(screen.getByRole('button', { name: t.listingRetry }));
+      } else {
+        const retry = await openSentRequest(user, target);
+        await user.click(retry.getByRole('button', { name: continueAction }));
+      }
+      const guide = await screen.findByRole('button', { name: t.resumeGuideTitle });
+      await waitFor(() => expect(guide).toHaveFocus());
+      expect(guide).toHaveAttribute('aria-expanded', 'false');
+      expect(screen.queryByText(failureNotice)).toBeNull();
+    },
+  );
+
+  it('withholds instructions and asks for sign-in when permission to read the publication changes', async () => {
+    const target = request('approved');
+    server.use(http.get(requestsPath, () => inbox([target])),
+      http.get(listingPath, () => new HttpResponse(null, { status: 403 })));
+    const { user } = renderCatalog();
+    const row = await openSentRequest(user, target);
+    await user.click(row.getByRole('button', { name: continueAction }));
+    expect(await screen.findByText(failureNotice)).toBeVisible();
+    expect(await screen.findByRole('link', { name: t.continueSso })).toBeVisible();
+    expect(screen.queryByRole('button', { name: t.resumeGuideTitle })).toBeNull();
+    expect(screen.queryByRole('button', { name: t.requestGuideCopyAddress })).toBeNull();
+  });
+
+  it('never carries an approval into a different employee account', async () => {
+    const target = request('approved');
+    let accountId = employee;
+    server.use(
+      http.get('/api/auth/me', () => HttpResponse.json({
+        userId: accountId, displayName: 'Synthetic Employee', primaryEmail: 'employee@example.test',
+        providers: [], pendingEmailChange: null,
+      })),
+      http.get('/api/catalog', () => HttpResponse.json({ ...catalog, accountId })),
+      http.get(requestsPath, () => accountId === employee ? inbox([target])
+        : HttpResponse.json({ accountId, sent: [], received: [] })),
+    );
+    const listingReads = vi.fn();
+    server.use(http.get(listingPath, () => { listingReads(); return HttpResponse.json({ ...listing, accountId }); }));
+    const { user } = renderCatalog();
+    const row = await openSentRequest(user, target);
+    accountId = owner;
+    await user.click(row.getByRole('button', { name: continueAction }));
+    expect(await screen.findByText(requests.empty)).toBeVisible();
+    expect(await screen.findByText(failureNotice)).toBeVisible();
+    expect(screen.queryByRole('button', { name: t.resumeGuideTitle })).toBeNull();
+    expect(screen.queryByRole('button', { name: continueAction })).toBeNull();
+    expect(listingReads).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('ignores a superseded listing read even if it returns %s', async success => {
+    const target = request('approved');
+    const another = { ...summary, id: '33110001-1111-4111-a111-111111111111', name: 'Different runbook' };
+    let release!: () => void;
+    let begin!: () => void;
+    let finish!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const started = new Promise<void>(resolve => { begin = resolve; });
+    const finished = new Promise<void>(resolve => { finish = resolve; });
+    server.use(
+      http.get('/api/catalog', () => HttpResponse.json({ ...catalog, shared: { status: 'ready', services: [summary, another] } })),
+      http.get(requestsPath, () => inbox([target])),
+      http.get(listingPath, async () => {
+        begin();
+        await pending;
+        finish();
+        return success ? HttpResponse.json(listing) : new HttpResponse(null, { status: 503 });
+      }),
+      http.get(`/api/organization-sharing/services/${another.id}/listing`, () => HttpResponse.json({
+        ...listing, ...another,
+      })),
+    );
+    const { user } = renderCatalog();
+    try {
+      const row = await openSentRequest(user, target);
+      await user.click(row.getByRole('button', { name: continueAction }));
+      await started;
+      const shared = await screen.findByRole('region', { name: t.shared });
+      await user.click(within(shared).getByRole('button', { name: /Different runbook/ }));
+      const guide = await screen.findByRole('button', { name: t.requestGuideTitle });
+      await user.click(guide);
+      expect(screen.getByRole('heading', { name: another.name })).toBeVisible();
+      expect(within(screen.getByRole('region', { name: t.listingRequests })).getByText(endpoint)).toBeVisible();
+      await act(async () => {
+        release();
+        await finished;
+        await new Promise<void>(resolve => window.requestAnimationFrame(() => resolve()));
+      });
+      expect(guide).toHaveAttribute('aria-expanded', 'true');
+      expect(screen.getByRole('heading', { name: another.name })).toBeVisible();
+      expect(within(screen.getByRole('region', { name: t.listingRequests })).getByText(endpoint)).toBeVisible();
+      expect(screen.queryByRole('button', { name: t.resumeGuideTitle })).toBeNull();
+      expect(screen.queryByText(failureNotice)).toBeNull();
+      expect(screen.queryByRole('button', { name: t.listingRetry })).toBeNull();
+    } finally {
+      release();
+    }
+  });
+
+  it('discards an in-flight navigation on disconnect and waits for a deliberate retry', async () => {
+    const target = request('approved');
+    let release!: () => void;
+    let begin!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const started = new Promise<void>(resolve => { begin = resolve; });
+    server.use(http.get(requestsPath, () => inbox([target])), http.get(listingPath, async () => {
+      begin();
+      await pending;
+      return HttpResponse.json(listing);
+    }));
+    const { user } = renderCatalog();
+    try {
+      const row = await openSentRequest(user, target);
+      await user.click(row.getByRole('button', { name: continueAction }));
+      await started;
+      act(() => onlineManager.setOnline(false));
+      expect(await screen.findByText(failureNotice)).toBeVisible();
+      expect(screen.queryByRole('button', { name: t.resumeGuideTitle })).toBeNull();
+      release();
+      act(() => onlineManager.setOnline(true));
+      const retry = await openSentRequest(user, target);
+      expect(screen.queryByRole('button', { name: t.resumeGuideTitle })).toBeNull();
+      await user.click(retry.getByRole('button', { name: continueAction }));
+      const guide = await screen.findByRole('button', { name: t.resumeGuideTitle });
+      await waitFor(() => expect(guide).toHaveFocus());
+      expect(guide).toHaveAttribute('aria-expanded', 'false');
+    } finally {
+      release();
+      act(() => onlineManager.setOnline(true));
+    }
+  });
+
+  it('withholds an old selected approval after an independent inbox refresh reveals a competing decision', async () => {
+    const target = request('approved');
+    const newer = request('approved', { id: '44b00000-1111-4111-a111-111111111111' });
+    let rows = [target];
+    server.use(http.get(requestsPath, () => inbox(rows)));
+    const { user, query } = renderCatalog();
+    const row = await openSentRequest(user, target);
+    await user.click(row.getByRole('button', { name: continueAction }));
+    const guide = await screen.findByRole('button', { name: t.resumeGuideTitle });
+    await waitFor(() => expect(guide).toHaveFocus());
+    await user.keyboard('{Enter}');
+    expect(within(guide.closest('li')!).getByText(endpoint)).toBeVisible();
+    const write = vi.spyOn(navigator.clipboard, 'writeText');
+    rows = [{ ...target, status: 'withdrawn' }, newer];
+    await act(async () => { await query.invalidateQueries({ queryKey: ['member-service-requests', employee] }); });
+    expect(await screen.findByText(failureNotice)).toBeVisible();
+    expect(screen.queryByRole('button', { name: t.resumeGuideTitle })).toBeNull();
+    expect(screen.queryByRole('button', { name: t.requestGuideCopyAddress })).toBeNull();
+    expect(write).not.toHaveBeenCalled();
+    const fresh = await openSentRequest(user, newer);
+    await user.click(fresh.getByRole('button', { name: continueAction }));
+    const newGuide = await screen.findByRole('button', { name: t.resumeGuideTitle });
+    await waitFor(() => expect(newGuide).toHaveFocus());
+    expect(newGuide).toHaveAttribute('aria-expanded', 'false');
+    expect(within(newGuide.closest('li')!).getByTitle(newer.id)).toBeVisible();
+  });
+
+  async function openApprovedInstructions(target: ServiceRequestDto, mobile: boolean) {
+    const { user } = renderCatalog(mobile);
+    const row = await openSentRequest(user, target);
+    await user.click(row.getByRole('button', { name: continueAction }));
+    const guide = await screen.findByRole('button', { name: t.resumeGuideTitle });
+    await waitFor(() => expect(guide).toHaveFocus());
+    return { user, guide };
+  }
+
+  async function settleFocusFrame() {
+    await act(async () => {
+      await new Promise<void>(resolve => window.requestAnimationFrame(() => resolve()));
+    });
+  }
+
+  it.each(['Back', 'Escape'])('returns focus to mobile results after leaving instructions via %s', async action => {
+    const target = request('approved');
+    server.use(http.get(requestsPath, () => inbox([target])));
+    const { user } = await openApprovedInstructions(target, true);
+    if (action === 'Back') await user.click(screen.getByRole('button', { name: t.backToResults }));
+    else await user.keyboard('{Escape}');
+    await settleFocusFrame();
+    const results = await screen.findByRole('region', { name: t.results });
+    expect(results).toContainElement(document.activeElement as HTMLElement);
+  });
+
+  it('treats filtering out a verified approval as a search, without reporting a verification failure', async () => {
+    const target = request('approved');
+    server.use(http.get(requestsPath, () => inbox([target])));
+    const { user } = await openApprovedInstructions(target, false);
+    const search = screen.getByRole('searchbox', { name: t.search });
+    await user.type(search, 'Unrelated search');
+    expect(await screen.findByText(t.noMatches)).toBeVisible();
+    await settleFocusFrame();
+    expect(search).toHaveFocus();
+    expect(screen.queryByText(failureNotice)).toBeNull();
+  });
+
+  it('keeps keyboard focus in search when a delayed listing resolves after the slash shortcut', async () => {
+    const target = request('approved');
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    server.use(http.get(requestsPath, () => inbox([target])), http.get(listingPath, async () => {
+      await pending;
+      return HttpResponse.json(listing);
+    }));
+    const { user } = renderCatalog();
+    const row = await openSentRequest(user, target);
+    await user.click(row.getByRole('button', { name: continueAction }));
+    try {
+      await screen.findByText(t.listingChecking);
+      await user.keyboard('/');
+      await settleFocusFrame();
+      expect(screen.getByRole('searchbox', { name: t.search })).toHaveFocus();
+    } finally {
+      release();
+    }
+    await screen.findByRole('button', { name: t.resumeGuideTitle });
+    await settleFocusFrame();
+    expect(screen.getByRole('searchbox', { name: t.search })).toHaveFocus();
+  });
+
+  it('clears a stale verification notice after the employee follows its Refresh requests instruction', async () => {
+    const target = request('approved');
+    let missing = false;
+    server.use(
+      http.get(requestsPath, () => inbox([target])),
+      http.get('/api/catalog', () => HttpResponse.json(missing
+        ? { ...catalog, shared: { status: 'ready', services: [] } } : catalog)),
+    );
+    const { user } = renderCatalog();
+    const row = await openSentRequest(user, target);
+    missing = true;
+    await user.click(row.getByRole('button', { name: continueAction }));
+    await screen.findByText(failureNotice);
+    missing = false;
+    const queue = screen.getByRole('region', { name: requests.sent });
+    await user.click(within(queue).getByRole('button', { name: requests.refresh }));
+    await openSentRequest(user, target);
+    await settleFocusFrame();
+    expect(screen.queryByText(failureNotice)).toBeNull();
+  });
+
+  it('reopens the right approval when compact app and request references both collide', async () => {
+    const first = request('approved', { clientId: '11111111-employee-22222222' });
+    const next = { ...first, id: '44a00000-1111-4111-aaa1-111111111111', clientId: '11111111-otherapp-22222222' };
+    server.use(http.get(requestsPath, () => inbox([first, next])));
+    const { user, guide } = await openApprovedInstructions(first, false);
+    expect(guide.closest('li')).toHaveTextContent(first.clientId);
+    expect(guide.closest('li')).toHaveTextContent(first.id);
+    await user.click(guide);
+    const row = await openSentRequest(user, next);
+    await user.click(row.getByRole('button', { name: continueAction }));
+    const second = await screen.findByRole('button', { name: t.resumeGuideTitle });
+    await waitFor(() => expect(second).toHaveFocus());
+    expect(second.closest('li')).toHaveTextContent(next.id);
+    expect(second.closest('li')).toHaveTextContent(next.clientId);
+    expect(second).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it.each(['missing', 'ambiguous', 'mode changed', 'sign in', 'forbidden', 'missing on retry'] as const)(
+    'never reuses an exact retry from a prior visit when the new catalog reports %s', async reason => {
+      const target = request('approved');
+      let badCatalog = false;
+      let listingReads = 0;
+      server.use(
+        http.get(requestsPath, () => inbox([target])),
+        http.get('/api/catalog', () => {
+          if (!badCatalog) return HttpResponse.json(catalog);
+          if (reason === 'forbidden') return new HttpResponse(null, { status: 403 });
+          const services = reason === 'ambiguous' ? [summary, { ...summary, id: publicationId.toUpperCase() }]
+            : reason === 'mode changed' ? [{ ...summary, mode: 'localProfile' }] : [];
+          return HttpResponse.json({ ...catalog, shared: { status: reason === 'sign in' ? 'signIn' : 'ready', services } });
+        }),
+        http.get(listingPath, () => ++listingReads === 1
+          ? new HttpResponse(null, { status: 503 }) : HttpResponse.json(listing)),
+      );
+      const { user } = renderCatalog();
+      const row = await openSentRequest(user, target);
+      await user.click(row.getByRole('button', { name: continueAction }));
+      await screen.findByRole('button', { name: t.listingRetry });
+      badCatalog = true;
+      if (reason === 'missing on retry') {
+        await user.click(screen.getByRole('button', { name: t.listingRetry }));
+      } else {
+        const retry = await openSentRequest(user, target);
+        await user.click(retry.getByRole('button', { name: continueAction }));
+      }
+      await screen.findByText(failureNotice);
+      expect(screen.queryByRole('button', { name: t.listingRetry })).toBeNull();
+      expect(listingReads).toBe(1);
+      expect(screen.queryByRole('button', { name: t.resumeGuideTitle })).toBeNull();
+      expect(screen.queryByRole('button', { name: t.requestGuideCopyAddress })).toBeNull();
+    },
+  );
+
+  it('keeps a withdrawal confirmation open when a slower instructions lookup finishes', async () => {
+    const target = request('approved');
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    server.use(http.get(requestsPath, () => inbox([target])), http.get(listingPath, async () => {
+      await pending;
+      return HttpResponse.json(listing);
+    }));
+    const writes = vi.fn();
+    server.events.on('request:start', ({ request: req }) => { if (req.method !== 'GET') writes(req.method); });
+    const { user } = renderCatalog();
+    const row = await openSentRequest(user, target);
+    await user.click(row.getByRole('button', { name: continueAction }));
+    try {
+      await screen.findByText(t.listingChecking);
+      const again = await openSentRequest(user, target);
+      await user.click(again.getByRole('button', { name: requests.withdraw }));
+      await screen.findByRole('dialog');
+    } finally {
+      release();
+    }
+    await waitFor(() => expect(screen.queryByText(t.listingChecking)).toBeNull());
+    await settleFocusFrame();
+    const decision = screen.getByRole('dialog');
+    expect(within(decision).getByRole('button', { name: requests.withdraw })).toBeEnabled();
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(writes).not.toHaveBeenCalled();
   });
 });

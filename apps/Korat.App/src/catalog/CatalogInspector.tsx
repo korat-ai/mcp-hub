@@ -15,9 +15,10 @@ import { serviceRequestMessages } from '@/i18n/serviceRequests';
 import { spaceMcpEndpoint } from '@/lib/spaceMcpEndpoint';
 import { formatTimestamp } from '@/lib/time';
 import { cn } from '@/lib/utils';
-import type { SharedServiceListing } from '@/types/api';
+import type { ServiceRequestDto, SharedServiceListing } from '@/types/api';
 import type { CatalogEntry, GuideAction } from './catalog';
 import { ListingRequests } from './ListingRequests';
+import { InstructionsUnavailable } from './InstructionsUnavailable';
 
 const MODE_ICON = { http: Globe2, local: LaptopMinimal };
 const STATUS = { setup: 'setupStatus', offline: 'offlineStatus', listing: 'listingStatus' } as const;
@@ -144,13 +145,17 @@ export function CatalogInspector({ entry, mobileOpen, headingRef, onBack, onSetu
 
 type GuideHandler = (listing: SharedServiceListing, action: GuideAction) => boolean;
 
-export function CatalogSharedInspector({ mobileOpen, headingRef, onBack, data, reference, failure, onRetry, onRefreshResults, onGuideAction }: InspectorNavigation & {
+export function CatalogSharedInspector({ mobileOpen, headingRef, onBack, data, reference, failure, onRetry, onRefreshResults, onGuideAction,
+  instructionsTarget, onInstructionsReady, onInstructionsUnavailable }: InspectorNavigation & {
   data: SharedServiceListing | undefined;
   reference?: string;
   failure?: 'unavailable' | 'retryable';
   onRetry: () => void;
   onGuideAction: GuideHandler;
   onRefreshResults?: () => void;
+  instructionsTarget?: ServiceRequestDto;
+  onInstructionsReady?: (request: ServiceRequestDto, button: HTMLButtonElement) => void;
+  onInstructionsUnavailable?: (request: ServiceRequestDto, element: HTMLParagraphElement) => void;
 }) {
   const t = useMessages(catalogMessages);
   const requests = useMessages(serviceRequestMessages);
@@ -176,19 +181,21 @@ export function CatalogSharedInspector({ mobileOpen, headingRef, onBack, data, r
         </div>
         {data ? (
           <>
-            <dl className="grid grid-cols-[minmax(4rem,1fr)_2fr] gap-x-4 gap-y-2 border-y border-border py-2.5 text-sm">
-              <dt className="text-muted-foreground">{t.listingOrganization}</dt>
+            <dl className="grid gap-x-4 gap-y-1 border-y border-border py-2.5 text-sm min-[480px]:grid-cols-[minmax(0,1fr)_minmax(0,2fr)] min-[480px]:gap-y-2">
+              <dt className="min-w-0 text-muted-foreground wrap-anywhere">{t.listingOrganization}</dt>
               <dd className="min-w-0 font-medium wrap-anywhere">{data.organizationName}</dd>
-              <dt className="text-muted-foreground">{t.space}</dt>
+              <dt className="min-w-0 text-muted-foreground wrap-anywhere">{t.space}</dt>
               <dd className="min-w-0 font-medium wrap-anywhere">{data.spaceName}</dd>
-              <dt className="text-muted-foreground">{t.listingApprovedAt}</dt>
+              <dt className="min-w-0 text-muted-foreground wrap-anywhere">{t.listingApprovedAt}</dt>
               <dd className="min-w-0 font-medium wrap-anywhere"><time dateTime={data.approvedAt}>{formatTimestamp(data.approvedAt)}</time></dd>
               {reference && <>
-                <dt className="text-muted-foreground">{requests.publication}</dt>
+                <dt className="min-w-0 text-muted-foreground wrap-anywhere">{requests.publication}</dt>
                 <dd className="min-w-0 text-xs wrap-anywhere"><code>{reference}</code></dd>
               </>}
             </dl>
-            <CurrentListingRequests listing={data} onGuideAction={onGuideAction} />
+            <CurrentListingRequests listing={data} onGuideAction={onGuideAction}
+              instructionsTarget={instructionsTarget} onInstructionsReady={onInstructionsReady}
+              onInstructionsUnavailable={onInstructionsUnavailable} />
             <p className="text-sm text-muted-foreground">{isLocal ? t.listingLocalMode : t.listingRemoteMode}</p>
             <p className="text-sm text-muted-foreground">{t.listingDescription}</p>
           </>
@@ -212,24 +219,37 @@ export function CatalogSharedInspector({ mobileOpen, headingRef, onBack, data, r
   );
 }
 
-function CurrentListingRequests({ listing, onGuideAction }: { listing: SharedServiceListing; onGuideAction: GuideHandler }) {
+function CurrentListingRequests({ listing, onGuideAction, instructionsTarget, onInstructionsReady, onInstructionsUnavailable }: {
+  listing: SharedServiceListing;
+  onGuideAction: GuideHandler;
+  instructionsTarget?: ServiceRequestDto;
+  onInstructionsReady?: (request: ServiceRequestDto, button: HTMLButtonElement) => void;
+  onInstructionsUnavailable?: (request: ServiceRequestDto, element: HTMLParagraphElement) => void;
+}) {
   const inbox = useContext(SentRequestsContext);
   const refresh = inbox?.refresh;
-  const [checked, setChecked] = useState<SharedServiceListing>();
+  const [checked, setChecked] = useState<{ listing: SharedServiceListing; verified: boolean }>();
 
   // This component mounts only after the exact listing has been verified.
   // A previous selection's queue must never drive the new instructions.
   useEffect(() => {
     let current = true;
-    void refresh?.().then(verified => { if (current && verified) setChecked(listing); });
+    void refresh?.().then(verified => { if (current) setChecked({ listing, verified }); });
     return () => { current = false; };
   }, [listing, refresh]);
 
-  if (!inbox || inbox.accountId !== normalizeAccountId(listing.accountId)) return null;
-  const state: SentRequestState = inbox.state.kind === 'ready' && checked !== listing
-    ? { kind: 'checking' } : inbox.state;
+  if (!inbox || inbox.accountId !== normalizeAccountId(listing.accountId)) {
+    return instructionsTarget && (
+      <InstructionsUnavailable onReady={element => onInstructionsUnavailable?.(instructionsTarget, element)} />
+    );
+  }
+  const state: SentRequestState = inbox.state.kind === 'ready' && !(checked?.listing === listing && checked.verified)
+    ? { kind: instructionsTarget && checked?.listing === listing ? 'unavailable' : 'checking' } : inbox.state;
   return <ListingRequests state={state} now={inbox.now} onOpen={inbox.open} listing={listing}
-    onGuideAction={action => inbox.isCurrent() && onGuideAction(listing, action)} />;
+    onGuideAction={action => inbox.isCurrent() && onGuideAction(listing, action)}
+    instructionsTarget={instructionsTarget} onInstructionsReady={(request, button) => {
+      if (inbox.isCurrent() && onGuideAction(listing, 'resume')) onInstructionsReady?.(request, button);
+    }} onInstructionsUnavailable={onInstructionsUnavailable} />;
 }
 
 export function CatalogInspectorPlaceholder() {
