@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Security.Claims;
 using System.Text.Json;
 using Korat.Cloud.Security.Audit;
 using Korat.Cloud.Web.Auth;
@@ -54,9 +55,9 @@ public sealed class OrganizationSharingWebTests
     private static IDbContextFactory<KoratDbContext> Factory(WebApplication app) =>
         app.Services.GetRequiredService<IDbContextFactory<KoratDbContext>>();
 
-    private static async Task<HttpClient> Login(WebApplication app, string subject)
+    private static async Task<HttpClient> Login(WebApplication app, string subject, params Claim[] profileClaims)
     {
-        var client = await OrganizationSsoHost.SignInAsync(app, subject);
+        var client = await OrganizationSsoHost.SignInAsync(app, subject, null, profileClaims);
         using var response = await client.GetAsync("/test/csrf");
         response.EnsureSuccessStatusCode();
         var cookies = client.DefaultRequestHeaders.GetValues("Cookie").Single();
@@ -208,6 +209,32 @@ public sealed class OrganizationSharingWebTests
         Assert.Null(EfOrganizationSharing.DisplayLabel("  MEMBER-1", " member-1 "));
         Assert.Equal("Anna M.", EfOrganizationSharing.DisplayLabel("  Anna M.  ", " member-1 "));
     }
+
+    [Theory]
+    [InlineData("Anna Moreno")]
+    [InlineData(null)]
+    public Task AcceptedRecipientNameComesFromStandardIdToken(string? name) => WithFreshDatabaseAsync(async connection =>
+    {
+        await using var app = await Host(connection);
+        using var owner = await Login(app, "marina", new Claim("name", "Marina Costa"));
+        using var guest = name == null ? await Login(app, "anna") : await Login(app, "anna", new Claim("name", name));
+        var manager = await Overview(owner);
+        var colleague = await Overview(guest);
+        var title = Assert.Single(colleague.OwnedSpaces).Name;
+        if (name == null) Assert.DoesNotContain("anna", title, StringComparison.OrdinalIgnoreCase);
+        else Assert.Contains(name, title);
+
+        var space = await Enable(owner, manager);
+        Assert.Equal(NoContent, await Send(owner, Spaces(space.SpaceId) + "/invite", Target(manager.AccountId, space, colleague.AccountId)));
+        var pending = Assert.Single((await Overview(guest)).Received);
+        Assert.Null(Assert.Single((await Overview(owner)).Sent).RecipientName);
+
+        Assert.Equal(NoContent, await Send(guest, Invite(pending.Id) + "/accept", Command(colleague.AccountId)));
+        var accepted = Assert.Single((await Overview(owner)).Sent);
+        Assert.Equal("accepted", accepted.Status);
+        Assert.Equal(colleague.AccountId, accepted.RecipientId);
+        Assert.Equal(name, accepted.RecipientName);
+    });
 
     [Fact]
     public Task SentNamesFollowTheAcceptedInvitationAndItsExactRecipientLogin() => WithFreshDatabaseAsync(async connection =>

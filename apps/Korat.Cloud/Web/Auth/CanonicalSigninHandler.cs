@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using Korat.Cloud.Web.Auth.Options;
@@ -17,7 +18,12 @@ public sealed record CanonicalSigninRequest(
     string? Email,
     bool EmailVerified,
     string? DisplayName,
-    string ReturnUrl);
+    string ReturnUrl)
+{
+    // Some OIDC handlers preserve the standard name claim without mapping it to ClaimTypes.Name.
+    public string? OidcName { get; init; }
+    public bool HasConflictingDisplayName { get; init; }
+}
 
 public sealed class CanonicalSigninHandler(
     KoratDbContext db,
@@ -255,7 +261,7 @@ public sealed class CanonicalSigninHandler(
     {
         try
         {
-            var displayName = req.DisplayName ?? email;
+            var displayName = NewAccountDisplayName(req, email);
             var (user, _) = await userProvisioning.CreateUserWithDefaultSpaceAsync(email, displayName, ct, isAdmin: true);
 
             db.ExternalLogins.Add(new ExternalLogin
@@ -288,7 +294,7 @@ public sealed class CanonicalSigninHandler(
         // The invite gate that used to stand here was removed with the closed beta.
         // NOTE: the gate was also the only ceiling on account creation. Rate limits on
         // POST /signin/magic-link are now the sole barrier against signup floods.
-        var displayName = req.DisplayName ?? email;
+        var displayName = NewAccountDisplayName(req, email);
         var (user, _) = await userProvisioning.CreateUserWithDefaultSpaceAsync(email, displayName, ct);
 
         db.ExternalLogins.Add(new ExternalLogin
@@ -304,5 +310,31 @@ public sealed class CanonicalSigninHandler(
         await db.SaveChangesAsync(ct);
         logger.LogInformation("New user {UserId} created via {Provider}", user.Id, req.Provider);
         return user;
+    }
+
+    private static string? NewAccountDisplayName(CanonicalSigninRequest req, string email)
+    {
+        if (req.Provider != LoginProvider.KoratSso)
+            return req.DisplayName ?? email;
+
+        // The profile name also seeds a Space title and is used as a directory label.
+        // Apply the existing directory label bounds and never fall back to an email or subject.
+        var mappedName = req.HasConflictingDisplayName ? null : req.DisplayName;
+        return SafeSsoName(mappedName, req.ProviderUserId, email)
+            ?? SafeSsoName(req.OidcName, req.ProviderUserId, email);
+    }
+
+    private static string? SafeSsoName(string? name, string subject, string email)
+    {
+        // Check the original value so trimming cannot silently strip control characters.
+        if (name is null || name.EnumerateRunes().Any(rune => Rune.GetUnicodeCategory(rune) is
+                UnicodeCategory.Control or UnicodeCategory.Format or
+                UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator))
+            return null;
+
+        var label = EfOrganizationSharing.DisplayLabel(name, subject);
+        return label is not null && !string.Equals(label, email, StringComparison.OrdinalIgnoreCase)
+            && !Uri.IsWellFormedUriString(label, UriKind.Absolute)
+            && !label.StartsWith("www.", StringComparison.OrdinalIgnoreCase) ? label : null;
     }
 }
