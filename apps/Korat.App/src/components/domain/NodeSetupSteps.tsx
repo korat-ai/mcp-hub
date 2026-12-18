@@ -2,6 +2,9 @@ import { useState } from 'react';
 import { useMessages } from '@/i18n';
 import { onboardingMessages } from '@/i18n/onboarding';
 import { HubCliDownloads } from '@/components/domain/HubCliDownloads';
+import { HubSdkDownloads } from '@/components/domain/HubSdkDownloads';
+import { sdkDownloadMessages } from '@/i18n/sdkDownloads';
+import { Button } from '@/components/ui/button';
 import { CommandLine, Step } from '@/components/domain/McpServerSetupSteps';
 import { cn } from '@/lib/utils';
 
@@ -85,6 +88,25 @@ function HostedInstallInstructions() {
 }
 
 export function NodeSetupSteps({ cloudOrigin }: { cloudOrigin: string }) {
+  const t = useMessages(sdkDownloadMessages);
+  const [method, setMethod] = useState<'cli' | 'sdk'>('cli');
+
+  return (
+    <div className="min-w-0 space-y-4">
+      <div role="group" aria-label={t.setupMethod} className="grid grid-cols-[auto_minmax(0,1fr)] items-stretch gap-2 sm:flex sm:flex-wrap">
+        <Button type="button" aria-pressed={method === 'cli'} variant={method === 'cli' ? 'default' : 'outline'} className="h-auto min-h-8" onClick={() => setMethod('cli')}>
+          {t.cli}
+        </Button>
+        <Button type="button" aria-pressed={method === 'sdk'} variant={method === 'sdk' ? 'default' : 'outline'} className="max-w-full h-auto min-h-8 whitespace-normal" onClick={() => setMethod('sdk')}>
+          {t.sdk}
+        </Button>
+      </div>
+      {method === 'cli' ? <CliSetupSteps cloudOrigin={cloudOrigin} /> : <HubSdkDownloads />}
+    </div>
+  );
+}
+
+function CliSetupSteps({ cloudOrigin }: { cloudOrigin: string }) {
   const t = useMessages(onboardingMessages);
   const origin = cloudOrigin.replace(/\/+$/, '');
   const hosted = origin === DEFAULT_CLOUD || origin === HOSTED_DEV_CLOUD;

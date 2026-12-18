@@ -75,7 +75,8 @@ function readCatalogMetadata(manifest: Uint8Array<ArrayBuffer>) {
 
 // The Hub supplies signed bytes on fixed routes. Reject redirects before making any request
 // to a different location, and limit buffering before consuming an arbitrary response body.
-async function fetchBytes(path: string, limit: number, signal: AbortSignal) {
+export async function fetchDownloadBytes(path: string, limit: number, signal: AbortSignal) {
+  signal.throwIfAborted();
   const response = await fetch(path, {
     mode: 'same-origin',
     redirect: 'error',
@@ -83,8 +84,9 @@ async function fetchBytes(path: string, limit: number, signal: AbortSignal) {
     credentials: 'omit',
     signal,
   });
+  signal.throwIfAborted();
   if (response.status !== 200 || response.redirected || !response.body) {
-    throw new Error('CLI download unavailable');
+    throw new Error('Download unavailable');
   }
 
   const reader = response.body.getReader();
@@ -93,10 +95,11 @@ async function fetchBytes(path: string, limit: number, signal: AbortSignal) {
   try {
     for (;;) {
       const chunk = await reader.read();
+      signal.throwIfAborted();
       if (chunk.done) return bytes.subarray(0, size);
       if (chunk.value.length > limit - size) {
         await reader.cancel();
-        throw new Error('CLI download exceeded its declared size');
+        throw new Error('Download exceeded its declared size');
       }
       bytes.set(chunk.value, size);
       size += chunk.value.length;
@@ -107,9 +110,9 @@ async function fetchBytes(path: string, limit: number, signal: AbortSignal) {
 }
 
 export async function fetchCliCatalog(signal: AbortSignal): Promise<CliCatalog> {
-  const manifest = await fetchBytes(`${DOWNLOADS_PATH}/manifest.json`, 64 * 1024, signal);
+  const manifest = await fetchDownloadBytes(`${DOWNLOADS_PATH}/manifest.json`, 64 * 1024, signal);
   const metadata = readCatalogMetadata(manifest);
-  const signature = await fetchBytes(`${DOWNLOADS_PATH}/manifest.sig`, 512, signal);
+  const signature = await fetchDownloadBytes(`${DOWNLOADS_PATH}/manifest.sig`, 512, signal);
   if (signature.length < 256 || metadata.expiresAt <= Date.now()) return invalidCatalog();
   return { ...metadata, manifest, signature };
 }
@@ -124,7 +127,7 @@ export function getArtifactName(artifact: CliArtifact) {
 
 export async function fetchCliArchive(artifact: CliArtifact, signal: AbortSignal) {
   const path = `${DOWNLOADS_PATH}/artifacts/${artifact.version}/${artifact.platform}`;
-  const bytes = await fetchBytes(path, artifact.size, signal);
+  const bytes = await fetchDownloadBytes(path, artifact.size, signal);
   const digest = await crypto.subtle.digest('SHA-256', bytes);
   const sha256 = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
   if (bytes.length !== artifact.size || sha256 !== artifact.sha256) {
@@ -133,7 +136,7 @@ export async function fetchCliArchive(artifact: CliArtifact, signal: AbortSignal
   return bytes;
 }
 
-export function saveCliDownload(bytes: Uint8Array<ArrayBuffer>, fileName: string) {
+export function saveDownload(bytes: Uint8Array<ArrayBuffer>, fileName: string) {
   const url = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
   const link = document.createElement('a');
   link.href = url;
