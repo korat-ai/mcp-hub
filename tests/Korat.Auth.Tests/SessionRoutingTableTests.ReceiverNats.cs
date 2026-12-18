@@ -238,7 +238,7 @@ public partial class SessionRoutingTableTests
             ValueTask.FromCanceled<bool>(token);
     }
 
-    private sealed class ReceiverNatsSubscription
+    internal sealed class ReceiverNatsSubscription
     {
         internal readonly Channel<NatsMsg<byte[]>> Messages = Channel.CreateUnbounded<NatsMsg<byte[]>>();
         internal readonly TaskCompletionSource<CancellationToken> SetupStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -251,6 +251,16 @@ public partial class SessionRoutingTableTests
 
         internal void Push(GatewayToNodeMessage message) =>
             Assert.True(Messages.Writer.TryWrite(new NatsMsg<byte[]> { Data = message.ToByteArray() }));
+
+        internal void PushTransfer(GatewayToNodeMessage message, Guid attempt)
+        {
+            // The production wire order is marker, version, network-order attempt ID, frame.
+            var bytes = new byte[18 + message.CalculateSize()];
+            bytes[1] = 1;
+            Assert.True(attempt.TryWriteBytes(bytes.AsSpan(2, 16), bigEndian: true, out _));
+            message.WriteTo(bytes.AsSpan(18));
+            Assert.True(Messages.Writer.TryWrite(new NatsMsg<byte[]> { Data = bytes }));
+        }
 
         internal NatsRelayBackplane CreateBackplane()
         {

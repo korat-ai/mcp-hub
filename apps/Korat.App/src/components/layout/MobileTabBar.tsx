@@ -11,6 +11,7 @@ import { Link, useRouterState } from '@tanstack/react-router';
 import { cn } from '@/lib/utils';
 import { useSpace } from '@/hooks/useSpace';
 import { Badge } from '@/components/ui/badge';
+import { accessNavigationCurrent } from './navigationCurrent';
 
 const TAB_ITEMS = [
   { to: '/',         label: 'overview', icon: LayoutGrid },
@@ -49,19 +50,21 @@ export function MobileTabBar() {
     >
       <div className="flex items-stretch h-16 pb-[env(safe-area-inset-bottom)]">
         {TAB_ITEMS.map(({ to, label, icon: Icon }) => {
-          const isActive =
-            to === '/'
-              ? pathname === '/'
-              : pathname.startsWith(to);
+          const current = to === '/grants'
+            ? accessNavigationCurrent(pathname)
+            : pathname === to || (to !== '/' && pathname.startsWith(`${to}/`))
+              ? 'page'
+              : undefined;
           return (
             <Link
               key={to}
               to={to}
               className={cn(
                 'relative flex min-w-0 flex-1 flex-col items-center justify-center gap-0.5 text-[9px] min-[380px]:text-[10px] font-medium transition-colors no-underline hover:no-underline',
-                isActive ? 'text-primary' : 'text-muted-foreground hover:text-foreground',
+                current ? 'text-primary' : 'text-muted-foreground hover:text-foreground',
               )}
-              aria-current={isActive ? 'page' : undefined}
+              aria-current={current}
+              activeOptions={to === '/grants' ? { exact: true } : undefined}
             >
               <span className="relative">
                 <Icon className="size-5" aria-hidden="true" />

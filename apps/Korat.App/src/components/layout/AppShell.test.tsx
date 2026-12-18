@@ -8,6 +8,7 @@ import { ApiError, api } from '@/lib/api';
 import { queryKeys } from '@/lib/queryKeys';
 import type { MeDto, SpaceDto } from '@/types/api';
 import { AppShell } from './AppShell';
+import { AccessSection } from '@/components/domain/AccessNav';
 
 const me: MeDto = {
   userId: 'account-1',
@@ -24,7 +25,7 @@ const space: SpaceDto = {
   pendingAccessRequests: [],
 };
 
-function renderShell() {
+function renderShell(initialPath = '/') {
   const rootRoute = createRootRoute({
     component: () => <AppShell><Outlet /></AppShell>,
   });
@@ -33,9 +34,18 @@ function renderShell() {
     path: '/',
     component: () => <p>Console content</p>,
   });
+  const navigationRoutes = [
+    '/grants', '/connected-apps', '/catalog', '/grants-old', '/connected-apps-old', '/catalog-old',
+  ].map(path => createRoute({
+    getParentRoute: () => rootRoute,
+    path,
+    component: () => path === '/grants' || path === '/connected-apps'
+      ? <AccessSection><p>Route: {path}</p></AccessSection>
+      : <p>Route: {path}</p>,
+  }));
   const router = createRouter({
-    routeTree: rootRoute.addChildren([home]),
-    history: createMemoryHistory({ initialEntries: ['/'] }),
+    routeTree: rootRoute.addChildren([home, ...navigationRoutes]),
+    history: createMemoryHistory({ initialEntries: [initialPath] }),
   });
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
@@ -45,7 +55,7 @@ function renderShell() {
       <RouterProvider router={router} />
     </QueryClientProvider>,
   );
-  return { queryClient, user: userEvent.setup() };
+  return { queryClient, router, user: userEvent.setup() };
 }
 
 function deferred<T>() {
@@ -56,6 +66,30 @@ function deferred<T>() {
 
 function sidebar() {
   return within(screen.getByRole('complementary'));
+}
+
+function expectAccessCurrent(current: 'page' | 'location') {
+  const desktop = sidebar().getByRole('navigation');
+  const mobile = screen.getByRole('navigation', { name: 'Mobile navigation' });
+  const desktopAccess = within(desktop).getByRole('link', { name: 'Access' });
+  const mobileAccess = within(mobile).getByRole('link', { name: 'Access' });
+  for (const [nav, access] of [[desktop, desktopAccess], [mobile, mobileAccess]]) {
+    expect(access).toHaveAttribute('href', '/grants');
+    expect(access).toHaveAttribute('aria-current', current);
+    expect(Array.from(nav.querySelectorAll('[aria-current]'))).toEqual([access]);
+  }
+  expect(desktopAccess).toHaveClass('bg-muted', 'text-foreground', 'before:bg-primary');
+  expect(desktopAccess.className.split(/\s+/).filter(name => name === 'bg-muted')).toHaveLength(1);
+  expect(mobileAccess).toHaveClass('text-primary');
+  expect(mobileAccess).not.toHaveClass('text-muted-foreground');
+  expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Access');
+
+  const tabs = screen.getByRole('navigation', { name: 'Access' });
+  const links = Array.from(tabs.querySelectorAll('a'));
+  const tab = links.find(link => link.getAttribute('href') === (current === 'location' ? '/connected-apps' : '/grants'));
+  expect(tab).toHaveAttribute('aria-current', 'page');
+  expect(tab).toHaveClass('border-primary', 'text-foreground');
+  expect(Array.from(tabs.querySelectorAll('[aria-current]'))).toEqual([tab]);
 }
 
 describe('Space title in the app shell', () => {
@@ -153,5 +187,56 @@ describe('Space title in the app shell', () => {
     await waitFor(() => expect(queryClient.getQueryState(queryKeys.space.all)?.status).toBe('success'));
     expect(sidebar().queryByText(space.displayName)).not.toBeInTheDocument();
     expect(sidebar().queryByText('Space')).not.toBeInTheDocument();
+  });
+
+  it.each(['desktop', 'mobile'])('keeps Access current across tabs and returns to grants via %s navigation', async (navigation) => {
+    const { router, user } = renderShell('/grants');
+    await screen.findByText('Route: /grants');
+    expectAccessCurrent('page');
+
+    await act(async () => router.navigate({ to: '/connected-apps' }));
+    await screen.findByText('Route: /connected-apps');
+    expectAccessCurrent('location');
+
+    const nav = navigation === 'desktop'
+      ? sidebar().getByRole('navigation')
+      : screen.getByRole('navigation', { name: 'Mobile navigation' });
+    await user.click(within(nav).getByRole('link', { name: 'Access' }));
+    await screen.findByText('Route: /grants');
+    expectAccessCurrent('page');
+
+    await user.click(within(nav).getByRole('link', { name: 'Catalog' }));
+    await screen.findByText('Route: /catalog');
+    for (const bar of [sidebar().getByRole('navigation'), screen.getByRole('navigation', { name: 'Mobile navigation' })]) {
+      expect(within(bar).getByRole('link', { name: 'Access' })).not.toHaveAttribute('aria-current');
+      expect(Array.from(bar.querySelectorAll('[aria-current]'))).toEqual([within(bar).getByRole('link', { name: 'Catalog' })]);
+    }
+  });
+
+  it.each([
+    ['/connected-apps', 'location'],
+    ['/connected-apps/', 'location'],
+    ['/connected-apps?filter=active#details', 'location'],
+    ['/CONNECTED-APPS', 'location'],
+    ['/Connected-Apps/?filter=active#details', 'location'],
+    ['/grants/', 'page'],
+    ['/grants?filter=active#details', 'page'],
+    ['/Grants', 'page'],
+    ['/GRANTS/?filter=active#details', 'page'],
+  ] as const)('marks Access on direct navigation to %s', async (path, current) => {
+    const { router } = renderShell(path);
+    await screen.findByText(`Route: ${current === 'location' ? '/connected-apps' : '/grants'}`);
+    expect(router.state.location.pathname.replace(/\/$/, '')).toBe(path.split(/[?#]/)[0].replace(/\/$/, ''));
+    expectAccessCurrent(current);
+  });
+
+  it.each(['/grants-old', '/connected-apps-old', '/catalog-old', '/GRANTS-OLD', '/CONNECTED-APPS-OLD'])('does not mark any navigation item for unrelated path %s', async (path) => {
+    renderShell(path);
+    await screen.findByText(`Route: ${path.toLowerCase()}`);
+    for (const bar of [sidebar().getByRole('navigation'), screen.getByRole('navigation', { name: 'Mobile navigation' })]) {
+      expect(bar.querySelector('[aria-current]')).toBeNull();
+    }
+    expect(sidebar().getByRole('link', { name: 'Access' })).not.toHaveClass('bg-muted');
+    expect(within(screen.getByRole('navigation', { name: 'Mobile navigation' })).getByRole('link', { name: 'Access' })).not.toHaveClass('text-primary');
   });
 });

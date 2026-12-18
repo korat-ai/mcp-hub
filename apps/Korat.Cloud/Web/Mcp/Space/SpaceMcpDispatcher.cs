@@ -271,18 +271,20 @@ public sealed class SpaceMcpDispatcher(
         }
     }
 
-    private static async Task ConfirmMemberResponseAsync(MemberResponseAdmission admission)
+    private static async Task<bool> ConfirmMemberResponseAsync(MemberResponseAdmission admission)
     {
         try
         {
             // The HTTP write has finished. Give confirmation its own bounded wait, even
             // when the request was cancelled during the write or storage ignores cancellation.
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-            await admission.ConfirmAsync(deadline.Token).WaitAsync(deadline.Token);
+            var confirmed = await admission.ConfirmAsync(deadline.Token).WaitAsync(deadline.Token);
+            return confirmed && !deadline.IsCancellationRequested;
         }
         catch (Exception)
         {
             // Leave the HTTP outcome and session as they are. The receipt may remain unconfirmed.
+            return false;
         }
     }
 
@@ -369,34 +371,64 @@ public sealed class SpaceMcpDispatcher(
             return;
         }
 
-        var admission = result is not null && principal.Member is not null
-            ? await AdmitMemberResponseAsync(existingGrain, principal, sessionHeader, ct)
-            : null;
-        var maySend = result is null
-            ? await MemberSessionIsCurrentAsync(existingGrain, principal, ct)
-            : principal.Member is null || admission is not null;
-        if (!maySend)
-        {
-            ctx.Response.StatusCode = StatusCodes.Status404NotFound;
-            if (trackCall) telemetry.Record(principal, SpaceMcpToolCallReason.GrantUnavailable, started);
-            return;
-        }
-
         if (result is null)
         {
+            if (!await MemberSessionIsCurrentAsync(existingGrain, principal, ct))
+            {
+                ctx.Response.StatusCode = StatusCodes.Status404NotFound;
+                if (trackCall) telemetry.Record(principal, SpaceMcpToolCallReason.GrantUnavailable, started);
+                return;
+            }
+
             // Notification or a stray response (id absent) — 202 Accepted, no body, per the
             // Streamable-HTTP transport spec.
             ctx.Response.StatusCode = StatusCodes.Status202Accepted;
             return;
         }
 
-        ctx.Response.StatusCode = StatusCodes.Status200OK;
-        ctx.Response.ContentType = "application/json";
-        await ctx.Response.WriteAsync(result, ct);
+        var admission = principal.Member is not null
+            ? await AdmitMemberResponseAsync(existingGrain, principal, sessionHeader, ct)
+            : null;
+        await WriteBufferedResponseAsync(ctx.Response, principal, result, admission, observedCall, started, telemetry, ct);
+    }
+
+    internal static async Task WriteBufferedResponseAsync(HttpResponse response, SpaceMcpPrincipal principal,
+        string result, MemberResponseAdmission? admission, SpaceMcpToolCallResult? observedCall, long started,
+        SpaceMcpTelemetry telemetry, CancellationToken ct)
+    {
+        var memberCall = principal.Member is not null ? observedCall : null;
+        if (principal.Member is not null && admission is null)
+        {
+            response.StatusCode = StatusCodes.Status404NotFound;
+            if (memberCall is not null)
+            {
+                telemetry.Record(principal, SpaceMcpToolCallReason.GrantUnavailable, started);
+                telemetry.RecordMemberResponse(MemberToolResponseOutcome.Withheld, memberCall.Reason);
+            }
+            return;
+        }
+
+        response.StatusCode = StatusCodes.Status200OK;
+        response.ContentType = "application/json";
+        try
+        {
+            await response.WriteAsync(result, ct);
+        }
+        catch (Exception)
+        {
+            if (memberCall is not null)
+                telemetry.RecordMemberResponse(MemberToolResponseOutcome.WriteInterrupted, memberCall.Reason);
+            throw;
+        }
         if (observedCall is { } delivered)
             telemetry.Record(principal, delivered.Reason, started, delivered.ServerId, delivered.ToolId);
         if (admission is not null)
-            await ConfirmMemberResponseAsync(admission);
+        {
+            var confirmed = await ConfirmMemberResponseAsync(admission);
+            if (memberCall is not null)
+                telemetry.RecordMemberResponse(confirmed ? MemberToolResponseOutcome.WriteReturnedConfirmed
+                    : MemberToolResponseOutcome.WriteReturnedConfirmationUnknown, memberCall.Reason);
+        }
     }
 
     public async Task HandleGetAsync(HttpContext ctx, string? spaceSeg, CancellationToken ct)

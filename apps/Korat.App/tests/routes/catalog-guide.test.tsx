@@ -1,4 +1,4 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { focusManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRouter, RouterProvider } from '@tanstack/react-router';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -89,7 +89,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  act(() => setLanguage('auto'));
+  act(() => { setLanguage('auto'); focusManager.setFocused(undefined); });
   server.events.removeAllListeners('request:start');
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -520,6 +520,364 @@ describe('Returning to the registered app after approval', () => {
     const nextHints = await selectListing(user);
     expect(await nextHints.findByRole('button', { name: t.requestGuideTitle })).toHaveAttribute('aria-expanded', 'false');
     expect(nextHints.queryByRole('button', { name: t.resumeGuideTitle })).toBeNull();
+  });
+});
+
+describe('Recovery and reminder navigation', () => {
+  it.each([
+    { rows: [], title: t.requestGuideTitle },
+    { rows: [request('approved')], title: t.resumeGuideTitle },
+    { rows: [request('withdrawn')], title: t.newRequestGuideTitle },
+  ])('opens and copies the current guide after an exact listing retry ($title)', async ({ rows, title }) => {
+    let reads = 0;
+    let catalogReads = 0;
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    server.use(
+      http.get('/api/catalog', () => { catalogReads++; return HttpResponse.json(catalog); }),
+      http.get(listingPath, async () => {
+        if (++reads === 1) return new HttpResponse(null, { status: 503 });
+        await pending;
+        return HttpResponse.json(listing);
+      }),
+      http.get(requestsPath, () => inbox(rows)),
+    );
+    const { user } = renderCatalog();
+    const shared = within(await screen.findByRole('region', { name: t.shared }));
+    await user.click(shared.getByRole('button', { name: /Runbooks/ }));
+    await user.click(await screen.findByRole('button', { name: t.listingRetry }));
+    try {
+      await waitFor(() => expect(reads).toBe(2));
+      expect(screen.queryByRole('region', { name: t.results })).toBeNull();
+      const inspector = within(screen.getByRole('region', { name: t.details }));
+      expect(inspector.queryByRole('button', { name: title })).toBeNull();
+      expect(inspector.queryByText(endpoint)).toBeNull();
+    } finally {
+      release();
+    }
+    const inspector = within(screen.getByRole('region', { name: t.details }));
+    const guide = await inspector.findByRole('button', { name: title });
+    const write = vi.spyOn(navigator.clipboard, 'writeText');
+    await user.click(guide);
+    expect(guide).toHaveAttribute('aria-expanded', 'true');
+    expect(inspector.getByText(endpoint)).toBeVisible();
+    await user.click(inspector.getByRole('button', { name: t.requestGuideCopyAddress }));
+    expect(write).toHaveBeenCalledExactlyOnceWith(endpoint);
+    expect(screen.queryByRole('region', { name: t.results })).toBeNull();
+    expect(catalogReads).toBe(1);
+    const hint = window.sessionStorage.getItem('korat:catalog-return');
+    if (title === t.resumeGuideTitle) expect(hint).toBeNull();
+    else expect(JSON.parse(hint!)).toEqual({ accountId: employee, publicationId, revision, expiresAt: expect.any(Number) });
+  });
+
+  it.each([503, 401, 403, 404])('handles exact retry after a failed catalog refresh (%s)', async status => {
+    let catalogReads = 0;
+    let listingReads = 0;
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    server.use(
+      http.get('/api/catalog', async () => {
+        if (++catalogReads === 1) return HttpResponse.json(catalog);
+        await pending;
+        return new HttpResponse(null, { status });
+      }),
+      http.get(listingPath, () => ++listingReads === 1
+        ? new HttpResponse(null, { status: 503 }) : HttpResponse.json(listing)),
+    );
+    const { user } = renderCatalog();
+    const shared = within(await screen.findByRole('region', { name: t.shared }));
+    await user.click(shared.getByRole('button', { name: /Runbooks/ }));
+    const back = await screen.findByRole('button', { name: t.backToRefreshedResults });
+    try {
+      await user.click(back);
+      await waitFor(() => expect(catalogReads).toBe(2));
+      expect(await screen.findByText(t.refreshing)).toBeVisible();
+      expect(screen.queryByRole('region', { name: t.results })).toBeNull();
+      expect(screen.queryByText(endpoint)).toBeNull();
+      expect(listingReads).toBe(1);
+    } finally {
+      release();
+    }
+    if (status !== 503) {
+      if (status === 404) expect(await screen.findByText(t.listingUnavailable)).toBeVisible();
+      else expect(await screen.findByRole('link', { name: t.continueSso })).toBeVisible();
+      expect(screen.queryByRole('button', { name: t.listingRetry })).toBeNull();
+      expect(screen.queryByRole('button', { name: t.requestGuideTitle })).toBeNull();
+      expect(screen.queryByRole('region', { name: t.results })).toBeNull();
+      expect(window.sessionStorage.getItem('korat:catalog-return')).toBeNull();
+      return;
+    }
+    await user.click(await screen.findByRole('button', { name: t.listingRetry }));
+    const guide = await screen.findByRole('button', { name: t.requestGuideTitle });
+    await user.click(guide);
+    expect(guide).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByText(endpoint)).toBeVisible();
+    const write = vi.spyOn(navigator.clipboard, 'writeText');
+    await user.click(screen.getByRole('button', { name: t.requestGuideCopyAddress }));
+    expect(write).toHaveBeenCalledExactlyOnceWith(endpoint);
+    expect(JSON.parse(window.sessionStorage.getItem('korat:catalog-return')!))
+      .toEqual({ accountId: employee, publicationId, revision, expiresAt: expect.any(Number) });
+    expect(screen.queryByRole('region', { name: t.results })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Return to service' })).toBeNull();
+    expect(catalogReads).toBe(2);
+    expect(listingReads).toBe(2);
+
+    server.use(http.get('/api/catalog', () => { catalogReads++; return HttpResponse.json(catalog); }));
+    await user.click(screen.getByRole('button', { name: t.backToRefreshedResults }));
+    expect(await screen.findByRole('button', { name: 'Return to service' })).toBeVisible();
+    expect(screen.getByRole('region', { name: t.results })).toBeVisible();
+    expect(screen.queryByRole('button', { name: t.requestGuideTitle })).toBeNull();
+    expect(catalogReads).toBe(3);
+    expect(listingReads).toBe(2);
+  });
+
+  it.each(['desktop search', 'mobile back', 'mobile Escape', 'mobile slash', 'mobile back and type', 'mobile back and tap'] as const)(
+    'keeps keyboard navigation usable during delayed reminder account verification (%s)', async action => {
+      const second = { ...summary, id: revision, name: 'Disaster playbook' };
+      server.use(http.get('/api/catalog', () => HttpResponse.json({
+        ...catalog, shared: { status: 'ready', services: [summary, second] },
+      })));
+      const mobile = action !== 'desktop search';
+      const typing = action === 'desktop search' || action === 'mobile slash' || action === 'mobile back and type';
+      const { user } = renderCatalog(mobile);
+      const hints = await selectListing(user);
+      await user.click(await hints.findByRole('button', { name: t.requestGuideTitle }));
+      let release!: () => void;
+      let begin!: () => void;
+      const pending = new Promise<void>(resolve => { release = resolve; });
+      const started = new Promise<void>(resolve => { begin = resolve; });
+      server.use(http.get('/api/auth/me', async () => {
+        begin();
+        await pending;
+        return HttpResponse.json({
+          userId: employee, displayName: 'Synthetic Employee', primaryEmail: 'employee@example.test',
+          providers: [], pendingEmailChange: null,
+        });
+      }));
+      const search = screen.getByRole('searchbox', { name: t.search });
+      try {
+        if (action === 'desktop search') await user.type(search, 'D');
+        else if (action.startsWith('mobile back')) await user.click(screen.getByRole('button', { name: t.backToResults }));
+        else await user.keyboard(action === 'mobile Escape' ? '{Escape}' : '/');
+        await started;
+        expect(await screen.findByText(t.refreshing)).toBeVisible();
+        expect(screen.queryByRole('button', { name: /Runbooks/ })).toBeNull();
+        expect(screen.queryByRole('button', { name: /Disaster playbook/ })).toBeNull();
+        expect(screen.queryByText(endpoint)).toBeNull();
+        if (typing) {
+          expect(screen.getByRole('searchbox', { name: t.search })).toBe(search);
+          await waitFor(() => expect(search).toHaveFocus());
+          await user.keyboard(action === 'desktop search' ? 'isaster' : 'Disaster');
+          expect(search).toHaveValue('Disaster');
+        } else if (action === 'mobile back and tap') {
+          await waitFor(() => expect(search).toHaveFocus());
+          await user.click(search);
+          expect(search).toHaveValue('');
+        }
+      } finally {
+        release();
+      }
+      expect(await screen.findByRole('button', { name: 'Return to service' })).toBeVisible();
+      expect(await screen.findByRole('button', { name: /Disaster playbook/ })).toBeVisible();
+      if (typing) {
+        expect(search).toHaveFocus();
+        expect(search).toHaveValue('Disaster');
+        expect(screen.queryByRole('button', { name: /Runbooks/ })).toBeNull();
+      } else if (action === 'mobile back and tap') {
+        // Give the row-restoration effect time to run after the result commits.
+        await act(async () => { await new Promise<void>(resolve => window.requestAnimationFrame(() => resolve())); });
+        expect(search).toHaveFocus();
+        expect(search).toHaveValue('');
+      } else {
+        await waitFor(() => expect(screen.getByRole('button', { name: /Runbooks/ })).toHaveFocus());
+      }
+    },
+  );
+
+  it.each([
+    { target: 'account', failedCatalogRefresh: false },
+    { target: 'listing', failedCatalogRefresh: false },
+    { target: 'account', failedCatalogRefresh: true },
+    { target: 'listing', failedCatalogRefresh: true },
+  ] as const)('blocks recovered guide copying as soon as a fresh $target check starts (failed catalog refresh=$failedCatalogRefresh)', async ({ target, failedCatalogRefresh }) => {
+    let reads = 0;
+    let catalogReads = 0;
+    server.use(
+      http.get('/api/catalog', () => ++catalogReads === 1 || !failedCatalogRefresh
+        ? HttpResponse.json(catalog) : new HttpResponse(null, { status: 503 })),
+      http.get(listingPath, () => ++reads === 1
+        ? new HttpResponse(null, { status: 503 }) : HttpResponse.json(listing)),
+    );
+    const { user, query } = renderCatalog();
+    const shared = within(await screen.findByRole('region', { name: t.shared }));
+    await user.click(shared.getByRole('button', { name: /Runbooks/ }));
+    if (failedCatalogRefresh) {
+      await user.click(await screen.findByRole('button', { name: t.backToRefreshedResults }));
+      await waitFor(() => expect(catalogReads).toBe(2));
+    }
+    await user.click(await screen.findByRole('button', { name: t.listingRetry }));
+    const guide = await screen.findByRole('button', { name: t.requestGuideTitle });
+    await user.click(guide);
+    const copy = screen.getByRole('button', { name: t.requestGuideCopyAddress });
+    const write = vi.spyOn(navigator.clipboard, 'writeText');
+    const prefix = target === 'account' ? queryKeys.auth.me() : ['shared-service-listing', employee];
+    const key = query.getQueryCache().findAll({ queryKey: prefix, type: 'active' })[0].queryKey;
+    let release!: () => void;
+    let begin!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const started = new Promise<void>(resolve => { begin = resolve; });
+    server.use(http.get(target === 'account' ? '/api/auth/me' : listingPath, async () => {
+      begin();
+      await pending;
+      return new HttpResponse(null, { status: 403 });
+    }));
+    let refresh!: Promise<void>;
+    try {
+      act(() => {
+        refresh = query.invalidateQueries({ queryKey: key, exact: true });
+        expect(query.getQueryState(key)?.fetchStatus).toBe('fetching');
+        copy.click();
+      });
+      await started;
+      expect(write).not.toHaveBeenCalled();
+      await waitFor(() => expect(screen.queryByRole('button', { name: t.requestGuideCopyAddress })).toBeNull());
+      expect(screen.queryByText(endpoint)).toBeNull();
+      expect(screen.queryByRole('region', { name: t.results })).toBeNull();
+    } finally {
+      release();
+      await act(async () => { await refresh; });
+    }
+  });
+});
+
+describe('Freshness across a recovered listing', () => {
+  async function openRecoveredGuide() {
+    let reads = 0;
+    server.use(http.get(listingPath, () => ++reads === 1
+      ? new HttpResponse(null, { status: 503 }) : HttpResponse.json(listing)));
+    const rendered = renderCatalog(true);
+    const shared = within(await screen.findByRole('region', { name: t.shared }));
+    await rendered.user.click(shared.getByRole('button', { name: /Runbooks/ }));
+    await rendered.user.click(await screen.findByRole('button', { name: t.listingRetry }));
+    await rendered.user.click(await screen.findByRole('button', { name: t.requestGuideTitle }));
+    expect(screen.getByText(endpoint)).toBeVisible();
+    return rendered;
+  }
+
+  it.each([
+    { catalogResponse: 403, listingResponse: 200 },
+    { catalogResponse: 404, listingResponse: 404 },
+    { catalogResponse: 'empty', listingResponse: 403 },
+    { catalogResponse: 'empty', listingResponse: 200 },
+  ] as const)('keeps focus revalidation on the exact listing during a delayed account check ($catalogResponse/$listingResponse)', async ({ catalogResponse, listingResponse }) => {
+    const { user, query } = await openRecoveredGuide();
+    let release!: () => void;
+    let begin!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const started = new Promise<void>(resolve => { begin = resolve; });
+    let catalogReads = 0;
+    let listingReads = 0;
+    server.use(
+      http.get('/api/auth/me', async () => {
+        begin();
+        await pending;
+        return HttpResponse.json({
+          userId: employee, displayName: 'Synthetic Employee', primaryEmail: 'employee@example.test',
+          providers: [], pendingEmailChange: null,
+        });
+      }),
+      http.get('/api/catalog', () => {
+        catalogReads++;
+        return catalogResponse === 'empty' ? HttpResponse.json({
+          ...catalog, shared: { status: 'ready', services: [] },
+        }) : new HttpResponse(null, { status: catalogResponse });
+      }),
+      http.get(listingPath, () => {
+        listingReads++;
+        return listingResponse === 200 ? HttpResponse.json(listing) : new HttpResponse(null, { status: listingResponse });
+      }),
+    );
+    try {
+      const queue = within(screen.getByRole('region', { name: requests.sent }));
+      await user.click(queue.getByRole('button', { name: requests.refresh }));
+      await started;
+      expect(await screen.findByText(t.refreshing)).toBeVisible();
+      act(() => window.dispatchEvent(new Event('focus')));
+      expect(screen.queryByRole('button', { name: t.requestGuideTitle })).toBeNull();
+      expect(screen.queryByText(endpoint)).toBeNull();
+      expect(screen.queryByRole('region', { name: t.results })).toBeNull();
+    } finally {
+      release();
+    }
+    await waitFor(() => expect(query.getQueryState(queryKeys.auth.me())?.fetchStatus).toBe('idle'));
+    await waitFor(() => expect(listingReads).toBeGreaterThan(0));
+    await waitFor(() => expect(query.isFetching()).toBe(0));
+    expect(catalogReads).toBe(0);
+    if (listingResponse === 200) {
+      const guide = await screen.findByRole('button', { name: t.requestGuideTitle });
+      expect(guide).toHaveAttribute('aria-expanded', 'false');
+      expect(screen.queryByText(endpoint)).toBeNull();
+      await user.click(guide);
+      expect(screen.getByText(endpoint)).toBeVisible();
+    } else {
+      if (listingResponse === 404) expect(await screen.findByText(t.listingUnavailable)).toBeVisible();
+      else expect(await screen.findByRole('link', { name: t.continueSso })).toBeVisible();
+      expect(screen.queryByRole('button', { name: t.requestGuideTitle })).toBeNull();
+      expect(screen.queryByText(endpoint)).toBeNull();
+      expect(window.sessionStorage.getItem('korat:catalog-return')).toBeNull();
+    }
+    expect(screen.queryByRole('region', { name: t.results })).toBeNull();
+
+    if (catalogResponse === 'empty' && listingResponse === 200) {
+      const before = listingReads;
+      await user.click(screen.getByRole('button', { name: t.backToRefreshedResults }));
+      expect(await screen.findByRole('region', { name: t.results })).toBeVisible();
+      expect(catalogReads).toBe(1);
+      expect(listingReads).toBe(before);
+      expect(screen.queryByRole('button', { name: /Runbooks/ })).toBeNull();
+      expect(screen.queryByRole('button', { name: t.requestGuideTitle })).toBeNull();
+      expect(screen.queryByText(endpoint)).toBeNull();
+      await waitFor(() => expect(window.sessionStorage.getItem('korat:catalog-return')).toBeNull());
+    }
+  });
+
+  it.each([
+    { focusSource: 'window', forbidden: true },
+    { focusSource: 'window', forbidden: false },
+    { focusSource: 'visibility', forbidden: true },
+    { focusSource: 'visibility', forbidden: false },
+  ] as const)('rechecks the inbox after identical immediate recovered listing on $focusSource (forbidden=$forbidden)', async ({ focusSource, forbidden }) => {
+    const { query } = await openRecoveredGuide();
+    const write = vi.spyOn(navigator.clipboard, 'writeText');
+    const copy = screen.getByRole('button', { name: t.requestGuideCopyAddress });
+    let catalogReads = 0;
+    let listingReads = 0;
+    let inboxReads = 0;
+    server.use(
+      http.get('/api/catalog', () => { catalogReads++; return HttpResponse.json(catalog); }),
+      http.get(listingPath, () => { listingReads++; return HttpResponse.json(listing); }),
+      http.get(requestsPath, () => {
+        inboxReads++;
+        return forbidden ? new HttpResponse(null, { status: 403 }) : inbox([request('pending')]);
+      }),
+    );
+    act(() => {
+      if (focusSource === 'window') window.dispatchEvent(new Event('focus'));
+      else { focusManager.setFocused(false); focusManager.setFocused(true); }
+      // Old controls may still exist until React commits the new visit.
+      copy.click();
+    });
+    expect(write).not.toHaveBeenCalled();
+    await waitFor(() => expect(listingReads).toBeGreaterThan(0));
+    await waitFor(() => expect(query.isFetching()).toBe(0));
+    const inspector = within(screen.getByRole('region', { name: t.details }));
+    expect(await inspector.findByText(forbidden ? t.listingRequestsUnavailable : t.listingRequestPending)).toBeVisible();
+    expect(inboxReads).toBeGreaterThan(0);
+    expect(inspector.queryByRole('button', { name: t.requestGuideTitle })).toBeNull();
+    expect(inspector.queryByRole('button', { name: t.requestGuideCopyAddress })).toBeNull();
+    expect(inspector.queryByText(endpoint)).toBeNull();
+    expect(catalogReads).toBe(0);
+    expect(screen.queryByRole('region', { name: t.results })).toBeNull();
   });
 });
 

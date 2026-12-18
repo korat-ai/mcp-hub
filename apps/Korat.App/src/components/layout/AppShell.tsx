@@ -20,6 +20,7 @@ import { useRouterState } from '@tanstack/react-router';
 import { NavLink } from './NavLink';
 import { VersionInfo } from './VersionInfo';
 import { MobileTabBar } from './MobileTabBar';
+import { accessNavigationCurrent, normalizeAccessPath } from './navigationCurrent';
 import { useSpace } from '@/hooks/useSpace';
 import { useMe } from '@/account/hooks';
 import { Button } from '@/components/ui/button';
@@ -64,7 +65,8 @@ const TITLE_MAP: Readonly<Record<string, TitleKey>> = Object.fromEntries(
 
 function resolveTitle(pathname: string): TitleKey | undefined {
   if (pathname.startsWith('/approve')) return 'approve';
-  if (TITLE_MAP[pathname]) return TITLE_MAP[pathname];
+  const titlePath = normalizeAccessPath(pathname) ?? pathname;
+  if (TITLE_MAP[titlePath]) return TITLE_MAP[titlePath];
   // Detail routes (e.g. /inference/$pointId, /nodes/$name, /servers/$serverId)
   // are drilled into from a nav item but aren't themselves nav entries —
   // fall back to the parent nav item's label instead of the generic "Korat".
@@ -120,11 +122,18 @@ function SidebarNav() {
   const t = useMessages(shell);
   const { data: space } = useSpace();
   const pendingCount = space?.pendingAccessRequests?.length ?? 0;
+  const accessCurrent = useRouterState({ select: (state) => accessNavigationCurrent(state.location.pathname) });
   return (
     // Fix M5b: aria-label="Main" for landmark navigation
     <nav aria-label={t.main} className="flex flex-col gap-0.5 px-3 py-1">
       {NAV_ITEMS.map((item) => (
-        <NavLink key={item.to} {...item} label={t[item.label]} badge={item.to === '/' ? pendingCount : undefined} />
+        <NavLink
+          key={item.to}
+          {...item}
+          label={t[item.label]}
+          badge={item.to === '/' ? pendingCount : undefined}
+          current={item.to === '/grants' ? accessCurrent : undefined}
+        />
       ))}
     </nav>
   );

@@ -22,6 +22,7 @@ Supply any required collector credentials through deployment secrets using the e
 | --- | --- | --- |
 | `korat.space_mcp.tool.calls` | Counter of observed calls | `korat.outcome` |
 | `korat.space_mcp.tool.duration` | Histogram in seconds, from session gating to the server handling result | `korat.outcome` |
+| `korat.space_mcp.member.tool_responses` | Counter of [buffered employee responses](#buffered-employee-responses) | `korat.response`, `korat.dispatch.reason` |
 | `korat.mcp.tool_calls` | Legacy relay frame observation counter | None |
 
 The outcome labels are `succeeded`, `denied`, and `failed`. The legacy relay count has no outcome and may include the same logical call or a delivery retry. Queries on its former Space, server, or tool labels should use the Space-MCP traces for attribution.
@@ -32,7 +33,7 @@ The structured completion span has the following attributes.
 | --- | --- |
 | `korat.outcome`, `korat.reason` | Bounded classification shown below |
 | `korat.space.id` | Space from the authenticated request |
-| `korat.caller.user.id` | Authenticated OAuth user ID. The current Space-MCP route checks that this user owns the Space. |
+| `korat.caller.user.id` | Employee account for member requests, otherwise the Space owner |
 | `korat.caller.consumer.id` | Durable authorization identity derived from the OAuth client, user and Space |
 | `korat.application.id` | Validated OAuth registration ID or `unknown`. A registration can represent a shared client, and the ID does not establish the application product or instance. |
 | `korat.upstream.identity` | `unknown` until a trusted source can establish an effective upstream identity |
@@ -49,9 +50,56 @@ Unresolved tools include unknown names and names hidden by the caller's catalog.
 
 Keep completion spans and their identifiers in a restricted trace or log destination with customer-defined retention. The signal omits raw session IDs, credentials, arbitrary request IDs, raw tool names, arguments, results and exception text. Legacy relay spans remain a separate signal with Space ID, server ID and relay direction.
 
+## Buffered employee responses
+
+Use `korat.space_mcp.member.tool_responses` to investigate gaps between a
+tool result and the server writing its reply. The same collector and
+`ExportToolOutcomes` settings enable this counter. It covers member
+`tools/call` requests that produce a buffered response and reach the final
+delivery decision. It excludes owner requests, initialization, notifications,
+early refusals and dispatch failures that never produce a response body.
+
+| `korat.response` | What the server observed |
+| --- | --- |
+| `withheld` | Final admission was refused or uncertain. The server returned HTTP 404 without writing the tool reply. |
+| `write_interrupted` | The HTTP write threw or was cancelled. Some bytes may have left the server. |
+| `write_returned_confirmed` | The write returned and storage reported one matching receipt update within the confirmation wait. |
+| `write_returned_confirmation_unknown` | The write returned, but the server could not confirm that update. The row may already have been committed. |
+
+`korat.dispatch.reason` retains the tool classification from the table above.
+For example, `completed` with `withheld` means the tool finished and the reply
+was held back. A `backend_error` response can be written and confirmed. The
+two measurement tags allow up to 4 × 13 combinations per resource. They
+carry no user, session, application, service or tool identifiers. There is
+no additional span. Operators can group these observations across replicas
+without exposing completion spans.
+
+The existing tool counter and duration keep their previous meaning. A
+withheld reply counts as `denied` with reason `grant_unavailable`. An
+interrupted write contributes no completion. When a write returns, completion
+precedes the separate receipt wait. Do not add the two counters together.
+
+The server waits up to three seconds for confirmation. A retry only attempts
+to record the original receipt. If the first update committed but its reply
+was lost, the retry can match zero rows. That observation stays unknown even
+if recovery later finds a confirmed receipt. Check the original receipt
+before acting. No measurement proves device receipt or user action. Missing
+samples can also reflect a stopped process, an exporter failure or a disabled
+flag. Use durable records for individual investigations.
+
+For a Prometheus exporter translating dots to underscores and adding the
+counter suffix, the following query groups changes over ten minutes.
+Check the actual scrape names before installing a dashboard.
+
+```promql
+sum by (korat_response, korat_dispatch_reason) (
+  increase(korat_space_mcp_member_tool_responses_total[10m])
+)
+```
+
 ## Collector and log integration
 
-- **Prometheus.** Configure the collector's OTLP receiver and Prometheus exporter, then scrape the exporter's endpoint with Prometheus. Use the exported instrument names shown by your collector. The exporter can translate dots, counter suffixes, and units according to its naming configuration. Aggregate replicas by `korat_outcome` for the Space-MCP instruments. [Prometheus exporter configuration](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/main/exporter/prometheusexporter)
+- **Prometheus.** Configure the collector's OTLP receiver and Prometheus exporter, then scrape the exporter's endpoint with Prometheus. Use the exported instrument names shown by your collector. The exporter can translate dots, counter suffixes, and units according to its naming configuration. Aggregate replicas by `korat_outcome` for call counts and durations. [Prometheus exporter configuration](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/main/exporter/prometheusexporter)
 - **Grafana.** Query the Prometheus data source for dashboards or alerts and send the trace pipeline to Tempo with an OTLP exporter. Use Grafana Explore to inspect the completion span and, where available, follow trace-to-logs links. [Grafana telemetry pipelines](https://grafana.com/docs/grafana-cloud/send-data/alloy/collect/opentelemetry-to-lgtm-stack/), [Tempo trace-to-logs configuration](https://grafana.com/docs/grafana/latest/datasources/tempo/configure-tempo-data-source/configure-trace-to-logs/)
 - **Azure Monitor.** Forward the collector's metrics and traces using Azure Monitor's OTLP ingestion instructions for a configured Application Insights resource and managed workspace. Map the workspace and region in the collector, then query metrics in the Azure Monitor workspace and find individual spans in Application Insights. [Azure Monitor OTLP ingestion](https://learn.microsoft.com/azure/azure-monitor/containers/opentelemetry-protocol-ingestion)
 - **Log integration.** The completion record is an OTLP span. To centralize this record in a log store, configure collector-side span-to-log conversion with a filter for `korat.space_mcp.tool.call`, a field allowlist matching the table above, and the trace ID retained as a structured field. For Grafana Alloy, use its span logging connector and Loki trace correlation. Keep user, Space, app, server, tool and trace IDs out of log index labels. Application stdout and error tracking have their own configuration. [Grafana Alloy span logging](https://grafana.com/docs/tempo/latest/set-up-for-tracing/instrument-send/set-up-collector/grafana-alloy/automatic-logging/)

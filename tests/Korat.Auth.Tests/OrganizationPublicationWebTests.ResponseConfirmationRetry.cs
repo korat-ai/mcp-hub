@@ -1,6 +1,11 @@
 using System.Data.Common;
+using System.Diagnostics;
+using System.Text;
 using Korat.Cloud.Mcp.Space;
+using Korat.Cloud.Observability;
+using Korat.Cloud.Web.Mcp.Space;
 using Korat.Persistence;
+using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Npgsql;
@@ -29,11 +34,42 @@ public sealed partial class OrganizationPublicationWebTests
                 throw failure;
             });
 
-            await original.Receipt.ConfirmAsync(ct);
+            Assert.Equal(!afterUpdate, await original.Receipt.ConfirmAsync(ct));
 
             fault.AssertRetriedWithNewContext();
             Assert.Equal(afterUpdate ? new[] { 1, 0 } : new[] { 1 }, fault.UpdatedRows);
             await fixture.AssertAttemptsAsync(ct, (original.AttemptId, returnedAt), (other.AttemptId, null));
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task ResponseConfirmationRetryAfterWriteDoesNotRepeatTheBody(bool afterUpdate)
+    {
+        var fault = new ResponseConfirmationRetryFault(afterUpdate);
+        return WithResponseConfirmationFixtureAsync(fault, async (fixture, ct) =>
+        {
+            var original = await fixture.ReserveAsync(ct);
+            var returnedAt = fixture.AdvanceClock();
+            var failure = TransientReceiverFailure();
+            fault.Arm(fixture.Handle, original.AttemptId, (attempt, _) =>
+            {
+                if (attempt == 1) throw failure;
+            });
+
+            const string payload = """{"answer":"one response"}""";
+            using var body = new MemoryStream();
+            var response = new DefaultHttpContext().Response;
+            response.Body = body;
+            await SpaceMcpDispatcher.WriteBufferedResponseAsync(response, fixture.Principal, payload,
+                original.Receipt, null, Stopwatch.GetTimestamp(), new SpaceMcpTelemetry(enabled: false), ct);
+
+            Assert.Equal(StatusCodes.Status200OK, response.StatusCode);
+            Assert.Equal(payload, Encoding.UTF8.GetString(body.ToArray()));
+            fault.AssertRetriedWithNewContext();
+            Assert.Equal(afterUpdate ? new[] { 1, 0 } : new[] { 1 }, fault.UpdatedRows);
+            await fixture.AssertAttemptsAsync(ct, (original.AttemptId, returnedAt));
         });
     }
 
@@ -103,16 +139,59 @@ public sealed partial class OrganizationPublicationWebTests
             var original = await fixture.ReserveAsync(ct);
             var other = await fixture.ReserveAsync(ct);
             var returnedAt = fixture.AdvanceClock();
-            await original.Receipt.ConfirmAsync(ct);
+            Assert.True(await original.Receipt.ConfirmAsync(ct));
             await fixture.AssertAttemptsAsync(ct, (original.AttemptId, returnedAt), (other.AttemptId, null));
 
             fixture.AdvanceClock();
             fault.Arm(fixture.Handle, original.AttemptId);
-            await original.Receipt.ConfirmAsync(ct);
+            Assert.False(await original.Receipt.ConfirmAsync(ct));
 
             Assert.Single(fault.Attempts);
             Assert.Equal(0, Assert.Single(fault.UpdatedRows));
             await fixture.AssertAttemptsAsync(ct, (original.AttemptId, returnedAt), (other.AttemptId, null));
+        });
+    }
+
+    [Fact]
+    public Task ResponseConfirmationReturnsFalseWithoutUpdatingWhenClockMovesBack()
+    {
+        var fault = new ResponseConfirmationRetryFault();
+        return WithResponseConfirmationFixtureAsync(fault, async (fixture, ct) =>
+        {
+            var original = await fixture.ReserveAsync(ct);
+            var current = fixture.Clock.Now;
+            fixture.Clock.Now = current.AddSeconds(-1);
+            fault.Arm(fixture.Handle, original.AttemptId);
+
+            Assert.False(await original.Receipt.ConfirmAsync(ct));
+
+            Assert.Empty(fault.Attempts);
+            Assert.Empty(fault.UpdatedRows);
+            await fixture.AssertAttemptsAsync(ct, (original.AttemptId, null));
+
+            fixture.Clock.Now = current;
+            var returnedAt = fixture.AdvanceClock();
+            Assert.True(await original.Receipt.ConfirmAsync(ct));
+            Assert.Single(fault.Attempts);
+            Assert.Equal(1, Assert.Single(fault.UpdatedRows));
+            await fixture.AssertAttemptsAsync(ct, (original.AttemptId, returnedAt));
+        });
+    }
+
+    [Fact]
+    public Task ConcurrentResponseConfirmationsObserveOnlyOneSuccessfulUpdate()
+    {
+        var fault = new ResponseConfirmationRetryFault();
+        return WithResponseConfirmationFixtureAsync(fault, async (fixture, ct) =>
+        {
+            var original = await fixture.ReserveAsync(ct);
+            var returnedAt = fixture.AdvanceClock();
+
+            var results = await Task.WhenAll(original.Receipt.ConfirmAsync(ct), original.Receipt.ConfirmAsync(ct));
+
+            Assert.Single(results, result => result);
+            Assert.Single(results, result => !result);
+            await fixture.AssertAttemptsAsync(ct, (original.AttemptId, returnedAt));
         });
     }
 
@@ -136,16 +215,15 @@ public sealed partial class OrganizationPublicationWebTests
             var handle = MintIntentHandle();
             var receiver = await ReserveReceiverAsync(member.Opening, handle, ct);
             Assert.True(await receiver.StartAsync(ct));
-            var admit = member.Principal.AdmitResponse;
-            Assert.NotNull(admit);
+            Assert.NotNull(member.Principal.AdmitResponse);
 
             // The writer's context has no interceptor and sees only committed changes.
             await using var witness = Database(writer);
-            await run(new(witness, clock, handle, admit, member.Opening.Withdraw), ct);
+            await run(new(witness, clock, handle, member.Principal, member.Opening.Withdraw), ct);
         }, readerObserver: fault);
 
     private sealed record ResponseConfirmationFixture(KoratDbContext Witness, ReviewClock Clock, string Handle,
-        Func<string, CancellationToken, Task<MemberResponseAdmission?>> Admit, Func<Task> Withdraw)
+        SpaceMcpPrincipal Principal, Func<Task> Withdraw)
     {
         private IQueryable<MemberResponseWrite> Writes =>
             Witness.Set<MemberResponseWrite>().AsNoTracking().Where(w => w.Handle == Handle);
@@ -153,7 +231,7 @@ public sealed partial class OrganizationPublicationWebTests
         internal async Task<(MemberResponseAdmission Receipt, Guid AttemptId)> ReserveAsync(CancellationToken ct)
         {
             var existing = await Writes.Select(w => w.AttemptId).ToArrayAsync(ct);
-            var receipt = Assert.IsType<MemberResponseAdmission>(await Admit(Handle, ct));
+            var receipt = Assert.IsType<MemberResponseAdmission>(await Principal.AdmitResponse!(Handle, ct));
             var rows = await Writes.ToArrayAsync(ct);
             var reserved = Assert.Single(rows, w => !existing.Contains(w.AttemptId));
             Assert.Null(reserved.ConfirmedAt);
