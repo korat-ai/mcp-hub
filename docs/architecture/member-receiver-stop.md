@@ -62,7 +62,9 @@ or attest to cleanup. There is no timeout that promotes a start to a drain.
    Cleanup stops the local reader, waits for its loop, awaits client disposal
    and checks the remaining channel and subscription end state. Unexpected
    termination or an observed disposal failure prevents confirmation.
-   The ordinary subscription path retains best-effort cleanup.
+   [Buffered employee replies](member-transfer-history.md#two-replies-on-a-closing-connection)
+   need independent outcomes for the original receiver. The ordinary
+   subscription path retains best-effort cleanup.
 4. Successful cleanup invokes only that entry's callback with an independent
    three-second wait budget. The [original receiver](../../apps/Korat.Cloud/Mcp/Space/MemberReceiverReservation.cs)
    records its first drain with a conditional update. If the database provider
