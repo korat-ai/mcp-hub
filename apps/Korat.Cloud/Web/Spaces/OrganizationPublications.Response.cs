@@ -87,21 +87,32 @@ internal sealed partial class OrganizationPublications
     private static MemberResponseAdmission ReceiptFor(IDbContextFactory<KoratDbContext> databases,
         TimeProvider time, MemberResponseWrite write)
     {
-        return new(ct => MemberReceiptConfirmation.RecordAsync(time, RecordReturnAsync, ct));
+        return new(ConfirmAsync);
 
-        async Task RecordReturnAsync(DateTimeOffset returnedAt, CancellationToken ct)
+        async Task<bool> ConfirmAsync(CancellationToken ct)
         {
-            if (returnedAt < write.ReservedAt) return;
+            var confirmed = false;
+            await MemberReceiptConfirmation.RecordAsync(time, async (returnedAt, token) =>
+            {
+                confirmed = await RecordReturnAsync(returnedAt, token);
+            }, ct);
+            return confirmed;
+        }
+
+        async Task<bool> RecordReturnAsync(DateTimeOffset returnedAt, CancellationToken ct)
+        {
+            if (returnedAt < write.ReservedAt) return false;
             await using var db = await databases.CreateDbContextAsync(ct);
             // A lost reply after commit leaves the first timestamp intact.
             // Zero matching rows ends this callback. Recovery reads the row independently.
-            await db.Set<MemberResponseWrite>().Where(w =>
+            var updated = await db.Set<MemberResponseWrite>().Where(w =>
                 w.Handle == write.Handle && w.AttemptId == write.AttemptId &&
                 w.ActivationId == write.ActivationId && w.ActivationVersion == write.ActivationVersion &&
                 w.GrantId == write.GrantId && w.ConsumerId == write.ConsumerId &&
                 w.Stamp == write.Stamp && w.ReservedAt == write.ReservedAt &&
                 w.ConfirmedAt == null)
                 .ExecuteUpdateAsync(s => s.SetProperty(w => w.ConfirmedAt, returnedAt), ct);
+            return updated == 1;
         }
     }
 }

@@ -46,8 +46,9 @@ public interface IMemberServicePolicy
 }
 
 // The callback covers one buffered response. It never crosses a grain
-// boundary or grants permission to send another reply.
-internal sealed record MemberResponseAdmission(Func<CancellationToken, Task> ConfirmAsync);
+// boundary or grants permission to send another reply. True means the callback
+// observed exactly one matching row updated.
+internal sealed record MemberResponseAdmission(Func<CancellationToken, Task<bool>> ConfirmAsync);
 
 // Test composition only. Each operation owns its scope and snapshot.
 // Never hold a transaction or a principal over a backend wait.
