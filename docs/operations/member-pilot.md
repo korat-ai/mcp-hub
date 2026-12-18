@@ -121,8 +121,14 @@ again under the same name must require a new selection.
    and deadline. Approve the request. Both accounts should see the instruction
    for the employee to return to the app. Approval alone produces no code or
    session. The deadline remains 24 hours from submission.
-   Reopen the employee's listing and check the instruction for that app.
-   A different app with a pending request must still show its own status.
+   Reopen the employee's listing. Match the app ID and request reference.
+   Open **Resume in this app** and copy the configured shared address.
+   Check the original callback number (if shown), resource and scopes in **View
+   request**. Both inboxes must still show the same approval and deadline.
+   Another app with a pending request keeps its own status, even if its name
+   matches. In separate cases, change the registration or return a listing
+   address different from the approved resource. Each must hide the copy
+   action for that approval. Keep the original registration for step 3.
 3. Restart the host with the same registration, database and keys. Start a new
    attempt from the same app with the exact callback, resource and scopes, and
    fresh state and S256 again. In **Your active requests**, check the original
@@ -130,9 +136,16 @@ again under the same name must require a new selection.
    Verify that confirmation commits before the callback. Both accounts should
    see that confirmation was recorded. Verify code exchange in the app
    separately. Reopen the listing and check that the same request no longer
-   asks the employee to confirm. If a callback is lost after confirmation, check the app and
-   request status first. If the approval was used and the app has no connection,
-   withdraw the request and send a new one.
+   asks the employee to confirm. If a callback is lost after confirmation
+   or a session ends during an upgrade, check the original app and request
+   status first. Keep a working connection intact. If the approval was
+   consumed and the app cannot reconnect, the employee can withdraw that
+   specific request. After a fresh check, **How to request again** appears
+   when all requests for this listing have expired or been withdrawn.
+   Submit from the app and check that the new pending request has a new
+   reference and requires an owner decision. The old record must remain
+   visible. Use a separate test identity for this recovery check so the
+   original connected employee can continue to step 4.
 4. Verify MCP discovery separately from a read. Expect
    `runbooks__get_runbook` from the **Runbooks** service. Call it with
    `runbook_id` set to `release-rollback` and compare the result with the
@@ -265,8 +278,7 @@ immediately, block pilot client traffic while the compatible workers finish
 cleanup. Turning the pilot off closes admission and issuance. The stored
 requests and decisions need separate withdrawal and retention.
 
-Before reverting any writer, verify recorded cleanup and the independent
-owner read on the running build.
+Before reverting any writer, verify recorded cleanup and owner continuity.
 Preserve approvals, grants, revocations and HTTP execution history. Keep
 the compatible schema and repair forward when the downgrade requires empty
 history. Follow the [HTTP history rollback constraints](reviewed-services.md#http-worker-stop-records)

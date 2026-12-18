@@ -4,7 +4,7 @@ import { Link } from '@tanstack/react-router';
 import { ArrowLeft, ArrowRight, Box, Globe2, LaptopMinimal } from 'lucide-react';
 import { AgentConnectSteps } from '@/components/domain/AgentConnectSteps';
 import { normalizeAccountId } from '@/account/organizationSharing';
-import { requestsForListing, SentRequestsContext } from '@/account/serviceRequests';
+import { SentRequestsContext } from '@/account/serviceRequests';
 import type { SentRequestState } from '@/account/serviceRequests';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -16,7 +16,7 @@ import { spaceMcpEndpoint } from '@/lib/spaceMcpEndpoint';
 import { formatTimestamp } from '@/lib/time';
 import { cn } from '@/lib/utils';
 import type { SharedServiceListing } from '@/types/api';
-import type { CatalogEntry } from './catalog';
+import type { CatalogEntry, GuideAction } from './catalog';
 import { ListingRequests } from './ListingRequests';
 
 const MODE_ICON = { http: Globe2, local: LaptopMinimal };
@@ -142,12 +142,14 @@ export function CatalogInspector({ entry, mobileOpen, headingRef, onBack, onSetu
   );
 }
 
-export function CatalogSharedInspector({ mobileOpen, headingRef, onBack, data, reference, failure, onRetry, onRefreshResults, onStartGuide }: InspectorNavigation & {
+type GuideHandler = (listing: SharedServiceListing, action: GuideAction) => boolean;
+
+export function CatalogSharedInspector({ mobileOpen, headingRef, onBack, data, reference, failure, onRetry, onRefreshResults, onGuideAction }: InspectorNavigation & {
   data: SharedServiceListing | undefined;
   reference?: string;
   failure?: 'unavailable' | 'retryable';
   onRetry: () => void;
-  onStartGuide: (listing: SharedServiceListing) => void;
+  onGuideAction: GuideHandler;
   onRefreshResults?: () => void;
 }) {
   const t = useMessages(catalogMessages);
@@ -186,7 +188,7 @@ export function CatalogSharedInspector({ mobileOpen, headingRef, onBack, data, r
                 <dd className="min-w-0 text-xs wrap-anywhere"><code>{reference}</code></dd>
               </>}
             </dl>
-            <CurrentListingRequests listing={data} onStartGuide={() => onStartGuide(data)} />
+            <CurrentListingRequests listing={data} onGuideAction={onGuideAction} />
             <p className="text-sm text-muted-foreground">{isLocal ? t.listingLocalMode : t.listingRemoteMode}</p>
             <p className="text-sm text-muted-foreground">{t.listingDescription}</p>
           </>
@@ -210,7 +212,7 @@ export function CatalogSharedInspector({ mobileOpen, headingRef, onBack, data, r
   );
 }
 
-function CurrentListingRequests({ listing, onStartGuide }: { listing: SharedServiceListing; onStartGuide: () => void }) {
+function CurrentListingRequests({ listing, onGuideAction }: { listing: SharedServiceListing; onGuideAction: GuideHandler }) {
   const inbox = useContext(SentRequestsContext);
   const refresh = inbox?.refresh;
   const [checked, setChecked] = useState<SharedServiceListing>();
@@ -224,13 +226,10 @@ function CurrentListingRequests({ listing, onStartGuide }: { listing: SharedServ
   }, [listing, refresh]);
 
   if (!inbox || inbox.accountId !== normalizeAccountId(listing.accountId)) return null;
-  let state: SentRequestState = inbox.state;
-  if (state.kind === 'ready') {
-    state = checked === listing
-      ? { ...state, rows: requestsForListing(state.rows, listing) }
-      : { kind: 'checking' };
-  }
-  return <ListingRequests state={state} now={inbox.now} onOpen={inbox.open} listing={listing} onStartGuide={onStartGuide} />;
+  const state: SentRequestState = inbox.state.kind === 'ready' && checked !== listing
+    ? { kind: 'checking' } : inbox.state;
+  return <ListingRequests state={state} now={inbox.now} onOpen={inbox.open} listing={listing}
+    onGuideAction={action => inbox.isCurrent() && onGuideAction(listing, action)} />;
 }
 
 export function CatalogInspectorPlaceholder() {

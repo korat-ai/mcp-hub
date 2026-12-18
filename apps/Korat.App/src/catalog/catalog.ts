@@ -19,6 +19,7 @@ export type CatalogEntry = CatalogEntryBase & (
 
 export type SharedCatalogEntry = Extract<CatalogEntry, { kind: 'listing' }>;
 export type ListingFailure = 'auth' | 'unavailable' | 'retryable';
+export type GuideAction = 'request' | 'resume' | 'copy';
 
 export function isAuthFailure(error: unknown): boolean {
   return error instanceof ApiError && (error.status === 401 || error.status === 403);
@@ -51,8 +52,9 @@ export function useSharedListing({ accountId, entry, visit, catalogUpdatedAt, re
   onFailure: (failure: ListingFailure, entry: SharedCatalogEntry) => void;
 }) {
   const instance = useId();
-  return useQuery({
-    queryKey: [...sharedListingQueryKey(accountId), entry?.id, entry?.sharedMode, instance, visit, catalogUpdatedAt],
+  const queryKey = [...sharedListingQueryKey(accountId), entry?.id, entry?.sharedMode, instance, visit, catalogUpdatedAt];
+  const listing = useQuery({
+    queryKey,
     enabled: Boolean(entry),
     queryFn: async ({ signal }) => {
       if (!entry) throw new Error('No service publication selected');
@@ -87,6 +89,7 @@ export function useSharedListing({ accountId, entry, visit, catalogUpdatedAt, re
     refetchOnWindowFocus: refreshOnFocus ? 'always' : false,
     refetchOnReconnect: false,
   });
+  return { listing, queryKey };
 }
 
 export const catalogQueryKey = (accountId: string) => ['catalog', accountId] as const;

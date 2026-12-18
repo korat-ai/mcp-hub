@@ -15,7 +15,7 @@ import { ApiError, apiErrorCode } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import type { SharedServiceListing } from '@/types/api';
 import { catalogEntries, catalogQueryKey, isAuthFailure, sharedListingQueryKey, useCatalog, useSharedListing } from './catalog';
-import type { CatalogEntry, SharedCatalogEntry } from './catalog';
+import type { CatalogEntry, GuideAction, SharedCatalogEntry } from './catalog';
 import { useCatalogReturn } from './catalogReturn';
 import { CatalogInspector, CatalogInspectorPlaceholder, CatalogServiceRow, CatalogSetupDialog, CatalogSharedInspector } from './CatalogInspector';
 
@@ -206,7 +206,7 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
   const explicitRetry = !offline && !refreshing && listingBlock?.kind === 'retryable' && listingBlock.retrying ? listingBlock.entry : undefined;
   const sharedEntry = selectedEntry?.kind === 'listing' && (desktop || showingMobileDetail) ? selectedEntry : explicitRetry;
   const retryInspectorOpen = explicitRetry !== undefined;
-  const listing = useSharedListing({
+  const { listing, queryKey: listingKey } = useSharedListing({
     accountId, entry: sharedEntry, visit: listingVisit, catalogUpdatedAt: query.dataUpdatedAt, refreshOnFocus: retryInspectorOpen,
     expectedRevision: () => sharedEntry?.id === returnRevision.current?.id ? returnRevision.current?.revision : undefined,
     onFailure: (failure, entry) => {
@@ -232,9 +232,15 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
     if (!desktop) focusNextFrame(headingRef);
   }
 
-  function startGuide(listing: SharedServiceListing) {
-    returnRevision.current = { id: listing.id, revision: listing.revision };
-    rememberReturn(listing);
+  function handleGuideAction(source: SharedServiceListing, action: GuideAction) {
+    // A refresh can start before React removes the previous controls.
+    const catalog = client.getQueryState(catalogQueryKey(accountId));
+    const detail = client.getQueryState(listingKey);
+    if (!data || catalog?.status !== 'success' || catalog.fetchStatus !== 'idle' || catalog.data !== data
+      || detail?.status !== 'success' || detail.fetchStatus !== 'idle' || detail.data !== source) return false;
+    if (action !== 'copy') returnRevision.current = { id: source.id, revision: source.revision };
+    if (action === 'request') rememberReturn(source);
+    return true;
   }
 
   useEffect(() => {
@@ -478,7 +484,7 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
             {sharedEntry || blockedInspector ? (
               <CatalogSharedInspector mobileOpen={showingMobileDetail || blockedInspector} headingRef={headingRef} onBack={backToResults}
                 data={!checkingListing && listing.isSuccess ? listing.data : undefined} reference={sharedEntry?.reference} failure={listingFailure}
-                onRetry={retryListing} onRefreshResults={blockedInspector ? backToResults : undefined} onStartGuide={startGuide} />
+                onRetry={retryListing} onRefreshResults={blockedInspector ? backToResults : undefined} onGuideAction={handleGuideAction} />
             ) : selectedEntry && selectedEntry.kind !== 'listing' ? (
               <CatalogInspector entry={selectedEntry} mobileOpen={showingMobileDetail}
                 headingRef={headingRef} onBack={backToResults}

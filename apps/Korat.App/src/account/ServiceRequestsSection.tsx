@@ -174,10 +174,14 @@ function RequestsForAccount({ accountId, direction, me, children }: {
     return result.isSuccess && (queryClient.getQueryState(key)?.dataUpdateCount ?? 0) > before;
   }, [accountId, queryClient, refetch]);
 
-  function openRequest(request: ServiceRequestDto) {
+  function isCurrent() {
     const current = queryClient.getQueryState<ServiceRequestsDto>(serviceRequestsKey(accountId));
-    if (!ready || running.current || !isOnline() || !verifiedAccount() || !rows.includes(request)
-      || current?.status !== 'success' || current.fetchStatus !== 'idle' || current.data !== query.data) return;
+    return ready && !running.current && isOnline() && verifiedAccount()
+      && current?.status === 'success' && current.fetchStatus === 'idle' && current.data === query.data;
+  }
+
+  function openRequest(request: ServiceRequestDto) {
+    if (!isCurrent() || !rows.includes(request)) return;
     const disclosure = disclosures.current.get(request.id);
     if (!disclosure) return;
     disclosure.open = true;
@@ -300,7 +304,7 @@ function RequestsForAccount({ accountId, direction, me, children }: {
   const refresh = busy || feedback?.kind === 'blocked' ? undefined : refreshForListing;
   return (
     <>
-      <SentRequestsContext.Provider value={{ accountId, now, state, refresh, open: openRequest }}>
+      <SentRequestsContext.Provider value={{ accountId, now, state, refresh, isCurrent, open: openRequest }}>
         {children}
       </SentRequestsContext.Provider>
       {section}
