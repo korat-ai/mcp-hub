@@ -1,0 +1,38 @@
+[build-system]
+requires = ["hatchling==1.33.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "korat-publisher"
+version = "0.1.0"
+description = "Portable MCP publisher library for host-admitted sessions"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+dependencies = [
+    "anyio>=4.5,<5",
+    "jsonschema>=4.20,<5",
+    "mcp==1.30.0",
+    "pydantic>=2.12,<3",
+    "referencing>=0.35,<1",
+]
+
+[project.urls]
+Repository = "https://github.com/korat-ai/mcp-hub"
+
+[dependency-groups]
+dev = [
+    "build==1.6.1",
+    "hatchling==1.33.0",
+    "pytest>=8,<10",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/korat_publisher"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src", "README.md", "LICENSE", "pyproject.toml"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
