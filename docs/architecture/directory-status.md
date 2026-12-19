@@ -36,7 +36,7 @@ confirm a running schedule, current entitlement or any user's access.
 
 | Observation | What to check |
 | --- | --- |
-| Missing or stale snapshot | Obtain a fresh, complete [verified export](directory-import.md). Renewal alone cannot restore freshness. |
+| Missing or stale snapshot | Obtain a fresh, complete [verified export](directory-import.md). For a concurrent completion, refresh the view first. Reconcile any uncertain write before requesting a new export. |
 | `unconfirmed` | Verify clocks and observation time. Never redate cached data. |
 | `noChanges` | The source offered no export. Check the deadline. |
 | `completed` | Check the observation time. Replaying an old receipt cannot advance it. |

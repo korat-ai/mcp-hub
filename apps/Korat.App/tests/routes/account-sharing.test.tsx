@@ -355,6 +355,7 @@ describe('Account → Team sharing', () => {
     signedInAs(colleague);
     const state = overview(colleague);
     const pending = invite(8);
+    state.organizations.push({ id: owner, name: 'Other company', directory: directoryStatus() });
     state.received.push(pending);
     const commands: unknown[] = [];
     server.use(
@@ -369,6 +370,7 @@ describe('Account → Team sharing', () => {
     renderRoute();
     await user.click(await screen.findByRole('button', { name: 'Accept invitation' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Could not confirm the result');
+    expect(screen.getByRole('button', { name: 'Refresh status' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Accept invitation' })).toBeDisabled();
     await user.click(screen.getByRole('button', { name: 'Retry action' }));
     expect(await screen.findByText('You have no invitations or shared Space assignments.')).toBeVisible();
@@ -436,7 +438,7 @@ describe('Account → Employee directory status', () => {
       ['notYetActive', 'Approval was not yet active', 'Ask your operator to check the automation approval.'],
       ['expired', 'Approval expired', 'Ask your operator to check the automation approval.'],
       ['revoked', 'Approval revoked', 'Ask your operator to check the automation approval.'],
-      ['noChanges', 'No export was offered', 'Check the source data observation time.'],
+      ['noChanges', 'No export was offered', 'Ask your directory operator for a fresh verified export.'],
       ['completed', 'Attempt completed', 'Check the source data observation time.'],
       ['invalidExport', 'Approved export rejected', 'Ask your operator to check the approved export.'],
       ['sourceUnavailable', 'Export source unavailable', 'Ask your operator to check the export source.'],
@@ -466,8 +468,23 @@ describe('Account → Employee directory status', () => {
       else expect(icon).not.toBeNull();
       expect(item.getByText(action)).toBeVisible();
       expect(item.getByText(index === 6 ? 'Freshness unconfirmed' : 'No snapshot recorded.')).toBeVisible();
+      if (index !== 6) expect(item.queryByText('Check the source data observation time.')).toBeNull();
     }
     expect(section.getByText('Ask your operator to check the source timestamp and server clock.')).toBeVisible();
+  });
+
+  it('recommends a new read if an attempt completed before its snapshot was visible', async () => {
+    signedInAs(owner);
+    server.use(http.get(path, () => HttpResponse.json({
+      ...overview(owner), organizations: [{
+        ...organization, directory: { checkedAt, lastAttempt: { finishedAt, outcome: 'completed' } },
+      }],
+    })));
+    renderRoute();
+    const section = within(await screen.findByRole('region', { name: 'Employee directory status' }));
+    expect(section.getByText('No snapshot recorded.')).toBeVisible();
+    expect(section.getByText('Refresh or ask your operator to check the attempt.')).toBeVisible();
+    expect(section.queryByText('Check the source data observation time.')).toBeNull();
   });
 
   it('does not render a directory section for organizations without reported status', async () => {
@@ -644,6 +661,7 @@ describe('Account → Employee directory status', () => {
     expect(russian.getByText('Устарел на момент проверки')).toBeVisible();
     expect(russian.getByText('Запись не подтверждена')).toBeVisible();
     expect(russian.getByText(/сверить результат той же операции/)).toBeVisible();
+    expect(russian.queryByText(/свежую проверенную выгрузку/)).toBeNull();
     const russianTimes = Array.from(russian.getByText(organization.id).closest('li')!.querySelectorAll('time'), time => time.textContent);
 
     act(() => setLanguage('es'));

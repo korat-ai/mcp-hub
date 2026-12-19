@@ -284,7 +284,7 @@ function SharingOverview({ overview, refresh, visible }: {
           />
         ))}
       </section>
-      <DirectoryStatusSection organizations={organizations} refresh={refresh} disabled={busy} />
+      <DirectoryStatusSection organizations={organizations} refresh={refresh} disabled={actionsDisabled} />
       {pendingConfirmation && confirmation && (
         <ConfirmDialog
           open

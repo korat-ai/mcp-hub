@@ -52,12 +52,13 @@ function DateField({ label, value, format, fallback }: {
   );
 }
 
-function SnapshotStatus({ snapshot, format, t }: {
-  snapshot: OrganizationDirectoryStatusDto['snapshot'];
+function SnapshotStatus({ directory, format, t }: {
+  directory: OrganizationDirectoryStatusDto;
   format: Intl.DateTimeFormat;
   t: Messages;
 }) {
-  if (!snapshot) return <p>{t.noSnapshot}</p>;
+  const { snapshot, lastAttempt } = directory;
+  if (!snapshot) return <StatusLine label={t.noSnapshot} warning />;
   const state = Object.hasOwn(snapshotLabels, snapshot.state) ? snapshot.state : 'unconfirmed';
 
   return (
@@ -67,19 +68,26 @@ function SnapshotStatus({ snapshot, format, t }: {
         <DateField label={t.observedAt} value={snapshot.observedAt} format={format} fallback={t.unknownTime} />
         <DateField label={t.validUntil} value={snapshot.validUntil} format={format} fallback={t.unknownTime} />
       </dl>
-      {state === 'stale' && <p className="text-muted-foreground">{t.freshExport}</p>}
+      {state === 'stale' && lastAttempt?.outcome !== 'writeUnconfirmed' &&
+        <p className="text-muted-foreground">{t.freshExport}</p>}
       {state === 'unconfirmed' && <p className="text-muted-foreground">{t.checkSourceTime}</p>}
     </div>
   );
 }
 
-function LastAttemptStatus({ attempt, format, t }: {
-  attempt: OrganizationDirectoryStatusDto['lastAttempt'];
+function LastAttemptStatus({ directory, format, t }: {
+  directory: OrganizationDirectoryStatusDto;
   format: Intl.DateTimeFormat;
   t: Messages;
 }) {
+  const attempt = directory.lastAttempt;
   if (!attempt) return <p>{t.noAttempt}</p>;
   const knownOutcome = Object.hasOwn(attemptActions, attempt.outcome);
+  let action: keyof Messages = knownOutcome ? attemptActions[attempt.outcome] : 'checkOutcome';
+  if (action === 'checkObservation' && !directory.snapshot) {
+    // A just-completed write can be newer than this read. A first empty poll has no time to check.
+    action = attempt.outcome === 'noChanges' ? 'freshExport' : 'checkOutcome';
+  }
 
   return (
     <div className="space-y-2">
@@ -88,7 +96,7 @@ function LastAttemptStatus({ attempt, format, t }: {
       <dl>
         <DateField label={t.finishedAt} value={attempt.finishedAt} format={format} fallback={t.unknownTime} />
       </dl>
-      <p className="text-muted-foreground">{knownOutcome ? t[attemptActions[attempt.outcome]] : t.checkOutcome}</p>
+      <p className="text-muted-foreground">{t[action]}</p>
     </div>
   );
 }
@@ -133,11 +141,11 @@ export function DirectoryStatusSection({ organizations, refresh, disabled }: {
               <CardContent className="grid min-w-0 gap-4 md:grid-cols-2">
                 <div className="min-w-0 space-y-2 border-t border-border pt-3">
                   <h6 className="text-xs font-semibold text-muted-foreground">{t.snapshot}</h6>
-                  <SnapshotStatus snapshot={directory.snapshot} format={format} t={t} />
+                  <SnapshotStatus directory={directory} format={format} t={t} />
                 </div>
                 <div className="min-w-0 space-y-2 border-t border-border pt-3">
                   <h6 className="text-xs font-semibold text-muted-foreground">{t.lastAttempt}</h6>
-                  <LastAttemptStatus attempt={directory.lastAttempt} format={format} t={t} />
+                  <LastAttemptStatus directory={directory} format={format} t={t} />
                 </div>
               </CardContent>
             </Card>
