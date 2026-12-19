@@ -14,6 +14,7 @@ import type { OrganizationSharingDto, SharingOperationIdentity } from '@/types/a
 import { invitationIsExpired, useOrganizationSharingPage } from './organizationSharing';
 import { InvitationDetails, SharingSpaceCard } from './SharingSpaceCard';
 import type { SharingAction } from './SharingSpaceCard';
+import { DirectoryStatusSection } from './DirectoryStatusSection';
 
 const RETURN_URL = encodeURIComponent('/app/account/sharing');
 const CONFIRMATION_LABELS = {
@@ -283,6 +284,7 @@ function SharingOverview({ overview, refresh, visible }: {
           />
         ))}
       </section>
+      <DirectoryStatusSection organizations={organizations} refresh={refresh} disabled={actionsDisabled} />
       {pendingConfirmation && confirmation && (
         <ConfirmDialog
           open

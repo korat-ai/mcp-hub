@@ -29,6 +29,10 @@ public sealed class DirectoryAutomationJob
     private readonly IApprovedDirectoryExportSource _source;
     private readonly TimeProvider _clock;
     private int _busy;
+    private DirectoryAttempt? _lastAttempt;
+
+    internal DirectoryAutomationTarget Target => _target;
+    internal DirectoryAttempt? LastAttempt => Volatile.Read(ref _lastAttempt);
 
     public DirectoryAutomationJob(ScimDirectoryImporter importer, Guid installation,
         IDirectoryAutomationPolicy policy, IApprovedDirectoryExportSource source, TimeProvider clock)
@@ -86,6 +90,27 @@ public sealed class DirectoryAutomationJob
     }
 
     private async Task<DirectoryAutomationResult> AttemptAsync(CancellationToken ct)
+    {
+        var result = await ExecuteAsync(ct);
+        // Publish one immutable observation before notifying the host. A busy caller or
+        // cancellation without a result must not overwrite the last completed attempt.
+        DateTimeOffset finishedAt;
+        try
+        {
+            finishedAt = _clock.GetUtcNow();
+        }
+        catch (Exception)
+        {
+            // A failed timestamp must not mask a committed or uncertain write, or leave
+            // an older success visible in place of the outcome we cannot timestamp.
+            Volatile.Write(ref _lastAttempt, null);
+            return result;
+        }
+        Volatile.Write(ref _lastAttempt, new DirectoryAttempt(finishedAt, result.Outcome));
+        return result;
+    }
+
+    private async Task<DirectoryAutomationResult> ExecuteAsync(CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         if (Denied(ct) is { } beforeRead) return new(beforeRead);

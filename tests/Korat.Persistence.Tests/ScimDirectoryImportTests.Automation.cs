@@ -42,6 +42,7 @@ public sealed partial class ScimDirectoryImportTests
         {
             Assert.Equal(DirectoryAutomationOutcome.NoChanges, (await first.Task.WaitAsync(TimeSpan.FromSeconds(5))).Outcome);
             Assert.Equal(DirectoryAutomationOutcome.Busy, (await job.RunOnceAsync()).Outcome);
+            Assert.Equal(new DirectoryAttempt(InitialTime, DirectoryAutomationOutcome.NoChanges), job.LastAttempt);
             await Assert.ThrowsAsync<InvalidOperationException>(() =>
                 job.RunAsync(TimeSpan.FromDays(1), _ => { }, stop.Token));
             Assert.Equal(1, source.Reads);
@@ -262,13 +263,19 @@ public sealed partial class ScimDirectoryImportTests
         var policy = new HostedDirectoryAutomationPolicy(_ => agreement, clock);
         var job = new DirectoryAutomationJob(UnconnectedImporter(), _installation, policy, source, clock);
         var observed = new List<DirectoryAutomationOutcome>();
+        var monitor = new DirectoryAutomationMonitor(_installation, [job]);
+        var directory = OrganizationDirectory.Create(Configuration(_sourceA), _ownerA);
+        var reported = new List<string>();
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         await job.RunAsync(TimeSpan.FromMilliseconds(10), result =>
         {
             observed.Add(result.Outcome);
+            reported.Add(SharingDirectoryStatus.Read(directory, clock.GetUtcNow(), monitor)!.LastAttempt!.Outcome);
             agreement = Agreement;
         }, deadline.Token);
         Assert.Equal([DirectoryAutomationOutcome.Expired, DirectoryAutomationOutcome.WriteUnconfirmed], observed);
+        Assert.Equal(["expired", "writeUnconfirmed"], reported);
+        Assert.Equal("writeUnconfirmed", SharingDirectoryStatus.Read(directory, clock.GetUtcNow(), monitor)!.LastAttempt!.Outcome);
         Assert.Equal(1, source.Reads);
     }
 
