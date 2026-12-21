@@ -122,11 +122,13 @@ before aggregation. The query only displays an outcome when:
   outcome before aggregation. A missing or unequal rate in either family
   suppresses that outcome, including mismatches that could cancel in
   a fleet-wide sum.
-- Each process with a positive count or bucket rate has all 25 v1
-  bucket rates for that outcome. Its `+Inf` rate must match its count
-  rate. This also catches bucket traffic left behind when both counts
-  are missing. A count of 25 alone cannot detect a substituted boundary.
-  Verify the actual boundary values at rollout.
+- Each process with a positive count or bucket rate has exactly 25 v1
+  bucket rates for that outcome. All 25 buckets need the same number of
+  samples as the v1 count in the window. The `+Inf` rate must match the
+  count rate. A bucket that stops updating early suppresses the point.
+  Retiring an entire process together preserves its contribution while
+  matching observations remain in the window. The guard also catches
+  bucket traffic left behind when both counts are missing.
 - The combined rate in the cumulative 60-second bucket covers at least
   95% of the v1 count rate. The query accepts both `60` and `60.0`
   spellings of the boundary label. When the percentile falls within the
@@ -139,8 +141,10 @@ before aggregation. The query only displays an outcome when:
 
 Gaps remain visible. No traffic, incomplete coverage during rollout or
 rollback, and a p95 that exceeds 60 seconds can all produce a gap.
-The guard compares observed series rates, which are estimated from
-scraped counters. If a reporter is missing entirely from the scrape,
+The guard compares observed sample counts and rates estimated from
+scraped counters. Equal sample counts cannot verify that timestamps
+match or detect a substituted boundary. Verify the actual boundary values
+at rollout. If a reporter is missing entirely from the scrape,
 never contributes sufficient samples to estimate a rate, or the collector
 fails to receive both instruments, the panel may lack evidence of that
 reporter's traffic. Independently inspect deployment health, reporter

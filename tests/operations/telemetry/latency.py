@@ -53,8 +53,24 @@ def verify_panel_gaps(tmp, promtool, env):
         return rows
 
     healthy = reporter("a")
+    # A rate can still be computed after a series has stopped. Keep past
+    # observations from a retired process only when the whole histogram agrees.
+    partial, retired = reporter("b"), reporter("b")
+    for row in partial:
+        if 'le="0.2"' in row["series"]:
+            row["values"] = "300 400 500 stale _ _ _ _ _ _ _"
+    for row in retired:
+        prefix = "0 0 0" if row["values"].startswith("0+") else "300 400 500"
+        row["values"] = prefix + " stale _ _ _ _ _ _ _"
+    # The expected buckets can all match even when an extra, short-lived
+    # series also contributes to histogram_quantile.
+    extra = next(row for row in partial if 'le="0.2"' in row["series"])
+    unexpected = {**extra, "series": extra["series"].replace('le="0.2"', 'le="0.19"')}
     cases = {
         "complete": healthy + reporter("b"),
+        "retired": healthy + retired,
+        "one bucket ends early": healthy + partial,
+        "additional short-lived bucket": healthy + reporter("b") + [unexpected],
         "missing finite bucket": healthy + reporter("b", omit=(0.2,)),
         "missing both counts": healthy + reporter("b", omit=("count", "original")),
         "missing original": healthy + reporter("b", omit=("original",)),
@@ -63,7 +79,7 @@ def verify_panel_gaps(tmp, promtool, env):
     }
     expected = [{"labels": '{korat_outcome="succeeded"}', "value": 0.1975}]
     tests = [{"name": name, "interval": "1m", "input_series": series, "promql_expr_test": [{
-        "expr": expr, "eval_time": "10m", "exp_samples": expected if name == "complete" else [],
+        "expr": expr, "eval_time": "10m", "exp_samples": expected if name in ("complete", "retired") else [],
     }]} for name, series in cases.items()]
     rules = tmp / "panel-tests.yml"
     rules.write_text(json.dumps({"evaluation_interval": "1m", "fuzzy_compare": True, "tests": tests}))
