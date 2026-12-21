@@ -129,7 +129,6 @@ async function recordCommand(request: Request, commands: unknown[]) {
 
 afterEach(() => {
   document.cookie = '__Host-XSRF-TOKEN=; Max-Age=0; path=/; Secure';
-  act(() => setLanguage('auto'));
   vi.restoreAllMocks();
   act(() => setLanguage('auto'));
 });
@@ -1975,6 +1974,61 @@ describe('Account → Employee directory status', () => {
     expect(await screen.findByText(owner)).toBeVisible();
     expect(screen.queryByRole('region', { name: 'Employee directory status' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Refresh status' })).toBeNull();
+  });
+
+  it('drops open removal history when a directory refresh replaces a same-name organization', async () => {
+    const user = userEvent.setup();
+    signedInAs(owner);
+    const nextId = 'ab000000-1111-4111-a111-222222222222';
+    const initial = ownerOverview();
+    initial.organizations[0].directory = directoryStatus();
+    // Keep the same account, Space and binding so only the organization distinguishes these scopes.
+    const next = ownerOverview(owner, nextId);
+    next.organizations[0].directory = { checkedAt, lastAttempt: { finishedAt, outcome: 'unavailable' } };
+    const historyReads: Array<Record<string, string>> = [];
+    const unexpected: string[] = [];
+    let reads = 0;
+    server.use(
+      http.get(path, () => HttpResponse.json(++reads === 1 ? initial : next)),
+      http.get(removals, ({ request }) => {
+        const params = Object.fromEntries(new URL(request.url).searchParams);
+        historyReads.push(params);
+        return HttpResponse.json({ items: [params.organizationId === nextId ? { ...summary, recipientName: 'Taylor' } : summary] });
+      }),
+      http.get(`${removals}/${assignmentId}`, ({ request }) => {
+        historyReads.push(Object.fromEntries(new URL(request.url).searchParams));
+        return HttpResponse.json({ summary, items: [completedEntry] });
+      }),
+      http.all(/\/api\/organization-sharing(?:\/|$)/, ({ request }) => {
+        unexpected.push(`${request.method} ${new URL(request.url).pathname}`);
+        return new HttpResponse(null, { status: 400 });
+      }),
+    );
+
+    renderRoute();
+    await user.click(await screen.findByRole('button', { name: 'Access removal history' }));
+    await user.click(await screen.findByRole('button', { name: /Anna/ }));
+    expect(await screen.findByText('Metrics directory')).toBeVisible();
+    expect(screen.getByText('Stale at check')).toBeVisible();
+    await user.click(screen.getByRole('button', { name: 'Refresh status' }));
+    expect(await screen.findByText('Automation approval unavailable')).toBeVisible();
+    const directory = within(screen.getByRole('region', { name: 'Employee directory status' }));
+    expect(directory.getByText(nextId)).toBeVisible();
+    expect(directory.queryByText(organization.id)).toBeNull();
+    expect(directory.queryByText('Stale at check')).toBeNull();
+    expect(screen.queryByText('Metrics directory')).toBeNull();
+    expect(screen.queryByText('Anna')).toBeNull();
+    const history = screen.getByRole('button', { name: 'Access removal history' });
+    expect(history).toHaveAttribute('aria-expanded', 'false');
+    const originalScope = { accountId: owner, organizationId: organization.id, spaceId };
+    expect(historyReads).toEqual([originalScope, originalScope]);
+    await user.click(history);
+    expect(await screen.findByRole('button', { name: /Taylor/ })).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByText('Anna')).toBeNull();
+    expect(screen.queryByText('Metrics directory')).toBeNull();
+    expect(historyReads).toEqual([originalScope, originalScope, { ...originalScope, organizationId: nextId }]);
+    expect(reads).toBe(2);
+    expect(unexpected).toEqual([]);
   });
 
   it('refreshes the same overview and removes the previous status while role loss is being checked', async () => {

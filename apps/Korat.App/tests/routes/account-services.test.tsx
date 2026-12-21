@@ -151,6 +151,57 @@ describe('Account → Team sharing → Services', () => {
     }]);
   });
 
+  it.each(['recipient assignment', 'source revision'])('discards an ambiguous assignment retry when only the %s changes', async change => {
+    enableCsrf();
+    const commands: unknown[] = [];
+    const state = overview(owner, {
+      managed: [{
+        bindingId, spaceName: summary.spaceName,
+        members: [
+          { assignmentId: reviewerAssignmentId, accountId: reviewer },
+          { assignmentId: recipientAssignmentId, accountId: recipient, displayName: 'Taylor Example' },
+        ],
+        sources: [{ serverId: 'synthetic/server', sourceRevision, name: summary.name, mode: summary.mode }],
+      }],
+    });
+    server.use(
+      http.get(path, () => HttpResponse.json(state)),
+      http.post(`${path}/assign`, async ({ request }) => {
+        await recordCommand(request, commands);
+        return new HttpResponse(null, { status: 503 });
+      }),
+    );
+
+    const { user } = renderServices();
+    await user.click(await screen.findByRole('button', { name: 'Assign roles' }));
+    await user.selectOptions(screen.getByLabelText('Service'), screen.getByRole('option', { name: `${summary.name} · Anonymous HTTP` }));
+    await user.selectOptions(screen.getByLabelText('Publisher'), 'owner');
+    await user.selectOptions(screen.getByLabelText('Reviewer'), reviewerAssignmentId);
+    await user.selectOptions(screen.getByLabelText('Recipient'), recipientAssignmentId);
+    await user.click(screen.getByRole('button', { name: 'Assign roles' }));
+    const dialog = within(await screen.findByRole('dialog', { name: `Assign roles for ${summary.name}?` }));
+    await user.click(dialog.getByRole('button', { name: 'Assign roles' }));
+    const retry = await screen.findByRole('button', { name: 'Retry action' });
+    expect(retry).toBeEnabled();
+    const target = within(retry.parentElement!);
+    expect(target.getByText('Taylor Example')).toBeVisible();
+    expect(target.getByText(sourceRevision)).toBeVisible();
+
+    if (change === 'recipient assignment') {
+      state.managed[0].members[1].assignmentId = 'cc000002-1111-4111-c111-111111111111';
+    } else {
+      state.managed[0].sources[0].sourceRevision = secondSourceRevision;
+    }
+    await user.click(screen.getByRole('button', { name: 'Refresh services' }));
+    expect(await screen.findByText(/the original target is unavailable/)).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Retry action' })).toBeNull();
+    expect(screen.queryByRole('heading', { name: /Original request/ })).toBeNull();
+    expect(commands).toEqual([{
+      accountId: owner, operationId: expect.stringMatching(uuid), bindingId, serverId: 'synthetic/server',
+      sourceRevision, publisherAssignmentId: null, reviewerAssignmentId, recipientAssignmentId,
+    }]);
+  });
+
   it('shows available workflow actions to their assigned roles and refreshes the recipient catalog after withdrawal', async () => {
     enableCsrf();
     const commands: unknown[] = [];
