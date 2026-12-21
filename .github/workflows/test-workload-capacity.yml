@@ -1,0 +1,78 @@
+name: Test workload capacity
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/test-workload-capacity.yml'
+      - 'global.json'
+      - 'Directory.Build.props'
+      - 'Directory.Packages.props'
+      - 'apps/Korat.Cloud/Korat.Cloud.csproj'
+      - 'apps/Korat.Cloud/Gateways/Admission/**'
+      - 'operations/workloads/**'
+      - 'tests/Korat.Auth.Tests/Admission/**'
+      - 'tests/Korat.Cloud.IntegrationTests/Admission/**'
+      - 'tests/Korat.Cloud.IntegrationTests/Korat.Cloud.IntegrationTests.csproj'
+      - 'tests/release/check_product_tests.py'
+      - 'docs/architecture/workload-capacity.md'
+
+permissions:
+  contents: read
+
+jobs:
+  capacity:
+    name: Shared limits across two Orleans silos
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out pull request
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install .NET SDK
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
+        with:
+          global-json-file: global.json
+      - name: Check local admission and shared capacity against temporary PostgreSQL 16
+        shell: bash
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d /tmp/capacity.XXXXXXXX)
+          pg=/usr/lib/postgresql/16/bin
+          export KORAT_TEST_POSTGRES_SOCKET="$work/socket"
+          mkdir -m 700 "$work/socket"
+          "$pg/initdb" -D "$work/data" --auth-local=peer --auth-host=reject --locale=C --encoding=UTF8
+          "$pg/pg_ctl" -D "$work/data" -l "$work/server.log" -w start \
+            -o "-h '' -k '$work/socket' -c unix_socket_permissions=0700 -c log_statement=none -c log_min_error_statement=panic"
+          trap '"$pg/pg_ctl" -D "$work/data" -m fast -w stop' EXIT
+          dotnet test tests/Korat.Auth.Tests --filter 'FullyQualifiedName~Admission.LocalWorkloadAdmissionTests' \
+            --results-directory "$work" --logger 'trx;LogFileName=Local.trx'
+          dotnet test tests/Korat.Cloud.IntegrationTests --filter 'FullyQualifiedName~Korat.Cloud.IntegrationTests.Admission.' \
+            --results-directory "$work" --logger 'trx;LogFileName=Shared.trx' --logger 'console;verbosity=detailed'
+
+          python3 -IB - "$work" <<'PY'
+          from pathlib import Path
+          import runpy
+          import sys
+          import xml.etree.ElementTree as ET
+
+          check = runpy.run_path("tests/release/check_product_tests.py")["check_trx"]
+          folder = Path(sys.argv[1])
+          check(folder / "Local.trx", {"Korat.Auth.Tests.Admission.LocalWorkloadAdmissionTests"})
+          shared = folder / "Shared.trx"
+          scope = "Korat.Cloud.IntegrationTests.Admission."
+          check(shared, {scope + "PostgresWorkloadCapacityTests", scope + "WorkloadCapacityClusterTests"})
+          passed = {t.attrib["testName"] for t in ET.parse(shared).findall("./{*}Results/{*}UnitTestResult")}
+          required = {
+              scope + "WorkloadCapacityClusterTests.Two_silos_enforce_one_shared_capacity_and_preserve_other_pools",
+              scope + "WorkloadCapacityClusterTests.Withdrawal_does_not_free_running_work_and_unsafe_replies_are_withheld",
+              scope + "WorkloadCapacityClusterTests.Store_outage_withholds_the_result_and_a_new_cluster_honors_the_old_charge",
+              scope + "PostgresWorkloadCapacityTests.Competing_connections_cannot_multiply_organization_capacity",
+              scope + "PostgresWorkloadCapacityTests.Expiry_reclaims_abandoned_reservations_but_started_workers_hold_capacity_until_fenced",
+              scope + "PostgresWorkloadCapacityTests.Completion_does_not_refund_total_requests_and_window_reset_preserves_active_slots",
+          }
+          if required - passed:
+              raise SystemExit(f"Capacity tests missing: {sorted(required - passed)}")
+          PY

@@ -101,6 +101,10 @@ overload promptly with a bounded retry indication. Reserve independent
 capacity for revocation and health. Stop accepting work on expired leases,
 cancel remaining work and fence old holders before reassigning concurrency.
 
+[Shared workload capacity](workload-capacity.md) describes the optional
+organization and traffic-class coordinator, its limits and the remaining
+checks before enabling it for real workers.
+
 ## Operational evidence
 
 The first slice in [#15](https://github.com/korat-ai/mcp-hub/issues/15)

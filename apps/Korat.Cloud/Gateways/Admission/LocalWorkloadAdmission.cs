@@ -9,7 +9,7 @@ internal sealed record WorkloadLimit(int Concurrent, int Requests, long Bytes)
 
 internal sealed record WorkloadBudget(WorkloadLimit Total, WorkloadLimit PerWorkload, WorkloadLimit PerCustomer);
 
-internal enum WorkloadDecision { Denied, Unavailable, Overloaded, Admitted }
+internal enum WorkloadDecision { Denied, Unavailable, Overloaded, Admitted, Indeterminate }
 
 /// <summary>
 /// One instance per organization for the lifetime of the process. Zero waiting slots.
@@ -44,7 +44,10 @@ internal sealed class LocalWorkloadAdmission
         public WorkloadPartition Partition { get; } = partition;
     }
 
-    private sealed record Reservation(long Start, int ResponseLimit, Scope[] Scopes);
+    private sealed record Reservation(long Start, int ResponseLimit, Scope[] Scopes)
+    {
+        public CancellationTokenSource? Worker { get; set; }
+    }
     private readonly Dictionary<Lease, Reservation> _active = [];
     private readonly Dictionary<Scope, Usage> _usage = [];
 
@@ -141,6 +144,27 @@ internal sealed class LocalWorkloadAdmission
         }
     }
 
+    // Revalidate after the remote reservation. Arm cancellation under the same lock
+    // as withdrawal, before the adapter can start work outside this gate.
+    internal bool TryBind(Lease lease, CancellationTokenSource worker, TimeSpan remaining)
+    {
+        lock (_sync)
+        {
+            var now = _time.GetTimestamp();
+            Sweep(now);
+            if (!_active.TryGetValue(lease, out var reservation) || reservation.Worker is not null)
+                return false;
+            var policy = _policyLifetime - _time.GetElapsedTime(_policyStart, now);
+            var local = _leaseLifetime - _time.GetElapsedTime(reservation.Start, now);
+            var lifetime = remaining < local ? remaining : local;
+            if (policy < lifetime) lifetime = policy;
+            if (lifetime <= TimeSpan.Zero || worker.IsCancellationRequested) return false;
+            worker.CancelAfter(lifetime);
+            reservation.Worker = worker;
+            return true;
+        }
+    }
+
     // Final, one-shot check at the delivery boundary. A wrong destination or oversized reply
     // consumes the handle too. Do not retry an uncertain dispatch.
     public bool TryComplete(Lease lease, WorkloadPartition destination, int responseBytes)
@@ -148,7 +172,7 @@ internal sealed class LocalWorkloadAdmission
         lock (_sync)
         {
             Sweep(_time.GetTimestamp());
-            var reservation = Release(lease);
+            var reservation = Release(lease, cancel: false);
             return reservation is not null && lease.Partition == destination
                 && responseBytes >= 0 && responseBytes <= reservation.ResponseLimit;
         }
@@ -159,11 +183,19 @@ internal sealed class LocalWorkloadAdmission
         lock (_sync) Release(lease);
     }
 
-    private Reservation? Release(Lease lease)
+    private Reservation? Release(Lease lease, bool cancel = true)
     {
         if (!_active.Remove(lease, out var reservation)) return null;
         foreach (var scope in reservation.Scopes) _usage[scope].Concurrent--;
+        if (cancel && reservation.Worker is { } worker) _ = SignalStopAsync(worker);
         return reservation;
+    }
+
+    private static async Task SignalStopAsync(CancellationTokenSource worker)
+    {
+        // CancelAsync changes token state synchronously but schedules callbacks off the lock.
+        try { await worker.CancelAsync(); }
+        catch (AggregateException) { /* A callback cannot undo the withdrawal. */ }
     }
 
     private void Sweep(long now)
