@@ -4,11 +4,13 @@ internal sealed record WorkloadResponse(WorkloadPartition Recipient, ReadOnlyMem
 
 internal sealed record WorkloadResult(WorkloadDecision Decision, ReadOnlyMemory<byte> Response = default);
 
+internal readonly record struct WorkloadBudgetVersions(long Internal, long CustomerFacing);
+
 // One worker ID per process incarnation. Only an already authorized route may
 // enter this adapter. A normal callback return confirms that execution ended,
 // including an acknowledged stop. A thrown exception leaves execution uncertain.
 internal sealed class CoordinatedWorkloadAdmission(LocalWorkloadAdmission local, IGrainFactory grains,
-    Guid worker, long budgetVersion, TimeProvider time)
+    Guid worker, WorkloadBudgetVersions versions, TimeProvider time)
 {
     private static readonly TimeSpan AdmissionTimeout = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan CleanupTimeout = TimeSpan.FromSeconds(5);
@@ -16,7 +18,7 @@ internal sealed class CoordinatedWorkloadAdmission(LocalWorkloadAdmission local,
     public async Task<WorkloadResult> RunAsync(WorkloadRoute route, int requestBytes, int responseLimit,
         Func<WorkloadPartition, CancellationToken, Task<WorkloadResponse>> dispatch, CancellationToken ct = default)
     {
-        if (ct.IsCancellationRequested || worker == Guid.Empty || budgetVersion <= 0)
+        if (ct.IsCancellationRequested || worker == Guid.Empty)
             return new(WorkloadDecision.Denied);
 
         var started = time.GetTimestamp();
@@ -33,6 +35,13 @@ internal sealed class CoordinatedWorkloadAdmission(LocalWorkloadAdmission local,
             var partition = lease.Partition;
             var registration = partition.Registration;
             var pool = new CapacityPool(registration.Organization.Value, registration.Traffic);
+            var budgetVersion = pool.Traffic switch
+            {
+                WorkloadTraffic.Internal => versions.Internal,
+                WorkloadTraffic.CustomerFacing => versions.CustomerFacing,
+                _ => 0
+            };
+            if (budgetVersion <= 0) return new(WorkloadDecision.Unavailable);
             coordinator = pool.Coordinator(grains);
             var request = new CapacityRequest(worker, Guid.NewGuid(), registration.Workload,
                 partition.Grant.Route.Caller.Customer, (long)requestBytes + responseLimit,
@@ -47,11 +56,12 @@ internal sealed class CoordinatedWorkloadAdmission(LocalWorkloadAdmission local,
             cleanup = true;
             var lifetime = DateTimeOffset.FromUnixTimeMilliseconds(reply.ExpiresUnixMs) - utc;
 
-            if (Remaining(lifetime) <= TimeSpan.Zero || !await coordinator
+            if (Remaining(AdmissionTimeout) <= TimeSpan.Zero || Remaining(lifetime) <= TimeSpan.Zero || !await coordinator
                     .StartAsync(worker, permit, admission.Token).WaitAsync(admission.Token))
                 return new(WorkloadDecision.Unavailable);
-            if (admission.IsCancellationRequested || Remaining(AdmissionTimeout) <= TimeSpan.Zero
-                || !local.TryBind(lease, stop, Remaining(lifetime)) || stop.IsCancellationRequested)
+            if (!local.TryBind(lease, stop, Remaining(lifetime)) || admission.IsCancellationRequested
+                || Remaining(AdmissionTimeout) <= TimeSpan.Zero || Remaining(lifetime) <= TimeSpan.Zero
+                || stop.IsCancellationRequested)
                 return new(WorkloadDecision.Denied);
 
             // Never detach or replay work on timeout. The worker sees the token,

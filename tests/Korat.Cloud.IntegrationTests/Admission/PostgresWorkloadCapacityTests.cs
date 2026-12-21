@@ -252,6 +252,28 @@ public sealed class PostgresWorkloadCapacityTests
     }
 
     [CapacityPostgresFact]
+    public async Task Admission_timeout_blocks_late_start_but_does_not_interrupt_running_work()
+    {
+        await using var database = await CapacityDatabase.CreateAsync();
+        var pool = NewPool();
+        await database.ProvisionAsync(pool, Budget(new(1, 2, 100)));
+        var store = new PostgresWorkloadCapacity(database.Factory);
+        var late = Request();
+        var latePermit = await Acquire(store, pool, late);
+        await database.ExecuteAsync("UPDATE workload_capacity.permits SET deadline_ms = 1");
+        Assert.False(await store.StartAsync(pool, late.Worker, latePermit, Ct));
+
+        // The lost, unstarted permit releases concurrency without a worker fence.
+        var running = Request();
+        var permit = await Acquire(store, pool, running);
+        Assert.True(await store.StartAsync(pool, running.Worker, permit, Ct));
+        await database.ExecuteAsync("UPDATE workload_capacity.permits SET deadline_ms = 1");
+        Assert.True(await store.FinishAsync(pool, running.Worker, permit, Ct));
+        // Both reservations still count toward the request budget.
+        Assert.Equal(Overloaded, (await store.ReserveAsync(pool, Request(), Ct)).Decision);
+    }
+
+    [CapacityPostgresFact]
     public async Task Admission_deadline_is_bounded_and_lease_lifetime_is_independent()
     {
         await using var database = await CapacityDatabase.CreateAsync();

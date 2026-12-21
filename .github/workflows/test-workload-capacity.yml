@@ -63,13 +63,21 @@ jobs:
           check(folder / "Local.trx", {"Korat.Auth.Tests.Admission.LocalWorkloadAdmissionTests"})
           shared = folder / "Shared.trx"
           scope = "Korat.Cloud.IntegrationTests.Admission."
-          check(shared, {scope + "PostgresWorkloadCapacityTests", scope + "WorkloadCapacityClusterTests"})
+          check(shared, {scope + "PostgresWorkloadCapacityTests", scope + "WorkloadCapacityClusterTests",
+                         scope + "WorkloadCapacityDeadlineTests"})
           passed = {t.attrib["testName"] for t in ET.parse(shared).findall("./{*}Results/{*}UnitTestResult")}
+          renew = scope + "WorkloadCapacityDeadlineTests.Renewal_preserves_the_call_without_extending_execution("
+          if sum(name.startswith(renew) for name in passed) < 3:
+              raise SystemExit("Missing renewal checks for policy, local lease or shared permit")
           required = {
+              scope + "WorkloadCapacityDeadlineTests.Cancellation_at_handoff_consumes_the_lease_without_returning_a_result",
+              scope + "WorkloadCapacityDeadlineTests.Withdrawal_between_admission_and_worker_start_cannot_bind_a_stale_lease",
+              scope + "WorkloadCapacityClusterTests.Customer_bytes_span_workloads_and_pool_versions_change_independently",
               scope + "WorkloadCapacityClusterTests.Two_silos_enforce_one_shared_capacity_and_preserve_other_pools",
               scope + "WorkloadCapacityClusterTests.Withdrawal_does_not_free_running_work_and_unsafe_replies_are_withheld",
               scope + "WorkloadCapacityClusterTests.Store_outage_withholds_the_result_and_a_new_cluster_honors_the_old_charge",
               scope + "PostgresWorkloadCapacityTests.Competing_connections_cannot_multiply_organization_capacity",
+              scope + "PostgresWorkloadCapacityTests.Admission_timeout_blocks_late_start_but_does_not_interrupt_running_work",
               scope + "PostgresWorkloadCapacityTests.Expiry_reclaims_abandoned_reservations_but_started_workers_hold_capacity_until_fenced",
               scope + "PostgresWorkloadCapacityTests.Completion_does_not_refund_total_requests_and_window_reset_preserves_active_slots",
           }

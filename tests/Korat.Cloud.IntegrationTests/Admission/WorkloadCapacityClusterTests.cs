@@ -22,6 +22,37 @@ public sealed class WorkloadCapacityClusterTests(ITestOutputHelper output)
     private static readonly WorkloadBudget LocalBudget = new(LocalLimit, LocalLimit, LocalLimit);
 
     [CapacityPostgresFact]
+    public async Task Customer_bytes_span_workloads_and_pool_versions_change_independently()
+    {
+        await using var db = await CapacityDatabase.CreateAsync();
+        var policy = CreatePolicy();
+        var first = policy.Grants[0].Route;
+        var other = policy.Grants[1].Route;
+        var sameCustomer = other with { Caller = other.Caller with { Customer = first.Caller.Customer } };
+        var grant = new WorkloadGrant(sameCustomer, GrantId.New(), 1, Guid.NewGuid(), Guid.NewGuid());
+        policy = policy with { Grants = policy.Grants.Add(grant) };
+        var pool = new CapacityPool(policy.Organization.Value, WorkloadTraffic.CustomerFacing);
+        await db.ProvisionAsync(pool, LocalBudget with { PerCustomer = LocalLimit with { Bytes = 20 } },
+            windowMs: 300_000, version: 2);
+        await ProvisionAsync(db, policy, WorkloadTraffic.Internal, 1);
+        await using var cluster = BuildCluster(db);
+        await cluster.DeployAsync();
+        var factories = GetFactories(cluster, db);
+        var stale = CreateGateway(policy, factories[0]).Admission;
+        var a = CreateGateway(policy, factories[0], customerVersion: 2).Admission;
+        var b = CreateGateway(policy, factories[1], customerVersion: 2).Admission;
+
+        AssertWithheld(Unavailable, await stale.RunAsync(first, 4, 6, Reply));
+        AssertDelivered(await stale.RunAsync(policy.Grants[2].Route, 4, 6, Reply));
+        AssertDelivered(await a.RunAsync(first, 4, 6, Reply));
+        AssertWithheld(Overloaded, await b.RunAsync(sameCustomer, 4, 7, Reply));
+        AssertDelivered(await b.RunAsync(sameCustomer, 4, 6, Reply));
+        AssertDelivered(await a.RunAsync(other, 5, 15, Reply));
+        AssertWithheld(Overloaded, await a.RunAsync(first, 0, 1, Reply));
+        AssertDelivered(await a.RunAsync(policy.Grants[2].Route, 5, 15, Reply));
+    }
+
+    [CapacityPostgresFact]
     public async Task Two_silos_enforce_one_shared_capacity_and_preserve_other_pools()
     {
         await using var db = await CapacityDatabase.CreateAsync();
@@ -363,13 +394,14 @@ public sealed class WorkloadCapacityClusterTests(ITestOutputHelper output)
 
     private sealed record Gateway(LocalWorkloadAdmission Local, CoordinatedWorkloadAdmission Admission, Guid Worker);
 
-    private static Gateway CreateGateway(WorkloadPolicy policy, IGrainFactory factory)
+    private static Gateway CreateGateway(WorkloadPolicy policy, IGrainFactory factory, long customerVersion = 1)
     {
         var local = new LocalWorkloadAdmission(policy.Organization, LocalBudget, LocalBudget,
             TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(5), TimeProvider.System);
         Assert.True(local.Install(policy));
         var worker = Guid.NewGuid();
-        return new(local, new CoordinatedWorkloadAdmission(local, factory, worker, 1, TimeProvider.System), worker);
+        return new(local, new CoordinatedWorkloadAdmission(local, factory, worker,
+            new WorkloadBudgetVersions(1, customerVersion), TimeProvider.System), worker);
     }
 
     private static WorkloadPolicy CreatePolicy()

@@ -32,11 +32,14 @@ A worker ID identifies one process incarnation and must change after restart.
    workloads. The first admission opens a fixed window. Charges survive completion,
    failure, disconnection, replacement and policy changes until the window ends.
    Local limits can be stricter and may charge attempts refused by the shared pool.
-3. A second transaction starts the reservation once. Immediately before dispatch
+3. A second transaction starts the reservation once, before both the admission
+   deadline and the permit expiry. Immediately before dispatch
    the gateway checks the absolute and elapsed deadlines and revalidates its local
    lease. The worker receives a cancellation token bounded by local and shared
-   lifetimes. Withdrawal signals cancellation without waiting for user code under
-   the local lock.
+   lifetimes. When an unchanged grant and registration are renewed, a pending
+   timer rechecks the latest policy expiry under the same lock. Renewal cannot
+   move either execution limit. Withdrawal signals cancellation without waiting
+   for user code under the local lock.
 4. The callback must enforce its byte cap while reading and return only after
    execution stops. It supplies the independently resolved recipient, bounded
    response and optional stop acknowledgement. Finishing a reservation releases
@@ -59,8 +62,9 @@ A worker ID identifies one process incarnation and must change after restart.
   Shared capacity is independent of in-memory Orleans storage.
 - An issued permit identifies a unique allocation. Duplicate attempts are rejected
   through their original RPC deadline. Never retry an uncertain invocation.
-  A lost reservation reply can cost capacity until expiry. An unstarted permit
-  expires. A started permit still occupies a slot after expiry. A late finish can
+  An unstarted permit holds a slot until the earlier of the admission deadline
+  and the permit expiry. The admission deadline no longer applies after start.
+  A started permit still occupies a slot after expiry. A late finish can
   release the slot but cannot return a usable result.
 - A normal cancellation acknowledgment sets `Stopped`. An exception during work
   or an uncertain finish yields `Indeterminate` and no payload. If the worker
@@ -91,7 +95,9 @@ and inserts on stopped workers. Restrict direct access to trusted control-plane
 identities. The ledger contains opaque operational identifiers and no tool contents.
 Keep IDs out of metric labels. It does not replace the audit trail.
 
-Advance the budget version for a configuration change and refresh all adapters.
+Advance the affected pool's budget version for a configuration change and refresh
+all adapters. Each adapter has separate internal and customer-facing versions
+for its organization. A stale customer budget leaves internal work available.
 Keep pool identity and window duration stable. The active window and executing
 permits survive a revision. To roll back, stop admitting managed work, drain or
 fence confirmed stopped workers and keep historical state through all accounting
@@ -103,7 +109,9 @@ or drop the ledger under a running worker.
 The [Linux workflow](../../.github/workflows/test-workload-capacity.yml) exercises
 the existing single-process tests, independent database writers and a pair of
 Orleans silos in one test process. The test creates its own PostgreSQL 16 instance
-on a private Unix socket. It requires all three test classes to execute. The
+on a private Unix socket. It requires passing results from all four test classes,
+including [renewal and cancellation checks](../../tests/Korat.Cloud.IntegrationTests/Admission/WorkloadCapacityDeadlineTests.cs)
+with a controlled clock. The
 [cluster suite](../../tests/Korat.Cloud.IntegrationTests/Admission/WorkloadCapacityClusterTests.cs)
 uses synthetic callbacks. It reports offered and admitted rates over each batch,
 decision latency percentiles and test-process memory. These measurements include

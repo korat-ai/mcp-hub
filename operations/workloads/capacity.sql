@@ -59,7 +59,7 @@ CREATE TABLE workload_capacity.permits (
 CREATE INDEX permits_window ON workload_capacity.permits (organization, traffic, window_end_ms);
 CREATE INDEX permits_active ON workload_capacity.permits (organization, traffic, worker) WHERE NOT finished;
 CREATE INDEX permits_cleanup ON workload_capacity.permits
-    (organization, traffic, (greatest(window_end_ms, deadline_ms, CASE WHEN finished THEN 0 ELSE expires_ms END)))
+    (organization, traffic, (greatest(window_end_ms, deadline_ms)))
     WHERE finished OR NOT started;
 
 CREATE TABLE workload_capacity.stopped_workers (
@@ -113,17 +113,17 @@ BEGIN
         DELETE FROM workload_capacity.permits WHERE permit IN (
             SELECT permit FROM workload_capacity.permits
             WHERE organization = org AND traffic = class AND (finished OR NOT started)
-                AND greatest(window_end_ms, deadline_ms, CASE WHEN finished THEN 0 ELSE expires_ms END) <= t
+                AND greatest(window_end_ms, deadline_ms) <= t
             LIMIT 64
         );
 
         WITH usage AS (
             SELECT window_end_ms, bytes, workload = workload_id AS same_workload,
                    customer = customer_id AS same_customer, window_end_ms > t AS charged,
-                   NOT finished AND (started OR expires_ms > t) AS active
+                   NOT finished AND (started OR (deadline_ms > t AND expires_ms > t)) AS active
             FROM workload_capacity.permits
             WHERE organization = org AND traffic = class
-                AND (window_end_ms > t OR (NOT finished AND (started OR expires_ms > t)))
+                AND (window_end_ms > t OR (NOT finished AND (started OR (deadline_ms > t AND expires_ms > t))))
         )
         SELECT coalesce(max(window_end_ms) FILTER (WHERE charged), t + p.window_ms),
             count(*) FILTER (WHERE active) < p.total_concurrent
@@ -160,7 +160,8 @@ DECLARE
 BEGIN
     UPDATE workload_capacity.permits SET started = true
     WHERE organization = org AND traffic = class AND worker = owner_id AND permit = token
-        AND NOT started AND NOT finished AND version = p.version AND expires_ms > p.observed_ms;
+        AND NOT started AND NOT finished AND version = p.version
+        AND deadline_ms > p.observed_ms AND expires_ms > p.observed_ms;
     RETURN FOUND;
 END $$;
 
