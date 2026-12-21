@@ -17,6 +17,7 @@ on:
       - 'docs/architecture/workload-capacity.md'
       - 'docs/architecture/workload-sessions.md'
       - 'docs/architecture/workload-source.md'
+      - 'docs/architecture/workload-authority.md'
 
 permissions:
   contents: read
@@ -73,6 +74,21 @@ jobs:
               raise SystemExit("Missing renewal checks for policy, local lease or shared permit")
           cluster = scope + "WorkloadCapacityClusterTests."
           required = {
+              cluster + "Withdrawn_customer_preflight_preserves_the_last_shared_workload_request",
+              cluster + "Unavailable_customer_preflight_preserves_the_last_shared_workload_bytes",
+              cluster + "Pending_authority_checks_bound_concurrency_and_commit_the_last_workload_budget_once",
+              cluster + "A_delayed_approval_spends_the_current_customer_window_and_cancellation_spends_nothing",
+              cluster + "A_reused_worker_buffer_cannot_change_a_reply_during_final_checks",
+              cluster + "Shared_customer_withdrawal_stops_a_blocked_read_and_preserves_other_handles",
+              cluster + "Shared_policy_changes_retire_cached_discovery_and_events_even_after_reapproval",
+              cluster + "Authority_writers_cas_the_whole_snapshot_including_concurrent_bootstrap",
+              cluster + "Authority_keeps_generation_history_across_removal_rotation_and_new_store_instances",
+              cluster + "Authority_checks_exact_identity_and_isolates_identical_ids_across_organizations",
+              cluster + "Shared_withdrawal_fences_reservation_dispatch_and_final_delivery",
+              cluster + "Authority_outage_during_finish_withholds_a_cache_hit_and_requires_fresh_policy",
+              cluster + "Late_authority_replies_never_reopen_a_session_or_retire_a_replacement",
+              cluster + "Authority_read_deadline_rejects_a_late_approval_even_when_the_reader_ignores_cancellation",
+              cluster + "Lost_authority_signals_stop_but_an_unconfirmed_worker_keeps_its_charge",
               cluster + "Merchant_enforces_order_ownership_for_two_customers_on_the_same_bot",
               cluster + "Merchant_confirmed_cancellation_releases_the_only_slot_for_another_customer",
               cluster + "Customer_read_cancellation_without_source_confirmation_keeps_the_permit_charged",

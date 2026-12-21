@@ -57,7 +57,7 @@ internal sealed partial class LocalWorkloadAdmission
         OpenSessionCore(route, null, out session);
 
     private WorkloadDecision OpenSessionCore(WorkloadRoute route, ReadConnection? connection,
-        out WorkloadSession? session)
+        out WorkloadSession? session, WorkloadPartition? verified = null, CancellationToken ct = default)
     {
         lock (_sync)
         {
@@ -65,7 +65,10 @@ internal sealed partial class LocalWorkloadAdmission
             var now = _time.GetTimestamp();
             Sweep(now);
             if (_sessionLimits is null || _routes is null) return WorkloadDecision.Unavailable;
+            if (_authority is not null && verified is null) return WorkloadDecision.Unavailable;
             if (route is null || !_routes.TryGetValue(route, out var partition)) return WorkloadDecision.Denied;
+            if (ct.IsCancellationRequested || verified is not null && partition != verified)
+                return WorkloadDecision.Denied;
 
             var traffic = partition.Registration.Traffic;
             if (connection is not null && (traffic != WorkloadTraffic.CustomerFacing
@@ -152,6 +155,7 @@ internal sealed partial class LocalWorkloadAdmission
             // before choosing a destination or consuming a subscription attempt.
             if (deadline.Remaining() <= TimeSpan.Zero || admission.IsCancellationRequested
                 || !_active.TryGetValue(lease, out var reservation)
+                || reservation.PendingCost is not null
                 || reservation.Worker is not { IsCancellationRequested: false })
                 return false;
             if (reservation.Session is not { } work) return true;

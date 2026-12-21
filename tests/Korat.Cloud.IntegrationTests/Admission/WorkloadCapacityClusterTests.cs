@@ -395,11 +395,11 @@ public sealed partial class WorkloadCapacityClusterTests(ITestOutputHelper outpu
     private sealed record Gateway(LocalWorkloadAdmission Local, CoordinatedWorkloadAdmission Admission, Guid Worker);
 
     private static Gateway CreateGateway(WorkloadPolicy policy, IGrainFactory factory, long customerVersion = 1,
-        WorkloadSessionLimits? sessionLimits = null)
+        WorkloadSessionLimits? sessionLimits = null, IWorkloadAuthority? authority = null)
     {
         var local = new LocalWorkloadAdmission(policy.Organization, LocalBudget, LocalBudget,
             TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(5), TimeProvider.System,
-            sessionLimits);
+            sessionLimits, authority);
         Assert.True(local.Install(policy));
         var worker = Guid.NewGuid();
         return new(local, new CoordinatedWorkloadAdmission(local, factory, worker,

@@ -64,7 +64,7 @@ internal sealed class CoordinatedWorkloadAdmission(LocalWorkloadAdmission local,
         LocalWorkloadAdmission.Lease? lease;
         var decision = session switch
         {
-            null => local.Admit(route, requestBytes, responseLimit, out lease),
+            null => local.AdmitCoordinated(route, requestBytes, responseLimit, out lease),
             { ResourceId: not null } => local.AdmitCustomerRead(session.Handle, route, responseLimit, out lease, out connection),
             _ => local.AdmitSession(session.Handle, route, session.Operation, requestBytes, responseLimit, out lease),
         };
@@ -115,7 +115,6 @@ internal sealed class CoordinatedWorkloadAdmission(LocalWorkloadAdmission local,
             };
             if (budgetVersion <= 0) return new(WorkloadDecision.Unavailable);
             if (!local.TryBind(lease, stop)) return new(WorkloadDecision.Denied);
-            coordinator = pool.Coordinator(grains);
             var request = new CapacityRequest(worker, Guid.NewGuid(), registration.Workload,
                 partition.Grant.Route.Caller.Customer, (long)requestBytes + responseLimit,
                 (setup.Utc + AdmissionTimeout).ToUnixTimeMilliseconds(), budgetVersion);
@@ -124,6 +123,13 @@ internal sealed class CoordinatedWorkloadAdmission(LocalWorkloadAdmission local,
             if (allowance <= TimeSpan.Zero) return new(WorkloadDecision.Unavailable);
             using var timeout = new CancellationTokenSource(allowance, time);
             using var admission = CancellationTokenSource.CreateLinkedTokenSource(stop.Token, timeout.Token);
+            var approval = await local.CheckAuthorityAsync(partition, admission.Token);
+            if (approval != WorkloadDecision.Admitted) return new(approval);
+            var charge = local.ChargeVerified(lease, setup, admission.Token);
+            if (charge != WorkloadDecision.Admitted) return new(charge);
+            if (setup.Remaining() <= TimeSpan.Zero || admission.IsCancellationRequested)
+                return new(WorkloadDecision.Denied);
+            coordinator = pool.Coordinator(grains);
             var reply = await coordinator.ReserveAsync(request, admission.Token).WaitAsync(admission.Token);
             if (reply.Decision != WorkloadDecision.Admitted) return new(reply.Decision);
             permit = reply.Permit;
@@ -139,13 +145,15 @@ internal sealed class CoordinatedWorkloadAdmission(LocalWorkloadAdmission local,
             phase = Phase.StartIssued;
             if (!await coordinator.StartAsync(worker, permit, admission.Token).WaitAsync(admission.Token))
                 return new(stop.IsCancellationRequested ? WorkloadDecision.Denied : WorkloadDecision.Unavailable);
+            approval = await local.CheckAuthorityAsync(partition, admission.Token);
+            if (approval != WorkloadDecision.Admitted) return new(approval);
             if (!local.TryDispatch(lease, handoff, admission.Token, out var target, out var skipDispatch)
                 || session is not null && target is null)
                 return new(WorkloadDecision.Denied);
 
             // Never detach or replay work on timeout. The worker sees the token,
             // and the central slot remains charged until actual stop is known.
-            WorkloadResponse? response = null;
+            WorkloadPartition? recipient = null;
             byte[]? payload = null;
             if (skipDispatch)
             {
@@ -156,6 +164,7 @@ internal sealed class CoordinatedWorkloadAdmission(LocalWorkloadAdmission local,
             {
                 if (connection is not { Live: true } || stop.IsCancellationRequested)
                     return new(WorkloadDecision.Denied);
+                await using var observation = local.Observe(lease, stop.Token);
                 phase = Phase.Executing;
                 var receipt = await connection.Source.ReadAsync(resourceId, responseLimit, stop.Token);
                 if (receipt is null || receipt.Identity != connection.Identity || receipt.ResourceId != resourceId)
@@ -173,11 +182,16 @@ internal sealed class CoordinatedWorkloadAdmission(LocalWorkloadAdmission local,
             }
             else
             {
+                await using var observation = local.Observe(lease, stop.Token);
                 phase = Phase.Executing;
                 if (session is null)
                 {
-                    response = await dispatch!(partition, stop.Token);
+                    var response = await dispatch!(partition, stop.Token);
                     if (response is null) return new(WorkloadDecision.Indeterminate);
+                    phase = Phase.Returned;
+                    recipient = response.Recipient;
+                    if (!response.Stopped && recipient == partition && response.Payload.Length <= responseLimit)
+                        payload = response.Payload.ToArray();
                 }
                 else
                 {
@@ -193,13 +207,17 @@ internal sealed class CoordinatedWorkloadAdmission(LocalWorkloadAdmission local,
             phase = Phase.Finishing;
             if (!await FinishAsync(coordinator, permit))
                 return new(WorkloadDecision.Indeterminate);
+            // Recheck after the last remote capacity call, even when a local
+            // catalog hit or queued event did not need to run a worker.
+            approval = await local.CheckAuthorityAsync(partition, stop.Token);
+            if (approval != WorkloadDecision.Admitted) return new(approval);
             if (stop.IsCancellationRequested || execution.Remaining() <= TimeSpan.Zero)
                 return new(WorkloadDecision.Denied);
             if (session is not null)
                 return payload is null ? new(WorkloadDecision.Denied) : local.CompleteSession(lease, target!, payload);
-            if (response is null || response.Stopped || !local.TryComplete(lease, response.Recipient, response.Payload.Length))
+            if (recipient is null || payload is null || !local.TryComplete(lease, recipient, payload.Length))
                 return new(WorkloadDecision.Denied);
-            return new(WorkloadDecision.Admitted, response.Payload);
+            return new(WorkloadDecision.Admitted, payload);
         }
     }
 

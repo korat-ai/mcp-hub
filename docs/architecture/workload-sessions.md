@@ -7,6 +7,10 @@ The adapter runs inside one gateway with synthetic callbacks. Both hosted and
 self-managed installations leave sessions disabled by default. There is no
 public route or deployment setting.
 
+For sessions backed by [shared authority](workload-authority.md), use
+the asynchronous open methods. Each operation also checks the registration
+and grant in PostgreSQL, including cached discovery and queued events.
+
 ## Who can use a session
 
 A trusted gateway must verify the workload credential, customer, consumer,

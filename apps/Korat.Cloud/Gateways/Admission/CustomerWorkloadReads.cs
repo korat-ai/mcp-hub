@@ -48,6 +48,23 @@ internal sealed partial class LocalWorkloadAdmission
         out WorkloadSession? session)
     {
         session = null;
+        if (_authority is not null) return WorkloadDecision.Unavailable;
+        var decision = CaptureConnection(route, source, out var connection);
+        return decision == WorkloadDecision.Admitted ? OpenSessionCore(route, connection, out session) : decision;
+    }
+
+    public async Task<(WorkloadDecision Decision, WorkloadSession? Session)> OpenCustomerReadSessionAsync(
+        WorkloadRoute route, IWorkloadReadSource source, CancellationToken ct = default)
+    {
+        var decision = CaptureConnection(route, source, out var connection);
+        return decision == WorkloadDecision.Admitted
+            ? await OpenVerifiedSessionAsync(route, connection, ct) : (decision, null);
+    }
+
+    private WorkloadDecision CaptureConnection(WorkloadRoute route, IWorkloadReadSource source,
+        out ReadConnection? connection)
+    {
+        connection = null;
         if (_sessionLimits is null) return WorkloadDecision.Unavailable;
         if (route?.Caller?.Customer is null || source is null) return WorkloadDecision.Denied;
 
@@ -71,7 +88,8 @@ internal sealed partial class LocalWorkloadAdmission
             return WorkloadDecision.Denied;
 
         var deadline = new WorkloadDeadline(_time, started, utc, identity.ExpiresAt - utc);
-        return OpenSessionCore(route, new(source, identity, revoked, deadline), out session);
+        connection = new(source, identity, revoked, deadline);
+        return WorkloadDecision.Admitted;
     }
 
     internal const int ResourceIdBytes = 16;

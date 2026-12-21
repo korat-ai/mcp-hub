@@ -118,10 +118,11 @@ the ledger. Keep customer and order data out of logs. Restrict attribution
 to [protected metadata](runtime-and-operations.md#operational-evidence).
 
 Ownership is evaluated at the source read. A later transfer affects the
-next lookup. The final gateway check can observe only invalidations already
-delivered locally. It cannot make a remote ownership change atomic with
-handoff. A connector must signal changes promptly and retire the connection
-when it can no longer establish current authority.
+next lookup. A gateway with [shared authority](workload-authority.md)
+also checks the current registration and grant after capacity confirms
+completion. A source ownership change can still race handoff. A connector
+must signal changes promptly and retire the connection when it can no
+longer establish current authority.
 
 The fixture starts with synthetic authenticated identities. External sign-in,
 cross-host policy delivery, confirmed upstream termination and client receipt

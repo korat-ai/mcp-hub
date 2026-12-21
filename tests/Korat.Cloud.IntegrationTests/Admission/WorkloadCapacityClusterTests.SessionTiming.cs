@@ -287,6 +287,7 @@ public sealed partial class WorkloadCapacityClusterTests
         public ConcurrentQueue<TimingPermit> Finishes { get; } = new();
         private readonly CoordinatedWorkloadAdmission _admission;
         public CoordinatedWorkloadAdmission Admission => _admission;
+        public IGrainFactory Factory { get; }
         private int _callbacks;
         public int Callbacks => Volatile.Read(ref _callbacks);
         public Func<CancellationToken, Task<CapacityReply>> OnReserve { get; set; }
@@ -315,13 +316,13 @@ public sealed partial class WorkloadCapacityClusterTests
                 nameof(IWorkloadCapacityGrain.FinishAsync) => Finish((Guid)args![0]!, (Guid)args[1]!, (CancellationToken)args[2]!),
                 _ => throw new NotSupportedException(method.Name)
             });
-            var factory = TimingProxy<IGrainFactory>((method, args) =>
+            Factory = TimingProxy<IGrainFactory>((method, args) =>
                 method.Name == nameof(IGrainFactory.GetGrain) && method.IsGenericMethod
                     && method.GetGenericArguments()[0] == typeof(IWorkloadCapacityGrain)
                     && args?[0] is Guid organization && organization == Policy.Organization.Value
                     && args[1] is "customer-facing"
                     ? grain : throw new NotSupportedException(method.Name));
-            _admission = new(Local, factory, Worker, new(1, 1), CoordinatorClock);
+            _admission = new(Local, Factory, Worker, new(1, 1), CoordinatorClock);
         }
 
         public CapacityReply Reserved() => new(Admitted, Permit, Clock.GetUtcNow().AddMinutes(2).ToUnixTimeMilliseconds());
