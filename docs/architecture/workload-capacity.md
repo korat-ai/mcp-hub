@@ -32,7 +32,10 @@ A worker ID identifies one process incarnation and must change after restart.
    workloads. The first admission opens a fixed window. Charges survive completion,
    failure, disconnection, replacement and policy changes until the window ends.
    Local limits can be stricter and may charge attempts refused by the shared pool.
-3. A second transaction starts the reservation once, before both the admission
+3. The gateway watches the local lease before requesting capacity. Closing a
+   session or withdrawing a grant cancels the wait. A late reservation needs a
+   fresh local check before the gateway can ask to start. A second transaction
+   starts the reservation once, before both the admission
    deadline and the permit expiry. Immediately before dispatch
    the gateway checks the absolute and elapsed deadlines and revalidates its local
    lease. The worker receives a cancellation token bounded by local and shared
@@ -66,6 +69,10 @@ A worker ID identifies one process incarnation and must change after restart.
   and the permit expiry. The admission deadline no longer applies after start.
   A started permit still occupies a slot after expiry. A late finish can
   release the slot but cannot return a usable result.
+- If admission ends during the start request, no worker is dispatched. The
+  gateway attempts cleanup with an independent timeout. An unconfirmed finish
+  after issuing start yields `Indeterminate`, even if no callback ran. A
+  reservation that never reached start can expire without a supervisor.
 - A normal cancellation acknowledgment sets `Stopped`. An exception during work
   or an uncertain finish yields `Indeterminate` and no payload. If the worker
   has not confirmed termination, keep the slot occupied. The supervisor must

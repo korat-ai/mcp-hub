@@ -63,6 +63,32 @@ public sealed class WorkloadSessionGateTests
     }
 
     [Fact]
+    public void A_late_permit_only_shortens_a_live_lease_and_cannot_restore_a_closed_connection()
+    {
+        var session = Open();
+        Assert.Equal(Admitted, _gate.AdmitSession(session, _route, Call, 1, 1, out var first));
+        Assert.Equal(Admitted, _gate.AdmitSession(session, _route, Call, 1, 1, out var second));
+        using var a = new CancellationTokenSource();
+        using var b = new CancellationTokenSource();
+        Assert.True(_gate.TryBind(first!, a));
+        Assert.True(_gate.TryBind(second!, b));
+        _clock.AdvanceTo(2);
+        Assert.True(_gate.TryApplyPermit(first!, TimeSpan.FromSeconds(3)));
+        Assert.True(_gate.TryApplyPermit(first!, TimeSpan.FromSeconds(30)));
+        _clock.AdvanceTo(4);
+        Assert.False(a.IsCancellationRequested);
+        _clock.AdvanceTo(5);
+        Assert.True(a.IsCancellationRequested);
+        Assert.False(_gate.TryDispatch(first!, out _, out _));
+        Assert.False(b.IsCancellationRequested);
+        Assert.True(_gate.CloseSession(session));
+        Assert.True(b.IsCancellationRequested);
+        Assert.NotEqual(session.Id, Open().Id);
+        Assert.False(_gate.TryApplyPermit(second!, TimeSpan.FromSeconds(5)));
+        Assert.False(_gate.TryDispatch(second!, out _, out _));
+    }
+
+    [Fact]
     public void Session_expiry_stops_active_work_even_after_policy_renewal_and_frees_the_slot()
     {
         var session = Open();
@@ -219,7 +245,7 @@ public sealed class WorkloadSessionGateTests
         Assert.Equal(Admitted, _gate.AdmitSession(session, _route, op, 1, 16, out var lease));
         var stop = new CancellationTokenSource();
         Assert.True(_gate.TryBind(lease!, stop, TimeSpan.FromMinutes(1)));
-        Assert.True(_gate.TrySessionTarget(lease!, out var target, out var skipDispatch));
+        Assert.True(_gate.TryDispatch(lease!, out var target, out var skipDispatch));
         Assert.Equal(localRead, skipDispatch);
         Assert.Equal(session.Id, target!.SessionId);
         return new(lease!, stop, target);

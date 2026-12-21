@@ -50,8 +50,12 @@ finish yields `Indeterminate`. Never replay an uncertain call. A successful
 read consumes the event at local handoff. There is no client receipt or
 redelivery guarantee.
 
-Subscription has a single attempt per connection once the gateway issues the
-target to the callback. If the acknowledgement is lost, the source may still
+Events enter the queue in local confirmation order. Sources that need to
+preserve their emission order must send one event at a time.
+
+Subscription has a single attempt per connection once the gateway selects the
+target under the local lock. This holds even if cancellation races the callback.
+If the acknowledgement is lost, the source may still
 be sending. Keep events disabled and require a new connection to subscribe
 again. A rejected reservation before target selection leaves the attempt unused.
 Tear down the old upstream subscription separately.
@@ -97,8 +101,12 @@ on a separate workload. After reopening, send an event to the old handle and
 verify the new queue stays empty.
 
 The [Linux workflow](../../.github/workflows/test-workload-capacity.yml)
-provisions temporary PostgreSQL for the capacity ledger. Session state
-stays in the gateway. These checks leave
+provisions temporary PostgreSQL for the capacity ledger. The [customer tests](../../tests/Korat.Cloud.IntegrationTests/Admission/WorkloadCapacityClusterTests.Sessions.cs)
+use two Orleans silos in the same process. The [timing tests](../../tests/Korat.Cloud.IntegrationTests/Admission/WorkloadCapacityClusterTests.SessionTiming.cs)
+replace the capacity RPCs with controlled replies to hold reservation and
+start independently. The [local gate tests](../../tests/Korat.Cloud.IntegrationTests/Admission/WorkloadSessionGateTests.cs)
+advance a manual clock to check expiration and overlapping operations.
+Session state stays in the gateway. These checks leave
 credential enrollment, upstream identity verification, policy distribution,
 real MCP delivery and recovery across hosts to separate acceptance tests.
 Keep identifiers in protected audit records and payloads out of telemetry.

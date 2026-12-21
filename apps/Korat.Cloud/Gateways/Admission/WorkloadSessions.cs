@@ -121,7 +121,7 @@ internal sealed partial class LocalWorkloadAdmission
         }
     }
 
-    internal bool TrySessionTarget(Lease lease, out WorkloadSessionTarget? target, out bool skipDispatch)
+    internal bool TryDispatch(Lease lease, out WorkloadSessionTarget? target, out bool skipDispatch)
     {
         lock (_sync)
         {
@@ -130,10 +130,10 @@ internal sealed partial class LocalWorkloadAdmission
             var now = _time.GetTimestamp();
             Sweep(now);
             if (!_active.TryGetValue(lease, out var reservation)
-                || reservation.Worker is not { IsCancellationRequested: false }
-                || reservation.Session is not { TargetChecked: false } work
-                || !_sessions.TryGetValue(work.Handle, out var state))
+                || reservation.Worker is not { IsCancellationRequested: false })
                 return false;
+            if (reservation.Session is not { } work) return true;
+            if (work.TargetChecked || !_sessions.TryGetValue(work.Handle, out var state)) return false;
 
             // The target stays bound to the original partition. Only a lease
             // admitted in the current revision may use its discovery cache.

@@ -160,24 +160,46 @@ internal sealed partial class LocalWorkloadAdmission
         }
     }
 
-    // Revalidate after the remote reservation. Arm cancellation under the same lock
-    // as withdrawal, before the adapter can start work outside this gate.
-    internal bool TryBind(Lease lease, CancellationTokenSource worker, TimeSpan remaining)
+    // Watch the local lease before waiting on the coordinator. Until the
+    // reservation arrives the local, policy and session deadlines apply.
+    internal bool TryBind(Lease lease, CancellationTokenSource worker, TimeSpan? remaining = null)
     {
         var boundAt = _time.GetTimestamp();
         lock (_sync)
         {
             var now = _time.GetTimestamp();
             Sweep(now);
+            var lifetime = remaining ?? _leaseLifetime;
             if (!_active.TryGetValue(lease, out var reservation) || reservation.Worker is not null
-                || worker.IsCancellationRequested || remaining <= _time.GetElapsedTime(boundAt, now))
+                || worker.IsCancellationRequested || lifetime <= _time.GetElapsedTime(boundAt, now))
                 return false;
             reservation.BoundAt = boundAt;
-            reservation.SharedLifetime = remaining;
+            reservation.SharedLifetime = lifetime;
             reservation.Worker = worker;
             reservation.Alarm = _time.CreateTimer(_ => OnDeadline(lease), null,
                 NextCheck(reservation, now), Timeout.InfiniteTimeSpan);
             return true;
+        }
+    }
+
+    // A late reservation must never turn a retired lease into a running slot.
+    // Account for time spent acquiring the lock and only shorten the alarm.
+    internal bool TryApplyPermit(Lease lease, TimeSpan remaining)
+    {
+        var observed = _time.GetTimestamp();
+        lock (_sync)
+        {
+            var now = _time.GetTimestamp();
+            Sweep(now);
+            if (!_active.TryGetValue(lease, out var reservation)
+                || reservation.Worker is not { IsCancellationRequested: false }
+                || remaining <= _time.GetElapsedTime(observed, now))
+                return false;
+            var current = reservation.SharedLifetime - _time.GetElapsedTime(reservation.BoundAt, observed);
+            if (remaining >= current) return true;
+            reservation.BoundAt = observed;
+            reservation.SharedLifetime = remaining;
+            return reservation.Alarm!.Change(NextCheck(reservation, now), Timeout.InfiniteTimeSpan);
         }
     }
 
