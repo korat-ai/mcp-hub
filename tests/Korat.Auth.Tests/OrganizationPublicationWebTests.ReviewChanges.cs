@@ -111,6 +111,19 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Null(await ReadReviewChangesAsync(publisher, next, false));
             AssertNoServices(await ReadServicesAsync(recipient));
 
+            // Change only the source within this binding. The same three
+            // people and their current assignments must not share a history
+            // across services, nor can the other withdrawal hide this one.
+            var sibling = await AddSourceAsync(app, space.SpaceId, name: "Other release handbook");
+            Assert.NotEqual(server.Id, sibling.Id);
+            var parallel = await SubmitAsync(owner, publisher,
+                await AssignmentAsync(owner, review, audience, author, sibling.Id.Value));
+            Assert.Null(await ReadReviewChangesAsync(reviewer, parallel, true));
+            Assert.Empty((await ReadReviewChangesAsync(reviewer, next, true))!);
+            Assert.Equal(NoContent, await ActAsync(reviewer, parallel, "reject"));
+            Assert.Equal(NoContent, await ActAsync(owner, parallel, "withdraw"));
+            Assert.Empty((await ReadReviewChangesAsync(reviewer, next, true))!);
+
             // A namesake in another Space, with the same participants, has
             // no decision history in its own scope.
             var otherSpace = await EnableAsync(otherOwner);
