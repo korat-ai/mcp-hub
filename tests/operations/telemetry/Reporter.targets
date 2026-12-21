@@ -1,0 +1,5 @@
+<Project>
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'Korat.Auth.Tests'">
+    <Compile Include="$(MSBuildThisFileDirectory)Reporter.cs" />
+  </ItemGroup>
+</Project>

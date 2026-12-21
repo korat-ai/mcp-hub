@@ -1,0 +1,45 @@
+name: Test telemetry
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/test-telemetry.yml'
+      - 'global.json'
+      - 'Directory.Build.props'
+      - 'Directory.Packages.props'
+      - 'apps/Korat.Cloud/Korat.Cloud.csproj'
+      - 'apps/Korat.Cloud/Observability/**'
+      - 'apps/Korat.Cloud/Program.cs'
+      - 'apps/Korat.Cloud/Maintenance/MemberInvalidationService.cs'
+      - 'apps/Korat.Cloud/Web/Mcp/Space/SpaceMcpDispatcher.cs'
+      - 'tests/Korat.Auth.Tests/*.csproj'
+      - 'tests/Korat.Auth.Tests/**/*Telemetry*.cs'
+      - 'operations/telemetry/**'
+      - 'tests/operations/telemetry/**'
+      - 'docs/operations/telemetry.md'
+
+permissions:
+  contents: read
+
+jobs:
+  telemetry:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out pull request
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install .NET SDK
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
+        with:
+          global-json-file: global.json
+
+      - name: Check the metrics pipeline
+        run: |
+          set -eu
+          python3 -IB tests/operations/telemetry/download.py "$RUNNER_TEMP/monitor-tools"
+          python3 -IB tests/operations/telemetry/check.py --bin-dir "$RUNNER_TEMP/monitor-tools"
