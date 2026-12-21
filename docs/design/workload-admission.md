@@ -66,3 +66,8 @@ identity attribution in protected events.
 The optional [shared coordinator](../architecture/workload-capacity.md)
 wraps this gate for multi-replica use. It preserves local authorization and
 adds durable, organization-wide reservations before a callback may run.
+
+[Private sessions](../architecture/workload-sessions.md) use the coordinated
+path for every operation, including a local catalog hit or a queued event read.
+Pass the verified route alongside the original session handle. A reissued
+grant needs a new connection.

@@ -109,7 +109,7 @@ or drop the ledger under a running worker.
 The [Linux workflow](../../.github/workflows/test-workload-capacity.yml) exercises
 the existing single-process tests, independent database writers and a pair of
 Orleans silos in one test process. The test creates its own PostgreSQL 16 instance
-on a private Unix socket. It requires passing results from all four test classes,
+on a private Unix socket. It requires passing results from all five test classes,
 including [renewal and cancellation checks](../../tests/Korat.Cloud.IntegrationTests/Admission/WorkloadCapacityDeadlineTests.cs)
 with a controlled clock. The
 [cluster suite](../../tests/Korat.Cloud.IntegrationTests/Admission/WorkloadCapacityClusterTests.cs)
@@ -124,5 +124,7 @@ growth, query cost, worker retirement and cleanup policies before sustained load
 Shared database resources, Orleans scheduling and downstream CPU still need
 separate operational limits. Verify dedicated worker pools, supervisor recovery,
 policy distribution and repeated load on separate hosts before enabling routes.
-The capacity decision alone cannot establish isolation of real upstream sessions,
-discovery, cache entries, results or subscriptions.
+The [private session adapter](workload-sessions.md) adds connection-specific
+discovery, replies and subscriptions to this path. Its synthetic tests cover
+local handoff. Verify isolation at the actual source and at the client before
+enabling real upstream sessions.

@@ -15,15 +15,34 @@ internal sealed class CoordinatedWorkloadAdmission(LocalWorkloadAdmission local,
     private static readonly TimeSpan AdmissionTimeout = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan CleanupTimeout = TimeSpan.FromSeconds(5);
 
-    public async Task<WorkloadResult> RunAsync(WorkloadRoute route, int requestBytes, int responseLimit,
-        Func<WorkloadPartition, CancellationToken, Task<WorkloadResponse>> dispatch, CancellationToken ct = default)
+    public Task<WorkloadResult> RunAsync(WorkloadRoute route, int requestBytes, int responseLimit,
+        Func<WorkloadPartition, CancellationToken, Task<WorkloadResponse>> dispatch, CancellationToken ct = default) =>
+        RunCoreAsync(route, requestBytes, responseLimit, dispatch, null, ct);
+
+    private sealed record SessionRequest(WorkloadSession Handle, WorkloadSessionOperation Operation,
+        Func<WorkloadSessionTarget, CancellationToken, Task<WorkloadSessionResponse>> Dispatch);
+
+    // The connection supplies its original handle. The trusted adapter resolves
+    // the current caller and route independently, even for local reads.
+    public Task<WorkloadResult> RunSessionAsync(WorkloadSession session, WorkloadRoute route,
+        WorkloadSessionOperation operation, int requestBytes, int responseLimit,
+        Func<WorkloadSessionTarget, CancellationToken, Task<WorkloadSessionResponse>> dispatch,
+        CancellationToken ct = default) =>
+        RunCoreAsync(route, requestBytes, responseLimit, null, new(session, operation, dispatch), ct);
+
+    private async Task<WorkloadResult> RunCoreAsync(WorkloadRoute route, int requestBytes, int responseLimit,
+        Func<WorkloadPartition, CancellationToken, Task<WorkloadResponse>>? dispatch, SessionRequest? session,
+        CancellationToken ct)
     {
-        if (ct.IsCancellationRequested || worker == Guid.Empty)
+        if (ct.IsCancellationRequested || worker == Guid.Empty || (session is null
+                ? dispatch is null : session.Handle is null || session.Dispatch is null))
             return new(WorkloadDecision.Denied);
 
         var started = time.GetTimestamp();
         var utc = time.GetUtcNow();
-        var decision = local.Admit(route, requestBytes, responseLimit, out var lease);
+        var decision = session is null
+            ? local.Admit(route, requestBytes, responseLimit, out var lease)
+            : local.AdmitSession(session.Handle, route, session.Operation, requestBytes, responseLimit, out lease);
         if (lease is null) return new(decision);
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
         IWorkloadCapacityGrain? coordinator = null;
@@ -59,21 +78,52 @@ internal sealed class CoordinatedWorkloadAdmission(LocalWorkloadAdmission local,
             if (Remaining(AdmissionTimeout) <= TimeSpan.Zero || Remaining(lifetime) <= TimeSpan.Zero || !await coordinator
                     .StartAsync(worker, permit, admission.Token).WaitAsync(admission.Token))
                 return new(WorkloadDecision.Unavailable);
-            if (!local.TryBind(lease, stop, Remaining(lifetime)) || admission.IsCancellationRequested
+            WorkloadSessionTarget? target = null;
+            var skipDispatch = false;
+            if (!local.TryBind(lease, stop, Remaining(lifetime))
+                || session is not null && (!local.TrySessionTarget(lease, out target, out skipDispatch) || target is null)
+                || admission.IsCancellationRequested
                 || Remaining(AdmissionTimeout) <= TimeSpan.Zero || Remaining(lifetime) <= TimeSpan.Zero
                 || stop.IsCancellationRequested)
                 return new(WorkloadDecision.Denied);
 
             // Never detach or replay work on timeout. The worker sees the token,
             // and the central slot remains charged until actual stop is known.
-            invoked = true;
+            WorkloadResponse? response = null;
+            byte[]? payload = null;
+            if (skipDispatch)
+            {
+                // Even a cache hit and an event read require shared confirmation.
+                payload = [];
+            }
+            else
+            {
+                invoked = true;
+                cleanup = false;
+                if (session is null)
+                {
+                    response = await dispatch!(partition, stop.Token);
+                    if (response is null) return new(WorkloadDecision.Indeterminate);
+                }
+                else
+                {
+                    var result = await session.Dispatch(target!, stop.Token);
+                    if (result is null) return new(WorkloadDecision.Indeterminate);
+                    // The callback returned, so execution is known to have stopped.
+                    // Snapshot its bounded buffer before waiting on the database.
+                    cleanup = true;
+                    if (!result.Stopped && result.Recipient == target && result.Payload.Length <= responseLimit)
+                        payload = result.Payload.ToArray();
+                }
+            }
             cleanup = false;
-            var response = await dispatch(partition, stop.Token);
-            if (response is null) return new(WorkloadDecision.Indeterminate);
             if (!await FinishAsync(coordinator, permit))
                 return new(WorkloadDecision.Indeterminate);
-            if (response.Stopped || stop.IsCancellationRequested || Remaining(lifetime) <= TimeSpan.Zero
-                || !local.TryComplete(lease, response.Recipient, response.Payload.Length))
+            if (stop.IsCancellationRequested || Remaining(lifetime) <= TimeSpan.Zero)
+                return new(WorkloadDecision.Denied);
+            if (session is not null)
+                return payload is null ? new(WorkloadDecision.Denied) : local.CompleteSession(lease, target!, payload);
+            if (response is null || response.Stopped || !local.TryComplete(lease, response.Recipient, response.Payload.Length))
                 return new(WorkloadDecision.Denied);
             return new(WorkloadDecision.Admitted, response.Payload);
         }
