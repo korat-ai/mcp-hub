@@ -476,17 +476,18 @@ public static class KoratAuthorizeEndpoints
         if (empty)
             return ConsentDocument.Render(language, title, introduction + reconnectHint);
 
-        var picker = consent.FixedSpace is null
-            ? OwnerConsentFields.Picker(consent.Choices, copy.ChooseSpace, fieldCopy, selectSingle: true)
-            : "";
+        var spaceSelection = consent.FixedSpace is { } selectedFixedSpace
+            ? OwnerConsentFields.FixedConfirmation(selectedFixedSpace, fieldCopy)
+            : OwnerConsentFields.Picker(consent.Choices, copy.ChooseSpace, fieldCopy, selectSingle: true);
         return ConsentDocument.Render(language, title, $$"""
             {{introduction}}
             <p class="owner-permissions">{{copy.PermissionDetails}}</p>
             <form method="post" action="/connect/authorize">
-              {{picker}}
               {{reconnectHint}}
+              {{spaceSelection}}
               {{hiddenFields}}
               <input type="hidden" name="__RequestVerificationToken" value="{{token}}" />
+              {{OwnerConsentFields.ClientConfirmation(consent.ClientId, fieldCopy)}}
               <div class="actions owner-actions">
                 <button type="submit" name="submit" value="allow">{{copy.Allow}}</button>
                 <button type="submit" name="submit" value="deny" formnovalidate>{{copy.Deny}}</button>

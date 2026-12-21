@@ -470,27 +470,37 @@ public sealed class MemberConsentPageTests
     }
 
     [Theory]
-    [InlineData("en", "Access → Connected apps")]
-    [InlineData("ru", "Доступы → Приложения")]
-    [InlineData("es", "Acceso → Aplicaciones conectadas")]
-    public void OwnedNamesakesShowTheirOwnIdsOnlyInTheOwnerForm(string language, string appList)
+    [InlineData("en", "Access → Connected apps", "Client ID")]
+    [InlineData("ru", "Доступы → Приложения", "Идентификатор клиента")]
+    [InlineData("es", "Acceso → Aplicaciones conectadas", "Identificador del cliente")]
+    public void OwnedNamesakesShowTheirOwnIdsOnlyInTheOwnerForm(string language, string appList, string clientLabel)
     {
         var consent = Consent(owned:
         [
             new("83aeb986611b4e3ebbf6892e145b9001", "Atlas"),
             new("83aeb986611b4e3ebbf6892e145b9002", "Atlas"),
         ]);
-        var html = MemberConsentPage.Render(Context(language), consent,
-            new("attempt", "Employee", [Publication]), OAuthFields, Antiforgery);
+        var prefix = new string('i', 280) + "<&>\"";
+        foreach (var clientId in new[] { prefix + "1", prefix + "2" })
+        {
+            var encodedId = WebUtility.HtmlEncode(clientId);
+            var fields = OAuthFields.Replace("synthetic-client", encodedId, StringComparison.Ordinal);
+            var html = MemberConsentPage.Render(Context(language), consent with { ClientId = clientId },
+                new("attempt", "Employee", [Publication]), fields, Antiforgery);
 
-        var owner = Assert.Single(Regex.Matches(html, """<form id="owned-consent"[^>]*>.*?</form>""", RegexOptions.Singleline));
-        WebLanguageTests.AssertOwnerChoices(owner.Value, consent.Choices, singleDefault: false);
-        Assert.Contains(appList, owner.Value);
-        Assert.DoesNotContain("korat_publication", owner.Value);
-        var outside = html.Remove(owner.Index, owner.Length);
-        Assert.Contains("<bdi>synthetic-client</bdi>", outside);
-        Assert.All(consent.Choices, space => Assert.DoesNotContain(space.Id, outside));
-        Assert.DoesNotContain("name=\"korat_space\"", outside);
+            var owner = Assert.Single(Regex.Matches(html, """<form id="owned-consent"[^>]*>.*?</form>""", RegexOptions.Singleline));
+            WebLanguageTests.AssertOwnerChoices(owner.Value, consent.Choices, singleDefault: false);
+            WebLanguageTests.AssertOwnerClientConfirmation(html, clientId, clientLabel);
+            Assert.Contains(appList, owner.Value);
+            Assert.Contains(fields, owner.Value);
+            Assert.DoesNotContain("korat_publication", owner.Value);
+            var outside = html.Remove(owner.Index, owner.Length);
+            Assert.Contains($"<bdi>{encodedId}</bdi>", outside);
+            Assert.DoesNotContain(clientId, html);
+            Assert.DoesNotContain("class=\"consent-client-confirmation\"", outside);
+            Assert.All(consent.Choices, space => Assert.DoesNotContain(space.Id, outside));
+            Assert.DoesNotContain("name=\"korat_space\"", outside);
+        }
     }
 
     [Fact]
@@ -536,6 +546,11 @@ public sealed class MemberConsentPageTests
         Assert.DoesNotContain("korat_publication", owned);
         Assert.Contains("<legend>Select a Space you own</legend>", owned);
         WebLanguageTests.AssertOwnerChoices(owned, [new("mine", "Personal")], singleDefault: false);
+        WebLanguageTests.AssertOwnerClientConfirmation(html, "synthetic-client", "Client ID");
+        Assert.Equal(Regex.Matches(OAuthFields, "<input ").Count + 2, Regex.Matches(owned, "<input ").Count);
+        Assert.Equal(2, Regex.Matches(owned, "<button ").Count);
+        Assert.DoesNotContain("<select", owned);
+        Assert.DoesNotContain("<textarea", owned);
         Assert.Contains("""name="submit" value="allow" """, owned);
         Assert.Contains("""name="submit" value="deny" formnovalidate>""", owned);
         Assert.Contains("every MCP tool", owned);
@@ -629,6 +644,7 @@ public sealed class MemberConsentPageTests
             var scope = $"<dt>{permissions}</dt><dd><code>korat:mcp</code>";
 
             Assert.DoesNotContain("owned-consent", html);
+            Assert.DoesNotContain("class=\"consent-client-confirmation\"", html);
             Assert.Contains(requestedOffline ? $"{scope}, <code>offline_access</code></dd>" : $"{scope}</dd>", html);
             Assert.Equal(requestedOffline, html.Contains("offline_access", StringComparison.Ordinal));
             Assert.Contains($"<dt>{resourceLabel}</dt><dd><code><bdi>{resource}</bdi></code></dd>", html);

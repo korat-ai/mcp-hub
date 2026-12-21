@@ -20,14 +20,28 @@ internal static class OwnerConsentFields
         </dl>
         """;
 
+    public static string ClientConfirmation(string clientId, Copy copy) => $$"""
+        <div class="consent-client-confirmation">
+          <strong>{{copy.ClientIdLabel}}</strong>
+          <code><bdi>{{WebUtility.HtmlEncode(clientId)}}</bdi></code>
+        </div>
+        """;
+
+    public static string FixedConfirmation(KoratAuthorizeEndpoints.SpaceChoice space, Copy copy) => $$"""
+        <div class="consent-fixed-confirmation">
+          <strong>{{copy.SpaceIdLabel}}</strong>
+          {{SpaceId(WebUtility.HtmlEncode(space.Id))}}
+        </div>
+        """;
+
     public static string Picker(
         IReadOnlyList<KoratAuthorizeEndpoints.SpaceChoice> spaces, string legend, Copy copy, bool selectSingle)
     {
         var checkedAttribute = selectSingle && spaces.Count == 1 ? " checked" : "";
-        var confirmationLabel = spaces.Count > 1 ? copy.SelectedSpaceIdLabel : null;
+        var confirmationLabel = copy.SelectedSpaceIdLabel;
         // Valid Space IDs have the same monospace width. Reserve room outside the scrollport
         // for the checked option's confirmation, even when its text wraps.
-        var confirmationSpacer = confirmationLabel is null
+        var confirmationSpacer = spaces.Count == 0
             ? ""
             : Confirmation(WebUtility.HtmlEncode(spaces[0].Id), confirmationLabel, sizingOnly: true);
         return $$"""
@@ -42,17 +56,16 @@ internal static class OwnerConsentFields
     }
 
     private static string Option(
-        KoratAuthorizeEndpoints.SpaceChoice space, string idLabel, string checkedAttribute, string? confirmationLabel)
+        KoratAuthorizeEndpoints.SpaceChoice space, string idLabel, string checkedAttribute, string confirmationLabel)
     {
         var id = WebUtility.HtmlEncode(space.Id);
-        var confirmation = confirmationLabel is null ? "" : Confirmation(id, confirmationLabel);
         return $$"""
             <label class="consent-space-option">
               <input type="radio" name="korat_space" value="{{id}}" required{{checkedAttribute}}>
               <bdi class="consent-space-name">{{WebUtility.HtmlEncode(space.DisplayName)}}</bdi>
               <span class="consent-space-option-id">{{idLabel}} {{SpaceId(id)}}</span>
             </label>
-            {{confirmation}}
+            {{Confirmation(id, confirmationLabel)}}
             """;
     }
 
@@ -95,12 +108,13 @@ internal static class OwnerConsentFields
         .consent-space-option .consent-space-name { grid-row: 1; grid-column: 1 / -1; }
         .consent-space-option-id { grid-row: 2; grid-column: 2; }
         .consent-space-name { font-weight: 650; }
-        .consent-space-name, .consent-space-id { overflow-wrap: anywhere; }
-        .consent-space-id { display: block; font-size: .8125rem; }
-        .consent-space-confirmation {
-          display: none; margin-block-start: .55rem; padding: .45rem .65rem; font-size: .875rem;
+        .consent-space-name, .consent-space-id, .consent-client-confirmation code { overflow-wrap: anywhere; }
+        .consent-space-id, .consent-client-confirmation code { display: block; font-size: .8125rem; }
+        .consent-space-confirmation, .consent-fixed-confirmation, .consent-client-confirmation {
+          margin-block-start: .55rem; padding: .45rem .65rem; font-size: .875rem;
           border-inline-start: 2px solid var(--accent); border-radius: 0 .4rem .4rem 0; background: var(--quiet);
         }
+        .consent-space-confirmation { display: none; }
         #korat-space:has(input:checked) > .consent-space-confirmation { display: block; visibility: hidden; }
         .consent-space-option:has(input:checked) + .consent-space-confirmation {
           display: block; position: absolute; inset-inline: 0; inset-block-end: 0;
