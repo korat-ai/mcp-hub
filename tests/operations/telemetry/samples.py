@@ -85,35 +85,41 @@ def expect_values(actual, expected, context):
         assert actual[key] == value, f"{context}: expected {value}, got {actual[key]}"
 
 
-def raw_metrics(query):
+def raw_metrics(query, dimensions_by_metric=METRIC_DIMENSIONS, deployment=None):
     grouped = {}
     scrape_instances = set()
-    for row in query('{job="korat-hub"}'):
+    selector = 'job="korat-hub"'
+    scope = {}
+    if deployment:
+        selector += f',korat_deployment="{deployment}"'
+        scope["korat_deployment"] = deployment
+    for row in query("{" + selector + "}"):
         labels = row["metric"]
         check_canary(labels, "raw metrics")
         scrape_instances.add(labels.get("instance"))
         if labels["__name__"] in SCRAPE_METRICS:
-            assert labels.keys() == {"__name__", "instance", "job"}, "unexpected scrape labels"
+            assert labels.keys() == {"__name__", "instance", "job", *scope}, "unexpected scrape labels"
             continue
         grouped.setdefault(labels["__name__"], []).append(row)
 
-    assert grouped.keys() == METRIC_DIMENSIONS.keys(), "raw metrics: missing or unexpected metric families"
+    expect_keys(grouped, dimensions_by_metric, "raw metrics")
     assert len(scrape_instances) == 1 and None not in scrape_instances and "" not in scrape_instances, (
         "raw metrics: expected one scrape instance"
     )
     scrape_instance = next(iter(scrape_instances))
     metrics = {}
-    for name, dimensions in METRIC_DIMENSIONS.items():
+    for name, dimensions in dimensions_by_metric.items():
         metrics[name] = index_samples(
             grouped[name], ("exported_instance",) + dimensions, name,
-            {"__name__": name, "job": "korat-hub", "instance": scrape_instance, "exported_job": "korat-cloud"},
+            {"__name__": name, "job": "korat-hub", "instance": scrape_instance, "exported_job": "korat-cloud", **scope},
         )
     return metrics
 
 
 def identify_replicas(legacy, totals):
-    assert len(legacy) == 3 and sorted(legacy.values()) == sorted(totals.values()), (
-        f"{LEGACY}: expected three distinct replica counts {sorted(totals.values())}, "
+    assert len(set(totals.values())) == len(totals), "Each reporter needs a distinct reference count"
+    assert sorted(legacy.values()) == sorted(totals.values()), (
+        f"{LEGACY}: expected distinct replica counts {sorted(totals.values())}, "
         f"got {sorted(legacy.values())}"
     )
     ids_by_count = {value: key[0] for key, value in legacy.items()}

@@ -1,0 +1,15 @@
+# Optional alternative to prometheus.yml. Use a dedicated receiver and data
+# source for one deployment. Match korat_deployment in tool-latency.json.
+scrape_configs:
+  - job_name: korat-hub
+    scrape_interval: 15s
+    scrape_timeout: 10s
+    honor_labels: false
+    static_configs:
+      - targets: ['127.0.0.1:9464']
+        labels:
+          korat_deployment: primary
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: 'korat_(mcp_tool_calls_total|space_mcp_(member_tool_responses_total|tool_calls_total|tool_(duration|latency_v1)_seconds_(bucket|sum|count)))'
+        action: keep

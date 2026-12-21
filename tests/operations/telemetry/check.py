@@ -20,6 +20,7 @@ ROOT = HERE.parents[2]
 CONFIG = ROOT / "operations/telemetry"
 PROJECT = ROOT / "tests/Korat.Auth.Tests/Korat.Auth.Tests.csproj"
 TEST = "Korat.Auth.Tests.Telemetry.DeliveryReporter.ExportToLocalCollector"
+LATENCY_TEST = "Korat.Auth.Tests.Telemetry.LatencyReporter.ExportToLocalCollector"
 sys.path.insert(0, str(HERE))
 from samples import verify
 
@@ -76,7 +77,7 @@ def wait_until(reason, children, check, timeout=45):
     error = None
     while time.monotonic() < deadline:
         for name, child in children.items():
-            if child.poll() is not None and (name in ("collector", "prometheus") or child.returncode):
+            if child.poll() is not None and (name.startswith("collector-") or name == "prometheus" or child.returncode):
                 raise RuntimeError(f"{name} exited with {child.returncode} while waiting for {reason}")
         try:
             if check():
@@ -87,13 +88,28 @@ def wait_until(reason, children, check, timeout=45):
     raise TimeoutError(reason) from error
 
 
-def run(tmp, binaries):
-    grpc, scrape, web = local_ports(3)
-    collector = render(tmp, "collector.yaml", {"127.0.0.1:4317": f"127.0.0.1:{grpc}",
-                                              "127.0.0.1:9464": f"127.0.0.1:{scrape}"})
-    prometheus = render(tmp, "prometheus.yml", {"127.0.0.1:9464": f"127.0.0.1:{scrape}",
-                                               "scrape_interval: 15s": "scrape_interval: 1s",
-                                               "scrape_timeout: 10s": "scrape_timeout: 800ms"})
+def run(tmp, binaries, *, latency=False):
+    # A second collector shares the scrape job only in the isolation test.
+    deployments = ("primary", "secondary") if latency else ("primary",)
+    web, *ports = local_ports(1 + 2 * len(deployments))
+    collectors = {}
+    targets = []
+    for name in deployments:
+        grpc, scrape = ports.pop(), ports.pop()
+        folder = tmp / name
+        folder.mkdir()
+        collectors[name] = (grpc, render(folder, "collector.yaml", {
+            "127.0.0.1:4317": f"127.0.0.1:{grpc}", "127.0.0.1:9464": f"127.0.0.1:{scrape}",
+        }))
+        targets.append(f"127.0.0.1:{scrape}")
+    settings = {"127.0.0.1:9464": targets[0], "scrape_interval: 15s": "scrape_interval: 1s",
+                "scrape_timeout: 10s": "scrape_timeout: 800ms"}
+    if latency:
+        settings["korat_deployment: primary"] = (
+            f"korat_deployment: primary\n      - targets: ['{targets[1]}']\n"
+            "        labels:\n          korat_deployment: secondary"
+        )
+    prometheus = render(tmp, "prometheus-latency.yml" if latency else "prometheus.yml", settings)
     subprocess.run([binaries / "promtool", "check", "config", prometheus], check=True, env=child_env())
     client = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -102,7 +118,7 @@ def run(tmp, binaries):
         if at is not None:
             params["time"] = at
         url = f"http://127.0.0.1:{web}/api/v1/query?" + urllib.parse.urlencode(params)
-        with client.open(url, timeout=3) as response:
+        with client.open(url, timeout=5) as response:
             result = json.load(response)
         assert result["status"] == "success" and result["data"]["resultType"] == "vector", expr
         assert not result.get("warnings"), f"Prometheus warning for {expr}"
@@ -114,47 +130,70 @@ def run(tmp, binaries):
         def start(name, command, **env):
             children[name] = stack.enter_context(process(tmp, name, command, **env))
 
-        start("collector", [binaries / "otelcol", "--config", collector])
+        for deployment, (_, config) in collectors.items():
+            start("collector-" + deployment, [binaries / "otelcol", "--config", config])
         start("prometheus", [binaries / "prometheus", f"--config.file={prometheus}",
                              f"--web.listen-address=127.0.0.1:{web}", f"--storage.tsdb.path={tmp / 'data'}"])
         up = 'up{job="korat-hub"}'
         wait_until("first successful scrape", children,
-                   lambda: [row["value"][1] for row in query(up)] == ["1"])
+                   lambda: [row["value"][1] for row in query(up)] == ["1"] * len(deployments))
 
-        roles = ("a", "b", "off")
-        for role in roles:
-            folder = tmp / role
-            folder.mkdir()
-            start(role, ["dotnet", "test", PROJECT, "--no-build", "--no-restore",
-                         "--filter", "FullyQualifiedName=" + TEST, "--logger", "trx;LogFileName=report.trx",
-                         "--results-directory", tmp / ("results-" + role)],
-                  OTEL_EXPORTER_OTLP_ENDPOINT=f"http://127.0.0.1:{grpc}", OTEL_EXPORTER_OTLP_PROTOCOL="grpc",
-                  OTEL_METRIC_EXPORT_INTERVAL="600000", REPORTER_ROLE=role, REPORTER_DIR=str(folder),
-                  **({"Korat__Cloud__SpaceMcp__ExportToolOutcomes": "true"} if role != "off" else {}))
+        test = LATENCY_TEST if latency else TEST
 
-        previous = None
-        for phase in ("baseline", "changed", "repeat"):
+        def report(roles):
+            for name in roles:
+                role = "a" if name == "other" else name
+                grpc = collectors["secondary" if name == "other" else "primary"][0]
+                folder = tmp / name
+                folder.mkdir()
+                flags = {}
+                if role != "off":
+                    flags["Korat__Cloud__SpaceMcp__ExportToolOutcomes"] = "true"
+                if latency and role != "legacy":
+                    flags["Korat__Cloud__SpaceMcp__ExportToolLatency"] = "true"
+                start(name, ["dotnet", "test", PROJECT, "--no-build", "--no-restore",
+                             "--filter", "FullyQualifiedName=" + test, "--logger", "trx;LogFileName=report.trx",
+                             "--results-directory", tmp / ("results-" + name)],
+                      OTEL_EXPORTER_OTLP_ENDPOINT=f"http://127.0.0.1:{grpc}", OTEL_EXPORTER_OTLP_PROTOCOL="grpc",
+                      OTEL_METRIC_EXPORT_INTERVAL="600000", REPORTER_ROLE=role, REPORTER_DIR=str(folder), **flags)
+
+        def sample(roles, phase):
             if phase != "baseline":
                 for role in roles:
                     (tmp / role / (phase + ".go")).touch(exist_ok=False)
             wait_until(f"{phase} export", children,
                        lambda: all((tmp / role / (phase + ".ready")).is_file() for role in roles),
                        timeout=180 if phase == "baseline" else 45)
-            # Require multiple fresh observations even for a series that first appears this phase.
-            after = time.time()
-            wait_until(f"{phase} scrapes", children, lambda: any(
-                float(row["value"][1]) > after + 2 for row in query(f"timestamp({up} == 1)")))
-            # Freeze one evaluation time across the dashboard and its reference calculations.
+            # Check at least two successful new scrapes for each target, even for series first seen now.
+            # Apply timestamp to the raw series. A comparison inside timestamp()
+            # carries the query evaluation time and can accept an old scrape.
+            for _ in range(2):
+                after = time.time()
+                wait_until(f"{phase} scrapes", children, lambda: len(
+                    query(f"(timestamp({up}) > {after}) and ({up} == 1)")) == len(deployments))
             at = time.time()
-            previous = verify(lambda expr: query(expr, at), phase, previous)
+            return lambda expr: query(expr, at)
+
+        def finish(roles):
+            for role in roles:
+                assert children[role].wait(timeout=60) == 0, role
+                trx = ET.parse(tmp / ("results-" + role) / "report.trx")
+                results = trx.findall(".//{*}UnitTestResult")
+                assert [(r.get("testName"), r.get("outcome")) for r in results] == [(test, "Passed")], role
+
+        if latency:
+            from latency import verify_latency
+            verify_latency(tmp, report, sample, finish)
+            return
+
+        roles = ("a", "b", "off")
+        report(roles)
+        previous = None
+        for phase in ("baseline", "changed", "repeat"):
+            previous = verify(sample(roles, phase), phase, previous)
             print(f"{phase}: 3 reporter identities, 2 enabled, 1 default-off, 5 dashboard queries checked",
                   flush=True)
-
-        for role in roles:
-            assert children[role].wait(timeout=30) == 0, role
-            trx = ET.parse(tmp / ("results-" + role) / "report.trx")
-            results = trx.findall(".//{*}UnitTestResult")
-            assert [(r.get("testName"), r.get("outcome")) for r in results] == [(TEST, "Passed")], role
+        finish(roles)
         print("All three .NET reporters passed. Cumulative re-export kept counts unchanged.")
 
 
@@ -171,6 +210,10 @@ def main():
     subprocess.run(build, cwd=ROOT, check=True)
     with tempfile.TemporaryDirectory(prefix="delivery-") as tmp:
         run(Path(tmp), args.bin_dir.resolve())
+    with tempfile.TemporaryDirectory(prefix="latency-") as tmp:
+        from latency import verify_panel_gaps
+        verify_panel_gaps(Path(tmp), args.bin_dir.resolve() / "promtool", child_env())
+        run(Path(tmp), args.bin_dir.resolve(), latency=True)
 
 
 if __name__ == "__main__":
