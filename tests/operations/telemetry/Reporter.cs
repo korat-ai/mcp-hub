@@ -52,6 +52,9 @@ public sealed class DeliveryReporter
             Assert.True(string.IsNullOrEmpty(Environment.GetEnvironmentVariable(name)), "Unexpected proxy settings.");
 
         var enabled = role != "off";
+        // Different reported durations and volumes distinguish a per-call mean
+        // from an unweighted average of process means. No delay or call is needed.
+        var durationTicks = role == "a" ? Stopwatch.Frequency / 10 : Stopwatch.Frequency / 4;
         var config = new ConfigurationBuilder().AddEnvironmentVariables().Build();
         Assert.Equal(enabled ? "true" : null, config[SpaceMcpTelemetry.ExportToolOutcomesKey]);
         var services = new ServiceCollection();
@@ -112,7 +115,7 @@ public sealed class DeliveryReporter
             SpaceMcpToolCallReason completion)
         {
             telemetry.RecordMemberResponse(response, dispatch);
-            telemetry.Record(principal, completion, Stopwatch.GetTimestamp(), server, tool);
+            telemetry.Record(principal, completion, Stopwatch.GetTimestamp() - durationTicks, server, tool);
         }
 
         void FlushAndSignal(string phase)

@@ -156,7 +156,9 @@ The downloader verifies pinned Collector and Prometheus archives. The
 check builds an opt-in fixture in the auth test project. It runs only
 the reporter test in three processes, on temporary loopback ports, with
 one-second scrapes. Two processes set the environment flag shown above.
-A third omits it and emits only a legacy control. Different baselines, changed
+A third omits it and emits only a legacy control. The two reporters use
+different synthetic durations (100 and 250 ms) and event volumes so each
+contributes a different share to the combined mean. Different baselines, changed
 counts, a first interruption and a repeated cumulative export exercise
 the five dashboard expressions against Prometheus. The test compares the
 displayed estimates with independently summed per-process increases and

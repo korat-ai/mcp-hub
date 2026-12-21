@@ -216,8 +216,7 @@ def verify_dashboard(query, phase, member_counts):
         expect_keys(values, expected, f"panel {panel_id} reference")
         for key, value in values.items():
             assert math.isclose(value, expected[key]), f"panel {panel_id}: wrong {key} value"
-            if panel_id == 4:
-                assert value > 0, f"panel 4: expected new calls for {key}"
+            assert value > 0, f"panel {panel_id}: expected positive value for {key}"
 
 
 def verify(query, phase, previous=None):
@@ -246,6 +245,12 @@ def verify(query, phase, previous=None):
     }
     expect_values(metrics[CALLS], completions, CALLS)
     verify_histogram(metrics, completions)
+    for (replica, outcome), count in completions.items():
+        # The clock only adds elapsed time to our synthetic 100/250 ms offsets.
+        minimum = 0.1 if replica == replicas["a"] else 0.25
+        assert metrics[DURATION_SUM][replica, outcome] >= count * (minimum - 1e-6), (
+            f"{DURATION_SUM}: missing synthetic duration for {outcome}"
+        )
 
     verify_dashboard(query, phase, member_counts)
     return replicas
