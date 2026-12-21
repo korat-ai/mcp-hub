@@ -24,6 +24,11 @@ receive different handles and session IDs. Bind the event source to that
 handle when subscribing. Never look up a replacement connection by route
 when a delayed event arrives. Call `CloseSession` on disconnect.
 
+For a [customer read at the source](workload-source.md), open a dedicated
+read session with a verified connector. Its handle accepts only reads
+through that connector. General callbacks and subscriptions require a
+separate connection.
+
 ## Operations and delivery
 
 Pass the original handle and independently verified route to
