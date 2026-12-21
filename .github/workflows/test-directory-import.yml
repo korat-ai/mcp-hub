@@ -1,0 +1,156 @@
+name: Test organization directory import
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/test-directory-import.yml'
+      - 'global.json'
+      - 'Directory.Build.props'
+      - 'Directory.Packages.props'
+      - 'src/Korat.Domain/Organizations/**'
+      - 'src/Korat.Domain/Korat.Domain.csproj'
+      - 'src/Korat.Persistence/DirectoryImport/**'
+      - 'src/Korat.Persistence/EfOrganizationDirectory*.cs'
+      - 'src/Korat.Persistence/EfOrganizationSharing*.cs'
+      - 'src/Korat.Persistence/SharingContracts.cs'
+      - 'src/Korat.Persistence/SharingDirectoryStatus.cs'
+      - 'apps/Korat.Cloud/Web/Spaces/OrganizationSharingEndpoints*.cs'
+      - 'apps/Korat.App/src/account/DirectoryStatusSection.tsx'
+      - 'apps/Korat.App/src/account/OrganizationSharingSection.tsx'
+      - 'apps/Korat.App/src/account/organizationSharing.ts'
+      - 'apps/Korat.App/src/i18n/directoryStatus.ts'
+      - 'apps/Korat.App/src/types/api.ts'
+      - 'apps/Korat.App/src/lib/api.ts'
+      - 'apps/Korat.App/src/routes/account.tsx'
+      - 'apps/Korat.App/src/routes/account.sharing.tsx'
+      - 'apps/Korat.App/package.json'
+      - 'apps/Korat.App/package-lock.json'
+      - 'apps/Korat.App/tests/routes/account-sharing.test.tsx'
+      - 'src/Korat.Persistence/OrganizationRecords.cs'
+      - 'src/Korat.Persistence/KoratDbContext.cs'
+      - 'src/Korat.Persistence/Korat.Persistence.csproj'
+      - 'src/Korat.Persistence/Migrations/**'
+      - 'tests/Korat.Domain.Tests/Organizations/**'
+      - 'tests/Korat.Domain.Tests/Korat.Domain.Tests.csproj'
+      - 'tests/Korat.Persistence.Tests/Scim*.cs'
+      - 'tests/Korat.Persistence.Tests/OrganizationDirectoryTests*.cs'
+      - 'tests/Korat.Persistence.Tests/Korat.Persistence.Tests.csproj'
+      - 'tests/release/check_product_tests.py'
+      - 'docs/architecture/directory-import.md'
+      - 'docs/architecture/directory-automation.md'
+      - 'docs/architecture/directory-status.md'
+
+permissions:
+  contents: read
+
+jobs:
+  sharing_view:
+    name: Directory status in team sharing
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: apps/Korat.App
+    steps:
+      - name: Check out pull request
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Node 24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Build and test the team sharing route
+        run: |
+          set -eu
+          npm ci
+          npm run build
+          npm test -- tests/routes/account-sharing.test.tsx --passWithNoTests=false
+
+  directory:
+    name: Directory reconciliation (PostgreSQL 16)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out pull request
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install .NET SDK
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
+        with:
+          global-json-file: global.json
+
+      - name: Test directory changes against a disposable local database
+        shell: bash
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d /tmp/directory.XXXXXXXX)
+          pg=/usr/lib/postgresql/16/bin
+          export KORAT_TEST_POSTGRES_SOCKET="$work/socket"
+          mkdir -m 700 "$work/socket"
+          "$pg/initdb" -D "$work/data" --auth-local=peer --auth-host=reject --locale=C --encoding=UTF8
+          "$pg/pg_ctl" -D "$work/data" -l "$work/server.log" -w start \
+            -o "-h '' -k '$work/socket' -c unix_socket_permissions=0700 -c log_statement=none -c log_min_error_statement=panic"
+          trap '"$pg/pg_ctl" -D "$work/data" -m fast -w stop' EXIT
+          dotnet test tests/Korat.Domain.Tests --filter 'FullyQualifiedName~Organizations.OrganizationDirectoryTests' \
+            --results-directory "$work" --logger 'trx;LogFileName=Domain.trx'
+          dotnet test tests/Korat.Persistence.Tests --filter 'FullyQualifiedName~OrganizationDirectoryTests|FullyQualifiedName~Scim' \
+            --results-directory "$work" --logger 'trx;LogFileName=Persistence.trx'
+          python3 -IB - "$work" <<'PY'
+          from pathlib import Path
+          import re
+          import runpy
+          import sys
+          import xml.etree.ElementTree as ET
+
+          check = runpy.run_path("tests/release/check_product_tests.py")["check_trx"]
+          work = Path(sys.argv[1])
+          domain = "Korat.Domain.Tests.Organizations.OrganizationDirectoryTests"
+          importer = "Korat.Persistence.Tests.ScimDirectoryImportTests"
+          reader = "Korat.Persistence.Tests.ScimPageReaderTests"
+          store = "Korat.Persistence.Tests.OrganizationDirectoryTests"
+          check(work / "Domain.trx", {domain})
+          check(work / "Persistence.trx", {store, reader, importer})
+          required = {
+              domain + ".ContinuousMembershipKeepsTheCurrentAdministrationEpochAcrossDirectoryRefreshes",
+              reader + ".DepartmentMustBelongToDeclaredEnterpriseSchema",
+              store + ".Postgres_MigrationRollbackAndConcurrentWritesPreservePersonalOwner",
+              importer + ".SourceAndIdentityMappingsAreExplicitAndOneToOne",
+              importer + ".DepartmentAndGroupChangesAndRejoinAreScopedToOneOrganization",
+              importer + ".InterruptedAndRepeatedImportsDoNotExtendFreshnessOrWritePartialState",
+              importer + ".ReconciliationRechecksOmissionsOnCompareAndSwapAndReceiptsAreIdempotent",
+              importer + ".CompleteEmptyExportRequiresExactExplicitRemovalOfAllKnownPeople",
+              importer + ".FailedAccountForeignKeyRollsBackMembersWatermarkReceiptAndInvalidation",
+              importer + ".Postgres_TwentyThousandEmployeesMoveWithoutDuplicatingAccounts",
+              importer + ".AutomationExpiryAndUnavailablePreserveFreshnessAndTenantState",
+              importer + ".AutomationRenewalPreservesManualSuspensionAndReconciliation",
+              importer + ".AutomationConflictRechecksAgreementBeforeRetry",
+              importer + ".ConfirmedConflictRejectsAnObsoleteExportWithoutStoppingTheSchedule",
+              importer + ".AutomationConcurrentJobsWithSameOperationCommitOnce",
+              importer + ".AutomationFailedWriteLeavesManualRecoveryAndPendingIntact",
+              importer + ".HostedAgreementMustCoverTheBoundInstallationSourceFeatureAndInstant",
+              importer + ".TimedJobRechecksAfterRenewalAndStopsAfterUncertainWrite",
+              importer + ".ActiveScheduleRejectsOneOffRunsEvenBetweenTicksAndReleasesAfterStopping",
+              importer + ".CancellationDuringSubscriptionReadTakesPrecedenceOverAProviderFailure",
+              importer + ".CancellationDuringSaveDoesNotExposeStorageErrors",
+              importer + ".MonitorOnlyShowsCompletedAttemptsForTheSameInstallationOrganizationAndConnector",
+              importer + ".SnapshotStatusTracksMemberFreshnessAtTheExclusiveDeadlineAndClockRollback",
+              importer + ".FailedObservationClockCannotMaskAJobResultOrLeaveThePreviousSuccessVisible",
+              importer + ".DirectoryStatusUsesRealLocalAuthorityAndExactOrganizationEvenForMatchingNames",
+              importer + ".DirectoryStatusKeepsPersistedSnapshotSeparateFromAutomationAcrossExpiryAndRestart",
+          }
+          for name in ("Domain", "Persistence"):
+              root = ET.parse(work / (name + ".trx")).getroot()
+              for result in root.findall("./{*}Results/{*}UnitTestResult"):
+                  required.discard(result.attrib["testName"])
+                  for line in result.findtext("./{*}Output/{*}StdOut", "").splitlines():
+                      if re.fullmatch(r"Import [12] users=20000 userPages=40 groups=100 bytes=\d+ elapsedMs=\d+", line):
+                          print(line)
+          if required:
+              raise SystemExit(f"Missing directory checks: {sorted(required)}")
+          PY

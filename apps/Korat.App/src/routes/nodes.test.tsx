@@ -326,6 +326,36 @@ describe('NodesPage — empty state', () => {
     expect(await screen.findByText(/No verified CLI packages/)).toBeInTheDocument();
   });
 
+  it('cancels the SDK catalog request when the Add Runtime dialog is closed', async () => {
+    server.use(http.get('/downloads/v1/manifest.json', () => new HttpResponse(null, { status: 404 })));
+    const fetch = globalThis.fetch;
+    let sdkSignal: AbortSignal | null | undefined;
+    let complete!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => { complete = resolve; });
+    const spy = vi.spyOn(globalThis, 'fetch').mockImplementation((path, options) => {
+      if (path === '/downloads/sdk/v1/manifest.json') {
+        sdkSignal = options?.signal;
+        return pending;
+      }
+      return fetch(path, options);
+    });
+    try {
+      const { router } = renderPage('/nodes/how_to_add');
+      await screen.findByRole('dialog', { name: 'Add a publisher runtime' });
+      await userEvent.click(screen.getByRole('button', { name: 'Publisher SDK (for developers)' }));
+      expect(await screen.findByText('Checking this Hub for SDK packages…')).toBeInTheDocument();
+      expect(sdkSignal?.aborted).toBe(false);
+      await userEvent.keyboard('{Escape}');
+      await waitFor(() => expect(router.state.location.pathname).toBe('/nodes'));
+      expect(sdkSignal?.aborted).toBe(true);
+      complete(new Response(null, { status: 404 }));
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    } finally {
+      complete(new Response(null, { status: 404 }));
+      spy.mockRestore();
+    }
+  });
+
   it('renders empty state when space has no nodes', async () => {
     mockSpaceGet.mockResolvedValue({ ...SPACE_BASE, nodes: [] });
     renderPage();

@@ -101,6 +101,18 @@ overload promptly with a bounded retry indication. Reserve independent
 capacity for revocation and health. Stop accepting work on expired leases,
 cancel remaining work and fence old holders before reassigning concurrency.
 
+[Shared workload capacity](workload-capacity.md) describes the optional
+organization and traffic-class coordinator, its limits and the remaining
+checks before enabling it for real workers.
+
+[Private workload sessions](workload-sessions.md) bind discovery, replies and
+queued events to the original connection. The first implementation checks
+synthetic traffic with independent customer and staff identities.
+
+[Customer reads](workload-source.md) compare the verified caller with the
+account that served a resource. The source decides ownership. The gateway
+checks the returned identity before releasing the result.
+
 ## Operational evidence
 
 The first slice in [#15](https://github.com/korat-ai/mcp-hub/issues/15)

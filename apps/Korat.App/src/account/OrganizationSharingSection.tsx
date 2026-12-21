@@ -16,6 +16,7 @@ import type { ConfirmedRemoval } from './organizationSharing';
 import { InvitationDetails, SharingSpaceCard, SpaceIdLabel } from './SharingSpaceCard';
 import type { SharingAction } from './SharingSpaceCard';
 import { SharingSignIn } from './SharingSignIn';
+import { DirectoryStatusSection } from './DirectoryStatusSection';
 
 const CONFIRMATION_LABELS = {
   decline: 'declineInvitation',
@@ -362,6 +363,7 @@ function SharingOverview({ overview, refresh, visible }: {
           />
         ))}
       </section>
+      <DirectoryStatusSection organizations={organizations} refresh={refresh} disabled={actionsDisabled} />
       {pendingConfirmation && confirmation && (
         <ConfirmDialog
           open

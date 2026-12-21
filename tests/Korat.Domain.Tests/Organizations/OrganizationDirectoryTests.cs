@@ -28,6 +28,24 @@ public sealed class OrganizationDirectoryTests
         Snapshot(revision) with { Pages = [new(_source, revision, 1, 1, [.. people])] };
 
     [Fact]
+    public void ContinuousMembershipKeepsTheCurrentAdministrationEpochAcrossDirectoryRefreshes()
+    {
+        var directory = New(_source).Apply(Snapshot(1), Now);
+        var actor = directory.SignIn(_admin, Now)!;
+        var employee = directory.SignIn(_person, Now)!;
+        var appoint = new SetAdministrator(actor, employee.User, employee.Generation, true);
+        var promoted = directory.Apply(appoint, Now);
+        var epoch = promoted.Resolve(employee, Now)!.AdministrationEpoch;
+        Assert.True(epoch > 0);
+        var refreshed = promoted.Apply(Snapshot(2), Now);
+        Assert.True(refreshed.Resolve(employee, Now)!.Administrator);
+        Assert.Equal(epoch, refreshed.Resolve(employee, Now)!.AdministrationEpoch);
+        var demoted = refreshed.Apply(appoint with { Enabled = false }, Now);
+        var reappointed = demoted.Apply(appoint, Now).Apply(Snapshot(3), Now);
+        Assert.True(reappointed.Resolve(employee, Now)!.AdministrationEpoch > epoch);
+    }
+
+    [Fact]
     public void CurrentUntilMatchesTheExclusiveFreshnessBoundaryOfResolve()
     {
         var directory = New(_source).Apply(Snapshot(1), Now);

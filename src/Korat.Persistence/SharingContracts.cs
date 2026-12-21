@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using Korat.Domain.Organizations;
 
 namespace Korat.Persistence;
@@ -26,7 +27,11 @@ public sealed class SharingRejected(SharingFailure reason) : Exception("Sharing 
 }
 public sealed record SharingReceipt(string Action, string SpaceId, Guid BindingId, Guid? InvitationId, bool Replayed);
 
-public sealed record SharingOrganization(Guid Id, string Name);
+public sealed record SharingOrganization(Guid Id, string Name)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public SharingDirectoryStatus? Directory { get; init; }
+}
 public sealed record SharingSpace(string SpaceId, string Name, Guid? OrganizationId, Guid? BindingId, bool NeedsReset);
 public sealed record SharingInvite(Guid Id, string SpaceId, string SpaceName, Guid OrganizationId, string OrganizationName,
     Guid RecipientId, string Status, DateTimeOffset ExpiresAt)

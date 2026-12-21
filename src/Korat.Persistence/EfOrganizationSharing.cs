@@ -2,6 +2,7 @@ using System.Data;
 using System.Text.Json;
 using Korat.Domain.Auth;
 using Korat.Domain.Organizations;
+using Korat.Persistence.DirectoryImport;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using static Korat.Persistence.SharingFailure;
@@ -13,7 +14,8 @@ namespace Korat.Persistence;
 /// The transaction covers authority reads, the mutation and the durable audit intent.
 /// PostgreSQL serializes overlapping writes. A retry always re-reads current authority.
 /// </summary>
-public sealed partial class EfOrganizationSharing(IDbContextFactory<KoratDbContext> factory, TimeProvider clock)
+public sealed partial class EfOrganizationSharing(IDbContextFactory<KoratDbContext> factory, TimeProvider clock,
+    DirectoryAutomationMonitor? monitor = null)
 {
     public async Task<SharingReceipt> ApplyAsync(SharingActor caller, SharingOperation operation, CancellationToken ct = default)
     {

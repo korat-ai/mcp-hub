@@ -1,0 +1,118 @@
+name: Test publication review
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/test-publication-review.yml'
+      - 'global.json'
+      - 'Directory.*.props'
+      - 'apps/Korat.Cloud/Web/Spaces/OrganizationPublication*.cs'
+      - 'apps/Korat.Cloud/Web/Spaces/OrganizationSharingEndpoints*.cs'
+      - 'apps/Korat.Cloud/Web/Spaces/Publication*.cs'
+      - 'apps/Korat.Cloud/Mcp/Space/PublicationReview.cs'
+      - 'apps/Korat.Cloud/Mcp/Space/SharedServiceAccess.cs'
+      - 'src/Korat.Domain/McpServerDefinition.cs'
+      - 'src/Korat.Persistence/Publication*.cs'
+      - 'src/Korat.Persistence/EfOrganizationSharing*.cs'
+      - 'src/Korat.Persistence/KoratDbContext.cs'
+      - 'src/Korat.Persistence/Migrations/**'
+      - 'tests/Korat.Auth.Tests/OrganizationPublicationWebTests*.cs'
+      - 'tests/Korat.Auth.Tests/TestPostgres.cs'
+      - 'tests/release/check_product_tests.py'
+      - 'apps/Korat.App/src/account/SharedService*.tsx'
+      - 'apps/Korat.App/src/account/sharedServiceTargets.ts'
+      - 'apps/Korat.App/src/account/organizationSharing.ts'
+      - 'apps/Korat.App/src/components/domain/ConfirmDialog.tsx'
+      - 'apps/Korat.App/src/i18n/publication.ts'
+      - 'apps/Korat.App/src/i18n/sharing.ts'
+      - 'apps/Korat.App/src/lib/api.ts'
+      - 'apps/Korat.App/src/types/api.ts'
+      - 'apps/Korat.App/src/routes/account.services.tsx'
+      - 'apps/Korat.App/tests/routes/account-services.test.tsx'
+      - 'apps/Korat.App/package*.json'
+
+permissions:
+  contents: read
+
+jobs:
+  decisions:
+    name: Publication decisions in the web interface
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: apps/Korat.App
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Build and test confirmation, retry and role-specific views
+        run: |
+          npm ci
+          npm run build
+          npm test -- tests/routes/account-services.test.tsx --passWithNoTests=false
+
+  versions:
+    name: Publication review and version history (PostgreSQL 16)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
+        with:
+          global-json-file: global.json
+      - name: Exercise the web API against a private PostgreSQL instance
+        shell: bash
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d /tmp/review.XXXXXXXX)
+          pg=/usr/lib/postgresql/16/bin
+          mkdir -m 700 "$work/socket"
+          "$pg/initdb" -D "$work/data" --auth-local=peer --auth-host=reject --locale=C --encoding=UTF8
+          "$pg/pg_ctl" -D "$work/data" -l "$work/server.log" -w start \
+            -o "-h '' -k '$work/socket' -c unix_socket_permissions=0700 -c log_statement=none -c log_min_error_statement=panic"
+          trap '"$pg/pg_ctl" -D "$work/data" -m fast -w stop' EXIT
+          user=$(id -un)
+          export KORAT_TEST_POSTGRES="Host=$work/socket;Username=$user;Database=postgres;Pooling=false"
+          python3 -IB - "$work" <<'PY'
+          from pathlib import Path
+          import runpy
+          import subprocess
+          import sys
+          import xml.etree.ElementTree as ET
+
+          work = Path(sys.argv[1])
+          product = runpy.run_path("tests/release/check_product_tests.py")
+          suite = product["PILOT_WEB_CLASS"]
+          required = {
+              *product["PILOT_WEB_CASES"],
+              "ReinvitedRecipientAndNewReviewKeepTheirOwnPublicationDetails",
+              "OnlyDesignatedAccountsSeeOrActOnThePublicationAndApprovalGrantsNothing",
+              "ConcurrentReviewHasOneWinnerAndWithdrawalRemovesTheCatalogEntry",
+              "RestoringOldSourceAndReinvitingTheSameRecipientCannotRestorePriorApproval",
+              "ReviewChangesDistinguishChangedAndRestoredDefinitions",
+              "ReviewChangesRequireLatestDecisionAndStayPrivate",
+              "ReviewChangesDoNotFollowOtherReviewersOrAudiences",
+              "ReviewChangesOmitInvalidatedAndReplacedAssignments",
+              "ReviewChangesDistinguishExecutionModeAndLocalProfile",
+          }
+          selected = "|".join(f"FullyQualifiedName={suite}.{name}" for name in sorted(required))
+          subprocess.run([
+              "dotnet", "test", "tests/Korat.Auth.Tests", "--filter", selected,
+              "--results-directory", work, "--logger", "trx;LogFileName=Review.trx",
+          ], check=True)
+          report = work / "Review.trx"
+          product["check_trx"](report, {suite})
+          names = {r.attrib["testName"] for r in ET.parse(report).findall("./{*}Results/{*}UnitTestResult")}
+          missing = {f"{suite}.{name}" for name in required} - names
+          if missing:
+              raise SystemExit(f"Missing publication checks: {sorted(missing)}")
+          PY

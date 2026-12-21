@@ -787,9 +787,9 @@ static bool IsSpaShellPath(PathString path) =>
     path.Equals("/app", StringComparison.OrdinalIgnoreCase)
     || path.Equals("/app/", StringComparison.OrdinalIgnoreCase)
     || path.Equals("/app/index.html", StringComparison.OrdinalIgnoreCase);
-// Only the verified catalog may serve files under the download prefix.
+// Reserve both download prefixes even when a catalog is unavailable.
 static bool IsStaticFilePath(PathString path) => !IsSpaShellPath(path)
-    && !path.StartsWithSegments(VerifiedDownloadEndpoints.RoutePrefix);
+    && !VerifiedDownloadEndpoints.IsDownloadPath(path);
 
 app.UseWhen(ctx => IsStaticFilePath(ctx.Request.Path), branch => branch.UseDefaultFiles());
 // SPA static assets: direct file-serving middleware for /app/* requests.

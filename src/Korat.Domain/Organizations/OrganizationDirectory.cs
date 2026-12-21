@@ -58,14 +58,25 @@ public sealed class OrganizationDirectory
     {
         if (Resolve(session, now) is not { } member) return null;
         if (member.ObjectId is null) return DateTimeOffset.MaxValue;
-        var observed = State.LastSnapshot!.Value.ToUniversalTime();
-        return Configuration.MaximumAge >= DateTimeOffset.MaxValue - observed
-            ? DateTimeOffset.MaxValue : observed + Configuration.MaximumAge;
+        return SnapshotValidUntil;
     }
 
+    internal DateTimeOffset? SnapshotValidUntil
+    {
+        get
+        {
+            if (State.LastSnapshot is not { } snapshot) return null;
+            var observed = snapshot.ToUniversalTime();
+            return Configuration.MaximumAge >= DateTimeOffset.MaxValue - observed
+                ? DateTimeOffset.MaxValue : observed + Configuration.MaximumAge;
+        }
+    }
+
+    internal bool HasCurrentSnapshot(DateTimeOffset now) =>
+        State.LastSnapshot is { } observed && observed <= now && now - observed < Configuration.MaximumAge;
+
     private bool IsCurrent(OrganizationMember member, DateTimeOffset now) =>
-        member.IsActive && (member.ObjectId is null || State.LastSnapshot is { } observed
-            && observed <= now && now - observed < Configuration.MaximumAge);
+        member.IsActive && (member.ObjectId is null || HasCurrentSnapshot(now));
 
     // Returns the same instance on an exact replay or obsolete event. No actor may bypass a
     // newer local suspension by submitting a positive directory update.
@@ -242,7 +253,8 @@ public sealed class OrganizationDirectory
                 continuing && prior!.Administrator, generation, department,
                 samePath ? prior!.DepartmentGeneration : Next, edges)
             {
-                ActiveSinceRevision = continuing ? prior!.ActiveSinceRevision : snapshot.Revision
+                ActiveSinceRevision = continuing ? prior!.ActiveSinceRevision : snapshot.Revision,
+                AdministrationEpoch = continuing ? prior!.AdministrationEpoch : 0
             };
         }
         foreach (var member in Members.Values)
