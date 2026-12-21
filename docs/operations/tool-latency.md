@@ -122,11 +122,20 @@ before aggregation. The query only displays an outcome when:
   outcome before aggregation. A missing or unequal rate in either family
   suppresses that outcome, including mismatches that could cancel in
   a fleet-wide sum.
+- Each process with a positive count or bucket rate has all 25 v1
+  bucket rates for that outcome. Its `+Inf` rate must match its count
+  rate. This also catches bucket traffic left behind when both counts
+  are missing. A count of 25 alone cannot detect a substituted boundary.
+  Verify the actual boundary values at rollout.
 - The combined rate in the cumulative 60-second bucket covers at least
   95% of the v1 count rate. The query accepts both `60` and `60.0`
   spellings of the boundary label. When the percentile falls within the
   infinite bucket, Prometheus can return the preceding finite boundary
   (60 seconds). The guard suppresses that misleading estimate.
+  At exactly 95% finite coverage, floating-point rounding can also
+  suppress a point. For example, 19 calls at 200 ms and one at 70 s per
+  minute can give a finite rate just below 95% of the total. Keep this
+  conservative gap to avoid displaying a false 60-second value.
 
 Gaps remain visible. No traffic, incomplete coverage during rollout or
 rollback, and a p95 that exceeds 60 seconds can all produce a gap.

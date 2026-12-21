@@ -1,6 +1,7 @@
 """End-to-end checks for the optional versioned latency stream and Grafana query."""
 import json
 import math
+import subprocess
 from collections import defaultdict
 from pathlib import Path
 
@@ -23,6 +24,50 @@ ORIGINAL = (0, 5, 10, 25, 50, 75, 100, 250, 500, 750, 1000, 2500, 5000, 7500, 10
 BATCHES = {"a": (2, 3), "b": (7, 6), "off": (23, 3), "other": (2, 3),
            "replacement": (17, 4), "legacy": (11, 3)}
 OUTCOMES = ("succeeded", "failed", "denied")
+
+
+def verify_panel_gaps(tmp, promtool, env):
+    """A partial reporter must not change the estimate from a healthy peer."""
+    expr = json.loads(DASHBOARD.read_bytes())["panels"][0]["targets"][0]["expr"]
+
+    def reporter(name, *, omit=(), legacy=100, infinite=100):
+        labels = (f'job="korat-hub",korat_deployment="primary",instance="collector",'
+                  f'exported_job="korat-cloud",exported_instance="{name}",korat_outcome="succeeded"')
+        rows = []
+
+        def add(metric, rate, le=None):
+            dimensions = labels if le is None else labels + f',le="{le}"'
+            rows.append({"series": metric + "{" + dimensions + "}", "values": f"{rate * 3}+{rate}x10"})
+
+        if "original" not in omit:
+            add(DURATION_COUNT, legacy)
+        if "count" not in omit:
+            add(LATENCY + "_count", 100)
+        # All samples are at 200 ms. The 150–200 ms interval gives 197.5 ms.
+        for bound in V1:
+            if bound not in omit:
+                if math.isinf(bound):
+                    add(LATENCY + "_bucket", infinite, "+Inf")
+                else:
+                    add(LATENCY + "_bucket", 100 if bound >= 0.2 else 0, str(bound))
+        return rows
+
+    healthy = reporter("a")
+    cases = {
+        "complete": healthy + reporter("b"),
+        "missing finite bucket": healthy + reporter("b", omit=(0.2,)),
+        "missing both counts": healthy + reporter("b", omit=("count", "original")),
+        "missing original": healthy + reporter("b", omit=("original",)),
+        "inconsistent infinite bucket": healthy + reporter("b", infinite=101),
+        "opposite count errors": reporter("a", legacy=99) + reporter("b", legacy=101),
+    }
+    expected = [{"labels": '{korat_outcome="succeeded"}', "value": 0.1975}]
+    tests = [{"name": name, "interval": "1m", "input_series": series, "promql_expr_test": [{
+        "expr": expr, "eval_time": "10m", "exp_samples": expected if name == "complete" else [],
+    }]} for name, series in cases.items()]
+    rules = tmp / "panel-tests.yml"
+    rules.write_text(json.dumps({"evaluation_interval": "1m", "fuzzy_compare": True, "tests": tests}))
+    subprocess.run([promtool, "test", "rules", rules], check=True, env=env)
 
 
 def observations(folder, phase, count):

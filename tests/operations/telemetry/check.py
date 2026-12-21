@@ -211,6 +211,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="delivery-") as tmp:
         run(Path(tmp), args.bin_dir.resolve())
     with tempfile.TemporaryDirectory(prefix="latency-") as tmp:
+        from latency import verify_panel_gaps
+        verify_panel_gaps(Path(tmp), args.bin_dir.resolve() / "promtool", child_env())
         run(Path(tmp), args.bin_dir.resolve(), latency=True)
 
 

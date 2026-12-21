@@ -22,13 +22,11 @@ Supply any required collector credentials through deployment secrets using the e
 | --- | --- | --- |
 | `korat.space_mcp.tool.calls` | Counter of observed calls | `korat.outcome` |
 | `korat.space_mcp.tool.duration` | Histogram in seconds, from session gating to the server handling result | `korat.outcome` |
+| `korat.space_mcp.tool.latency.v1` | Optional [finer histogram](tool-latency.md) of the same duration in seconds | `korat.outcome` |
 | `korat.space_mcp.member.tool_responses` | Counter of [buffered employee responses](#buffered-employee-responses) | `korat.response`, `korat.dispatch.reason` |
 | `korat.mcp.tool_calls` | Legacy relay frame observation counter | None |
 
 The outcome labels are `succeeded`, `denied`, and `failed`. The legacy relay count has no outcome and may include the same logical call or a delivery retry. Queries on its former Space, server, or tool labels should use the Space-MCP traces for attribution.
-
-The [optional tool handling percentile](tool-latency.md) offers a separate,
-versioned latency histogram with finer sub-second resolution.
 
 The structured completion span has the following attributes.
 
@@ -156,8 +154,8 @@ python3 -IB tests/operations/telemetry/check.py --bin-dir "$work/tools"
 ```
 
 The downloader verifies pinned Collector and Prometheus archives. The
-check builds an opt-in fixture in the auth test project. It runs only
-the reporter test in three processes, on temporary loopback ports, with
+check builds opt-in fixtures in the auth test project. First it runs
+the delivery reporter in three processes, on temporary loopback ports, with
 one-second scrapes. Two processes set the environment flag shown above.
 A third omits it and emits only a legacy control. The two reporters use
 different synthetic durations (100 and 250 ms) and event volumes so each
@@ -167,10 +165,15 @@ the five dashboard expressions against Prometheus. The test compares the
 displayed estimates with independently summed per-process increases and
 their weighted mean at the same evaluation time.
 
+Next, the same command checks the [optional latency panel](tool-latency.md)
+against partial data with promtool. It then runs a separate set of
+reporters for two temporary deployments. They share one Prometheus
+instance for the isolation test. Each has its own Collector.
+
 The check starts neither a Hub nor a Grafana server. It verifies the
 instrumentation and queries, leaving browser rendering, live employee
 requests, multi-host delivery and recovery to separate acceptance checks.
-The reporter skips itself outside the test harness if a previous opt-in
+Both reporters skip themselves outside the test harness if a previous opt-in
 build is reused with `dotnet test --no-build`.
 
 ## Collector and log integration
