@@ -27,6 +27,9 @@ Supply any required collector credentials through deployment secrets using the e
 
 The outcome labels are `succeeded`, `denied`, and `failed`. The legacy relay count has no outcome and may include the same logical call or a delivery retry. Queries on its former Space, server, or tool labels should use the Space-MCP traces for attribution.
 
+The [optional tool handling percentile](tool-latency.md) offers a separate,
+versioned latency histogram with finer sub-second resolution.
+
 The structured completion span has the following attributes.
 
 | Attribute | Meaning |

@@ -1,0 +1,155 @@
+{
+  "__inputs": [
+    {
+      "name": "DS_PROMETHEUS",
+      "label": "Prometheus",
+      "description": "Dedicated deployment Prometheus data source with job=korat-hub and korat_deployment=primary.",
+      "type": "datasource",
+      "pluginId": "prometheus",
+      "pluginName": "Prometheus"
+    }
+  ],
+  "annotations": {
+    "list": []
+  },
+  "description": "Optional, deployment-scoped tool handling percentile. Interpret gaps together with the member delivery dashboard.",
+  "editable": true,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [],
+  "panels": [
+    {
+      "id": 1,
+      "title": "Tool handling · p95 (10m)",
+      "description": "Estimated 95th percentile of observed tool handling duration, by outcome, over each trailing 10-minute window. Gaps indicate no observed activity, unmatched contributing per-process rates during rollout or rollback, an unmeasurable p95 above 60 seconds, or missing data. Inspect the completion count, mean and scrape health alongside this optional view.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "editorMode": "code",
+          "expr": "histogram_quantile(0.95,\n  sum by (le, korat_outcome) (rate(korat_space_mcp_tool_latency_v1_seconds_bucket{job=\"korat-hub\",korat_deployment=\"primary\"}[10m]))\n)\nand on (korat_outcome) (\n  sum by (korat_outcome) (rate(korat_space_mcp_tool_latency_v1_seconds_count{job=\"korat-hub\",korat_deployment=\"primary\"}[10m])) > 0\n)\nand on (korat_outcome) (\n  sum by (korat_outcome) (rate(korat_space_mcp_tool_latency_v1_seconds_bucket{job=\"korat-hub\",korat_deployment=\"primary\",le=~\"60([.]0)?\"}[10m]))\n  >= 0.95 * sum by (korat_outcome) (rate(korat_space_mcp_tool_latency_v1_seconds_count{job=\"korat-hub\",korat_deployment=\"primary\"}[10m]))\n)\nunless on (korat_outcome) (\n  (\n    (rate(korat_space_mcp_tool_duration_seconds_count{job=\"korat-hub\",korat_deployment=\"primary\"}[10m]) > 0)\n    or (rate(korat_space_mcp_tool_latency_v1_seconds_count{job=\"korat-hub\",korat_deployment=\"primary\"}[10m]) > 0)\n  )\n  unless (\n    rate(korat_space_mcp_tool_duration_seconds_count{job=\"korat-hub\",korat_deployment=\"primary\"}[10m])\n    == rate(korat_space_mcp_tool_latency_v1_seconds_count{job=\"korat-hub\",korat_deployment=\"primary\"}[10m])\n  )\n)",
+          "format": "time_series",
+          "legendFormat": "{{korat_outcome}}",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0,
+          "decimals": 3,
+          "color": {
+            "mode": "palette-classic-by-name"
+          },
+          "custom": {
+            "axisPlacement": "auto",
+            "axisLabel": "Duration",
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "auto",
+            "pointSize": 4,
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "succeeded"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "green"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "denied"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "orange"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "failed"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      }
+    }
+  ],
+  "refresh": "30s",
+  "schemaVersion": 39,
+  "tags": [
+    "tool-latency",
+    "telemetry"
+  ],
+  "templating": {
+    "list": []
+  },
+  "time": {
+    "from": "now-10m",
+    "to": "now"
+  },
+  "timepicker": {},
+  "timezone": "browser",
+  "title": "Korat Hub · Tool handling latency",
+  "uid": "korat-tool-latency",
+  "version": 1
+}
