@@ -79,13 +79,13 @@ public sealed class WorkloadSessionGateTests
         Assert.False(a.IsCancellationRequested);
         _clock.AdvanceTo(5);
         Assert.True(a.IsCancellationRequested);
-        Assert.False(_gate.TryDispatch(first!, out _, out _));
+        Assert.False(_gate.TryDispatch(first!, Deadline(), default, out _, out _));
         Assert.False(b.IsCancellationRequested);
         Assert.True(_gate.CloseSession(session));
         Assert.True(b.IsCancellationRequested);
         Assert.NotEqual(session.Id, Open().Id);
         Assert.False(_gate.TryApplyPermit(second!, TimeSpan.FromSeconds(5)));
-        Assert.False(_gate.TryDispatch(second!, out _, out _));
+        Assert.False(_gate.TryDispatch(second!, Deadline(), default, out _, out _));
     }
 
     [Fact]
@@ -240,12 +240,15 @@ public sealed class WorkloadSessionGateTests
         public void Dispose() => Stop.Dispose();
     }
 
+    private WorkloadDeadline Deadline() =>
+        new(_clock, _clock.GetTimestamp(), _clock.GetUtcNow(), TimeSpan.FromSeconds(10));
+
     private Pending Start(WorkloadSession session, WorkloadSessionOperation op, bool localRead = false)
     {
         Assert.Equal(Admitted, _gate.AdmitSession(session, _route, op, 1, 16, out var lease));
         var stop = new CancellationTokenSource();
         Assert.True(_gate.TryBind(lease!, stop, TimeSpan.FromMinutes(1)));
-        Assert.True(_gate.TryDispatch(lease!, out var target, out var skipDispatch));
+        Assert.True(_gate.TryDispatch(lease!, Deadline(), default, out var target, out var skipDispatch));
         Assert.Equal(localRead, skipDispatch);
         Assert.Equal(session.Id, target!.SessionId);
         return new(lease!, stop, target);

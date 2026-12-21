@@ -104,7 +104,9 @@ The [Linux workflow](../../.github/workflows/test-workload-capacity.yml)
 provisions temporary PostgreSQL for the capacity ledger. The [customer tests](../../tests/Korat.Cloud.IntegrationTests/Admission/WorkloadCapacityClusterTests.Sessions.cs)
 use two Orleans silos in the same process. The [timing tests](../../tests/Korat.Cloud.IntegrationTests/Admission/WorkloadCapacityClusterTests.SessionTiming.cs)
 replace the capacity RPCs with controlled replies to hold reservation and
-start independently. The [local gate tests](../../tests/Korat.Cloud.IntegrationTests/Admission/WorkloadSessionGateTests.cs)
+start independently. They advance time while the local gate selects a
+recipient and again during a running call. Only the first delay should
+block execution at the ten-second admission limit. The [local gate tests](../../tests/Korat.Cloud.IntegrationTests/Admission/WorkloadSessionGateTests.cs)
 advance a manual clock to check expiration and overlapping operations.
 Session state stays in the gateway. These checks leave
 credential enrollment, upstream identity verification, policy distribution,

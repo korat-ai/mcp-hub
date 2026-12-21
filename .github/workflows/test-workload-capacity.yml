@@ -70,11 +70,7 @@ jobs:
           renew = scope + "WorkloadCapacityDeadlineTests.Renewal_preserves_the_call_without_extending_execution("
           if sum(name.startswith(renew) for name in passed) < 3:
               raise SystemExit("Missing renewal checks for policy, local lease or shared permit")
-          for timing in ("A_late_reservation_reply_cannot_start_after_session_retirement",
-                         "Session_retired_after_confirmed_start_requires_confirmed_cleanup"):
-              prefix = scope + "WorkloadCapacityClusterTests." + timing + "("
-              if sum(name.startswith(prefix) for name in passed) < 2:
-                  raise SystemExit(f"Missing delayed admission or cleanup case for {timing}")
+          cluster = scope + "WorkloadCapacityClusterTests."
           required = {
               scope + "WorkloadSessionGateTests.Session_limits_apply_per_customer_across_bots_and_preserve_the_other_class",
               scope + "WorkloadSessionGateTests.A_late_permit_only_shortens_a_live_lease_and_cannot_restore_a_closed_connection",
@@ -99,6 +95,13 @@ jobs:
               scope + "PostgresWorkloadCapacityTests.Expiry_reclaims_abandoned_reservations_but_started_workers_hold_capacity_until_fenced",
               scope + "PostgresWorkloadCapacityTests.Completion_does_not_refund_total_requests_and_window_reset_preserves_active_slots",
           }
+          for flag in (False, True):
+              required.add(cluster + f"A_late_reservation_reply_cannot_start_after_session_retirement(withdraw: {flag})")
+              required.add(cluster + f"Session_retired_after_confirmed_start_requires_confirmed_cleanup(confirmCleanup: {flag})")
+              required.add(cluster + f"A_worker_dispatched_before_the_admission_deadline_can_finish_after_it(subscribe: {flag})")
+              for delayed in (False, True):
+                  required.add(cluster + "Admission_deadline_inside_local_dispatch_withholds_call_and_releases_subscription_claim"
+                               + f"(subscribe: {flag}, delayTimer: {delayed})")
           if required - passed:
               raise SystemExit(f"Capacity tests missing: {sorted(required - passed)}")
           PY

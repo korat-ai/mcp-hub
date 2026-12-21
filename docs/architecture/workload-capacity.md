@@ -36,9 +36,11 @@ A worker ID identifies one process incarnation and must change after restart.
    session or withdrawing a grant cancels the wait. A late reservation needs a
    fresh local check before the gateway can ask to start. A second transaction
    starts the reservation once, before both the admission
-   deadline and the permit expiry. Immediately before dispatch
-   the gateway checks the absolute and elapsed deadlines and revalidates its local
-   lease. The worker receives a cancellation token bounded by local and shared
+   deadline and the permit expiry. The gateway checks the absolute and elapsed
+   deadlines again under the local lock, after waiting for it and sweeping
+   expired leases. This check precedes selecting a recipient or consuming a
+   subscription attempt. Once admitted, the worker is independent of the setup
+   timer and receives a cancellation token bounded by local and shared
    lifetimes. When an unchanged grant and registration are renewed, a pending
    timer rechecks the latest policy expiry under the same lock. Renewal cannot
    move either execution limit. Withdrawal signals cancellation without waiting

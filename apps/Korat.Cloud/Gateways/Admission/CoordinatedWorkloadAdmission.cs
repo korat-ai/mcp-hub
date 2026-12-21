@@ -6,6 +6,20 @@ internal sealed record WorkloadResult(WorkloadDecision Decision, ReadOnlyMemory<
 
 internal readonly record struct WorkloadBudgetVersions(long Internal, long CustomerFacing);
 
+// Keep the same origin across RPCs and local lock waits. A delayed timer
+// cannot extend the deadline, and a clock moving backwards fails closed.
+internal readonly record struct WorkloadDeadline(TimeProvider Clock, long Started, DateTimeOffset Utc, TimeSpan Lifetime)
+{
+    public TimeSpan Remaining()
+    {
+        var elapsed = Clock.GetElapsedTime(Started);
+        var wall = Clock.GetUtcNow() - Utc;
+        var age = elapsed > wall ? elapsed : wall;
+        return elapsed < TimeSpan.Zero || wall < TimeSpan.Zero || age >= Lifetime
+            ? TimeSpan.Zero : Lifetime - age;
+    }
+}
+
 // One worker ID per process incarnation. Only an already authorized route may
 // enter this adapter. A normal callback return confirms that execution ended,
 // including an acknowledged stop. A thrown exception leaves execution uncertain.
@@ -39,8 +53,7 @@ internal sealed class CoordinatedWorkloadAdmission(LocalWorkloadAdmission local,
                 ? dispatch is null : session.Handle is null || session.Dispatch is null))
             return new(WorkloadDecision.Denied);
 
-        var started = time.GetTimestamp();
-        var utc = time.GetUtcNow();
+        var setup = new WorkloadDeadline(time, time.GetTimestamp(), time.GetUtcNow(), AdmissionTimeout);
         var decision = session is null
             ? local.Admit(route, requestBytes, responseLimit, out var lease)
             : local.AdmitSession(session.Handle, route, session.Operation, requestBytes, responseLimit, out lease);
@@ -92,9 +105,9 @@ internal sealed class CoordinatedWorkloadAdmission(LocalWorkloadAdmission local,
             coordinator = pool.Coordinator(grains);
             var request = new CapacityRequest(worker, Guid.NewGuid(), registration.Workload,
                 partition.Grant.Route.Caller.Customer, (long)requestBytes + responseLimit,
-                (utc + AdmissionTimeout).ToUnixTimeMilliseconds(), budgetVersion);
+                (setup.Utc + AdmissionTimeout).ToUnixTimeMilliseconds(), budgetVersion);
 
-            var allowance = Remaining(AdmissionTimeout);
+            var allowance = setup.Remaining();
             if (allowance <= TimeSpan.Zero) return new(WorkloadDecision.Unavailable);
             using var timeout = new CancellationTokenSource(allowance, time);
             using var admission = CancellationTokenSource.CreateLinkedTokenSource(stop.Token, timeout.Token);
@@ -103,18 +116,17 @@ internal sealed class CoordinatedWorkloadAdmission(LocalWorkloadAdmission local,
             permit = reply.Permit;
             if (permit == Guid.Empty) return new(WorkloadDecision.Unavailable);
             phase = Phase.Reserved;
-            var lifetime = DateTimeOffset.FromUnixTimeMilliseconds(reply.ExpiresUnixMs) - utc;
+            var lifetime = DateTimeOffset.FromUnixTimeMilliseconds(reply.ExpiresUnixMs) - setup.Utc;
+            var execution = setup with { Lifetime = lifetime };
+            var handoff = lifetime < AdmissionTimeout ? execution : setup;
 
-            if (!local.TryApplyPermit(lease, Remaining(lifetime)) || admission.IsCancellationRequested
-                || Remaining(AdmissionTimeout) <= TimeSpan.Zero || stop.IsCancellationRequested)
+            if (!local.TryApplyPermit(lease, execution.Remaining()) || handoff.Remaining() <= TimeSpan.Zero
+                || admission.IsCancellationRequested || stop.IsCancellationRequested)
                 return new(WorkloadDecision.Denied);
             phase = Phase.StartIssued;
             if (!await coordinator.StartAsync(worker, permit, admission.Token).WaitAsync(admission.Token))
                 return new(stop.IsCancellationRequested ? WorkloadDecision.Denied : WorkloadDecision.Unavailable);
-            if (admission.IsCancellationRequested
-                || Remaining(AdmissionTimeout) <= TimeSpan.Zero || Remaining(lifetime) <= TimeSpan.Zero
-                || stop.IsCancellationRequested
-                || !local.TryDispatch(lease, out var target, out var skipDispatch)
+            if (!local.TryDispatch(lease, handoff, admission.Token, out var target, out var skipDispatch)
                 || session is not null && target is null)
                 return new(WorkloadDecision.Denied);
 
@@ -149,21 +161,13 @@ internal sealed class CoordinatedWorkloadAdmission(LocalWorkloadAdmission local,
             phase = Phase.Finishing;
             if (!await FinishAsync(coordinator, permit))
                 return new(WorkloadDecision.Indeterminate);
-            if (stop.IsCancellationRequested || Remaining(lifetime) <= TimeSpan.Zero)
+            if (stop.IsCancellationRequested || execution.Remaining() <= TimeSpan.Zero)
                 return new(WorkloadDecision.Denied);
             if (session is not null)
                 return payload is null ? new(WorkloadDecision.Denied) : local.CompleteSession(lease, target!, payload);
             if (response is null || response.Stopped || !local.TryComplete(lease, response.Recipient, response.Payload.Length))
                 return new(WorkloadDecision.Denied);
             return new(WorkloadDecision.Admitted, response.Payload);
-        }
-
-        TimeSpan Remaining(TimeSpan lifetime)
-        {
-            var age = time.GetElapsedTime(started);
-            var wall = time.GetUtcNow() - utc;
-            if (age < TimeSpan.Zero || wall < TimeSpan.Zero) return TimeSpan.Zero;
-            return lifetime - (age > wall ? age : wall);
         }
     }
 

@@ -114,16 +114,7 @@ public sealed partial class WorkloadCapacityClusterTests
         var result = await timing.Run(Call).WaitAsync(Watchdog);
         Assert.True(closed);
         AssertWithheld(confirmCleanup ? Denied : Indeterminate, result);
-        Assert.Single(timing.Reserves);
-        var start = Assert.Single(timing.Starts);
-        var finish = Assert.Single(timing.Finishes);
-        Assert.Equal(timing.Worker, start.Worker);
-        Assert.Equal(timing.Worker, finish.Worker);
-        Assert.Equal(timing.Permit, start.Permit);
-        Assert.Equal(timing.Permit, finish.Permit);
-        Assert.True(finish.Token.CanBeCanceled);
-        Assert.False(finish.CancelledAtEntry);
-        Assert.NotEqual(start.Token, finish.Token);
+        AssertTimingCleanup(timing);
         Assert.Equal(0, timing.Callbacks);
     }
 
@@ -167,12 +158,123 @@ public sealed partial class WorkloadCapacityClusterTests
         Assert.Equal(1, timing.Callbacks);
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Admission_deadline_inside_local_dispatch_withholds_call_and_releases_subscription_claim(
+        bool subscribe, bool delayTimer)
+    {
+        var timing = new SessionTimingHarness();
+        timing.CoordinatorClock.DelayTimerCallbacks = delayTimer;
+        var advancedInsideGate = false;
+        var admissionCancelledAtCutoff = false;
+        timing.OnStart = token =>
+        {
+            // Arm only the gate's clock, after the coordinator has committed
+            // Start. The coordinator's earlier deadline reads still see time 0.
+            timing.LocalClock.BeforeNextTimestamp = () =>
+            {
+                timing.Clock.AdvanceTo(10);
+                advancedInsideGate = true;
+                admissionCancelledAtCutoff = token.IsCancellationRequested;
+            };
+            return Task.FromResult(true);
+        };
+
+        var result = await (subscribe ? timing.Run(Subscribe) : timing.RunLegacy()).WaitAsync(Watchdog);
+        Assert.True(advancedInsideGate);
+        Assert.Equal(TimeSpan.FromSeconds(10).Ticks, timing.Clock.GetTimestamp());
+        // In the delayed-timer case only the elapsed deadline can block the handoff.
+        Assert.Equal(!delayTimer, admissionCancelledAtCutoff);
+        AssertWithheld(Denied, result);
+        Assert.Equal(0, timing.Callbacks);
+        AssertTimingCleanup(timing);
+
+        if (subscribe)
+        {
+            timing.OnStart = _ => Task.FromResult(true);
+            timing.CoordinatorClock.DelayTimerCallbacks = false;
+            AssertSessionPayload(await timing.Run(Subscribe).WaitAsync(Watchdog), 7);
+            Assert.Equal(1, timing.Callbacks);
+            Assert.Equal(2, timing.Reserves.Count);
+            Assert.Equal(2, timing.Starts.Count);
+            Assert.Equal(2, timing.Finishes.Count);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_worker_dispatched_before_the_admission_deadline_can_finish_after_it(bool subscribe)
+    {
+        var timing = new SessionTimingHarness();
+        var enteredAt = -1L;
+        var workerCancelledAtCutoff = true;
+        timing.OnDispatch = token =>
+        {
+            enteredAt = timing.Clock.GetTimestamp();
+            timing.Clock.AdvanceTo(10);
+            workerCancelledAtCutoff = token.IsCancellationRequested;
+            return Task.CompletedTask;
+        };
+
+        var result = await (subscribe ? timing.Run(Subscribe) : timing.RunLegacy()).WaitAsync(Watchdog);
+        Assert.Equal(0L, enteredAt);
+        Assert.Equal(TimeSpan.FromSeconds(10).Ticks, timing.Clock.GetTimestamp());
+        Assert.False(workerCancelledAtCutoff);
+        AssertSessionPayload(result, 7);
+        Assert.Equal(1, timing.Callbacks);
+        AssertTimingCleanup(timing);
+    }
+
+    private static void AssertTimingCleanup(SessionTimingHarness timing)
+    {
+        Assert.Single(timing.Reserves);
+        var start = Assert.Single(timing.Starts);
+        var finish = Assert.Single(timing.Finishes);
+        Assert.Equal(timing.Worker, start.Worker);
+        Assert.Equal(timing.Worker, finish.Worker);
+        Assert.Equal(timing.Permit, start.Permit);
+        Assert.Equal(timing.Permit, finish.Permit);
+        Assert.True(finish.Token.CanBeCanceled);
+        Assert.False(finish.CancelledAtEntry);
+        Assert.NotEqual(start.Token, finish.Token);
+    }
+
+    // Give the gate its own timestamp hook and keep all timestamps and alarms
+    // on the same manual clock. Optionally model a timer callback that has not
+    // yet been scheduled even though the clock has reached its due time.
+    private sealed class ForwardingTimingClock(AdmissionClock clock) : TimeProvider
+    {
+        public Action? BeforeNextTimestamp { get; set; }
+        public bool DelayTimerCallbacks { get; set; }
+        public override long TimestampFrequency => clock.TimestampFrequency;
+        public override DateTimeOffset GetUtcNow() => clock.GetUtcNow();
+        public override long GetTimestamp()
+        {
+            var hook = BeforeNextTimestamp;
+            BeforeNextTimestamp = null;
+            hook?.Invoke();
+            return clock.GetTimestamp();
+        }
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) =>
+            clock.CreateTimer(value =>
+            {
+                if (!DelayTimerCallbacks) callback(value);
+            }, state, dueTime, period);
+    }
+
     private sealed record TimingReserve(CapacityRequest Request, CancellationToken Token);
     private sealed record TimingPermit(Guid Worker, Guid Permit, CancellationToken Token, bool CancelledAtEntry);
 
     private sealed class SessionTimingHarness
     {
         public AdmissionClock Clock { get; } = new();
+        public ForwardingTimingClock LocalClock { get; }
+        public ForwardingTimingClock CoordinatorClock { get; }
         public WorkloadPolicy Policy { get; } = CreatePolicy();
         public LocalWorkloadAdmission Local { get; }
         public WorkloadSession Session { get; }
@@ -188,12 +290,15 @@ public sealed partial class WorkloadCapacityClusterTests
         public Func<CancellationToken, Task<CapacityReply>> OnReserve { get; set; }
         public Func<CancellationToken, Task<bool>> OnStart { get; set; } = _ => Task.FromResult(true);
         public Func<CancellationToken, Task<bool>> OnFinish { get; set; } = _ => Task.FromResult(true);
+        public Func<CancellationToken, Task> OnDispatch { get; set; } = _ => Task.CompletedTask;
 
         public SessionTimingHarness(TimeSpan? sessionLifetime = null, TimeSpan? leaseLifetime = null)
         {
+            LocalClock = new(Clock);
+            CoordinatorClock = new(Clock);
             var limits = SessionLimits with { Lifetime = sessionLifetime ?? SessionLimits.Lifetime };
             Local = new(Policy.Organization, LocalBudget, LocalBudget, TimeSpan.FromMinutes(5),
-                leaseLifetime ?? TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(5), Clock, limits);
+                leaseLifetime ?? TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(5), LocalClock, limits);
             Assert.True(Local.Install(Policy));
             Route = Policy.Grants[0].Route;
             Assert.Equal(Admitted, Local.OpenSession(Route, out var session));
@@ -214,7 +319,7 @@ public sealed partial class WorkloadCapacityClusterTests
                     && args?[0] is Guid organization && organization == Policy.Organization.Value
                     && args[1] is "customer-facing"
                     ? grain : throw new NotSupportedException(method.Name));
-            _admission = new(Local, factory, Worker, new(1, 1), Clock);
+            _admission = new(Local, factory, Worker, new(1, 1), CoordinatorClock);
         }
 
         public CapacityReply Reserved() => new(Admitted, Permit, Clock.GetUtcNow().AddMinutes(2).ToUnixTimeMilliseconds());
@@ -228,10 +333,19 @@ public sealed partial class WorkloadCapacityClusterTests
         }
 
         public Task<WorkloadResult> Run(WorkloadSessionOperation operation) =>
-            _admission.RunSessionAsync(Session, Route, operation, 1, 8, (target, _) =>
+            _admission.RunSessionAsync(Session, Route, operation, 1, 8, async (target, token) =>
             {
                 Interlocked.Increment(ref _callbacks);
-                return ReplyTo(target, 7);
+                await OnDispatch(token);
+                return new(target, new byte[] { 7 });
+            });
+
+        public Task<WorkloadResult> RunLegacy() =>
+            _admission.RunAsync(Route, 1, 8, async (partition, token) =>
+            {
+                Interlocked.Increment(ref _callbacks);
+                await OnDispatch(token);
+                return new(partition, new byte[] { 7 });
             });
 
         private Task<CapacityReply> Reserve(CapacityRequest request, CancellationToken token)

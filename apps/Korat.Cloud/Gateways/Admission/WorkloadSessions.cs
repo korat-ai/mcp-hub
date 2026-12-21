@@ -121,7 +121,8 @@ internal sealed partial class LocalWorkloadAdmission
         }
     }
 
-    internal bool TryDispatch(Lease lease, out WorkloadSessionTarget? target, out bool skipDispatch)
+    internal bool TryDispatch(Lease lease, WorkloadDeadline deadline, CancellationToken admission,
+        out WorkloadSessionTarget? target, out bool skipDispatch)
     {
         lock (_sync)
         {
@@ -129,7 +130,10 @@ internal sealed partial class LocalWorkloadAdmission
             skipDispatch = false;
             var now = _time.GetTimestamp();
             Sweep(now);
-            if (!_active.TryGetValue(lease, out var reservation)
+            // Time spent waiting for this lock counts towards admission. Refuse
+            // before choosing a destination or consuming a subscription attempt.
+            if (deadline.Remaining() <= TimeSpan.Zero || admission.IsCancellationRequested
+                || !_active.TryGetValue(lease, out var reservation)
                 || reservation.Worker is not { IsCancellationRequested: false })
                 return false;
             if (reservation.Session is not { } work) return true;
