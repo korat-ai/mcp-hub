@@ -49,7 +49,9 @@ internal sealed class CapacityDatabase : IAsyncDisposable
         await create.ExecuteNonQueryAsync();
         try
         {
-            await database.ExecuteAsync(await File.ReadAllTextAsync(FindSchema()));
+            var schema = FindSchema();
+            await database.ExecuteAsync(await File.ReadAllTextAsync(schema));
+            await database.ExecuteAsync(await File.ReadAllTextAsync(Path.Combine(Path.GetDirectoryName(schema)!, "authority.sql")));
             return database;
         }
         catch

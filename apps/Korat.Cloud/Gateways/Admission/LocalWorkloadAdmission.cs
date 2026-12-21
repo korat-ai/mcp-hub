@@ -56,7 +56,8 @@ internal sealed partial class LocalWorkloadAdmission
 
     public LocalWorkloadAdmission(OrganizationId organization, WorkloadBudget internalBudget,
         WorkloadBudget customerBudget, TimeSpan window, TimeSpan leaseLifetime,
-        TimeSpan policyLifetime, TimeProvider time, WorkloadSessionLimits? sessionLimits = null)
+        TimeSpan policyLifetime, TimeProvider time, WorkloadSessionLimits? sessionLimits = null,
+        IWorkloadAuthority? authority = null)
     {
         if (organization.Value == Guid.Empty || window <= TimeSpan.Zero || leaseLifetime <= TimeSpan.Zero
             || policyLifetime <= TimeSpan.Zero || !Valid(internalBudget) || !Valid(customerBudget)
@@ -64,6 +65,7 @@ internal sealed partial class LocalWorkloadAdmission
             throw new ArgumentException("Invalid workload limits or organization.");
 
         _sessionLimits = sessionLimits;
+        _authority = authority;
         _organization = organization;
         _internal = internalBudget;
         _external = customerBudget;
@@ -111,7 +113,15 @@ internal sealed partial class LocalWorkloadAdmission
         }
     }
 
-    public WorkloadDecision Admit(WorkloadRoute route, int requestBytes, int responseLimit, out Lease? lease) =>
+    public WorkloadDecision Admit(WorkloadRoute route, int requestBytes, int responseLimit, out Lease? lease)
+    {
+        lease = null;
+        // A shared gate requires the coordinated checks through final delivery.
+        return _authority is null ? AdmitCoordinated(route, requestBytes, responseLimit, out lease)
+            : WorkloadDecision.Unavailable;
+    }
+
+    internal WorkloadDecision AdmitCoordinated(WorkloadRoute route, int requestBytes, int responseLimit, out Lease? lease) =>
         AdmitCore(route, requestBytes, responseLimit, null, out lease);
 
     private WorkloadDecision AdmitCore(WorkloadRoute route, int requestBytes, int responseLimit,
