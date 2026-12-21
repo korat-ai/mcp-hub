@@ -74,6 +74,7 @@ jobs:
               scope + "WorkloadSessionGateTests.Session_limits_apply_per_customer_across_bots_and_preserve_the_other_class",
               scope + "WorkloadSessionGateTests.Session_expiry_stops_active_work_even_after_policy_renewal_and_frees_the_slot",
               scope + "WorkloadSessionGateTests.Expired_cache_hits_are_withheld_and_an_old_discovery_cannot_fill_a_new_revision",
+              scope + "WorkloadSessionGateTests.A_delayed_discovery_cannot_overwrite_the_more_recent_catalog_or_extend_its_lifetime",
               scope + "WorkloadSessionGateTests.Duplicate_subscribe_and_cancelled_reads_do_not_duplicate_or_consume_notifications",
               scope + "WorkloadSessionGateTests.Replaced_or_closed_sessions_cannot_finish_or_reuse_a_pending_lease",
               scope + "WorkloadSessionGateTests.Sessions_require_explicit_limits_and_a_known_bounded_operation",

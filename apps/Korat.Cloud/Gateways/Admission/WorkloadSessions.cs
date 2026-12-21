@@ -34,6 +34,7 @@ internal sealed partial class LocalWorkloadAdmission
         public WorkloadSessionTarget Target { get; } = target;
         public long Start { get; } = start;
         public Catalog? Discovery { get; set; }
+        public long LatestDiscovery { get; set; }
         public Subscription Status { get; set; }
         public Queue<byte[]> Events { get; } = new();
     }
@@ -46,6 +47,7 @@ internal sealed partial class LocalWorkloadAdmission
         public WorkloadSessionOperation Operation { get; } = operation;
         public bool TargetChecked { get; set; }
         public Catalog? Hit { get; set; }
+        public long DiscoveryOrder { get; set; }
     }
 
     public WorkloadDecision OpenSession(WorkloadRoute route, out WorkloadSession? session)
@@ -136,7 +138,10 @@ internal sealed partial class LocalWorkloadAdmission
             // The target stays bound to the original partition. Only a lease
             // admitted in the current revision may use its discovery cache.
             if (work.Operation == WorkloadSessionOperation.Discover && lease.Partition.PolicyRevision == _revision)
+            {
                 work.Hit = state.Discovery;
+                if (work.Hit is null) work.DiscoveryOrder = ++state.LatestDiscovery;
+            }
             // Once a subscription can reach the source, an uncertain outcome
             // requires a fresh connection. Its old events carry this exact target.
             if (work.Operation == WorkloadSessionOperation.Subscribe)
@@ -168,12 +173,16 @@ internal sealed partial class LocalWorkloadAdmission
                 case WorkloadSessionOperation.Discover:
                     if (work.Hit is { } hit)
                     {
-                        if (lease.Partition.PolicyRevision != _revision || hit.Payload.Length > reservation.ResponseLimit
+                        // An already selected answer follows the same authority
+                        // and age checks as any other in-flight reply.
+                        if (hit.Payload.Length > reservation.ResponseLimit
                             || _time.GetElapsedTime(hit.Start, now) >= _sessionLimits!.CacheLifetime)
                             return new(WorkloadDecision.Denied);
                         return new(WorkloadDecision.Admitted, hit.Payload.ToArray());
                     }
-                    if (lease.Partition.PolicyRevision == _revision)
+                    // Overlapping misses may finish in any order. Only the most
+                    // recently dispatched miss can populate the current catalog.
+                    if (lease.Partition.PolicyRevision == _revision && work.DiscoveryOrder == state.LatestDiscovery)
                         state.Discovery = new(now, payload.ToArray());
                     break;
                 case WorkloadSessionOperation.Subscribe:

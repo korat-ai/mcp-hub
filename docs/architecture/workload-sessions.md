@@ -68,8 +68,11 @@ These memory limits apply separately in each process.
 
 - `CacheLifetime` bounds catalog reuse. A new policy snapshot clears discovery
   across the organization. Unchanged registrations and grants keep their
-  connections, subscriptions and queued events. An earlier discovery may
-  finish for its original recipient without filling the new revision's cache.
+  connections, subscriptions and queued events. An earlier discovery, including
+  a hit selected while the entry was current and still within its lifetime at
+  handoff, may finish for its original recipient. It cannot fill the new
+  revision's cache. When two misses overlap, only the most recently dispatched
+  lookup may populate the cache. A delayed answer cannot refresh an older list.
 - `Lifetime` bounds the whole session, including running operations. Renewal
   cannot extend it. Idle sessions are checked on access and policy refresh.
   Expired entries can remain allocated between checks.

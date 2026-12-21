@@ -106,8 +106,33 @@ public sealed class WorkloadSessionGateTests
         using var current = Start(session, Discover, localRead: true);
         Assert.Equal(new byte[] { 3 }, Finish(current).Response.ToArray());
         using var crossing = Start(session, Discover, localRead: true);
-        Assert.True(_gate.Install(_policy with { Revision = 3 }));
-        Assert.Equal(Denied, Finish(crossing).Decision);
+        Assert.True(_gate.Install(_policy with { Revision = 3, Grants = _policy.Grants.RemoveAt(1) }));
+        Assert.Equal(new byte[] { 3 }, Finish(crossing).Response.ToArray());
+        // No new read may hit the previous revision's catalog.
+        using var refill = Start(session, Discover);
+        Assert.Equal(Admitted, Finish(refill, 4).Decision);
+        using var revoked = Start(session, Discover, localRead: true);
+        Assert.True(_gate.Install(_policy with { Revision = 4, Grants = [] }));
+        Assert.True(revoked.Stop.IsCancellationRequested);
+        Assert.Equal(Denied, Finish(revoked).Decision);
+    }
+
+    [Fact]
+    public void A_delayed_discovery_cannot_overwrite_the_more_recent_catalog_or_extend_its_lifetime()
+    {
+        var session = Open();
+        using var delayed = Start(session, Discover);
+        using var newer = Start(session, Discover);
+        Assert.Equal(new byte[] { 2 }, Finish(newer, 2).Response.ToArray());
+        _clock.AdvanceTo(2);
+        // Each request still receives its own answer. Future reads must not
+        // regress when the earlier request finally returns.
+        Assert.Equal(new byte[] { 1 }, Finish(delayed, 1).Response.ToArray());
+        using var read = Start(session, Discover, localRead: true);
+        Assert.Equal(new byte[] { 2 }, Finish(read).Response.ToArray());
+        _clock.AdvanceTo(3);
+        using var afterExpiry = Start(session, Discover);
+        Assert.Equal(new byte[] { 3 }, Finish(afterExpiry, 3).Response.ToArray());
     }
 
     [Fact]
