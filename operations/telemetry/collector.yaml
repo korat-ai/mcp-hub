@@ -1,0 +1,28 @@
+# Single-host example. The OTLP client and Prometheus run on the same host.
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 127.0.0.1:4317
+
+exporters:
+  prometheus:
+    endpoint: 127.0.0.1:9464
+    translation_strategy: UnderscoreEscapingWithSuffixes
+    without_scope_info: true
+    resource_to_telemetry_conversion:
+      enabled: false
+  nop: {}
+
+service:
+  telemetry:
+    metrics:
+      level: none
+  pipelines:
+    metrics:
+      receivers: [otlp]
+      exporters: [prometheus]
+    # Discard traces locally. Do not copy per-call identity into metric labels.
+    traces:
+      receivers: [otlp]
+      exporters: [nop]
