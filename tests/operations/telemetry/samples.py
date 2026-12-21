@@ -35,6 +35,11 @@ METRIC_DIMENSIONS = {
     DURATION_BUCKET: OUTCOME_LABELS + ("le",),
 }
 
+SCRAPE_METRICS = {
+    "up", "scrape_duration_seconds", "scrape_samples_scraped",
+    "scrape_samples_post_metric_relabeling", "scrape_series_added",
+}
+
 
 def check_canary(labels, context):
     assert all("MONITOR_TEST_PRIVATE_" not in part
@@ -83,11 +88,14 @@ def expect_values(actual, expected, context):
 def raw_metrics(query):
     grouped = {}
     scrape_instances = set()
-    for row in query('{__name__=~"korat_.*"}'):
+    for row in query('{job="korat-hub"}'):
         labels = row["metric"]
         check_canary(labels, "raw metrics")
-        grouped.setdefault(labels.get("__name__"), []).append(row)
         scrape_instances.add(labels.get("instance"))
+        if labels["__name__"] in SCRAPE_METRICS:
+            assert labels.keys() == {"__name__", "instance", "job"}, "unexpected scrape labels"
+            continue
+        grouped.setdefault(labels["__name__"], []).append(row)
 
     assert grouped.keys() == METRIC_DIMENSIONS.keys(), "raw metrics: missing or unexpected metric families"
     assert len(scrape_instances) == 1 and None not in scrape_instances and "" not in scrape_instances, (
@@ -159,6 +167,35 @@ def dashboard_vectors(query):
     return vectors
 
 
+def combine_increases(query, name, dimensions):
+    # Read each process separately. Summing in Python checks the panel aggregation
+    # without assuming that a ten-minute extrapolation equals a raw event count.
+    totals = Counter()
+    for row in query(f'increase({name}{{job="korat-hub"}}[10m])'):
+        group = tuple(row["metric"][key] for key in dimensions)
+        totals[group] += float(row["value"][1])
+    return totals
+
+
+def expected_p95(query):
+    # The same time window scales every bucket by the same factor for rate vs
+    # increase. Interpolate the classic histogram quantile from the combined buckets.
+    buckets = combine_increases(query, DURATION_BUCKET, ("korat_outcome", "le"))
+    result = {}
+    for outcome in OUTCOME_MULTIPLIERS:
+        bounds = sorted((float(le), count) for (key, le), count in buckets.items() if key == outcome)
+        rank = buckets[outcome, "+Inf"] * 0.95
+        assert rank > 0, "empty duration histogram"
+        lower = previous = 0.0
+        for upper, count in bounds:
+            if count >= rank:
+                result[(outcome,)] = (lower if math.isinf(upper) else
+                                      lower + (upper - lower) * (rank - previous) / (count - previous))
+                break
+            lower, previous = upper, count
+    return result
+
+
 def verify_dashboard(query, phase, member_counts):
     panels = dashboard_vectors(query)
     expect_values(index_samples(panels[1], (), "panel 1"), {(): 1}, "panel 1")
@@ -172,7 +209,10 @@ def verify_dashboard(query, phase, member_counts):
 
     member_changes = index_samples(panels[3], RESPONSE_LABELS, "panel 3")
     expect_keys(member_changes, snapshot, "panel 3")
+    increases = combine_increases(query, RESPONSES, RESPONSE_LABELS)
+    expect_keys(member_changes, increases, "panel 3 reference")
     for group, change in member_changes.items():
+        assert math.isclose(change, increases[group]), f"panel 3: wrong increase for {group}"
         if group == INTERRUPTED:
             # This series first appeared with value 1. Subsequent scrapes expose
             # the same value, so increase cannot observe that first occurrence.
@@ -180,11 +220,13 @@ def verify_dashboard(query, phase, member_counts):
         else:
             assert change > 0, f"panel 3: missing estimated increase for {group}"
 
-    expected_outcomes = {(outcome,): None for outcome in OUTCOME_MULTIPLIERS}
-    for panel_id in (4, 5):
+    for panel_id, expected in ((4, combine_increases(query, CALLS, OUTCOME_LABELS)),
+                               (5, expected_p95(query))):
         values = index_samples(panels[panel_id], OUTCOME_LABELS, f"panel {panel_id}")
-        expect_keys(values, expected_outcomes, f"panel {panel_id}")
-        assert all(value > 0 for value in values.values()), f"panel {panel_id}: expected positive values"
+        expect_keys(values, {(k,): None for k in OUTCOME_MULTIPLIERS}, f"panel {panel_id}")
+        expect_keys(values, expected, f"panel {panel_id} reference")
+        for key, value in values.items():
+            assert value > 0 and math.isclose(value, expected[key]), f"panel {panel_id}: wrong {key} value"
 
 
 def verify(query, phase, previous=None):

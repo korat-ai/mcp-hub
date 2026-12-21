@@ -97,8 +97,11 @@ def run(tmp, binaries):
     subprocess.run([binaries / "promtool", "check", "config", prometheus], check=True, env=child_env())
     client = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
-    def query(expr):
-        url = f"http://127.0.0.1:{web}/api/v1/query?" + urllib.parse.urlencode({"query": expr})
+    def query(expr, at=None):
+        params = {"query": expr}
+        if at is not None:
+            params["time"] = at
+        url = f"http://127.0.0.1:{web}/api/v1/query?" + urllib.parse.urlencode(params)
         with client.open(url, timeout=3) as response:
             result = json.load(response)
         assert result["status"] == "success" and result["data"]["resultType"] == "vector", expr
@@ -126,7 +129,8 @@ def run(tmp, binaries):
                          "--filter", "FullyQualifiedName=" + TEST, "--logger", "trx;LogFileName=report.trx",
                          "--results-directory", tmp / ("results-" + role)],
                   OTEL_EXPORTER_OTLP_ENDPOINT=f"http://127.0.0.1:{grpc}", OTEL_EXPORTER_OTLP_PROTOCOL="grpc",
-                  OTEL_METRIC_EXPORT_INTERVAL="600000", REPORTER_ROLE=role, REPORTER_DIR=str(folder))
+                  OTEL_METRIC_EXPORT_INTERVAL="600000", REPORTER_ROLE=role, REPORTER_DIR=str(folder),
+                  **({"Korat__Cloud__SpaceMcp__ExportToolOutcomes": "true"} if role != "off" else {}))
 
         previous = None
         for phase in ("baseline", "changed", "repeat"):
@@ -140,7 +144,9 @@ def run(tmp, binaries):
             after = time.time()
             wait_until(f"{phase} scrapes", children, lambda: any(
                 float(row["value"][1]) > after + 2 for row in query(f"timestamp({up} == 1)")))
-            previous = verify(query, phase, previous)
+            # Freeze one evaluation time across the dashboard and its reference calculations.
+            at = time.time()
+            previous = verify(lambda expr: query(expr, at), phase, previous)
             print(f"{phase}: 3 reporter identities, 2 enabled, 1 default-off, 5 dashboard queries checked",
                   flush=True)
 

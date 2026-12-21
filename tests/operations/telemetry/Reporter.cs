@@ -14,10 +14,14 @@ namespace Korat.Auth.Tests.Telemetry;
 // Opt-in exporter fixture: emits synthetic observation facts without starting a host.
 public sealed class DeliveryReporter
 {
-    [Fact]
+    [SkippableFact]
     public async Task ExportToLocalCollector()
     {
         var role = Environment.GetEnvironmentVariable("REPORTER_ROLE");
+        var directory = Environment.GetEnvironmentVariable("REPORTER_DIR");
+        if (role is null && directory is null)
+            throw new SkipException("Run through tests/operations/telemetry/check.py.");
+
         var (baseline, changed) = role switch
         {
             "a" => (2, 3),
@@ -25,7 +29,6 @@ public sealed class DeliveryReporter
             "off" => (11, 13),
             _ => throw new InvalidOperationException("Missing or invalid reporter role."),
         };
-        var directory = Environment.GetEnvironmentVariable("REPORTER_DIR");
         Assert.True(directory is not null && Path.IsPathFullyQualified(directory) &&
             Directory.Exists(directory) && !Directory.EnumerateFileSystemEntries(directory).Any(),
             "Reporter requires an empty absolute working directory.");
@@ -49,15 +52,8 @@ public sealed class DeliveryReporter
             Assert.True(string.IsNullOrEmpty(Environment.GetEnvironmentVariable(name)), "Unexpected proxy settings.");
 
         var enabled = role != "off";
-        var settings = new Dictionary<string, string?>
-        {
-            ["OTEL_EXPORTER_OTLP_ENDPOINT"] = endpoint,
-            ["OTEL_EXPORTER_OTLP_PROTOCOL"] = "grpc",
-        };
-        if (enabled)
-            settings[SpaceMcpTelemetry.ExportToolOutcomesKey] = "true";
-
-        var config = new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
+        var config = new ConfigurationBuilder().AddEnvironmentVariables().Build();
+        Assert.Equal(enabled ? "true" : null, config[SpaceMcpTelemetry.ExportToolOutcomesKey]);
         var services = new ServiceCollection();
         services.AddSingleton<IConfiguration>(config);
         services.AddLogging();

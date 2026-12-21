@@ -151,16 +151,18 @@ python3 -IB tests/operations/telemetry/check.py --bin-dir "$work/tools"
 The downloader verifies pinned Collector and Prometheus archives. The
 check builds an opt-in fixture in the auth test project. It runs only
 the reporter test in three processes, on temporary loopback ports, with
-one-second scrapes. Two processes emit Space measurements. A third keeps
-the default and emits only a legacy control. Different baselines, changed
+one-second scrapes. Two processes set the environment flag shown above.
+A third omits it and emits only a legacy control. Different baselines, changed
 counts, a first interruption and a repeated cumulative export exercise
-the five dashboard expressions against Prometheus.
+the five dashboard expressions against Prometheus. The test compares the
+displayed estimates with independently summed per-process increases and
+an interpolated histogram percentile at the same evaluation time.
 
 The check starts neither a Hub nor a Grafana server. It verifies the
 instrumentation and queries, leaving browser rendering, live employee
 requests, multi-host delivery and recovery to separate acceptance checks.
-Rebuild the test project normally before using `dotnet test --no-build`
-outside this exercise.
+The reporter skips itself outside the test harness if a previous opt-in
+build is reused with `dotnet test --no-build`.
 
 ## Collector and log integration
 
