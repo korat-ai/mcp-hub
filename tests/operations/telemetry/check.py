@@ -165,10 +165,12 @@ def run(tmp, binaries, *, latency=False):
                        lambda: all((tmp / role / (phase + ".ready")).is_file() for role in roles),
                        timeout=180 if phase == "baseline" else 45)
             # Check at least two successful new scrapes for each target, even for series first seen now.
+            # Apply timestamp to the raw series. A comparison inside timestamp()
+            # carries the query evaluation time and can accept an old scrape.
             for _ in range(2):
                 after = time.time()
                 wait_until(f"{phase} scrapes", children, lambda: len(
-                    query(f"timestamp({up} == 1) > {after}")) == len(deployments))
+                    query(f"(timestamp({up}) > {after}) and ({up} == 1)")) == len(deployments))
             at = time.time()
             return lambda expr: query(expr, at)
 
