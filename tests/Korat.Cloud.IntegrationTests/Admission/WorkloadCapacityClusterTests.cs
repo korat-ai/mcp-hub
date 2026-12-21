@@ -15,7 +15,7 @@ using static Korat.Cloud.Gateways.Admission.WorkloadDecision;
 
 namespace Korat.Cloud.IntegrationTests.Admission;
 
-public sealed class WorkloadCapacityClusterTests(ITestOutputHelper output)
+public sealed partial class WorkloadCapacityClusterTests(ITestOutputHelper output)
 {
     private static readonly TimeSpan Watchdog = TimeSpan.FromSeconds(30);
     private static readonly WorkloadLimit LocalLimit = new(256, 1024, 1024 * 1024);
@@ -394,10 +394,12 @@ public sealed class WorkloadCapacityClusterTests(ITestOutputHelper output)
 
     private sealed record Gateway(LocalWorkloadAdmission Local, CoordinatedWorkloadAdmission Admission, Guid Worker);
 
-    private static Gateway CreateGateway(WorkloadPolicy policy, IGrainFactory factory, long customerVersion = 1)
+    private static Gateway CreateGateway(WorkloadPolicy policy, IGrainFactory factory, long customerVersion = 1,
+        WorkloadSessionLimits? sessionLimits = null)
     {
         var local = new LocalWorkloadAdmission(policy.Organization, LocalBudget, LocalBudget,
-            TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(5), TimeProvider.System);
+            TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(5), TimeProvider.System,
+            sessionLimits);
         Assert.True(local.Install(policy));
         var worker = Guid.NewGuid();
         return new(local, new CoordinatedWorkloadAdmission(local, factory, worker,

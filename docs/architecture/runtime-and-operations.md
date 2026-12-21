@@ -105,6 +105,10 @@ cancel remaining work and fence old holders before reassigning concurrency.
 organization and traffic-class coordinator, its limits and the remaining
 checks before enabling it for real workers.
 
+[Private workload sessions](workload-sessions.md) bind discovery, replies and
+queued events to the original connection. The first implementation checks
+synthetic traffic with independent customer and staff identities.
+
 ## Operational evidence
 
 The first slice in [#15](https://github.com/korat-ai/mcp-hub/issues/15)

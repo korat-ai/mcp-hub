@@ -15,6 +15,7 @@ on:
       - 'tests/Korat.Cloud.IntegrationTests/Korat.Cloud.IntegrationTests.csproj'
       - 'tests/release/check_product_tests.py'
       - 'docs/architecture/workload-capacity.md'
+      - 'docs/architecture/workload-sessions.md'
 
 permissions:
   contents: read
@@ -64,12 +65,25 @@ jobs:
           shared = folder / "Shared.trx"
           scope = "Korat.Cloud.IntegrationTests.Admission."
           check(shared, {scope + "PostgresWorkloadCapacityTests", scope + "WorkloadCapacityClusterTests",
-                         scope + "WorkloadCapacityDeadlineTests"})
+                         scope + "WorkloadCapacityDeadlineTests", scope + "WorkloadSessionGateTests"})
           passed = {t.attrib["testName"] for t in ET.parse(shared).findall("./{*}Results/{*}UnitTestResult")}
           renew = scope + "WorkloadCapacityDeadlineTests.Renewal_preserves_the_call_without_extending_execution("
           if sum(name.startswith(renew) for name in passed) < 3:
               raise SystemExit("Missing renewal checks for policy, local lease or shared permit")
+          cluster = scope + "WorkloadCapacityClusterTests."
           required = {
+              scope + "WorkloadSessionGateTests.Session_limits_apply_per_customer_across_bots_and_preserve_the_other_class",
+              scope + "WorkloadSessionGateTests.A_late_permit_only_shortens_a_live_lease_and_cannot_restore_a_closed_connection",
+              scope + "WorkloadSessionGateTests.Session_expiry_stops_active_work_even_after_policy_renewal_and_frees_the_slot",
+              scope + "WorkloadSessionGateTests.Expired_cache_hits_are_withheld_and_an_old_discovery_cannot_fill_a_new_revision",
+              scope + "WorkloadSessionGateTests.A_delayed_discovery_cannot_overwrite_the_more_recent_catalog_or_extend_its_lifetime",
+              scope + "WorkloadSessionGateTests.Duplicate_subscribe_and_cancelled_reads_do_not_duplicate_or_consume_notifications",
+              scope + "WorkloadSessionGateTests.Replaced_or_closed_sessions_cannot_finish_or_reuse_a_pending_lease",
+              scope + "WorkloadSessionGateTests.Sessions_require_explicit_limits_and_a_known_bounded_operation",
+              scope + "WorkloadCapacityClusterTests.Private_sessions_isolate_customer_catalogs_calls_and_events_through_policy_changes",
+              scope + "WorkloadCapacityClusterTests.Session_cache_and_subscription_require_confirmed_shared_capacity",
+              scope + "WorkloadCapacityClusterTests.Closing_withdrawing_or_expiring_a_session_cancels_a_reserve_even_without_a_reply",
+              scope + "WorkloadCapacityClusterTests.A_rejected_pending_subscribe_releases_the_claim_and_can_be_retried",
               scope + "WorkloadCapacityDeadlineTests.Cancellation_at_handoff_consumes_the_lease_without_returning_a_result",
               scope + "WorkloadCapacityDeadlineTests.Withdrawal_between_admission_and_worker_start_cannot_bind_a_stale_lease",
               scope + "WorkloadCapacityClusterTests.Customer_bytes_span_workloads_and_pool_versions_change_independently",
@@ -81,6 +95,13 @@ jobs:
               scope + "PostgresWorkloadCapacityTests.Expiry_reclaims_abandoned_reservations_but_started_workers_hold_capacity_until_fenced",
               scope + "PostgresWorkloadCapacityTests.Completion_does_not_refund_total_requests_and_window_reset_preserves_active_slots",
           }
+          for flag in (False, True):
+              required.add(cluster + f"A_late_reservation_reply_cannot_start_after_session_retirement(withdraw: {flag})")
+              required.add(cluster + f"Session_retired_after_confirmed_start_requires_confirmed_cleanup(confirmCleanup: {flag})")
+              required.add(cluster + f"A_worker_dispatched_before_the_admission_deadline_can_finish_after_it(subscribe: {flag})")
+              for delayed in (False, True):
+                  required.add(cluster + "Admission_deadline_inside_local_dispatch_withholds_call_and_releases_subscription_claim"
+                               + f"(subscribe: {flag}, delayTimer: {delayed})")
           if required - passed:
               raise SystemExit(f"Capacity tests missing: {sorted(required - passed)}")
           PY

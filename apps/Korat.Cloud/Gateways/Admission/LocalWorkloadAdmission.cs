@@ -16,7 +16,7 @@ internal enum WorkloadDecision { Denied, Unavailable, Overloaded, Admitted, Inde
 /// Only the trusted policy adapter may update the snapshot or invalidate it on read failure.
 /// This gate does not grant Space access, authenticate a credential or stop a backend worker.
 /// </summary>
-internal sealed class LocalWorkloadAdmission
+internal sealed partial class LocalWorkloadAdmission
 {
     private readonly object _sync = new();
     private readonly TimeProvider _time;
@@ -44,7 +44,7 @@ internal sealed class LocalWorkloadAdmission
         public WorkloadPartition Partition { get; } = partition;
     }
 
-    private sealed record Reservation(long Start, int ResponseLimit, Scope[] Scopes)
+    private sealed record Reservation(long Start, int ResponseLimit, Scope[] Scopes, SessionWork? Session)
     {
         public CancellationTokenSource? Worker { get; set; }
         public ITimer? Alarm { get; set; }
@@ -56,12 +56,14 @@ internal sealed class LocalWorkloadAdmission
 
     public LocalWorkloadAdmission(OrganizationId organization, WorkloadBudget internalBudget,
         WorkloadBudget customerBudget, TimeSpan window, TimeSpan leaseLifetime,
-        TimeSpan policyLifetime, TimeProvider time)
+        TimeSpan policyLifetime, TimeProvider time, WorkloadSessionLimits? sessionLimits = null)
     {
         if (organization.Value == Guid.Empty || window <= TimeSpan.Zero || leaseLifetime <= TimeSpan.Zero
-            || policyLifetime <= TimeSpan.Zero || !Valid(internalBudget) || !Valid(customerBudget))
+            || policyLifetime <= TimeSpan.Zero || !Valid(internalBudget) || !Valid(customerBudget)
+            || sessionLimits is { Valid: false })
             throw new ArgumentException("Invalid workload limits or organization.");
 
+        _sessionLimits = sessionLimits;
         _organization = organization;
         _internal = internalBudget;
         _external = customerBudget;
@@ -88,27 +90,32 @@ internal sealed class LocalWorkloadAdmission
             _routes = snapshot.Index();
             // New lookups cannot reuse cached data from an older policy. An existing call
             // may finish on its original partition only if its authority is still identical.
+            RefreshSessions();
             foreach (var lease in _active.Keys.ToArray())
-            {
-                var current = _routes?.GetValueOrDefault(lease.Partition.Grant.Route);
-                if (current is null || current.Registration != lease.Partition.Registration
-                    || current.Grant != lease.Partition.Grant)
-                    Release(lease);
-            }
+                if (!StillAuthorized(lease.Partition)) Release(lease);
             return _routes is not null;
         }
     }
+
+    private bool StillAuthorized(WorkloadPartition original) =>
+        _routes?.GetValueOrDefault(original.Grant.Route) is { } current
+        && current.Registration == original.Registration && current.Grant == original.Grant;
 
     public void Invalidate()
     {
         lock (_sync)
         {
             _routes = null;
+            _sessions.Clear();
             foreach (var lease in _active.Keys.ToArray()) Release(lease);
         }
     }
 
-    public WorkloadDecision Admit(WorkloadRoute route, int requestBytes, int responseLimit, out Lease? lease)
+    public WorkloadDecision Admit(WorkloadRoute route, int requestBytes, int responseLimit, out Lease? lease) =>
+        AdmitCore(route, requestBytes, responseLimit, null, out lease);
+
+    private WorkloadDecision AdmitCore(WorkloadRoute route, int requestBytes, int responseLimit,
+        SessionWork? session, out Lease? lease)
     {
         lock (_sync)
         {
@@ -118,6 +125,12 @@ internal sealed class LocalWorkloadAdmission
             if (_routes is null) return WorkloadDecision.Unavailable;
             if (requestBytes < 0 || responseLimit < 0 || route is null || !_routes.TryGetValue(route, out var key))
                 return WorkloadDecision.Denied;
+
+            if (session is not null)
+            {
+                var decision = CheckSession(session, route, responseLimit);
+                if (decision != WorkloadDecision.Admitted) return decision;
+            }
 
             var traffic = key.Registration.Traffic;
             var budget = traffic == WorkloadTraffic.Internal ? _internal : _external;
@@ -139,7 +152,7 @@ internal sealed class LocalWorkloadAdmission
                 usage.Bytes += cost;
             }
             lease = new(key);
-            _active.Add(lease, new(now, responseLimit, scopes));
+            _active.Add(lease, new(now, responseLimit, scopes, session));
             return WorkloadDecision.Admitted;
 
             bool Fits(Scope scope, WorkloadLimit limit) =>
@@ -147,24 +160,46 @@ internal sealed class LocalWorkloadAdmission
         }
     }
 
-    // Revalidate after the remote reservation. Arm cancellation under the same lock
-    // as withdrawal, before the adapter can start work outside this gate.
-    internal bool TryBind(Lease lease, CancellationTokenSource worker, TimeSpan remaining)
+    // Watch the local lease before waiting on the coordinator. Until the
+    // reservation arrives the local, policy and session deadlines apply.
+    internal bool TryBind(Lease lease, CancellationTokenSource worker, TimeSpan? remaining = null)
     {
         var boundAt = _time.GetTimestamp();
         lock (_sync)
         {
             var now = _time.GetTimestamp();
             Sweep(now);
+            var lifetime = remaining ?? _leaseLifetime;
             if (!_active.TryGetValue(lease, out var reservation) || reservation.Worker is not null
-                || worker.IsCancellationRequested || remaining <= _time.GetElapsedTime(boundAt, now))
+                || worker.IsCancellationRequested || lifetime <= _time.GetElapsedTime(boundAt, now))
                 return false;
             reservation.BoundAt = boundAt;
-            reservation.SharedLifetime = remaining;
+            reservation.SharedLifetime = lifetime;
             reservation.Worker = worker;
             reservation.Alarm = _time.CreateTimer(_ => OnDeadline(lease), null,
                 NextCheck(reservation, now), Timeout.InfiniteTimeSpan);
             return true;
+        }
+    }
+
+    // A late reservation must never turn a retired lease into a running slot.
+    // Account for time spent acquiring the lock and only shorten the alarm.
+    internal bool TryApplyPermit(Lease lease, TimeSpan remaining)
+    {
+        var observed = _time.GetTimestamp();
+        lock (_sync)
+        {
+            var now = _time.GetTimestamp();
+            Sweep(now);
+            if (!_active.TryGetValue(lease, out var reservation)
+                || reservation.Worker is not { IsCancellationRequested: false }
+                || remaining <= _time.GetElapsedTime(observed, now))
+                return false;
+            var current = reservation.SharedLifetime - _time.GetElapsedTime(reservation.BoundAt, observed);
+            if (remaining >= current) return true;
+            reservation.BoundAt = observed;
+            reservation.SharedLifetime = remaining;
+            return reservation.Alarm!.Change(NextCheck(reservation, now), Timeout.InfiniteTimeSpan);
         }
     }
 
@@ -174,15 +209,16 @@ internal sealed class LocalWorkloadAdmission
     {
         lock (_sync)
         {
-            if (!_active.TryGetValue(lease, out var reservation)) return;
             var now = _time.GetTimestamp();
-            if (Expired(reservation, now)) Release(lease);
-            else reservation.Alarm!.Change(NextCheck(reservation, now), Timeout.InfiniteTimeSpan);
+            Sweep(now);
+            if (_active.TryGetValue(lease, out var reservation))
+                reservation.Alarm!.Change(NextCheck(reservation, now), Timeout.InfiniteTimeSpan);
         }
     }
 
     private bool Expired(Reservation reservation, long now) =>
         _routes is null || _time.GetElapsedTime(_policyStart, now) >= _policyLifetime
+        || reservation.Session is { } work && !_sessions.ContainsKey(work.Handle)
         || _time.GetElapsedTime(reservation.Start, now) >= _leaseLifetime
         || reservation.Worker is not null && _time.GetElapsedTime(reservation.BoundAt, now) >= reservation.SharedLifetime;
 
@@ -192,6 +228,11 @@ internal sealed class LocalWorkloadAdmission
         var local = _leaseLifetime - _time.GetElapsedTime(reservation.Start, now);
         var shared = reservation.SharedLifetime - _time.GetElapsedTime(reservation.BoundAt, now);
         var ticks = Math.Min(policy.Ticks, Math.Min(local.Ticks, shared.Ticks));
+        if (reservation.Session is { } work)
+        {
+            var age = _time.GetElapsedTime(_sessions[work.Handle].Start, now);
+            ticks = Math.Min(ticks, (_sessionLimits!.Lifetime - age).Ticks);
+        }
         return TimeSpan.FromTicks(Math.Clamp(ticks, TimeSpan.TicksPerMillisecond, TimeSpan.TicksPerDay));
     }
 
@@ -203,7 +244,7 @@ internal sealed class LocalWorkloadAdmission
         {
             Sweep(_time.GetTimestamp());
             var reservation = Release(lease, cancel: false);
-            return reservation is not null && reservation.Worker?.IsCancellationRequested != true
+            return reservation is { Session: null } && reservation.Worker?.IsCancellationRequested != true
                 && lease.Partition == destination
                 && responseBytes >= 0 && responseBytes <= reservation.ResponseLimit;
         }
@@ -235,6 +276,7 @@ internal sealed class LocalWorkloadAdmission
         if (_routes is not null && _time.GetElapsedTime(_policyStart, now) >= _policyLifetime)
             _routes = null;
 
+        SweepSessions(now);
         foreach (var (lease, reservation) in _active)
             if (Expired(reservation, now))
                 Release(lease);
