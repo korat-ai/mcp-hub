@@ -41,8 +41,11 @@ Reapproval creates a fresh generation or grant ID and cannot restore old session
    when constructing the local gate. Use `OpenSessionAsync` and
    `OpenCustomerReadSessionAsync` for session establishment. Shared gates refuse
    the original synchronous open and standalone admission methods.
-2. Requests pass local verification and admission first. The coordinated adapter
-   checks durable authority before reserving shared capacity, again after start
+2. Local checks reserve concurrency for the authority read. Only a positive
+   decision spends the request and byte allowances. The gate rechecks every
+   balance in the current window under its lock before applying any charge.
+   The coordinated adapter checks durable authority before these charges and
+   shared capacity reservation, again after start
    before dispatch, and after capacity confirms completion before local handoff.
    Even cached discovery and queued events follow this charged path.
 3. During dispatched work the [monitor](../../apps/Korat.Cloud/Gateways/Admission/WorkloadAuthority.cs)
@@ -88,7 +91,9 @@ verify an acknowledged stop and slot recovery, and check old discovery and event
 handles after withdrawal, rotation and reapproval. The
 [timing tests](../../tests/Korat.Cloud.IntegrationTests/Admission/WorkloadCapacityClusterTests.AuthorityTiming.cs)
 cover authority loss at admission boundaries, outage, late reads and retention
-of uncertain capacity. Two Orleans silos share a test process. These tests leave
+of uncertain capacity. The [quota cases](../../tests/Korat.Cloud.IntegrationTests/Admission/WorkloadCapacityClusterTests.AuthorityQuota.cs)
+check two buyers sharing a final request or byte allowance and competing approvals.
+Two Orleans silos share a test process. These tests leave
 separate-host operation, real credential and upstream
 integration, production policy distribution, client delivery, failover, and load
 sizing to further acceptance checks.

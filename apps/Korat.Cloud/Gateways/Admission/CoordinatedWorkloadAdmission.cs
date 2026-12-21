@@ -125,6 +125,8 @@ internal sealed class CoordinatedWorkloadAdmission(LocalWorkloadAdmission local,
             using var admission = CancellationTokenSource.CreateLinkedTokenSource(stop.Token, timeout.Token);
             var approval = await local.CheckAuthorityAsync(partition, admission.Token);
             if (approval != WorkloadDecision.Admitted) return new(approval);
+            var charge = local.ChargeVerified(lease, setup, admission.Token);
+            if (charge != WorkloadDecision.Admitted) return new(charge);
             if (setup.Remaining() <= TimeSpan.Zero || admission.IsCancellationRequested)
                 return new(WorkloadDecision.Denied);
             coordinator = pool.Coordinator(grains);

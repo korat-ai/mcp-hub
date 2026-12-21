@@ -128,6 +128,39 @@ public sealed partial class WorkloadCapacityClusterTests
     }
 
     [Fact]
+    public async Task A_delayed_approval_spends_the_current_customer_window_and_cancellation_spends_nothing()
+    {
+        var timing = new SessionTimingHarness();
+        var policy = timing.Policy;
+        var ready = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var budget = LocalBudget with { PerCustomer = LocalLimit with { Requests = 1, Bytes = 2 } };
+        var gate = new LocalWorkloadAdmission(policy.Organization, LocalBudget, budget,
+            TimeSpan.FromSeconds(1), TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(5), timing.Clock,
+            authority: new TestAuthority(_ => ready.Task));
+        Assert.True(gate.Install(policy));
+        var adapter = new CoordinatedWorkloadAdmission(gate, timing.Factory, timing.Worker, new(1, 1), timing.Clock);
+        Task<WorkloadResult> Attempt(CancellationToken token = default) =>
+            adapter.RunAsync(timing.Route, 1, 1, Reply, token);
+
+        using var cancel = new CancellationTokenSource();
+        var cancelled = Attempt(cancel.Token);
+        Assert.False(cancelled.IsCompleted);
+        cancel.Cancel();
+        AssertWithheld(Denied, await cancelled.WaitAsync(Watchdog));
+        var crossing = Attempt();
+        Assert.False(crossing.IsCompleted);
+        Assert.Empty(timing.Reserves);
+        timing.Clock.AdvanceTo(1);
+        ready.SetResult(true);
+        AssertDelivered(await crossing.WaitAsync(Watchdog));
+        AssertWithheld(Overloaded, await Attempt());
+        Assert.Single(timing.Reserves);
+        timing.Clock.AdvanceTo(2);
+        AssertDelivered(await Attempt());
+        Assert.Equal(2, timing.Reserves.Count);
+    }
+
+    [Fact]
     public async Task A_reused_worker_buffer_cannot_change_a_reply_during_final_checks()
     {
         var timing = new SessionTimingHarness();

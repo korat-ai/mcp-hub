@@ -155,6 +155,7 @@ internal sealed partial class LocalWorkloadAdmission
             // before choosing a destination or consuming a subscription attempt.
             if (deadline.Remaining() <= TimeSpan.Zero || admission.IsCancellationRequested
                 || !_active.TryGetValue(lease, out var reservation)
+                || reservation.PendingCost is not null
                 || reservation.Worker is not { IsCancellationRequested: false })
                 return false;
             if (reservation.Session is not { } work) return true;

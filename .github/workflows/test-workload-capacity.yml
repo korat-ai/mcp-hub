@@ -74,6 +74,10 @@ jobs:
               raise SystemExit("Missing renewal checks for policy, local lease or shared permit")
           cluster = scope + "WorkloadCapacityClusterTests."
           required = {
+              cluster + "Withdrawn_customer_preflight_preserves_the_last_shared_workload_request",
+              cluster + "Unavailable_customer_preflight_preserves_the_last_shared_workload_bytes",
+              cluster + "Pending_authority_checks_bound_concurrency_and_commit_the_last_workload_budget_once",
+              cluster + "A_delayed_approval_spends_the_current_customer_window_and_cancellation_spends_nothing",
               cluster + "A_reused_worker_buffer_cannot_change_a_reply_during_final_checks",
               cluster + "Shared_customer_withdrawal_stops_a_blocked_read_and_preserves_other_handles",
               cluster + "Shared_policy_changes_retire_cached_discovery_and_events_even_after_reapproval",

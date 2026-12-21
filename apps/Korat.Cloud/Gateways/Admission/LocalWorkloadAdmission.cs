@@ -26,15 +26,25 @@ internal sealed partial class LocalWorkloadAdmission
     private long _windowStart, _policyStart, _revision;
     private Dictionary<WorkloadRoute, WorkloadPartition>? _routes;
 
-    private readonly record struct Scope(WorkloadTraffic Traffic, Guid? Workload, Guid? Customer);
+    private readonly record struct Scope(WorkloadTraffic Traffic, Guid? Workload, Guid? Customer)
+    {
+        public WorkloadLimit Limit(WorkloadBudget budget) =>
+            Workload.HasValue ? budget.PerWorkload : Customer.HasValue ? budget.PerCustomer : budget.Total;
+    }
     private sealed class Usage
     {
         public int Concurrent;
         public int Requests;
         public long Bytes;
 
-        public bool Fits(WorkloadLimit limit, long bytes) =>
-            Concurrent < limit.Concurrent && Requests < limit.Requests && bytes <= limit.Bytes - Bytes;
+        public bool CanCharge(WorkloadLimit limit, long bytes) =>
+            Requests < limit.Requests && bytes <= limit.Bytes - Bytes;
+
+        public void Charge(long bytes)
+        {
+            Requests++;
+            Bytes += bytes;
+        }
     }
 
     // A handle is a process-local capability. Reference equality prevents stale cancellation
@@ -46,6 +56,7 @@ internal sealed partial class LocalWorkloadAdmission
 
     private sealed record Reservation(long Start, int ResponseLimit, Scope[] Scopes, SessionWork? Session)
     {
+        public long? PendingCost { get; set; }
         public CancellationTokenSource? Worker { get; set; }
         public ITimer? Alarm { get; set; }
         public long BoundAt { get; set; }
@@ -149,8 +160,7 @@ internal sealed partial class LocalWorkloadAdmission
             Scope workload = new(traffic, route.Caller.Workload, null);
             Scope customer = new(traffic, null, route.Caller.Customer);
             var external = traffic == WorkloadTraffic.CustomerFacing;
-            if (!Fits(total, budget.Total) || !Fits(workload, budget.PerWorkload)
-                || external && !Fits(customer, budget.PerCustomer))
+            if (!Fits(total) || !Fits(workload) || external && !Fits(customer))
                 return WorkloadDecision.Overloaded;
 
             Scope[] scopes = external ? [total, workload, customer] : [total, workload];
@@ -158,15 +168,43 @@ internal sealed partial class LocalWorkloadAdmission
             {
                 if (!_usage.TryGetValue(scope, out var usage)) _usage.Add(scope, usage = new());
                 usage.Concurrent++;
-                usage.Requests++;
-                usage.Bytes += cost;
+                if (_authority is null) usage.Charge(cost);
             }
             lease = new(key);
-            _active.Add(lease, new(now, responseLimit, scopes, session));
+            _active.Add(lease, new(now, responseLimit, scopes, session)
+            {
+                PendingCost = _authority is null ? null : cost
+            });
             return WorkloadDecision.Admitted;
 
-            bool Fits(Scope scope, WorkloadLimit limit) =>
-                _usage.TryGetValue(scope, out var used) ? used.Fits(limit, cost) : cost <= limit.Bytes;
+            bool Fits(Scope scope)
+            {
+                var limit = scope.Limit(budget);
+                return _usage.TryGetValue(scope, out var used)
+                    ? used.Concurrent < limit.Concurrent && used.CanCharge(limit, cost) : cost <= limit.Bytes;
+            }
+        }
+    }
+
+    // In-flight policy reads occupy concurrency. Only an approved attempt
+    // spends the local window. Other approvals or a reset can race the read.
+    internal WorkloadDecision ChargeVerified(Lease lease, WorkloadDeadline setup, CancellationToken ct)
+    {
+        if (_authority is null) return WorkloadDecision.Admitted;
+        lock (_sync)
+        {
+            Sweep(_time.GetTimestamp());
+            if (!_active.TryGetValue(lease, out var reservation) || reservation.PendingCost is not { } cost
+                || reservation.Worker is not { IsCancellationRequested: false }
+                || setup.Remaining() <= TimeSpan.Zero || ct.IsCancellationRequested)
+                return WorkloadDecision.Denied;
+
+            var budget = lease.Partition.Registration.Traffic == WorkloadTraffic.Internal ? _internal : _external;
+            foreach (var scope in reservation.Scopes)
+                if (!_usage[scope].CanCharge(scope.Limit(budget), cost)) return WorkloadDecision.Overloaded;
+            foreach (var scope in reservation.Scopes) _usage[scope].Charge(cost);
+            reservation.PendingCost = null;
+            return WorkloadDecision.Admitted;
         }
     }
 
@@ -201,7 +239,7 @@ internal sealed partial class LocalWorkloadAdmission
         {
             var now = _time.GetTimestamp();
             Sweep(now);
-            if (!_active.TryGetValue(lease, out var reservation)
+            if (!_active.TryGetValue(lease, out var reservation) || reservation.PendingCost is not null
                 || reservation.Worker is not { IsCancellationRequested: false }
                 || remaining <= _time.GetElapsedTime(observed, now))
                 return false;
@@ -256,7 +294,7 @@ internal sealed partial class LocalWorkloadAdmission
         {
             Sweep(_time.GetTimestamp());
             var reservation = Release(lease, cancel: false);
-            return reservation is { Session: null } && reservation.Worker?.IsCancellationRequested != true
+            return reservation is { Session: null, PendingCost: null } && reservation.Worker?.IsCancellationRequested != true
                 && lease.Partition == destination
                 && responseBytes >= 0 && responseBytes <= reservation.ResponseLimit;
         }
