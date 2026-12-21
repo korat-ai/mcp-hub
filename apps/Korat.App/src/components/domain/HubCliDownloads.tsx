@@ -8,7 +8,7 @@ import {
   fetchCliCatalog,
   getArtifactLabel,
   getArtifactName,
-  saveCliDownload,
+  saveDownload,
   type CliCatalog,
 } from '@/lib/verifiedDownloads';
 
@@ -79,7 +79,7 @@ export function HubCliDownloads({ hosted }: { hosted: boolean }) {
     try {
       const bytes = await fetchCliArchive(artifact, signal);
       if (!catalogIsFresh()) return;
-      saveCliDownload(bytes, getArtifactName(artifact));
+      saveDownload(bytes, getArtifactName(artifact));
       setDownload('idle');
     } catch {
       if (catalogIsFresh()) setDownload('error');
@@ -120,10 +120,10 @@ export function HubCliDownloads({ hosted }: { hosted: boolean }) {
       )}
       <div className="flex flex-wrap gap-x-4 gap-y-2">
         <button type="button" className="text-xs font-medium text-primary underline underline-offset-2" onClick={() => {
-          if (catalogIsFresh()) saveCliDownload(catalog.manifest, 'manifest.json');
+          if (catalogIsFresh()) saveDownload(catalog.manifest, 'manifest.json');
         }}>{t.downloadManifest}</button>
         <button type="button" className="text-xs font-medium text-primary underline underline-offset-2" onClick={() => {
-          if (catalogIsFresh()) saveCliDownload(catalog.signature, 'manifest.sig');
+          if (catalogIsFresh()) saveDownload(catalog.signature, 'manifest.sig');
         }}>{t.downloadSignature}</button>
       </div>
       <p className="text-xs text-muted-foreground">

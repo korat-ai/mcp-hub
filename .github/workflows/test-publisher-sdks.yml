@@ -1,0 +1,87 @@
+name: Test publisher SDKs
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/test-publisher-sdks.yml'
+      - 'LICENSE'
+      - 'sdks/conformance/**'
+      - 'sdks/go/**'
+      - 'sdks/python/**'
+      - 'sdks/rust/**'
+      - 'sdks/typescript/**'
+
+permissions:
+  contents: read
+
+jobs:
+  typescript:
+    name: TypeScript / Node ${{ matrix.node }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['22', '24']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+          package-manager-cache: false
+      - name: Test, pack and compile a standalone consumer
+        run: bash sdks/conformance/check-typescript.sh
+
+  python:
+    name: Python ${{ matrix.python }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.11', '3.13']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Test, build wheel and run a standalone consumer
+        env:
+          UV_PYTHON: ${{ matrix.python }}
+          UV_PYTHON_DOWNLOADS: never
+        run: |
+          python -m pip install --only-binary=:all: uv==0.11.2
+          bash sdks/conformance/check-python.sh
+
+  native:
+    name: Go ${{ matrix.go }} and Rust ${{ matrix.rust }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - go: '1.25.14'
+            rust: '1.88.0'
+          - go: '1.26.2'
+            rust: '1.95.0'
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      RUSTUP_TOOLCHAIN: ${{ matrix.rust }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version: ${{ matrix.go }}
+          cache: false
+      - name: Install the Rust toolchain
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy --no-self-update
+      - name: Test, package and exchange Runbooks calls between Go and Rust
+        run: python3 sdks/conformance/check-native.py

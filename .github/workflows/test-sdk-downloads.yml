@@ -1,0 +1,70 @@
+name: Test publisher SDK downloads
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/test-sdk-downloads.yml'
+      - 'Directory.Build.props'
+      - 'Directory.Packages.props'
+      - 'global.json'
+      - 'sdks/distribution/**'
+      - 'apps/Korat.Cloud/Web/Downloads/**'
+      - 'apps/Korat.Cloud/Program.cs'
+      - 'apps/Korat.App/**'
+      - 'tests/Korat.Cloud.IntegrationTests/Downloads/**'
+      - 'tests/release/check_product_tests.py'
+
+permissions:
+  contents: read
+
+jobs:
+  downloads:
+    name: Staging and download endpoints
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
+        with:
+          global-json-file: global.json
+      - name: Stage versioned SDK packages
+        run: python3 -IB -m unittest discover -v -s sdks/distribution
+      - name: Check both download catalogs and require passing HTTP tests
+        run: |
+          set -eu
+          dotnet test tests/Korat.Cloud.IntegrationTests \
+            --filter 'FullyQualifiedName~Korat.Cloud.IntegrationTests.Downloads.' \
+            --results-directory "$RUNNER_TEMP/downloads" --logger 'trx;LogFileName=downloads.trx'
+          python3 -IB - "$RUNNER_TEMP/downloads/downloads.trx" <<'PY'
+          from pathlib import Path
+          import runpy, sys
+          check = runpy.run_path("tests/release/check_product_tests.py")["check_trx"]
+          check(Path(sys.argv[1]), {
+              "Korat.Cloud.IntegrationTests.Downloads.VerifiedDownloadTests",
+              "Korat.Cloud.IntegrationTests.Downloads.VerifiedSdkDownloadTests",
+          })
+          PY
+
+  web:
+    name: Package selection in the web app
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: apps/Korat.App
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      - run: npm run lint
+      - run: npm test -- --maxWorkers=2

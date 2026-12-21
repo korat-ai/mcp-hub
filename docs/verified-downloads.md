@@ -2,6 +2,11 @@
 
 For release operators staging CLI archives and readers verifying a specific version on a connected or isolated network. [#18](https://github.com/korat-ai/mcp-hub/issues/18)
 
+For libraries to embed in an application, see [Publisher SDK downloads](sdk-downloads.md).
+Each catalog has its own staging directory, trust key, signed manifest and routes.
+They can be enabled, updated or withdrawn independently. CLI selection uses a
+version tag and platform. SDK selection uses a language and exact stable version.
+
 ## Stage a release
 
 1. Take only CLI archives which passed release testing for that version and platform. Verify the native publisher signature and applicable notarization policy before staging Windows or macOS builds. The existing release process documents ad-hoc macOS signatures and unsigned Windows builds. [CLI release pipeline](dev/cli.md#8-distribution-pipeline)
