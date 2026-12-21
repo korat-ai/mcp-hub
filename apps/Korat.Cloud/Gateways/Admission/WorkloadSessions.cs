@@ -75,9 +75,7 @@ internal sealed partial class LocalWorkloadAdmission
             int total = 0, workload = 0, customer = 0;
             foreach (var state in _sessions.Values)
             {
-                if (connection is not null && state.Connection is { } active
-                    && (active.Identity.ConnectionId == connection.Identity.ConnectionId
-                        || ReferenceEquals(active.Source, connection.Source)))
+                if (connection is not null && state.Connection?.Identity.ConnectionId == connection.Identity.ConnectionId)
                     return WorkloadDecision.Denied;
                 var other = state.Target.Partition;
                 if (other.Registration.Traffic != traffic) continue;
@@ -90,7 +88,8 @@ internal sealed partial class LocalWorkloadAdmission
                 || customer >= _sessionLimits.PerCustomer)
                 return WorkloadDecision.Overloaded;
 
-            if (connection is { Live: false }) return WorkloadDecision.Denied;
+            if (connection is not null && (!connection.Live || !_openedSources.TryAdd(connection.Source, new object())))
+                return WorkloadDecision.Denied;
             session = new();
             _sessions.Add(session, new(new(session.Id, partition), now, connection));
             return WorkloadDecision.Admitted;

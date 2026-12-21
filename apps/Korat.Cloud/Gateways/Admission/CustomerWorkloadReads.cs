@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 namespace Korat.Cloud.Gateways.Admission;
 
 // The trusted source verifies its own connection and account independently.
@@ -28,6 +30,10 @@ internal interface IWorkloadReadSource
 
 internal sealed partial class LocalWorkloadAdmission
 {
+    // A retired connector cannot be attached to a fresh handle. Weak keys
+    // let the marker disappear when the connector is no longer reachable.
+    private readonly ConditionalWeakTable<IWorkloadReadSource, object> _openedSources = new();
+
     internal sealed class ReadConnection(IWorkloadReadSource source, WorkloadSourceIdentity identity,
         CancellationToken revoked, WorkloadDeadline deadline)
     {

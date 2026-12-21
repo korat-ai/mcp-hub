@@ -26,7 +26,9 @@ customer can use the service and receive the reply on this connection.
    delegated user, service and revision. The binding and actual upstream
    principal must match the customer-facing grant. The local gate refuses
    an expired source, a token that cannot be cancelled or a second handle for
-   the same live source object or connection ID. Keep the handle with the
+   the same source object, even after close. It checks for duplicate connection
+   IDs among active sessions in this gate. The trusted connector must issue
+   fresh IDs across reconnects, gates and restarts. Keep the handle with the
    original connection. It cannot dispatch callbacks or use discovery,
    subscriptions or queued events.
 
@@ -92,6 +94,14 @@ then removes the second customer's approval at the source. Its completed
 denial releases concurrency. The test reconciles each customer's reads
 with the finished slots and byte charges in the shared ledger. Both
 Orleans silos run in one process.
+
+The cancellation case holds the orders table until a customer read is
+waiting in PostgreSQL. With one shared slot, another customer's read is
+initially refused. Closing the first handle cancels the pending read.
+The fixture reports a confirmed stop only when the matching cancellation
+also carries PostgreSQL's query cancellation acknowledgement. The second
+customer can then read. With only a local cancellation signal the gateway
+keeps the slot charged until the worker's termination is confirmed.
 
 The [lifetime tests](../../tests/Korat.Cloud.IntegrationTests/Admission/WorkloadCapacityClusterTests.CustomerReadLifetime.cs)
 use a controlled source and coordinator to hold admission, execution and

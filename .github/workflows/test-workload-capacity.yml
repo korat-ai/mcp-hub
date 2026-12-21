@@ -74,6 +74,8 @@ jobs:
           cluster = scope + "WorkloadCapacityClusterTests."
           required = {
               cluster + "Merchant_enforces_order_ownership_for_two_customers_on_the_same_bot",
+              cluster + "Merchant_confirmed_cancellation_releases_the_only_slot_for_another_customer",
+              cluster + "Customer_read_cancellation_without_source_confirmation_keeps_the_permit_charged",
               cluster + "Customer_reads_require_a_live_connection_matching_the_verified_route_and_account",
               cluster + "Customer_reads_cannot_change_modes_or_choose_a_different_connection_and_account",
               cluster + "Customer_read_receipt_must_match_the_bound_source_and_requested_resource",

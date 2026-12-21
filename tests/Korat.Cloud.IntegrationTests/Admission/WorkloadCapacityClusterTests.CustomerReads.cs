@@ -122,16 +122,55 @@ public sealed partial class WorkloadCapacityClusterTests
         Assert.Equal(bob.Reads, rows.GetInt64(1));
         Assert.True(rows.GetBoolean(2), "Unexpected customer charge or unfinished source read.");
 
-        static void AssertStatus(WorkloadResult result, byte expected)
-        {
-            Assert.Equal(Admitted, result.Decision);
-            Assert.True(result.Response.Length == 1 && result.Response.Span[0] == expected, "Unexpected order status.");
-        }
-
-        static WorkloadGrant Link(WorkloadSourceIdentity source) =>
-            new(source.Route, GrantId.New(), 1, source.Binding, source.UpstreamPrincipal);
-
         Task<WorkloadResult> ReadA(Guid order) => left.Admission.ReadCustomerAsync(sessionA!, a.Route, order, 1);
         Task<WorkloadResult> ReadB(Guid order) => right.Admission.ReadCustomerAsync(sessionB!, routeB, order, 1);
     }
+
+    [CapacityPostgresFact]
+    public async Task Merchant_confirmed_cancellation_releases_the_only_slot_for_another_customer()
+    {
+        await using var db = await CapacityDatabase.CreateAsync();
+        var policy = CreatePolicy();
+        await using var shop = await SyntheticMerchant.CreateAsync(db, policy.Grants[0].Route);
+        using var alice = await shop.ConnectAAsync();
+        using var bob = await shop.ConnectBAsync();
+        var a = Link(alice.Identity);
+        var b = Link(bob.Identity);
+        policy = policy with { Grants = policy.Grants.RemoveAt(0).Add(a).Add(b) };
+        var order = Guid.NewGuid();
+        await shop.PutOrderForBAsync(order, 42);
+        await ProvisionAsync(db, policy, WorkloadTraffic.CustomerFacing, 1);
+        await using var cluster = BuildCluster(db);
+        await cluster.DeployAsync();
+        var factories = GetFactories(cluster, db);
+        var left = CreateGateway(policy, factories[0], sessionLimits: SessionLimits);
+        var right = CreateGateway(policy, factories[1], sessionLimits: SessionLimits);
+        Assert.Equal(Admitted, left.Local.OpenCustomerReadSession(a.Route, alice, out var sessionA));
+        Assert.Equal(Admitted, right.Local.OpenCustomerReadSession(b.Route, bob, out var sessionB));
+
+        var first = await shop.HoldOrderReadAsync(
+            () => left.Admission.ReadCustomerAsync(sessionA!, a.Route, order, 1),
+            async () =>
+            {
+                AssertWithheld(Overloaded, await ReadB());
+                Assert.Equal(0, bob.Reads);
+                Assert.True(left.Local.CloseSession(sessionA!));
+            });
+        var next = await ReadB();
+        AssertWithheld(Denied, first);
+        AssertStatus(next, 42);
+        Assert.Equal(1, bob.Reads);
+        Assert.Equal(0, alice.Reads);
+
+        Task<WorkloadResult> ReadB() => right.Admission.ReadCustomerAsync(sessionB!, b.Route, order, 1);
+    }
+
+    private static void AssertStatus(WorkloadResult result, byte expected)
+    {
+        Assert.Equal(Admitted, result.Decision);
+        Assert.True(result.Response.Length == 1 && result.Response.Span[0] == expected, "Unexpected order status.");
+    }
+
+    private static WorkloadGrant Link(WorkloadSourceIdentity source) =>
+        new(source.Route, GrantId.New(), 1, source.Binding, source.UpstreamPrincipal);
 }

@@ -89,6 +89,40 @@ internal sealed class SyntheticMerchant : IAsyncDisposable
     public Task RemoveApprovalBAsync() => _shop.ExecuteAsync(
         "DELETE FROM merchant.approvals WHERE login = @login", ("login", _roleB.Name));
 
+    // Observe the actual SELECT waiting on this fixture's table. Keep the lock
+    // until the gateway returns, so a completed cancellation cannot be a late hit.
+    public async Task<WorkloadResult> HoldOrderReadAsync(Func<Task<WorkloadResult>> read, Func<Task> whenWaiting)
+    {
+        await using var control = new NpgsqlConnection(_shop.ConnectionString);
+        await control.OpenAsync();
+        await using var hold = await control.BeginTransactionAsync();
+        await using var pause = new NpgsqlCommand("LOCK TABLE merchant.orders IN ACCESS EXCLUSIVE MODE", control, hold);
+        await pause.ExecuteNonQueryAsync();
+        await using var waiting = new NpgsqlCommand("""
+            SELECT EXISTS (
+                SELECT FROM pg_locks
+                WHERE database = (SELECT oid FROM pg_database WHERE datname = current_database())
+                    AND relation = 'merchant.orders'::regclass AND mode = 'AccessShareLock' AND NOT granted)
+            """, control, hold);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var pending = read();
+        try
+        {
+            while (await waiting.ExecuteScalarAsync(timeout.Token) is not true)
+            {
+                Assert.False(pending.IsCompleted, "The customer read never reached the orders table.");
+                await Task.Delay(10, timeout.Token);
+            }
+            await whenWaiting();
+            return await pending.WaitAsync(timeout.Token);
+        }
+        finally
+        {
+            await hold.RollbackAsync();
+            await pending.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+    }
+
     private async Task<Source> ConnectAsync(BuyerRole role)
     {
         const string sql = """
@@ -135,18 +169,28 @@ internal sealed class SyntheticMerchant : IAsyncDisposable
                 LEFT JOIN merchant.my_approval a ON TRUE
                 LEFT JOIN merchant.my_orders o ON o.id = request.id
                 """;
-            return await ReadAsAsync(connectionString, role, sql, resourceId, reader =>
+            try
             {
-                Reads++;
-                if (reader.IsDBNull(0))
+                return await ReadAsAsync(connectionString, role, sql, resourceId, reader =>
                 {
-                    LastAccount = null;
-                    return new WorkloadSourceReply(null, reader.GetGuid(7), default, Stopped: true);
-                }
-                var actual = ReadIdentity(reader);
-                LastAccount = actual.UpstreamPrincipal;
-                return new WorkloadSourceReply(actual, reader.GetGuid(7), new byte[] { checked((byte)reader.GetInt32(6)) });
-            }, ct);
+                    Reads++;
+                    if (reader.IsDBNull(0))
+                    {
+                        LastAccount = null;
+                        return new WorkloadSourceReply(null, reader.GetGuid(7), default, Stopped: true);
+                    }
+                    var actual = ReadIdentity(reader);
+                    LastAccount = actual.UpstreamPrincipal;
+                    return new WorkloadSourceReply(actual, reader.GetGuid(7), new byte[] { checked((byte)reader.GetInt32(6)) });
+                }, ct);
+            }
+            catch (OperationCanceledException e) when (ct.IsCancellationRequested && e.CancellationToken == ct
+                && e.InnerException is PostgresException { SqlState: PostgresErrorCodes.QueryCanceled })
+            {
+                // The server acknowledged cancellation of this single read.
+                // Local cancellation or an interrupted connection alone cannot do so.
+                return new(Identity, resourceId, default, Stopped: true);
+            }
         }
     }
 

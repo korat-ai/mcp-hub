@@ -76,14 +76,15 @@ public sealed partial class WorkloadCapacityClusterTests
             return Task.FromResult(true);
         };
         AssertSessionPayload(await h.Admission.ReadCustomerAsync(session, h.Route, key, 2), 7, 4);
-        Assert.Equal((key, 2), Assert.Single(source.Calls));
+        var call = Assert.Single(source.Calls);
+        Assert.True(call.Resource == key && call.Limit == 2, "Incorrect resource or response limit.");
         Assert.Single(h.Starts);
         Assert.Single(h.Finishes);
         Assert.Equal(2, h.Reserves.Count);
         Assert.All(h.Reserves, entry =>
         {
             Assert.Equal(16 + 2, entry.Request.Bytes);
-            Assert.Equal(h.Route.Caller.Customer, entry.Request.Customer);
+            Assert.True(h.Route.Caller.Customer == entry.Request.Customer, "Incorrect customer budget.");
             Assert.Equal(h.Route.Caller.Workload, entry.Request.Workload);
         });
     }
@@ -296,9 +297,31 @@ public sealed partial class WorkloadCapacityClusterTests
         AssertWithheld(Denied, await h.Admission.ReadCustomerAsync(session, h.Route, slow, 1));
         Assert.Equal(2, source.Calls.Count);
         Assert.Equal(2, h.Finishes.Count);
+        Assert.Equal(Denied, h.Local.OpenCustomerReadSession(h.Route, source, out var reused));
+        Assert.Null(reused);
         using var fresh = new CancellationTokenSource();
         var replacement = OpenSource(h, new(SourceFor(h.Policy.Grants[0]), fresh.Token));
         AssertDelivered(await h.Admission.ReadCustomerAsync(replacement, h.Route, slow, 1));
+    }
+
+    [Fact]
+    public async Task Customer_read_cancellation_without_source_confirmation_keeps_the_permit_charged()
+    {
+        var h = new SessionTimingHarness();
+        using var revoked = new CancellationTokenSource();
+        var source = new ControlledSource(SourceFor(h.Policy.Grants[0]), revoked.Token)
+        {
+            Read = (_, ct) =>
+            {
+                revoked.Cancel();
+                return Task.FromCanceled<WorkloadSourceReply>(ct);
+            }
+        };
+        var session = OpenSource(h, source);
+        AssertWithheld(Indeterminate, await h.Admission.ReadCustomerAsync(session, h.Route, Guid.NewGuid(), 1));
+        Assert.Single(source.Calls);
+        Assert.Single(h.Starts);
+        Assert.Empty(h.Finishes);
     }
 
     private static WorkloadSourceIdentity SourceFor(WorkloadGrant grant) =>
