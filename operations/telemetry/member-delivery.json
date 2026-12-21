@@ -364,8 +364,8 @@
     },
     {
       "id": 5,
-      "title": "Tool duration · p95 (10m)",
-      "description": "95th percentile of observed tool completion duration, estimated from histogram buckets over each trailing 10-minute window across reporters. Duration covers session gating through the handling result, before HTTP writing and receipt confirmation. A percentile requires sufficient histogram samples and observations. Empty or undefined values are unavailable.",
+      "title": "Tool duration · mean per call (10m)",
+      "description": "Average duration by outcome over each trailing 10-minute window. Sum duration rates across reporters and divide by the combined observation rate so busy reporters carry their share. Duration covers session gating through the handling result, before HTTP writing and receipt confirmation. A mean can hide slow calls. Missing observations give a gap.",
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
@@ -385,7 +385,7 @@
             "uid": "${DS_PROMETHEUS}"
           },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.95, sum by (le, korat_outcome) (rate(korat_space_mcp_tool_duration_seconds_bucket{job=\"korat-hub\"}[10m])))",
+          "expr": "sum by (korat_outcome) (rate(korat_space_mcp_tool_duration_seconds_sum{job=\"korat-hub\"}[10m])) / sum by (korat_outcome) (rate(korat_space_mcp_tool_duration_seconds_count{job=\"korat-hub\"}[10m]))",
           "format": "time_series",
           "legendFormat": "{{korat_outcome}}",
           "instant": false,

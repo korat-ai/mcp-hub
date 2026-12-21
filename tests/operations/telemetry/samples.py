@@ -177,23 +177,12 @@ def combine_increases(query, name, dimensions):
     return totals
 
 
-def expected_p95(query):
-    # The same time window scales every bucket by the same factor for rate vs
-    # increase. Interpolate the classic histogram quantile from the combined buckets.
-    buckets = combine_increases(query, DURATION_BUCKET, ("korat_outcome", "le"))
-    result = {}
-    for outcome in OUTCOME_MULTIPLIERS:
-        bounds = sorted((float(le), count) for (key, le), count in buckets.items() if key == outcome)
-        rank = buckets[outcome, "+Inf"] * 0.95
-        assert rank > 0, "empty duration histogram"
-        lower = previous = 0.0
-        for upper, count in bounds:
-            if count >= rank:
-                result[(outcome,)] = (lower if math.isinf(upper) else
-                                      lower + (upper - lower) * (rank - previous) / (count - previous))
-                break
-            lower, previous = upper, count
-    return result
+def expected_mean(query):
+    seconds = combine_increases(query, DURATION_SUM, OUTCOME_LABELS)
+    calls = combine_increases(query, DURATION_COUNT, OUTCOME_LABELS)
+    expect_keys(seconds, calls, "duration series")
+    assert all(n > 0 for n in calls.values()), "no new duration samples"
+    return {key: seconds[key] / n for key, n in calls.items()}
 
 
 def verify_dashboard(query, phase, member_counts):
@@ -221,12 +210,14 @@ def verify_dashboard(query, phase, member_counts):
             assert change > 0, f"panel 3: missing estimated increase for {group}"
 
     for panel_id, expected in ((4, combine_increases(query, CALLS, OUTCOME_LABELS)),
-                               (5, expected_p95(query))):
+                               (5, expected_mean(query))):
         values = index_samples(panels[panel_id], OUTCOME_LABELS, f"panel {panel_id}")
         expect_keys(values, {(k,): None for k in OUTCOME_MULTIPLIERS}, f"panel {panel_id}")
         expect_keys(values, expected, f"panel {panel_id} reference")
         for key, value in values.items():
-            assert value > 0 and math.isclose(value, expected[key]), f"panel {panel_id}: wrong {key} value"
+            assert math.isclose(value, expected[key]), f"panel {panel_id}: wrong {key} value"
+            if panel_id == 4:
+                assert value > 0, f"panel 4: expected new calls for {key}"
 
 
 def verify(query, phase, previous=None):

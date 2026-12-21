@@ -16,7 +16,7 @@ Supply any required collector credentials through deployment secrets using the e
 
 1. Use deployment health checks to establish availability. Inspect the tool call count and duration by outcome to narrow the failure window.
 2. Search the trace store for service `korat-cloud` and span `korat.space_mcp.tool.call` in that window. Filter by outcome and reason, then inspect the span attributes for the authenticated caller and resolved target. Use the trace ID to correlate with any logs that carry the same trace ID.
-3. For alerting, apply the existing metrics stack's thresholds for failure rate or tail latency. Counts and the duration histogram cover the observed outcome even if the corresponding trace was sampled out. Configure application and collector sampling for the degree of per-call attribution you need.
+3. For alerting, apply the existing metrics stack's thresholds for failure rate or mean duration. Check histogram resolution before using a percentile for a latency objective. Counts and the duration histogram cover the observed outcome even if the corresponding trace was sampled out. Configure application and collector sampling for the degree of per-call attribution you need.
 
 | Metric | Instrument | Dimensions |
 | --- | --- | --- |
@@ -133,8 +133,12 @@ The current counter still shows one. The snapshot sums exposed counters
 across processes and can fall when series expire or processes restart.
 Prometheus [increase](https://prometheus.io/docs/prometheus/latest/querying/functions/#increase)
 extrapolates and handles observed resets per series. The dashboard applies
-it before aggregation. The duration panel uses the rate of each histogram
-bucket before calculating p95. Use the receipt history for individual cases.
+it before aggregation. The duration panel uses the
+[combined duration and observation rates](https://prometheus.io/docs/practices/histograms/#count-and-sum-of-observations)
+to show a mean weighted by the number of calls. A mean can hide slow calls.
+Check actual bucket boundaries before calculating percentiles. A wide
+first bucket can make even a fast operation appear slow when a percentile
+is interpolated within that bucket. Use the receipt history for individual cases.
 These panels cannot show whether a device received a response.
 
 #### Reproduce on synthetic data
@@ -156,7 +160,7 @@ A third omits it and emits only a legacy control. Different baselines, changed
 counts, a first interruption and a repeated cumulative export exercise
 the five dashboard expressions against Prometheus. The test compares the
 displayed estimates with independently summed per-process increases and
-an interpolated histogram percentile at the same evaluation time.
+their weighted mean at the same evaluation time.
 
 The check starts neither a Hub nor a Grafana server. It verifies the
 instrumentation and queries, leaving browser rendering, live employee
