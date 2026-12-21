@@ -9,7 +9,7 @@ internal sealed record WorkloadLimit(int Concurrent, int Requests, long Bytes)
 
 internal sealed record WorkloadBudget(WorkloadLimit Total, WorkloadLimit PerWorkload, WorkloadLimit PerCustomer);
 
-internal enum WorkloadDecision { Denied, Unavailable, Overloaded, Admitted }
+internal enum WorkloadDecision { Denied, Unavailable, Overloaded, Admitted, Indeterminate }
 
 /// <summary>
 /// One instance per organization for the lifetime of the process. Zero waiting slots.
@@ -44,7 +44,13 @@ internal sealed class LocalWorkloadAdmission
         public WorkloadPartition Partition { get; } = partition;
     }
 
-    private sealed record Reservation(long Start, int ResponseLimit, Scope[] Scopes);
+    private sealed record Reservation(long Start, int ResponseLimit, Scope[] Scopes)
+    {
+        public CancellationTokenSource? Worker { get; set; }
+        public ITimer? Alarm { get; set; }
+        public long BoundAt { get; set; }
+        public TimeSpan SharedLifetime { get; set; }
+    }
     private readonly Dictionary<Lease, Reservation> _active = [];
     private readonly Dictionary<Scope, Usage> _usage = [];
 
@@ -141,6 +147,54 @@ internal sealed class LocalWorkloadAdmission
         }
     }
 
+    // Revalidate after the remote reservation. Arm cancellation under the same lock
+    // as withdrawal, before the adapter can start work outside this gate.
+    internal bool TryBind(Lease lease, CancellationTokenSource worker, TimeSpan remaining)
+    {
+        var boundAt = _time.GetTimestamp();
+        lock (_sync)
+        {
+            var now = _time.GetTimestamp();
+            Sweep(now);
+            if (!_active.TryGetValue(lease, out var reservation) || reservation.Worker is not null
+                || worker.IsCancellationRequested || remaining <= _time.GetElapsedTime(boundAt, now))
+                return false;
+            reservation.BoundAt = boundAt;
+            reservation.SharedLifetime = remaining;
+            reservation.Worker = worker;
+            reservation.Alarm = _time.CreateTimer(_ => OnDeadline(lease), null,
+                NextCheck(reservation, now), Timeout.InfiniteTimeSpan);
+            return true;
+        }
+    }
+
+    // A refresh can move the policy deadline while an old alarm is queued.
+    // Re-read it under the withdrawal lock. Neither execution limit can move.
+    private void OnDeadline(Lease lease)
+    {
+        lock (_sync)
+        {
+            if (!_active.TryGetValue(lease, out var reservation)) return;
+            var now = _time.GetTimestamp();
+            if (Expired(reservation, now)) Release(lease);
+            else reservation.Alarm!.Change(NextCheck(reservation, now), Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    private bool Expired(Reservation reservation, long now) =>
+        _routes is null || _time.GetElapsedTime(_policyStart, now) >= _policyLifetime
+        || _time.GetElapsedTime(reservation.Start, now) >= _leaseLifetime
+        || reservation.Worker is not null && _time.GetElapsedTime(reservation.BoundAt, now) >= reservation.SharedLifetime;
+
+    private TimeSpan NextCheck(Reservation reservation, long now)
+    {
+        var policy = _policyLifetime - _time.GetElapsedTime(_policyStart, now);
+        var local = _leaseLifetime - _time.GetElapsedTime(reservation.Start, now);
+        var shared = reservation.SharedLifetime - _time.GetElapsedTime(reservation.BoundAt, now);
+        var ticks = Math.Min(policy.Ticks, Math.Min(local.Ticks, shared.Ticks));
+        return TimeSpan.FromTicks(Math.Clamp(ticks, TimeSpan.TicksPerMillisecond, TimeSpan.TicksPerDay));
+    }
+
     // Final, one-shot check at the delivery boundary. A wrong destination or oversized reply
     // consumes the handle too. Do not retry an uncertain dispatch.
     public bool TryComplete(Lease lease, WorkloadPartition destination, int responseBytes)
@@ -148,8 +202,9 @@ internal sealed class LocalWorkloadAdmission
         lock (_sync)
         {
             Sweep(_time.GetTimestamp());
-            var reservation = Release(lease);
-            return reservation is not null && lease.Partition == destination
+            var reservation = Release(lease, cancel: false);
+            return reservation is not null && reservation.Worker?.IsCancellationRequested != true
+                && lease.Partition == destination
                 && responseBytes >= 0 && responseBytes <= reservation.ResponseLimit;
         }
     }
@@ -159,11 +214,20 @@ internal sealed class LocalWorkloadAdmission
         lock (_sync) Release(lease);
     }
 
-    private Reservation? Release(Lease lease)
+    private Reservation? Release(Lease lease, bool cancel = true)
     {
         if (!_active.Remove(lease, out var reservation)) return null;
         foreach (var scope in reservation.Scopes) _usage[scope].Concurrent--;
+        reservation.Alarm?.Dispose();
+        if (cancel && reservation.Worker is { } worker) _ = SignalStopAsync(worker);
         return reservation;
+    }
+
+    private static async Task SignalStopAsync(CancellationTokenSource worker)
+    {
+        // CancelAsync changes token state synchronously but schedules callbacks off the lock.
+        try { await worker.CancelAsync(); }
+        catch (AggregateException) { /* A callback cannot undo the withdrawal. */ }
     }
 
     private void Sweep(long now)
@@ -172,7 +236,7 @@ internal sealed class LocalWorkloadAdmission
             _routes = null;
 
         foreach (var (lease, reservation) in _active)
-            if (_routes is null || _time.GetElapsedTime(reservation.Start, now) >= _leaseLifetime)
+            if (Expired(reservation, now))
                 Release(lease);
 
         if (_time.GetElapsedTime(_windowStart, now) < _window) return;

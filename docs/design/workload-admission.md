@@ -62,3 +62,7 @@ multiply the limits and process restart forgets all charges. Measure sustained r
 latency percentiles, resource use and worker loss across replicas before claiming an
 internal reserve under load. Export only bounded decisions as metric labels and keep
 identity attribution in protected events.
+
+The optional [shared coordinator](../architecture/workload-capacity.md)
+wraps this gate for multi-replica use. It preserves local authorization and
+adds durable, organization-wide reservations before a callback may run.
