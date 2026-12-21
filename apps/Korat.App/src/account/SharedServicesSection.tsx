@@ -16,7 +16,7 @@ import type { SharingOperationIdentity } from '@/types/api';
 import { useMe } from './hooks';
 import { AccountReadPaused } from '@/account/AccountReadPaused';
 import { normalizeAccountId } from './organizationSharing';
-import { AssignServiceRoles, ServiceVersionDetails, SharedServiceWorkCard } from './SharedServiceWorkflow';
+import { AssignServiceRoles, retryTarget, ServiceTargetDetails, SharedServiceWorkCard } from './SharedServiceWorkflow';
 import type { ServiceCommand, ServiceConfirmation } from './SharedServiceWorkflow';
 
 const RETURN_URL = encodeURIComponent('/app/account/services');
@@ -29,7 +29,7 @@ const statusMessages = {
   withdraw: 'serviceWithdrawn',
 } satisfies Record<ServiceCommand['action'], PublicationMessageKey>;
 
-type ServiceOperation = { command: ServiceCommand; identity: SharingOperationIdentity };
+type ServiceOperation = ServiceConfirmation & { identity: SharingOperationIdentity };
 type Feedback = { kind: 'error' | 'status'; message: PublicationMessageKey };
 
 export function SharedServicesSection() {
@@ -131,6 +131,12 @@ function ServicesForAccount({ accountId, accountFetchStatus, refreshAccount }: {
   // A pending confirmation was created before the current verification.
   if ((paused || refreshing || query.isError) && confirmation) setConfirmation(undefined);
 
+  const resolvedRetry = ready && data && retry ? retryTarget(data, accountId, retry) : undefined;
+  if (ready && retry && !resolvedRetry) {
+    setRetry(undefined);
+    setFeedback({ kind: 'error', message: 'ambiguousUnavailable' });
+  }
+
   const activeConfirmation = ready && confirmation?.revision === query.dataUpdatedAt ? confirmation.value : undefined;
   const confirmationAction = activeConfirmation?.command.action;
 
@@ -173,6 +179,7 @@ function ServicesForAccount({ accountId, accountFetchStatus, refreshAccount }: {
       } else {
         setRetry(operation);
         setFeedback({ kind: 'error', message: 'ambiguousResult' });
+        await query.refetch();
       }
     } finally {
       running.current = false;
@@ -204,15 +211,26 @@ function ServicesForAccount({ accountId, accountFetchStatus, refreshAccount }: {
           {busy || refreshing ? (
             <p role="status" className="text-muted-foreground">{busy ? t.updating : t.loading}</p>
           ) : feedback && (
-            <p role={feedback.kind === 'error' ? 'alert' : 'status'} className={feedback.kind === 'error' ? 'text-destructive' : ''}>{t[feedback.message]}</p>
+            <p role={feedback.kind === 'error' ? 'alert' : 'status'} className={feedback.kind === 'error' ? 'text-destructive' : ''}>
+              {feedback.message === 'ambiguousResult' && !resolvedRetry ? t.ambiguousRefresh : t[feedback.message]}
+            </p>
           )}
         </div>
-        {retry && (
-          <Button type="button" className="min-h-10" disabled={!ready} onClick={() => void execute(retry)}>
-            {sharingText.retry}
-          </Button>
-        )}
       </div>
+      {retry && resolvedRetry && (
+        <Card>
+          <CardContent className="min-w-0 space-y-3">
+            <h4 className="font-semibold wrap-anywhere">{formatMessage(t.retryTarget, {
+              action: retry.command.action === 'assign' ? t.assignRoles : t[retry.command.action],
+              name: resolvedRetry.status === 'stale' ? t.unavailableService : resolvedRetry.name,
+            })}</h4>
+            <ServiceTargetDetails target={resolvedRetry} accountId={accountId} />
+            <Button type="button" className="min-h-10" onClick={() => void execute(retry)}>
+              {sharingText.retry}
+            </Button>
+          </CardContent>
+        </Card>
+      )}
       {loadError && <ServiceLoadError error={loadError} />}
       {data && !refreshing && (
         <>
@@ -268,9 +286,10 @@ function ServicesForAccount({ accountId, accountFetchStatus, refreshAccount }: {
         <ConfirmDialog
           open
           onOpenChange={(open) => { if (!open) setConfirmation(undefined); }}
-          title={formatMessage(t[`${confirmationAction}Title`], { name: activeConfirmation.serviceName })}
+          title={formatMessage(t[`${confirmationAction}Title`], { name: activeConfirmation.target.status === 'stale' ? t.unavailableService : activeConfirmation.target.name })}
           description={t[`${confirmationAction}Description`]}
           confirmLabel={confirmationAction === 'assign' ? t.assignRoles : t[confirmationAction]}
+          focusTitleOnOpen
           destructive={confirmationAction === 'reject' || confirmationAction === 'withdraw'}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
@@ -282,15 +301,10 @@ function ServicesForAccount({ accountId, accountFetchStatus, refreshAccount }: {
           }}
           onConfirm={() => {
             confirmationTrigger.current = null;
-            void execute({ command: activeConfirmation.command, identity: { accountId, operationId: crypto.randomUUID() } });
+            void execute({ ...activeConfirmation, identity: { accountId, operationId: crypto.randomUUID() } });
           }}
         >
-          <div className="min-w-0 space-y-2 wrap-anywhere">
-            <p className="text-sm">{activeConfirmation.audience.spaceName} · {t.recipient}</p>
-            {activeConfirmation.audience.name && <p className="text-sm font-medium">{activeConfirmation.audience.name}</p>}
-            <code className="block text-xs text-muted-foreground">{activeConfirmation.audience.accountId}</code>
-            {activeConfirmation.version && <ServiceVersionDetails {...activeConfirmation.version} />}
-          </div>
+          <ServiceTargetDetails target={activeConfirmation.target} accountId={accountId} />
         </ConfirmDialog>
       )}
     </>

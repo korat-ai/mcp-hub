@@ -346,6 +346,7 @@ export interface SharedServiceWork extends SharedServiceSummary {
   canSubmit: boolean;
   canDecide: boolean;
   canWithdraw: boolean;
+  reviewChanges?: string[] | null;
 }
 
 export interface SharedServiceMember {
