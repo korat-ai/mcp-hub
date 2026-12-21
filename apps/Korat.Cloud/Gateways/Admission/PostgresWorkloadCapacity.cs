@@ -62,7 +62,10 @@ internal sealed class PostgresWorkloadCapacity(IDbContextFactory<KoratDbContext>
             await tx.CommitAsync(ct);
             return result;
         }
-        catch (PostgresException error) when (error.SqlState == PostgresErrorCodes.LockNotAvailable)
+        // The Npgsql EF execution strategy wraps a transient 55P03 in
+        // InvalidOperationException. Other database failures must fail closed.
+        catch (Exception error) when (error.GetBaseException() is PostgresException
+                                     { SqlState: PostgresErrorCodes.LockNotAvailable })
         {
             return contention;
         }

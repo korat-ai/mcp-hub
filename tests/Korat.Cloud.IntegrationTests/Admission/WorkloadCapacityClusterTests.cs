@@ -8,6 +8,7 @@ using Korat.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Orleans;
+using Orleans.Serialization;
 using Orleans.TestingHost;
 using Xunit.Abstractions;
 using static Korat.Cloud.Gateways.Admission.WorkloadDecision;
@@ -312,6 +313,9 @@ public sealed class WorkloadCapacityClusterTests(ITestOutputHelper output)
     {
         var builder = new InProcessTestClusterBuilder(initialSilosCount: 2);
         builder.Options.ConfigureFileLogging = false;
+        // Match the application serializer on every silo and the client.
+        builder.ConfigureHost(host => host.Services.AddSerializer(serializer =>
+            serializer.AddJsonSerializer(isSupported: type => type.Namespace?.StartsWith("Korat") == true)));
         builder.ConfigureSilo((_, silo) =>
             silo.Services.AddSingleton<IDbContextFactory<KoratDbContext>>(db.Factory));
         return builder.Build();
