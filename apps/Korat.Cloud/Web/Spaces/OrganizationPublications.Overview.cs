@@ -1,4 +1,5 @@
 using System.Data;
+using System.Text.Json.Serialization;
 using Korat.Persistence;
 using Microsoft.EntityFrameworkCore;
 
@@ -11,7 +12,8 @@ internal sealed record PublicationManagedDto(Guid BindingId, string SpaceName,
 internal sealed record PublicationWorkDto(Guid Id, Guid BindingId, string SpaceName, string Name, string Mode,
     Guid SourceRevision, Guid PublisherId, Guid ReviewerId, Guid RecipientId, string Status,
     bool CanSubmit, bool CanDecide, bool CanWithdraw, string? PublisherName, string? ReviewerName,
-    string? RecipientName, Guid? ProfileRevision);
+    string? RecipientName, Guid? ProfileRevision,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string[]? ReviewChanges = null);
 internal sealed record PublicationItemDto(Guid Id, string SpaceName, string Name, string Mode);
 internal sealed record PublicationOverview(Guid AccountId, List<PublicationManagedDto> Managed,
     List<PublicationWorkDto> Work, List<PublicationItemDto> Catalog);
@@ -87,6 +89,7 @@ internal sealed partial class OrganizationPublications
             }
         }
 
+        if (!catalogOnly) await AddReviewChangesAsync(db, result.Work, ct);
         var requests = lookup != null && choices is { Count: > 0 }
             ? await ReadRequestCandidatesAsync(db, caller, lookup,
                 choices.Select(c => c.Resource.Listing.Id).ToArray(), ct)

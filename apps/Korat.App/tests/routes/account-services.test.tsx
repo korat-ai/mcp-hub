@@ -6,6 +6,7 @@ import { http, HttpResponse } from 'msw';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ThemeProvider } from '@/components/layout/ThemeProvider';
 import { queryKeys } from '@/lib/queryKeys';
+import { setLanguage } from '@/i18n';
 import { routeTree } from '@/routeTree.gen';
 import type { SharedServicesDto, SharedServiceWork } from '@/types/api';
 import { server } from '../setup';
@@ -79,6 +80,7 @@ async function recordCommand(request: Request, commands: unknown[]) {
 }
 
 afterEach(() => {
+  act(() => setLanguage('auto'));
   document.cookie = '__Host-XSRF-TOKEN=; Max-Age=0; path=/; Secure';
 });
 
@@ -180,9 +182,8 @@ describe('Account → Team sharing → Services', () => {
     async function confirm(label: string) {
       await user.click(await screen.findByRole('button', { name: label }));
       const dialog = within(await screen.findByRole('dialog'));
-      if (label === 'Submit for review' || label === 'Approve') {
-        expect(dialog.getByText('Source version')).toBeVisible();
-        expect(dialog.getByText(sourceRevision)).toBeVisible();
+      for (const detail of [serviceId, bindingId, sourceRevision, owner, reviewer, recipient, 'Anonymous HTTP']) {
+        expect(dialog.getByText(detail)).toBeVisible();
       }
       await user.click(dialog.getByRole('button', { name: label }));
     }
@@ -259,7 +260,12 @@ describe('Account → Team sharing → Services', () => {
     expect(dialog.queryByText(secondSourceRevision)).toBeNull();
     expect(dialog.getByText(/does not verify the code or authorize tool use/)).toBeVisible();
     expect(dialog.getByText(recipient)).toBeVisible();
-    expect(dialog.getByText(summary.spaceName + ' · Recipient')).toBeVisible();
+    expect(dialog.getByText(summary.spaceName)).toBeVisible();
+    expect(dialog.getByText(localReattestationId)).toBeVisible();
+    expect(dialog.getByText(bindingId)).toBeVisible();
+    expect(dialog.getByText(owner)).toBeVisible();
+    expect(dialog.getByText(reviewer)).toBeVisible();
+    expect(dialog.getByText('Local execution profile')).toBeVisible();
   });
 
   it('requires a current local profile revision and posts it with the source and assigned roles', async () => {
@@ -306,6 +312,11 @@ describe('Account → Team sharing → Services', () => {
     await user.click(screen.getByRole('button', { name: 'Assign roles' }));
     const dialog = within(await screen.findByRole('dialog'));
     expect(dialog.getByText(updatedProfileRevision)).toBeVisible();
+    expect(dialog.getByText(bindingId)).toBeVisible();
+    expect(dialog.getByText(owner)).toBeVisible();
+    expect(dialog.getByText(reviewer)).toBeVisible();
+    expect(dialog.getByText(recipient)).toBeVisible();
+    expect(dialog.queryByText(local.serverId)).toBeNull();
     await user.click(dialog.getByRole('button', { name: 'Assign roles' }));
     expect(await screen.findByText('Service roles assigned.')).toBeVisible();
     expect(commands).toEqual([{
@@ -313,6 +324,33 @@ describe('Account → Team sharing → Services', () => {
       sourceRevision, profileRevision: updatedProfileRevision, publisherAssignmentId: null,
       reviewerAssignmentId, recipientAssignmentId,
     }]);
+  });
+
+  it('distinguishes same-name local sources by both revisions without displaying server references', async () => {
+    const local = { name: 'Same name', mode: 'localProfile', sourceRevision } as const;
+    server.use(http.get(path, () => HttpResponse.json(overview(owner, {
+      managed: [{ bindingId, spaceName: summary.spaceName,
+        members: [{ assignmentId: reviewerAssignmentId, accountId: reviewer }, { assignmentId: recipientAssignmentId, accountId: recipient }],
+        sources: [
+          { ...local, serverId: 'synthetic/one', profileRevision },
+          { ...local, serverId: 'synthetic/two', profileRevision: updatedProfileRevision },
+        ],
+      }],
+    }))));
+    const { user } = renderServices();
+    await user.click(await screen.findByRole('button', { name: 'Assign roles' }));
+    const select = screen.getByLabelText('Service');
+    const label = `${local.name} · Local execution profile · ${sourceRevision}`;
+    expect(within(select).getByRole('option', { name: `${label} · ${profileRevision}` })).toBeVisible();
+    await user.selectOptions(select, within(select).getByRole('option', { name: `${label} · ${updatedProfileRevision}` }));
+    await user.selectOptions(screen.getByLabelText('Publisher'), 'owner');
+    await user.selectOptions(screen.getByLabelText('Reviewer'), reviewerAssignmentId);
+    await user.selectOptions(screen.getByLabelText('Recipient'), recipientAssignmentId);
+    await user.click(screen.getByRole('button', { name: 'Assign roles' }));
+    const dialog = within(await screen.findByRole('dialog'));
+    expect(dialog.getByText(updatedProfileRevision)).toBeVisible();
+    expect(dialog.queryByText(profileRevision)).toBeNull();
+    expect(dialog.queryByText('synthetic/two')).toBeNull();
   });
 
   it('uses the original operation ID for ambiguous writes and refreshes after a conflict', async () => {
@@ -331,21 +369,193 @@ describe('Account → Team sharing → Services', () => {
     );
     const { user } = renderServices(() => reviewer);
     await user.click(await screen.findByRole('button', { name: 'Reject' }));
-    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Reject' }));
+    const dialog = within(await screen.findByRole('dialog'));
+    for (const detail of [serviceId, bindingId, sourceRevision, owner, reviewer, recipient, 'Anonymous HTTP']) {
+      expect(dialog.getByText(detail)).toBeVisible();
+    }
+    await user.click(dialog.getByRole('button', { name: 'Reject' }));
     expect(await screen.findByText('Could not confirm the result. Retry action to check or complete the original request.')).toBeVisible();
     expect(screen.getByRole('button', { name: 'Approve' })).toBeDisabled();
-    const retry = screen.getByRole('button', { name: 'Retry action' });
-    await user.click(retry);
+    const retryHeading = screen.getByRole('heading', { name: `Original request: Reject — ${summary.name}` });
+    const retryArea = within(retryHeading.parentElement!);
+    for (const detail of [serviceId, bindingId, sourceRevision, owner, reviewer, recipient, 'Anonymous HTTP']) {
+      expect(retryArea.getByText(detail)).toBeVisible();
+    }
+    expect(commands).toHaveLength(1);
+    await user.click(retryArea.getByRole('button', { name: 'Retry action' }));
     await waitFor(() => expect(commands).toHaveLength(2));
-    await waitFor(() => expect(retry).toBeEnabled());
+    expect(await screen.findByRole('button', { name: 'Retry action' })).toBeEnabled();
     expect(screen.queryByText('Service rejected.')).toBeNull();
-    await user.click(retry);
+    await user.click(screen.getByRole('button', { name: 'Retry action' }));
     expect(await screen.findByText('You have no services to publish, review or manage.')).toBeVisible();
     expect(screen.getByRole('alert')).toHaveTextContent('This service or its roles have changed');
     expect(commands).toHaveLength(3);
     expect(commands[0]).toEqual({ accountId: reviewer, operationId: expect.stringMatching(uuid) });
     expect(commands[1]).toEqual(commands[0]);
     expect(commands[2]).toEqual(commands[0]);
+  });
+
+  it('identifies stale, same-version publications and withdraws precisely the selected record', async () => {
+    enableCsrf();
+    const staleId = 'ff000004-1111-4111-f111-111111111111';
+    const commands: unknown[] = [];
+    const state = overview(owner, { work: [
+      work({ status: 'stale', name: 'Unavailable service', canWithdraw: true, mode: 'localProfile', profileRevision }),
+      work({ id: staleId, status: 'stale', name: 'Unavailable service', canWithdraw: true, mode: 'localProfile', profileRevision }),
+    ] });
+    server.use(
+      http.get(path, () => HttpResponse.json(state)),
+      http.post(`${path}/${staleId}/withdraw`, async ({ request }) => {
+        await recordCommand(request, commands);
+        state.work.pop();
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+    const { user } = renderServices();
+    const workflow = within(await screen.findByRole('region', { name: 'Review workflow' }));
+    const cards = workflow.getAllByRole('listitem');
+    expect(within(cards[0]).getByText(serviceId)).toBeVisible();
+    const second = within(cards[1]);
+    expect(second.getByText(staleId)).toBeVisible();
+    expect(second.getByText(/Withdraw this assignment before requesting a new review/)).toBeVisible();
+    await user.click(second.getByRole('button', { name: 'Withdraw' }));
+    const dialog = within(await screen.findByRole('dialog'));
+    for (const detail of [staleId, bindingId, sourceRevision, profileRevision, owner, reviewer, recipient, 'Local execution profile']) {
+      expect(dialog.getByText(detail)).toBeVisible();
+    }
+    expect(dialog.queryByText(serviceId)).toBeNull();
+    await user.click(dialog.getByRole('button', { name: 'Withdraw' }));
+    expect(await screen.findByText('Service withdrawn.')).toBeVisible();
+    expect(commands).toHaveLength(1);
+    expect(screen.queryByText(staleId)).toBeNull();
+    expect(screen.getByText(serviceId)).toBeVisible();
+  });
+
+  it('conceals retry details during refetch and removes retry if that role disappears', async () => {
+    enableCsrf();
+    let refreshing = false;
+    let resolveRefresh!: () => void;
+    const pending = new Promise<void>((resolve) => { resolveRefresh = resolve; });
+    const replacement = work({ id: 'ff000004-1111-4111-f111-111111111111', status: 'pending', canDecide: true, name: 'New service' });
+    const old = work({ mode: 'localProfile', profileRevision, status: 'pending', canDecide: true, reviewChanges: ['source'], publisherName: 'Previous publisher' });
+    let requestCount = 0;
+    let postCount = 0;
+    server.use(
+      http.get(path, async () => {
+        if (++requestCount <= 2) return HttpResponse.json(overview(reviewer, { work: [old] }));
+        refreshing = true;
+        await pending;
+        return HttpResponse.json(overview(reviewer, { work: [replacement] }));
+      }),
+      http.post(`${path}/${serviceId}/approve`, () => {
+        postCount++;
+        return new HttpResponse(null, { status: 503 });
+      }),
+    );
+    const { user } = renderServices(() => reviewer);
+    await user.click(await screen.findByRole('button', { name: 'Approve' }));
+    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Approve' }));
+    expect(await screen.findByRole('button', { name: 'Retry action' })).toBeEnabled();
+    await user.click(screen.getByRole('button', { name: 'Refresh services' }));
+    try {
+      await waitFor(() => expect(refreshing).toBe(true));
+      expect(screen.queryByText(serviceId)).toBeNull();
+      expect(screen.queryByText(profileRevision)).toBeNull();
+      expect(screen.queryByText('Previous publisher')).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Retry action' })).toBeNull();
+    } finally {
+      resolveRefresh();
+    }
+    expect(await screen.findByText('The result is unconfirmed and the original target is unavailable. Check the current services before taking another action.')).toBeVisible();
+    expect(screen.queryByText(serviceId)).toBeNull();
+    expect(screen.queryByText('Previous publisher')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: 'Retry action' })).toBeNull();
+    expect(postCount).toBe(1);
+  });
+
+  it('clears retry when the account changes even when the new account has other work', async () => {
+    enableCsrf();
+    let account = reviewer;
+    const oldWork = work({ status: 'pending', canDecide: true, mode: 'localProfile', profileRevision });
+    const otherWork = work({ id: 'ff000004-1111-4111-f111-111111111111', canSubmit: true, name: 'Other service' });
+    server.use(
+      http.get(path, () => HttpResponse.json(overview(account, { work: account === reviewer ? [oldWork] : [otherWork] }))),
+      http.post(`${path}/${serviceId}/approve`, () => HttpResponse.error()),
+    );
+    const { client, user } = renderServices(() => account);
+    await user.click(await screen.findByRole('button', { name: 'Approve' }));
+    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Approve' }));
+    expect(await screen.findByRole('button', { name: 'Retry action' })).toBeEnabled();
+    account = owner;
+    await act(async () => { await client.invalidateQueries({ queryKey: queryKeys.auth.me() }); });
+    expect(await screen.findByRole('heading', { name: 'Other service' })).toBeVisible();
+    expect(screen.queryByText(serviceId)).toBeNull();
+    expect(screen.queryByText(profileRevision)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Retry action' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Submit for review' })).toBeEnabled();
+  });
+
+  it('reuses the original decision receipt after the decision was applied but the response was lost', async () => {
+    enableCsrf();
+    const commands: unknown[] = [];
+    const state = overview(reviewer, { work: [work({ status: 'pending', canDecide: true })] });
+    server.use(
+      http.get(path, () => HttpResponse.json(state)),
+      http.post(`${path}/${serviceId}/reject`, async ({ request }) => {
+        await recordCommand(request, commands);
+        if (commands.length === 1) {
+          state.work = [work({ status: 'rejected', canDecide: false })];
+          return new HttpResponse(null, { status: 503 });
+        }
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+    const { user } = renderServices(() => reviewer);
+    await user.click(await screen.findByRole('button', { name: 'Reject' }));
+    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Reject' }));
+    const retry = await screen.findByRole('button', { name: 'Retry action' });
+    expect(screen.getByText(/This version was rejected/)).toBeVisible();
+    expect(commands).toHaveLength(1);
+    await user.click(retry);
+    expect(await screen.findByText('Service rejected.')).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Retry action' })).toBeNull();
+    expect(commands).toHaveLength(2);
+    expect(commands[0]).toEqual(commands[1]);
+  });
+
+  it.each([
+    { locale: 'en', heading: 'Changes since earlier review', list: ['Source revision', 'Service definition', 'Execution mode', 'Local profile'], empty: 'No tracked changes since the earlier review. A decision is still required.', missing: 'No reliable comparison is available.', label: 'Approve', reference: 'Publication ID' },
+    { locale: 'ru', heading: 'Изменения с предыдущей проверки', list: ['Версия источника', 'Конфигурация сервиса', 'Режим выполнения', 'Локальный профиль'], empty: 'Отслеживаемые параметры не изменились с предыдущей проверки. Решение всё равно необходимо.', missing: 'Нет достоверного сравнения.', label: 'Одобрить', reference: 'ID публикации' },
+    { locale: 'es', heading: 'Cambios desde la revisión anterior', list: ['Revisión del origen', 'Definición del servicio', 'Modo de ejecución', 'Perfil local'], empty: 'No hay cambios registrados desde la revisión anterior. Aún es necesario decidir.', missing: 'No hay una comparación fiable disponible.', label: 'Aprobar', reference: 'ID de publicación' },
+  ] as const)('renders only eligible comparison categories and localized decision content in $locale', async ({ locale, heading, list, empty, missing, label, reference }) => {
+    setLanguage(locale);
+    const candidates = [
+      work({ reviewChanges: ['localProfile', 'executionMode', 'definition', 'source', 'source'] }),
+      work({ reviewChanges: [] }),
+      work({ reviewChanges: null }),
+      work({}),
+      work({ reviewChanges: ['source', 'unknown category'] }),
+      work({ reviewChanges: ['source'], status: 'rejected', canDecide: false }),
+      work({ reviewChanges: ['definition'], canDecide: false }),
+      work({ reviewChanges: ['source'], reviewerId: owner }),
+    ].map((entry, index) => ({ ...entry, id: `${index}-${serviceId}`, status: entry.status === 'assigned' ? 'pending' as const : entry.status,
+      canDecide: index < 5 || index === 7 }));
+    server.use(http.get(path, () => HttpResponse.json(overview(reviewer, { work: candidates }))));
+    const { user } = renderServices(() => reviewer);
+    expect(await screen.findAllByRole('heading', { name: heading })).toHaveLength(5);
+    const cards = screen.getAllByRole('heading', { name: summary.name }).map((item) => within(item.closest('[data-slot="card"]') as HTMLElement));
+    expect(cards[0].getAllByRole('listitem').map((item) => item.textContent)).toEqual(list);
+    expect(cards[1].getByText(empty)).toBeVisible();
+    expect(cards[1].getByRole('button', { name: label })).toBeEnabled();
+    for (const card of cards.slice(2, 5)) expect(card.getByText(missing)).toBeVisible();
+    for (const card of cards.slice(5)) expect(card.queryByRole('heading', { name: heading })).toBeNull();
+    expect(screen.queryByText('unknown category')).toBeNull();
+    await user.click(cards[0].getByRole('button', { name: label }));
+    const dialog = within(await screen.findByRole('dialog'));
+    expect(dialog.getByText(reference)).toBeVisible();
+    expect(dialog.getByText(candidates[0].id)).toBeVisible();
+    expect(dialog.getByRole('button', { name: label })).toBeEnabled();
   });
 
   it('hides the previous catalog during a manual refresh', async () => {

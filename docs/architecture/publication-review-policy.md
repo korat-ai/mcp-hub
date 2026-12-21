@@ -12,6 +12,37 @@ A different definition or execution identity, an edit to the assignment set, or 
 
 Review records carry IDs and the definition digest. Raw arguments, endpoint URLs, credentials, masked secret hints and free-text audit fields are excluded. The digest pins the existing transport configuration fields. Executable contents, credential ownership and endpoint behavior require separate verification. Definitions with the delimiter reserved by the existing digest are ineligible for central review.
 
+## Comparing two reviews
+
+The [review screen](../operations/reviewed-services.md#choosing-between-services-with-the-same-name)
+uses the current publication ID to distinguish assignments even when display
+names coincide. The overview first resolves the current reviewer and pending
+candidate under the normal authority checks. A single additional query in
+the same read transaction compares all such rows. Catalog-only reads and
+views without pending review work skip that query.
+
+For the same Space binding, source server and recipient, consider the most
+recently withdrawn assignment. It must have a complete decision, consistent
+timing, no invalidation, and the same publisher, reviewer and recipient
+accounts, assignments and membership generations. A tie, overlap, missing
+decision or change of participants suppresses the comparison. Never search
+further back for a more convenient match. Each assignment still receives
+fresh permissions and requires its own decision.
+
+| Field | What the reviewer learns |
+| --- | --- |
+| `source` | The source revision changed, including after a change followed by a restore. |
+| `definition` | The stored definition digests differ. |
+| `executionMode` | The source switched between anonymous HTTP and local execution. |
+| `localProfile` | Both versions use local execution and their profile revisions differ. |
+
+The query projects the current record ID and change flags. Previous verdicts,
+record IDs, profile contents, raw configuration and digests stay out of the
+response. Neither the comparison nor its absence affects eligibility, grants
+or the update endpoint. Capability verification is outside this comparison.
+Older clients can ignore this field. Reverting the web and API change needs
+no data conversion.
+
 ## Integration and recovery
 
 Submission and review compare authority revisions around the permission reads.
@@ -29,6 +60,6 @@ The following requirements apply when extending this pilot to live agent access.
 - In the decision transaction, reread and compare the authenticated membership and role grants, source, assignments and current candidate revision. Include the expected decision state in the atomic write. Commit an audit outbox event with the result so retries after interruption can reread the committed decision and deduplicate the event. Reject mismatched generations. Rollback disables organization publication until this authority is available and reconciled.
 - Populate the source from authoritative Space ownership and a verified stdio execution profile or remote HTTP principal. A local profile binds the effective execution context to the authenticated publisher node. An HTTP binding represents anonymous execution or the resolved downstream principal. The caller must be unable to supply either as proof. Keep ownership transfer explicit after departure. Issue a replacement candidate and new grants for the successor.
 - Reconcile on initial publication, sync and reconnect, HTTP edits, disable/enable and deletion. Respect existing tombstones and preserve a fresh source revision across deletion and recreation. Serve discovery, admission, cached discovery and call, reconnect, in-flight delivery and notification paths from fresh authoritative reads. Pass the reconciled view directly into shared service access checks. Persist any approved consumer grant on its own path. Complete runtime fencing and protocol compatibility in coordination with #16.
-- Show the scoped reviewer a sanitized change summary, effective identity mode, capabilities and audience in #10. Store and route typed transition reasons and scoped identifiers via #15, including denial, withdrawal, suspension and recovery. Verify safe formatting and retention without recording secrets, raw launch arguments, URLs or tool payloads.
+- Extend the scoped review screen with verified capability information in #10. Store and route typed transition reasons and scoped identifiers via #15, including denial, withdrawal, suspension and recovery. Verify safe formatting and retention without recording secrets, raw launch arguments, URLs or tool payloads.
 
 The in-memory cases exercise both policies against synthetic local and HTTP definitions. OrganizationPublicationWebTests covers the listing endpoints, membership, competing decisions, rollback and the audit chain with a synthetic issuer and PostgreSQL. The account-services route tests cover the web interaction. External identity attestation, operational audit delivery and runtime enforcement still require separate integration verification.
