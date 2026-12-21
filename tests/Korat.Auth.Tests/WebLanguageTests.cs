@@ -224,8 +224,9 @@ public sealed class WebLanguageTests
         Assert.Contains($"<code><bdi>{encoded}</bdi></code>", confirmation.Value);
         Assert.Single(Regex.Matches(form.Value, $"""<bdi>{Regex.Escape(encoded)}</bdi>"""));
         Assert.Single(Regex.Matches(html, """ id="registration-ref"(?=[ >])"""));
-        var registration = html.IndexOf("id=\"registration-ref\"", StringComparison.Ordinal);
-        Assert.True(registration < form.Index);
+        Assert.Matches(
+            $""" id="registration-ref">\s*<dt>{Regex.Escape(clientLabel)}</dt>\s*<dd>(?:<code>)?<bdi>{Regex.Escape(encoded)}</bdi>""",
+            html[..form.Index]);
         var allow = form.Value.IndexOf("name=\"submit\" value=\"allow\"", StringComparison.Ordinal);
         var afterConfirmation = confirmation.Index + confirmation.Length;
         Assert.True(afterConfirmation < allow);
