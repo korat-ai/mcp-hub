@@ -29,10 +29,11 @@ internal sealed partial class LocalWorkloadAdmission
     private sealed record Catalog(long Start, byte[] Payload);
     private enum Subscription { None, Attempted, Active }
 
-    private sealed class SessionState(WorkloadSessionTarget target, long start)
+    private sealed class SessionState(WorkloadSessionTarget target, long start, ReadConnection? connection)
     {
         public WorkloadSessionTarget Target { get; } = target;
         public long Start { get; } = start;
+        public ReadConnection? Connection { get; } = connection;
         public Catalog? Discovery { get; set; }
         public long LatestDiscovery { get; set; }
         public Subscription Status { get; set; }
@@ -41,16 +42,22 @@ internal sealed partial class LocalWorkloadAdmission
 
     // Kept only by an active reservation. Cancellation and unconfirmed Finish
     // discard staged work without changing the connection's published state.
-    private sealed class SessionWork(WorkloadSession handle, WorkloadSessionOperation operation)
+    private sealed class SessionWork(WorkloadSession handle, WorkloadSessionOperation operation, bool customerRead = false)
     {
         public WorkloadSession Handle { get; } = handle;
         public WorkloadSessionOperation Operation { get; } = operation;
+        public bool CustomerRead { get; } = customerRead;
+        public ReadConnection? Connection { get; set; }
         public bool TargetChecked { get; set; }
         public Catalog? Hit { get; set; }
         public long DiscoveryOrder { get; set; }
     }
 
-    public WorkloadDecision OpenSession(WorkloadRoute route, out WorkloadSession? session)
+    public WorkloadDecision OpenSession(WorkloadRoute route, out WorkloadSession? session) =>
+        OpenSessionCore(route, null, out session);
+
+    private WorkloadDecision OpenSessionCore(WorkloadRoute route, ReadConnection? connection,
+        out WorkloadSession? session)
     {
         lock (_sync)
         {
@@ -61,9 +68,15 @@ internal sealed partial class LocalWorkloadAdmission
             if (route is null || !_routes.TryGetValue(route, out var partition)) return WorkloadDecision.Denied;
 
             var traffic = partition.Registration.Traffic;
+            if (connection is not null && (traffic != WorkloadTraffic.CustomerFacing
+                || connection.Identity.Binding != partition.Grant.Binding
+                || connection.Identity.UpstreamPrincipal != partition.Grant.UpstreamPrincipal))
+                return WorkloadDecision.Denied;
             int total = 0, workload = 0, customer = 0;
             foreach (var state in _sessions.Values)
             {
+                if (connection is not null && state.Connection?.Identity.ConnectionId == connection.Identity.ConnectionId)
+                    return WorkloadDecision.Denied;
                 var other = state.Target.Partition;
                 if (other.Registration.Traffic != traffic) continue;
                 total++;
@@ -75,8 +88,10 @@ internal sealed partial class LocalWorkloadAdmission
                 || customer >= _sessionLimits.PerCustomer)
                 return WorkloadDecision.Overloaded;
 
+            if (connection is not null && (!connection.Live || !_openedSources.TryAdd(connection.Source, new object())))
+                return WorkloadDecision.Denied;
             session = new();
-            _sessions.Add(session, new(new(session.Id, partition), now));
+            _sessions.Add(session, new(new(session.Id, partition), now, connection));
             return WorkloadDecision.Admitted;
         }
     }
@@ -101,8 +116,11 @@ internal sealed partial class LocalWorkloadAdmission
     {
         if (_sessionLimits is null || responseLimit > _sessionLimits.MaxPayloadBytes
             || work.Handle is null || !_sessions.TryGetValue(work.Handle, out var state)
-            || state.Target.Partition.Grant.Route != route || !Enum.IsDefined(work.Operation))
+            || state.Target.Partition.Grant.Route != route || !Enum.IsDefined(work.Operation)
+            || work.CustomerRead != (state.Connection is not null)
+            || work.CustomerRead && work.Operation != WorkloadSessionOperation.Call)
             return WorkloadDecision.Denied;
+        work.Connection = state.Connection;
 
         // Pending leases reserve the single subscription or one queue slot
         // without exposing a subscription or an event until commit.
@@ -137,7 +155,8 @@ internal sealed partial class LocalWorkloadAdmission
                 || reservation.Worker is not { IsCancellationRequested: false })
                 return false;
             if (reservation.Session is not { } work) return true;
-            if (work.TargetChecked || !_sessions.TryGetValue(work.Handle, out var state)) return false;
+            if (work.TargetChecked || !_sessions.TryGetValue(work.Handle, out var state)
+                || state.Connection is { Live: false }) return false;
 
             // The target stays bound to the original partition. Only a lease
             // admitted in the current revision may use its discovery cache.
@@ -167,7 +186,8 @@ internal sealed partial class LocalWorkloadAdmission
             if (reservation?.Session is not { TargetChecked: true } work
                 || reservation.Worker is not { IsCancellationRequested: false }
                 || !_sessions.TryGetValue(work.Handle, out var state) || state.Target != recipient
-                || payload is null || payload.Length > reservation.ResponseLimit)
+                || payload is null || payload.Length > reservation.ResponseLimit
+                || state.Connection is { Live: false })
                 return new(WorkloadDecision.Denied);
 
             switch (work.Operation)
@@ -226,7 +246,8 @@ internal sealed partial class LocalWorkloadAdmission
         if (_sessionLimits is null) return;
         foreach (var (handle, state) in _sessions)
         {
-            if (_routes is null || _time.GetElapsedTime(state.Start, now) >= _sessionLimits.Lifetime)
+            if (_routes is null || _time.GetElapsedTime(state.Start, now) >= _sessionLimits.Lifetime
+                || state.Connection is { Live: false })
                 _sessions.Remove(handle);
             else if (state.Discovery is { } catalog
                 && _time.GetElapsedTime(catalog.Start, now) >= _sessionLimits.CacheLifetime)

@@ -232,6 +232,8 @@ internal sealed partial class LocalWorkloadAdmission
         {
             var age = _time.GetElapsedTime(_sessions[work.Handle].Start, now);
             ticks = Math.Min(ticks, (_sessionLimits!.Lifetime - age).Ticks);
+            if (work.Connection is { } connection)
+                ticks = Math.Min(ticks, connection.Deadline.Remaining().Ticks);
         }
         return TimeSpan.FromTicks(Math.Clamp(ticks, TimeSpan.TicksPerMillisecond, TimeSpan.TicksPerDay));
     }

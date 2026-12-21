@@ -250,8 +250,9 @@ public sealed partial class WorkloadCapacityClusterTests
     {
         public Action? BeforeNextTimestamp { get; set; }
         public bool DelayTimerCallbacks { get; set; }
+        public DateTimeOffset? FixedUtc { get; set; }
         public override long TimestampFrequency => clock.TimestampFrequency;
-        public override DateTimeOffset GetUtcNow() => clock.GetUtcNow();
+        public override DateTimeOffset GetUtcNow() => FixedUtc ?? clock.GetUtcNow();
         public override long GetTimestamp()
         {
             var hook = BeforeNextTimestamp;
@@ -285,6 +286,7 @@ public sealed partial class WorkloadCapacityClusterTests
         public ConcurrentQueue<TimingPermit> Starts { get; } = new();
         public ConcurrentQueue<TimingPermit> Finishes { get; } = new();
         private readonly CoordinatedWorkloadAdmission _admission;
+        public CoordinatedWorkloadAdmission Admission => _admission;
         private int _callbacks;
         public int Callbacks => Volatile.Read(ref _callbacks);
         public Func<CancellationToken, Task<CapacityReply>> OnReserve { get; set; }

@@ -16,6 +16,7 @@ on:
       - 'tests/release/check_product_tests.py'
       - 'docs/architecture/workload-capacity.md'
       - 'docs/architecture/workload-sessions.md'
+      - 'docs/architecture/workload-source.md'
 
 permissions:
   contents: read
@@ -72,6 +73,13 @@ jobs:
               raise SystemExit("Missing renewal checks for policy, local lease or shared permit")
           cluster = scope + "WorkloadCapacityClusterTests."
           required = {
+              cluster + "Merchant_enforces_order_ownership_for_two_customers_on_the_same_bot",
+              cluster + "Merchant_confirmed_cancellation_releases_the_only_slot_for_another_customer",
+              cluster + "Customer_read_cancellation_without_source_confirmation_keeps_the_permit_charged",
+              cluster + "Customer_reads_require_a_live_connection_matching_the_verified_route_and_account",
+              cluster + "Customer_reads_cannot_change_modes_or_choose_a_different_connection_and_account",
+              cluster + "Customer_read_receipt_must_match_the_bound_source_and_requested_resource",
+              cluster + "Customer_read_cannot_start_after_the_source_expires_during_admission",
               scope + "WorkloadSessionGateTests.Session_limits_apply_per_customer_across_bots_and_preserve_the_other_class",
               scope + "WorkloadSessionGateTests.A_late_permit_only_shortens_a_live_lease_and_cannot_restore_a_closed_connection",
               scope + "WorkloadSessionGateTests.Session_expiry_stops_active_work_even_after_policy_renewal_and_frees_the_slot",
@@ -95,7 +103,15 @@ jobs:
               scope + "PostgresWorkloadCapacityTests.Expiry_reclaims_abandoned_reservations_but_started_workers_hold_capacity_until_fenced",
               scope + "PostgresWorkloadCapacityTests.Completion_does_not_refund_total_requests_and_window_reset_preserves_active_slots",
           }
+          for reason in ("grant", "source", "expiry"):
+              required.add(cluster + "Customer_read_withdrawal_stops_running_work_without_freeing_its_permit_early"
+                           + f'(reason: "{reason}")')
+          for cutoff in ("source", "wall", "elapsed"):
+              required.add(cluster + f'Customer_read_authority_must_stay_current_through_shared_confirmation(cutoff: "{cutoff}")')
           for flag in (False, True):
+              required.add(cluster + f"Customer_read_with_a_conflicting_receipt_retires_other_reads_on_that_connection(wrongAccount: {flag})")
+              required.add(cluster + "Customer_reads_never_replay_a_lost_reply_or_release_a_worker_with_unknown_status"
+                           + f"(returned: {flag})")
               required.add(cluster + f"A_late_reservation_reply_cannot_start_after_session_retirement(withdraw: {flag})")
               required.add(cluster + f"Session_retired_after_confirmed_start_requires_confirmed_cleanup(confirmCleanup: {flag})")
               required.add(cluster + f"A_worker_dispatched_before_the_admission_deadline_can_finish_after_it(subscribe: {flag})")

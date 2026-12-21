@@ -35,7 +35,7 @@ internal sealed class CoordinatedWorkloadAdmission(LocalWorkloadAdmission local,
         RunCoreAsync(route, requestBytes, responseLimit, dispatch, null, ct);
 
     private sealed record SessionRequest(WorkloadSession Handle, WorkloadSessionOperation Operation,
-        Func<WorkloadSessionTarget, CancellationToken, Task<WorkloadSessionResponse>> Dispatch);
+        Func<WorkloadSessionTarget, CancellationToken, Task<WorkloadSessionResponse>>? Dispatch, Guid? ResourceId = null);
 
     // The connection supplies its original handle. The trusted adapter resolves
     // the current caller and route independently, even for local reads.
@@ -45,20 +45,33 @@ internal sealed class CoordinatedWorkloadAdmission(LocalWorkloadAdmission local,
         CancellationToken ct = default) =>
         RunCoreAsync(route, requestBytes, responseLimit, null, new(session, operation, dispatch), ct);
 
+    public Task<WorkloadResult> ReadCustomerAsync(WorkloadSession session, WorkloadRoute route, Guid resourceId,
+        int responseLimit, CancellationToken ct = default) =>
+        RunCoreAsync(route, LocalWorkloadAdmission.ResourceIdBytes, responseLimit, null,
+            new(session, WorkloadSessionOperation.Call, null, resourceId), ct);
+
     private async Task<WorkloadResult> RunCoreAsync(WorkloadRoute route, int requestBytes, int responseLimit,
         Func<WorkloadPartition, CancellationToken, Task<WorkloadResponse>>? dispatch, SessionRequest? session,
         CancellationToken ct)
     {
         if (ct.IsCancellationRequested || worker == Guid.Empty || (session is null
-                ? dispatch is null : session.Handle is null || session.Dispatch is null))
+                ? dispatch is null : session.Handle is null || session.ResourceId == Guid.Empty
+                    || session.ResourceId is null && session.Dispatch is null))
             return new(WorkloadDecision.Denied);
 
         var setup = new WorkloadDeadline(time, time.GetTimestamp(), time.GetUtcNow(), AdmissionTimeout);
-        var decision = session is null
-            ? local.Admit(route, requestBytes, responseLimit, out var lease)
-            : local.AdmitSession(session.Handle, route, session.Operation, requestBytes, responseLimit, out lease);
+        LocalWorkloadAdmission.ReadConnection? connection = null;
+        LocalWorkloadAdmission.Lease? lease;
+        var decision = session switch
+        {
+            null => local.Admit(route, requestBytes, responseLimit, out lease),
+            { ResourceId: not null } => local.AdmitCustomerRead(session.Handle, route, responseLimit, out lease, out connection),
+            _ => local.AdmitSession(session.Handle, route, session.Operation, requestBytes, responseLimit, out lease),
+        };
         if (lease is null) return new(decision);
-        using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        using var stop = connection is null
+            ? CancellationTokenSource.CreateLinkedTokenSource(ct)
+            : CancellationTokenSource.CreateLinkedTokenSource(ct, connection.Revoked);
         IWorkloadCapacityGrain? coordinator = null;
         var permit = Guid.Empty;
         var phase = Phase.Reserving;
@@ -139,6 +152,25 @@ internal sealed class CoordinatedWorkloadAdmission(LocalWorkloadAdmission local,
                 // Even a cache hit and an event read require shared confirmation.
                 payload = [];
             }
+            else if (session?.ResourceId is { } resourceId)
+            {
+                if (connection is not { Live: true } || stop.IsCancellationRequested)
+                    return new(WorkloadDecision.Denied);
+                phase = Phase.Executing;
+                var receipt = await connection.Source.ReadAsync(resourceId, responseLimit, stop.Token);
+                if (receipt is null || receipt.Identity != connection.Identity || receipt.ResourceId != resourceId)
+                {
+                    // The source no longer attests to this connection. Also
+                    // suppress other in-flight reads, even at their final handoff.
+                    local.CloseSession(session.Handle);
+                    if (receipt is null) return new(WorkloadDecision.Indeterminate);
+                    phase = Phase.Returned;
+                    return new(WorkloadDecision.Denied);
+                }
+                phase = Phase.Returned;
+                if (!receipt.Stopped && receipt.Payload.Length <= responseLimit)
+                    payload = receipt.Payload.ToArray();
+            }
             else
             {
                 phase = Phase.Executing;
@@ -149,7 +181,7 @@ internal sealed class CoordinatedWorkloadAdmission(LocalWorkloadAdmission local,
                 }
                 else
                 {
-                    var replyData = await session.Dispatch(target!, stop.Token);
+                    var replyData = await session.Dispatch!(target!, stop.Token);
                     if (replyData is null) return new(WorkloadDecision.Indeterminate);
                     // The callback returned, so execution is known to have stopped.
                     // Snapshot its bounded buffer before waiting on the database.
