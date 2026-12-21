@@ -9,6 +9,21 @@ namespace Korat.Persistence;
 
 public sealed record DirectoryInvalidation(OrganizationId Organization, Guid OperationId, long PolicyRevision);
 
+// One instance per scheduled operation. A confirmed rollback ends that submission.
+// A later validation failure must not be reported as an uncertain database write.
+internal sealed class DirectoryWriteGuard(Action check)
+{
+    internal bool Submitted { get; private set; }
+
+    internal void BeforeWrite()
+    {
+        check();
+        Submitted = true;
+    }
+
+    internal void RolledBack() => Submitted = false;
+}
+
 // Internal control-plane repository. Sign-in and connector authentication belong upstream.
 // A new DbContext on every read avoids trusting a cached decision after suspension.
 public sealed class EfOrganizationDirectory(IDbContextFactory<KoratDbContext> factory, TimeProvider clock)
@@ -31,6 +46,37 @@ public sealed class EfOrganizationDirectory(IDbContextFactory<KoratDbContext> fa
         };
         return CommitAsync(operationId, change.Organization, change.GetType().Name,
             DirectoryIntent.Digest(change), actor, target, change, null, ct);
+    }
+
+    // A connector import is checked against the same revision we are about to write.
+    // A separate pre-read cannot cover a concurrent enrollment followed by a CAS retry.
+    internal Task<long> ApplyImportAsync(Guid operationId, DirectoryConfiguration configuration,
+        DirectoryChange change, ImmutableArray<string> approvedRemovals, CancellationToken ct,
+        DirectoryWriteGuard? guard = null)
+    {
+        var action = change switch
+        {
+            ReconcileDirectory => "ScimReconcile",
+            SuspendDirectoryObject => "ScimSuspend",
+            _ => throw new ArgumentException("Unsupported connector operation.")
+        };
+        var digest = DirectoryIntent.Digest(new { configuration, change = (object)change, approvedRemovals });
+        return CommitAsync(operationId, configuration.Source.Organization, action, digest, null, null,
+            change, null, ct, current =>
+            {
+                if (current.Configuration != configuration)
+                    throw new InvalidDataException("Directory configuration changed.");
+                if (change is not ReconcileDirectory snapshot || snapshot.Revision <= current.State.SnapshotRevision)
+                    return;
+
+                var present = snapshot.Pages.SelectMany(p => p.People).Select(p => p.ObjectId)
+                    .ToHashSet(StringComparer.Ordinal);
+                var missing = current.Members.Values
+                    .Where(m => m.Status != MembershipStatus.Removed && m.ObjectId != null && !present.Contains(m.ObjectId))
+                    .Select(m => m.ObjectId!).ToHashSet(StringComparer.Ordinal);
+                if (!missing.SetEquals(approvedRemovals))
+                    throw new InvalidDataException("Directory removals do not match the approved export.");
+            }, guard);
     }
 
     public async Task<OrganizationSession?> SignInAsync(OrganizationId organization, LinkedIdentity identity,
@@ -86,7 +132,8 @@ public sealed class EfOrganizationDirectory(IDbContextFactory<KoratDbContext> fa
 
     private async Task<long> CommitAsync(Guid operationId, OrganizationId organization, string action,
         string digest, Guid? actor, Guid? target, DirectoryChange? change,
-        Func<OrganizationDirectory>? create, CancellationToken ct)
+        Func<OrganizationDirectory>? create, CancellationToken ct, Action<OrganizationDirectory>? validate = null,
+        DirectoryWriteGuard? guard = null)
     {
         if (operationId == Guid.Empty) throw new ArgumentException("Missing operation ID.");
         for (var attempt = 0; ; attempt++)
@@ -113,7 +160,9 @@ public sealed class EfOrganizationDirectory(IDbContextFactory<KoratDbContext> fa
             else
             {
                 if (change is null) throw new ArgumentException("Organization already exists.");
-                next = Restore(row).Apply(change, now);
+                var current = Restore(row);
+                validate?.Invoke(current);
+                next = current.Apply(change, now);
                 // Compare-and-swap even on a no-op. A concurrent writer could change the
                 // meaning of a no-op before its durable receipt is committed.
                 db.Entry(row).Property(o => o.PolicyRevision).IsModified = true;
@@ -156,6 +205,9 @@ public sealed class EfOrganizationDirectory(IDbContextFactory<KoratDbContext> fa
                 RecordedAt = now, InvalidationPending = changed && change != null
             });
 
+            // Check scheduled work at the boundary of every attempt, including a new receipt
+            // for a no-op. A previous receipt returned above involves no new write.
+            guard?.BeforeWrite();
             try
             {
                 // One transaction for policy, memberships, receipt and invalidation.
@@ -167,6 +219,7 @@ public sealed class EfOrganizationDirectory(IDbContextFactory<KoratDbContext> fa
                 || ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation }))
             {
                 // Retry from a fresh transaction and re-authorize against the winner.
+                guard?.RolledBack();
             }
         }
     }

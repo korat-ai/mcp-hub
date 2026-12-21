@@ -42,6 +42,8 @@ from the registered app after owner approval. The pilot is off by default.
    A rejection is final. Withdraw a rejected or stale policy before replacing
    the same service for the same person.
 
+### When an employee rejoins a Space
+
 When a colleague returns, their earlier publication can remain stale.
 The current owner can see its original service name when the definition
 still matches exactly. The [work list](../../apps/Korat.Cloud/Web/Spaces/OrganizationPublications.Overview.cs)
@@ -51,6 +53,28 @@ localized fallback. Compare the saved publication ID before withdrawal.
 An old publication keeps its original recipient ID even if that account
 has joined again. Withdrawing that row, assigning roles for the new
 membership and obtaining a new review are separate actions.
+
+### Choosing between services with the same name
+
+In **Services**, compare the Space binding, execution mode, source version,
+local profile version when present and the three accounts. Once the roles are
+assigned, use the publication ID to identify the record. Even an unavailable
+service can have an older assignment that needs withdrawal. Check the ID and
+the version in the confirmation before committing. Cancel if they differ from
+the record you intended to change.
+
+On a pending assignment, the designated reviewer may see what changed since
+the preceding review. For example, editing an HTTP definition and then
+restoring its original contents can change only the source revision. An
+unchanged comparison still needs a decision. If comparison is unavailable,
+review the complete version independently. The summary covers only the
+[four recorded fields](../architecture/publication-review-policy.md#comparing-two-reviews).
+
+If a write is interrupted, wait for the list to refresh. Check the action,
+publication and participants on the retry panel. **Retry action** repeats
+the same operation, even if the list has been reordered. When the target
+can no longer be confirmed, check the current list and the recorded decision
+before taking another action. A missing entry alone cannot confirm a withdrawal.
 
 ## Employee consent trial
 
@@ -438,6 +462,12 @@ account, managed bindings, work items and catalog in one read transaction.
 A work item can carry the three accounts and versions. A stale item conceals
 the current definition. No raw launch command, profile reference, URL or
 credential is part of the API.
+
+Only a pending work item with `canDecide` may include `reviewChanges`. Its
+ordered values are `source`, `definition`, `executionMode` and `localProfile`.
+An empty array means the compared fields match. Treat an absent field,
+null or an unknown category as an unavailable comparison. This field is
+read-only and is absent from recipient listings.
 
 The employee list in `GET /api/catalog` includes a four-field summary for
 each approved shared listing. Opening one sends a new
