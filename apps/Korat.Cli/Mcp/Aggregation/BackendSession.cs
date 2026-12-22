@@ -299,17 +299,8 @@ internal sealed class BackendSession
         {
             foreach (var node in arr)
             {
-                if (node is not JsonObject t) continue;
-                var name = t["name"]?.GetValue<string>();
-                if (string.IsNullOrEmpty(name)) continue;
-                var description = t["description"]?.GetValue<string>();
-                var schema = (t["inputSchema"] as JsonObject)?.DeepClone() as JsonObject;
-                list.Add(new ToolInfo(
-                    ToolNamespacer.Namespaced(Slug, name),
-                    name,
-                    Slug,
-                    schema,
-                    description));
+                if (node is JsonObject t && ToolInfo.FromBackend(Slug, t) is { } tool)
+                    list.Add(tool);
             }
         }
         _tools = list;

@@ -30,12 +30,13 @@ SUITES = {
         "PublicationSourceRevisionTests", "SpaceMcp.SharedServiceAccessTests", "SpaceMcp.PublicationReviewTests",
         "SpaceMcp.SpaceMcpTelemetryTests", "SpaceMcp.ConsumerDeliveryLegTests",
         "SpaceMcp.SessionAdmissionCharacterizationTests", "SpaceMcp.MemberCatalogTests",
+        "SpaceMcp.ToolMetadataTests",
         "SpaceMcp.ConsumerSessionPageTests", "NatsUrlTests", "HttpDispatchTests", "SessionRoutingTableTests",
         "NatsRecipientIntegrationTests",
     ),
     "Korat.Cli.Tests": (
         "MemberPublisherDispatchTests", "SessionBridgeRoutingTests", "ResolvedSpaceIdTests",
-        "PublisherProcessExitTests",
+        "PublisherProcessExitTests", "ToolMetadataTests",
     ),
     "Korat.Protocol.Tests": ("RelayFrameLegacyCompatTests",),
     "Korat.Cloud.ContractTests": (

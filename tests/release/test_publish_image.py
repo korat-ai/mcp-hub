@@ -224,6 +224,7 @@ class ProductSuiteTests(unittest.TestCase):
             f"{project}.SessionBridgeRoutingTests",
             f"{project}.ResolvedSpaceIdTests",
             f"{project}.PublisherProcessExitTests",
+            f"{project}.ToolMetadataTests",
         }
         with patch("check_product_tests.subprocess.run") as run:
             main(self.results, project=project, persistence_postgres_bin=self.pg_bin)
@@ -423,6 +424,8 @@ esac""")
         self.assertIn("PublisherRegistrationTests", SUITES["Korat.Cloud.ContractTests"])
         self.assertIn("SessionRoutingTableTests", SUITES[AUTH_PROJECT])
         self.assertIn("NatsRecipientIntegrationTests", SUITES[AUTH_PROJECT])
+        self.assertIn("SpaceMcp.ToolMetadataTests", SUITES[AUTH_PROJECT])
+        self.assertIn("ToolMetadataTests", SUITES["Korat.Cli.Tests"])
 
     def test_linux_jobs_require_a_private_storage_cluster_and_propagate_failures(self):
         pull_request = yaml.safe_load(WORKFLOW.with_name("test-http-consumer.yml").read_text())
