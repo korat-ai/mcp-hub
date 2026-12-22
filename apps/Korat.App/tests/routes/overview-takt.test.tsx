@@ -212,6 +212,21 @@ describe('Takt decision overview', () => {
     expect(rowA.getByRole('button', { name: 'Approve' })).toBeEnabled();
   });
 
+  it.each(['Shared  client', 'Shared \u200bclient'])('disambiguates visually identical clients and servers (%s)', async second => {
+    setLanguage('en');
+    const firstRow = { ...request('req-one', 'Shared client'), consumerId: { value: 'client-id-a' },
+      mcpServerId: { value: 'server-id-a' }, mcpServerDisplayName: 'Café' };
+    const secondRow = { ...request('req-two', second), consumerId: { value: 'client-id-b' },
+      mcpServerId: { value: 'server-id-b' }, mcpServerDisplayName: 'Cafe\u0301' };
+    open(space([firstRow, secondRow], [
+      { ...source, id: firstRow.mcpServerId, displayName: firstRow.mcpServerDisplayName },
+      { ...source, id: secondRow.mcpServerId, displayName: secondRow.mcpServerDisplayName },
+    ]));
+    const [a, b] = (await screen.findAllByRole('article')).map(row => within(row));
+    expect(a.getByRole('button', { name: 'Approve' })).toHaveAccessibleDescription(/client-id-a.*server-id-a/);
+    expect(b.getByRole('button', { name: 'Approve' })).toHaveAccessibleDescription(/client-id-b.*server-id-b/);
+  });
+
   it('shows the exact server ID on the focused request when the inventory contains the same name twice', async () => {
     setLanguage('en');
     const a = request('r1', 'Client');

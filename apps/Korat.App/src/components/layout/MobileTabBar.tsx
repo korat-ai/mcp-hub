@@ -42,7 +42,8 @@ function matchesPath(pathname: string, route: string) {
   return pathname === route || (route !== '/' && pathname.startsWith(`${route}/`));
 }
 
-function resolveActiveSection(pathname: string) {
+function resolveActiveSection(path: string) {
+  const pathname = path.toLowerCase();
   if (accessNavigationCurrent(pathname)) return '/grants';
   if (matchesPath(pathname, '/approve')) return '/';
   return NAV_ITEMS.find(item => item.to !== '/grants' && matchesPath(pathname, item.to))?.to;
