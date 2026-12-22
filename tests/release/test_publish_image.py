@@ -14,7 +14,7 @@ from unittest.mock import Mock, patch
 import yaml
 
 from check_product_tests import (
-    AUTH_PROJECT, PERSISTENCE_PROJECT, PILOT_WEB_CASES, PILOT_WEB_CLASS,
+    AUTH_PROJECT, MEMBER_PILOT_ROWS, PERSISTENCE_PROJECT, PILOT_WEB_CASES, PILOT_WEB_CLASS,
     QUEUED_REMOVAL_ROWS, SUITES, check_trx, main,
 )
 
@@ -509,19 +509,22 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
         handoff, removal = PILOT_WEB_CASES
         queued = {f"queued-{index}": (row, method)
                   for index, (row, method) in enumerate(QUEUED_REMOVAL_ROWS.items())}
+        member_pilot = {f"member-pilot-{index}": (row, method)
+                        for index, (row, method) in enumerate(MEMBER_PILOT_ROWS.items())}
+        reviewed_rows = {**queued, **member_pilot}
         definitions = "".join(
             f'<UnitTest id="{key}"><TestMethod className="{owner}, Example.Tests" name="{method}" /></UnitTest>'
             for key, owner, method in [
                 ("open", PILOT_WEB_CLASS, handoff), ("close", PILOT_WEB_CLASS, removal),
                 ("other", other, handoff), ("ordinary", PILOT_WEB_CLASS, "AnotherPassingTest"),
-                *((key, PILOT_WEB_CLASS, method) for key, (_, method) in queued.items()),
+                *((key, PILOT_WEB_CLASS, method) for key, (_, method) in reviewed_rows.items()),
             ]
         )
 
         def verify(*keys):
             rows = "".join(f'<UnitTestResult testId="{key}" outcome="Passed" />' for key in keys)
             rows += "".join(f'<UnitTestResult testId="{key}" testName="{row}" outcome="Passed" />'
-                            for key, (row, _) in queued.items())
+                            for key, (row, _) in reviewed_rows.items())
             report.write_text(f'<TestRun><TestDefinitions>{definitions}</TestDefinitions>'
                               f'<Results>{rows}</Results></TestRun>')
             check_trx(report, required)

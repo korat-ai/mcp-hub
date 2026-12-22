@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - '.github/workflows/test-http-consumer.yml'
+      - '.github/workflows/publish-image.yml'
       - 'global.json'
       - 'Directory.Build.props'
       - 'Directory.Packages.props'
@@ -18,25 +19,11 @@ on:
       - 'apps/Korat.Cloud/Gateways/IRelayBackplane.cs'
       - 'apps/Korat.Cloud/Gateways/NatsRelayBackplane.cs'
       - 'apps/Korat.Cloud/Gateways/CallbackServerStreamWriter.cs'
-      - 'apps/Korat.Cloud/Gateways/SessionRoutingTable.cs'
-      - 'apps/Korat.Cloud/Gateways/SessionRoutingTable.Transfers.cs'
+      - 'apps/Korat.Cloud/Gateways/SessionRoutingTable*.cs'
       - 'apps/Korat.Cloud/Gateways/SessionTerminator.cs'
       - 'apps/Korat.Cloud/Mcp/Http/**'
-      - 'apps/Korat.Cloud/Mcp/Space/SpaceMcpAggregatorGrain*.cs'
-      - 'apps/Korat.Cloud/Mcp/Space/ISpaceMcpConsumerSessionsGrain.cs'
-      - 'apps/Korat.Cloud/Mcp/Space/SpaceMcpConsumerSessionsGrain.cs'
-      - 'apps/Korat.Cloud/Mcp/Space/MemberConsumer*.cs'
-      - 'apps/Korat.Cloud/Mcp/Space/MemberServicePolicy.cs'
-      - 'apps/Korat.Cloud/Mcp/Space/MemberReceiverReservation.cs'
-      - 'apps/Korat.Cloud/Mcp/Space/MemberReceiptConfirmation.cs'
-      - 'apps/Korat.Cloud/Mcp/Space/MemberTransferStore.cs'
-      - 'apps/Korat.Cloud/Mcp/Space/MemberSessionAuthority.cs'
-      - 'apps/Korat.Cloud/Mcp/Space/MemberInvalidationQueue.cs'
-      - 'apps/Korat.Cloud/Mcp/Space/MemberInvalidationRunner.cs'
-      - 'apps/Korat.Cloud/Mcp/Space/MemberOpeningRecovery*.cs'
-      - 'apps/Korat.Cloud/Mcp/Space/MemberSessionInvalidation.cs'
-      - 'apps/Korat.Cloud/Maintenance/MemberExpiryService.cs'
-      - 'apps/Korat.Cloud/Maintenance/MemberInvalidationService.cs'
+      - 'apps/Korat.Cloud/Mcp/Space/**'
+      - 'apps/Korat.Cloud/Maintenance/Member*.cs'
       - 'apps/Korat.Cloud/Program.cs'
       - 'apps/Korat.Cloud/Korat.Cloud.csproj'
       - 'apps/Korat.Cloud/appsettings*.json'
@@ -51,61 +38,38 @@ on:
       - 'src/Korat.Grains/WorkAppReturnGrain.cs'
       - 'apps/Korat.Cloud/Web/Oauth/**'
       - 'apps/Korat.Cloud/Web/Mcp/Space/**'
-      - 'apps/Korat.Cloud/Web/Spaces/OrganizationPublications.AssignmentRetirement.cs'
-      - 'apps/Korat.Cloud/Web/Spaces/OrganizationPublications.Expiry.cs'
-      - 'apps/Korat.Cloud/Web/Spaces/OrganizationPublications.InvalidationCompletion.cs'
-      - 'apps/Korat.Cloud/Web/Spaces/OrganizationPublications.RemovalHistory*.cs'
-      - 'apps/Korat.Cloud/Web/Spaces/OrganizationSharingEndpoints*.cs'
+      - 'apps/Korat.Cloud/Web/Spaces/**'
       - 'apps/Korat.Cloud/Security/Audit/AuditActions.cs'
-      - 'apps/Korat.Cloud/Web/Spaces/OrganizationPublications.Opening.cs'
-      - 'apps/Korat.Cloud/Web/Spaces/OrganizationPublications.ReceiverFrame.cs'
-      - 'apps/Korat.Cloud/Web/Spaces/OrganizationPublications.Response.cs'
-      - 'apps/Korat.Cloud/Web/Spaces/OrganizationPublications.Retirement.cs'
-      - 'apps/Korat.Cloud/Web/Spaces/OrganizationPublications.SessionWrite.cs'
+      - 'apps/Korat.Cloud/Observability/*Telemetry*.cs'
       - 'src/Korat.Domain/DisplayNameRules.cs'
       - 'src/Korat.Domain/Auth/**'
       - 'src/Korat.Domain/Organizations/**'
       - 'src/Korat.Domain/Korat.Domain.csproj'
       - 'src/Korat.Domain/IHttpDispatchAuthority.cs'
-      - 'src/Korat.Domain/IMemberHttpExecutionStore.cs'
-      - 'src/Korat.Domain/IMemberPublisherAuthority.cs'
-      - 'src/Korat.Domain/IMemberPublisherStopStore.cs'
-      - 'src/Korat.Persistence/EfOrganizationDirectory.cs'
+      - 'src/Korat.Domain/IMember*.cs'
+      - 'src/Korat.Persistence/EfOrganizationDirectory*.cs'
       - 'src/Korat.Persistence/EfOrganizationSharing*.cs'
       - 'src/Korat.Persistence/Korat.Persistence.csproj'
-      - 'src/Korat.Persistence/SharingRecords.cs'
-      - 'src/Korat.Persistence/MemberActivation.cs'
-      - 'src/Korat.Persistence/MemberServiceRequest.cs'
-      - 'src/Korat.Persistence/MemberInvalidationProgress.cs'
-      - 'src/Korat.Persistence/MemberInvalidationObservation.cs'
-      - 'src/Korat.Persistence/RecipientAssignmentInvalidation.cs'
-      - 'src/Korat.Persistence/PublicationRecords.cs'
+      - 'src/Korat.Persistence/Organization*.cs'
+      - 'src/Korat.Persistence/Sharing*.cs'
+      - 'src/Korat.Persistence/Member*.cs'
+      - 'src/Korat.Persistence/RecipientAssignment*.cs'
+      - 'src/Korat.Persistence/Publication*.cs'
       - 'src/Korat.Persistence/EfMetadataRepository.Publisher*.cs'
-      - 'src/Korat.Persistence/MemberPublisherStop.cs'
       - 'src/Korat.Persistence/Migrations/**'
       - 'src/Korat.Persistence/EfMetadataRepository.Http*.cs'
       - 'src/Korat.Persistence/EfMetadataRepository.ConsumerDispatch.cs'
       - 'src/Korat.Persistence/EfMetadataRepository.cs'
       - 'src/Korat.Persistence/EfMetadataRepository.SessionState.cs'
       - 'src/Korat.Persistence/KoratDbContext.cs'
-      - 'src/Korat.Persistence/MemberSessionReceipt.cs'
-      - 'src/Korat.Persistence/MemberHttpExecution.cs'
-      - 'src/Korat.Persistence/MemberResponseWrite.cs'
-      - 'src/Korat.Persistence/MemberReceiverStop.cs'
-      - 'src/Korat.Persistence/MemberConsumerRegistration.cs'
-      - 'src/Korat.Persistence/MemberTransferAttempt.cs'
-      - 'src/Korat.Persistence/MemberOpeningCoverage.cs'
-      - 'src/Korat.Persistence/IMemberSessionAuthority.cs'
+      - 'src/Korat.Persistence/IMember*.cs'
       - 'sdks/conformance/runbooks-v1.json'
       - 'tests/Korat.Auth.Tests/**'
       - 'tests/Korat.Cloud.IntegrationTests/**'
       - 'tests/Korat.Cloud.ContractTests/MemberPublisherContractTests*.cs'
       - 'tests/Korat.Protocol.Tests/RelayFrameLegacyCompatTests.cs'
       - 'tests/Korat.Persistence.Tests/**'
-      - 'tests/release/check_product_tests.py'
-      - 'tests/release/test_employee_reports.py'
-      - 'tests/release/test_employee_workflow.py'
-      - 'tests/release/prepare-test-nats.sh'
+      - 'tests/release/**'
 
 permissions:
   contents: read
@@ -154,8 +118,16 @@ jobs:
         with:
           global-json-file: global.json
 
+      - name: Prepare release test environment
+        run: |
+          set -eu
+          python3 -m venv "$RUNNER_TEMP/release-tests-venv"
+          "$RUNNER_TEMP/release-tests-venv/bin/python" -m pip install --disable-pip-version-check \
+            --only-binary=:all: --no-deps PyYAML==6.0.3
+
       - name: Test employee report validation
-        run: python3 tests/release/test_employee_reports.py
+        run: |
+          "$RUNNER_TEMP/release-tests-venv/bin/python" -B -m unittest discover -s tests/release
 
       - name: Test owner authorization consent
         run: |

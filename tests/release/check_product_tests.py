@@ -34,6 +34,24 @@ QUEUED_REMOVAL_ROWS = {
     for self_removal in (False, True)
     for interrupted in (False, True)
 }
+MEMBER_PILOT_CASES = {
+    "MemberPilotResumesAfterApprovalAndReadsTheReviewedSource": tuple(
+        f"(fixedOwnerUrl: {fixed_owner_url}, implicitCallback: {implicit_callback})"
+        for fixed_owner_url in (False, True)
+        for implicit_callback in (False, True)
+    ),
+    "MemberPilotTurnedOffKeepsOwnerAndStopsPendingEmployeeExchange": tuple(
+        f"(previouslyConnected: {previously_connected})" for previously_connected in (False, True)
+    ),
+    "MemberPilotIsOffByDefaultEvenWithAllSupportingServices": ("",),
+    "MemberPilotWaitsForTheWholeMigrationHistoryBeforeSeeding": ("",),
+}
+MEMBER_PILOT_ROWS = {
+    f"{PILOT_WEB_CLASS}.{method}{suffix}": method
+    for method, suffixes in MEMBER_PILOT_CASES.items()
+    for suffix in suffixes
+}
+MEMBER_PILOT_NAMES = {f"{PILOT_WEB_CLASS}.{method}" for method in MEMBER_PILOT_CASES}
 # Reviewed xUnit rows by method. A different passing method in the same class
 # cannot replace a missing scenario, even when the class total is unchanged.
 LOGIN_CASES = {
@@ -112,6 +130,8 @@ def check_trx(path: Path, required: set[str]) -> None:
     web_cases = Counter()
     queued_removal_ids = set()
     queued_removal_rows = set()
+    member_pilot_ids = set()
+    member_pilot_rows = set()
     login_cases = {name: Counter() for name in required.intersection(LOGIN_CASES)}
     login_ids = set()
     login_rows = set()
@@ -134,6 +154,17 @@ def check_trx(path: Path, required: set[str]) -> None:
                 raise ValueError(f"{path.name} has a duplicate queued removal result for {row}")
             queued_removal_ids.add(test_id)
             queued_removal_rows.add(row)
+        if PILOT_WEB_CLASS in required and (
+            (name == PILOT_WEB_CLASS and method in MEMBER_PILOT_CASES)
+            or (row and row.partition("(")[0] in MEMBER_PILOT_NAMES)
+        ):
+            if (not test_id or name != PILOT_WEB_CLASS or row not in MEMBER_PILOT_ROWS
+                    or MEMBER_PILOT_ROWS[row] != method):
+                raise ValueError(f"{path.name} has an inconsistent member pilot test identity for {row}")
+            if test_id in member_pilot_ids or row in member_pilot_rows:
+                raise ValueError(f"{path.name} has a duplicate member pilot result for {row}")
+            member_pilot_ids.add(test_id)
+            member_pilot_rows.add(row)
         if name in login_cases:
             # Distinguish repeated results from a second ID for the same theory row.
             if not test_id or not row or row.partition("(")[0] != f"{name}.{method}":
@@ -177,6 +208,14 @@ def check_trx(path: Path, required: set[str]) -> None:
                 raise ValueError(f"{path.name} has no result for {name}.{method}")
         print(f"Verified queued removal scenarios: {len(queued_removal_rows)} passing rows across "
               f"{', '.join(QUEUED_REMOVAL_METHODS)}")
+        for row in MEMBER_PILOT_ROWS:
+            if row not in member_pilot_rows:
+                raise ValueError(f"{path.name} expected one passing result for {row}, found 0")
+        for test_id, (name, method) in definitions.items():
+            if name == PILOT_WEB_CLASS and method in MEMBER_PILOT_CASES and test_id not in member_pilot_ids:
+                raise ValueError(f"{path.name} has no result for {name}.{method}")
+        print(f"Verified member pilot scenarios: {len(member_pilot_rows)} passing rows across "
+              f"{', '.join(MEMBER_PILOT_CASES)}")
     for name, count in sorted(passed.items()):
         print(f"{name} passed {count} cases")
 

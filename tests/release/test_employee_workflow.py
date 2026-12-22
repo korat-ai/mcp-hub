@@ -3,7 +3,9 @@
 from pathlib import Path
 import os
 import re
+import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -12,7 +14,8 @@ import yaml
 from check_product_tests import AUTH_PROJECT, SUITES
 
 
-WORKFLOWS = Path(__file__).resolve().parents[2] / ".github/workflows"
+ROOT = Path(__file__).resolve().parents[2]
+WORKFLOWS = ROOT / ".github/workflows"
 PR = yaml.safe_load((WORKFLOWS / "test-http-consumer.yml").read_text())
 RELEASE = yaml.safe_load((WORKFLOWS / "publish-image.yml").read_text())
 INTEGRATION_PROJECT = "Korat.Cloud.IntegrationTests"
@@ -26,8 +29,11 @@ class EmployeeWorkflowTests(unittest.TestCase):
     def test_employee_inputs_trigger_the_pr_workflow(self):
         # PyYAML interprets YAML 1.1's `on` as a boolean.
         paths = (PR.get("on") or PR[True])["pull_request"]["paths"]
-        patterns = [re.escape(path).replace(r"\*\*", ".*").replace(r"\*", "[^/]*") for path in paths]
-        for path in (
+        patterns = [
+            (not path.startswith("!"), re.escape(path.removeprefix("!")).replace(r"\*\*", ".*").replace(r"\*", "[^/]*"))
+            for path in paths
+        ]
+        inputs = {
             "apps/Korat.Cloud/Web/Auth/BrowserSignInRegistration.cs",
             "apps/Korat.Cloud/Web/Auth/CanonicalSigninHandler.cs",
             "apps/Korat.Cloud/Web/Auth/OrganizationSsoProof.cs",
@@ -53,9 +59,122 @@ class EmployeeWorkflowTests(unittest.TestCase):
             "tests/release/check_product_tests.py",
             "tests/release/test_employee_reports.py",
             "tests/release/test_employee_workflow.py",
+            "tests/release/test_publish_image.py",
+            "tests/release/prepare-test-nats.sh",
+            ".github/workflows/publish-image.yml",
+            # Neighbouring files must also trigger the gate when added.
+            "apps/Korat.Cloud/Web/Spaces/NewEndpoint.cs",
+            "apps/Korat.Cloud/Web/Spaces/Services/NewService.cs",
+            "apps/Korat.Cloud/Observability/MemberTelemetry.cs",
+            "apps/Korat.Cloud/Gateways/SessionRoutingTable.New.cs",
+            "apps/Korat.Cloud/Mcp/Space/MemberNewService.cs",
+            "apps/Korat.Cloud/Maintenance/MemberNewService.cs",
+            "src/Korat.Domain/IMemberNewAuthority.cs",
+            "src/Korat.Persistence/EfOrganizationDirectory.New.cs",
+            "src/Korat.Persistence/OrganizationNewRecords.cs",
+            "src/Korat.Persistence/SharingNewContracts.cs",
+            "src/Korat.Persistence/MemberNewRecord.cs",
+            "src/Korat.Persistence/PublicationNewRecord.cs",
+            "src/Korat.Persistence/IMemberNewAuthority.cs",
+            "src/Korat.Persistence/RecipientAssignmentNewRecord.cs",
+            "tests/release/test_new_gate.py",
+        }
+        for family in (
+            "apps/Korat.Cloud/Web/Spaces/**/*.cs",
+            "apps/Korat.Cloud/Observability/*Telemetry*.cs",
+            "apps/Korat.Cloud/Gateways/SessionRoutingTable*.cs",
+            "apps/Korat.Cloud/Mcp/Space/**/*.cs",
+            "apps/Korat.Cloud/Maintenance/Member*.cs",
+            "src/Korat.Domain/IMember*.cs",
+            "src/Korat.Persistence/EfOrganizationDirectory*.cs",
+            "src/Korat.Persistence/Organization*.cs",
+            "src/Korat.Persistence/Sharing*.cs",
+            "src/Korat.Persistence/Member*.cs",
+            "src/Korat.Persistence/Publication*.cs",
+            "src/Korat.Persistence/IMember*.cs",
+            "src/Korat.Persistence/RecipientAssignment*.cs",
         ):
+            current = {path.relative_to(ROOT).as_posix() for path in ROOT.glob(family)}
+            self.assertTrue(current, family)
+            inputs.update(current)
+        for path in sorted(inputs):
             with self.subTest(path=path):
-                self.assertTrue(any(re.fullmatch(pattern, path) for pattern in patterns))
+                matches = [include for include, pattern in patterns if re.fullmatch(pattern, path)]
+                self.assertTrue(matches and matches[-1], path)
+
+    def test_pr_runs_all_release_validation_suites_and_propagates_failure(self):
+        job = PR["jobs"]["http_consumer"]
+        steps = job["steps"]
+        step = next(step for step in steps if step.get("name") == "Test employee report validation")
+        self.assertNotIn("if", step)
+        self.assertFalse(step.get("continue-on-error"))
+
+        suites = ("test_employee_reports", "test_employee_workflow", "test_publish_image")
+        for failing in (None, *suites):
+            with self.subTest(failing=failing), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                release = root / "tests/release"
+                release.mkdir(parents=True)
+                # Invoke the same interpreter as this test, with its installed PyYAML.
+                python = root / "release-tests-venv/bin/python"
+                python.parent.mkdir(parents=True)
+                python.write_text(f"#!/bin/sh\nexec {shlex.quote(sys.executable)} \"$@\"\n")
+                python.chmod(0o700)
+                for suite in suites:
+                    (release / f"{suite}.py").write_text(f'''\
+import unittest
+from pathlib import Path
+import yaml
+
+class Fixture(unittest.TestCase):
+    def test_gate(self):
+        Path("{suite}.ran").touch()
+        self.assertNotEqual({suite!r}, {failing!r})
+
+if __name__ == "__main__":
+    unittest.main()
+''')
+                result = subprocess.run(["/bin/bash", "-eu", "-c", step["run"]], cwd=root, env={
+                    **os.environ, "RUNNER_TEMP": os.fspath(root),
+                }, capture_output=True, text=True)
+                if failing is None:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                else:
+                    self.assertNotEqual(result.returncode, 0, result.stderr)
+                self.assertCountEqual([path.stem for path in root.glob("*.ran")], suites)
+
+    def test_pr_prepares_release_test_environment_before_validation(self):
+        steps = PR["jobs"]["http_consumer"]["steps"]
+        prepare = next(step for step in steps if step.get("name") == "Prepare release test environment")
+        validation = next(step for step in steps if step.get("name") == "Test employee report validation")
+        self.assertLess(steps.index(prepare), steps.index(validation))
+        self.assertNotIn("if", prepare)
+        self.assertFalse(prepare.get("continue-on-error"))
+        for venv_exit, pip_exit in ((0, 0), (7, 0), (0, 7)):
+            with self.subTest(venv_exit=venv_exit, pip_exit=pip_exit), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                venv = root / "release-tests-venv"
+                (venv / "bin").mkdir(parents=True)
+                for executable, command, exit_code in (
+                    (root / "python3", "venv", venv_exit),
+                    (venv / "bin/python", "pip", pip_exit),
+                ):
+                    executable.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "$RUNNER_TEMP/{command}-call"\nexit {exit_code}\n')
+                    executable.chmod(0o700)
+                result = subprocess.run(["/bin/bash", "-c", prepare["run"]], cwd=root, env={
+                    "PATH": os.fspath(root), "RUNNER_TEMP": os.fspath(root),
+                }, capture_output=True, text=True)
+                self.assertEqual(result.returncode, venv_exit or pip_exit, result.stderr)
+                self.assertEqual((root / "venv-call").read_text().splitlines(), ["-m", "venv", str(venv)])
+                pip_call = root / "pip-call"
+                if venv_exit:
+                    self.assertFalse(pip_call.exists())
+                else:
+                    args = pip_call.read_text().splitlines()
+                    self.assertEqual(args[:3], ["-m", "pip", "install"])
+                    self.assertIn("--no-deps", args)
+                    self.assertIn("--only-binary=:all:", args)
+                    self.assertRegex(args[-1], r"^PyYAML==\d+\.\d+\.\d+$")
 
     def test_pr_and_release_steps_run_the_checker_and_propagate_failure(self):
         pr_job = PR["jobs"]["http_consumer"]

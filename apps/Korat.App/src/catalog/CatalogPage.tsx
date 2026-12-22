@@ -12,6 +12,7 @@ import { formatMessage, useLocale, useMessages } from '@/i18n';
 import { catalogMessages } from '@/i18n/catalog';
 import { catalogReturnMessages } from '@/i18n/catalogReturn';
 import { ApiError, apiErrorCode } from '@/lib/api';
+import { visibleName } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import type { ServiceRequestDto, SharedServiceListing } from '@/types/api';
 import { catalogEntries, catalogQueryKey, isAuthFailure, sharedListingQueryKey, useCatalog, useSharedListing } from './catalog';
@@ -239,9 +240,9 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
   const data = !offline && !refreshing && !catalogBlocked && query.isSuccess && query.isFetchedAfterMount ? query.data : undefined;
   const catalogRows = query.isSuccess && query.isFetchedAfterMount ? catalogEntries(query.data) : [];
   const entries = data ? catalogRows : [];
-  const terms = search.normalize().toLocaleLowerCase(locale).trim().split(/\s+/).filter(Boolean);
+  const terms = visibleName(search).toLocaleLowerCase(locale).split(/\s+/).filter(Boolean);
   const filteredRows = catalogRows.filter(({ name, spaceName }) => {
-    const text = `${name} ${spaceName}`.normalize().toLocaleLowerCase(locale);
+    const text = visibleName(`${name} ${spaceName}`).toLocaleLowerCase(locale);
     return terms.every((term) => text.includes(term));
   });
   const matches = data ? filteredRows : [];
