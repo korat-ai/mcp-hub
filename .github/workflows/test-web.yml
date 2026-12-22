@@ -33,3 +33,4 @@ jobs:
           npm run build
           npm run lint
           npm test -- --maxWorkers 4 --passWithNoTests=false
+          npm run test:dialogs
