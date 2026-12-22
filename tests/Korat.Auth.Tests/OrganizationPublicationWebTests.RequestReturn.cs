@@ -402,6 +402,7 @@ public sealed partial class OrganizationPublicationWebTests
         Assert.Matches($$"""^<span id="publication-[0-9]+-request-ref">Request reference <code><bdi>{{original.Id:D}}</bdi></code></span>$""",
             requestReference.Value);
         Assert.Single(Regex.Matches(html, original.Id.ToString("D"), RegexOptions.IgnoreCase));
+        Assert.DoesNotContain(original.Id.ToString("N"), html, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(canActivate, row.Contains("value=\"member_activate\"", StringComparison.Ordinal));
         if (!canActivate)
             Assert.DoesNotContain("<input", row);
