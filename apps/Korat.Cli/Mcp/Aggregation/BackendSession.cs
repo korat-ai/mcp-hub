@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Korat.Mcp;
 using Google.Protobuf;
@@ -30,6 +31,11 @@ internal sealed class BackendSession
     /// These are expected to be fast; a slow one indicates a misbehaving backend.
     /// </summary>
     internal static readonly TimeSpan HandshakeTimeout = TimeSpan.FromSeconds(20);
+
+    // Match the Space backend catalog ceilings for a single complete discovery.
+    private const int MaxToolPages = 100;
+    private const int MaxToolCount = 10_000;
+    private const int MaxToolCatalogBytes = 8 * 1024 * 1024;
 
     /// <summary>
     /// Timeout for tools/call. Generous so legitimately long operations (e.g. a build
@@ -113,8 +119,13 @@ internal sealed class BackendSession
     /// Sends a JSON-RPC request and awaits the response, subject to <paramref name="timeout"/>.
     /// Throws <see cref="TimeoutException"/> if the backend does not reply within the window.
     /// </summary>
-    public async Task<JsonRpcMessage> SendRequestAsync(
+    public Task<JsonRpcMessage> SendRequestAsync(
         string method, JsonObject? @params, CancellationToken ct, TimeSpan timeout)
+        => SendRequestAsync(method, @params, ct, timeout, discoveryDeadline: null);
+
+    private async Task<JsonRpcMessage> SendRequestAsync(
+        string method, JsonObject? @params, CancellationToken ct, TimeSpan timeout,
+        CancellationToken? discoveryDeadline)
     {
         var id = Interlocked.Increment(ref _reqId);
         var key = id.ToString();
@@ -123,8 +134,28 @@ internal sealed class BackendSession
         try
         {
             var line = JsonRpcMessage.Request(JsonValue.Create(id), method, @params);
-            await SendLineAsync(line, ct);
-            return await tcs.Task.WaitAsync(timeout, ct);
+            // An in-flight gRPC write can cancel the whole shared connection if its
+            // token expires. Keep the discovery deadline local to the two waits.
+            var send = SendLineAsync(line, ct);
+            if (discoveryDeadline is { } wait)
+            {
+                try
+                {
+                    await send.WaitAsync(wait);
+                }
+                catch (OperationCanceledException) when (wait.IsCancellationRequested)
+                {
+                    // An in-progress send may outlive discovery cancellation. Observe a late
+                    // fault without delaying pending-request cleanup or logging upstream content.
+                    _ = send.ContinueWith(static task => { _ = task.Exception; }, CancellationToken.None,
+                        TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                        TaskScheduler.Default);
+                    throw;
+                }
+            }
+            else
+                await send;
+            return await tcs.Task.WaitAsync(timeout, discoveryDeadline ?? ct);
         }
         catch
         {
@@ -288,22 +319,101 @@ internal sealed class BackendSession
         await SendNotificationAsync("notifications/initialized", null, ct);
     }
 
-    public async Task<IReadOnlyList<ToolInfo>> ListToolsAsync(CancellationToken ct, TimeSpan? handshakeTimeout = null)
+    public async Task<IReadOnlyList<ToolInfo>> ListToolsAsync(CancellationToken ct, TimeSpan? handshakeTimeout = null,
+        TimeProvider? discoveryClock = null)
     {
         var timeout = handshakeTimeout ?? HandshakeTimeout;
-        var resp = await SendRequestAsync("tools/list", null, ct, timeout);
-        var result = JsonNode.Parse(resp.Raw())!["result"];
-        var arr = result?["tools"] as JsonArray;
+        var clock = discoveryClock ?? TimeProvider.System;
+        var started = clock.GetTimestamp();
+        using var expiry = new CancellationTokenSource(timeout, clock);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct, expiry.Token);
+        var cursors = new HashSet<string>(StringComparer.Ordinal);
+        var names = new HashSet<string>(StringComparer.Ordinal);
         var list = new List<ToolInfo>();
-        if (arr is not null)
+        var totalBytes = 0;
+        string? cursor = null;
+
+        try
         {
-            foreach (var node in arr)
+            for (var page = 0; page < MaxToolPages; page++)
             {
-                if (node is JsonObject t && ToolInfo.FromBackend(Slug, t) is { } tool)
+                CheckDeadline();
+                var response = await SendRequestAsync("tools/list",
+                    cursor is null ? null : new JsonObject { ["cursor"] = cursor },
+                    ct, Timeout.InfiniteTimeSpan, discoveryDeadline: deadline.Token);
+                CheckDeadline();
+
+                var raw = response.Raw();
+                var pageBytes = Encoding.UTF8.GetByteCount(raw);
+                if (pageBytes > MaxToolCatalogBytes - totalBytes)
+                    throw new InvalidOperationException("Backend catalog exceeded the size limit.");
+                totalBytes += pageBytes;
+
+                if (JsonNode.Parse(raw) is not JsonObject envelope || envelope.ContainsKey("error")
+                    || envelope["result"] is not JsonObject result || result["tools"] is not JsonArray items)
+                    throw new InvalidOperationException("Backend returned an invalid tools/list page.");
+
+                if (items.Count > MaxToolCount - list.Count)
+                    throw new InvalidOperationException("Backend catalog exceeded the item limit.");
+                foreach (var node in items)
+                {
+                    CheckDeadline();
+                    var tool = ReadTool(node);
+                    if (!names.Add(tool.OriginalName))
+                        throw new InvalidOperationException("Backend returned duplicate tool names.");
                     list.Add(tool);
+                }
+
+                if (result["nextCursor"] is null)
+                {
+                    // Publish only after every page has been read and validated.
+                    CheckDeadline();
+                    _tools = list;
+                    return list;
+                }
+
+                if (result["nextCursor"] is not JsonValue value || !value.TryGetValue<string>(out cursor)
+                    || string.IsNullOrEmpty(cursor) || !cursors.Add(cursor))
+                    throw new InvalidOperationException("Backend returned an invalid or repeated cursor.");
             }
+
+            throw new InvalidOperationException("Backend catalog exceeded the page limit.");
         }
-        _tools = list;
-        return list;
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested && deadline.IsCancellationRequested)
+        {
+            throw new TimeoutException("Backend catalog discovery timed out.");
+        }
+        catch (Exception ex) when (ex is JsonException or ArgumentException or FormatException)
+        {
+            // Parse errors can contain upstream content. Keep discovery diagnostics generic.
+            throw new InvalidOperationException("Backend returned an invalid tools/list page.");
+        }
+
+        void CheckDeadline()
+        {
+            deadline.Token.ThrowIfCancellationRequested();
+            if (timeout != Timeout.InfiniteTimeSpan && clock.GetElapsedTime(started) >= timeout)
+                throw new TimeoutException("Backend catalog discovery timed out.");
+        }
+    }
+
+    private ToolInfo ReadTool(JsonNode? node)
+    {
+        ToolInfo? tool;
+        try
+        {
+            tool = node is JsonObject entry && entry["inputSchema"] is null or JsonObject
+                ? ToolInfo.FromBackend(Slug, entry)
+                : null;
+        }
+        catch (InvalidOperationException)
+        {
+            // FromBackend rejects malformed required values by throwing.
+            tool = null;
+        }
+
+        if (tool is null || string.IsNullOrWhiteSpace(tool.OriginalName))
+            throw new InvalidOperationException("Backend returned an invalid tools/list entry.");
+        return tool;
     }
 }

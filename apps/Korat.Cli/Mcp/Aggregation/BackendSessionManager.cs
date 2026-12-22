@@ -29,6 +29,7 @@ internal sealed class BackendSessionManager : IBackendSessions, IAsyncDisposable
     // Timeout overrides — production uses BackendSession.*Timeout constants; tests inject small values.
     private readonly TimeSpan _handshakeTimeout;
     private readonly TimeSpan _toolCallTimeout;
+    private readonly TimeProvider _discoveryClock;
 
     // MAJOR-5: E2E policy forwarded from --e2e flag. Defaults to Prefer.
     private readonly ConnectCommand.E2ePolicy _e2ePolicy;
@@ -64,12 +65,14 @@ internal sealed class BackendSessionManager : IBackendSessions, IAsyncDisposable
         string agentClientId,
         TimeSpan? handshakeTimeout = null,
         TimeSpan? toolCallTimeout = null,
-        ConnectCommand.E2ePolicy e2ePolicy = ConnectCommand.E2ePolicy.Prefer)
+        ConnectCommand.E2ePolicy e2ePolicy = ConnectCommand.E2ePolicy.Prefer,
+        TimeProvider? discoveryClock = null)
     {
         _conn = conn;
         _agentClientId = agentClientId;
         _handshakeTimeout = handshakeTimeout ?? BackendSession.HandshakeTimeout;
         _toolCallTimeout = toolCallTimeout ?? BackendSession.ToolCallTimeout;
+        _discoveryClock = discoveryClock ?? TimeProvider.System;
         _e2ePolicy = e2ePolicy;
         _drainTask = Task.Run(() => DrainLoopAsync(_cts.Token));
     }
@@ -357,7 +360,7 @@ internal sealed class BackendSessionManager : IBackendSessions, IAsyncDisposable
                     }
 
                     await session.InitializeAsync(ct, _handshakeTimeout);
-                    var tools = await session.ListToolsAsync(ct, _handshakeTimeout);
+                    var tools = await session.ListToolsAsync(ct, _handshakeTimeout, _discoveryClock);
                     // MINOR-2 fix: insert into live routing tables BEFORE removing from
                     // _handshakingSessions to close the gap where a frame arriving between
                     // the two operations would be dropped (not found in either dictionary).
@@ -366,17 +369,25 @@ internal sealed class BackendSessionManager : IBackendSessions, IAsyncDisposable
                     _handshakingSessions.TryRemove(session.SessionId, out _);
                     return tools;
                 }
-                catch
+                catch (Exception failure)
                 {
                     // Remove from handshaking table and mark dead so pending requests fault.
                     _handshakingSessions.TryRemove(session.SessionId, out _);
                     session.OnClosed("handshake failed");
-                    // cli-m8: notify cloud to close the session (best-effort).
-                    try { await _conn.SendCloseSessionAsync(session.SessionId, "handshake-failed", ct); }
-                    catch { /* best-effort */ }
+                    // A failed write may still own the shared writer. Queue the close in
+                    // order but do not make a timed-out or cancelled open wait for that write.
+                    var close = CloseFailedSessionAsync(session.SessionId, ct);
+                    if (failure is not (TimeoutException or OperationCanceledException))
+                        await close;
                     throw;
                 }
         }
+    }
+
+    private async Task CloseFailedSessionAsync(string sessionId, CancellationToken ct)
+    {
+        try { await _conn.SendCloseSessionAsync(sessionId, "handshake-failed", ct); }
+        catch { /* Best effort even when the opener has already returned. */ }
     }
 
     /// <summary>
