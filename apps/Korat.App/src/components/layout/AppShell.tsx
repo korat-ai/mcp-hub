@@ -43,14 +43,18 @@ export function AppShell({ children, headerActions, mobileHeaderActions, banner 
         <a className="takt-skip" href="#main-content">{t.skipContent}</a>
         <header className="takt-shell-header">
           <div className="takt-shell-wrap takt-header-row">
-            <div className="takt-header-brand"><HubBrand /></div>
-            <SpaceLabel />
-            <div className="takt-header-tools">
-              <LanguagePicker />
-              <div className="takt-header-desktop-actions">{headerActions}</div>
-              <div role="group" aria-label={t.mobileHeader} className="takt-header-mobile-actions">{mobileHeaderActions}</div>
+            <div className="takt-header-masthead">
+              <div className="takt-header-brand"><HubBrand /></div>
+              <div className="takt-header-tools">
+                <LanguagePicker />
+                <div className="takt-header-desktop-actions">{headerActions}</div>
+                <div role="group" aria-label={t.mobileHeader} className="takt-header-mobile-actions">{mobileHeaderActions}</div>
+              </div>
             </div>
-            <div className="takt-header-version"><VersionInfo /></div>
+            <div className="takt-header-context">
+              <SpaceLabel />
+              <div className="takt-header-version"><VersionInfo /></div>
+            </div>
           </div>
           <div className="takt-shell-wrap">
             <ConsoleNavigation />

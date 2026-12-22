@@ -234,7 +234,7 @@ function RequestsForAccount({
     <section aria-labelledby={headingId} className="min-w-0 space-y-3" data-service-requests={direction}>
       <header className="flex flex-wrap items-center justify-between gap-2">
         <h3 ref={heading} id={headingId} tabIndex={-1} className="text-lg font-semibold tracking-tight">{t[direction]}</h3>
-        <Button type="button" variant="outline" className="min-h-10"
+        <Button type="button" variant="outline" className="h-auto min-h-10 max-w-full whitespace-normal"
           aria-disabled={offline || refreshing || Boolean(busy)} onClick={() => {
             if (!refreshing) void recheck();
           }}>
