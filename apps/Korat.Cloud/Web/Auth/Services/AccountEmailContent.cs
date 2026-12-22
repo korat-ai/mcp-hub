@@ -72,14 +72,11 @@ internal sealed record AccountEmailContent(string Subject, string Html, string T
         var htmlChanged = string.Format(CultureInfo.InvariantCulture, changed,
             $"<strong><bdi>{WebUtility.HtmlEncode(newEmail)}</bdi></strong>");
         var textChanged = string.Format(CultureInfo.InvariantCulture, changed, newEmail);
-        var html = $$"""
-            <html lang="{{language}}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"></head>
-            <body style="font-family:system-ui,sans-serif;color:#1c1917;overflow-wrap:anywhere;word-wrap:break-word">
-              <p>{{htmlChanged}}</p>
-              <p>{{noAction}}</p>
-              <p>{{contact}}</p>
-            </body></html>
-            """;
+        var html = RenderHtml(language, $$"""
+            <p style="margin:0 0 16px;overflow-wrap:anywhere;word-wrap:break-word">{{htmlChanged}}</p>
+            <p style="margin:0 0 16px;color:#4F5F55">{{noAction}}</p>
+            <p style="margin:0;padding:12px;background-color:#EEF2E7;border-left:3px solid #704C00;color:#704C00"><strong>{{contact}}</strong></p>
+            """);
         return new AccountEmailContent(subject, html, $"{textChanged}\n\n{noAction}\n{contact}");
     }
 
@@ -95,18 +92,68 @@ internal sealed record AccountEmailContent(string Subject, string Html, string T
         var expires = FormatExpiration(language, (int)ttl.TotalMinutes);
         var rawUrl = url.ToString();
         var encodedUrl = WebUtility.HtmlEncode(rawUrl);
-        var html = $$"""
-            <html lang="{{language}}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"></head>
-            <body style="font-family:system-ui,sans-serif;color:#1c1917;overflow-wrap:anywhere;word-wrap:break-word">
-              <p>{{intro}}</p>
-              <p><a href="{{encodedUrl}}" style="display:inline-block;padding:10px 20px;background:#92400e;color:#fff;text-decoration:none;border-radius:6px">{{action}}</a></p>
-              <p style="overflow-wrap:anywhere;word-break:break-all">{{pasteLink}}<br><code>{{encodedUrl}}</code></p>
-              <p style="color:#57534e">{{expires}} {{ifUnrequested}}</p>
-            </body></html>
-            """;
+        var html = RenderHtml(language, $$"""
+            <p style="margin:0 0 20px">{{intro}}</p>
+            <table role="presentation" cellspacing="0" cellpadding="0" border="0">
+              <tr>
+                <td bgcolor="#CCF170" style="background-color:#CCF170;border-radius:4px">
+                  <a href="{{encodedUrl}}" style="display:inline-block;padding:12px 20px;border:1px solid #CCF170;border-radius:4px;background-color:#CCF170;color:#233311;text-decoration:none;font-weight:bold;text-align:center;line-height:1.4;overflow-wrap:anywhere">{{action}}</a>
+                </td>
+              </tr>
+            </table>
+            <p style="margin:24px 0 8px;color:#4F5F55">{{pasteLink}}</p>
+            <p style="margin:0 0 20px;padding:12px;border:1px solid #BFCBC2;background-color:#EBF0EB;color:#1A231E;font-size:13px;overflow-wrap:anywhere;word-wrap:break-word;word-break:break-all"><code>{{encodedUrl}}</code></p>
+            <p style="margin:0;padding-top:16px;border-top:1px solid #BFCBC2;color:#4F5F55;font-size:14px">{{expires}} {{ifUnrequested}}</p>
+            """);
         var text = $"{intro}\n\n{action}\n{rawUrl}\n\n{expires}\n{ifUnrequested}";
         return new AccountEmailContent(subject, html, text);
     }
+
+    // Share the Takt masthead and card across account emails. Inline styles and
+    // small presentation tables keep the four bars independent of remote assets.
+    private static string RenderHtml(string language, string body) => $$"""
+        <!doctype html>
+        <html lang="{{language}}">
+        <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"></head>
+        <body style="margin:0;background-color:#F4F6F2;color:#1A231E;font-family:Arial,system-ui,sans-serif;line-height:1.5;overflow-wrap:anywhere;word-wrap:break-word">
+          <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" bgcolor="#F4F6F2" style="background-color:#F4F6F2;table-layout:fixed">
+            <tr>
+              <td align="center" style="padding:24px 12px">
+                <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" bgcolor="#FFFFFF" style="width:100%;max-width:560px;table-layout:fixed;background-color:#FFFFFF;border:1px solid #BFCBC2;border-top:4px solid #1A231E;border-radius:2px">
+                  <tr>
+                    <td style="padding:16px 24px;border-bottom:1px solid #BFCBC2">
+                      <table role="presentation" cellspacing="0" cellpadding="0" border="0">
+                        <tr>
+                          <td aria-hidden="true" width="27" height="27" align="center" valign="middle" bgcolor="#243A2C" style="background-color:#243A2C;border-radius:2px">
+                            <table role="presentation" width="18" height="17" cellspacing="0" cellpadding="0" border="0" style="width:18px;height:17px;font-size:0;line-height:0">
+                              <tr>
+                                <td width="3" valign="bottom"><table role="presentation" cellspacing="0" cellpadding="0" border="0"><tr><td width="3" height="8" bgcolor="#CCF170" style="background-color:#CCF170;font-size:0;line-height:0"></td></tr></table></td>
+                                <td width="2"></td>
+                                <td width="3" valign="bottom"><table role="presentation" cellspacing="0" cellpadding="0" border="0"><tr><td width="3" height="13" bgcolor="#CCF170" style="background-color:#CCF170;font-size:0;line-height:0"></td></tr></table></td>
+                                <td width="2"></td>
+                                <td width="3" valign="bottom"><table role="presentation" cellspacing="0" cellpadding="0" border="0"><tr><td width="3" height="17" bgcolor="#CCF170" style="background-color:#CCF170;font-size:0;line-height:0"></td></tr></table></td>
+                                <td width="2"></td>
+                                <td width="3" valign="bottom"><table role="presentation" cellspacing="0" cellpadding="0" border="0"><tr><td width="3" height="10" bgcolor="#CCF170" style="background-color:#CCF170;font-size:0;line-height:0"></td></tr></table></td>
+                              </tr>
+                            </table>
+                          </td>
+                          <td style="padding-left:8px;color:#1A231E;font-size:20px;font-weight:bold;letter-spacing:-.6px">Korat Hub</td>
+                        </tr>
+                      </table>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td style="padding:24px;font-size:16px;line-height:1.5;color:#1A231E;overflow-wrap:anywhere;word-wrap:break-word">
+                      {{body}}
+                    </td>
+                  </tr>
+                </table>
+              </td>
+            </tr>
+          </table>
+        </body>
+        </html>
+        """;
 
     private static string FormatExpiration(string language, int minutes)
     {
