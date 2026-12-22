@@ -22,6 +22,21 @@ QUEUED_SUFFIXES = (
     "(self: True, interrupted: False)",
     "(self: True, interrupted: True)",
 )
+# Spell out the reviewed xUnit rows independently of the validator's row set.
+MEMBER_PILOT_EXPECTED = {
+    "MemberPilotResumesAfterApprovalAndReadsTheReviewedSource": (
+        "(fixedOwnerUrl: False, implicitCallback: False)",
+        "(fixedOwnerUrl: True, implicitCallback: False)",
+        "(fixedOwnerUrl: False, implicitCallback: True)",
+        "(fixedOwnerUrl: True, implicitCallback: True)",
+    ),
+    "MemberPilotTurnedOffKeepsOwnerAndStopsPendingEmployeeExchange": (
+        "(previouslyConnected: False)",
+        "(previouslyConnected: True)",
+    ),
+    "MemberPilotIsOffByDefaultEvenWithAllSupportingServices": ("",),
+    "MemberPilotWaitsForTheWholeMigrationHistoryBeforeSeeding": ("",),
+}
 
 
 class EmployeeReportTests(unittest.TestCase):
@@ -45,6 +60,9 @@ class EmployeeReportTests(unittest.TestCase):
                     self.add_result(name, method)
                 for method in (QUEUED_WORKER, QUEUED_SCHEDULED):
                     for suffix in QUEUED_SUFFIXES:
+                        self.add_result(name, method, suffix)
+                for method, suffixes in MEMBER_PILOT_EXPECTED.items():
+                    for suffix in suffixes:
                         self.add_result(name, method, suffix)
             else:
                 self.add_result(name, "OrdinaryPassingTest")
@@ -137,6 +155,97 @@ class EmployeeReportTests(unittest.TestCase):
         ET.SubElement(test, "TestMethod", className=PUBLICATION, name=QUEUED_WORKER)
         with self.assertRaisesRegex(ValueError, "has no result"):
             self.verify()
+
+    def test_complete_auth_report_includes_all_member_pilot_scenarios(self):
+        self.full_auth_report()
+        report = self.verify()
+        self.assertEqual(report.count("Verified member pilot scenarios: 8 passing rows"), 1)
+        for method in MEMBER_PILOT_EXPECTED:
+            self.assertIn(method, report)
+
+    def test_each_member_pilot_row_is_required_even_when_the_total_is_unchanged(self):
+        for method, suffixes in MEMBER_PILOT_EXPECTED.items():
+            for suffix in suffixes:
+                name = f"{PUBLICATION}.{method}{suffix}"
+                for replacement, diagnostic in (
+                    ("ordinary", "expected one passing result"),
+                    ("duplicate row", "duplicate member pilot result"),
+                    ("repeated ID", "duplicate member pilot result"),
+                    ("wrong method", "inconsistent member pilot test identity"),
+                    ("wrong class", "inconsistent member pilot test identity"),
+                    ("unknown arguments", "inconsistent member pilot test identity"),
+                    ("missing display name", "inconsistent member pilot test identity"),
+                    ("failed outcome", "unexpected result"),
+                ):
+                    with self.subTest(row=name, replacement=replacement):
+                        self.full_auth_report()
+                        total = len(self.results)
+                        row = next(result for result in self.results if result.get("testName") == name)
+                        definition = next(test for test in self.definitions if test.get("id") == row.get("testId"))[0]
+                        ordinary = next(result for result in self.results
+                                        if result.get("testName") == f"{PUBLICATION}.OrdinaryPassingTest")
+                        if replacement == "ordinary":
+                            definition.set("name", "ReplacementPassingTest")
+                            row.set("testName", f"{PUBLICATION}.ReplacementPassingTest")
+                        elif replacement == "duplicate row":
+                            ordinary_definition = next(test for test in self.definitions
+                                                       if test.get("id") == ordinary.get("testId"))[0]
+                            ordinary_definition.set("name", method)
+                            ordinary.set("testName", name)
+                        elif replacement == "repeated ID":
+                            ordinary.set("testId", row.get("testId"))
+                            ordinary.set("testName", name)
+                        elif replacement == "wrong method":
+                            definition.set("name", "OrdinaryPassingTest")
+                        elif replacement == "wrong class":
+                            definition.set("className", f"{AUTH_PROJECT}.OrganizationSharingWebTests, Example")
+                        elif replacement == "unknown arguments":
+                            row.set("testName", f"{PUBLICATION}.{method}(unknown: True)")
+                        elif replacement == "missing display name":
+                            del row.attrib["testName"]
+                        elif replacement == "failed outcome":
+                            row.set("outcome", "Failed")
+                        self.assertEqual(len(self.results), total)
+                        self.assertEqual(len(self.definitions), total)
+                        self.assertEqual(self.counts.get("total"), str(total))
+                        with self.assertRaisesRegex(ValueError, diagnostic):
+                            self.verify()
+
+    def test_member_pilot_definition_without_a_result_blocks_publication(self):
+        for method in MEMBER_PILOT_EXPECTED:
+            with self.subTest(method=method):
+                self.full_auth_report()
+                test = ET.SubElement(self.definitions, "UnitTest", id="orphan")
+                ET.SubElement(test, "TestMethod", className=PUBLICATION, name=method)
+                with self.assertRaisesRegex(ValueError, "has no result"):
+                    self.verify()
+
+    def test_member_pilot_theory_rows_cannot_replace_one_another(self):
+        for method, suffixes in MEMBER_PILOT_EXPECTED.items():
+            if len(suffixes) == 1:
+                continue
+            for index, suffix in enumerate(suffixes):
+                sibling = suffixes[(index + 1) % len(suffixes)]
+                for identity in ("testId", "testName"):
+                    with self.subTest(method=method, suffix=suffix, identity=identity):
+                        self.full_auth_report()
+                        row = next(result for result in self.results
+                                   if result.get("testName") == f"{PUBLICATION}.{method}{suffix}")
+                        other = next(result for result in self.results
+                                     if result.get("testName") == f"{PUBLICATION}.{method}{sibling}")
+                        row.set(identity, other.get(identity))
+                        with self.assertRaisesRegex(ValueError, "duplicate member pilot result"):
+                            self.verify()
+
+    def test_unknown_member_pilot_row_is_rejected_even_with_all_expected_rows(self):
+        for method in MEMBER_PILOT_EXPECTED:
+            with self.subTest(method=method):
+                self.full_auth_report()
+                row = next(result for result in self.results
+                           if result.get("testName") == f"{PUBLICATION}.OrdinaryPassingTest")
+                row.set("testName", f"{PUBLICATION}.{method}(unknown: True)")
+                with self.assertRaisesRegex(ValueError, "inconsistent member pilot test identity"):
+                    self.verify()
 
     def test_a_partial_report_fails_even_with_matching_totals(self):
         for name in (PROFILE, PROVISION, CONSENT):
