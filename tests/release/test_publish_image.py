@@ -591,6 +591,8 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
             (web, "ToolObservationBreaksContinuityAfterSuccessfulNotificationReconnect"),
             (web, "ToolObservationDropsEvidenceOnUndeliveredListChanged"),
             (web, "ToolObservationLocalWriteCancelledOnListChanged"),
+            (web, "ToolObservationOtherSessionChangeRetiresPendingRead"),
+            (web, "ToolObservationOtherSessionLostChangeRetiresPendingRead"),
             (web, "ToolObservationGetReconnectWhileFirstListingInFlight"),
             (web, "ToolObservationFirstStreamRacingDiscoveryRequiresANewListing"),
             (web, "ToolObservationFailedFirstStreamRetryPreservesServiceListing"),

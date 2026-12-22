@@ -123,6 +123,94 @@ public sealed partial class OrganizationPublicationWebTests
         }, local: local);
 
     [Fact]
+    public Task ToolObservationOtherSessionChangeRetiresPendingRead() =>
+        CheckOtherSessionChangeAsync(lost: false);
+
+    [Fact]
+    public Task ToolObservationOtherSessionLostChangeRetiresPendingRead() =>
+        CheckOtherSessionChangeAsync(lost: true);
+
+    private static Task CheckOtherSessionChangeAsync(bool lost) =>
+        WithApprovedOpeningAsync(async opening =>
+        {
+            var first = await OpenHttpDispatchSessionAsync(opening);
+            var second = await OpenHttpDispatchSessionAsync(opening);
+            Assert.NotEqual(first.Id, second.Id);
+            Assert.Equal(first.GrantId, second.GrantId);
+            using var a = new ToolObservationScenario(opening, first, holdGets: false);
+            using var b = new ToolObservationScenario(opening, second, holdGets: false);
+            await a.RunAsync(async current =>
+            {
+                await current.WaitForReadAsync(current.First);
+                MemberToolReading? beforePeerShutdown = null;
+                await b.RunAsync(async peer =>
+                {
+                    await peer.WaitForReadAsync(peer.First);
+                    var initial = await peer.DiscoverAsync();
+                    await current.AssertActiveSessionAsync();
+                    await peer.AssertActiveSessionAsync();
+
+                    async Task NotifyPeerAsync()
+                    {
+                        if (lost)
+                            await peer.DropNotificationAsync(peer.First);
+                        else
+                            await peer.NotifyAsync(peer.First);
+                        await peer.WaitForObserverAsync();
+                    }
+
+                    var pending = false;
+                    current.BeforeListingResponse = async _ =>
+                    {
+                        var row = await current.ReadObservationRowAsync();
+                        Assert.Equal("pending", row.Status);
+                        Assert.Equal(first.Id.Value, row.SessionId);
+                        Assert.Equal((await current.ReadStreamAsync()).StreamId, row.StreamId);
+                        pending = true;
+                        await NotifyPeerAsync();
+                        await current.AssertActiveSessionAsync();
+                        await peer.AssertActiveSessionAsync();
+                    };
+
+                    // Hold A's response until B's newer change has been processed.
+                    await current.ReadServiceListingAsync();
+                    Assert.True(pending);
+                    await current.AssertUnavailableAsync();
+                    current.AssertTransport(gets: 1, listings: 1);
+                    AssertNewObservation(initial, await current.DiscoverAsync());
+
+                    // Establish a new baseline at B, then make A current again.
+                    // Both a first signal on B and a repeated signal without
+                    // another B listing must retire A's confirmed observation.
+                    await peer.DiscoverAsync();
+                    var beforeChange = await current.DiscoverAsync();
+                    await NotifyPeerAsync();
+                    await current.AssertUnavailableAsync();
+                    var afterChange = await current.DiscoverAsync();
+                    AssertNewObservation(beforeChange, afterChange);
+
+                    await NotifyPeerAsync();
+                    await current.AssertUnavailableAsync();
+                    beforePeerShutdown = await current.DiscoverAsync();
+                    AssertNewObservation(afterChange, beforePeerShutdown);
+                    await current.AssertActiveSessionAsync();
+                    await peer.AssertActiveSessionAsync();
+                    current.AssertTransport(gets: 1, listings: 5);
+                    peer.AssertTransport(gets: 1, listings: 2);
+
+                    await peer.CloseBackendAsync();
+                    AssertSameObservation(beforePeerShutdown, await current.ReadCurrentObservationAsync());
+                }, local: false);
+
+                // Finishing the peer's HTTP notification worker is also harmless.
+                AssertSameObservation(Assert.IsType<MemberToolReading>(beforePeerShutdown),
+                    await current.ReadCurrentObservationAsync());
+                await current.AssertActiveSessionAsync();
+                current.AssertTransport(gets: 1, listings: 5);
+            }, local: false);
+        });
+
+    [Fact]
     public Task ToolObservationFirstStreamRacingDiscoveryRequiresANewListing() =>
         WithToolObservationStreamAsync(async scenario =>
         {
@@ -600,6 +688,15 @@ public sealed partial class OrganizationPublicationWebTests
             await WaitForReadAsync(stream);
             Assert.Equal(0, Volatile.Read(ref _dropListChanged));
             _probe.AssertEmpty();
+        }
+
+        public Task WaitForObserverAsync() => _backend.ToolWatch!.Settled.WaitAsync(Token);
+
+        public async Task CloseBackendAsync()
+        {
+            _backend.OnClosed("Synthetic peer shutdown.");
+            await WaitForObserverAsync();
+            Assert.False(_backend.IsAlive);
         }
 
         public async Task AssertActiveSessionAsync()

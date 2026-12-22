@@ -7,7 +7,9 @@ internal sealed class MemberToolWatch(MemberToolObserver observer, MemberToolSco
 {
     private readonly object _gate = new();
     private Task<MemberToolReading> _state = Task.FromResult(MemberToolReading.Unavailable);
-    private bool _changed, _gap, _closed;
+    private bool _changed, _gap, _closed, _queued;
+
+    internal Task Settled { get { lock (_gate) return _state; } }
 
     internal Task<MemberToolReading> BeginAsync(CancellationToken ct)
     {
@@ -71,13 +73,23 @@ internal sealed class MemberToolWatch(MemberToolObserver observer, MemberToolSco
         {
             if (_closed) return;
             scope.Forget();
-            if (_changed) _gap = true;
-            else
+            if (_changed)
             {
-                _changed = true;
-                _state = InvalidateAfterAsync(_state);
+                _gap = true;
+                if (_queued) return;
             }
+            _changed = _queued = true;
+            _state = RecordChangeAfterAsync(_state);
         }
+    }
+
+    private async Task<MemberToolReading> RecordChangeAfterAsync(Task<MemberToolReading> last)
+    {
+        var prior = await last;
+        // Coalesce only notifications still waiting to be recorded. A sibling
+        // session may have published again without this backend refreshing.
+        lock (_gate) _queued = false;
+        return await observer.ChangedAsync(scope, prior.Revision);
     }
 
     internal void Closed()

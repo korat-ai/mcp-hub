@@ -21,12 +21,16 @@ internal sealed partial class OrganizationPublications
         MemberToolOperation operation, Guid revision, MemberToolDefinitions? definitions, CancellationToken ct)
     {
         ReadClaim? claim = null;
-        if (operation is MemberToolOperation.Begin or MemberToolOperation.Restart)
+        if (operation is MemberToolOperation.Begin or MemberToolOperation.Restart or MemberToolOperation.Change)
         {
             claim = new ReadClaim();
             var reserved = await ObserveMemberToolStepAsync(scope, operation, revision, definitions, claim, true, ct);
             if (reserved.Status != MemberToolStatus.Pending) return reserved;
-            if (claim.Interrupted) operation = MemberToolOperation.Restart;
+            if (claim.Interrupted)
+            {
+                if (operation == MemberToolOperation.Change) revision = Guid.Empty;
+                else operation = MemberToolOperation.Restart;
+            }
         }
         return await ObserveMemberToolStepAsync(scope, operation, revision, definitions, claim, false, ct);
     }
@@ -164,6 +168,18 @@ internal sealed partial class OrganizationPublications
         MemberToolOperation operation, Guid revision, MemberToolDefinitions? definitions, Guid? connected)
     {
         var sameStream = row.ObserverId == scope.ObserverId && row.SessionId == scope.SessionId;
+        if (operation == MemberToolOperation.Change)
+        {
+            // Every live session of this exact grant can report a new change.
+            // Only a continuous observation of the very same revision may
+            // compare unchanged siblings on the next successful discovery.
+            var continuous = sameStream && connected.HasValue && connected == row.StreamId &&
+                row.Status == "current" && revision == row.Revision;
+            row.CanCompare = false;
+            row.Status = "unavailable";
+            row.Revision = Guid.NewGuid();
+            return continuous ? new(MemberToolStatus.Unavailable, row.Revision) : MemberToolReading.Unavailable;
+        }
         if (operation is MemberToolOperation.Begin or MemberToolOperation.Restart)
         {
             // A second start can always replace a crashed or abandoned read.

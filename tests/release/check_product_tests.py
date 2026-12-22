@@ -38,6 +38,8 @@ PRODUCT_CASES = {
         "ToolObservationBreaksContinuityAfterSuccessfulNotificationReconnect",
         "ToolObservationDropsEvidenceOnUndeliveredListChanged",
         "ToolObservationLocalWriteCancelledOnListChanged",
+        "ToolObservationOtherSessionChangeRetiresPendingRead",
+        "ToolObservationOtherSessionLostChangeRetiresPendingRead",
         "ToolObservationGetReconnectWhileFirstListingInFlight",
         "ToolObservationFirstStreamRacingDiscoveryRequiresANewListing",
         "ToolObservationFailedFirstStreamRetryPreservesServiceListing",

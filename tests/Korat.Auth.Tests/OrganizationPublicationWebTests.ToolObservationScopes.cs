@@ -160,6 +160,21 @@ public sealed partial class OrganizationPublicationWebTests
             var baselineB = await Complete(secondObserver, scopeB, independentTitle);
             var genB = AssertCurrent(baselineB, independentTitle);
 
+            // Both delivered and lost events are confined to one exact grant,
+            // even if another application uses the very same server and tool.
+            await firstObserver.ChangedAsync(scopeA, originalA.Revision);
+            AssertUnavailable(await secondObserver.ReadAsync(scopeA, ct));
+            await AssertIndependentCurrent(firstObserver);
+            originalA = await Complete(firstObserver, scopeA, originalTitle);
+            await using (var lookup = await readerDatabases.CreateDbContextAsync(ct))
+            {
+                var session = await MemberSessionReceipt.ReadActiveSessionAsync(lookup, scopeA.SessionId, ct);
+                Assert.NotNull(session);
+                await new MemberToolStreams(readerDatabases).LostChangeAsync(session.Id, session.AgentConnectionId, null);
+            }
+            AssertUnavailable(await secondObserver.ReadAsync(scopeA, ct));
+            await AssertIndependentCurrent(firstObserver);
+
             // Two independent hosts observe committed evidence, including the history
             // of a changed definition in the first activation.
             var updatedA = await Complete(firstObserver, scopeA, changedTitle);

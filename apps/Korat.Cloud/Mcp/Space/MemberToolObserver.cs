@@ -63,7 +63,7 @@ internal sealed record MemberToolScope(MemberServicePin Pin, ConsumerId Consumer
 }
 
 internal enum MemberToolStatus { Unavailable, Unsupported, Pending, Current }
-internal enum MemberToolOperation { Begin, Restart, Complete, CompleteDiscovery, Fail, Invalidate, Read }
+internal enum MemberToolOperation { Begin, Restart, Complete, CompleteDiscovery, Fail, Invalidate, Change, Read }
 
 internal sealed record MemberToolReading(MemberToolStatus Status, Guid Revision = default,
     Guid? SnapshotId = null, MemberToolSnapshot? Snapshot = null)
@@ -115,6 +115,11 @@ internal sealed class MemberToolObserver(IServiceScopeFactory scopes)
         scope.Forget(revision);
         return ExecuteAsync(scope, MemberToolOperation.Invalidate, revision, null, ct);
     }
+
+    // A newly received list_changed concerns this grant even if another
+    // session now owns the latest read. A delayed close is still attempt-local.
+    internal Task<MemberToolReading> ChangedAsync(MemberToolScope scope, Guid previous) =>
+        ExecuteAsync(scope, MemberToolOperation.Change, previous, null, CancellationToken.None);
 
     internal async Task<MemberToolReading> ReadAsync(MemberToolScope scope, CancellationToken ct)
     {

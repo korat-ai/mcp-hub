@@ -51,6 +51,10 @@ a new activation/grant and an independent observation record.
    the recorder tries to retire the old observation directly under the same grant locks.
    Only the current observer, session and pending revision may complete or fail it.
    A committed invalidation also defeats earlier completions and failures.
+   A new tool change from another verified session of this same grant interrupts
+   both pending and current evidence. This holds even if the notifying session
+   has not refreshed since its last event. A delayed failure or close remains
+   scoped to its original attempt. Other grants for the same server are independent.
 4. The recorder completes only after the listing reader succeeds and the source
    advertises tools. A complete empty listing is a current snapshot with zero tools.
    Only a complete list establishes absence. An incomplete listing, failure or
@@ -88,8 +92,10 @@ service-wide listing. A failed retry supplies no current evidence. It never repe
 a tool call. A later stream transition after completion requires a new discovery.
 Reading the client's cached catalog alone cannot confirm a fresh version.
 A known disconnected stream supplies no current result. If delivery of a tool change fails inside the
-Hub, the worker invalidates the corresponding observation even though the backend
-never received the notification. A blocked invalidation, first GET registration
+Hub, the worker checks the notifying session and its stream and invalidates the
+grant's observation even though the backend never received the notification.
+An unavailable observation table triggers a separate interruption ticket.
+A blocked invalidation, first GET registration
 or close records a gap independently of both tables. A gap for the current
 stream or for the absence of a first marker prevents repeated service listings
 from restoring continuity. A new confirmed GET supersedes the gap. Ordinary
@@ -171,6 +177,8 @@ and treat schema downgrade as evidence deletion.
   [Competing reads](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ToolObservationAttempts.cs)
   use two sessions of one grant, a delayed reply, independent locks on history
   and ticket storage, and a fresh successful discovery after each interruption.
+  Two simultaneous notification workers exercise a fresh change on the other
+  session, including failed delivery, repeated signals and a late close.
   [Stream test](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ToolObservationStream.cs)
   joins the backend to an HTTP worker with a synthetic HTTP handler. It checks
   immediate discovery, a first GET during discovery, a failed refresh, normal

@@ -9,8 +9,8 @@ namespace Korat.Cloud.Mcp.Space;
 public sealed class MemberToolStreams(IDbContextFactory<KoratDbContext> databases)
 {
     // The HTTP worker knows about a failed delivery even though the receiving
-    // backend did not get the change. Invalidate only evidence for its own
-    // session and stream. No grant, session or transport is closed here.
+    // backend did not get the change. An event from the current stream can
+    // invalidate another session of the same grant. Retired streams cannot.
     internal async Task LostChangeAsync(SessionId session, ConnectionId connection, Guid? stream)
     {
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(2));
@@ -22,16 +22,43 @@ public sealed class MemberToolStreams(IDbContextFactory<KoratDbContext> database
                 SET "Revision" = {Guid.NewGuid()}, "Status" = 'unavailable',
                     "CanCompare" = FALSE, "UpdatedAt" = CURRENT_TIMESTAMP
                 FROM "Sessions" s JOIN "Grants" g ON s."GrantId" = g."Id"
+                JOIN "MemberSessionReceipts" r ON r."SessionId" = s."Id"
+                LEFT JOIN "MemberToolStreams" m ON m."SessionId" = s."Id"
                 WHERE s."Id" = {session.Value} AND s."AgentConnectionId" = {connection.Value}
+                    AND s."Status" = 'Active' AND NOT r."Sealed" AND s."PublisherNodeId" = ''
+                    AND m."Connected" IS NOT FALSE AND m."StreamId" IS NOT DISTINCT FROM {stream}::uuid
                     AND o."ActivationId" = g."MemberActivationId" AND o."GrantId" = s."GrantId"
-                    AND o."SessionId" = s."Id" AND o."StreamId" IS NOT DISTINCT FROM {stream}::uuid
                 """, limit.Token);
         }
         catch (Exception)
         {
-            // A failed invalidation must survive subsequent list refreshes.
-            await RecordGapAsync(session, connection, stream ?? Guid.Empty);
+            // The stream gap prevents local continuity. Independently prevent
+            // sibling sessions from confirming an older result after recovery.
+            await Task.WhenAll(RecordGapAsync(session, connection, stream ?? Guid.Empty),
+                InterruptGrantAsync(session, connection, stream));
         }
+    }
+
+    private async Task InterruptGrantAsync(SessionId session, ConnectionId connection, Guid? stream)
+    {
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        try
+        {
+            await using var db = await databases.CreateDbContextAsync(limit.Token);
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                INSERT INTO "MemberToolReadHeads" ("ActivationId", "GrantId", "Revision")
+                SELECT g."MemberActivationId", g."Id", {Guid.NewGuid()}
+                FROM "Sessions" s JOIN "Grants" g ON s."GrantId" = g."Id"
+                JOIN "MemberSessionReceipts" r ON r."SessionId" = s."Id"
+                LEFT JOIN "MemberToolStreams" m ON m."SessionId" = s."Id"
+                WHERE s."Id" = {session.Value} AND s."AgentConnectionId" = {connection.Value}
+                    AND s."Status" = 'Active' AND NOT r."Sealed" AND s."PublisherNodeId" = ''
+                    AND m."Connected" IS NOT FALSE AND m."StreamId" IS NOT DISTINCT FROM {stream}::uuid
+                    AND g."MemberActivationId" IS NOT NULL
+                ON CONFLICT ("ActivationId") DO UPDATE SET "Revision" = EXCLUDED."Revision"
+                """, limit.Token);
+        }
+        catch (Exception) { /* No independent confirmation when both writes are unavailable. */ }
     }
 
     internal async Task OpenAsync(SessionId session, ConnectionId connection, Guid stream, CancellationToken ct)
