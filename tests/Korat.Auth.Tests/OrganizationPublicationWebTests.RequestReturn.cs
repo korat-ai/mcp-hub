@@ -168,7 +168,7 @@ public sealed partial class OrganizationPublicationWebTests
 
             var freshUrl = ConsentUrl();
             var html = await ReadReturnPageAsync(browser, freshUrl);
-            Assert.DoesNotContain("data-request-status=", html);
+            AssertNoRequestStatus(html);
             Assert.Contains("value=\"member_request\"", html);
             await SubmitServiceRequestAsync(browser, url: freshUrl);
             var replacement = Assert.Single((await ReadRequestsAsync(employee)).Sent, row => row.Status == "pending");
@@ -209,7 +209,7 @@ public sealed partial class OrganizationPublicationWebTests
             app.Configuration[RequestSwitch] = "true";
             app.Configuration[MemberConsentWorkflow.EnabledKey] = "false";
             var consentDisabled = await browser.GetStringAsync(ConsentUrl());
-            Assert.DoesNotContain("data-request-status=", consentDisabled);
+            AssertNoRequestStatus(consentDisabled);
             Assert.DoesNotContain(SourceName, consentDisabled);
             Assert.Contains("name=\"korat_space\"", consentDisabled);
             app.Configuration[MemberConsentWorkflow.EnabledKey] = "true";
@@ -353,16 +353,24 @@ public sealed partial class OrganizationPublicationWebTests
         Assert.Equal(original.ExpiresAt, DateTimeOffset.Parse(timestamp, CultureInfo.InvariantCulture));
     }
 
+    private static void AssertNoRequestStatus(string response)
+    {
+        // The shared stylesheet includes selectors for every status. Check all other
+        // content, including plain error responses and unexpected elements.
+        var content = Regex.Replace(response, "<style>.*?</style>", "", RegexOptions.Singleline);
+        Assert.DoesNotMatch(@"(?i)\bdata-request-status\s*=", content);
+    }
+
     private static void AssertUnmatchedRequest(string html)
     {
-        Assert.DoesNotContain("data-request-status=", html);
+        AssertNoRequestStatus(html);
         Assert.Contains("value=\"member_request\"", html);
         Assert.Contains("name=\"korat_publication\"", html);
     }
 
     private static void AssertReceiptOnly(string html)
     {
-        Assert.DoesNotContain("data-request-status=", html);
+        AssertNoRequestStatus(html);
         Assert.DoesNotContain("value=\"member_request\"", html);
         Assert.Contains("value=\"member_confirm\"", html);
     }
