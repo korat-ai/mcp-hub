@@ -34,7 +34,10 @@ use the new definition under the existing service-wide grant.
    within the existing limits of 100 pages, 10,000 tools and 8 MiB of
    reserialized responses. Pass [opaque cursors](https://modelcontextprotocol.io/specification/2025-06-18/server/utilities/pagination)
    through unchanged. Reject ambiguous pages, duplicate names and duplicate
-   JSON keys. A complete empty list removes all operations.
+   JSON keys. A complete empty list removes all operations. If initial
+   discovery fails, the member receives a service-unavailable error until
+   a complete list is available. A cached listing can outlive an idle
+   disconnect while the binding remains valid.
 2. [Compare entire tool objects](../../apps/Korat.Cloud/Mcp/Space/MemberToolDefinitions.cs)
    by original name before formatting. Include extensions, both schemas,
    titles and annotations. [JSON comparison](https://learn.microsoft.com/en-us/dotnet/api/system.text.json.jsonelement.deepequals?view=net-10.0)

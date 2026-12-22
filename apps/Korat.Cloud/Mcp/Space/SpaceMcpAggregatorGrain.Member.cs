@@ -204,7 +204,10 @@ public sealed partial class SpaceMcpAggregatorGrain
             if (msg.Params?["cursor"] is not null)
                 return JsonRpcMessage.Error(msg.Id, -32602, "This catalog has no continuation cursor.");
             StartDirtyCatalogRefreshes(CancellationToken.None);
-            if (_memberToolsDirty) return JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable.");
+            // Initial discovery may fail while the outer member session remains active.
+            // Only a completed listing can establish that this source has zero tools.
+            if (_memberToolsDirty || Member is not { } pin || !_catalog.HasGrantedServer(pin.ServerId))
+                return JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable.");
             return JsonRpcMessage.Result(msg.Id, _catalog.ToolsListJson());
         }
         return msg.Method == "ping" ? JsonRpcMessage.Result(msg.Id, "{}")

@@ -15,6 +15,62 @@ namespace Korat.Auth.Tests.SpaceMcp;
 public sealed partial class MemberCatalogTests
 {
     [Theory]
+    [InlineData("complete-empty")]
+    [InlineData("duplicate")]
+    [InlineData("unavailable")]
+    public async Task FirstMemberListingDistinguishesConfirmedEmptyFromUnavailable(string listing)
+    {
+        var target = Target("service", "Runbooks");
+        var pin = Pin(target);
+        var policy = new Policy(pin, target) { Reserve = (_, _, _, _) => Task.FromResult(true) };
+        await using var routing = OpeningRoutingTable();
+        var connection = SpaceMcpConsumerIdentity.SyntheticConnectionId(OpeningHandle);
+        var admission = OpeningStub<ISessionAdmission>((_, _) =>
+            Task.FromResult<AdmissionResult>(new AdmissionResult.Opened(new(OpeningBackendSession), new("gateway"), false)));
+        var grain = OpeningFixture(policy, OpeningHandle, routing, _ => Task.CompletedTask, admission);
+        var sent = new List<string?>();
+        policy.Read = () =>
+        {
+            if (Backends(grain).TryGetValue(OpeningBackendSession, out var backend))
+                Forward(backend) = ReplyAsync;
+            return Task.FromResult<MemberServiceTarget?>(target);
+        };
+        await grain.InitializeMemberAsync(OpeningContext, pin, "{}").WaitAsync(TestTimeout);
+        try
+        {
+            var response = JsonNode.Parse((await grain.DispatchAsync(Request("tools/list")).WaitAsync(TestTimeout))!)!;
+            Assert.Equal(["initialize", "notifications/initialized", "tools/list"], sent);
+            if (listing == "complete-empty")
+            {
+                Assert.Null(response["error"]);
+                Assert.Empty(response["result"]!["tools"]!.AsArray());
+            }
+            else
+            {
+                Assert.Null(response["result"]);
+                Assert.Equal(-32000, response["error"]!["code"]!.GetValue<int>());
+                Assert.DoesNotContain("get_runbook", response.ToJsonString());
+            }
+        }
+        finally { await grain.TerminateAsync().WaitAsync(TestTimeout); }
+
+        async Task<FrameForwardOutcome> ReplyAsync(NodeId _, RelayFrame frame, CancellationToken ct)
+        {
+            var request = JsonRpcMessage.Parse(frame.Ciphertext.ToStringUtf8());
+            sent.Add(request.Method);
+            if (request.Method == "notifications/initialized") return FrameForwardOutcome.Delivered;
+            if (request.Method == "tools/list" && listing == "unavailable") return FrameForwardOutcome.Rejected;
+            var result = request.Method == "initialize" ? """{"capabilities":{"tools":{}}}"""
+                : listing == "complete-empty" ? """{"tools":[]}"""
+                : """{"tools":[{"name":"get_runbook"},{"name":"get_runbook"}]}""";
+            var reply = OpeningReplyFrame();
+            reply.Frame.Ciphertext = ByteString.CopyFromUtf8(JsonRpcMessage.Result(request.Id, result) + "\n");
+            return await routing.SendToConnectionAsync(connection, reply, ct)
+                ? FrameForwardOutcome.Delivered : FrameForwardOutcome.Rejected;
+        }
+    }
+
+    [Theory]
     [InlineData(false, false, false)]
     [InlineData(false, false, true)]
     [InlineData(false, true, false)]
