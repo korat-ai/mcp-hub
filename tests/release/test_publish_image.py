@@ -588,12 +588,15 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
             (web, "ToolObservationLocalWriteCancelledOnListChanged"),
             (web, "ToolObservationGetReconnectWhileFirstListingInFlight"),
             (web, "ToolObservationDelayedFirstGetThenReconnect"),
+            (web, "ToolObservationCannotRevalidateWhenFirstGetMarkerWasNotRecorded"),
+            (web, "ToolObservationCannotRevalidateDuringAnUnrecordedDisconnect"),
             (web, "ToolObservationWithoutAStreamRequiresFreshGenerationsAndExpiresAtFirstGet"),
             (web, "ToolObservationLosesCurrentStatusWhenEvidenceStorageIsTemporarilyUnavailable"),
             (web, "ToolObservationReportsApprovedLocalProfileAsUnsupportedWithoutAccessChanges"),
             (storage, "MemberToolObservationMigrationDropsOnlyReviewEvidenceAndCanBeReapplied"),
             (storage, "MemberToolObservationMigrationEnforcesEvidenceShapeScopeAndRevision"),
             (storage, "MemberToolObservationMigrationEnforcesStreamMarkerAndKeepsItsReceipt"),
+            (storage, "MemberToolObservationMigrationRecordsGapsIndependentlyOfStreamMarker"),
         ]
         ordinary = [(name, "OtherPassingTest", "Passed") for name in sorted(required)]
         cases = [(name, method, "Passed") for name, method in critical]

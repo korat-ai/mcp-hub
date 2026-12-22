@@ -29,10 +29,8 @@ public sealed class MemberToolStreams(IDbContextFactory<KoratDbContext> database
         }
         catch (Exception)
         {
-            // If the observation row is busy, retire its independent marker.
-            // This discards review continuity until the next GET. Never replay
-            // the failed notification or change the user's service access.
-            if (stream.HasValue) await TryCloseAsync(session, stream.Value);
+            // A failed invalidation must survive subsequent list refreshes.
+            await RecordGapAsync(session, connection, stream ?? Guid.Empty);
         }
     }
 
@@ -43,7 +41,7 @@ public sealed class MemberToolStreams(IDbContextFactory<KoratDbContext> database
         try
         {
             await using var db = await databases.CreateDbContextAsync(limit.Token);
-            await db.Database.ExecuteSqlInterpolatedAsync($"""
+            var opened = await db.Database.ExecuteSqlInterpolatedAsync($"""
                 INSERT INTO "MemberToolStreams" ("SessionId", "StreamId", "Connected")
                 SELECT r."SessionId", {stream}, TRUE
                 FROM "MemberSessionReceipts" r JOIN "Sessions" s ON s."Id" = r."SessionId"
@@ -52,18 +50,31 @@ public sealed class MemberToolStreams(IDbContextFactory<KoratDbContext> database
                 ON CONFLICT ("SessionId") DO UPDATE
                 SET "StreamId" = EXCLUDED."StreamId", "Connected" = TRUE
                 """, limit.Token);
+            if (opened != 1) return;
         }
-        catch (Exception) { /* Observation cannot change the HTTP transport outcome. */ }
+        catch (Exception)
+        {
+            // The first GET was not recorded. A previous POST-only result
+            // must not remain current, even if there is no observation yet.
+            await RecordGapAsync(session, connection, Guid.Empty);
+            return;
+        }
+
+        // Reclaim superseded gaps only after the new marker commits.
+        // A failed cleanup cannot roll back a successful transition.
+        try
+        {
+            await using var db = await databases.CreateDbContextAsync(limit.Token);
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                DELETE FROM "MemberToolStreamGaps" g USING "MemberToolStreams" s
+                WHERE g."SessionId" = {session.Value} AND s."SessionId" = g."SessionId"
+                  AND s."StreamId" = {stream} AND g."StreamId" <> s."StreamId"
+                """, limit.Token);
+        }
+        catch (Exception) { /* Old IDs do not match the new marker. */ }
     }
 
     internal async Task CloseAsync(SessionId session, ConnectionId connection, Guid stream)
-    {
-        // If the marker is locked, we can still invalidate this exact listing.
-        if (!await TryCloseAsync(session, stream))
-            await LostChangeAsync(session, connection, stream);
-    }
-
-    private async Task<bool> TryCloseAsync(SessionId session, Guid stream)
     {
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(2));
         try
@@ -73,8 +84,28 @@ public sealed class MemberToolStreams(IDbContextFactory<KoratDbContext> database
             await db.Set<MemberToolStream>()
                 .Where(s => s.SessionId == session.Value && s.StreamId == stream && s.Connected)
                 .ExecuteUpdateAsync(set => set.SetProperty(s => s.Connected, false), limit.Token);
-            return true;
         }
-        catch (Exception) { return false; }
+        catch (Exception) { await RecordGapAsync(session, connection, stream); }
+    }
+
+    private async Task RecordGapAsync(SessionId session, ConnectionId connection, Guid stream)
+    {
+        // Never depend on either of the blocked tables. A late gap for an old
+        // stream cannot cancel a newer GET. A gap for Guid.Empty applies only
+        // while no GET marker exists for the admitted backend session.
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        try
+        {
+            await using var db = await databases.CreateDbContextAsync(limit.Token);
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                INSERT INTO "MemberToolStreamGaps" ("SessionId", "StreamId")
+                SELECT r."SessionId", {stream}
+                FROM "MemberSessionReceipts" r JOIN "Sessions" s ON s."Id" = r."SessionId"
+                WHERE r."SessionId" = {session.Value} AND NOT r."Sealed"
+                    AND s."AgentConnectionId" = {connection.Value} AND s."PublisherNodeId" = ''
+                ON CONFLICT DO NOTHING
+                """, limit.Token);
+        }
+        catch (Exception) { /* A simultaneous store outage cannot be attested here. */ }
     }
 }

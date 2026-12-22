@@ -1664,6 +1664,23 @@ namespace Korat.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Korat.Persistence.MemberToolStreamGap", b =>
+                {
+                    b.Property<string>("SessionId")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<Guid>("StreamId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("SessionId", "StreamId");
+
+                    b.ToTable("MemberToolStreamGaps", null, t =>
+                        {
+                            t.HasCheckConstraint("MemberToolStreamGapIdentity", "\"SessionId\" COLLATE \"C\" ~ '^[0-9a-f]{32}$'");
+                        });
+                });
+
             modelBuilder.Entity("Korat.Persistence.MemberTransferAttempt", b =>
                 {
                     b.Property<Guid>("AttemptId")
@@ -2784,6 +2801,15 @@ namespace Korat.Persistence.Migrations
                     b.HasOne("Korat.Persistence.MemberSessionReceipt", null)
                         .WithOne()
                         .HasForeignKey("Korat.Persistence.MemberToolStream", "SessionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Korat.Persistence.MemberToolStreamGap", b =>
+                {
+                    b.HasOne("Korat.Persistence.MemberSessionReceipt", null)
+                        .WithMany()
+                        .HasForeignKey("SessionId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
                 });

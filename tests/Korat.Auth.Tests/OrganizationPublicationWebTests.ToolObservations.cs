@@ -199,8 +199,12 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Null((await witness.ReadAsync(scope, default)).Snapshot);
             var saved = await db.Set<MemberToolObservation>().AsNoTracking().SingleAsync();
             Assert.Equal(before.SnapshotId, saved.SnapshotId);
-            Assert.Equal(blockMarker, (await db.Set<MemberToolStream>().AsNoTracking().SingleAsync()).Connected);
+            Assert.True((await db.Set<MemberToolStream>().AsNoTracking().SingleAsync()).Connected);
+            Assert.Equal(first, (await db.Set<MemberToolStreamGap>().AsNoTracking().SingleAsync()).StreamId);
+            for (var i = 0; i < 2; i++)
+                Assert.Equal(MemberToolStatus.Unavailable, (await observer.BeginAsync(scope, default)).Status);
             await streams.OpenAsync(session.Id, session.AgentConnectionId, Guid.NewGuid(), default);
+            Assert.False(await db.Set<MemberToolStreamGap>().AnyAsync());
             var after = await Capture();
             Assert.NotEqual(before.Snapshot!.GenerationOf("read"), after.Snapshot!.GenerationOf("read"));
         });

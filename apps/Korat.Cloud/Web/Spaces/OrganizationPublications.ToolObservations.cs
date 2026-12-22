@@ -50,6 +50,9 @@ internal sealed partial class OrganizationPublications
         // that never established a stream. A later GET has its own identity.
         if (stream is { Connected: false }) return MemberToolReading.Unavailable;
         var connected = stream?.StreamId;
+        var marker = connected ?? Guid.Empty;
+        if (await db.Set<MemberToolStreamGap>().AnyAsync(g => g.SessionId == scope.SessionId &&
+            g.StreamId == marker, ct)) return MemberToolReading.Unavailable;
         var row = await db.Set<MemberToolObservation>().FromSql($"""
             SELECT * FROM "MemberToolObservations"
             WHERE "ActivationId" = {scope.Pin.ActivationId} FOR UPDATE

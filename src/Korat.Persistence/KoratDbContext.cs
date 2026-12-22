@@ -77,6 +77,7 @@ public sealed class KoratDbContext(DbContextOptions<KoratDbContext> options) : D
         MemberInvalidationObservation.Configure(modelBuilder);
         MemberToolObservation.Configure(modelBuilder);
         MemberToolStream.Configure(modelBuilder);
+        MemberToolStreamGap.Configure(modelBuilder);
         modelBuilder.Entity<SpaceRecord>(e =>
         {
             e.HasKey(x => x.Id);

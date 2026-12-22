@@ -36,6 +36,8 @@ PRODUCT_CASES = {
         "ToolObservationLocalWriteCancelledOnListChanged",
         "ToolObservationGetReconnectWhileFirstListingInFlight",
         "ToolObservationDelayedFirstGetThenReconnect",
+        "ToolObservationCannotRevalidateWhenFirstGetMarkerWasNotRecorded",
+        "ToolObservationCannotRevalidateDuringAnUnrecordedDisconnect",
         "ToolObservationWithoutAStreamRequiresFreshGenerationsAndExpiresAtFirstGet",
         "ToolObservationLosesCurrentStatusWhenEvidenceStorageIsTemporarilyUnavailable",
         "ToolObservationReportsApprovedLocalProfileAsUnsupportedWithoutAccessChanges",
@@ -44,6 +46,7 @@ PRODUCT_CASES = {
         "MemberToolObservationMigrationDropsOnlyReviewEvidenceAndCanBeReapplied",
         "MemberToolObservationMigrationEnforcesEvidenceShapeScopeAndRevision",
         "MemberToolObservationMigrationEnforcesStreamMarkerAndKeepsItsReceipt",
+        "MemberToolObservationMigrationRecordsGapsIndependentlyOfStreamMarker",
     ),
 }
 SUITES = {

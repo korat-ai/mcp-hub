@@ -52,6 +52,25 @@ namespace Korat.Persistence.Migrations
                 });
 
             migrationBuilder.CreateTable(
+                name: "MemberToolStreamGaps",
+                columns: table => new
+                {
+                    SessionId = table.Column<string>(type: "character varying(32)", maxLength: 32, nullable: false),
+                    StreamId = table.Column<Guid>(type: "uuid", nullable: false)
+                },
+                constraints: table =>
+                {
+                    table.PrimaryKey("PK_MemberToolStreamGaps", x => new { x.SessionId, x.StreamId });
+                    table.CheckConstraint("MemberToolStreamGapIdentity", "\"SessionId\" COLLATE \"C\" ~ '^[0-9a-f]{32}$'");
+                    table.ForeignKey(
+                        name: "FK_MemberToolStreamGaps_MemberSessionReceipts_SessionId",
+                        column: x => x.SessionId,
+                        principalTable: "MemberSessionReceipts",
+                        principalColumn: "SessionId",
+                        onDelete: ReferentialAction.Cascade);
+                });
+
+            migrationBuilder.CreateTable(
                 name: "MemberToolStreams",
                 columns: table => new
                 {
@@ -82,6 +101,9 @@ namespace Korat.Persistence.Migrations
         {
             migrationBuilder.DropTable(
                 name: "MemberToolObservations");
+
+            migrationBuilder.DropTable(
+                name: "MemberToolStreamGaps");
 
             migrationBuilder.DropTable(
                 name: "MemberToolStreams");

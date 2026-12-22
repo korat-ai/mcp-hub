@@ -28,6 +28,7 @@ public sealed partial class MemberActivationStorageTests
             await migrator.MigrateAsync(ObservationMigration);
             Assert.Empty(await db.Set<MemberToolObservation>().ToListAsync());
             Assert.Empty(await db.Set<MemberToolStream>().ToListAsync());
+            Assert.Empty(await db.Set<MemberToolStreamGap>().ToListAsync());
 
             // The observation names a session which does not exist in the Sessions table.
             var observation = ToolObservation(admitted);
@@ -37,13 +38,18 @@ public sealed partial class MemberActivationStorageTests
             observation.Status = "current";
             observation.SnapshotId = Guid.NewGuid();
             observation.Snapshot = [1];
-            db.AddRange(observation, stream);
+            db.AddRange(observation, stream, new MemberToolStreamGap { SessionId = sessionId, StreamId = Guid.Empty },
+                new MemberToolStreamGap { SessionId = sessionId, StreamId = stream.StreamId });
             await db.SaveChangesAsync();
             Assert.Empty(await db.Sessions.ToListAsync());
             Assert.Equal(observation.SnapshotId, await db.Set<MemberToolObservation>()
                 .AsNoTracking().Select(x => x.SnapshotId).SingleAsync());
             Assert.Equal(stream.StreamId, await db.Set<MemberToolStream>()
                 .AsNoTracking().Select(x => x.StreamId).SingleAsync());
+            var gapIds = await db.Set<MemberToolStreamGap>().AsNoTracking().Select(x => x.StreamId).ToListAsync();
+            Assert.Equal(2, gapIds.Count);
+            Assert.Contains(Guid.Empty, gapIds);
+            Assert.Contains(stream.StreamId, gapIds);
 
             await migrator.MigrateAsync(ObservationBaseline);
             Assert.Equal(ObservationBaseline, (await db.Database.GetAppliedMigrationsAsync()).Last());
@@ -53,6 +59,7 @@ public sealed partial class MemberActivationStorageTests
                 command.CommandText = """
                     SELECT to_regclass('"MemberToolObservations"') IS NULL
                         AND to_regclass('"MemberToolStreams"') IS NULL
+                        AND to_regclass('"MemberToolStreamGaps"') IS NULL
                     """;
                 Assert.Equal(true, await command.ExecuteScalarAsync());
                 await db.Database.CloseConnectionAsync();
@@ -65,6 +72,7 @@ public sealed partial class MemberActivationStorageTests
             await using var check = factory.CreateDbContext();
             Assert.Empty(await check.Set<MemberToolObservation>().ToListAsync());
             Assert.Empty(await check.Set<MemberToolStream>().ToListAsync());
+            Assert.Empty(await check.Set<MemberToolStreamGap>().ToListAsync());
             await AssertGrantsPreservedAsync();
 
             async Task AssertGrantsPreservedAsync()
@@ -87,6 +95,72 @@ public sealed partial class MemberActivationStorageTests
                 Assert.Equal(GrantStatus.Revoked, await fresh.Grants.Where(x => x.Id == retired.Grant.Id)
                     .Select(x => x.Status).SingleAsync());
             }
+        });
+
+    [SkippableFact]
+    public Task MemberToolObservationMigrationRecordsGapsIndependentlyOfStreamMarker() =>
+        WithPostgresAsync(async factory =>
+        {
+            await using var db = factory.CreateDbContext();
+            await db.Database.MigrateAsync(ObservationMigration);
+            var admitted = AddActivation(db, "release-runbooks");
+            var handle = HandleIntent(admitted.Activation, 'A');
+            var firstSession = SessionId.New().Value;
+            var secondSession = SessionId.New().Value;
+            db.AddRange(handle, BackendIntent(handle.Handle, firstSession), BackendIntent(handle.Handle, secondSession),
+                new MemberSessionReceipt { SessionId = firstSession }, new MemberSessionReceipt { SessionId = secondSession });
+            await db.SaveChangesAsync();
+
+            var streamId = Guid.NewGuid();
+            await using (var blocked = factory.CreateDbContext())
+            {
+                await using var transaction = await blocked.Database.BeginTransactionAsync();
+                await blocked.Database.ExecuteSqlRawAsync("""LOCK TABLE "MemberToolStreams" IN ACCESS EXCLUSIVE MODE""");
+                db.AddRange(new MemberToolStreamGap { SessionId = firstSession, StreamId = Guid.Empty },
+                    new MemberToolStreamGap { SessionId = firstSession, StreamId = streamId },
+                    new MemberToolStreamGap { SessionId = secondSession, StreamId = Guid.Empty });
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                await db.SaveChangesAsync(timeout.Token);
+                await using var fresh = factory.CreateDbContext();
+                Assert.Equal(3, await fresh.Set<MemberToolStreamGap>().CountAsync(timeout.Token));
+                await transaction.RollbackAsync();
+            }
+
+            await RejectAsync(db, "INSERT INTO \"MemberToolStreamGaps\" SELECT * FROM \"MemberToolStreamGaps\"",
+                "PK_MemberToolStreamGaps");
+            await RejectAsync(db, """
+                INSERT INTO "MemberToolStreamGaps" ("SessionId", "StreamId")
+                    VALUES (replace(gen_random_uuid()::text, '-', ''), '00000000-0000-0000-0000-000000000000')
+                """, "FK_MemberToolStreamGaps_MemberSessionReceipts_SessionId");
+            await RejectAsync(db, """
+                INSERT INTO "MemberToolStreamGaps" ("SessionId", "StreamId")
+                    VALUES (repeat('A', 32), gen_random_uuid())
+                """, "MemberToolStreamGapIdentity");
+
+            await using (var command = db.Database.GetDbConnection().CreateCommand())
+            {
+                await db.Database.OpenConnectionAsync();
+                command.CommandText = """
+                    SELECT pg_get_constraintdef(oid) FROM pg_constraint
+                    WHERE conrelid = '"MemberToolStreamGaps"'::regclass AND contype = 'f'
+                    """;
+                await using var reader = await command.ExecuteReaderAsync();
+                Assert.True(await reader.ReadAsync());
+                Assert.Equal("FOREIGN KEY (\"SessionId\") REFERENCES \"MemberSessionReceipts\"(\"SessionId\") ON DELETE CASCADE",
+                    reader.GetString(0));
+                Assert.False(await reader.ReadAsync());
+            }
+            await db.Database.CloseConnectionAsync();
+
+            await using var check = factory.CreateDbContext();
+            Assert.Empty(await check.Set<MemberToolStream>().ToListAsync());
+            var firstGaps = await check.Set<MemberToolStreamGap>().Where(x => x.SessionId == firstSession)
+                .Select(x => x.StreamId).ToListAsync();
+            Assert.Equal(2, firstGaps.Count);
+            Assert.Contains(Guid.Empty, firstGaps);
+            Assert.Contains(streamId, firstGaps);
+            Assert.Equal(Guid.Empty, await check.Set<MemberToolStreamGap>().Where(x => x.SessionId == secondSession)
+                .Select(x => x.StreamId).SingleAsync());
         });
 
     [SkippableFact]

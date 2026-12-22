@@ -77,9 +77,11 @@ stream, a full listing supplies a point-in-time result with fresh generations.
 A first GET starting after discovery changes the binding too. A known disconnected
 stream supplies no current result. If delivery of a tool change fails inside the
 Hub, the worker invalidates the corresponding observation even though the backend
-never received the notification. If that write is blocked, the worker tries
-to retire the independent stream marker. A blocked close likewise falls back
-to invalidating the observation. Ordinary service-wide access stays active.
+never received the notification. A blocked invalidation, first GET registration
+or close records a gap independently of both tables. A gap for the current
+stream or for the absence of a first marker prevents repeated service listings
+from restoring continuity. A new confirmed GET supersedes the gap. Ordinary
+service-wide access stays active.
 
 This continuity is bounded by what the live observer witnessed. Upstream may change
 silently, coalesce notifications or return pages from different revisions. There is
@@ -90,7 +92,8 @@ match. A fresh repository service needs the same live scope and its local confir
 of the committed revision. The watch clears that confirmation synchronously on change,
 close or refresh, even if the database is temporarily unavailable. A raw row or
 a restored observer ID cannot establish continuity after restart. If a worker disappears
-or both stream marker writes fail, storage alone cannot detect the interruption.
+or the store cannot record either a transition or its gap, storage alone
+cannot detect the interruption.
 Owner actions and enforcement will need a live transport check before using evidence.
 
 ## Storage and operations
@@ -105,7 +108,11 @@ the compact listing to 8 MiB and each encoded snapshot to 10 MiB. Database
 constraints limit each row to two snapshots of at most 10 MiB each. A separate
 [stream marker](../../src/Korat.Persistence/MemberToolStream.cs) contains only session
 and stream IDs and a connected flag, with at most one row per session receipt.
-It shares the receipt lifetime. Size accounting
+The independent gap table uses the session and stream IDs as a composite key.
+A zero stream ID records a gap before any confirmed GET exists. A new GET clears
+older gaps after its marker commits. A delayed gap or failed cleanup can leave
+obsolete IDs until receipt deletion. Stream and gap rows share the receipt
+lifetime. Size accounting
 excludes row/index, storage engine and backup overhead. Snapshots are stored as `bytea`
 without feature-specific encryption.
 
@@ -132,7 +139,7 @@ to discovery and service access continues independently of its success. Disable 
 startup flag on all serving replicas to stop collection and keep existing evidence for recovery.
 Re-enable with compatible code and migration history, fresh observers and fresh discovery.
 The [additive migration](../../src/Korat.Persistence/Migrations/20261222033840_AddMemberToolObservations.cs)
-can be reversed in isolation. Its down migration drops both new tables and
+can be reversed in isolation. Its down migration drops the three new tables and
 their evidence. Reapplying starts with empty tables. Keep authorized grants intact
 and treat schema downgrade as evidence deletion.
 
@@ -145,7 +152,8 @@ and treat schema downgrade as evidence deletion.
   responses, invalidation, a blocked evidence write, stale attempts, restarts of the observer and lost authority.
   [Stream test](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ToolObservationStream.cs)
   joins the backend to an HTTP worker with a synthetic HTTP handler. It checks
-  normal EOF, reconnect, a late first GET, lost delivery, unchanged generations
+  normal EOF, reconnect, a late first GET, blocked opening and closing updates,
+  lost delivery, unchanged generations
   on each continuous stream and one read-only tool call after the reconnect.
   [Scope tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ToolObservationScopes.cs)
   use two hosts and two app registrations, both across Spaces and within one

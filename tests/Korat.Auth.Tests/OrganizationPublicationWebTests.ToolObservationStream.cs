@@ -9,6 +9,7 @@ using Korat.Domain.Entities;
 using Korat.Domain.Persistence;
 using Korat.Persistence;
 using Korat.Relay.V1;
+using Microsoft.EntityFrameworkCore;
 
 namespace Korat.Auth.Tests;
 
@@ -178,6 +179,71 @@ public sealed partial class OrganizationPublicationWebTests
             await scenario.AssertActiveSessionAsync();
             scenario.AssertTransport(gets: 2, listings: 3);
         }, holdGets: true);
+
+    [Fact]
+    public Task ToolObservationCannotRevalidateWhenFirstGetMarkerWasNotRecorded() =>
+        CheckBlockedStreamMarkerAsync(openingStream: true);
+
+    [Fact]
+    public Task ToolObservationCannotRevalidateDuringAnUnrecordedDisconnect() =>
+        CheckBlockedStreamMarkerAsync(openingStream: false);
+
+    private static Task CheckBlockedStreamMarkerAsync(bool openingStream) =>
+        WithApprovedOpeningAsync(async opening =>
+        {
+            var session = await OpenHttpDispatchSessionAsync(opening);
+            using var fixture = new ToolObservationScenario(opening, session, holdGets: true);
+            await fixture.RunAsync(async scenario =>
+            {
+                var firstGet = await scenario.WaitForGetRequestAsync();
+                if (!openingStream)
+                {
+                    Assert.True(firstGet.TrySetResult());
+                    await scenario.WaitForReadAsync(scenario.First);
+                }
+                var initial = await scenario.DiscoverAsync();
+                await using var db = await opening.Databases.CreateDbContextAsync();
+                TaskCompletionSource? replacement = null;
+                await using (var tx = await db.Database.BeginTransactionAsync())
+                {
+                    // Only the stream transition is blocked. Reads and ordinary
+                    // service dispatch remain available.
+                    await db.Database.ExecuteSqlRawAsync("LOCK TABLE \"MemberToolStreams\" IN SHARE MODE");
+                    if (openingStream)
+                    {
+                        Assert.True(firstGet.TrySetResult());
+                        await scenario.WaitForReadAsync(scenario.First);
+                    }
+                    else
+                    {
+                        Assert.True(scenario.First.End());
+                        replacement = await scenario.WaitForGetRequestAsync();
+                    }
+                    await tx.RollbackAsync();
+                }
+                await scenario.AssertUnavailableAsync();
+                if (openingStream) await scenario.DropNotificationAsync(scenario.First);
+                for (var i = 0; i < 2; i++)
+                {
+                    await scenario.ReadServiceListingAsync();
+                    await scenario.AssertUnavailableAsync();
+                }
+                if (openingStream)
+                {
+                    Assert.True(scenario.First.End());
+                    replacement = await scenario.WaitForGetRequestAsync();
+                    await scenario.AssertUnavailableAsync();
+                }
+                Assert.Equal(1, scenario.OpenedGets);
+                Assert.True(replacement!.TrySetResult());
+                await scenario.WaitForReadAsync(scenario.Second);
+                await scenario.AssertUnavailableAsync();
+                var recovered = await scenario.DiscoverAsync();
+                AssertNewObservation(initial, recovered);
+                await scenario.AssertActiveSessionAsync();
+                scenario.AssertTransport(gets: 2, listings: 4);
+            }, local: false);
+        });
 
     private static void AssertSameObservation(MemberToolReading before, MemberToolReading after)
     {
