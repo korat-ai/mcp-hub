@@ -38,7 +38,7 @@ export function CatalogServiceRow({ entry, selected, buttonRef, onSelect }: {
   const Icon = MODE_ICON[entry.mode];
 
   return (
-    <li className="min-w-0">
+    <li className="@container min-w-0">
       <button
         ref={buttonRef}
         type="button"
@@ -50,7 +50,7 @@ export function CatalogServiceRow({ entry, selected, buttonRef, onSelect }: {
         )}
         onClick={onSelect}
       >
-        <span className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-border bg-card text-muted-foreground">
+        <span className="hidden size-9 shrink-0 items-center justify-center rounded-lg border border-border bg-card text-muted-foreground @3xs:flex">
           <Icon className="size-4" aria-hidden="true" />
         </span>
         <span className="min-w-0 flex-1 space-y-0.5">

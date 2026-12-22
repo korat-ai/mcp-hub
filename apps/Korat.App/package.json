@@ -11,6 +11,7 @@
     "preview": "vite preview",
     "test": "vitest run",
     "test:dialogs": "node tests/browser/server-dialogs.mjs",
+    "test:catalog": "node tests/browser/catalog-search.mjs",
     "test:coverage": "vitest run --coverage",
     "test:watch": "vitest"
   },
