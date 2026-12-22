@@ -49,7 +49,7 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
 });
 
 import { api } from '@/lib/api';
-import { UserMenu } from '@/components/UserMenu';
+import { SignOutProvider, UserMenu } from '@/components/UserMenu';
 
 // ---------------------------------------------------------------------------
 // Test harness
@@ -67,7 +67,7 @@ function buildRouter() {
   const homeRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: '/',
-    component: UserMenu,
+    component: () => <SignOutProvider><UserMenu /></SignOutProvider>,
   });
   // Stub /account/profile route so Link can resolve without warnings
   const accountProfileRoute = createRoute({

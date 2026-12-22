@@ -1,5 +1,7 @@
 import type { ReactNode } from 'react';
 import { useEffect } from 'react';
+import { useMessages } from '@/i18n';
+import { shell } from '@/i18n/shell';
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate, useRouter, useRouterState } from '@tanstack/react-router';
 import { ApiError } from '@/lib/api';
@@ -30,7 +32,8 @@ function signInReturnUrl(pathname: string, searchStr: string): string {
  * — tanstack-query de-duplicates concurrent observers.
  */
 export function AuthGate({ children }: { children: ReactNode }) {
-  const { error } = useQuery(spaceQueryOptions());
+  const { error, isLoading } = useQuery(spaceQueryOptions());
+  const text = useMessages(shell);
   const navigate = useNavigate();
   const router = useRouter();
   const location = useRouterState({ select: (s) => s.location });
@@ -51,5 +54,10 @@ export function AuthGate({ children }: { children: ReactNode }) {
     }
   }, [is401, atSignIn, navigate, router, location.pathname, location.searchStr]);
 
+  // Avoid mounting the workspace and starting all of its queries during the
+  // initial identity check. Paused/offline queries still show the retry UI.
+  if (isLoading || is401) {
+    return <main className="signin-main" role="status">{text.loading}</main>;
+  }
   return <>{children}</>;
 }

@@ -93,7 +93,7 @@ function ConsentDetails({ consent, t, dateId, compact = false }: {
   const { app, appId, space, spaceId } = consentDisplay(consent, t);
   return (
     <span className={compact
-      ? 'grid min-w-0 gap-2 rounded-lg bg-muted/50 p-3'
+      ? 'grid min-w-0 gap-2 rounded-sm bg-muted/50 p-3'
       : 'grid min-w-0 gap-3 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,0.8fr)]'}
     >
       <span className="grid min-w-0 content-start gap-0.5">
@@ -156,7 +156,7 @@ function ConnectedAppsPage() {
     return (
       <AccessSection>
         <div role="status" aria-busy="true" aria-label={t.apps}>
-          <Skeleton className="h-28 w-full rounded-xl" />
+          <Skeleton className="h-28 w-full rounded-sm" />
         </div>
       </AccessSection>
     );
@@ -192,7 +192,7 @@ function ConnectedAppsPage() {
 
   return (
     <AccessSection>
-      <section className="min-w-0 rounded-xl border border-border bg-muted/40 px-4 py-3 text-sm wrap-anywhere">
+      <section className="min-w-0 rounded-sm border border-border bg-muted/40 px-4 py-3 text-sm wrap-anywhere">
         <p className="text-muted-foreground">{t.savedConsents}</p>
         <details className="mt-1">
           <summary ref={reconnectHelp} className="cursor-pointer py-1 font-semibold text-foreground">{t.reconnectTitle}</summary>
@@ -213,7 +213,7 @@ function ConnectedAppsPage() {
             onChange={(event) => setSearch(event.target.value)}
             autoComplete="off"
             spellCheck={false}
-            className="h-11 w-full rounded-lg border border-input bg-card pr-12 pl-10 text-base outline-none placeholder:text-sm placeholder-shown:pr-3 focus-visible:ring-2 focus-visible:ring-ring sm:text-sm [&::-webkit-search-cancel-button]:appearance-none"
+            className="h-11 w-full rounded-sm border border-input bg-card pr-12 pl-10 text-base outline-none placeholder:text-sm placeholder-shown:pr-3 focus-visible:ring-2 focus-visible:ring-ring sm:text-sm [&::-webkit-search-cancel-button]:appearance-none"
           />
           {search && (
             <Button
@@ -239,7 +239,7 @@ function ConnectedAppsPage() {
       {matchedRows.length === 0 ? (
         <EmptyState icon={Search} title={t.noAppMatches} hint={t.noAppMatchesHint} />
       ) : (
-        <ul role="list" className="min-w-0 divide-y divide-border rounded-xl border border-border bg-card text-sm">
+        <ul role="list" aria-label={t.apps} className="min-w-0 divide-y divide-border rounded-sm border border-border bg-card text-sm">
           {matchedRows.map((consent, index) => {
             const { app, appId, space, spaceId } = consentDisplay(consent, t);
             const dateId = datePrefix + '-' + index;
@@ -252,7 +252,7 @@ function ConnectedAppsPage() {
                   <Button
                     variant="outline"
                     size="sm"
-                    className="min-h-11 w-full border-destructive/25 text-destructive hover:text-destructive sm:w-auto"
+                    className="min-h-11 h-auto w-full whitespace-normal border-destructive/25 text-destructive hover:text-destructive sm:w-auto"
                     aria-label={formatMessage(t.revokeAppAction, {
                       app: appId ? `${app} (${appId})` : app,
                       space: spaceId ? `${space} (${spaceId})` : space,

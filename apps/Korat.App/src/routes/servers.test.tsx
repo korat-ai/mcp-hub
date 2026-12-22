@@ -15,7 +15,7 @@
  * Network is mocked at the api module boundary.
  */
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import {
   createMemoryHistory,
   createRouter,
@@ -32,6 +32,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
 const mockSpaceGet = vi.fn();
 const mockDisable = vi.fn();
+const mockEnable = vi.fn();
+const mockReconnect = vi.fn();
 const mockDeleteSrv = vi.fn();
 
 vi.mock('@/lib/api', () => ({
@@ -39,6 +41,8 @@ vi.mock('@/lib/api', () => ({
     space: { get: (...args: unknown[]) => mockSpaceGet(...args) },
     mcpServers: {
       disable: (...args: unknown[]) => mockDisable(...args),
+      enable: (...args: unknown[]) => mockEnable(...args),
+      reconnect: (...args: unknown[]) => mockReconnect(...args),
       delete: (...args: unknown[]) => mockDeleteSrv(...args),
     },
     auth: { me: vi.fn() },
@@ -54,25 +58,6 @@ vi.mock('@/lib/api', () => ({
   // proves the route guards it, rather than a lenient mock papering over the real bug.
   getIdValue: (id: unknown) =>
     typeof id === 'string' ? id : (id as { value: string }).value,
-}));
-
-// Stub presence helpers to avoid time-sensitive logic in tests.
-vi.mock('@/lib/presence', () => ({
-  computeSkew: () => 0,
-  deriveServerAvailability: (
-    status: string,
-    _isAsserted: boolean,
-    _publisherNodeStatus: unknown,
-    _publisherNodeLastSeenAt: unknown,
-    _presenceStaleSeconds: unknown,
-    _skewMs: unknown,
-    _nowMs: unknown,
-    transport?: string | null,
-  ) => {
-    if (status === 'Disabled') return 'Disabled' as const;
-    if (transport === 'http_cloud') return status === 'Published' ? 'Available' as const : 'Unavailable' as const;
-    return 'Available' as const;
-  },
 }));
 
 // Stub useNow to a fixed value.
@@ -99,7 +84,8 @@ const SERVER_1 = {
   publisherNodeId: { value: 'node-aaa' },
   publisherNodeName: 'Node Alpha',
   publisherNodeStatus: 'Online',
-  publisherNodeLastSeenAt: null,
+  publisherNodeLastSeenAt: new Date().toISOString(),
+  transport: 'Stdio',
   lastSeenAt: null,
   isAsserted: true,
 };
@@ -111,7 +97,8 @@ const SERVER_2 = {
   publisherNodeId: { value: 'node-bbb' },
   publisherNodeName: 'Node Beta',
   publisherNodeStatus: 'Online',
-  publisherNodeLastSeenAt: null,
+  publisherNodeLastSeenAt: new Date().toISOString(),
+  transport: 'Stdio',
   lastSeenAt: null,
   isAsserted: true,
 };
@@ -198,9 +185,15 @@ function renderPage(initialPath = '/servers') {
     component: () => <div data-testid="server-detail-stub">Server detail page</div>,
   });
 
+  const approveRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: '/approve/$requestId',
+    component: () => <div>Request details page</div>,
+  });
+
   const history = createMemoryHistory({ initialEntries: [initialPath] });
   const router = createRouter({
-    routeTree: rootRoute.addChildren([serversRoute.addChildren([serverDetailRoute]), grantsRoute, nodesRoute]),
+    routeTree: rootRoute.addChildren([serversRoute.addChildren([serverDetailRoute]), grantsRoute, nodesRoute, approveRoute]),
     history,
   });
 
@@ -220,6 +213,8 @@ beforeEach(() => {
   vi.clearAllMocks();
   mockSpaceGet.mockResolvedValue({ ...SPACE_BASE, mcpServers: [SERVER_1, SERVER_2] });
   mockDisable.mockResolvedValue(undefined);
+  mockEnable.mockResolvedValue(undefined);
+  mockReconnect.mockResolvedValue({ authorizeUrl: null, error: "Synthetic error" });
   mockDeleteSrv.mockResolvedValue(undefined);
 });
 
@@ -369,7 +364,7 @@ describe('ServersPage — row → detail', () => {
     await screen.findByTestId('server-detail-stub');
     // The master list's own chrome (Add MCP server button + other rows) must
     // not still be present underneath the detail Outlet.
-    expect(screen.queryByRole('link', { name: /add mcp server/i })).toBeNull();
+    expect(screen.queryByRole('link', { name: /add local mcp server/i })).toBeNull();
     expect(screen.queryByText('Data Server')).toBeNull();
   });
 
@@ -451,5 +446,52 @@ describe('ServersPage — http_cloud server (Finding 16, M5)', () => {
     expect(await screen.findByText('Auth Server')).toBeInTheDocument();
     // http_cloud row can never match a node filter (it has no publisher node).
     expect(screen.queryByText('Cloud API Server')).toBeNull();
+  });
+});
+
+describe('ServersPage — Takt registry controls', () => {
+  it('retains the actual status-specific actions for cloud and local servers', async () => {
+    mockSpaceGet.mockResolvedValue({ ...SPACE_BASE, mcpServers: [
+      SERVER_1,
+      { ...SERVER_2, status: 'Disabled' },
+      { ...SERVER_3_HTTP_CLOUD, status: 'NeedsReauth' },
+      { ...SERVER_1, id: 'srv-offline', displayName: 'Offline Server', publisherNodeStatus: 'Offline' },
+    ] });
+    renderPage();
+    const row = async (name: string) => within((await screen.findByText(name)).closest('tr')!);
+    const available = await row('Auth Server');
+    const disabled = await row('Data Server');
+    const oauth = await row('Cloud API Server');
+    const offline = await row('Offline Server');
+    expect(available.getByText('Available')).toBeInTheDocument();
+    expect(disabled.getByText('Disabled')).toBeInTheDocument();
+    expect(oauth.getByText('Needs reauthorization')).toBeInTheDocument();
+    expect(offline.getByText('Unavailable')).toBeInTheDocument();
+    fireEvent.click(available.getByRole('button', { name: 'Disable' }));
+    await waitFor(() => expect(mockDisable).toHaveBeenCalledWith('srv-001'));
+    fireEvent.click(disabled.getByRole('button', { name: 'Enable' }));
+    await waitFor(() => expect(mockEnable).toHaveBeenCalledWith('srv-002'));
+    fireEvent.click(oauth.getByRole('button', { name: 'Reconnect' }));
+    await waitFor(() => expect(mockReconnect).toHaveBeenCalledWith('srv-003'));
+    fireEvent.click(offline.getByRole('button', { name: 'Delete' }));
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+    expect(mockDeleteSrv).not.toHaveBeenCalled();
+    expect(screen.queryByText('Server detail page')).toBeNull();
+  });
+
+  it('links only real pending server requests to their review screen', async () => {
+    const request = { id: 'request-pending', consumerId: 'agent-id', consumerDisplayName: 'Synthetic client',
+      mcpServerId: 'srv-001', status: 'Pending', requestedAt: '2026-06-15T10:00:00Z' };
+    mockSpaceGet.mockResolvedValue({ ...SPACE_BASE, mcpServers: [SERVER_1, SERVER_2], pendingAccessRequests: [
+      request, { ...request, id: 'request-approved', consumerDisplayName: 'Approved client', status: 'Approved' },
+      { ...request, id: 'request-other', mcpServerId: 'missing', consumerDisplayName: 'Other client' },
+    ] });
+    renderPage();
+    expect(await screen.findByText('Access request from Synthetic client')).toBeInTheDocument();
+    expect(screen.queryByText(/Approved client|Other client/)).toBeNull();
+    const link = screen.getByRole('link', { name: 'Review request' });
+    expect(link).toHaveAttribute('href', '/approve/request-pending');
+    fireEvent.click(link);
+    expect(await screen.findByText('Request details page')).toBeInTheDocument();
   });
 });

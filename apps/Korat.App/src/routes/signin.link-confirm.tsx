@@ -63,7 +63,7 @@ function WorkLinkUnavailable() {
   const heading = useRef<HTMLHeadingElement>(null)
   useEffect(() => { heading.current?.focus() }, [])
   return (
-    <div className="flex min-h-screen items-center justify-center p-6">
+    <div className="signin-result">
       <div className="w-full max-w-md space-y-4 text-center">
         <h1 ref={heading} tabIndex={-1} className="text-2xl font-semibold">{t.nothingToConfirm}</h1>
         <p role="alert" className="text-sm text-muted-foreground">{t.workLinkExpired}</p>
@@ -79,7 +79,7 @@ function WorkLinkComplete({ href, isCurrentLocation }: { href: string | null; is
   const heading = useRef<HTMLHeadingElement>(null)
   useEffect(() => { heading.current?.focus() }, [])
   return (
-    <div className="flex min-h-screen items-center justify-center p-6">
+    <div className="signin-result">
       <div className="w-full max-w-md space-y-5 text-center">
         <h1 ref={heading} tabIndex={-1} className="text-2xl font-bold tracking-tight">{t.accountsLinked}</h1>
         <p className="text-sm text-muted-foreground">{href ? t.workLinkCompleteHint : t.workLinkRestart}</p>
@@ -133,7 +133,7 @@ function LinkConfirmView({ attempt, isCurrentLocation, onWorkConfirmed }: {
   // Never show the previous account details or confirmation during that interval.
   if (pending.isFetching) {
     return (
-      <div className="flex min-h-screen items-center justify-center p-6">
+      <div className="signin-result">
         <p role="status" className="text-muted-foreground text-sm">{t.linkLoading}</p>
       </div>
     )
@@ -145,7 +145,7 @@ function LinkConfirmView({ attempt, isCurrentLocation, onWorkConfirmed }: {
       !(pending.error instanceof ApiError && pending.error.status === 404))
     if (attempt && (expired || !loadFailed)) return <WorkLinkUnavailable />
     return (
-      <div className="flex min-h-screen items-center justify-center p-6">
+      <div className="signin-result">
         <div className="w-full max-w-md text-center space-y-4">
           <h1 className="text-2xl font-semibold">{loadFailed ? t.linkLoadFailed : t.nothingToConfirm}</h1>
           <p role={expired || loadFailed ? 'alert' : undefined} className="text-muted-foreground text-sm">
@@ -181,7 +181,7 @@ function LinkConfirmView({ attempt, isCurrentLocation, onWorkConfirmed }: {
   }
 
   return (
-    <div className="flex min-h-screen items-center justify-center p-6">
+    <div className="signin-result">
       <div className="w-full max-w-md space-y-6">
         <div className="space-y-2 text-center">
           <h1 className="text-2xl font-bold tracking-tight">{t.linkAccounts}</h1>
@@ -226,12 +226,12 @@ function LinkConfirmView({ attempt, isCurrentLocation, onWorkConfirmed }: {
         </div>
 
         {confirm.isError && (
-          <p className="text-xs text-destructive text-center" role="alert">
+          <p className="text-sm text-destructive" role="alert">
             {t.linkFailed}
           </p>
         )}
         {cancel.isError && (
-          <p className="text-xs text-destructive text-center" role="alert">
+          <p className="text-sm text-destructive" role="alert">
             {t.cancelFailed}
           </p>
         )}

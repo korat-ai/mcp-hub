@@ -25,7 +25,6 @@ import { formatTimestamp, relativeFromNow } from '@/lib/time';
 import { visibleName } from '@/lib/format';
 import { getIdValue } from '@/lib/api';
 import { queryKeys } from '@/lib/queryKeys';
-import { cn } from '@/lib/utils';
 import type { GrantDto } from '@/types/api';
 
 type GrantsSearch = { server?: string; agent?: string };
@@ -93,11 +92,11 @@ function GrantsPage() {
   );
 }
 
-function GrantCell({ label, className, children, ...props }: ComponentProps<typeof TableCell> & { label: string }) {
+function GrantCell({ label, children, ...props }: ComponentProps<typeof TableCell> & { label: string }) {
   return (
-    <TableCell {...props} role="cell" className={cn('max-md:min-w-0 max-md:wrap-anywhere max-md:p-0 max-md:whitespace-normal', className)}>
-      <span aria-hidden="true" className="mb-0.5 block font-sans text-xs text-muted-foreground md:hidden">{label}</span>
-      {children}
+    <TableCell {...props} role="cell" data-label={label}>
+      <span aria-hidden="true" className="access-label">{label}</span>
+      <div className="min-w-0 wrap-anywhere">{children}</div>
     </TableCell>
   );
 }
@@ -181,7 +180,7 @@ function GrantsTable({ grants }: { grants: ReturnType<typeof useGrants> }) {
 
   return (
     <>
-      <div className="mb-3 flex items-center justify-between gap-2">
+      <div className="access-summary flex flex-wrap items-center justify-between gap-2">
         {(server || agent) ? (
           <div className="min-w-0 max-md:[&_[data-slot=badge]]:h-auto max-md:[&_[data-slot=badge]]:max-w-full max-md:[&_[data-slot=badge]]:flex-wrap max-md:[&_[data-slot=badge]]:wrap-anywhere max-md:[&_[data-slot=badge]]:whitespace-normal">
             <ActiveFilterChip
@@ -193,7 +192,7 @@ function GrantsTable({ grants }: { grants: ReturnType<typeof useGrants> }) {
             />
           </div>
         ) : (
-          <span />
+          <h2 className="text-base font-semibold">{t.permissions}</h2>
         )}
         <Badge variant="outline" className="font-mono text-muted-foreground">
           {rows.length.toLocaleString(locale)}
@@ -216,17 +215,17 @@ function GrantsTable({ grants }: { grants: ReturnType<typeof useGrants> }) {
         </div>
       ) : (
         // Keep the table's roles and column headers when CSS stacks rows as cards.
-        <Table role="table" className="max-md:block">
-          <TableHeader role="rowgroup" className="max-md:sr-only">
+        <Table role="table" className="access-records" aria-label={t.permissions}>
+          <TableHeader role="rowgroup">
             <TableRow role="row">
               <TableHead role="columnheader" className="eyebrow">{t.consumer}</TableHead>
               <TableHead role="columnheader" className="eyebrow">{t.server}</TableHead>
               <TableHead role="columnheader" className="eyebrow">{t.status}</TableHead>
               <TableHead role="columnheader" className="eyebrow text-right">{t.granted}</TableHead>
-              <TableHead role="columnheader" className="eyebrow text-right"> </TableHead>
+              <TableHead role="columnheader" className="eyebrow text-right"><span className="sr-only">{t.revoke}</span></TableHead>
             </TableRow>
           </TableHeader>
-          <TableBody role="rowgroup" className="max-md:grid max-md:gap-3">
+          <TableBody role="rowgroup">
             {rows.map(({ grant, grantId, agentId, serverId, agentName, serverName, labels, pair }, index) => {
               const active = grant.status === 'Active';
               const revoking = revoke.isPending && revoke.variables?.grantId === grantId;
@@ -238,8 +237,7 @@ function GrantsTable({ grants }: { grants: ReturnType<typeof useGrants> }) {
                 server: serverName && showIds && serverName !== serverId ? `${serverName} (${serverId})` : serverName ?? serverId,
               });
               return (
-                <TableRow key={duplicateId ? `duplicate-${index}-${grantId}` : grantId} role="row"
-                  className="max-md:grid max-md:min-w-0 max-md:gap-3 max-md:rounded-xl max-md:border-0 max-md:bg-card max-md:p-3 max-md:ring-1 max-md:ring-inset max-md:ring-border">
+                <TableRow key={duplicateId ? `duplicate-${index}-${grantId}` : grantId} role="row">
                   <GrantCell label={t.consumer}>
                     <EntityLink
                       name={agentName ?? agentId}
@@ -273,12 +271,11 @@ function GrantsTable({ grants }: { grants: ReturnType<typeof useGrants> }) {
                       </div>
                     )}
                   </GrantCell>
-                  <TableCell role="cell" className={active ? 'text-right max-md:p-0' : 'text-right max-md:sr-only'}>
+                  <TableCell role="cell" className={active ? 'text-right' : 'text-right max-md:sr-only'}>
                     {active ? (
                       <Button
                         variant="destructive"
                         size="xs"
-                        className="max-md:h-auto max-md:min-h-11 max-md:w-full max-md:whitespace-normal"
                         aria-label={showReference ? `${action} (${t.grantReference} ${grantId})` : action}
                         aria-busy={revoking}
                         disabled={revoking || duplicateId || !grantId.trim() || !agentId.trim() || !serverId.trim()}

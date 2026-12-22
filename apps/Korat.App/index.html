@@ -1,16 +1,16 @@
 <!doctype html>
-<html lang="en" class="dark">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="icon" type="image/svg+xml" href="/app/favicon.svg" />
-    <meta name="color-scheme" content="dark light" />
-    <title>Korat</title>
+    <meta name="color-scheme" content="light dark" />
+    <title>Korat Hub</title>
     <script>
-      // Apply persisted theme before React mounts to avoid a flash of light theme.
+      // Apply persisted theme before React mounts to match a returning user’s preference.
       try {
         const t = localStorage.getItem('korat:theme');
-        if (t === 'light') document.documentElement.classList.remove('dark');
+        if (t === 'dark') document.documentElement.classList.add('dark');
       } catch (_) {}
     </script>
   </head>
