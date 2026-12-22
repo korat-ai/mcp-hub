@@ -81,3 +81,30 @@ public sealed class MemberToolObservation
         });
     }
 }
+
+// Current read attempt for the entire activation, independent of retained evidence.
+public sealed class MemberToolReadHead
+{
+    public Guid ActivationId { get; init; }
+    public required string GrantId { get; init; }
+    public Guid Revision { get; set; }
+
+    internal static void Configure(ModelBuilder model)
+    {
+        model.Entity<MemberToolReadHead>(b =>
+        {
+            b.ToTable("MemberToolReadHeads", t => t.HasCheckConstraint("MemberToolReadHeadIdentity", """
+                "ActivationId" <> '00000000-0000-0000-0000-000000000000'
+                AND "Revision" <> '00000000-0000-0000-0000-000000000000'
+                AND btrim("GrantId") <> ''
+                """));
+            b.HasKey(x => x.ActivationId);
+            b.Property(x => x.ActivationId).ValueGeneratedNever();
+            b.Property(x => x.GrantId).HasMaxLength(64);
+            b.HasOne<MemberActivation>().WithMany()
+                .HasForeignKey(x => new { x.ActivationId, x.GrantId })
+                .HasPrincipalKey(x => new { x.Id, x.GrantId })
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+    }
+}

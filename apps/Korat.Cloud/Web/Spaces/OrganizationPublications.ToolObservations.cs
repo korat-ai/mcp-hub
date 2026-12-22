@@ -3,15 +3,38 @@ using Korat.Cloud.Mcp.Space;
 using Korat.Domain;
 using Korat.Persistence;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 
 namespace Korat.Cloud.Web.Spaces;
 
 internal sealed partial class OrganizationPublications
 {
-    // One row per exact employee grant. A GUID on a pending row selects one
-    // read attempt, including across processes. No transaction spans a page fetch.
+    private sealed class ReadClaim
+    {
+        public Guid Ticket { get; } = Guid.NewGuid();
+        public bool Interrupted { get; set; }
+    }
+
+    // Reserve the grant before touching the stream and snapshot tables. A failed
+    // installation must still retire other sessions' pending or completed reads.
     internal async Task<MemberToolReading> ObserveMemberToolsAsync(MemberToolScope scope,
         MemberToolOperation operation, Guid revision, MemberToolDefinitions? definitions, CancellationToken ct)
+    {
+        ReadClaim? claim = null;
+        if (operation is MemberToolOperation.Begin or MemberToolOperation.Restart)
+        {
+            claim = new ReadClaim();
+            var reserved = await ObserveMemberToolStepAsync(scope, operation, revision, definitions, claim, true, ct);
+            if (reserved.Status != MemberToolStatus.Pending) return reserved;
+            if (claim.Interrupted) operation = MemberToolOperation.Restart;
+        }
+        return await ObserveMemberToolStepAsync(scope, operation, revision, definitions, claim, false, ct);
+    }
+
+    // Both steps revalidate the exact authority. No transaction spans a page fetch.
+    private async Task<MemberToolReading> ObserveMemberToolStepAsync(MemberToolScope scope,
+        MemberToolOperation operation, Guid revision, MemberToolDefinitions? definitions,
+        ReadClaim? claim, bool reserve, CancellationToken ct)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
         if (!db.Database.IsNpgsql()) return MemberToolReading.Unsupported;
@@ -40,6 +63,51 @@ internal sealed partial class OrganizationPublications
             WHERE s."Id" = {scope.SessionId} AND NOT r."Sealed" FOR SHARE OF r, s
             """).SingleOrDefaultAsync(ct);
         if (active != scope.SessionId || !verified.Within()) return MemberToolReading.Unavailable;
+
+        if (reserve) await tx.CreateSavepointAsync("before_head", ct);
+        MemberToolReadHead? head;
+        try
+        {
+            head = await db.Set<MemberToolReadHead>().FromSql($"""
+                SELECT * FROM "MemberToolReadHeads" WHERE "ActivationId" = {scope.Pin.ActivationId} FOR UPDATE
+                """).SingleOrDefaultAsync(ct);
+            if (head is not null && head.GrantId != session.GrantId.Value) return MemberToolReading.Unavailable;
+            if (reserve)
+            {
+                claim!.Interrupted = head is not null;
+                if (head is null)
+                    db.Add(new MemberToolReadHead
+                    {
+                        ActivationId = binding.Key.ActivationId, GrantId = session.GrantId.Value, Revision = claim.Ticket
+                    });
+                else
+                    head.Revision = claim.Ticket;
+                await db.SaveChangesAsync(ct);
+                if (!verified.Within()) return MemberToolReading.Unavailable;
+                await tx.CommitAsync(ct);
+                return verified.Within() ? new(MemberToolStatus.Pending, claim.Ticket) : MemberToolReading.Unavailable;
+            }
+        }
+        catch (Exception e) when (reserve && e.GetBaseException() is PostgresException
+                                 { SqlState: PostgresErrorCodes.LockNotAvailable })
+        {
+            // If the reservation table itself is busy, retire the old revision
+            // directly under the same grant locks. Do not publish this attempt.
+            await tx.RollbackToSavepointAsync("before_head", ct);
+            await db.Database.ExecuteSqlAsync($"""
+                UPDATE "MemberToolObservations" SET "Revision" = {Guid.NewGuid()},
+                    "Status" = 'unavailable', "CanCompare" = FALSE, "UpdatedAt" = {clock.GetUtcNow()}
+                WHERE "ActivationId" = {scope.Pin.ActivationId} AND "GrantId" = {session.GrantId.Value}
+                """, ct);
+            if (verified.Within()) await tx.CommitAsync(ct);
+            return MemberToolReading.Unavailable;
+        }
+
+        // A superseded installer, reader or callback cannot publish through
+        // an outstanding claim. Consume the winning claim with the pending row.
+        if (claim is null ? head is not null : head?.Revision != claim.Ticket)
+            return MemberToolReading.Unavailable;
+        if (claim is not null) db.Remove(head!);
 
         // A backend session can survive multiple HTTP notification streams.
         // Only an uninterrupted GET can carry versions between discoveries.

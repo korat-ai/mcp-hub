@@ -1647,6 +1647,29 @@ namespace Korat.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Korat.Persistence.MemberToolReadHead", b =>
+                {
+                    b.Property<Guid>("ActivationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("GrantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<Guid>("Revision")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("ActivationId");
+
+                    b.HasIndex("ActivationId", "GrantId");
+
+                    b.ToTable("MemberToolReadHeads", null, t =>
+                        {
+                            t.HasCheckConstraint("MemberToolReadHeadIdentity", "\"ActivationId\" <> '00000000-0000-0000-0000-000000000000'\nAND \"Revision\" <> '00000000-0000-0000-0000-000000000000'\nAND btrim(\"GrantId\") <> ''");
+                        });
+                });
+
             modelBuilder.Entity("Korat.Persistence.MemberToolStream", b =>
                 {
                     b.Property<string>("SessionId")
@@ -2790,6 +2813,16 @@ namespace Korat.Persistence.Migrations
                 });
 
             modelBuilder.Entity("Korat.Persistence.MemberToolObservation", b =>
+                {
+                    b.HasOne("Korat.Persistence.MemberActivation", null)
+                        .WithMany()
+                        .HasForeignKey("ActivationId", "GrantId")
+                        .HasPrincipalKey("Id", "GrantId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Korat.Persistence.MemberToolReadHead", b =>
                 {
                     b.HasOne("Korat.Persistence.MemberActivation", null)
                         .WithMany()

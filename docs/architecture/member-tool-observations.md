@@ -41,9 +41,14 @@ a new activation/grant and an independent observation record.
    short recorder operations for one backend incarnation. Page requests run outside
    the observation transaction. A fresh observer ID belongs to each new backend.
 3. Each [observation operation](../../apps/Korat.Cloud/Web/Spaces/OrganizationPublications.ToolObservations.cs)
-   uses a serializable transaction, the existing opening lock order, shared receipt,
-   session and stream marker locks, and a row lock on the activation's observation when present.
-   A committed begin replaces even a pending attempt with a fresh revision and `pending` state.
+   uses serializable transactions and the existing opening lock order, with shared receipt
+   and session locks. A start first commits a unique ticket for the grant. While that
+   ticket exists, even another session on another host cannot claim a previous result
+   is current or complete an older attempt. The installer rechecks authority and locks
+   the ticket, stream marker and observation. It consumes its own ticket atomically
+   with a fresh revision and `pending` state. A newer start can replace a stranded
+   ticket and starts new generations. If the ticket table itself times out on a lock,
+   the recorder tries to retire the old observation directly under the same grant locks.
    Only the current observer, session and pending revision may complete or fail it.
    A committed invalidation also defeats earlier completions and failures.
 4. The recorder completes only after the listing reader succeeds and the source
@@ -105,7 +110,11 @@ immediately previous distinct snapshots have IDs and versioned UTF-8 JSON (`vers
 `tools` entries with `generation` and `definition`).
 [MemberToolSnapshot](../../apps/Korat.Cloud/Mcp/Space/MemberToolSnapshot.cs) limits
 the compact listing to 8 MiB and each encoded snapshot to 10 MiB. Database
-constraints limit each row to two snapshots of at most 10 MiB each. A separate
+constraints limit each row to two snapshots of at most 10 MiB each. The independent
+`MemberToolReadHeads` table has at most one outstanding ticket per activation,
+with the same restrictive grant foreign key. A stranded ticket contains only the
+activation ID, grant ID and revision. It can survive until the next start.
+A separate
 [stream marker](../../src/Korat.Persistence/MemberToolStream.cs) contains only session
 and stream IDs and a connected flag, with at most one row per session receipt.
 The independent gap table uses the session and stream IDs as a composite key.
@@ -134,12 +143,14 @@ Recorder operations have a five-second cancellation budget and a three-second
 database lock timeout. Stream markers use a separate two-second budget.
 Conflicts, serialization or storage failures during discovery return
 `Unavailable`. A later begin can supersede an abandoned read. An uncommitted
-operation may leave older stored evidence in place. The optional recorder adds waits
+operation may leave older stored evidence in place. If admission cannot finish,
+or neither the ticket nor the fallback update can commit, another process has
+no durable signal of this read. The optional recorder adds waits
 to discovery and service access continues independently of its success. Disable the
 startup flag on all serving replicas to stop collection and keep existing evidence for recovery.
 Re-enable with compatible code and migration history, fresh observers and fresh discovery.
 The [additive migration](../../src/Korat.Persistence/Migrations/20261222033840_AddMemberToolObservations.cs)
-can be reversed in isolation. Its down migration drops the three new tables and
+can be reversed in isolation. Its down migration drops the four new tables and
 their evidence. Reapplying starts with empty tables. Keep authorized grants intact
 and treat schema downgrade as evidence deletion.
 
@@ -150,6 +161,9 @@ and treat schema downgrade as evidence deletion.
 - [Observation tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ToolObservations.cs)
   exercise real member admission and PostgreSQL with scripted paginated backend
   responses, invalidation, a blocked evidence write, stale attempts, restarts of the observer and lost authority.
+  [Competing reads](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ToolObservationAttempts.cs)
+  use two sessions of one grant, a delayed reply, independent locks on history
+  and ticket storage, and a fresh successful discovery after each interruption.
   [Stream test](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ToolObservationStream.cs)
   joins the backend to an HTTP worker with a synthetic HTTP handler. It checks
   normal EOF, reconnect, a late first GET, blocked opening and closing updates,

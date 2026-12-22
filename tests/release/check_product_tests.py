@@ -28,6 +28,10 @@ PRODUCT_CASES = {
     PILOT_WEB_CLASS: (
         *PILOT_WEB_CASES,
         "ToolObservationOnlyLatestAttemptCanPublishAcrossHosts",
+        "ToolObservationRejectsOldSessionWhenNewerDiscoveryCannotWriteHistory",
+        "ToolObservationRejectsLateCompletionWhenNewerDiscoveryCannotWriteHistory",
+        "ToolObservationRetiresOldSessionWhenReadHeadIsBusy",
+        "ToolObservationRetiresPendingSessionWhenReadHeadIsBusy",
         "ToolObservationsKeepIndependentSpacesAndApplicationsAcrossGrantReplacement",
         "ToolObservationsKeepTwoApplicationsOnTheSameServiceIndependent",
         "ToolObservationReadsTheActualPaginatedListingAndInvalidatesIt",
@@ -47,6 +51,7 @@ PRODUCT_CASES = {
         "MemberToolObservationMigrationEnforcesEvidenceShapeScopeAndRevision",
         "MemberToolObservationMigrationEnforcesStreamMarkerAndKeepsItsReceipt",
         "MemberToolObservationMigrationRecordsGapsIndependentlyOfStreamMarker",
+        "MemberToolObservationMigrationRecordsReadHeadIndependentlyOfObservation",
     ),
 }
 SUITES = {

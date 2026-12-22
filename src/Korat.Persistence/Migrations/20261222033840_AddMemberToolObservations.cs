@@ -52,6 +52,26 @@ namespace Korat.Persistence.Migrations
                 });
 
             migrationBuilder.CreateTable(
+                name: "MemberToolReadHeads",
+                columns: table => new
+                {
+                    ActivationId = table.Column<Guid>(type: "uuid", nullable: false),
+                    GrantId = table.Column<string>(type: "character varying(64)", maxLength: 64, nullable: false),
+                    Revision = table.Column<Guid>(type: "uuid", nullable: false)
+                },
+                constraints: table =>
+                {
+                    table.PrimaryKey("PK_MemberToolReadHeads", x => x.ActivationId);
+                    table.CheckConstraint("MemberToolReadHeadIdentity", "\"ActivationId\" <> '00000000-0000-0000-0000-000000000000'\nAND \"Revision\" <> '00000000-0000-0000-0000-000000000000'\nAND btrim(\"GrantId\") <> ''");
+                    table.ForeignKey(
+                        name: "FK_MemberToolReadHeads_MemberActivations_ActivationId_GrantId",
+                        columns: x => new { x.ActivationId, x.GrantId },
+                        principalTable: "MemberActivations",
+                        principalColumns: new[] { "Id", "GrantId" },
+                        onDelete: ReferentialAction.Restrict);
+                });
+
+            migrationBuilder.CreateTable(
                 name: "MemberToolStreamGaps",
                 columns: table => new
                 {
@@ -94,6 +114,11 @@ namespace Korat.Persistence.Migrations
                 name: "IX_MemberToolObservations_ActivationId_GrantId",
                 table: "MemberToolObservations",
                 columns: new[] { "ActivationId", "GrantId" });
+
+            migrationBuilder.CreateIndex(
+                name: "IX_MemberToolReadHeads_ActivationId_GrantId",
+                table: "MemberToolReadHeads",
+                columns: new[] { "ActivationId", "GrantId" });
         }
 
         /// <inheritdoc />
@@ -101,6 +126,9 @@ namespace Korat.Persistence.Migrations
         {
             migrationBuilder.DropTable(
                 name: "MemberToolObservations");
+
+            migrationBuilder.DropTable(
+                name: "MemberToolReadHeads");
 
             migrationBuilder.DropTable(
                 name: "MemberToolStreamGaps");

@@ -27,6 +27,7 @@ public sealed partial class MemberActivationStorageTests
 
             await migrator.MigrateAsync(ObservationMigration);
             Assert.Empty(await db.Set<MemberToolObservation>().ToListAsync());
+            Assert.Empty(await db.Set<MemberToolReadHead>().ToListAsync());
             Assert.Empty(await db.Set<MemberToolStream>().ToListAsync());
             Assert.Empty(await db.Set<MemberToolStreamGap>().ToListAsync());
 
@@ -38,12 +39,16 @@ public sealed partial class MemberActivationStorageTests
             observation.Status = "current";
             observation.SnapshotId = Guid.NewGuid();
             observation.Snapshot = [1];
-            db.AddRange(observation, stream, new MemberToolStreamGap { SessionId = sessionId, StreamId = Guid.Empty },
+            db.AddRange(observation, new MemberToolReadHead
+                { ActivationId = admitted.Activation.Id, GrantId = admitted.Grant.Id, Revision = observation.Revision },
+                stream, new MemberToolStreamGap { SessionId = sessionId, StreamId = Guid.Empty },
                 new MemberToolStreamGap { SessionId = sessionId, StreamId = stream.StreamId });
             await db.SaveChangesAsync();
             Assert.Empty(await db.Sessions.ToListAsync());
             Assert.Equal(observation.SnapshotId, await db.Set<MemberToolObservation>()
                 .AsNoTracking().Select(x => x.SnapshotId).SingleAsync());
+            Assert.Equal(observation.Revision, await db.Set<MemberToolReadHead>()
+                .AsNoTracking().Select(x => x.Revision).SingleAsync());
             Assert.Equal(stream.StreamId, await db.Set<MemberToolStream>()
                 .AsNoTracking().Select(x => x.StreamId).SingleAsync());
             var gapIds = await db.Set<MemberToolStreamGap>().AsNoTracking().Select(x => x.StreamId).ToListAsync();
@@ -58,6 +63,7 @@ public sealed partial class MemberActivationStorageTests
                 await db.Database.OpenConnectionAsync();
                 command.CommandText = """
                     SELECT to_regclass('"MemberToolObservations"') IS NULL
+                        AND to_regclass('"MemberToolReadHeads"') IS NULL
                         AND to_regclass('"MemberToolStreams"') IS NULL
                         AND to_regclass('"MemberToolStreamGaps"') IS NULL
                     """;
@@ -71,6 +77,7 @@ public sealed partial class MemberActivationStorageTests
             Assert.False(db.Database.HasPendingModelChanges());
             await using var check = factory.CreateDbContext();
             Assert.Empty(await check.Set<MemberToolObservation>().ToListAsync());
+            Assert.Empty(await check.Set<MemberToolReadHead>().ToListAsync());
             Assert.Empty(await check.Set<MemberToolStream>().ToListAsync());
             Assert.Empty(await check.Set<MemberToolStreamGap>().ToListAsync());
             await AssertGrantsPreservedAsync();
@@ -95,6 +102,88 @@ public sealed partial class MemberActivationStorageTests
                 Assert.Equal(GrantStatus.Revoked, await fresh.Grants.Where(x => x.Id == retired.Grant.Id)
                     .Select(x => x.Status).SingleAsync());
             }
+        });
+
+    [SkippableFact]
+    public Task MemberToolObservationMigrationRecordsReadHeadIndependentlyOfObservation() =>
+        WithPostgresAsync(async factory =>
+        {
+            await using var db = factory.CreateDbContext();
+            await db.Database.MigrateAsync(ObservationMigration);
+            var first = AddActivation(db, "release-runbooks");
+            var second = AddActivation(db, "another-runbook");
+            var observation = ToolObservation(first);
+            db.Add(observation);
+            await db.SaveChangesAsync();
+
+            var head = new MemberToolReadHead
+            {
+                ActivationId = first.Activation.Id, GrantId = first.Grant.Id, Revision = Guid.NewGuid()
+            };
+            await using (var blocked = factory.CreateDbContext())
+            {
+                await using var transaction = await blocked.Database.BeginTransactionAsync();
+                await blocked.Database.ExecuteSqlRawAsync("""LOCK TABLE "MemberToolObservations" IN ACCESS EXCLUSIVE MODE""");
+                db.Add(head);
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                await db.SaveChangesAsync(timeout.Token);
+                head.Revision = Guid.NewGuid();
+                await db.SaveChangesAsync(timeout.Token);
+                await using var fresh = factory.CreateDbContext();
+                Assert.Equal(head.Revision, await fresh.Set<MemberToolReadHead>().Select(x => x.Revision).SingleAsync(timeout.Token));
+                await transaction.RollbackAsync();
+            }
+
+            await RejectAsync(db, "INSERT INTO \"MemberToolReadHeads\" SELECT * FROM \"MemberToolReadHeads\"",
+                "PK_MemberToolReadHeads");
+            await using (var mismatched = factory.CreateDbContext())
+            {
+                mismatched.Add(new MemberToolReadHead
+                {
+                    ActivationId = second.Activation.Id, GrantId = first.Grant.Id, Revision = Guid.NewGuid()
+                });
+                var failure = await Assert.ThrowsAsync<DbUpdateException>(() => mismatched.SaveChangesAsync());
+                Assert.Equal("FK_MemberToolReadHeads_MemberActivations_ActivationId_GrantId",
+                    Assert.IsType<Npgsql.PostgresException>(failure.InnerException).ConstraintName);
+            }
+            await RejectAsync(db, """
+                UPDATE "MemberToolReadHeads" SET "Revision" = '00000000-0000-0000-0000-000000000000'
+                """, "MemberToolReadHeadIdentity");
+            await RejectAsync(db, """
+                UPDATE "MemberToolReadHeads" SET "ActivationId" = '00000000-0000-0000-0000-000000000000'
+                """, "MemberToolReadHeadIdentity");
+            await RejectAsync(db, """
+                UPDATE "MemberToolReadHeads" SET "GrantId" = ' '
+                """, "MemberToolReadHeadIdentity");
+
+            await using (var command = db.Database.GetDbConnection().CreateCommand())
+            {
+                await db.Database.OpenConnectionAsync();
+                command.CommandText = """
+                    SELECT pg_get_constraintdef(oid) FROM pg_constraint
+                    WHERE conrelid = '"MemberToolReadHeads"'::regclass AND contype = 'f'
+                    """;
+                await using var reader = await command.ExecuteReaderAsync();
+                Assert.True(await reader.ReadAsync());
+                Assert.Equal("FOREIGN KEY (\"ActivationId\", \"GrantId\") REFERENCES \"MemberActivations\"(\"Id\", \"GrantId\") ON DELETE RESTRICT",
+                    reader.GetString(0));
+                Assert.False(await reader.ReadAsync());
+            }
+            await db.Database.CloseConnectionAsync();
+
+            var other = new MemberToolReadHead
+            {
+                ActivationId = second.Activation.Id, GrantId = second.Grant.Id, Revision = Guid.NewGuid()
+            };
+            db.Add(other);
+            await db.SaveChangesAsync();
+            await using var check = factory.CreateDbContext();
+            Assert.Equal(2, await check.Set<MemberToolReadHead>().CountAsync());
+            Assert.Equal(head.Revision, await check.Set<MemberToolReadHead>().Where(x => x.ActivationId == first.Activation.Id)
+                .Select(x => x.Revision).SingleAsync());
+            Assert.Equal(other.Revision, await check.Set<MemberToolReadHead>().Where(x => x.ActivationId == second.Activation.Id)
+                .Select(x => x.Revision).SingleAsync());
+            Assert.Equal(observation.Revision, await check.Set<MemberToolObservation>().Select(x => x.Revision).SingleAsync());
         });
 
     [SkippableFact]

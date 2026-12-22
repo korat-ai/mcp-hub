@@ -74,8 +74,8 @@ internal sealed record MemberToolReading(MemberToolStatus Status, Guid Revision 
 }
 
 // This optional recorder cannot grant permission or change discovery results.
-// Each call uses a separate database transaction. Never hold a scope open while
-// waiting for upstream pages.
+// Start reserves the grant, then installs a pending read in a second transaction.
+// Never hold a scope open while waiting for upstream pages.
 internal sealed class MemberToolObserver(IServiceScopeFactory scopes)
 {
     internal Task<MemberToolReading> BeginAsync(MemberToolScope scope, CancellationToken ct) =>

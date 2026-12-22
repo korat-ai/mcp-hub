@@ -459,6 +459,7 @@ esac""")
             "src/Korat.Persistence/Migrations/20261222033840_AddMemberToolObservations.cs",
             "src/Korat.Persistence/Migrations/20261222033840_AddMemberToolObservations.Designer.cs",
             "tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ToolObservationEntry.cs",
+            "tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ToolObservationAttempts.cs",
             "tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ToolObservationScopes.cs",
             "tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ToolObservationStream.cs",
             "tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ToolObservations.cs",
@@ -580,6 +581,10 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
             (web, "PilotWebAnOpenConfirmationSurvivesHostReplacementWithoutReissuingPeerAccess"),
             (web, "PilotWebOwnerSeesOneCompletionAfterMissedStopAndInterruptedConfirmation"),
             (web, "ToolObservationOnlyLatestAttemptCanPublishAcrossHosts"),
+            (web, "ToolObservationRejectsOldSessionWhenNewerDiscoveryCannotWriteHistory"),
+            (web, "ToolObservationRejectsLateCompletionWhenNewerDiscoveryCannotWriteHistory"),
+            (web, "ToolObservationRetiresOldSessionWhenReadHeadIsBusy"),
+            (web, "ToolObservationRetiresPendingSessionWhenReadHeadIsBusy"),
             (web, "ToolObservationsKeepIndependentSpacesAndApplicationsAcrossGrantReplacement"),
             (web, "ToolObservationsKeepTwoApplicationsOnTheSameServiceIndependent"),
             (web, "ToolObservationReadsTheActualPaginatedListingAndInvalidatesIt"),
@@ -597,6 +602,7 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
             (storage, "MemberToolObservationMigrationEnforcesEvidenceShapeScopeAndRevision"),
             (storage, "MemberToolObservationMigrationEnforcesStreamMarkerAndKeepsItsReceipt"),
             (storage, "MemberToolObservationMigrationRecordsGapsIndependentlyOfStreamMarker"),
+            (storage, "MemberToolObservationMigrationRecordsReadHeadIndependentlyOfObservation"),
         ]
         ordinary = [(name, "OtherPassingTest", "Passed") for name in sorted(required)]
         cases = [(name, method, "Passed") for name, method in critical]
