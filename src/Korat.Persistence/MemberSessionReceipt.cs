@@ -1,3 +1,5 @@
+using Korat.Domain;
+using Korat.Domain.Entities;
 using Microsoft.EntityFrameworkCore;
 
 namespace Korat.Persistence;
@@ -6,6 +8,17 @@ namespace Korat.Persistence;
 // before an open reaches the receiver or a Sessions row exists.
 public sealed class MemberSessionReceipt
 {
+    // The caller still checks the original member authority and pins this
+    // receipt before committing. Reading a session alone never grants access.
+    public static async Task<RelaySession?> ReadActiveSessionAsync(
+        KoratDbContext db, string sessionId, CancellationToken ct)
+    {
+        var record = await db.Sessions.AsNoTracking().SingleOrDefaultAsync(s =>
+            s.Id == sessionId && s.Status == SessionStatus.Active &&
+            db.Set<MemberSessionReceipt>().Any(r => r.SessionId == s.Id && !r.Sealed), ct);
+        return record is null ? null : EntityMapping.ToDomain(record);
+    }
+
     public required string SessionId { get; init; }
     public bool Sealed { get; set; }
     // Null is incomplete history, never evidence that a worker did not run.

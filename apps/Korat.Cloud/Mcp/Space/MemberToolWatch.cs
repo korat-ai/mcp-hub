@@ -1,0 +1,93 @@
+namespace Korat.Cloud.Mcp.Space;
+
+// One backend incarnation. Order the short database operations, never the
+// network requests. Inbound notifications must not wait for discovery or
+// for a database round trip. Coalesce a burst and record the observation gap.
+internal sealed class MemberToolWatch(MemberToolObserver observer, MemberToolScope scope)
+{
+    private readonly object _gate = new();
+    private Task<MemberToolReading> _state = Task.FromResult(MemberToolReading.Unavailable);
+    private bool _changed, _gap, _closed;
+
+    internal Task<MemberToolReading> BeginAsync(CancellationToken ct)
+    {
+        lock (_gate)
+        {
+            if (_closed) return Task.FromResult(MemberToolReading.Unavailable);
+            var next = BeginAfterAsync(_state, _changed, _gap, ct);
+            _changed = _gap = false;
+            return _state = next;
+        }
+    }
+
+    private async Task<MemberToolReading> BeginAfterAsync(Task<MemberToolReading> last, bool changed,
+        bool gap, CancellationToken ct)
+    {
+        var prior = await last;
+        if (changed || prior.Status != MemberToolStatus.Current)
+            return await observer.RefreshAsync(scope, changed && !gap ? prior.Revision : Guid.Empty, ct);
+        return await observer.BeginAsync(scope, ct);
+    }
+
+    internal Task CompleteAsync(MemberToolReading attempt, MemberToolDefinitions definitions, CancellationToken ct)
+    {
+        lock (_gate)
+        {
+            if (!Owns(attempt)) return Task.CompletedTask;
+            return _state = CompleteCoreAsync(attempt.Revision, definitions, ct);
+        }
+    }
+
+    private async Task<MemberToolReading> CompleteCoreAsync(Guid revision, MemberToolDefinitions definitions,
+        CancellationToken ct)
+    {
+        var result = await observer.CompleteAsync(scope, revision, definitions, ct);
+        // Do not retain the full definitions for the lifetime of this task.
+        return result with { Snapshot = null };
+    }
+
+    internal Task FailAsync(MemberToolReading attempt)
+    {
+        lock (_gate)
+        {
+            if (!Owns(attempt)) return Task.CompletedTask;
+            return _state = observer.FailAsync(scope, attempt.Revision, CancellationToken.None);
+        }
+    }
+
+    private bool Owns(MemberToolReading attempt) => !_closed && !_changed &&
+        attempt.Status == MemberToolStatus.Pending && _state.IsCompletedSuccessfully &&
+        ReferenceEquals(_state.Result, attempt);
+
+    internal void Changed()
+    {
+        lock (_gate)
+        {
+            if (_closed) return;
+            if (_changed) _gap = true;
+            else
+            {
+                _changed = true;
+                _state = InvalidateAfterAsync(_state);
+            }
+        }
+    }
+
+    internal void Closed()
+    {
+        lock (_gate)
+        {
+            if (_closed) return;
+            _closed = true;
+            if (!_changed) _state = InvalidateAfterAsync(_state);
+        }
+    }
+
+    private async Task<MemberToolReading> InvalidateAfterAsync(Task<MemberToolReading> last)
+    {
+        var previous = await last;
+        return previous.Status is MemberToolStatus.Pending or MemberToolStatus.Current
+            ? await observer.InvalidateAsync(scope, previous.Revision, CancellationToken.None)
+            : MemberToolReading.Unavailable;
+    }
+}

@@ -562,6 +562,9 @@ public sealed partial class SpaceMcpAggregatorGrain(
                 Member is null ? null : (method, parameters, token) => AuthorizeMemberSendAsync(server.Id.Value, method, parameters, token))
             {
                 Approval = server.Approval,
+                ToolWatch = ctx.Member is { } observed && memberPolicy is MemberServicePolicy { ToolObserver: { } observer }
+                    ? new MemberToolWatch(observer, new(observed, _consumerIdentity, sessionId, Guid.NewGuid()))
+                    : null,
                 AuthorizePersonal = Member is null ? token => AuthorizePersonalFrameAsync(backend!, token) : null,
             };
             backend.Notification += (method, parameters) => OnBackendNotification(backend, method, parameters);

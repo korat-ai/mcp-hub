@@ -20,6 +20,8 @@ public sealed partial class OrganizationPublicationWebTests
         internal required Func<Task<ApprovedOpening>> Reapprove { get; init; }
         internal required IMemberSessionAuthority Authority { get; init; }
         internal required IDbContextFactory<KoratDbContext> ReceiverDatabases { get; init; }
+        internal required IServiceScopeFactory ReaderScopes { get; init; }
+        internal required IServiceScopeFactory WriterScopes { get; init; }
 
         public Task<bool> HandleAsync(string handle, CancellationToken ct = default) =>
             Policy.ReserveHandleAsync(Pin, Consumer, handle, ct);
@@ -60,6 +62,8 @@ public sealed partial class OrganizationPublicationWebTests
                 return new(policy, pin, entry.ConsumerIdentity, target, dbs, Withdraw, clock)
                 {
                     Authority = reader.Services.GetRequiredService<IMemberSessionAuthority>(),
+                    ReaderScopes = reader.Services.GetRequiredService<IServiceScopeFactory>(),
+                    WriterScopes = writer.Services.GetRequiredService<IServiceScopeFactory>(),
                     ReceiverDatabases = reader.Services.GetRequiredService<IDbContextFactory<KoratDbContext>>(),
                     Reapprove = async () => await Activate(await RequestRenewalApprovalAsync(browser, owner,
                         member, request.PublicationId, offline: true))

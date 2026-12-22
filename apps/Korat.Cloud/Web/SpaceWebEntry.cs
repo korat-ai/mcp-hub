@@ -56,6 +56,10 @@ internal sealed class SpaceWebEntry
             throw new InvalidOperationException("Employee entry requires persistent storage, SSO, consent, requests and a signed HTTPS issuer.");
 
         builder.AddSpaceAuthorization(useInMemoryStore, signingCert, enableMemberEntry);
+        // Capture owner-review evidence only on explicitly enabled employee
+        // installations. Observation never changes a service grant.
+        if (enableMemberEntry && settings.GetValue<bool>("Organizations:MemberToolObservationsEnabled"))
+            builder.Services.AddSingleton<Korat.Cloud.Mcp.Space.MemberToolObserver>();
         // This switch marks only new admissions, after a coordinated rollout.
         // It cannot turn on employee entry or exempt already covered sessions.
         builder.Services.AddSingleton(new MemberHttpCoverage(enableMemberEntry &&

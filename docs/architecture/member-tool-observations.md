@@ -1,0 +1,132 @@
+# Durable member tool observations ([#141](https://github.com/korat-ai/mcp-hub/issues/141))
+
+This increment records review evidence from discovery. The existing service-wide
+member grant continues to authorize tools, independently of the recorded generation.
+[Publication review](publication-review-policy.md) (#22) and the future owner
+editor, explicit tool decisions and enforcement in [#9](tool-permissions.md)
+are separate decisions and work.
+
+## Supported entry and authority
+
+`Organizations:MemberToolObservationsEnabled` is a startup opt-in, default off.
+[SpaceWebEntry](../../apps/Korat.Cloud/Web/SpaceWebEntry.cs) registers the observer
+only with employee entry enabled. Employee entry retains all its existing prerequisites.
+The recorder uses PostgreSQL and the admitted member session to verify an approved
+`anonymousHttp` source (`HttpCloud`, no publisher node, execution binding equals source revision).
+Personal grants and the local CLI do not attach a watch. Verified `localProfile`
+member sessions report `Unsupported` internally, leaving their service grant intact.
+The recorder also returns `Unsupported` for non-PostgreSQL persistence.
+Opaque routes and authenticated HTTP principals remain outside observation coverage.
+Unverified member bindings produce `Unavailable`. No MCP response or browser API
+exposes these internal statuses yet.
+
+[MemberToolObserver](../../apps/Korat.Cloud/Mcp/Space/MemberToolObserver.cs) accepts
+an internal scope minted by the aggregator for a live backend. Every operation
+including a read resolves the active session with its unsealed receipt and pins
+the current member authority, original handle, consumer and backend reservation.
+This checks the activation/version, exact admitted grant, Organization, Space,
+account, app/client, owner and recipient membership, service approval/digest,
+source revision, execution binding and deadlines from authoritative records.
+Server display names and tool titles confer no identity. A reapproval creates
+a new activation/grant and an independent observation record.
+
+## Reading and ordering
+
+1. The [backend reader](../../apps/Korat.Cloud/Mcp/Space/SpaceBackendSession.cs) begins
+   the observation before paging. It captures full tool objects by ordinal original
+   name before building the projected catalog. Existing page validation and limits
+   apply (100 pages, 10,000 tools, 8 MiB of reserialized responses). The byte limit
+   applies after decoding and does not bound raw transport buffering.
+2. [MemberToolWatch](../../apps/Korat.Cloud/Mcp/Space/MemberToolWatch.cs) serializes
+   short recorder operations for one backend incarnation. Page requests run outside
+   the observation transaction. A fresh observer ID belongs to each new backend.
+3. Each [database operation](../../apps/Korat.Cloud/Web/Spaces/OrganizationPublications.ToolObservations.cs)
+   uses a serializable transaction, the existing opening lock order, shared receipt
+   and session locks, and a row lock on the activation's observation when present.
+   A committed begin replaces even a pending attempt with a fresh revision and `pending` state.
+   Only the current observer, session and pending revision may complete or fail it.
+   A committed invalidation also defeats earlier completions and failures.
+4. The recorder completes only after the listing reader succeeds and the source
+   advertises tools. A complete empty listing is a current snapshot with zero tools.
+   Only a complete list establishes absence. An incomplete listing, failure or
+   unsupported capability supplies no new evidence.
+   The grain independently rechecks admission and installs its own catalog afterward.
+   Durable snapshots and the client projection have separate publication lifecycles.
+
+## Continuity and evidence
+
+A successful read on the same observer stream can reuse generations for unchanged
+definitions, including after one witnessed notification invalidates a current snapshot
+and is followed by a complete refresh. The watch queues invalidation on notification
+or close without waiting for a database round trip. Overlap, multiple notifications
+before a successful read, failed refresh and a new backend or process require new
+generations. A removed and reappearing name receives a new generation, as does a
+definition changed and subsequently restored. Complete objects are compared with
+`JsonElement.DeepEquals`, including schemas, hints, titles and unknown extensions.
+The latest snapshot ID changes when its generations change or continuity restarts.
+
+This continuity is bounded by what the live observer witnessed. Upstream may change
+silently, coalesce notifications or return pages from different revisions. There is
+no upstream revision attestation. The saved `current` status is a committed read
+outcome. A disconnected process, failed write or in-flight notification may leave
+that value in storage. A newly minted observer must begin again even if definitions
+match. A fresh repository service can read current evidence only with the same live
+scope. A raw row or a restored observer ID cannot establish continuity after restart.
+
+## Storage and operations
+
+[MemberToolObservation](../../src/Korat.Persistence/MemberToolObservation.cs) has
+one row per activation with an exact activation/grant foreign key, scope fields,
+attempt revision, observer/session identity, state and updated time. The latest and
+immediately previous distinct snapshots have IDs and versioned UTF-8 JSON (`version: 1`,
+`tools` entries with `generation` and `definition`).
+[MemberToolSnapshot](../../apps/Korat.Cloud/Mcp/Space/MemberToolSnapshot.cs) limits
+the compact listing to 8 MiB and each encoded snapshot to 10 MiB. Database
+constraints limit each row to two snapshots of at most 10 MiB each. Size accounting
+excludes row/index, storage engine and backup overhead. Snapshots are stored as `bytea`
+without feature-specific encryption.
+
+Treat snapshots, including descriptions, schemas and extensions, as sensitive,
+untrusted metadata. They require the same restricted operator and backup handling
+as other sensitive member data. The recorder adds no call arguments, results,
+credentials, raw response envelopes or snapshot data to audit/log records. A source
+can embed secrets in its tool metadata. There is no dedicated metadata redaction,
+owner history endpoint or evidence-specific access audit in this increment.
+
+Replacement rotates the two saved slots. Closing, expiring or revoking an activation
+removes live read authority but retains the evidence, including after session deletion.
+The foreign key restricts activation deletion while the evidence row exists. No TTL,
+per-tenant quota or supported per-activation deletion operation exists yet. The operator
+must account for retained rows and backups before enabling capture. A dedicated
+retention and deletion policy is still required.
+
+Recorder operations have a five-second cancellation budget and a three-second
+database lock timeout. Conflicts, serialization or storage failures return
+`Unavailable`; a later begin can supersede an abandoned read. An uncommitted
+operation may leave older stored evidence in place. The optional recorder adds waits
+to discovery and service access continues independently of its success. Disable the
+startup flag on all serving replicas to stop collection and keep existing evidence for recovery.
+Re-enable with compatible code and migration history, fresh observers and fresh discovery.
+The [additive migration](../../src/Korat.Persistence/Migrations/20261222033840_AddMemberToolObservations.cs)
+can be reversed in isolation. Its down migration drops the observation table and
+its evidence. Reapplying starts with an empty table. Keep authorized grants intact
+and treat schema downgrade as evidence deletion.
+
+## Test coverage
+
+- [Snapshot tests](../../tests/Korat.Auth.Tests/SpaceMcp/MemberToolSnapshotTests.cs) cover
+  full-definition comparison, Unicode, strict decoding, generations and bounds.
+- [Observation tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ToolObservations.cs)
+  exercise real member admission and PostgreSQL with scripted paginated backend
+  responses, invalidation, stale attempts, restarts of the observer and lost authority.
+  [Scope tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ToolObservationScopes.cs)
+  use two hosts, two Spaces and two app registrations, including grant replacement.
+  [Entry tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ToolObservationEntry.cs)
+  verify startup gating and the unsupported local profile outcome.
+- [Migration tests](../../tests/Korat.Persistence.Tests/MemberToolObservationMigrationTests.cs)
+  cover constraints, preserved grants and reapplication. The [product gate](../../tests/release/check_product_tests.py)
+  checks passing results for selected observation and migration scenarios.
+
+These tests use synthetic sources and independent database clients. Live client
+discovery through the complete deployed HTTP path, real process failover and
+owner-facing review and enforcement acceptance remain to be demonstrated.

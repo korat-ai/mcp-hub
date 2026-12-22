@@ -13,7 +13,11 @@ internal sealed partial class OrganizationPublications
     // The grain key selects a single committed attempt. An active grant for
     // the same consumer and service cannot substitute for that reservation.
     internal async Task<Func<bool>?> CheckMemberSessionAsync(KoratDbContext db, RelaySession session,
-        bool opening, TimeSpan reserve, CancellationToken ct)
+        bool opening, TimeSpan reserve, CancellationToken ct) =>
+        (await ResolveMemberSessionAsync(db, session, opening, reserve, ct))?.Within;
+
+    private async Task<(MemberServiceSnapshot Service, Func<bool> Within)?> ResolveMemberSessionAsync(
+        KoratDbContext db, RelaySession session, bool opening, TimeSpan reserve, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         if (!db.Database.IsNpgsql() || db.Database.CurrentTransaction is not { } tx ||
@@ -69,7 +73,7 @@ internal sealed partial class OrganizationPublications
         ct.ThrowIfCancellationRequested();
         var until = new[] { current.DirectoryUntil, binding.Path.ExpiresAt, binding.ExpiresAt }.Min();
         var valid = SessionDeadline(clock, current.CheckedAt, until, reserve);
-        return valid() ? valid : null;
+        return valid() ? (current, valid) : null;
     }
 
     // The receiver checks the same deadline on either side of commit.

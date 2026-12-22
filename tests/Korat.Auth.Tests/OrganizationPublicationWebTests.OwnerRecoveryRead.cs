@@ -183,6 +183,8 @@ public sealed partial class OrganizationPublicationWebTests
             principal.SpaceId, new(pin.ServerId), default));
         return new(policy, pin, principal.ConsumerIdentity, target, databases, close, clock)
         {
+            ReaderScopes = host.Services.GetRequiredService<IServiceScopeFactory>(),
+            WriterScopes = host.Services.GetRequiredService<IServiceScopeFactory>(),
             Authority = host.Services.GetRequiredService<IMemberSessionAuthority>(),
             ReceiverDatabases = databases,
             Reapprove = () => throw new InvalidOperationException("This fixture keeps the original approval.")

@@ -21,6 +21,22 @@ PILOT_WEB_CASES = (
     "PilotWebAnOpenConfirmationSurvivesHostReplacementWithoutReissuingPeerAccess",
     "PilotWebOwnerSeesOneCompletionAfterMissedStopAndInterruptedConfirmation",
 )
+# The full product gate must require these individual Facts even when the other
+# tests in their partial classes still pass. The publication review workflow
+# selects only a subset of the web class and retains its narrower pilot gate.
+PRODUCT_CASES = {
+    PILOT_WEB_CLASS: (
+        *PILOT_WEB_CASES,
+        "ToolObservationOnlyLatestAttemptCanPublishAcrossHosts",
+        "ToolObservationsKeepIndependentSpacesAndApplicationsAcrossGrantReplacement",
+        "ToolObservationReadsTheActualPaginatedListingAndInvalidatesIt",
+        "ToolObservationReportsApprovedLocalProfileAsUnsupportedWithoutAccessChanges",
+    ),
+    f"{PERSISTENCE_PROJECT}.MemberActivationStorageTests": (
+        "MemberToolObservationMigrationDropsOnlyReviewEvidenceAndCanBeReapplied",
+        "MemberToolObservationMigrationEnforcesEvidenceShapeScopeAndRevision",
+    ),
+}
 SUITES = {
     AUTH_PROJECT: (
         "OrganizationPublicationWebTests", "OrganizationSharingWebTests", "OrganizationSsoProofTests",
@@ -31,6 +47,7 @@ SUITES = {
         "SpaceMcp.SpaceMcpTelemetryTests", "SpaceMcp.ConsumerDeliveryLegTests",
         "SpaceMcp.SessionAdmissionCharacterizationTests", "SpaceMcp.MemberCatalogTests",
         "SpaceMcp.ToolMetadataTests", "SpaceMcp.MemberToolDefinitionTests",
+        "SpaceMcp.MemberToolSnapshotTests",
         "SpaceMcp.ConsumerSessionPageTests", "NatsUrlTests", "HttpDispatchTests", "SessionRoutingTableTests",
         "NatsRecipientIntegrationTests",
     ),
@@ -49,7 +66,11 @@ SUITES = {
 }
 
 
-def check_trx(path: Path, required: set[str]) -> None:
+def check_trx(
+    path: Path, required: set[str], *, required_cases: dict[str, tuple[str, ...]] | None = None,
+) -> None:
+    if required_cases is None:
+        required_cases = {PILOT_WEB_CLASS: PILOT_WEB_CASES}
     root = ET.parse(path).getroot()
     definitions = {}
     for test in root.findall("./{*}TestDefinitions/{*}UnitTest"):
@@ -58,22 +79,23 @@ def check_trx(path: Path, required: set[str]) -> None:
             definitions[test.attrib["id"]] = (method.attrib["className"].split(",")[0], method.get("name"))
 
     passed = Counter()
-    web_cases = Counter()
+    passed_cases = Counter()
     for result in root.findall("./{*}Results/{*}UnitTestResult"):
         name, method = definitions.get(result.attrib["testId"], (None, None))
         if name not in required or result.get("outcome") != "Passed":
             raise ValueError(f"{path.name} has an unexpected result for {name}: {result.get('outcome')}")
         passed[name] += 1
-        if name == PILOT_WEB_CLASS:
-            web_cases[method] += 1
+        if name in required_cases:
+            passed_cases[name, method] += 1
     missing = required.difference(passed)
     if missing:
         raise ValueError(f"{path.name} lacks passing results for {', '.join(sorted(missing))}")
-    if PILOT_WEB_CLASS in required:
-        for case in PILOT_WEB_CASES:
-            if web_cases[case] != 1:
-                raise ValueError(f"{path.name} expected one passing result for {case}, found {web_cases[case]}")
-        print(f"Verified pilot scenarios: {', '.join(PILOT_WEB_CASES)}")
+    for name in sorted(required.intersection(required_cases)):
+        for case in required_cases[name]:
+            count = passed_cases[name, case]
+            if count != 1:
+                raise ValueError(f"{path.name} expected one passing result for {name}.{case}, found {count}")
+        print(f"Verified scenarios in {name}: {', '.join(required_cases[name])}")
     for name, count in sorted(passed.items()):
         print(f"{name} passed {count} cases")
 
@@ -164,7 +186,7 @@ def run_suite(
                 "dotnet", "test", f"tests/{project}/{project}.csproj", "--filter", test_filter,
                 "--logger", f"trx;LogFileName={report}", "--results-directory", str(directory),
             ], check=True, env=env)
-        check_trx(directory / report, required)
+        check_trx(directory / report, required, required_cases=PRODUCT_CASES)
     finally:
         print(f"Finished {project} in {time.monotonic() - started:.1f}s", flush=True)
 

@@ -1550,6 +1550,97 @@ namespace Korat.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Korat.Persistence.MemberToolObservation", b =>
+                {
+                    b.Property<Guid>("ActivationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ActivationVersion")
+                        .HasColumnType("uuid");
+
+                    b.Property<bool>("CanCompare")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("ConsumerId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<Guid>("ExecutionBinding")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("GrantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<Guid>("ObserverId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("OrganizationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<byte[]>("Previous")
+                        .HasColumnType("bytea");
+
+                    b.Property<Guid?>("PreviousId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("Revision")
+                        .IsConcurrencyToken()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ServerId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("SessionId")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<byte[]>("Snapshot")
+                        .HasColumnType("bytea");
+
+                    b.Property<Guid?>("SnapshotId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("SourceRevision")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("SpaceId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("Stamp")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("ActivationId");
+
+                    b.HasIndex("ActivationId", "GrantId");
+
+                    b.ToTable("MemberToolObservations", null, t =>
+                        {
+                            t.HasCheckConstraint("MemberToolObservationEvidence", "(\"SnapshotId\" IS NULL) = (\"Snapshot\" IS NULL)\nAND (\"PreviousId\" IS NULL) = (\"Previous\" IS NULL)\nAND (\"SnapshotId\" IS NULL OR \"SnapshotId\" <> '00000000-0000-0000-0000-000000000000')\nAND (\"PreviousId\" IS NULL OR (\"SnapshotId\" IS NOT NULL\n    AND \"PreviousId\" <> '00000000-0000-0000-0000-000000000000'\n    AND \"PreviousId\" <> \"SnapshotId\"))\nAND (\"Snapshot\" IS NULL OR octet_length(\"Snapshot\") BETWEEN 1 AND 10485760)\nAND (\"Previous\" IS NULL OR octet_length(\"Previous\") BETWEEN 1 AND 10485760)");
+
+                            t.HasCheckConstraint("MemberToolObservationIdentity", "\"ActivationId\" <> '00000000-0000-0000-0000-000000000000'\nAND \"ActivationVersion\" <> '00000000-0000-0000-0000-000000000000'\nAND \"OrganizationId\" <> '00000000-0000-0000-0000-000000000000'\nAND \"SourceRevision\" <> '00000000-0000-0000-0000-000000000000'\nAND \"ExecutionBinding\" <> '00000000-0000-0000-0000-000000000000'\nAND \"ObserverId\" <> '00000000-0000-0000-0000-000000000000'\nAND \"Revision\" <> '00000000-0000-0000-0000-000000000000'\nAND btrim(\"GrantId\") <> '' AND btrim(\"SpaceId\") <> ''\nAND btrim(\"ServerId\") <> '' AND btrim(\"ConsumerId\") <> ''\nAND \"Stamp\" COLLATE \"C\" ~ '^[0-9A-F]{64}$'\nAND \"SessionId\" COLLATE \"C\" ~ '^[0-9a-f]{32}$'");
+
+                            t.HasCheckConstraint("MemberToolObservationState", "\"Status\" IN ('pending', 'current', 'unavailable')\nAND (NOT \"CanCompare\" OR (\"Status\" = 'pending' AND \"Snapshot\" IS NOT NULL))\nAND (\"Status\" <> 'current' OR \"Snapshot\" IS NOT NULL)\nAND isfinite(\"UpdatedAt\")");
+                        });
+                });
+
             modelBuilder.Entity("Korat.Persistence.MemberTransferAttempt", b =>
                 {
                     b.Property<Guid>("AttemptId")
@@ -2651,6 +2742,16 @@ namespace Korat.Persistence.Migrations
                     b.HasOne("Korat.Persistence.MemberBackendIntent", null)
                         .WithOne()
                         .HasForeignKey("Korat.Persistence.MemberSessionReceipt", "SessionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Korat.Persistence.MemberToolObservation", b =>
+                {
+                    b.HasOne("Korat.Persistence.MemberActivation", null)
+                        .WithMany()
+                        .HasForeignKey("ActivationId", "GrantId")
+                        .HasPrincipalKey("Id", "GrantId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });

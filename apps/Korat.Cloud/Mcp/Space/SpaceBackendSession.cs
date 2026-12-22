@@ -99,6 +99,7 @@ internal sealed class SpaceBackendSession
     public string Slug { get; }
     public string SessionId { get; }
     internal PersonalApproval? Approval { get; init; }
+    internal MemberToolWatch? ToolWatch { get; init; }
     internal Func<CancellationToken, Task<bool>>? AuthorizePersonal { get; init; }
     private volatile bool _isAlive = true;
     public bool IsAlive => _isAlive;
@@ -264,6 +265,7 @@ internal sealed class SpaceBackendSession
             }
             else if (m.IsNotification && m.Method is { } method)
             {
+                if (method == "notifications/tools/list_changed") ToolWatch?.Changed();
                 Notification?.Invoke(method, m.Params);
             }
             else if (m.Method is not null && m.Id is not null)
@@ -348,6 +350,7 @@ internal sealed class SpaceBackendSession
     public void OnClosed(string? reason)
     {
         _isAlive = false;
+        ToolWatch?.Closed();
         foreach (var kv in _pending)
         {
             if (_pending.TryRemove(kv.Key, out var tcs))
@@ -385,6 +388,29 @@ internal sealed class SpaceBackendSession
 
     internal async Task<(IReadOnlyList<ToolInfo> Tools, MemberToolDefinitions? Definitions)> ReadToolListingAsync(
         bool forMember, CancellationToken ct, TimeSpan? handshakeTimeout = null)
+    {
+        if (!forMember || ToolWatch is null)
+            return await ReadListingCoreAsync(forMember, ct, handshakeTimeout);
+
+        var attempt = await ToolWatch.BeginAsync(ct);
+        try
+        {
+            var listing = await ReadListingCoreAsync(true, ct, handshakeTimeout);
+            if (Supports("tools"))
+                await ToolWatch.CompleteAsync(attempt, listing.Definitions!, ct);
+            else
+                await ToolWatch.FailAsync(attempt);
+            return listing;
+        }
+        catch
+        {
+            await ToolWatch.FailAsync(attempt);
+            throw;
+        }
+    }
+
+    private async Task<(IReadOnlyList<ToolInfo> Tools, MemberToolDefinitions? Definitions)> ReadListingCoreAsync(
+        bool forMember, CancellationToken ct, TimeSpan? handshakeTimeout)
     {
         var timeout = handshakeTimeout ?? HandshakeTimeout;
         var arr = Supports("tools")

@@ -1,5 +1,6 @@
 """Exercise the release workflow's actual bash gates. Requires Python 3 and PyYAML."""
 from contextlib import ExitStack, redirect_stdout
+from fnmatch import fnmatchcase
 import hashlib
 import io
 import json
@@ -14,7 +15,7 @@ from unittest.mock import Mock, patch
 import yaml
 
 from check_product_tests import (
-    AUTH_PROJECT, PERSISTENCE_PROJECT, PILOT_WEB_CASES, PILOT_WEB_CLASS, SUITES, check_trx, main,
+    AUTH_PROJECT, PERSISTENCE_PROJECT, PILOT_WEB_CASES, PILOT_WEB_CLASS, PRODUCT_CASES, SUITES, check_trx, main,
 )
 
 
@@ -87,7 +88,10 @@ class ProductSuiteTests(unittest.TestCase):
             self.assertEqual(os.environ["KORAT_TEST_POSTGRES"], "caller-fixture")
             if project == AUTH_PROJECT:
                 self.auth_env = env
-                for name in ("NatsUrlTests", "HttpDispatchTests", "OrganizationPublicationWebTests"):
+                for name in (
+                    "NatsUrlTests", "HttpDispatchTests", "OrganizationPublicationWebTests",
+                    "SpaceMcp.MemberToolSnapshotTests",
+                ):
                     self.assertIn(f"FullyQualifiedName~{AUTH_PROJECT}.{name}.", command[4].split("|"))
             elif project == PERSISTENCE_PROJECT and self.use_persistence_cluster:
                 self.persistence_env = env
@@ -106,7 +110,7 @@ class ProductSuiteTests(unittest.TestCase):
             raise subprocess.CalledProcessError(1, command)
         return subprocess.CompletedProcess(command, 0)
 
-    def check(self, path, required):
+    def check(self, path, required, *, required_cases):
         self.events.append(f"check {path.stem}")
         if self.pg_root is not None:
             self.assertFalse(self.pg_root.exists())
@@ -133,6 +137,11 @@ class ProductSuiteTests(unittest.TestCase):
         self.server.send_signal.assert_called_once_with(signal.SIGINT)
         self.server.wait.assert_called_once_with(timeout=10)
         self.assertNotIn(str(self.pg_root), self.output.getvalue())
+        self.check_report.assert_any_call(
+            self.results / f"{AUTH_PROJECT}.trx",
+            {f"{AUTH_PROJECT}.{name}" for name in SUITES[AUTH_PROJECT]},
+            required_cases=PRODUCT_CASES,
+        )
         for project in SUITES:
             self.assertIn(f"Starting {project}", self.output.getvalue())
             self.assertIn(f"Finished {project} in ", self.output.getvalue())
@@ -186,7 +195,9 @@ class ProductSuiteTests(unittest.TestCase):
             "MemberActivationStorageTests", "OrganizationDirectoryTests", "SpaceMcpSentinelReaperPostgresTests",
         )}
         self.assertCountEqual(self.persistence_filter, [f"FullyQualifiedName~{name}." for name in required])
-        self.check_report.assert_called_once_with(self.results / f"{PERSISTENCE_PROJECT}.trx", required)
+        self.check_report.assert_called_once_with(
+            self.results / f"{PERSISTENCE_PROJECT}.trx", required, required_cases=PRODUCT_CASES,
+        )
         self.server.wait.assert_called_once_with(timeout=10)
 
     @unittest.skipUnless(os.name == "posix", "requires Unix PostgreSQL sockets")
@@ -234,7 +245,9 @@ class ProductSuiteTests(unittest.TestCase):
             "|".join(f"FullyQualifiedName~{name}." for name in sorted(required)),
             "--logger", f"trx;LogFileName={project}.trx", "--results-directory", str(self.results),
         ], check=True, env=None)
-        self.check_report.assert_called_once_with(self.results / f"{project}.trx", required)
+        self.check_report.assert_called_once_with(
+            self.results / f"{project}.trx", required, required_cases=PRODUCT_CASES,
+        )
 
     def test_failed_auth_stops_database_and_blocks_remaining_suites(self):
         self.fail_command = "dotnet"
@@ -426,8 +439,31 @@ esac""")
         self.assertIn("NatsRecipientIntegrationTests", SUITES[AUTH_PROJECT])
         self.assertIn("SpaceMcp.ToolMetadataTests", SUITES[AUTH_PROJECT])
         self.assertIn("SpaceMcp.MemberToolDefinitionTests", SUITES[AUTH_PROJECT])
+        self.assertIn("SpaceMcp.MemberToolSnapshotTests", SUITES[AUTH_PROJECT])
         self.assertIn("SpaceMcp.MemberCatalogTests", SUITES[AUTH_PROJECT])
         self.assertIn("ToolMetadataTests", SUITES["Korat.Cli.Tests"])
+
+    def test_observation_changes_trigger_http_consumer_checks(self):
+        workflow = yaml.safe_load(WORKFLOW.with_name("test-http-consumer.yml").read_text())
+        paths = workflow[True]["pull_request"]["paths"]
+        for changed in [
+            "apps/Korat.Cloud/Mcp/Space/MemberToolObserver.cs",
+            "apps/Korat.Cloud/Mcp/Space/MemberToolSnapshot.cs",
+            "apps/Korat.Cloud/Mcp/Space/MemberToolWatch.cs",
+            "apps/Korat.Cloud/Web/Spaces/OrganizationPublications.ToolObservations.cs",
+            "src/Korat.Persistence/MemberToolObservation.cs",
+            "src/Korat.Persistence/Migrations/20261222033840_AddMemberToolObservations.cs",
+            "src/Korat.Persistence/Migrations/20261222033840_AddMemberToolObservations.Designer.cs",
+            "tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ToolObservationEntry.cs",
+            "tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ToolObservationScopes.cs",
+            "tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ToolObservations.cs",
+            "tests/Korat.Auth.Tests/SpaceMcp/MemberToolSnapshotTests.cs",
+            "tests/Korat.Persistence.Tests/MemberToolObservationMigrationTests.cs",
+            "tests/release/check_product_tests.py",
+            "tests/release/test_publish_image.py",
+        ]:
+            with self.subTest(changed=changed):
+                self.assertTrue(any(fnmatchcase(changed, pattern) for pattern in paths))
 
     def test_linux_jobs_require_a_private_storage_cluster_and_propagate_failures(self):
         pull_request = yaml.safe_load(WORKFLOW.with_name("test-http-consumer.yml").read_text())
@@ -528,6 +564,54 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
         for keys in [("close", "other"), ("open", "other"), ("open", "open", "close", "other")]:
             with self.subTest(keys=keys), self.assertRaisesRegex(ValueError, "expected one passing result"):
                 verify(*keys)
+
+    def test_full_product_gate_requires_observation_scenarios_in_their_own_classes(self):
+        report = self.root / "observations.trx"
+        web = f"{AUTH_PROJECT}.OrganizationPublicationWebTests"
+        snapshot = f"{AUTH_PROJECT}.SpaceMcp.MemberToolSnapshotTests"
+        storage = f"{PERSISTENCE_PROJECT}.MemberActivationStorageTests"
+        required = {web, snapshot, storage}
+        critical = [
+            (web, "PilotWebAnOpenConfirmationSurvivesHostReplacementWithoutReissuingPeerAccess"),
+            (web, "PilotWebOwnerSeesOneCompletionAfterMissedStopAndInterruptedConfirmation"),
+            (web, "ToolObservationOnlyLatestAttemptCanPublishAcrossHosts"),
+            (web, "ToolObservationsKeepIndependentSpacesAndApplicationsAcrossGrantReplacement"),
+            (web, "ToolObservationReadsTheActualPaginatedListingAndInvalidatesIt"),
+            (web, "ToolObservationReportsApprovedLocalProfileAsUnsupportedWithoutAccessChanges"),
+            (storage, "MemberToolObservationMigrationDropsOnlyReviewEvidenceAndCanBeReapplied"),
+            (storage, "MemberToolObservationMigrationEnforcesEvidenceShapeScopeAndRevision"),
+        ]
+        ordinary = [(name, "OtherPassingTest", "Passed") for name in sorted(required)]
+        cases = [(name, method, "Passed") for name, method in critical]
+
+        def verify(rows):
+            definitions = "".join(
+                f'<UnitTest id="{i}"><TestMethod className="{name}" name="{method}" /></UnitTest>'
+                for i, (name, method, _) in enumerate(rows)
+            )
+            results = "".join(
+                f'<UnitTestResult testId="{i}" outcome="{outcome}" />'
+                for i, (_, _, outcome) in enumerate(rows)
+            )
+            report.write_text(f'<TestRun><TestDefinitions>{definitions}</TestDefinitions>'
+                              f'<Results>{results}</Results></TestRun>')
+            check_trx(report, required, required_cases=PRODUCT_CASES)
+
+        verify(ordinary + cases)
+        with self.assertRaisesRegex(ValueError, "lacks passing results"):
+            verify([row for row in ordinary + cases if row[0] != snapshot])
+        for index, (name, method, _) in enumerate(cases):
+            remaining = ordinary + cases[:index] + cases[index + 1:]
+            wrong_class = storage if name == web else web
+            for rows in [
+                remaining,
+                remaining + [(wrong_class, method, "Passed")],
+                ordinary + cases + [cases[index]],
+            ]:
+                with self.subTest(method=method, rows=rows), self.assertRaisesRegex(ValueError, method):
+                    verify(rows)
+            with self.subTest(method=method, outcome="NotExecuted"), self.assertRaisesRegex(ValueError, "NotExecuted"):
+                verify(remaining + [(name, method, "NotExecuted")])
 
     def test_transfer(self):
         self.assert_passes(self.step("publish", "Validate transfer"))
