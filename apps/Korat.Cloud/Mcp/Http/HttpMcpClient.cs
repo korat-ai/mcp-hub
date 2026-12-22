@@ -24,14 +24,19 @@ public sealed class HttpMcpClient(HttpClient httpClient, string remoteUrl,
     private bool _disposed;
     private int _getStarted;
     private readonly Func<CancellationToken, Task<Func<bool>?>>? _checkDispatch;
+    private readonly Func<HttpMcpMessage, HttpMethod, CancellationToken, Task>? _notify =
+        onNotification is null ? null : (message, _, ct) => onNotification(message, ct);
     public bool SupportsNotifications { get; private set; }
     internal bool SupportsToolChanges { get; private set; }
 
     internal HttpMcpClient(HttpClient httpClient, string remoteUrl,
-        Func<HttpMcpMessage, CancellationToken, Task>? onNotification,
+        Func<HttpMcpMessage, HttpMethod, CancellationToken, Task>? notify,
         Func<CancellationToken, Task<Func<bool>?>> checkDispatch)
-        : this(httpClient, remoteUrl, onNotification)
-        => _checkDispatch = checkDispatch;
+        : this(httpClient, remoteUrl)
+    {
+        _notify = notify;
+        _checkDispatch = checkDispatch;
+    }
 
     public async Task<HttpMcpMessage> InitializeAsync(HttpMcpMessage request,
         Action<HttpRequestMessage>? injectAuth, long maxResponseBytes, CancellationToken ct)
@@ -106,7 +111,7 @@ public sealed class HttpMcpClient(HttpClient httpClient, string remoteUrl,
                 throw new HttpMcpUpstreamException("Remote MCP server did not return an SSE stream.");
             var stream = await response.Content.ReadAsStreamAsync(linked.Token);
             if (onConnected is not null) await onConnected(linked.Token);
-            await ReadSseAsync(stream, null,
+            await ReadSseAsync(stream, HttpMethod.Get, null,
                 maxMessageBytes, maxStreamBytes, linked.Token);
             return true;
         }
@@ -125,7 +130,7 @@ public sealed class HttpMcpClient(HttpClient httpClient, string remoteUrl,
         if (message.Method == "initialize" && response.Headers.TryGetValues("Mcp-Session-Id", out var ids))
             _mcpSessionId = ids.FirstOrDefault();
         if (response.Content.Headers.ContentType?.MediaType == "text/event-stream")
-            return await ReadSseAsync(await response.Content.ReadAsStreamAsync(ct), message.Id,
+            return await ReadSseAsync(await response.Content.ReadAsStreamAsync(ct), HttpMethod.Post, message.Id,
                 maxResponseBytes, maxResponseBytes, ct)
                 ?? throw new HttpMcpUpstreamException("Upstream SSE stream ended without a matching response.");
 
@@ -220,7 +225,7 @@ public sealed class HttpMcpClient(HttpClient httpClient, string remoteUrl,
         }
     }
 
-    private async Task<HttpMcpMessage?> ReadSseAsync(Stream stream, JsonNode? requestId,
+    private async Task<HttpMcpMessage?> ReadSseAsync(Stream stream, HttpMethod source, JsonNode? requestId,
         long maxMessageBytes, long maxStreamBytes, CancellationToken ct)
     {
         await using (stream)
@@ -244,14 +249,14 @@ public sealed class HttpMcpClient(HttpClient httpClient, string remoteUrl,
                         && JsonNode.DeepEquals(parsed.Id, requestId))
                         return parsed;
                     var notification = SupportedNotification(parsed);
-                    if (notification is not null && onNotification is not null)
+                    if (notification is not null && _notify is not null)
                     {
                         ct.ThrowIfCancellationRequested();
                         // JsonNode's serializer can expand non-ASCII characters into escapes.
                         // The forwarded message must obey the cap as well as its SSE wire form.
                         if (notification.ToUtf8Bytes().LongLength + 1 > maxMessageBytes)
                             throw new HttpMcpUpstreamException("Upstream notification exceeded the per-message size limit.");
-                        await onNotification(notification, ct);
+                        await _notify(notification, source, ct);
                     }
                     continue;
                 }

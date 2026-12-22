@@ -92,8 +92,12 @@ service-wide listing. A failed retry supplies no current evidence. It never repe
 a tool call. A later stream transition after completion requires a new discovery.
 Reading the client's cached catalog alone cannot confirm a fresh version.
 A known disconnected stream supplies no current result. If delivery of a tool change fails inside the
-Hub, the worker checks the notifying session and its stream and invalidates the
-grant's observation even though the backend never received the notification.
+Hub, the worker checks the active session, connection, receipt and exact grant.
+The HTTP client distinguishes a notification in a POST response from one on
+the standalone GET. A recorded GET must still match its stream marker. A POST
+can report a change even during a reconnect. A live GET whose registration
+failed can report one even without a durable stream ID. Either event retires
+older evidence for that grant, including another session's pending read.
 An unavailable observation table triggers a separate interruption ticket.
 A blocked invalidation, first GET registration
 or close records a gap independently of both tables. A gap for the current
@@ -178,7 +182,8 @@ and treat schema downgrade as evidence deletion.
   use two sessions of one grant, a delayed reply, independent locks on history
   and ticket storage, and a fresh successful discovery after each interruption.
   Two simultaneous notification workers exercise a fresh change on the other
-  session, including failed delivery, repeated signals and a late close.
+  session, including failed delivery, repeated signals, a late close, a POST
+  during reconnection and an active GET without a recorded marker.
   [Stream test](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ToolObservationStream.cs)
   joins the backend to an HTTP worker with a synthetic HTTP handler. It checks
   immediate discovery, a first GET during discovery, a failed refresh, normal

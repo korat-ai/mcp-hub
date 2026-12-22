@@ -215,6 +215,7 @@ public sealed partial class OrganizationPublicationWebTests
         : HttpMessageHandler, IOutboundHttpClientFactory
     {
         public ConcurrentQueue<string> Sent { get; } = new();
+        public bool ChangeOnCall { get; set; }
         private int _createdClients;
         public HttpClient CreateClient(string purposeLabel) => clientDisposed is null
             ? new HttpClient(this, disposeHandler: false)
@@ -259,6 +260,13 @@ public sealed partial class OrganizationPublicationWebTests
                 "tools/call" when SyntheticRunbooks.Matches(body["params"]) => RunbookResult,
                 _ => throw new NotSupportedException(method)
             };
+
+            if (ChangeOnCall && method == "tools/call")
+            {
+                var sse = "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n\n" +
+                    "data: " + $$"""{"jsonrpc":"2.0","id":{{id}},"result":{{result}}}""" + "\n\n";
+                return new(HttpStatusCode.OK) { Content = new StringContent(sse, Encoding.UTF8, "text/event-stream") };
+            }
             var response = new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent($$"""{"jsonrpc":"2.0","id":{{id}},"result":{{result}}}""")

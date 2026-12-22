@@ -4,6 +4,8 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Korat.Cloud.Mcp.Space;
 
+internal enum ToolChangeOrigin { RecordedGet, UnrecordedGet, PostResponse }
+
 // An HTTP worker and its Space backend can be on different hosts. A replacement
 // GET has no replay cursor, even when both endpoints keep the same session ID.
 public sealed class MemberToolStreams(IDbContextFactory<KoratDbContext> databases)
@@ -11,8 +13,12 @@ public sealed class MemberToolStreams(IDbContextFactory<KoratDbContext> database
     // The HTTP worker knows about a failed delivery even though the receiving
     // backend did not get the change. An event from the current stream can
     // invalidate another session of the same grant. Retired streams cannot.
-    internal async Task LostChangeAsync(SessionId session, ConnectionId connection, Guid? stream)
+    internal async Task LostChangeAsync(SessionId session, ConnectionId connection, Guid? stream,
+        ToolChangeOrigin origin = ToolChangeOrigin.RecordedGet)
     {
+        // Only an event from a recorded GET must match its durable marker.
+        // A POST can deliver a change even while the GET is disconnected.
+        var independent = origin is ToolChangeOrigin.PostResponse or ToolChangeOrigin.UnrecordedGet;
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(2));
         try
         {
@@ -26,7 +32,7 @@ public sealed class MemberToolStreams(IDbContextFactory<KoratDbContext> database
                 LEFT JOIN "MemberToolStreams" m ON m."SessionId" = s."Id"
                 WHERE s."Id" = {session.Value} AND s."AgentConnectionId" = {connection.Value}
                     AND s."Status" = 'Active' AND NOT r."Sealed" AND s."PublisherNodeId" = ''
-                    AND m."Connected" IS NOT FALSE AND m."StreamId" IS NOT DISTINCT FROM {stream}::uuid
+                    AND ({independent} OR (m."Connected" IS NOT FALSE AND m."StreamId" IS NOT DISTINCT FROM {stream}::uuid))
                     AND o."ActivationId" = g."MemberActivationId" AND o."GrantId" = s."GrantId"
                 """, limit.Token);
         }
@@ -35,11 +41,11 @@ public sealed class MemberToolStreams(IDbContextFactory<KoratDbContext> database
             // The stream gap prevents local continuity. Independently prevent
             // sibling sessions from confirming an older result after recovery.
             await Task.WhenAll(RecordGapAsync(session, connection, stream ?? Guid.Empty),
-                InterruptGrantAsync(session, connection, stream));
+                InterruptGrantAsync(session, connection, stream, independent));
         }
     }
 
-    private async Task InterruptGrantAsync(SessionId session, ConnectionId connection, Guid? stream)
+    private async Task InterruptGrantAsync(SessionId session, ConnectionId connection, Guid? stream, bool independent)
     {
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(2));
         try
@@ -53,7 +59,7 @@ public sealed class MemberToolStreams(IDbContextFactory<KoratDbContext> database
                 LEFT JOIN "MemberToolStreams" m ON m."SessionId" = s."Id"
                 WHERE s."Id" = {session.Value} AND s."AgentConnectionId" = {connection.Value}
                     AND s."Status" = 'Active' AND NOT r."Sealed" AND s."PublisherNodeId" = ''
-                    AND m."Connected" IS NOT FALSE AND m."StreamId" IS NOT DISTINCT FROM {stream}::uuid
+                    AND ({independent} OR (m."Connected" IS NOT FALSE AND m."StreamId" IS NOT DISTINCT FROM {stream}::uuid))
                     AND g."MemberActivationId" IS NOT NULL
                 ON CONFLICT ("ActivationId") DO UPDATE SET "Revision" = EXCLUDED."Revision"
                 """, limit.Token);
@@ -61,7 +67,7 @@ public sealed class MemberToolStreams(IDbContextFactory<KoratDbContext> database
         catch (Exception) { /* No independent confirmation when both writes are unavailable. */ }
     }
 
-    internal async Task OpenAsync(SessionId session, ConnectionId connection, Guid stream, CancellationToken ct)
+    internal async Task<bool> OpenAsync(SessionId session, ConnectionId connection, Guid stream, CancellationToken ct)
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
         limit.CancelAfter(TimeSpan.FromSeconds(2));
@@ -77,14 +83,14 @@ public sealed class MemberToolStreams(IDbContextFactory<KoratDbContext> database
                 ON CONFLICT ("SessionId") DO UPDATE
                 SET "StreamId" = EXCLUDED."StreamId", "Connected" = TRUE
                 """, limit.Token);
-            if (opened != 1) return;
+            if (opened != 1) return false;
         }
         catch (Exception)
         {
             // The first GET was not recorded. A previous POST-only result
             // must not remain current, even if there is no observation yet.
             await RecordGapAsync(session, connection, Guid.Empty);
-            return;
+            return false;
         }
 
         // Reclaim superseded gaps only after the new marker commits.
@@ -99,6 +105,7 @@ public sealed class MemberToolStreams(IDbContextFactory<KoratDbContext> database
                 """, limit.Token);
         }
         catch (Exception) { /* Old IDs do not match the new marker. */ }
+        return true;
     }
 
     internal async Task CloseAsync(SessionId session, ConnectionId connection, Guid stream)

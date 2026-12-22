@@ -248,7 +248,7 @@ public sealed partial class HttpMcpProxyGrain(
         ConsumerUpstream? consumer = null;
         consumer = new ConsumerUpstream(
             new HttpMcpClient(httpClientFactory.CreateClient("mcp-http-cloud"), server?.RemoteUrl ?? string.Empty,
-                async (notification, ct) =>
+                async (notification, source, ct) =>
                 {
                     ct.ThrowIfCancellationRequested();
                     var watch = toolStreams is not null && consumer!.Employee &&
@@ -263,7 +263,15 @@ public sealed partial class HttpMcpProxyGrain(
                     finally
                     {
                         if (watch && !delivered)
-                            await toolStreams!.LostChangeAsync(consumerSessionId, consumerConnectionId, stream?.Id);
+                        {
+                            // A POST response is independent of the standalone GET.
+                            // The GET reader awaits this callback before it can close.
+                            var origin = source == HttpMethod.Post ? ToolChangeOrigin.PostResponse
+                                : stream is { Recorded: false } ? ToolChangeOrigin.UnrecordedGet
+                                : ToolChangeOrigin.RecordedGet;
+                            await toolStreams!.LostChangeAsync(consumerSessionId, consumerConnectionId,
+                                stream?.Id, origin);
+                        }
                     }
                 },
                 ct => CheckRequestAsync(consumer!, ct)),
@@ -396,11 +404,11 @@ public sealed partial class HttpMcpProxyGrain(
                     if (attempt > 0)
                         await Task.Delay(TimeSpan.FromSeconds(attempt), ct);
                     var observedToken = _oauthToken;
-                    Task ConnectedAsync(CancellationToken token)
+                    async Task ConnectedAsync(CancellationToken token)
                     {
                         var stream = new ToolStreamMarker(Guid.NewGuid());
                         consumer.ToolStream = stream;
-                        return toolStreams!.OpenAsync(consumer.SessionId, consumer.ConnectionId, stream.Id, token);
+                        stream.Recorded = await toolStreams!.OpenAsync(consumer.SessionId, consumer.ConnectionId, stream.Id, token);
                     }
                     try
                     {
@@ -1043,7 +1051,10 @@ public sealed partial class HttpMcpProxyGrain(
     /// via a Channel + exactly one worker task (replaces the SemaphoreSlim gate). Finding 16, M3:
     /// BytesPushed is the grain-owned, placement-independent cumulative response-byte counter.
     /// </summary>
-    private sealed record ToolStreamMarker(Guid Id);
+    private sealed record ToolStreamMarker(Guid Id)
+    {
+        public bool Recorded { get; set; }
+    }
 
     private sealed class ConsumerUpstream(HttpMcpClient client, ConnectionId connectionId, SessionId sessionId,
         Func<bool, CancellationToken, Task<HttpDispatchPermission?>> readPermission)

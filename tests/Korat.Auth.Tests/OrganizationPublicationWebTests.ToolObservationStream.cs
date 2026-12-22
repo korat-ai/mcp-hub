@@ -513,6 +513,119 @@ public sealed partial class OrganizationPublicationWebTests
             await scenario.RunAsync(run, local);
         });
 
+    [Fact]
+    public Task ToolObservationLostPostChangeRetiresCurrentRead() =>
+        CheckLostPostChangeAsync(reconnecting: false, pending: false);
+
+    [Fact]
+    public Task ToolObservationLostPostChangeRetiresPendingRead() =>
+        CheckLostPostChangeAsync(reconnecting: false, pending: true);
+
+    [Fact]
+    public Task ToolObservationLostPostChangeDuringReconnectRetiresCurrentRead() =>
+        CheckLostPostChangeAsync(reconnecting: true, pending: false);
+
+    [Fact]
+    public Task ToolObservationLostPostChangeDuringReconnectRetiresPendingRead() =>
+        CheckLostPostChangeAsync(reconnecting: true, pending: true);
+
+    private static Task CheckLostPostChangeAsync(bool reconnecting, bool pending) =>
+        WithApprovedOpeningAsync(async opening =>
+        {
+            var first = await OpenHttpDispatchSessionAsync(opening);
+            var second = await OpenHttpDispatchSessionAsync(opening);
+            Assert.NotEqual(first.Id, second.Id);
+            Assert.Equal(first.GrantId, second.GrantId);
+            using var a = new ToolObservationScenario(opening, first, holdGets: false);
+            using var b = new ToolObservationScenario(opening, second, holdGets: true);
+            await a.RunAsync(async current =>
+            {
+                await current.WaitForReadAsync(current.First);
+                await b.RunAsync(async peer =>
+                {
+                    Assert.True((await peer.WaitForGetRequestAsync()).TrySetResult());
+                    await peer.WaitForReadAsync(peer.First);
+                    await peer.DiscoverAsync();
+                    var baseline = await current.DiscoverAsync();
+                    if (reconnecting)
+                    {
+                        Assert.True(peer.First.End());
+                        await peer.WaitForGetRequestAsync();
+                        Assert.False((await peer.ReadStreamAsync()).Connected);
+                    }
+                    AssertSameObservation(baseline, await current.ReadCurrentObservationAsync());
+                    if (pending)
+                    {
+                        current.BeforeListingResponse = async _ =>
+                        {
+                            Assert.Equal("pending", (await current.ReadObservationRowAsync()).Status);
+                            await peer.DropFreshPostChangeAsync();
+                        };
+                        await current.ReadServiceListingAsync();
+                    }
+                    else
+                    {
+                        await peer.DropFreshPostChangeAsync();
+                    }
+                    await peer.AssertActiveSessionAsync();
+                    await current.AssertActiveSessionAsync();
+                    await current.AssertUnavailableAsync();
+                    current.AssertTransport(gets: 1, listings: pending ? 2 : 1);
+                    AssertNewObservation(baseline, await current.DiscoverAsync());
+                }, local: false);
+            }, local: false);
+        });
+
+    [Fact]
+    public Task ToolObservationChangeOnUnrecordedStreamRetiresOtherSession() =>
+        CheckChangeWithMissingMarkerAsync(lost: false);
+
+    [Fact]
+    public Task ToolObservationLostChangeOnUnrecordedStreamRetiresOtherSession() =>
+        CheckChangeWithMissingMarkerAsync(lost: true);
+
+    private static Task CheckChangeWithMissingMarkerAsync(bool lost) =>
+        WithApprovedOpeningAsync(async opening =>
+        {
+            var first = await OpenHttpDispatchSessionAsync(opening);
+            var second = await OpenHttpDispatchSessionAsync(opening);
+            Assert.NotEqual(first.Id, second.Id);
+            Assert.Equal(first.GrantId, second.GrantId);
+            using var a = new ToolObservationScenario(opening, first, holdGets: false);
+            using var b = new ToolObservationScenario(opening, second, holdGets: true);
+            await a.RunAsync(async current =>
+            {
+                await current.WaitForReadAsync(current.First);
+                await b.RunAsync(async peer =>
+                {
+                    var firstGet = await peer.WaitForGetRequestAsync();
+                    await peer.DiscoverAsync();
+                    await using var db = await opening.Databases.CreateDbContextAsync();
+                    await using (var tx = await db.Database.BeginTransactionAsync())
+                    {
+                        await db.Database.ExecuteSqlRawAsync("LOCK TABLE \"MemberToolStreams\" IN SHARE MODE");
+                        Assert.True(firstGet.TrySetResult());
+                        await peer.WaitForReadAsync(peer.First);
+                        await tx.RollbackAsync();
+                    }
+                    Assert.True(await db.Set<MemberToolStreamGap>().AnyAsync(g => g.SessionId == second.Id.Value));
+                    await peer.AssertUnavailableAsync();
+                    var initial = await current.DiscoverAsync();
+                    if (lost)
+                        await peer.DropNotificationAsync(peer.First);
+                    else
+                        await peer.NotifyAsync(peer.First);
+                    await peer.WaitForObserverAsync();
+                    await peer.AssertActiveSessionAsync();
+                    await current.AssertActiveSessionAsync();
+                    await current.AssertUnavailableAsync();
+                    AssertNewObservation(initial, await current.DiscoverAsync());
+                    current.AssertTransport(gets: 1, listings: 2);
+                    peer.AssertTransport(gets: 1, listings: 1);
+                }, local: false);
+            }, local: false);
+        });
+
     private sealed class ToolObservationScenario : IDisposable
     {
         private readonly ApprovedOpening _opening;
@@ -705,6 +818,16 @@ public sealed partial class OrganizationPublicationWebTests
             var (row, receipt) = await ReadAdmissionReceiverAsync(_opening, _session.Id);
             Assert.Equal(SessionStatus.Active, Assert.IsType<SessionRecord>(row).Status);
             Assert.False(Assert.IsType<MemberSessionReceipt>(receipt).Sealed);
+        }
+
+        public async Task DropFreshPostChangeAsync()
+        {
+            _transport.ChangeOnCall = true;
+            Assert.Equal(0, Interlocked.Exchange(ref _dropListChanged, 1));
+            await ReadRunbookAsync();
+            Assert.Equal(0, Volatile.Read(ref _dropListChanged));
+            Assert.Single(_transport.Sent, item => item == "tools/call");
+            _probe.AssertEmpty();
         }
 
         public async Task ReadRunbookAsync()
