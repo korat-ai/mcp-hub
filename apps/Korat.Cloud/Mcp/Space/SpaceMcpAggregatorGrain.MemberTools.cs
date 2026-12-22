@@ -44,8 +44,8 @@ public sealed partial class SpaceMcpAggregatorGrain
     {
         if (read is null)
         {
-            if (Member is not null) return false;
-            _catalog.SetGranted(backend.ServerId, backend.Slug, displayName, listing.Tools);
+            if (Member is not null || backend.Approval is null) return false;
+            _catalog.SetGranted(backend.ServerId, backend.Slug, displayName, listing.Tools, backend.Approval);
             return true;
         }
         if (!ReferenceEquals(_memberToolRead, read) || _memberInvalidated || _tornDown

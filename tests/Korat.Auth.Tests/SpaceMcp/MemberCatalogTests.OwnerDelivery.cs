@@ -49,7 +49,8 @@ public sealed partial class MemberCatalogTests
             Assert.Null(principal.Member);
             Assert.Equal(connection, principal.AgentConnectionId);
             routing.OpenSession(session, principal.RequestingNodeId, publisher, target.Server.Id, SpaceId, connection);
-            return Task.FromResult<AdmissionResult>(new AdmissionResult.Opened(session, new("gateway"), false));
+            return Task.FromResult<AdmissionResult>(new AdmissionResult.Opened(session, new("gateway"), false)
+            { AdmittedGrantId = target.Grant.Id });
         });
         var owner = OpeningFixture(null, OpeningHandle, routing, _ => Task.CompletedTask, admission,
             cluster: cluster, repository: repository);

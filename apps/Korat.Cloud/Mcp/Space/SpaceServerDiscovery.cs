@@ -10,7 +10,27 @@ namespace Korat.Cloud.Mcp.Space;
 /// with whether <paramref name="Granted"/> — the consumer identity presented to
 /// <see cref="DiscoverAsync"/> currently holds an active grant for it.
 /// </summary>
-public sealed record BackendServer(McpServerId Id, string DisplayName, bool IsAsserted, bool Granted);
+public sealed record BackendServer(McpServerId Id, string DisplayName, bool IsAsserted, bool Granted)
+{
+    internal PersonalApproval? Approval { get; init; }
+}
+
+// An activation already pins the Space and consumer. Check both against each fresh read
+// and keep only immutable approval values, never the mutable grant or server records.
+internal sealed record PersonalApproval(GrantId Id, string DefinitionDigest)
+{
+    internal static PersonalApproval? Resolve(McpServer server, SpaceId space, ConsumerId consumer,
+        McpServerId id, Grant? grant)
+    {
+        if (server.Id != id || server.SpaceId != space || server.Status != McpServerStatus.Published
+            || grant is not { Status: GrantStatus.Active, RevokedAt: null, RevokedByUserId: null }
+            || string.IsNullOrWhiteSpace(grant.Id.Value) || grant.SpaceId != space
+            || grant.ConsumerId != consumer || grant.McpServerId != id
+            || !string.Equals(grant.ApprovedDefinitionDigest, McpServerDefinition.Digest(server), StringComparison.Ordinal))
+            return null;
+        return new(grant.Id, grant.ApprovedDefinitionDigest);
+    }
+}
 
 /// <summary>
 /// Server-side analog of <c>apps/Korat.Cli/Mcp/Aggregation/SpaceDiscovery.cs</c> — same intent
@@ -40,10 +60,12 @@ public static class SpaceServerDiscovery
             // Mirrors SpaceDiscovery.cs's own filter: only Published servers are ever surfaced
             // to a consumer (Disabled/NeedsReauth servers are invisible to the catalog, same as
             // the CLI aggregator and the console's own server list).
-            if (s.Status != McpServerStatus.Published) continue;
+            if (s.SpaceId != spaceId || s.Status != McpServerStatus.Published) continue;
 
             var grant = await repository.GetActiveGrantAsync(spaceId, consumerIdentity, s.Id, ct);
-            result.Add(new BackendServer(s.Id, s.DisplayName, s.IsAsserted, Granted: grant is not null));
+            var approval = PersonalApproval.Resolve(s, spaceId, consumerIdentity, s.Id, grant);
+            result.Add(new BackendServer(s.Id, s.DisplayName, s.IsAsserted, Granted: approval is not null)
+                { Approval = approval });
         }
         return result;
     }

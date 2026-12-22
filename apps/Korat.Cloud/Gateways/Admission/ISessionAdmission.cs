@@ -58,6 +58,8 @@ public sealed record ConsumerPrincipal(
 {
     internal MemberServicePin? Member { get; init; }
     internal string? MemberHandle { get; init; }
+    // Server-side personal approval selected before admission or idle reconnect.
+    internal GrantId? ExpectedGrantId { get; init; }
 }
 
 /// <summary>
@@ -71,7 +73,11 @@ public abstract record AdmissionResult
 
     /// <summary>A relay session was opened. <paramref name="PeerSupportsE2e"/> is advisory only —
     /// callers must still validate the handshake outcome rather than trusting this flag blindly.</summary>
-    public sealed record Opened(SessionId SessionId, GatewayId HomeGatewayId, bool PeerSupportsE2e) : AdmissionResult;
+    public sealed record Opened(SessionId SessionId, GatewayId HomeGatewayId, bool PeerSupportsE2e) : AdmissionResult
+    {
+        // Exact grant passed to the session grain, for in-process continuity checks.
+        internal GrantId? AdmittedGrantId { get; init; }
+    }
 
     /// <summary>No active grant exists — an AccessRequest was created and is awaiting owner approval.</summary>
     public sealed record Pending(AccessRequestId AccessRequestId) : AdmissionResult;

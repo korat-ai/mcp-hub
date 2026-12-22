@@ -23,7 +23,7 @@ namespace Korat.Cloud.Gateways.Admission;
 ///      <see cref="AggregatorSentinelNodeId"/> instead of its own NodeId, never stamps the
 ///      hosted-agent attribution link, and never queries/trusts publisher E2E capability
 ///      (forced <c>PeerSupportsE2e=false</c> — SF-8, the cloud is always the plaintext terminus).
-/// Employee service admission also requires a fresh policy decision for its pinned approval.
+/// Employee and personal service admission require fresh decisions for their pinned approvals.
 /// </summary>
 public sealed class SessionAdmission(
     IClusterClient clusterClient,
@@ -49,7 +49,7 @@ public sealed class SessionAdmission(
     /// </summary>
     public static readonly NodeId AggregatorSentinelNodeId = new(Korat.Domain.WellKnownNodeIds.AggregatorSentinelNodeId);
     private static readonly TimeSpan ServerMintedWakeWait = TimeSpan.FromSeconds(30);
-    private static readonly AdmissionResult.Denied MemberDenied = new(KoratError.Message(KoratErrorCode.AccessDenied));
+    private static readonly AdmissionResult.Denied AccessDenied = new(KoratError.Message(KoratErrorCode.AccessDenied));
 
     // G2: stable gateway id for this silo instance derived from configuration or machine name.
     // Mirrors NodeGatewayService.StableGatewayId exactly (same config key, same fallback) so
@@ -64,12 +64,12 @@ public sealed class SessionAdmission(
         if (member is null ? memberHandle is not null
             : memberPolicy is null || string.IsNullOrWhiteSpace(memberHandle)
                 || !MatchesMemberIdentity(member, memberHandle, principal, serverId))
-            return MemberDenied;
+            return AccessDenied;
 
         var server = await repository.GetMcpServerAsync(serverId, cancellationToken);
         if (server is null)
         {
-            return member is null ? new AdmissionResult.Denied(KoratError.Message(KoratErrorCode.NotFound)) : MemberDenied;
+            return member is null ? new AdmissionResult.Denied(KoratError.Message(KoratErrorCode.NotFound)) : AccessDenied;
         }
 
         // F45: cross-space isolation. server is loaded by GUID only (no space scoping), so a
@@ -82,7 +82,7 @@ public sealed class SessionAdmission(
         // is created in the foreign space. There is no legitimate cross-space session flow.
         if (principal.ConsumerSpaceId != server.SpaceId)
         {
-            return member is null ? new AdmissionResult.Denied(KoratError.Message(KoratErrorCode.NotFound)) : MemberDenied;
+            return member is null ? new AdmissionResult.Denied(KoratError.Message(KoratErrorCode.NotFound)) : AccessDenied;
         }
 
         // Server state is checked only after the cross-space guard above. A caller from another
@@ -90,7 +90,7 @@ public sealed class SessionAdmission(
         // servers; otherwise the server id becomes a state-probing side channel.
         if (server.Status == McpServerStatus.Disabled)
         {
-            return member is null ? new AdmissionResult.Denied(KoratError.Message(KoratErrorCode.ServerDisabled)) : MemberDenied;
+            return member is null ? new AdmissionResult.Denied(KoratError.Message(KoratErrorCode.ServerDisabled)) : AccessDenied;
         }
 
         // Increment 2 (HTTP MCP OAuth): a server awaiting owner re-authorization must not open
@@ -99,7 +99,7 @@ public sealed class SessionAdmission(
         // consenting (mirrors the 021 availability philosophy: admission ≠ catalog visibility).
         if (server.Status == McpServerStatus.NeedsReauth)
         {
-            return member is null ? new AdmissionResult.Denied(KoratError.Message(KoratErrorCode.ServerNeedsReauth)) : MemberDenied;
+            return member is null ? new AdmissionResult.Denied(KoratError.Message(KoratErrorCode.ServerNeedsReauth)) : AccessDenied;
         }
 
         // G9: use the targeted repository query instead of listing all grants and scanning.
@@ -132,17 +132,42 @@ public sealed class SessionAdmission(
 
         // Capture the execution identity before any waits. A new definition, publisher, or
         // transport cannot inherit the existing admission, even if the server ID stays the same.
-        MemberExecution? memberExecution = null;
+        ServerExecution? memberExecution = null;
         Grant? memberGrant = null;
         if (member is not null)
         {
             if (server.Id != serverId || !server.IsAsserted || server.Status != McpServerStatus.Published)
-                return MemberDenied;
+                return AccessDenied;
 
-            memberExecution = MemberExecution.From(server);
+            memberExecution = ServerExecution.From(server);
             memberGrant = await ResolveMemberGrantAsync(principal, serverId, memberExecution, cancellationToken);
             if (memberGrant is null)
-                return MemberDenied;
+                return AccessDenied;
+        }
+
+        var isPersonal = member is null && principal.BindPolicy == ConsumerBindPolicy.ServerMinted;
+        var personalExecution = isPersonal ? ServerExecution.From(server) : null;
+        Grant? personalGrant = null;
+        PersonalApproval? personalApproval = null;
+        if (personalExecution is not null)
+        {
+            if (server.Id != serverId)
+                return AccessDenied;
+
+            personalGrant = await repository.GetActiveGrantAsync(server.SpaceId, agentClientId, serverId, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            personalApproval = PersonalApproval.Resolve(server, principal.ConsumerSpaceId, agentClientId, serverId, personalGrant);
+            if (principal.ExpectedGrantId is { } expected && personalApproval?.Id != expected)
+                return AccessDenied;
+
+            // A stale definition without a selected approval may still request access.
+            // Refuse a current-definition record that fails the other approval checks.
+            if (personalGrant is not null && personalApproval is null
+                && string.Equals(personalGrant.ApprovedDefinitionDigest, personalExecution.DefinitionDigest, StringComparison.Ordinal))
+                return AccessDenied;
+
+            if (personalApproval is not null && ServerExecution.From(server) != personalExecution)
+                return AccessDenied;
         }
 
         // 023 / ARCH-CRITICAL-2: the agent-client this request acts for must be bound to the node
@@ -163,8 +188,9 @@ public sealed class SessionAdmission(
         //   - bound & matches the target node → proceed (happy path)
         //   - bound & different node           → AccessDenied (spoof/hijack blocked)
         //   - unbound (never seen)             → bind it to the target node now (durable), then proceed
-        // Bind runs BEFORE the grant check so a first, still-ungranted RequestSession also binds
+        // NodeTofu binds BEFORE the grant check so a first, still-ungranted RequestSession also binds
         // (it then returns Pending below) — closing the TOFU window on the very first session.
+        // Personal ServerMinted admissions check the selected approval before binding as well.
         //
         // Space-MCP (ServerMinted fork): the "target node" is AggregatorSentinelNodeId instead of
         // principal.RequestingNodeId — same GetAsync-then-Register shape, never a blind overwrite
@@ -186,15 +212,19 @@ public sealed class SessionAdmission(
                     agentClientId.Value, agentClientState.NodeId.Value, boundTargetNodeId.Value);
                 return new AdmissionResult.Denied("agent_client_node_mismatch");
             }
-            if (memberExecution is not null && hasRegisteredNodeId && agentClientState.SpaceId != principal.ConsumerSpaceId)
-                return MemberDenied;
+            if ((memberExecution is not null || isPersonal) && hasRegisteredNodeId
+                && agentClientState.SpaceId != principal.ConsumerSpaceId)
+                return AccessDenied;
 
             var refreshDisplayName = hasRegisteredNodeId
                 && DisplayNameRules.IsValid(principal.DisplayName ?? string.Empty, allowControlChars: false)
                 && !string.Equals(agentClientState.DisplayName, principal.DisplayName, StringComparison.Ordinal);
             if (memberExecution is not null && (!hasRegisteredNodeId || refreshDisplayName)
                 && await ResolveMemberGrantAsync(principal, serverId, memberExecution, cancellationToken) is null)
-                return MemberDenied;
+                return AccessDenied;
+            if (personalApproval is not null && server.IsAsserted && (!hasRegisteredNodeId || refreshDisplayName)
+                && await ResolvePersonalGrantAsync(principal, serverId, personalExecution!, personalApproval, cancellationToken) is null)
+                return AccessDenied;
 
             if (!hasRegisteredNodeId)
             {
@@ -228,9 +258,11 @@ public sealed class SessionAdmission(
             return new AdmissionResult.Denied("agent_client_lookup_failed");
         }
 
-        var activeGrant = memberExecution is null
-            ? await repository.GetActiveGrantAsync(server.SpaceId, agentClientId, serverId, cancellationToken)
-            : memberGrant;
+        var activeGrant = isPersonal
+            ? personalGrant
+            : memberExecution is not null
+                ? memberGrant
+                : await repository.GetActiveGrantAsync(server.SpaceId, agentClientId, serverId, cancellationToken);
 
         // Р26: an active grant is not enough — it must be a grant for THIS definition of the
         // server. SpaceGrain already suspends permissions at the moment a re-publish changes the
@@ -245,7 +277,7 @@ public sealed class SessionAdmission(
         // existing permission, once.
         if (activeGrant is not null)
         {
-            var currentDigest = McpServerDefinition.Digest(server);
+            var currentDigest = personalExecution?.DefinitionDigest ?? McpServerDefinition.Digest(server);
             if (!string.Equals(activeGrant.ApprovedDefinitionDigest, currentDigest, StringComparison.Ordinal))
             {
                 logger.LogWarning(
@@ -261,8 +293,8 @@ public sealed class SessionAdmission(
 
         if (activeGrant is null)
         {
-            if (memberExecution is not null)
-                return MemberDenied;
+            if (memberExecution is not null || personalApproval is not null || (isPersonal && principal.ExpectedGrantId is not null))
+                return AccessDenied;
 
             // G1: use principal.RequestingNodeId as the requesting-node attribution, not the
             // agent client identity.
@@ -298,6 +330,9 @@ public sealed class SessionAdmission(
             return new AdmissionResult.Pending(createResult.Request.Id);
         }
 
+        if (personalExecution is not null && personalApproval is null)
+            return AccessDenied;
+
         // 021 (Layer 2, admission): a grant exists and we are about to OPEN a real session — gate
         // on server availability HERE (not earlier), so the access-request/Pending path above
         // is never blocked by a momentarily-offline publisher (a durable access request can be
@@ -317,9 +352,10 @@ public sealed class SessionAdmission(
         // Wait for the reservation to commit before even contacting a publisher.
         if (memberExecution is not null && !await ReserveMemberBackendAsync(member!, memberHandle!,
             agentClientId, sessionId, memberExecution, cancellationToken))
-            return MemberDenied;
+            return AccessDenied;
 
-        var isHttpCloud = McpServerTransports.IsHttpCloud(memberExecution?.Transport ?? server.Transport);
+        var execution = memberExecution ?? personalExecution;
+        var isHttpCloud = McpServerTransports.IsHttpCloud(execution?.Transport ?? server.Transport);
         if (!isHttpCloud)
         {
             // (b) Publisher node offline: use the EXPLICIT NodeGrain.Status (Online/Offline) — set
@@ -335,16 +371,19 @@ public sealed class SessionAdmission(
             // push and wait up to WakeWaitSeconds (default 12 s) for the node to come Online.
             // NodeWakeCoordinator.TryWakeAsync returns false immediately (zero added latency) for
             // non-wakeable nodes (CLI/Android/old iOS — no PushToken or APNs unconfigured).
-            var publisherNodeId = memberExecution?.PublisherNodeId ?? server.PublisherNodeId;
+            var publisherNodeId = execution?.PublisherNodeId ?? server.PublisherNodeId;
             var ownerNode = await clusterClient.GetGrain<INodeGrain>(publisherNodeId.Value).GetAsync();
-            if (memberExecution is not null && ownerNode.Id != publisherNodeId)
-                return MemberDenied;
+            if (execution is not null && ownerNode.Id != publisherNodeId)
+                return AccessDenied;
 
             if (ownerNode.Status == NodeStatus.Offline)
             {
                 if (memberExecution is not null
                     && await ResolveMemberGrantAsync(principal, serverId, memberExecution, cancellationToken) is null)
-                    return MemberDenied;
+                    return AccessDenied;
+                if (personalApproval is not null
+                    && await ResolvePersonalGrantAsync(principal, serverId, personalExecution!, personalApproval, cancellationToken) is null)
+                    return AccessDenied;
 
                 // 030: attempt wake — returns true only if the node came Online within the window.
                 // TryWakeAsync returns false immediately (zero added latency) for non-wakeable nodes
@@ -354,7 +393,7 @@ public sealed class SessionAdmission(
                     : null;
                 var woke = await wakeCoordinator.TryWakeAsync(
                     ownerNode, cancellationToken, wakeWaitOverride);
-                if (memberExecution is not null)
+                if (execution is not null)
                     cancellationToken.ThrowIfCancellationRequested();
 
                 if (!woke)
@@ -385,10 +424,10 @@ public sealed class SessionAdmission(
                 {
                     return new AdmissionResult.Denied(KoratError.Message(KoratErrorCode.ServerUnavailable));
                 }
-                if (memberExecution is not null && (ownerNode.Id != publisherNodeId || ownerNode.Status != NodeStatus.Online
+                if (execution is not null && (ownerNode.Id != publisherNodeId || ownerNode.Status != NodeStatus.Online
                     || serverAfterWake.Id != serverId || serverAfterWake.SpaceId != principal.ConsumerSpaceId
-                    || serverAfterWake.Status != McpServerStatus.Published || memberExecution != MemberExecution.From(serverAfterWake)))
-                    return MemberDenied;
+                    || serverAfterWake.Status != McpServerStatus.Published || execution != ServerExecution.From(serverAfterWake)))
+                    return AccessDenied;
 
                 // Use the post-wake snapshot going forward.
                 server = serverAfterWake;
@@ -403,9 +442,11 @@ public sealed class SessionAdmission(
         // opening — tightens the GetActiveGrantAsync→OpenSession window so a revoke landing
         // mid-open cannot produce a live session against a revoked grant. GetActiveGrantAsync
         // filters Status == Active, so a revoked grant returns null.
-        var recheckGrant = memberExecution is null
-            ? await repository.GetActiveGrantAsync(server.SpaceId, agentClientId, serverId, cancellationToken)
-            : await ResolveMemberGrantAsync(principal, serverId, memberExecution, cancellationToken);
+        var recheckGrant = personalApproval is not null
+            ? await ResolvePersonalGrantAsync(principal, serverId, personalExecution!, personalApproval, cancellationToken)
+            : memberExecution is not null
+                ? await ResolveMemberGrantAsync(principal, serverId, memberExecution, cancellationToken)
+                : await repository.GetActiveGrantAsync(server.SpaceId, agentClientId, serverId, cancellationToken);
         // Р26: the same digest condition as the first check. A re-publish landing inside this
         // window suspends the grant, but a suspension that races the read would otherwise let a
         // session open against a definition nobody approved — the exact window this recheck exists
@@ -428,7 +469,13 @@ public sealed class SessionAdmission(
         {
             activeGrant = await ResolveMemberGrantAsync(principal, serverId, memberExecution, cancellationToken);
             if (activeGrant is null)
-                return MemberDenied;
+                return AccessDenied;
+        }
+        else if (personalApproval is not null)
+        {
+            activeGrant = await ResolvePersonalGrantAsync(principal, serverId, personalExecution!, personalApproval, cancellationToken);
+            if (activeGrant is null)
+                return AccessDenied;
         }
 
         var sessionGrain = clusterClient.GetGrain<ISessionGrain>(sessionId.Value);
@@ -437,14 +484,14 @@ public sealed class SessionAdmission(
         // node (mirrors InferencePointGrain.PublishOutboundAsync's "outbound: no relay node").
         var effectivePublisherNodeId = isHttpCloud
             ? new NodeId(string.Empty)
-            : memberExecution?.PublisherNodeId ?? server.PublisherNodeId;
+            : execution?.PublisherNodeId ?? server.PublisherNodeId;
 
         // G4: pass the actual SpaceId from the server record instead of hardcoding "default".
         // 022: also pass principal.AgentConnectionId (the per-stream id of THIS agent bridge, or
         // the aggregator's synthetic ConnectionId) so the SessionGrain persists it (DB column).
         // The route resolver will include it in SessionRouteInfo so publisher→agent frames reach
         // the correct bridge stream.
-        var memberAdmissionConfirmed = memberExecution is null;
+        var admissionConfirmed = execution is null;
         try
         {
             await sessionGrain.OpenAsync(
@@ -459,15 +506,18 @@ public sealed class SessionAdmission(
 
             if (memberExecution is not null
                 && await ResolveMemberGrantAsync(principal, serverId, memberExecution, cancellationToken) is null)
-                return MemberDenied;
+                return AccessDenied;
+            if (personalApproval is not null
+                && await ResolvePersonalGrantAsync(principal, serverId, personalExecution!, personalApproval, cancellationToken) is null)
+                return AccessDenied;
 
-            memberAdmissionConfirmed = true;
+            admissionConfirmed = true;
         }
         finally
         {
             // No route or session ID is published until the post-open decision succeeds.
-            if (!memberAdmissionConfirmed)
-                await CloseUnreturnedMemberSessionAsync(sessionGrain);
+            if (!admissionConfirmed)
+                await CloseUnreturnedSessionAsync(sessionGrain);
         }
 
         // 005-mvp-relay-minimal: record the session-to-node routing BEFORE responding so the
@@ -505,7 +555,8 @@ public sealed class SessionAdmission(
             catch { /* best-effort — advisory flag only; failure means false */ }
         }
 
-        return new AdmissionResult.Opened(sessionId, homeGatewayId, publisherSupportsE2e);
+        return new AdmissionResult.Opened(sessionId, homeGatewayId, publisherSupportsE2e)
+        { AdmittedGrantId = activeGrant.Id };
     }
 
     private static bool MatchesMemberIdentity(MemberServicePin pin, string handle, ConsumerPrincipal principal, McpServerId serverId) =>
@@ -519,14 +570,14 @@ public sealed class SessionAdmission(
         && !string.IsNullOrWhiteSpace(pin.GrantId) && pin.Stamp is { Length: 64 }
         && principal.ConsumerId == SpaceMcpConsumerIdentity.DeriveOAuth(pin.ClientId, new UserId(pin.AccountId), principal.ConsumerSpaceId);
 
-    private sealed record MemberExecution(NodeId PublisherNodeId, string Transport, string DefinitionDigest)
+    private sealed record ServerExecution(NodeId PublisherNodeId, string Transport, string DefinitionDigest)
     {
-        public static MemberExecution From(McpServer server) =>
+        public static ServerExecution From(McpServer server) =>
             new(server.PublisherNodeId, server.Transport, McpServerDefinition.Digest(server));
     }
 
     private async Task<bool> ReserveMemberBackendAsync(MemberServicePin pin, string handle, ConsumerId consumer,
-        SessionId sessionId, MemberExecution execution, CancellationToken cancellationToken)
+        SessionId sessionId, ServerExecution execution, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         try
@@ -544,7 +595,7 @@ public sealed class SessionAdmission(
     }
 
     private async Task<Grant?> ResolveMemberGrantAsync(ConsumerPrincipal principal, McpServerId serverId,
-        MemberExecution execution, CancellationToken cancellationToken)
+        ServerExecution execution, CancellationToken cancellationToken)
     {
         var pin = principal.Member!;
         cancellationToken.ThrowIfCancellationRequested();
@@ -555,7 +606,7 @@ public sealed class SessionAdmission(
             if (target is not { Server: { } server, Grant: { } grant }
                 || server.Id != serverId || server.SpaceId != principal.ConsumerSpaceId
                 || server.Status != McpServerStatus.Published || !server.IsAsserted
-                || MemberExecution.From(server) != execution
+                || ServerExecution.From(server) != execution
                 || grant.Id.Value != pin.GrantId || grant.ConsumerId != principal.ConsumerId
                 || grant.SpaceId != server.SpaceId || grant.McpServerId != serverId
                 || grant.Status != GrantStatus.Active || grant.RevokedAt is not null || grant.RevokedByUserId is not null
@@ -572,17 +623,39 @@ public sealed class SessionAdmission(
         }
     }
 
-    private async Task CloseUnreturnedMemberSessionAsync(ISessionGrain session)
+    private async Task<Grant?> ResolvePersonalGrantAsync(ConsumerPrincipal principal, McpServerId serverId,
+        ServerExecution execution, PersonalApproval approval, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        try
+        {
+            var server = await repository.GetMcpServerAsync(serverId, cancellationToken);
+            if (server is null || !server.IsAsserted || ServerExecution.From(server) != execution)
+                return null;
+
+            var grant = await repository.GetActiveGrantAsync(principal.ConsumerSpaceId, principal.ConsumerId, serverId, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            return server.IsAsserted && ServerExecution.From(server) == execution
+                && PersonalApproval.Resolve(server, principal.ConsumerSpaceId, principal.ConsumerId, serverId, grant) == approval
+                ? grant : null;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            logger.LogWarning("Unable to verify personal service admission errorType={ErrorType}", ex.GetType().Name);
+            return null;
+        }
+    }
+
+    private async Task CloseUnreturnedSessionAsync(ISessionGrain session)
     {
         try
         {
-            // The exact session ID was reserved before the RPC. Close even if
-            // a failed open has no visible route or has yet to reach the receiver.
+            // Close the attempted session even if a failed open has no visible route.
             await session.CloseAsync(SessionCloseReason.Revoked);
         }
         catch (Exception ex)
         {
-            logger.LogWarning("Unable to close unreturned employee session ({ErrorType})", ex.GetType().Name);
+            logger.LogWarning("Unable to close unreturned admission session ({ErrorType})", ex.GetType().Name);
         }
     }
 

@@ -1265,7 +1265,8 @@ public sealed class SpaceMcpTelemetryTests
             _ => throw new NotSupportedException(method.Name),
         });
         var grain = InitializedGrain(caller, repository);
-        Catalog(grain).SetGranted(server.Id.Value, "runbooks", "Synthetic", [new("runbooks__read", "read", "runbooks", null, null)]);
+        Catalog(grain).SetGranted(server.Id.Value, "runbooks", "Synthetic",
+            [new("runbooks__read", "read", "runbooks", null, null)], new(GrantId.New(), McpServerDefinition.Digest(server)));
 
         var result = await grain.DispatchToolCallAsync(RequestJson);
 
@@ -1296,6 +1297,11 @@ public sealed class SpaceMcpTelemetryTests
         var caller = Principal("synthetic-client");
         var server = new McpServer { Id = McpServerId.New(), SpaceId = caller.SpaceId };
         var grantReads = 0;
+        var grant = new Grant
+        {
+            Id = GrantId.New(), SpaceId = caller.SpaceId, ConsumerId = caller.ConsumerIdentity,
+            McpServerId = server.Id, ApprovedDefinitionDigest = McpServerDefinition.Digest(server)
+        };
         var repository = Stub<IMetadataRepository>((method, _) => method.Name switch
         {
             nameof(IMetadataRepository.GetMcpServerAsync) => Task.FromResult<McpServer?>(server),
@@ -1310,7 +1316,9 @@ public sealed class SpaceMcpTelemetryTests
         {
             Assert.Equal(nameof(ISessionAdmission.AdmitAsync), method.Name);
             Assert.Equal(server.Id, args![0]);
-            Assert.Equal(caller.ConsumerIdentity, Assert.IsType<ConsumerPrincipal>(args[1]).ConsumerId);
+            var principal = Assert.IsType<ConsumerPrincipal>(args[1]);
+            Assert.Equal(caller.ConsumerIdentity, principal.ConsumerId);
+            Assert.Equal(grant.Id, principal.ExpectedGrantId);
             Assert.Equal(1, grantReads);
             admissionCalls++;
             return Task.FromResult(admissionResult);
@@ -1321,7 +1329,8 @@ public sealed class SpaceMcpTelemetryTests
             admission, cluster: MemberCatalogTests.EmptyOwnerCluster(), repository: repository);
         await grain.InitializeAsync(new(caller.ConsumerIdentity, caller.SpaceId, caller.Owner), "{}")
             .WaitAsync(TimeSpan.FromSeconds(10));
-        Catalog(grain).SetGranted(server.Id.Value, "runbooks", "Synthetic", [new("runbooks__read", "read", "runbooks", null, null)]);
+        Catalog(grain).SetGranted(server.Id.Value, "runbooks", "Synthetic",
+            [new("runbooks__read", "read", "runbooks", null, null)], new(grant.Id, grant.ApprovedDefinitionDigest));
 
         var result = await grain.DispatchToolCallAsync(RequestJson);
 
@@ -1332,7 +1341,7 @@ public sealed class SpaceMcpTelemetryTests
         Task<Grant?> ReadGrant()
         {
             grantReads++;
-            return Task.FromResult<Grant?>(new Grant { ApprovedDefinitionDigest = McpServerDefinition.Digest(server) });
+            return Task.FromResult<Grant?>(grant);
         }
     }
 

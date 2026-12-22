@@ -88,7 +88,7 @@ internal sealed class SpaceBackendSession
         _authorizeSend = authorizeSend;
         if (authorizeSend is not null) _memberHandoff = new(1, 1);
         _forwardFrame = (sender, frame, ct) => routingTable.ForwardFrameWithOutcomeAsync(sender, frame, ct,
-            memberAuthorized: authorizeSend is not null);
+            memberAuthorized: authorizeSend is not null, authorizePersonal: AuthorizePersonal);
         _senderSentinel = senderSentinel;
         ServerId = serverId;
         Slug = slug;
@@ -98,6 +98,8 @@ internal sealed class SpaceBackendSession
     public string ServerId { get; }
     public string Slug { get; }
     public string SessionId { get; }
+    internal PersonalApproval? Approval { get; init; }
+    internal Func<CancellationToken, Task<bool>>? AuthorizePersonal { get; init; }
     private volatile bool _isAlive = true;
     public bool IsAlive => _isAlive;
     private volatile IReadOnlyList<ToolInfo> _tools = Array.Empty<ToolInfo>();
