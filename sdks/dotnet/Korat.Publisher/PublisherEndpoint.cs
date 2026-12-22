@@ -26,12 +26,8 @@ public sealed class PublisherEndpoint
     {
         _name = name;
         _tools = tools;
-        _catalog = JsonSerializer.SerializeToElement(new ListToolsResult
-        {
-            Tools = tools.OrderBy(pair => pair.Key, StringComparer.Ordinal)
-                .Select(pair => pair.Value.Definition.Deserialize<Tool>(McpJsonUtilities.DefaultOptions)!)
-                .ToList(),
-        }, McpJsonUtilities.DefaultOptions);
+        _catalog = SnapshotCatalog(tools.OrderBy(pair => pair.Key, StringComparer.Ordinal)
+            .Select(pair => pair.Value.Definition));
 
         if (ExceedsBodyLimit(_catalog))
             throw new InvalidOperationException("The publisher catalog is too large.");
@@ -39,6 +35,12 @@ public sealed class PublisherEndpoint
         _slots = new SemaphoreSlim(maxConcurrentCalls);
         _callTimeout = callTimeout;
     }
+
+    internal static JsonElement SnapshotCatalog(IEnumerable<JsonElement> definitions) =>
+        JsonSerializer.SerializeToElement(new ListToolsResult
+        {
+            Tools = definitions.Select(d => d.Deserialize<Tool>(McpJsonUtilities.DefaultOptions)!).ToList(),
+        }, McpJsonUtilities.DefaultOptions);
 
     /// <summary>Serves tools over one admitted message session until disconnect or cancellation.</summary>
     public async Task RunAsync(PublisherMessageTransport transport, CancellationToken cancellationToken = default)

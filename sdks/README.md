@@ -48,6 +48,11 @@ structured content. Reject unreviewed changes when establishing a session.
 The language guides document validation, cancellation and size limits. A
 client timeout cannot establish that a remote operation stopped.
 
+In [.NET](dotnet/README.md#adapt-an-existing-mcp-service), pass the saved
+tool definitions to `ExistingMcpPublisher.CreateReviewedAsync`. This compares
+them at setup and preserves successful text and structured results. The
+original `CreateAsync` selects by name alone.
+
 ## Check the archives
 
 From a clean checkout, choose the command for your toolchain. The Python
@@ -55,6 +60,7 @@ publisher check uses uv 0.11.2. The Go and Rust checks use Python 3.12+
 on Linux or macOS, with a C compiler for the Go race detector.
 
 ```sh
+python3 -IB sdks/dotnet/conformance/check.py
 bash sdks/conformance/check-typescript.sh
 bash sdks/conformance/check-python.sh
 python3 sdks/conformance/check-native.py
@@ -62,8 +68,10 @@ python3 sdks/conformance/check-native.py
 
 The first install needs access to public dependencies or a populated cache.
 Each command tests both paths in memory and builds an archive. It then
-installs the archive and locked dependencies offline in a temporary directory,
-outside the checkout. The [TypeScript](conformance/consume.mts) and
+installs the archive and its resolved dependencies offline in a temporary
+directory outside the checkout. The [.NET consumer](dotnet/conformance/Program.cs)
+checks a changed hint and the complete successful result using the local
+NuGet package. The [TypeScript](conformance/consume.mts) and
 [Python](conformance/consume.py) consumers use the public API to register a
 handler, compare discovery, check a missing document and read the fixture.
 

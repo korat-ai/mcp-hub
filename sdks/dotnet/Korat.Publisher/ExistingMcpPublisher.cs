@@ -30,10 +30,84 @@ public static class ExistingMcpPublisher
             names.Any(tool => !PublisherBuilder.IsToolName(tool)))
             throw new ArgumentException("An explicit, unique tool allowlist is required.", nameof(allowedTools));
 
+        return await CreateSelectedAsync(name, upstream, allowed, null, maxConcurrentCalls,
+            callTimeout, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Publishes reviewed typed tool definitions only if they match current discovery.</summary>
+    /// <remarks>The comparison happens at creation. The host retains ownership of the client.</remarks>
+    public static async Task<PublisherEndpoint> CreateReviewedAsync(
+        string name,
+        McpClient upstream,
+        IEnumerable<Tool> reviewedTools,
+        int maxConcurrentCalls = 4,
+        TimeSpan? callTimeout = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(upstream);
+        ArgumentNullException.ThrowIfNull(reviewedTools);
+
+        var reviewed = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            foreach (var tool in reviewedTools)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (reviewed.Count >= PublisherEndpoint.MaxTools || tool is null)
+                    throw new InvalidOperationException();
+
+                var definition = SnapshotReviewedTool(tool);
+                if (PublisherEndpoint.ExceedsBodyLimit(definition) || !reviewed.TryAdd(tool.Name, definition))
+                    throw new InvalidOperationException();
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            if (reviewed.Count == 0 ||
+                PublisherEndpoint.ExceedsBodyLimit(PublisherEndpoint.SnapshotCatalog(reviewed.Values)))
+                throw new InvalidOperationException();
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            throw new ArgumentException("Supply a valid set of reviewed tools with unique names.", nameof(reviewedTools));
+        }
+
+        return await CreateSelectedAsync(name, upstream, reviewed.Keys.ToHashSet(StringComparer.Ordinal),
+            reviewed, maxConcurrentCalls, callTimeout, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static JsonElement SnapshotReviewedTool(Tool tool)
+    {
+#pragma warning disable MCPEXP001 // Reviewed definitions cannot advertise task execution.
+        if (tool.Execution is not null || tool.Icons is not null || tool.Meta is not null ||
+            !PublisherBuilder.IsToolName(tool.Name) ||
+            tool.InputSchema.ValueKind != JsonValueKind.Object ||
+            tool.OutputSchema is { ValueKind: not JsonValueKind.Object })
+            throw new InvalidOperationException();
+#pragma warning restore MCPEXP001
+
+        // Serialize the complete supported typed surface, including nullable annotations,
+        // so the snapshot retains neither the caller's schema document nor mutable annotation objects.
+        return JsonSerializer.SerializeToElement(tool, McpJsonUtilities.DefaultOptions);
+    }
+
+    private static async Task<PublisherEndpoint> CreateSelectedAsync(
+        string name,
+        McpClient upstream,
+        HashSet<string> allowed,
+        Dictionary<string, JsonElement>? reviewed,
+        int maxConcurrentCalls,
+        TimeSpan? callTimeout,
+        CancellationToken cancellationToken)
+    {
         var builder = new PublisherBuilder();
         try
         {
-            await AddAllowedToolsAsync(builder, upstream, allowed, cancellationToken).ConfigureAwait(false);
+            await AddAllowedToolsAsync(builder, upstream, allowed, reviewed, cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -52,6 +126,7 @@ public static class ExistingMcpPublisher
         PublisherBuilder builder,
         McpClient upstream,
         HashSet<string> allowed,
+        Dictionary<string, JsonElement>? reviewed,
         CancellationToken cancellationToken)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -76,6 +151,18 @@ public static class ExistingMcpPublisher
                     throw new InvalidOperationException();
                 if (!allowed.Contains(tool.Name))
                     continue;
+
+                if (reviewed is not null)
+                {
+                    var expected = reviewed[tool.Name];
+                    if (!JsonElement.DeepEquals(expected, SnapshotReviewedTool(tool)))
+                        throw new InvalidOperationException();
+
+                    builder.AddTool(expected.Deserialize<Tool>(McpJsonUtilities.DefaultOptions)!,
+                        (request, ct) => CallAsync(upstream, request, ct));
+                    continue;
+                }
+
 #pragma warning disable MCPEXP001 // Reject tools that cannot accept a regular MCP call.
                 if (tool.Execution?.TaskSupport == ToolTaskSupport.Required)
                     throw new InvalidOperationException();
