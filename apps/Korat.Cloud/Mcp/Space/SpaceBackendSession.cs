@@ -304,22 +304,8 @@ internal sealed class SpaceBackendSession
         {
             foreach (var node in arr)
             {
-                if (node is not JsonObject t) continue;
-                var name = t["name"]?.GetValue<string>();
-                if (string.IsNullOrEmpty(name)) continue;
-                var description = t["description"]?.GetValue<string>();
-                var schema = (t["inputSchema"] as JsonObject)?.DeepClone() as JsonObject;
-                list.Add(new ToolInfo(
-                    ToolNamespacer.Namespaced(Slug, name),
-                    name,
-                    Slug,
-                    schema,
-                    description)
-                {
-                    ReadOnlyHint = t["annotations"] is JsonObject annotations &&
-                                   annotations["readOnlyHint"] is JsonValue hint &&
-                                   hint.TryGetValue<bool>(out var value) ? value : null,
-                });
+                if (node is JsonObject t && ToolInfo.FromBackend(Slug, t) is { } tool)
+                    list.Add(tool);
             }
         }
         _tools = list;

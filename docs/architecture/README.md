@@ -48,6 +48,8 @@ receiver retires while another connection takes over its address.
 The [member connection plan](member-connection.md) follows the shipped
 [employee catalog](personal-catalog.md) through selection, client consent,
 grant approval and delivery. It identifies which steps still require runtime work.
+The [tool permissions guide](tool-permissions.md) separates upstream tool metadata from
+the proposed review and enforcement of individual calls.
 
 ## Delivery and ownership
 
