@@ -333,6 +333,11 @@ public sealed partial class SpaceMcpAggregatorGrain
         if (Member is not null && method != "notifications/tools/list_changed") return;
         if (method is "notifications/tools/list_changed" or "notifications/resources/list_changed" or "notifications/prompts/list_changed")
         {
+            if (Member is not null)
+            {
+                if (!IsCurrentBackend(backend)) return;
+                MarkMemberToolsDirty();
+            }
             _dirtyCatalogs.Add(backend.SessionId);
             return; // Do not await a backend reply from inside its inbound delivery.
         }
@@ -354,6 +359,10 @@ public sealed partial class SpaceMcpAggregatorGrain
             // A notification during a refresh keeps its dirty bit for the next pass.
             // Each backend has at most one refresh; a hung peer must not hold up others.
             if (_refreshingCatalogs.Contains(sessionId)) continue;
+            // An opening member backend is already reading its first list. Do not let an
+            // interleaved request install a second snapshot before the open commits.
+            if (Member is not null && _backendsBySessionId.TryGetValue(sessionId, out var opening)
+                && !ReferenceEquals(FindLiveBackend(opening.ServerId), opening)) continue;
             _dirtyCatalogs.Remove(sessionId);
             if (!_backendsBySessionId.TryGetValue(sessionId, out var backend) || !backend.IsAlive) continue;
             _refreshingCatalogs.Add(sessionId);
@@ -369,13 +378,16 @@ public sealed partial class SpaceMcpAggregatorGrain
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeout.CancelAfter(PerBackendTimeout);
-            var tools = await backend.ListToolsAsync(timeout.Token);
+            if (!IsCurrentBackend(backend)) return;
+            var read = BeginMemberToolRead();
+            var listing = await backend.ReadToolListingAsync(read is not null, timeout.Token);
             if (Member is null) await backend.ListContentAsync(timeout.Token);
             var server = await GetGrantedServerAsync(backend.ServerId, timeout.Token);
             // Permission or backend session may have changed while any await was pending.
             if (server is null || !IsCurrentBackend(backend)) return;
+            timeout.Token.ThrowIfCancellationRequested();
             if (Member is null) _content.SetServer(backend.ServerId, backend.Slug, backend.Resources, backend.ResourceTemplates, backend.Prompts);
-            _catalog.SetGranted(backend.ServerId, backend.Slug, server.DisplayName, tools);
+            if (!PublishTools(read, backend, server.DisplayName, listing)) return;
             if (_catalog.ToolsListJson() != _announcedToolsListJson) BumpListChanged();
             else AnnounceContentChanges();
         }

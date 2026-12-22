@@ -554,7 +554,9 @@ public sealed partial class SpaceMcpAggregatorGrain(
             if (!TryBindBackend(delivery, backend)) return SpaceMcpToolCallReason.BackendUnavailable;
 
             await backend.InitializeAsync(ct);
-            var tools = await backend.ListToolsAsync(ct);
+            if (!IsCurrentBackend(backend)) return SpaceMcpToolCallReason.BackendUnavailable;
+            var read = BeginMemberToolRead();
+            var listing = await backend.ReadToolListingAsync(read is not null, ct);
             if (Member is null) await backend.ListContentAsync(ct);
 
             // A close, replacement or teardown can interleave with the handshake or final grant check.
@@ -564,9 +566,10 @@ public sealed partial class SpaceMcpAggregatorGrain(
                 return SpaceMcpToolCallReason.BackendUnavailable;
             if (!granted) return SpaceMcpToolCallReason.GrantUnavailable;
 
-            _backendsBySlug[slug] = backend;
             if (Member is null) _content.SetServer(server.Id.Value, slug, backend.Resources, backend.ResourceTemplates, backend.Prompts);
-            _catalog.SetGranted(server.Id.Value, slug, server.DisplayName, tools);
+            if (!PublishTools(read, backend, server.DisplayName, listing))
+                return SpaceMcpToolCallReason.BackendUnavailable;
+            _backendsBySlug[slug] = backend;
             StartRestoreSubscriptions(backend);
             cataloged = true;
             return SpaceMcpToolCallReason.Completed;
@@ -707,7 +710,7 @@ public sealed partial class SpaceMcpAggregatorGrain(
         // wake/reopen instead of spending silent-push budget while nobody is using the server.
         var toOpen = grantedServers
             .Where(s => !openServerIds.Contains(s.Id.Value)
-                && (!_catalog.HasGrantedServer(s.Id.Value) || _subscriptions.Keys.Any(k => k.ServerId == s.Id.Value)))
+                && (_memberToolsDirty || !_catalog.HasGrantedServer(s.Id.Value) || _subscriptions.Keys.Any(k => k.ServerId == s.Id.Value)))
             .ToList();
         if (toOpen.Count > 0)
         {
@@ -907,8 +910,6 @@ public sealed partial class SpaceMcpAggregatorGrain(
         if (msg.Method != "tools/call")
             return new(JsonRpcMessage.Error(msg.Id, -32601, "Method not found."), SpaceMcpToolCallReason.InvalidRequest);
 
-        if (Member is not null && !await PrepareMemberCatalogAsync())
-            return new(JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable."), SpaceMcpToolCallReason.GrantUnavailable);
         return await HandleToolCallAsync(msg, attributeTool: true);
     }
 
@@ -923,6 +924,16 @@ public sealed partial class SpaceMcpAggregatorGrain(
             var name = msg.Params?["name"] is JsonValue nameValue && nameValue.TryGetValue<string>(out var n)
                 ? n
                 : null;
+            // A member call must keep the version it entered with, including across the
+            // first authorization await. This lookup alone never authorizes a route.
+            object? version = null;
+            if (Member is not null)
+            {
+                if (!string.IsNullOrEmpty(name) && _catalog.TryResolve(name, out var original))
+                    version = MemberToolVersion(original);
+                if (!await PrepareMemberCatalogAsync())
+                    return new(JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable."), SpaceMcpToolCallReason.GrantUnavailable);
+            }
             if (string.IsNullOrEmpty(name))
                 return new(JsonRpcMessage.Error(msg.Id, -32602, "missing tool name"), SpaceMcpToolCallReason.InvalidRequest);
 
@@ -931,6 +942,8 @@ public sealed partial class SpaceMcpAggregatorGrain(
 
             if (Member is { } pin && (route.Kind != RouteKind.Tool || route.ServerId != pin.ServerId))
                 return new(JsonRpcMessage.Error(msg.Id, -32601, "unknown tool"), SpaceMcpToolCallReason.UnresolvedTool);
+            if (Member is not null && (version is null || version != MemberToolVersion(route)))
+                return new(JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable."), SpaceMcpToolCallReason.BackendUnavailable);
 
             // A registered name is metadata supplied by the publisher. Keep its raw value out of telemetry.
             toolId = attributeTool && route.OriginalName is { } originalName
@@ -938,7 +951,7 @@ public sealed partial class SpaceMcpAggregatorGrain(
                 : null;
 
             var (response, reason) = route.Kind == RouteKind.Tool
-                ? await HandleToolRouteAsync(msg, route)
+                ? await HandleToolRouteAsync(msg, route, version)
                 : await HandleRequestAccessRouteAsync(msg, route);
             return new(response, reason, route.ServerId, toolId);
         }
@@ -957,7 +970,7 @@ public sealed partial class SpaceMcpAggregatorGrain(
     /// (apps/Korat.Cli/Mcp/Aggregation/BackendSessionManager.cs:412) + AggregatorMcpServer's
     /// HandleRealToolAsync reframing (apps/Korat.Cli/Mcp/Aggregation/AggregatorMcpServer.cs:173).</summary>
     private async Task<(string Response, SpaceMcpToolCallReason Reason)> HandleToolRouteAsync(
-        JsonRpcMessage msg, ToolRoute route)
+        JsonRpcMessage msg, ToolRoute route, object? memberVersion)
     {
         if (route.ServerId is null || route.OriginalName is null)
             return (JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable."), SpaceMcpToolCallReason.BackendUnavailable);
@@ -974,11 +987,16 @@ public sealed partial class SpaceMcpAggregatorGrain(
         var arguments = (msg.Params?["arguments"] as JsonObject)?.DeepClone() as JsonObject ?? new JsonObject();
         var @params = new JsonObject { ["name"] = route.OriginalName, ["arguments"] = arguments };
 
+        // The backend may wait for a previous handoff and re-read member authority.
+        // Check the same version at the last synchronous point before each attempt.
+        Task<JsonRpcMessage> SendAsync(SpaceBackendSession session, JsonObject parameters) =>
+            session.SendRequestAsync("tools/call", parameters, CancellationToken.None, SpaceBackendSession.ToolCallTimeout,
+                memberVersion is null ? null : () => IsCurrentBackend(session) && memberVersion == MemberToolVersion(route));
+
         JsonRpcMessage backendResp;
         try
         {
-            backendResp = await backend.SendRequestAsync(
-                "tools/call", @params, CancellationToken.None, SpaceBackendSession.ToolCallTimeout);
+            backendResp = await SendAsync(backend, @params);
         }
         catch (BackendRequestNotDeliveredException)
         {
@@ -999,8 +1017,7 @@ public sealed partial class SpaceMcpAggregatorGrain(
                 // before constructing the retry envelope; JsonNode instances cannot have two
                 // parents even after the first envelope has been serialized.
                 var retryParams = (JsonObject)@params.DeepClone();
-                backendResp = await backend.SendRequestAsync(
-                    "tools/call", retryParams, CancellationToken.None, SpaceBackendSession.ToolCallTimeout);
+                backendResp = await SendAsync(backend, retryParams);
             }
             catch (Exception)
             {
@@ -1019,6 +1036,8 @@ public sealed partial class SpaceMcpAggregatorGrain(
         if (!await IsServerGrantedAsync(route.ServerId, CancellationToken.None) || _tornDown || !backend.IsAlive
             || Member is not null && !IsCurrentBackend(backend))
             return (JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable."), SpaceMcpToolCallReason.GrantUnavailable);
+        if (memberVersion is not null && memberVersion != MemberToolVersion(route))
+            return (JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable."), SpaceMcpToolCallReason.BackendUnavailable);
 
         return ReframeToolResponse(msg, route.ServerId, backendResp);
     }
@@ -1247,6 +1266,7 @@ public sealed partial class SpaceMcpAggregatorGrain(
         // including any await — see _tornDown's own doc comment for the teardown-vs-fanout race
         // this closes (OpenBackendAsync's two checkpoints gate on it).
         _tornDown = true;
+        ClearMemberTools();
         if (Member is not null) _delivery?.Close();
 
         // N7 (adversarial review, third pass): wake any GET-SSE stream already blocked in
@@ -1336,6 +1356,7 @@ public sealed partial class SpaceMcpAggregatorGrain(
         // (never sends DELETE) instead of calling TerminateAsync. OpenBackendAsync checks this
         // flag after admission and before cataloging.
         _tornDown = true;
+        ClearMemberTools();
         if (Member is not null) _delivery?.Close();
 
         // Task 8: same reasoning as TerminateAsync — dispose the backstop reconcile timer up

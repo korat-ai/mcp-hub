@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Korat.Mcp;
 using Google.Protobuf;
@@ -67,6 +68,7 @@ internal sealed class SpaceBackendSession
     private readonly Func<NodeId, RelayFrame, CancellationToken, Task<FrameForwardOutcome>> _forwardFrame;
     private readonly NodeId _senderSentinel;
     private readonly ConcurrentDictionary<string, TaskCompletionSource<JsonRpcMessage>> _pending = new();
+    private readonly ConcurrentDictionary<string, byte> _memberToolPages = new(concurrencyLevel: 1, capacity: 1);
 
     // Decoded-but-unconsumed inbound text. Frames may carry partial lines or several
     // complete lines; we split on '\n' and keep the remainder here.
@@ -118,23 +120,33 @@ internal sealed class SpaceBackendSession
     /// Sends a JSON-RPC request and awaits the response, subject to <paramref name="timeout"/>.
     /// Throws <see cref="TimeoutException"/> if the backend does not reply within the window.
     /// </summary>
-    public async Task<JsonRpcMessage> SendRequestAsync(
-        string method, JsonObject? @params, CancellationToken ct, TimeSpan timeout)
+    public Task<JsonRpcMessage> SendRequestAsync(
+        string method, JsonObject? @params, CancellationToken ct, TimeSpan timeout, Func<bool>? isCurrent = null) =>
+        SendRequestCoreAsync(method, @params, ct, timeout, isCurrent);
+
+    private async Task<JsonRpcMessage> SendRequestCoreAsync(
+        string method, JsonObject? @params, CancellationToken ct, TimeSpan timeout,
+        Func<bool>? isCurrent = null, bool memberToolPage = false)
     {
         var id = Interlocked.Increment(ref _reqId);
         var key = id.ToString();
         var tcs = new TaskCompletionSource<JsonRpcMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
         _pending[key] = tcs;
+        if (memberToolPage) _memberToolPages[key] = 0;
         try
         {
             var line = JsonRpcMessage.Request(JsonValue.Create(id), method, @params);
-            await SendLineAsync(line, ct);
+            await SendLineAsync(line, ct, isCurrent: isCurrent);
             return await tcs.Task.WaitAsync(timeout, ct);
         }
         catch
         {
             _pending.TryRemove(key, out _);
             throw;
+        }
+        finally
+        {
+            if (memberToolPage) _memberToolPages.TryRemove(key, out _);
         }
     }
 
@@ -144,17 +156,18 @@ internal sealed class SpaceBackendSession
         return SendLineAsync(line, ct);
     }
 
-    private async Task SendLineAsync(string line, CancellationToken ct, bool rejectingRequest = false)
+    private async Task SendLineAsync(string line, CancellationToken ct, bool rejectingRequest = false,
+        Func<bool>? isCurrent = null)
     {
         // A publisher may have only one outstanding offer per session. Wait
         // before reading authority or assigning the sequence, and release as
         // soon as the frame is handed off, before waiting for any RPC reply.
         if (_memberHandoff is not null) await _memberHandoff.WaitAsync(ct);
-        try { await ForwardLineAsync(line, ct, rejectingRequest); }
+        try { await ForwardLineAsync(line, ct, rejectingRequest, isCurrent); }
         finally { _memberHandoff?.Release(); }
     }
 
-    private async Task ForwardLineAsync(string line, CancellationToken ct, bool rejectingRequest)
+    private async Task ForwardLineAsync(string line, CancellationToken ct, bool rejectingRequest, Func<bool>? isCurrent)
     {
         if (_authorizeSend is not null)
         {
@@ -166,6 +179,8 @@ internal sealed class SpaceBackendSession
         }
         ct.ThrowIfCancellationRequested();
         var bytes = Encoding.UTF8.GetBytes(line + "\n");
+        if (isCurrent is not null && !isCurrent())
+            throw new InvalidOperationException("Session tool definition is unavailable.");
         var seq = (ulong)Interlocked.Increment(ref _seq);
         var frame = new RelayFrame
         {
@@ -234,6 +249,7 @@ internal sealed class SpaceBackendSession
         {
             var line = raw.Trim();
             if (line.Length == 0) continue;
+            if (TryReceiveMemberToolPage(line)) continue;
             JsonRpcMessage m;
             try { m = JsonRpcMessage.Parse(line); }
             catch { continue; } // skip malformed line
@@ -257,6 +273,70 @@ internal sealed class SpaceBackendSession
                 await SendLineAsync(error, ct, rejectingRequest: true);
             }
             // Other notifications are ignored.
+        }
+    }
+
+    // Identify replies for member listing requests directly from the received JSON.
+    // Inspecting a lazy JsonObject first can throw on duplicate envelope keys, and
+    // reserializing it before validation could lose information about the original page.
+    private bool TryReceiveMemberToolPage(string line)
+    {
+        if (_memberToolPages.IsEmpty) return false;
+
+        JsonDocument envelope;
+        var unambiguous = true;
+        try { envelope = JsonDocument.Parse(line, MemberToolDefinitions.StrictJson); }
+        catch (JsonException)
+        {
+            // Only invalid JSON needs a second pass, to identify the waiting
+            // member page when an otherwise parseable envelope has duplicate keys.
+            unambiguous = false;
+            try { envelope = JsonDocument.Parse(line); }
+            catch (JsonException) { return false; }
+        }
+        using (envelope)
+        {
+            var root = envelope.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return false;
+            // Backend-originated requests have their own identifier space.
+            if (root.TryGetProperty("method", out var method) && method.ValueKind == JsonValueKind.String
+                && !root.TryGetProperty("result", out _) && !root.TryGetProperty("error", out _))
+                return false;
+
+            var matchingIds = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var property in root.EnumerateObject())
+            {
+                if (!property.NameEquals("id")) continue;
+                var value = property.Value;
+                // Our identifiers are decimal numbers. Preserve the existing
+                // acceptance of string identifiers containing the same number.
+                string? id;
+                try
+                {
+                    id = value.ValueKind switch
+                    {
+                        JsonValueKind.Number => value.GetRawText(),
+                        JsonValueKind.String => value.GetString(),
+                        _ => null,
+                    };
+                }
+                catch (InvalidOperationException) { continue; }
+                if (id is not null && _memberToolPages.ContainsKey(id)) matchingIds.Add(id);
+            }
+            if (matchingIds.Count == 0) return false;
+
+            // Requests and responses cannot share one envelope.
+            var response = unambiguous && !root.TryGetProperty("method", out _)
+                ? JsonRpcMessage.Parse(line)
+                : null;
+
+            foreach (var id in matchingIds)
+            {
+                if (!_pending.TryRemove(id, out var completion)) continue;
+                if (response is not null) completion.TrySetResult(response);
+                else completion.TrySetException(MemberToolDefinitions.InvalidListing());
+            }
+            return true;
         }
     }
 
@@ -295,12 +375,20 @@ internal sealed class SpaceBackendSession
 
     public async Task<IReadOnlyList<ToolInfo>> ListToolsAsync(CancellationToken ct, TimeSpan? handshakeTimeout = null)
     {
+        var (tools, _) = await ReadToolListingAsync(false, ct, handshakeTimeout);
+        return tools;
+    }
+
+    internal async Task<(IReadOnlyList<ToolInfo> Tools, MemberToolDefinitions? Definitions)> ReadToolListingAsync(
+        bool forMember, CancellationToken ct, TimeSpan? handshakeTimeout = null)
+    {
         var timeout = handshakeTimeout ?? HandshakeTimeout;
         var arr = Supports("tools")
-            ? await ListAllAsync("tools/list", "tools", ct, timeout)
+            ? await ListAllAsync("tools/list", "tools", ct, timeout, memberTools: forMember)
             : new JsonArray();
+        var definitions = forMember ? MemberToolDefinitions.Capture(arr) : null;
         var list = new List<ToolInfo>();
-        if (arr is not null)
+        try
         {
             foreach (var node in arr)
             {
@@ -308,8 +396,14 @@ internal sealed class SpaceBackendSession
                     list.Add(tool);
             }
         }
-        _tools = list;
-        return list;
+        catch (Exception e) when (forMember && e is InvalidOperationException or ArgumentException or JsonException)
+        {
+            throw MemberToolDefinitions.InvalidListing();
+        }
+        // The grain owns installation of member catalogs and versions, after
+        // validating the authority, current backend and refresh ordering.
+        if (!forMember) _tools = list;
+        return (list, definitions);
     }
 
     public async Task ListContentAsync(CancellationToken ct)
@@ -329,7 +423,7 @@ internal sealed class SpaceBackendSession
     }
 
     private async Task<JsonArray> ListAllAsync(string method, string field, CancellationToken ct,
-        TimeSpan timeout, bool optional = false)
+        TimeSpan timeout, bool optional = false, bool memberTools = false)
     {
         var all = new JsonArray();
         var cursors = new HashSet<string>(StringComparer.Ordinal);
@@ -337,28 +431,44 @@ internal sealed class SpaceBackendSession
         var totalBytes = 0;
         for (var page = 0; page < 100; page++)
         {
-            var response = await SendRequestAsync(method,
-                cursor is null ? null : new JsonObject { ["cursor"] = cursor }, ct, timeout);
-            var raw = response.Raw();
-            totalBytes += Encoding.UTF8.GetByteCount(raw);
-            if (totalBytes > 8 * 1024 * 1024)
-                throw new InvalidOperationException("Backend catalog exceeded the size limit.");
-            var envelope = JsonNode.Parse(raw)!;
-            if (optional && envelope["error"]?["code"] is JsonValue code
-                && code.TryGetValue<int>(out var c) && c == -32601 && cursor is null)
-                return all;
-            if (envelope["result"] is not JsonObject result || result[field] is not JsonArray items)
-                throw new InvalidOperationException($"Backend returned an invalid {method} page.");
-            foreach (var item in items)
+            var response = await SendRequestCoreAsync(method,
+                cursor is null ? null : new JsonObject { ["cursor"] = cursor }, ct, timeout,
+                memberToolPage: memberTools);
+            try
             {
-                if (all.Count >= 10_000)
-                    throw new InvalidOperationException("Backend catalog exceeded the item limit.");
-                all.Add(item?.DeepClone());
+                var raw = response.Raw();
+                totalBytes += Encoding.UTF8.GetByteCount(raw);
+                if (totalBytes > 8 * 1024 * 1024)
+                    throw new InvalidOperationException("Backend catalog exceeded the size limit.");
+                var envelope = JsonNode.Parse(raw,
+                    documentOptions: memberTools ? MemberToolDefinitions.StrictJson : default)!;
+                if (memberTools && envelope.AsObject().ContainsKey("error"))
+                    throw MemberToolDefinitions.InvalidListing();
+                if (optional && envelope["error"]?["code"] is JsonValue code
+                    && code.TryGetValue<int>(out var c) && c == -32601 && cursor is null)
+                    return all;
+                if (envelope["result"] is not JsonObject result || result[field] is not JsonArray items)
+                    throw new InvalidOperationException($"Backend returned an invalid {method} page.");
+                foreach (var item in items)
+                {
+                    if (all.Count >= 10_000)
+                        throw new InvalidOperationException("Backend catalog exceeded the item limit.");
+                    all.Add(item?.DeepClone());
+                }
+                if (result["nextCursor"] is null)
+                {
+                    if (memberTools && result.ContainsKey("nextCursor"))
+                        throw MemberToolDefinitions.InvalidListing();
+                    return all;
+                }
+                if (result["nextCursor"] is not JsonValue value || !value.TryGetValue<string>(out cursor)
+                    || string.IsNullOrEmpty(cursor) || !cursors.Add(cursor))
+                    throw new InvalidOperationException("Backend returned an invalid or repeated cursor.");
             }
-            if (result["nextCursor"] is null) return all;
-            if (result["nextCursor"] is not JsonValue value || !value.TryGetValue<string>(out cursor)
-                || string.IsNullOrEmpty(cursor) || !cursors.Add(cursor))
-                throw new InvalidOperationException("Backend returned an invalid or repeated cursor.");
+            catch (Exception e) when (memberTools && e is InvalidOperationException or ArgumentException or JsonException)
+            {
+                throw MemberToolDefinitions.InvalidListing();
+            }
         }
         throw new InvalidOperationException("Backend catalog exceeded the page limit.");
     }

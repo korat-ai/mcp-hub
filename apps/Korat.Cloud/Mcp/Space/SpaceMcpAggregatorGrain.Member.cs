@@ -60,6 +60,7 @@ public sealed partial class SpaceMcpAggregatorGrain
     private void InvalidateMemberLocal()
     {
         _memberInvalidated = true;
+        ClearMemberTools();
         _delivery?.Close();
         _reconcileTimer?.Dispose();
         _reconcileTimer = null;
@@ -186,6 +187,9 @@ public sealed partial class SpaceMcpAggregatorGrain
     {
         if (_tornDown || !_initialized)
             return JsonRpcMessage.Error(msg.Id, -32002, "not initialized");
+        // Both call entry points capture the version before waiting for member authority.
+        if (msg.Method == "tools/call" && msg.Id is not null)
+            return (await HandleToolCallAsync(msg, attributeTool: false)).Response;
         if (!await PrepareMemberCatalogAsync())
             return JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable.");
         if (msg.Id is null)
@@ -200,10 +204,12 @@ public sealed partial class SpaceMcpAggregatorGrain
             if (msg.Params?["cursor"] is not null)
                 return JsonRpcMessage.Error(msg.Id, -32602, "This catalog has no continuation cursor.");
             StartDirtyCatalogRefreshes(CancellationToken.None);
+            // Initial discovery may fail while the outer member session remains active.
+            // Only a completed listing can establish that this source has zero tools.
+            if (_memberToolsDirty || Member is not { } pin || !_catalog.HasGrantedServer(pin.ServerId))
+                return JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable.");
             return JsonRpcMessage.Result(msg.Id, _catalog.ToolsListJson());
         }
-        if (msg.Method == "tools/call")
-            return (await HandleToolCallAsync(msg, attributeTool: false)).Response;
         return msg.Method == "ping" ? JsonRpcMessage.Result(msg.Id, "{}")
             : JsonRpcMessage.Error(msg.Id, -32601, "Method not found.");
     }
