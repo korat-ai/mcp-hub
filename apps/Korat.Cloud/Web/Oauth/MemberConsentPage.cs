@@ -328,8 +328,9 @@ internal static class MemberConsentPage
                   <div><dt>{{copy.Scope}}</dt><dd><code>{{KoratOAuthConstants.McpScope}}</code>, <code>offline_access</code></dd></div>
                   <div><dt>{{copy.Resource}}</dt><dd><code><bdi>{{Encode(consent.Resource)}}</bdi></code></dd></div>
                 </dl>
-                {{OwnerConsentFields.Picker(consent.Choices, copy.ChooseSpace, fieldCopy, selectSingle: false)}}
                 {{OwnerConsentFields.ReconnectHint(fieldCopy)}}
+                {{OwnerConsentFields.Picker(consent.Choices, copy.ChooseSpace, fieldCopy, selectSingle: false)}}
+                {{OwnerConsentFields.ClientConfirmation(consent.ClientId, fieldCopy)}}
                 <div class="actions">
                   <button type="submit" name="submit" value="allow" aria-describedby="owned-effect">{{copy.Allow}}</button>
                   <button type="submit" name="submit" value="deny" formnovalidate>{{copy.Deny}}</button>

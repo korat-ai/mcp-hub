@@ -107,6 +107,10 @@ public sealed class WebLanguageTests
         originalFields["__RequestVerificationToken"] = token;
         Assert.Equal(originalFields.Count, hiddenFields.Count);
         Assert.All(originalFields, field => Assert.Equal(field.Value, hiddenFields[field.Key]));
+        Assert.Equal(originalFields.Count + choices.Length, Regex.Matches(html, "<input ").Count);
+        Assert.Equal(2, Regex.Matches(html, "<button ").Count);
+        Assert.DoesNotContain("<select", html);
+        Assert.DoesNotContain("<textarea", html);
     }
 
     [Fact]
@@ -124,24 +128,29 @@ public sealed class WebLanguageTests
         Assert.DoesNotContain("<script", html);
     }
 
-    [Fact]
-    public void OnlyOrdinarySingleSpaceIsAlreadyChosen()
+    [Theory]
+    [InlineData("en", "Client ID", "Selected Space ID")]
+    [InlineData("ru", "Идентификатор клиента", "ID выбранного пространства")]
+    [InlineData("es", "Identificador del cliente", "ID del espacio seleccionado")]
+    public void OnlyOrdinarySingleSpaceIsAlreadyChosen(string language, string clientLabel, string selectedSpaceIdLabel)
     {
         var space = new KoratAuthorizeEndpoints.SpaceChoice("83aeb986611b4e3ebbf6892e145b9001", "Atlas");
         var consent = new KoratAuthorizeEndpoints.ConsentRequestContext(
             null, [space], "https://app.example.test/mcp", "editor", new object(), "Editor", false);
 
-        var html = KoratAuthorizeEndpoints.RenderConsentPage(CreateRequest("en"), consent, "fixture");
+        var html = KoratAuthorizeEndpoints.RenderConsentPage(CreateRequest(language), consent, "fixture");
 
         AssertOwnerChoices(html, [space], singleDefault: true);
+        Assert.Contains($">{selectedSpaceIdLabel}<", html);
+        AssertOwnerClientConfirmation(html, consent.ClientId, clientLabel);
     }
 
     [Theory]
-    [InlineData("en", "renew access while you’re away", "Selected Space ID")]
-    [InlineData("ru", "продлевать доступ без вашего участия", "ID выбранного пространства")]
-    [InlineData("es", "renovar el acceso sin que estés presente", "ID del espacio seleccionado")]
+    [InlineData("en", "renew access while you’re away", "Selected Space ID", "Client ID")]
+    [InlineData("ru", "продлевать доступ без вашего участия", "ID выбранного пространства", "Идентификатор клиента")]
+    [InlineData("es", "renovar el acceso sin que estés presente", "ID del espacio seleccionado", "Identificador del cliente")]
     public void OwnerCanMatchNamesakesByTheSamePublicIdsEvenWhenOnlyTheLastCharacterDiffers(
-        string language, string renewal, string selectedSpaceIdLabel)
+        string language, string renewal, string selectedSpaceIdLabel, string clientLabel)
     {
         const string label = "Operations <West>";
         var spaces = new KoratAuthorizeEndpoints.SpaceChoice[]
@@ -149,7 +158,8 @@ public sealed class WebLanguageTests
             new("83aeb986611b4e3ebbf6892e145b9002", label),
             new("83aeb986611b4e3ebbf6892e145b9001", label),
         };
-        foreach (var id in new[] { "editor<&1>", "editor<&2>" })
+        var clientPrefix = new string('a', 280) + "editor<&>\"";
+        foreach (var id in new[] { clientPrefix + "1", clientPrefix + "2" })
         {
             var consent = new KoratAuthorizeEndpoints.ConsentRequestContext(
                 null, spaces, "https://app.example.test/mcp", id, new object(), "Editor", false);
@@ -160,6 +170,7 @@ public sealed class WebLanguageTests
             Assert.DoesNotContain(id, html);
             Assert.DoesNotContain(label, html);
             AssertOwnerChoices(html, spaces, singleDefault: false);
+            AssertOwnerClientConfirmation(html, id, clientLabel);
             var confirmations = Regex.Matches(html,
                 """</label>\s*<div class="consent-space-confirmation">\s*<strong>([^<]+)</strong>\s*<code class="consent-space-id"><bdi>([^<]+)</bdi></code>""");
             Assert.Equal(spaces.Select(space => space.Id), confirmations.Select(match => match.Groups[2].Value));
@@ -169,6 +180,8 @@ public sealed class WebLanguageTests
             Assert.Contains($"<bdi>{WebUtility.HtmlEncode(id)}</bdi>", empty);
             Assert.DoesNotContain("<form", empty);
             Assert.DoesNotContain("name=\"korat_space\"", empty);
+            Assert.DoesNotContain("class=\"consent-client-confirmation\"", empty);
+            Assert.Single(Regex.Matches(empty, """ id="registration-ref"(?=[ >])"""));
         }
     }
 
@@ -179,7 +192,10 @@ public sealed class WebLanguageTests
     {
         var group = Assert.Single(Regex.Matches(html, """<fieldset id="korat-space"[^>]*>(.*?)</fieldset>""", RegexOptions.Singleline));
         var labels = Regex.Matches(group.Value, """<label\b[^>]*>(.*?)</label>""", RegexOptions.Singleline);
+        var confirmations = Regex.Matches(group.Value,
+            """</label>\s*<div class="consent-space-confirmation">\s*<strong>[^<]+</strong>\s*<code\b[^>]*><bdi>([^<]+)</bdi></code>""");
         Assert.Equal(expected.Count, labels.Count);
+        Assert.Equal(expected.Count, confirmations.Count);
         Assert.Equal(expected.Count, Regex.Matches(html, "name=\"korat_space\"").Count);
         for (var i = 0; i < expected.Count; i++)
         {
@@ -193,27 +209,65 @@ public sealed class WebLanguageTests
             Assert.Equal(singleDefault && expected.Count == 1, field.Contains(" checked", StringComparison.Ordinal));
             Assert.Contains($">{WebUtility.HtmlEncode(expected[i].DisplayName)}<", row);
             Assert.Contains($">{encoded}<", row);
+            Assert.Equal(encoded, confirmations[i].Groups[1].Value);
         }
     }
 
-    [Fact]
-    public void FixedConsentShowsEscapedSpaceInsteadOfPickerOrUnverifiedWarning()
+    internal static void AssertOwnerClientConfirmation(string html, string clientId, string clientLabel)
+    {
+        var encoded = WebUtility.HtmlEncode(clientId);
+        var form = Assert.Single(Regex.Matches(html, """<form\b[^>]*>.*?</form>""", RegexOptions.Singleline)
+            .Where(match => match.Value.Contains("name=\"submit\" value=\"allow\"", StringComparison.Ordinal)));
+        var confirmation = Assert.Single(Regex.Matches(form.Value,
+            """<div class="consent-client-confirmation">(.*?)</div>""", RegexOptions.Singleline));
+        Assert.Contains($">{clientLabel}<", confirmation.Value);
+        Assert.Contains($"<code><bdi>{encoded}</bdi></code>", confirmation.Value);
+        Assert.Single(Regex.Matches(form.Value, $"""<bdi>{Regex.Escape(encoded)}</bdi>"""));
+        Assert.Single(Regex.Matches(html, """ id="registration-ref"(?=[ >])"""));
+        Assert.Matches(
+            $""" id="registration-ref">\s*<dt>{Regex.Escape(clientLabel)}</dt>\s*<dd>(?:<code>)?<bdi>{Regex.Escape(encoded)}</bdi>""",
+            html[..form.Index]);
+        var allow = form.Value.IndexOf("name=\"submit\" value=\"allow\"", StringComparison.Ordinal);
+        var afterConfirmation = confirmation.Index + confirmation.Length;
+        Assert.True(afterConfirmation < allow);
+        Assert.Matches("""^\s*<div class="actions(?: [^"]+)?">\s*<button type="submit"\s+$""",
+            form.Value[afterConfirmation..allow]);
+    }
+
+    [Theory]
+    [InlineData("en", "Client ID", "Space ID", "in this Space", "Unverified")]
+    [InlineData("ru", "Идентификатор клиента", "ID пространства", "этого пространства", "Непроверенное приложение")]
+    [InlineData("es", "Identificador del cliente", "ID del espacio", "de este espacio", "Aplicación sin verificar")]
+    public void FixedConsentShowsEscapedSpaceInsteadOfPickerOrUnverifiedWarning(
+        string language, string clientLabel, string spaceLabel, string fixedRequest, string unverifiedWarning)
     {
         const string resource = "https://app.example.test/mcp/runbooks";
-        var fixedSpace = new KoratAuthorizeEndpoints.SpaceChoice("synthetic-space", "<Runbooks>");
+        var fixedSpace = new KoratAuthorizeEndpoints.SpaceChoice("synthetic-space<&\">", "<Runbooks>");
         var consent = new KoratAuthorizeEndpoints.ConsentRequestContext(
             fixedSpace, [], resource, "synthetic-client", new object(), "Fixture", IsDcrClient: false);
 
-        var html = KoratAuthorizeEndpoints.RenderConsentPage(CreateRequest("es"), consent, "fixture-token");
+        var html = KoratAuthorizeEndpoints.RenderConsentPage(CreateRequest(language), consent, "fixture-token");
 
-        Assert.Contains("de este espacio", html);
+        Assert.Contains(fixedRequest, html);
         Assert.Contains(">&lt;Runbooks&gt;<", html);
-        Assert.Contains("ID del espacio", html);
+        Assert.Contains(spaceLabel, html);
         Assert.Contains("<bdi>synthetic-client</bdi>", html);
-        Assert.Contains(">synthetic-space<", html);
+        var encodedSpace = WebUtility.HtmlEncode(fixedSpace.Id);
+        Assert.Contains($">{encodedSpace}<", html);
+        Assert.DoesNotContain(fixedSpace.Id, html);
+        AssertOwnerClientConfirmation(html, consent.ClientId, clientLabel);
+        var form = Assert.Single(Regex.Matches(html, """<form\b[^>]*>.*?</form>""", RegexOptions.Singleline)).Value;
+        var confirmation = Assert.Single(Regex.Matches(form,
+            """<div class="consent-fixed-confirmation">(.*?)</div>""", RegexOptions.Singleline));
+        Assert.Contains($">{spaceLabel}<", confirmation.Value);
+        Assert.Matches($"""<code\b[^>]*><bdi>{Regex.Escape(encodedSpace)}</bdi></code>""", confirmation.Value);
+        Assert.True(confirmation.Index < form.IndexOf("name=\"submit\" value=\"allow\"", StringComparison.Ordinal));
         Assert.DoesNotContain("name=\"korat_space\"", html);
         Assert.DoesNotContain("<select", html);
-        Assert.DoesNotContain("Aplicación sin verificar", html);
+        Assert.DoesNotContain("<textarea", html);
+        Assert.Single(Regex.Matches(form, "<input "));
+        Assert.Equal(2, Regex.Matches(form, "<button ").Count);
+        Assert.DoesNotContain(unverifiedWarning, html);
     }
 
     [Theory]

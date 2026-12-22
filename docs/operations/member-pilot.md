@@ -70,7 +70,9 @@ from a previous release is outside this acceptance check.
    A fixed address can use a slug that differs from the Space ID. If the page
    also shows an employee offer, use the separate owner section. In a long
    list, use the arrow keys to choose a Space, then Tab to the decision.
-   Check the selected ID beside the buttons. Cancel if either ID is missing
+   Check both the client ID and Space ID beside the buttons, even for
+   a fixed Space. If you change the selection, confirm that the Space ID
+   updates and the client ID stays the same. Cancel if either ID is missing
    or differs from the expected value.
 2. Complete the usual consent flow. Establish the owner's independent access
    to the reviewed service and read the
