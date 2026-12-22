@@ -14,6 +14,7 @@ import xml.etree.ElementTree as ET
 
 
 AUTH_PROJECT = "Korat.Auth.Tests"
+INTEGRATION_PROJECT = "Korat.Cloud.IntegrationTests"
 PERSISTENCE_PROJECT = "Korat.Persistence.Tests"
 PILOT_WEB_CLASS = f"{AUTH_PROJECT}.OrganizationPublicationWebTests"
 # Other tests in this large class can still pass when a pilot scenario isn't discovered.
@@ -21,9 +22,44 @@ PILOT_WEB_CASES = (
     "PilotWebAnOpenConfirmationSurvivesHostReplacementWithoutReissuingPeerAccess",
     "PilotWebOwnerSeesOneCompletionAfterMissedStopAndInterruptedConfirmation",
 )
+# Reviewed xUnit rows by method. A different passing method in the same class
+# cannot replace a missing scenario, even when the class total is unchanged.
+LOGIN_CASES = {
+    f"{AUTH_PROJECT}.OrganizationWorkProfileTests": {
+        "StandardIdTokenNameSeedsProfileAndPersonalSpace": 2,
+        "SafeMappedNameTakesPrecedenceOverStandardName": 2,
+        "UnsafeMappedNameFallsBackToUsableStandardName": 4,
+        "ConflictingClaimsDoNotSeedAnAmbiguousName": 2,
+        "ConflictingMappedNamesFallBackToUnambiguousStandardName": 1,
+        "ReturningOidcSigninPreservesChosenDisplayName": 1,
+        "UnsafeOrMissingIdTokenNameDoesNotBecomePersonalSpaceTitle": 41,
+        "FullLengthDirectoryNameIsPreserved": 1,
+        "MissingNameUsesTitleIndependentOfProviderSubject": 2,
+    },
+    f"{AUTH_PROJECT}.UserProvisioningTests": {
+        "CreateUserWithDefaultSpaceAsync_CreatesUserSpaceAndOwnerMember": 1,
+        "CreateUserWithDefaultSpaceAsync_SetsExpectedFields": 1,
+        "NewSpaceUsesTheOriginalNameWithoutAddingWords": 6,
+        "UnusableNameGetsAnIndependentTitleWithoutChangingTheProfile": 12,
+        "CreateUserWithDefaultSpaceAsync_TwoUsers_GetDistinctSpaces": 1,
+    },
+    f"{INTEGRATION_PROJECT}.SpaceMcpOAuth.KoratAuthorizeConsentPageTests": {
+        "Unauthenticated_RedirectsToSignin_WithReturnUrl": 1,
+        "Unauthenticated_SigninReturnUrl_RoundTrips_BackToAuthorize": 1,
+        "IdentityScopeRequested_IsRejected_NeverRendersConsent": 1,
+        "NonOwner_IsRejected_AccessDenied": 1,
+        "ForeignOriginResource_IsRejected_InvalidTarget": 1,
+        "OwnerWithValidRequest_GetsConsentPage": 1,
+        "SharedResource_ShowsOnlyOwnedSpaces_AndRequiresChoiceForMultiple": 1,
+        "SharedResource_DenyAndInvalidSelectionsDoNotIssueCode": 1,
+        "OwnerWithOfflineAccessScope_GetsConsentPage": 1,
+        "ConsentPost_AntiforgeryFailure_SelfHealsOnce_ThenOneShot400": 1,
+    },
+}
 SUITES = {
     AUTH_PROJECT: (
         "OrganizationPublicationWebTests", "OrganizationSharingWebTests", "OrganizationSsoProofTests",
+        "OrganizationWorkProfileTests", "UserProvisioningTests",
         "WorkAppReturnGrainTests",
         "MemberConsentPageTests", "SentryScrubTests", "AuditChainTests", "AuditDetailsTests",
         "WebLanguageTests", "ResendEmailSenderTests", "ResendEmailChangeEmailSenderTests",
@@ -41,6 +77,7 @@ SUITES = {
     "Korat.Cloud.ContractTests": (
         "AccessRequestDefinitionChangeContractTests", "MemberPublisherContractTests", "PublisherRegistrationTests",
     ),
+    INTEGRATION_PROJECT: ("SpaceMcpOAuth.KoratAuthorizeConsentPageTests",),
     PERSISTENCE_PROJECT: (
         "DbEnforcedInvariantsTests", "OrganizationDirectoryTests", "McpServerHttpCloudPostgresTests",
         "SpaceMcpSentinelReaperPostgresTests", "GrantRepositoryTests", "MemberActivationStorageTests",
@@ -54,20 +91,47 @@ def check_trx(path: Path, required: set[str]) -> None:
     for test in root.findall("./{*}TestDefinitions/{*}UnitTest"):
         method = test.find("{*}TestMethod")
         if method is not None:
-            definitions[test.attrib["id"]] = (method.attrib["className"].split(",")[0], method.get("name"))
+            test_id = test.attrib["id"]
+            if test_id in definitions:
+                raise ValueError(f"{path.name} has a duplicate test definition")
+            definitions[test_id] = (method.attrib["className"].split(",")[0], method.get("name"))
 
     passed = Counter()
     web_cases = Counter()
+    login_cases = {name: Counter() for name in required.intersection(LOGIN_CASES)}
+    login_ids = set()
     for result in root.findall("./{*}Results/{*}UnitTestResult"):
-        name, method = definitions.get(result.attrib["testId"], (None, None))
+        test_id = result.attrib["testId"]
+        name, method = definitions.get(test_id, (None, None))
         if name not in required or result.get("outcome") != "Passed":
             raise ValueError(f"{path.name} has an unexpected result for {name}: {result.get('outcome')}")
         passed[name] += 1
         if name == PILOT_WEB_CLASS:
             web_cases[method] += 1
+        if name in login_cases:
+            # Two long theory inputs can have identical truncated display names.
+            if test_id in login_ids:
+                raise ValueError(f"{path.name} has a duplicate result for {name}.{method}")
+            login_ids.add(test_id)
+            login_cases[name][method] += 1
     missing = required.difference(passed)
     if missing:
         raise ValueError(f"{path.name} lacks passing results for {', '.join(sorted(missing))}")
+    if login_cases:
+        summary = root.find("./{*}ResultSummary")
+        counts = root.find("./{*}ResultSummary/{*}Counters")
+        if (summary is None or summary.get("outcome") not in {"Completed", "Passed"} or counts is None
+                or any(counts.get(key) != str(sum(passed.values())) for key in ("total", "executed", "passed"))):
+            raise ValueError(f"{path.name} has an incomplete or inconsistent run summary")
+    for name, actual in login_cases.items():
+        expected = LOGIN_CASES[name]
+        for method in expected.keys() | actual.keys():
+            count = expected.get(method, 0)
+            if actual[method] != count:
+                raise ValueError(f"{path.name} expected {count} results for {name}.{method}, found {actual[method]}")
+    for test_id, (name, method) in definitions.items():
+        if name in login_cases and test_id not in login_ids:
+            raise ValueError(f"{path.name} has no result for {name}.{method}")
     if PILOT_WEB_CLASS in required:
         for case in PILOT_WEB_CASES:
             if web_cases[case] != 1:

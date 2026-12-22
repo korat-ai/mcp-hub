@@ -118,6 +118,7 @@ class ProductSuiteTests(unittest.TestCase):
             "Korat.Cli.Tests", "check Korat.Cli.Tests",
             "Korat.Protocol.Tests", "check Korat.Protocol.Tests",
             "Korat.Cloud.ContractTests", "check Korat.Cloud.ContractTests",
+            "Korat.Cloud.IntegrationTests", "check Korat.Cloud.IntegrationTests",
             "Korat.Persistence.Tests", "check Korat.Persistence.Tests",
         ])
         self.assertEqual(self.auth_env, {

@@ -38,13 +38,15 @@ on:
       - 'apps/Korat.Cloud/Maintenance/MemberExpiryService.cs'
       - 'apps/Korat.Cloud/Maintenance/MemberInvalidationService.cs'
       - 'apps/Korat.Cloud/Program.cs'
+      - 'apps/Korat.Cloud/Korat.Cloud.csproj'
+      - 'apps/Korat.Cloud/appsettings*.json'
       - 'apps/Korat.Cloud/Web/SpaceWebEntry.cs'
-      - 'apps/Korat.Cloud/Web/Auth/BrowserSignInRegistration.cs'
-      - 'apps/Korat.Cloud/Web/Auth/CanonicalSigninHandler.cs'
-      - 'apps/Korat.Cloud/Web/Auth/Endpoints/PendingLinkEndpoints.cs'
-      - 'apps/Korat.Cloud/Web/Auth/Services/*PendingLinkService.cs'
-      - 'apps/Korat.Cloud/Web/Auth/Services/PendingLinkCookies.cs'
-      - 'apps/Korat.Cloud/Web/Auth/Services/WorkAppReturn.cs'
+      - 'apps/Korat.Cloud/Web/Endpoints.cs'
+      - 'apps/Korat.Cloud/Web/WebLanguage.cs'
+      - 'apps/Korat.Cloud/Web/RequireAuthExtensions.cs'
+      - 'apps/Korat.Cloud/Web/Auth/**'
+      - 'apps/Korat.Cloud/Web/Security/**'
+      - 'apps/Korat.Cloud/Web/SecurityHeadersMiddleware.cs'
       - 'src/Korat.GrainInterfaces/IWorkAppReturnGrain.cs'
       - 'src/Korat.Grains/WorkAppReturnGrain.cs'
       - 'apps/Korat.Cloud/Web/Oauth/**'
@@ -60,11 +62,17 @@ on:
       - 'apps/Korat.Cloud/Web/Spaces/OrganizationPublications.Response.cs'
       - 'apps/Korat.Cloud/Web/Spaces/OrganizationPublications.Retirement.cs'
       - 'apps/Korat.Cloud/Web/Spaces/OrganizationPublications.SessionWrite.cs'
+      - 'src/Korat.Domain/DisplayNameRules.cs'
+      - 'src/Korat.Domain/Auth/**'
+      - 'src/Korat.Domain/Organizations/**'
+      - 'src/Korat.Domain/Korat.Domain.csproj'
       - 'src/Korat.Domain/IHttpDispatchAuthority.cs'
       - 'src/Korat.Domain/IMemberHttpExecutionStore.cs'
       - 'src/Korat.Domain/IMemberPublisherAuthority.cs'
       - 'src/Korat.Domain/IMemberPublisherStopStore.cs'
+      - 'src/Korat.Persistence/EfOrganizationDirectory.cs'
       - 'src/Korat.Persistence/EfOrganizationSharing*.cs'
+      - 'src/Korat.Persistence/Korat.Persistence.csproj'
       - 'src/Korat.Persistence/SharingRecords.cs'
       - 'src/Korat.Persistence/MemberActivation.cs'
       - 'src/Korat.Persistence/MemberServiceRequest.cs'
@@ -90,10 +98,13 @@ on:
       - 'src/Korat.Persistence/IMemberSessionAuthority.cs'
       - 'sdks/conformance/runbooks-v1.json'
       - 'tests/Korat.Auth.Tests/**'
+      - 'tests/Korat.Cloud.IntegrationTests/**'
       - 'tests/Korat.Cloud.ContractTests/MemberPublisherContractTests*.cs'
       - 'tests/Korat.Protocol.Tests/RelayFrameLegacyCompatTests.cs'
       - 'tests/Korat.Persistence.Tests/**'
       - 'tests/release/check_product_tests.py'
+      - 'tests/release/test_employee_reports.py'
+      - 'tests/release/test_employee_workflow.py'
       - 'tests/release/prepare-test-nats.sh'
 
 permissions:
@@ -128,7 +139,7 @@ jobs:
 
   http_consumer:
     runs-on: ubuntu-24.04
-    # Run the full Auth suite within the same budget as the product release checks.
+    # Match the full product release budget, which also includes these Auth and consent suites.
     timeout-minutes: 50
     steps:
       - name: Check out pull request
@@ -142,6 +153,16 @@ jobs:
           DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
         with:
           global-json-file: global.json
+
+      - name: Test employee report validation
+        run: python3 tests/release/test_employee_reports.py
+
+      - name: Test owner authorization consent
+        run: |
+          set -eu
+          test "$(dotnet --version)" = "$(jq -er .sdk.version global.json)"
+          python3 tests/release/check_product_tests.py "$RUNNER_TEMP/authorization-consent-results" \
+            --project Korat.Cloud.IntegrationTests
 
       - name: Prepare the test broker
         run: bash tests/release/prepare-test-nats.sh "$RUNNER_TEMP/test-nats"
