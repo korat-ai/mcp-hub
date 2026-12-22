@@ -128,7 +128,7 @@ export function stillReviewable(
     && availableActions(row, direction, now).includes(target.action));
 }
 
-function sameRequestDetails(row: ServiceRequestDto, expected: ServiceRequestDto) {
+export function sameRequestDetails(row: ServiceRequestDto, expected: ServiceRequestDto) {
   return row.employeeId === expected.employeeId && row.ownerId === expected.ownerId && row.clientId === expected.clientId
     && row.employeeName === expected.employeeName && row.ownerName === expected.ownerName
     && row.name === expected.name && row.clientName === expected.clientName

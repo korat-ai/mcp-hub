@@ -36,6 +36,7 @@ type ServiceRequestsProps = {
   continuing?: boolean;
   onRequestsRefreshed?: () => void;
   onReviewStart?: () => void;
+  onWithdrawalSucceeded?: (request: ServiceRequestDto) => void;
 };
 
 export function ServiceRequestsSection(props: ServiceRequestsProps) {
@@ -60,7 +61,7 @@ export function ServiceRequestsSection(props: ServiceRequestsProps) {
 }
 
 function RequestsForAccount({
-  accountId, direction, me, children, onContinue, continuing, onRequestsRefreshed, onReviewStart,
+  accountId, direction, me, children, onContinue, continuing, onRequestsRefreshed, onReviewStart, onWithdrawalSucceeded,
 }: ServiceRequestsProps & {
   accountId: string;
   me: ReturnType<typeof useMe>;
@@ -161,6 +162,7 @@ function RequestsForAccount({
       await api.organizationSharing.serviceRequests.update(request.id, action, { accountId, version: request.version });
       if (!current()) return;
       setFeedback({ kind: 'success', message: done[action] });
+      if (direction === 'sent' && action === 'withdraw') onWithdrawalSucceeded?.(request);
       await refetch();
     } catch (error) {
       if (!current()) return;
