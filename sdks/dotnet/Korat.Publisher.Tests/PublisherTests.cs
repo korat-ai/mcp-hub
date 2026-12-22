@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using ModelContextProtocol;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
@@ -7,7 +8,7 @@ using Runbooks.Example;
 
 namespace Korat.Publisher.Tests;
 
-public sealed class PublisherTests
+public sealed partial class PublisherTests
 {
     private static readonly TimeSpan Wait = TimeSpan.FromSeconds(5);
 
@@ -21,19 +22,26 @@ public sealed class PublisherTests
         await AssertRunbooksAsync(client, fixture.RootElement);
     }
 
-    [Fact]
-    public async Task ExistingMcpConformsAndCannotReachUnselectedTool()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ExistingMcpConformsAndCannotReachUnselectedTool(bool reviewed)
     {
         using var fixture = LoadFixture();
         var root = fixture.RootElement;
         var selected = root.GetProperty("tool").Deserialize<Tool>(McpJsonUtilities.DefaultOptions)!;
-        var hidden = new Tool { Name = "hidden", InputSchema = selected.InputSchema };
+        var hidden = new Tool { Name = "hidden", InputSchema = selected.InputSchema, Meta = new JsonObject() };
         var upstreamCalls = new List<string>();
+        var discoveries = new List<string?>();
         await using var original = new InMemoryMcp((transport, ct) => ServeUpstreamAsync(transport, ct, new()
         {
-            ListToolsHandler = (context, _) => ValueTask.FromResult(context.Params?.Cursor is null
-                ? new ListToolsResult { Tools = [hidden], NextCursor = "selected" }
-                : new ListToolsResult { Tools = [selected] }),
+            ListToolsHandler = (context, _) =>
+            {
+                discoveries.Add(context.Params?.Cursor);
+                return ValueTask.FromResult(context.Params?.Cursor is null
+                    ? new ListToolsResult { Tools = [hidden], NextCursor = "selected" }
+                    : new ListToolsResult { Tools = [selected] });
+            },
             CallToolHandler = (context, _) =>
             {
                 var request = context.Params!;
@@ -48,7 +56,11 @@ public sealed class PublisherTests
             },
         }));
         await using var upstreamClient = await original.ConnectAsync();
-        var endpoint = await ExistingMcpPublisher.CreateAsync("adapter", upstreamClient, [selected.Name]);
+        var endpoint = reviewed
+            ? await ExistingMcpPublisher.CreateReviewedAsync("adapter", upstreamClient,
+                [root.GetProperty("tool").Deserialize<Tool>(McpJsonUtilities.DefaultOptions)!])
+            : await ExistingMcpPublisher.CreateAsync("adapter", upstreamClient, [selected.Name]);
+        Assert.Equal([null, "selected"], discoveries);
         await using var published = new InMemoryMcp(endpoint);
         await using var client = await published.ConnectAsync();
 

@@ -4,17 +4,26 @@ The `Korat.Publisher` library targets .NET 10 and uses the official MCP C# SDK
 for JSON-RPC and the MCP session lifecycle. It has no dependency on the Hub
 server, Orleans or an identity provider.
 
-Run these commands from the repository root with the SDK pinned in `global.json`.
+Run the package check from the repository root with Python 3.10+ and the .NET
+SDK pinned in `global.json`. The first restore needs access to NuGet or a
+populated cache.
 
 ```sh
-dotnet test sdks/dotnet/Korat.Publisher.Tests/Korat.Publisher.Tests.csproj
+python3 -IB sdks/dotnet/conformance/check.py
+```
+
+This runs the tests and packs `Korat.Publisher` 0.2.0. A [standalone
+consumer](conformance/Program.cs) restores the new package and its dependencies
+from a local feed into an empty cache. It rejects a changed hint, then checks
+discovery and both results against the [Runbooks fixture](../conformance/runbooks-v1.json).
+All messages stay in memory. To keep a package for your own local feed, run
+
+```sh
 dotnet pack sdks/dotnet/Korat.Publisher/Korat.Publisher.csproj -c Release -o artifacts/publisher-sdk
 ```
 
-Reference the project during local development or consume its package from a
-local NuGet source. The package version is `0.1.0` and there is no published
-package in this slice. The in-memory suite has been exercised on macOS arm64.
-Windows, Linux, mobile and Native AOT are unverified.
+These commands publish nothing to a registry or Hub. The package check targets
+Linux and macOS. Windows, mobile and Native AOT are unverified.
 
 ## Publish a typed handler
 
@@ -34,12 +43,20 @@ outside this slice. Tool annotations are advisory.
 
 ## Adapt an existing MCP service
 
-Create the upstream client in your host from a reviewed launch profile or
-endpoint and then select the exact public tools.
+Use the definitions saved by your review process for this service revision
+and execution identity. Supply them independently of the current discovery
+response. In the example `approvedToolJson` is a previously approved MCP tool
+object and the host has already chosen the launch profile.
 
 ```csharp
+using System.Text.Json;
 using Korat.Publisher;
+using ModelContextProtocol;
 using ModelContextProtocol.Client;
+using ModelContextProtocol.Protocol;
+
+var reviewed = JsonSerializer.Deserialize<Tool>(approvedToolJson, McpJsonUtilities.DefaultOptions)
+    ?? throw new ArgumentException("A reviewed tool is required.");
 
 await using var upstream = await McpClient.CreateAsync(
     new StdioClientTransport(new StdioClientTransportOptions
@@ -50,9 +67,32 @@ await using var upstream = await McpClient.CreateAsync(
     }),
     cancellationToken: stoppingToken);
 
-var publisher = await ExistingMcpPublisher.CreateAsync(
-    "runbooks", upstream, ["get_runbook"], cancellationToken: stoppingToken);
+var publisher = await ExistingMcpPublisher.CreateReviewedAsync(
+    "runbooks", upstream, [reviewed], cancellationToken: stoppingToken);
 ```
+
+The adapter snapshots the selected definitions before asking the service for
+its tools. It checks the case-sensitive name, both titles, description, input
+and optional output schemas and each of the four optional behavior hints.
+Object property order may vary. Array order matters. A missing hint differs
+from `false`. Selected definitions with non-null `_meta`, `icons` or `execution`
+are unsupported, even for empty values.
+
+An invalid review, including an empty or duplicate selection, raises
+`ArgumentException`. A missing, ambiguous, unsupported or changed selection
+in discovery fails the whole creation with a generic `InvalidOperationException`.
+The caller can cancel discovery. No other tools are published.
+
+This compares the typed MCP objects available to the adapter. The MCP SDK can
+drop unknown fields, normalize nulls and supply defaults before comparison.
+The host must check any required raw fields separately. A matching definition
+cannot establish behavior or grant permission. Reusing the endpoint for a new
+session does not repeat discovery. Recreate it when the approval, service or
+execution identity changes.
+
+The original `CreateAsync("runbooks", upstream, ["get_runbook"])` still
+selects by name only. It accepts changes under the same name. Choose the
+entry point explicitly and stop if a required review fails.
 
 The adapter also accepts an initialized Streamable HTTP MCP client when the
 host provides its authenticated transport. It performs bounded discovery and
