@@ -47,7 +47,22 @@ public sealed partial class OrganizationPublicationWebTests
                 }
             }
             await context.Invoke();
+            if (context.Grain is SpaceMcpAggregatorGrain initialized &&
+                context.InterfaceMethod.Name == nameof(ISpaceMcpAggregatorGrain.InitializeMemberAsync))
+            {
+                // This test must attribute the close to the worker. A periodic
+                // discovery tick could otherwise close the route or retry the
+                // deliberately unavailable test backend while the callback waits.
+                // Stop only this activation's timer, on the grain scheduler.
+                var timer = DiscoveryTimer(initialized);
+                Assert.NotNull(timer);
+                timer.Dispose();
+                DiscoveryTimer(initialized) = null;
+            }
         }
+
+        [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_reconcileTimer")]
+        private static extern ref IGrainTimer? DiscoveryTimer(SpaceMcpAggregatorGrain grain);
 
         public InProcessTestCluster Cluster(ApprovedOpening opening, string url, IMetadataRepository store)
         {
