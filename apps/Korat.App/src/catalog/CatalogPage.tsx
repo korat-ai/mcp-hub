@@ -98,9 +98,9 @@ function CatalogHeader({ refreshing, onRefresh }: { refreshing: boolean; onRefre
     <header className="flex flex-wrap items-start justify-between gap-x-4 gap-y-3">
       <div className="min-w-0 space-y-1.5">
         <h2 id="catalog-heading" className="text-3xl font-semibold tracking-tight sm:text-4xl">{t.heading}</h2>
-        <p className="text-sm text-muted-foreground">{t.intro}</p>
+        <p id="catalog-search-help" className="text-sm text-muted-foreground">{t.intro}</p>
       </div>
-      <Button type="button" variant="outline" className="min-h-10" disabled={refreshing} onClick={onRefresh}>
+      <Button type="button" variant="outline" className="h-auto min-h-10 max-w-full whitespace-normal" disabled={refreshing} onClick={onRefresh}>
         <RefreshCw aria-hidden="true" /> {t.refresh}
       </Button>
     </header>
@@ -671,6 +671,7 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
                   type="search"
                   ref={searchRef}
                   aria-label={t.search}
+                  aria-describedby="catalog-search-help"
                   placeholder={t.searchPlaceholder}
                   value={search}
                   onFocus={() => {

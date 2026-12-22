@@ -3,7 +3,7 @@ import { defineMessages } from './index';
 export const catalogMessages = defineMessages({
   en: {
     heading: "MCP Catalog",
-    intro: "Find services in your Space and listings shared with you.",
+    intro: "Find your own and shared services by service or Space name.",
     refresh: "Refresh catalog",
     refreshing: "Refreshing catalog…",
     loading: "Loading catalog…",
@@ -14,7 +14,7 @@ export const catalogMessages = defineMessages({
     signIn: "Sign in",
     results: "Catalog results",
     search: "Search services",
-    searchPlaceholder: "Search services or Spaces",
+    searchPlaceholder: "Search",
     clearSearch: "Clear search",
     totalOne: "{count} service",
     totalFew: "{count} services",
@@ -109,7 +109,7 @@ export const catalogMessages = defineMessages({
   },
   ru: {
     heading: "Каталог MCP",
-    intro: "Найдите сервисы в своём Пространстве и просмотрите карточки, которыми с вами поделились.",
+    intro: "Ищите свои и общие сервисы по названию сервиса или Пространства.",
     refresh: "Обновить каталог",
     refreshing: "Обновляем каталог…",
     loading: "Загружаем каталог…",
@@ -120,7 +120,7 @@ export const catalogMessages = defineMessages({
     signIn: "Войти",
     results: "Результаты поиска по каталогу",
     search: "Поиск сервисов",
-    searchPlaceholder: "Название сервиса или Пространства",
+    searchPlaceholder: "Поиск",
     clearSearch: "Очистить поиск",
     totalOne: "{count} сервис",
     totalFew: "{count} сервиса",
@@ -215,7 +215,7 @@ export const catalogMessages = defineMessages({
   },
   es: {
     heading: "Catálogo MCP",
-    intro: "Busca servicios en tu Espacio y consulta las fichas que otros compartieron contigo.",
+    intro: "Busca servicios propios y compartidos por nombre de servicio o de Espacio.",
     refresh: "Actualizar catálogo",
     refreshing: "Actualizando el catálogo…",
     loading: "Cargando el catálogo…",
@@ -226,7 +226,7 @@ export const catalogMessages = defineMessages({
     signIn: "Iniciar sesión",
     results: "Resultados del catálogo",
     search: "Buscar servicios",
-    searchPlaceholder: "Buscar servicios o Espacios",
+    searchPlaceholder: "Buscar",
     clearSearch: "Borrar búsqueda",
     totalOne: "{count} servicio",
     totalFew: "{count} servicios",
