@@ -8,6 +8,58 @@ namespace Korat.Cloud.Mcp.Space;
 internal sealed record MemberToolScope(MemberServicePin Pin, ConsumerId Consumer, string SessionId, Guid ObserverId)
 {
     public override string ToString() => nameof(MemberToolScope);
+
+    // A database value cannot vouch for an invalidation that never reached
+    // storage. Only this live instance can confirm its last successful read.
+    private readonly object _gate = new();
+    private Guid _starting, _pending, _confirmed;
+
+    private MemberToolScope(MemberToolScope other)
+    {
+        Pin = other.Pin;
+        Consumer = other.Consumer;
+        SessionId = other.SessionId;
+        ObserverId = other.ObserverId;
+        _gate = new();
+    }
+
+    internal (Guid Ticket, bool WasCurrent) Start()
+    {
+        lock (_gate)
+        {
+            var wasCurrent = _confirmed != Guid.Empty;
+            _confirmed = _pending = Guid.Empty;
+            return (_starting = Guid.NewGuid(), wasCurrent);
+        }
+    }
+
+    internal void Started(Guid ticket, Guid revision)
+    {
+        lock (_gate)
+            if (ticket == _starting) _pending = revision;
+    }
+
+    internal void Finish(Guid revision, bool success)
+    {
+        lock (_gate)
+        {
+            if (_pending != revision || revision == Guid.Empty) return;
+            _pending = Guid.Empty;
+            _confirmed = success ? revision : Guid.Empty;
+        }
+    }
+
+    internal void Forget(Guid? revision = null)
+    {
+        lock (_gate)
+            if (!revision.HasValue || revision == _pending || revision == _confirmed)
+                _starting = _pending = _confirmed = Guid.Empty;
+    }
+
+    internal bool Confirms(Guid revision)
+    {
+        lock (_gate) return revision != Guid.Empty && _confirmed == revision;
+    }
 }
 
 internal enum MemberToolStatus { Unavailable, Unsupported, Pending, Current }
@@ -27,24 +79,47 @@ internal sealed record MemberToolReading(MemberToolStatus Status, Guid Revision 
 internal sealed class MemberToolObserver(IServiceScopeFactory scopes)
 {
     internal Task<MemberToolReading> BeginAsync(MemberToolScope scope, CancellationToken ct) =>
-        ExecuteAsync(scope, MemberToolOperation.Begin, default, null, ct);
+        StartAsync(scope, null, ct);
 
     internal Task<MemberToolReading> RefreshAsync(MemberToolScope scope, Guid invalidation, CancellationToken ct) =>
-        ExecuteAsync(scope, invalidation == Guid.Empty ? MemberToolOperation.Restart : MemberToolOperation.Begin,
-            invalidation, null, ct);
+        StartAsync(scope, invalidation, ct);
 
-    internal Task<MemberToolReading> CompleteAsync(MemberToolScope scope, Guid revision,
-        MemberToolDefinitions definitions, CancellationToken ct) =>
-        ExecuteAsync(scope, MemberToolOperation.Complete, revision, definitions, ct);
+    private async Task<MemberToolReading> StartAsync(MemberToolScope scope, Guid? invalidation, CancellationToken ct)
+    {
+        var (ticket, current) = scope.Start();
+        var continuous = invalidation.HasValue ? invalidation != Guid.Empty : current;
+        var result = await ExecuteAsync(scope, continuous ? MemberToolOperation.Begin : MemberToolOperation.Restart,
+            invalidation.GetValueOrDefault(), null, ct);
+        if (result.Status == MemberToolStatus.Pending) scope.Started(ticket, result.Revision);
+        return result;
+    }
 
-    internal Task<MemberToolReading> FailAsync(MemberToolScope scope, Guid revision, CancellationToken ct) =>
-        ExecuteAsync(scope, MemberToolOperation.Fail, revision, null, ct);
+    internal async Task<MemberToolReading> CompleteAsync(MemberToolScope scope, Guid revision,
+        MemberToolDefinitions definitions, CancellationToken ct)
+    {
+        var result = await ExecuteAsync(scope, MemberToolOperation.Complete, revision, definitions, ct);
+        scope.Finish(revision, result.Status == MemberToolStatus.Current);
+        return result;
+    }
 
-    internal Task<MemberToolReading> InvalidateAsync(MemberToolScope scope, Guid revision, CancellationToken ct) =>
-        ExecuteAsync(scope, MemberToolOperation.Invalidate, revision, null, ct);
+    internal Task<MemberToolReading> FailAsync(MemberToolScope scope, Guid revision, CancellationToken ct)
+    {
+        scope.Finish(revision, false);
+        return ExecuteAsync(scope, MemberToolOperation.Fail, revision, null, ct);
+    }
 
-    internal Task<MemberToolReading> ReadAsync(MemberToolScope scope, CancellationToken ct) =>
-        ExecuteAsync(scope, MemberToolOperation.Read, default, null, ct);
+    internal Task<MemberToolReading> InvalidateAsync(MemberToolScope scope, Guid revision, CancellationToken ct)
+    {
+        scope.Forget(revision);
+        return ExecuteAsync(scope, MemberToolOperation.Invalidate, revision, null, ct);
+    }
+
+    internal async Task<MemberToolReading> ReadAsync(MemberToolScope scope, CancellationToken ct)
+    {
+        var result = await ExecuteAsync(scope, MemberToolOperation.Read, default, null, ct);
+        return result.Status == MemberToolStatus.Current && !scope.Confirms(result.Revision)
+            ? MemberToolReading.Unavailable : result;
+    }
 
     private async Task<MemberToolReading> ExecuteAsync(MemberToolScope scope, MemberToolOperation operation,
         Guid revision, MemberToolDefinitions? definitions, CancellationToken ct)

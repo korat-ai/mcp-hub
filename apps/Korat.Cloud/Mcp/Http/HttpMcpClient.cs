@@ -25,6 +25,7 @@ public sealed class HttpMcpClient(HttpClient httpClient, string remoteUrl,
     private int _getStarted;
     private readonly Func<CancellationToken, Task<Func<bool>?>>? _checkDispatch;
     public bool SupportsNotifications { get; private set; }
+    internal bool SupportsToolChanges { get; private set; }
 
     internal HttpMcpClient(HttpClient httpClient, string remoteUrl,
         Func<HttpMcpMessage, CancellationToken, Task>? onNotification,
@@ -40,9 +41,12 @@ public sealed class HttpMcpClient(HttpClient httpClient, string remoteUrl,
         {
             _negotiated = true;
             if (response.Root["result"] is JsonObject initResult && initResult["capabilities"] is JsonObject capabilities)
+            {
+                SupportsToolChanges = Flag(capabilities, "tools", "listChanged");
                 SupportsNotifications = Flag(capabilities, "resources", "subscribe")
                     || Flag(capabilities, "resources", "listChanged")
-                    || Flag(capabilities, "prompts", "listChanged") || Flag(capabilities, "tools", "listChanged");
+                    || Flag(capabilities, "prompts", "listChanged") || SupportsToolChanges;
+            }
             if (response.Root["result"] is JsonObject result
                 && result["protocolVersion"] is JsonValue version
                 && version.TryGetValue<string>(out var value) && !string.IsNullOrEmpty(value))
@@ -83,7 +87,11 @@ public sealed class HttpMcpClient(HttpClient httpClient, string remoteUrl,
     /// bounded retries and supplies a session lifetime/deadline. Concurrent readers are refused.
     /// </summary>
     public async Task<bool> ListenForNotificationsAsync(Action<HttpRequestMessage>? injectAuth,
-        long maxMessageBytes, long maxStreamBytes, CancellationToken ct)
+        long maxMessageBytes, long maxStreamBytes, CancellationToken ct) =>
+        await ListenForNotificationsAsync(injectAuth, maxMessageBytes, maxStreamBytes, ct, null);
+
+    internal async Task<bool> ListenForNotificationsAsync(Action<HttpRequestMessage>? injectAuth,
+        long maxMessageBytes, long maxStreamBytes, CancellationToken ct, Func<CancellationToken, Task>? onConnected)
     {
         if (Interlocked.CompareExchange(ref _getStarted, 1, 0) != 0)
             throw new InvalidOperationException("A notification reader is already active.");
@@ -96,7 +104,9 @@ public sealed class HttpMcpClient(HttpClient httpClient, string remoteUrl,
             EnsureSuccess(response);
             if (response.Content.Headers.ContentType?.MediaType != "text/event-stream")
                 throw new HttpMcpUpstreamException("Remote MCP server did not return an SSE stream.");
-            await ReadSseAsync(await response.Content.ReadAsStreamAsync(linked.Token), null,
+            var stream = await response.Content.ReadAsStreamAsync(linked.Token);
+            if (onConnected is not null) await onConnected(linked.Token);
+            await ReadSseAsync(stream, null,
                 maxMessageBytes, maxStreamBytes, linked.Token);
             return true;
         }

@@ -64,6 +64,7 @@ internal sealed class MemberToolWatch(MemberToolObserver observer, MemberToolSco
         lock (_gate)
         {
             if (_closed) return;
+            scope.Forget();
             if (_changed) _gap = true;
             else
             {
@@ -79,6 +80,7 @@ internal sealed class MemberToolWatch(MemberToolObserver observer, MemberToolSco
         {
             if (_closed) return;
             _closed = true;
+            scope.Forget();
             if (!_changed) _state = InvalidateAfterAsync(_state);
         }
     }

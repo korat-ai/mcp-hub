@@ -90,7 +90,7 @@ class ProductSuiteTests(unittest.TestCase):
                 self.auth_env = env
                 for name in (
                     "NatsUrlTests", "HttpDispatchTests", "OrganizationPublicationWebTests",
-                    "SpaceMcp.MemberToolSnapshotTests",
+                    "SpaceMcp.MemberToolSnapshotTests", "HttpMcpClientNotificationTests",
                 ):
                     self.assertIn(f"FullyQualifiedName~{AUTH_PROJECT}.{name}.", command[4].split("|"))
             elif project == PERSISTENCE_PROJECT and self.use_persistence_cluster:
@@ -449,13 +449,18 @@ esac""")
         for changed in [
             "apps/Korat.Cloud/Mcp/Space/MemberToolObserver.cs",
             "apps/Korat.Cloud/Mcp/Space/MemberToolSnapshot.cs",
+            "apps/Korat.Cloud/Mcp/Space/MemberToolStreams.cs",
+            "apps/Korat.Cloud/Mcp/Http/HttpMcpClient.cs",
+            "apps/Korat.Cloud/Gateways/HttpMcpProxyGrain.cs",
             "apps/Korat.Cloud/Mcp/Space/MemberToolWatch.cs",
             "apps/Korat.Cloud/Web/Spaces/OrganizationPublications.ToolObservations.cs",
             "src/Korat.Persistence/MemberToolObservation.cs",
+            "src/Korat.Persistence/MemberToolStream.cs",
             "src/Korat.Persistence/Migrations/20261222033840_AddMemberToolObservations.cs",
             "src/Korat.Persistence/Migrations/20261222033840_AddMemberToolObservations.Designer.cs",
             "tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ToolObservationEntry.cs",
             "tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ToolObservationScopes.cs",
+            "tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ToolObservationStream.cs",
             "tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ToolObservations.cs",
             "tests/Korat.Auth.Tests/SpaceMcp/MemberToolSnapshotTests.cs",
             "tests/Korat.Persistence.Tests/MemberToolObservationMigrationTests.cs",
@@ -576,10 +581,14 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
             (web, "PilotWebOwnerSeesOneCompletionAfterMissedStopAndInterruptedConfirmation"),
             (web, "ToolObservationOnlyLatestAttemptCanPublishAcrossHosts"),
             (web, "ToolObservationsKeepIndependentSpacesAndApplicationsAcrossGrantReplacement"),
+            (web, "ToolObservationsKeepTwoApplicationsOnTheSameServiceIndependent"),
             (web, "ToolObservationReadsTheActualPaginatedListingAndInvalidatesIt"),
+            (web, "ToolObservationBreaksContinuityAfterSuccessfulNotificationReconnect"),
+            (web, "ToolObservationLosesCurrentStatusWhenEvidenceStorageIsTemporarilyUnavailable"),
             (web, "ToolObservationReportsApprovedLocalProfileAsUnsupportedWithoutAccessChanges"),
             (storage, "MemberToolObservationMigrationDropsOnlyReviewEvidenceAndCanBeReapplied"),
             (storage, "MemberToolObservationMigrationEnforcesEvidenceShapeScopeAndRevision"),
+            (storage, "MemberToolObservationMigrationEnforcesStreamMarkerAndKeepsItsReceipt"),
         ]
         ordinary = [(name, "OtherPassingTest", "Passed") for name in sorted(required)]
         cases = [(name, method, "Passed") for name, method in critical]

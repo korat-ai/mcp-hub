@@ -19,28 +19,41 @@ public sealed partial class MemberActivationStorageTests
             await migrator.MigrateAsync(ObservationBaseline);
             var admitted = AddActivation(db, "release-runbooks");
             var retired = AddActivation(db, "retired-runbooks", revoked: true);
+            var handle = HandleIntent(admitted.Activation, 'A');
+            var sessionId = SessionId.New().Value;
+            db.AddRange(handle, BackendIntent(handle.Handle, sessionId),
+                new MemberSessionReceipt { SessionId = sessionId });
             await db.SaveChangesAsync();
 
             await migrator.MigrateAsync(ObservationMigration);
             Assert.Empty(await db.Set<MemberToolObservation>().ToListAsync());
+            Assert.Empty(await db.Set<MemberToolStream>().ToListAsync());
 
             // The observation names a session which does not exist in the Sessions table.
             var observation = ToolObservation(admitted);
+            var stream = new MemberToolStream { SessionId = sessionId, StreamId = Guid.NewGuid(), Connected = true };
+            observation.SessionId = sessionId;
+            observation.StreamId = stream.StreamId;
             observation.Status = "current";
             observation.SnapshotId = Guid.NewGuid();
             observation.Snapshot = [1];
-            db.Add(observation);
+            db.AddRange(observation, stream);
             await db.SaveChangesAsync();
             Assert.Empty(await db.Sessions.ToListAsync());
             Assert.Equal(observation.SnapshotId, await db.Set<MemberToolObservation>()
                 .AsNoTracking().Select(x => x.SnapshotId).SingleAsync());
+            Assert.Equal(stream.StreamId, await db.Set<MemberToolStream>()
+                .AsNoTracking().Select(x => x.StreamId).SingleAsync());
 
             await migrator.MigrateAsync(ObservationBaseline);
             Assert.Equal(ObservationBaseline, (await db.Database.GetAppliedMigrationsAsync()).Last());
             await using (var command = db.Database.GetDbConnection().CreateCommand())
             {
                 await db.Database.OpenConnectionAsync();
-                command.CommandText = """SELECT to_regclass('"MemberToolObservations"') IS NULL""";
+                command.CommandText = """
+                    SELECT to_regclass('"MemberToolObservations"') IS NULL
+                        AND to_regclass('"MemberToolStreams"') IS NULL
+                    """;
                 Assert.Equal(true, await command.ExecuteScalarAsync());
                 await db.Database.CloseConnectionAsync();
             }
@@ -51,6 +64,7 @@ public sealed partial class MemberActivationStorageTests
             Assert.False(db.Database.HasPendingModelChanges());
             await using var check = factory.CreateDbContext();
             Assert.Empty(await check.Set<MemberToolObservation>().ToListAsync());
+            Assert.Empty(await check.Set<MemberToolStream>().ToListAsync());
             await AssertGrantsPreservedAsync();
 
             async Task AssertGrantsPreservedAsync()
@@ -59,6 +73,11 @@ public sealed partial class MemberActivationStorageTests
                 Assert.Equal(2, await fresh.Set<MemberServiceRequest>().CountAsync());
                 Assert.Equal(4, await fresh.Set<MemberConsentDecision>().CountAsync());
                 Assert.Equal(2, await fresh.Set<MemberActivation>().CountAsync());
+                Assert.Equal(handle.Handle, await fresh.Set<MemberHandleIntent>().Select(x => x.Handle).SingleAsync());
+                Assert.Equal(sessionId, await fresh.Set<MemberBackendIntent>().Select(x => x.SessionId).SingleAsync());
+                var receipt = await fresh.Set<MemberSessionReceipt>().SingleAsync();
+                Assert.Equal(sessionId, receipt.SessionId);
+                Assert.False(receipt.Sealed);
                 Assert.Equal(admitted.Activation.Version, await fresh.Set<MemberActivation>()
                     .Where(x => x.Id == admitted.Activation.Id).Select(x => x.Version).SingleAsync());
                 Assert.Equal(retired.Activation.RevokedAt, await fresh.Set<MemberActivation>()
@@ -124,6 +143,7 @@ public sealed partial class MemberActivationStorageTests
                 "\"Revision\" = '00000000-0000-0000-0000-000000000000'",
                 "\"ExecutionBinding\" = '00000000-0000-0000-0000-000000000000'",
                 "\"ObserverId\" = '00000000-0000-0000-0000-000000000000'",
+                "\"StreamId\" = '00000000-0000-0000-0000-000000000000'",
                 "\"GrantId\" = ' '", "\"SpaceId\" = ' '", "\"ServerId\" = ' '", "\"ConsumerId\" = ' '"
             })
                 await RejectMutationAsync(mutation, "MemberToolObservationIdentity");
@@ -183,6 +203,68 @@ public sealed partial class MemberActivationStorageTests
 
             Task RejectMutationAsync(string mutation, string constraint) => RejectAsync(db,
                 $"UPDATE \"MemberToolObservations\" SET {mutation}", constraint);
+        });
+
+    [SkippableFact]
+    public Task MemberToolObservationMigrationEnforcesStreamMarkerAndKeepsItsReceipt() =>
+        WithPostgresAsync(async factory =>
+        {
+            await using var db = factory.CreateDbContext();
+            await db.Database.MigrateAsync(ObservationMigration);
+            var admitted = AddActivation(db, "release-runbooks");
+            var handle = HandleIntent(admitted.Activation, 'A');
+            var sessionId = SessionId.New().Value;
+            db.AddRange(handle, BackendIntent(handle.Handle, sessionId),
+                new MemberSessionReceipt { SessionId = sessionId });
+            await db.SaveChangesAsync();
+
+            var marker = new MemberToolStream { SessionId = sessionId, StreamId = Guid.NewGuid(), Connected = true };
+            var originalStreamId = marker.StreamId;
+            var observation = ToolObservation(admitted);
+            observation.SessionId = sessionId;
+            observation.StreamId = originalStreamId;
+            db.AddRange(marker, observation);
+            await db.SaveChangesAsync();
+
+            await RejectAsync(db, "INSERT INTO \"MemberToolStreams\" SELECT * FROM \"MemberToolStreams\"",
+                "PK_MemberToolStreams");
+            await RejectAsync(db, """
+                INSERT INTO "MemberToolStreams" ("SessionId", "StreamId", "Connected")
+                    VALUES (replace(gen_random_uuid()::text, '-', ''), gen_random_uuid(), true)
+                """, "FK_MemberToolStreams_MemberSessionReceipts_SessionId");
+            await RejectAsync(db, """
+                UPDATE "MemberToolStreams" SET "SessionId" = repeat('A', 32)
+                """, "MemberToolStreamIdentity");
+            await RejectAsync(db, """
+                UPDATE "MemberToolStreams" SET "StreamId" = '00000000-0000-0000-0000-000000000000'
+                """, "MemberToolStreamIdentity");
+
+            await using (var command = db.Database.GetDbConnection().CreateCommand())
+            {
+                await db.Database.OpenConnectionAsync();
+                command.CommandText = """
+                    SELECT pg_get_constraintdef(oid) FROM pg_constraint
+                    WHERE conrelid = '"MemberToolStreams"'::regclass AND contype = 'f'
+                    """;
+                await using var reader = await command.ExecuteReaderAsync();
+                Assert.True(await reader.ReadAsync());
+                Assert.Equal("FOREIGN KEY (\"SessionId\") REFERENCES \"MemberSessionReceipts\"(\"SessionId\") ON DELETE CASCADE",
+                    reader.GetString(0));
+                Assert.False(await reader.ReadAsync());
+            }
+            await db.Database.CloseConnectionAsync();
+
+            marker.Connected = false;
+            marker.StreamId = Guid.NewGuid();
+            await db.SaveChangesAsync();
+            await RejectAsync(db, "DELETE FROM \"MemberSessionReceipts\"", "MemberSessionReceiptMonotone");
+
+            await using var fresh = factory.CreateDbContext();
+            var disconnected = await fresh.Set<MemberToolStream>().SingleAsync();
+            Assert.Equal(marker.StreamId, disconnected.StreamId);
+            Assert.False(disconnected.Connected);
+            Assert.Equal(originalStreamId, await fresh.Set<MemberToolObservation>().Select(x => x.StreamId).SingleAsync());
+            Assert.Equal(sessionId, await fresh.Set<MemberSessionReceipt>().Select(x => x.SessionId).SingleAsync());
         });
 
     private static MemberToolObservation ToolObservation(

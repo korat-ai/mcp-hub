@@ -16,6 +16,7 @@ public sealed class MemberToolObservation
     public Guid ExecutionBinding { get; init; }
     public required string Stamp { get; init; }
     public required string SessionId { get; set; }
+    public Guid? StreamId { get; set; }
     public Guid ObserverId { get; set; }
     public Guid Revision { get; set; }
     public required string Status { get; set; }
@@ -44,6 +45,7 @@ public sealed class MemberToolObservation
                     AND btrim("ServerId") <> '' AND btrim("ConsumerId") <> ''
                     AND "Stamp" COLLATE "C" ~ '^[0-9A-F]{64}$'
                     AND "SessionId" COLLATE "C" ~ '^[0-9a-f]{32}$'
+                    AND ("StreamId" IS NULL OR "StreamId" <> '00000000-0000-0000-0000-000000000000')
                     """);
                 t.HasCheckConstraint("MemberToolObservationState", """
                     "Status" IN ('pending', 'current', 'unavailable')

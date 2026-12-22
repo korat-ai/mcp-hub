@@ -40,9 +40,9 @@ a new activation/grant and an independent observation record.
 2. [MemberToolWatch](../../apps/Korat.Cloud/Mcp/Space/MemberToolWatch.cs) serializes
    short recorder operations for one backend incarnation. Page requests run outside
    the observation transaction. A fresh observer ID belongs to each new backend.
-3. Each [database operation](../../apps/Korat.Cloud/Web/Spaces/OrganizationPublications.ToolObservations.cs)
-   uses a serializable transaction, the existing opening lock order, shared receipt
-   and session locks, and a row lock on the activation's observation when present.
+3. Each [observation operation](../../apps/Korat.Cloud/Web/Spaces/OrganizationPublications.ToolObservations.cs)
+   uses a serializable transaction, the existing opening lock order, shared receipt,
+   session and stream marker locks, and a row lock on the activation's observation when present.
    A committed begin replaces even a pending attempt with a fresh revision and `pending` state.
    Only the current observer, session and pending revision may complete or fail it.
    A committed invalidation also defeats earlier completions and failures.
@@ -55,7 +55,7 @@ a new activation/grant and an independent observation record.
 
 ## Continuity and evidence
 
-A successful read on the same observer stream can reuse generations for unchanged
+A successful read on the same backend and uninterrupted tool notification stream can reuse generations for unchanged
 definitions, including after one witnessed notification invalidates a current snapshot
 and is followed by a complete refresh. The watch queues invalidation on notification
 or close without waiting for a database round trip. Overlap, multiple notifications
@@ -65,13 +65,27 @@ definition changed and subsequently restored. Complete objects are compared with
 `JsonElement.DeepEquals`, including schemas, hints, titles and unknown extensions.
 The latest snapshot ID changes when its generations change or continuity restarts.
 
+The [HTTP worker](../../apps/Korat.Cloud/Gateways/HttpMcpProxyGrain.cs) records a fresh
+[stream ID](../../apps/Korat.Cloud/Mcp/Space/MemberToolStreams.cs) after receiving a
+successful standalone SSE response for an employee service advertising tool changes.
+Each exit, including normal EOF, retires that exact ID. A late close leaves the
+replacement alone. A reconnect uses the same backend session but cannot replay
+missed events. The worker and discovery reader use PostgreSQL to compare stream IDs
+even on separate hosts. A changed or closed stream invalidates the preceding result
+and any attempt pinned to it. Without a confirmed stream, including POST-only
+services, a complete listing establishes a point-in-time result with fresh generations.
+
 This continuity is bounded by what the live observer witnessed. Upstream may change
 silently, coalesce notifications or return pages from different revisions. There is
 no upstream revision attestation. The saved `current` status is a committed read
 outcome. A disconnected process, failed write or in-flight notification may leave
 that value in storage. A newly minted observer must begin again even if definitions
-match. A fresh repository service can read current evidence only with the same live
-scope. A raw row or a restored observer ID cannot establish continuity after restart.
+match. A fresh repository service needs the same live scope and its local confirmation
+of the committed revision. The watch clears that confirmation synchronously on change,
+close or refresh, even if the database is temporarily unavailable. A raw row or
+a restored observer ID cannot establish continuity after restart. If a worker disappears
+or both stream marker writes fail, storage alone cannot detect the interruption.
+Owner actions and enforcement will need a live transport check before using evidence.
 
 ## Storage and operations
 
@@ -82,7 +96,10 @@ immediately previous distinct snapshots have IDs and versioned UTF-8 JSON (`vers
 `tools` entries with `generation` and `definition`).
 [MemberToolSnapshot](../../apps/Korat.Cloud/Mcp/Space/MemberToolSnapshot.cs) limits
 the compact listing to 8 MiB and each encoded snapshot to 10 MiB. Database
-constraints limit each row to two snapshots of at most 10 MiB each. Size accounting
+constraints limit each row to two snapshots of at most 10 MiB each. A separate
+[stream marker](../../src/Korat.Persistence/MemberToolStream.cs) contains only session
+and stream IDs and a connected flag, with at most one row per session receipt.
+It shares the receipt lifetime. Size accounting
 excludes row/index, storage engine and backup overhead. Snapshots are stored as `bytea`
 without feature-specific encryption.
 
@@ -101,15 +118,16 @@ must account for retained rows and backups before enabling capture. A dedicated
 retention and deletion policy is still required.
 
 Recorder operations have a five-second cancellation budget and a three-second
-database lock timeout. Conflicts, serialization or storage failures return
-`Unavailable`; a later begin can supersede an abandoned read. An uncommitted
+database lock timeout. Stream markers use a separate two-second budget.
+Conflicts, serialization or storage failures during discovery return
+`Unavailable`. A later begin can supersede an abandoned read. An uncommitted
 operation may leave older stored evidence in place. The optional recorder adds waits
 to discovery and service access continues independently of its success. Disable the
 startup flag on all serving replicas to stop collection and keep existing evidence for recovery.
 Re-enable with compatible code and migration history, fresh observers and fresh discovery.
 The [additive migration](../../src/Korat.Persistence/Migrations/20261222033840_AddMemberToolObservations.cs)
-can be reversed in isolation. Its down migration drops the observation table and
-its evidence. Reapplying starts with an empty table. Keep authorized grants intact
+can be reversed in isolation. Its down migration drops both new tables and
+their evidence. Reapplying starts with empty tables. Keep authorized grants intact
 and treat schema downgrade as evidence deletion.
 
 ## Test coverage
@@ -118,9 +136,14 @@ and treat schema downgrade as evidence deletion.
   full-definition comparison, Unicode, strict decoding, generations and bounds.
 - [Observation tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ToolObservations.cs)
   exercise real member admission and PostgreSQL with scripted paginated backend
-  responses, invalidation, stale attempts, restarts of the observer and lost authority.
+  responses, invalidation, a blocked evidence write, stale attempts, restarts of the observer and lost authority.
+  [Stream test](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ToolObservationStream.cs)
+  joins the backend to an HTTP worker with a synthetic HTTP handler. It checks
+  normal EOF, reconnect, unchanged generations on each continuous stream and
+  one successful read-only tool call after the reconnect.
   [Scope tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ToolObservationScopes.cs)
-  use two hosts, two Spaces and two app registrations, including grant replacement.
+  use two hosts and two app registrations, both across Spaces and within one
+  service, including grant replacement and publication withdrawal by the owner.
   [Entry tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ToolObservationEntry.cs)
   verify startup gating and the unsupported local profile outcome.
 - [Migration tests](../../tests/Korat.Persistence.Tests/MemberToolObservationMigrationTests.cs)

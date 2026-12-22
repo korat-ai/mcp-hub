@@ -25,6 +25,7 @@ public sealed partial class OrganizationPublicationWebTests
                 Assert.Null(services.GetService<MemberAuthorizationIssuer>());
                 Assert.False(services.GetService<IMemberServicePolicy>() is MemberServicePolicy);
                 Assert.Null(services.GetService<MemberToolObserver>());
+                Assert.Null(services.GetService<MemberToolStreams>());
             }
 
             await using var pilot = await start(pilot: settings =>
@@ -33,6 +34,7 @@ public sealed partial class OrganizationPublicationWebTests
             var policy = Assert.IsType<MemberServicePolicy>(pilot.Services.GetRequiredService<IMemberServicePolicy>());
             var observer = pilot.Services.GetService<MemberToolObserver>();
             Assert.Equal(expected, observer is not null);
+            Assert.Equal(expected, pilot.Services.GetService<MemberToolStreams>() is not null);
             Assert.Same(observer, policy.ToolObserver);
             AssertNoClusterCalls(closed);
             AssertNoClusterCalls(pilot);

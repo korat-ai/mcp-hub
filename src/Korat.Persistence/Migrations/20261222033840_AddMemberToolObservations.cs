@@ -26,6 +26,7 @@ namespace Korat.Persistence.Migrations
                     ExecutionBinding = table.Column<Guid>(type: "uuid", nullable: false),
                     Stamp = table.Column<string>(type: "character varying(64)", maxLength: 64, nullable: false),
                     SessionId = table.Column<string>(type: "character varying(32)", maxLength: 32, nullable: false),
+                    StreamId = table.Column<Guid>(type: "uuid", nullable: true),
                     ObserverId = table.Column<Guid>(type: "uuid", nullable: false),
                     Revision = table.Column<Guid>(type: "uuid", nullable: false),
                     Status = table.Column<string>(type: "character varying(16)", maxLength: 16, nullable: false),
@@ -40,7 +41,7 @@ namespace Korat.Persistence.Migrations
                 {
                     table.PrimaryKey("PK_MemberToolObservations", x => x.ActivationId);
                     table.CheckConstraint("MemberToolObservationEvidence", "(\"SnapshotId\" IS NULL) = (\"Snapshot\" IS NULL)\nAND (\"PreviousId\" IS NULL) = (\"Previous\" IS NULL)\nAND (\"SnapshotId\" IS NULL OR \"SnapshotId\" <> '00000000-0000-0000-0000-000000000000')\nAND (\"PreviousId\" IS NULL OR (\"SnapshotId\" IS NOT NULL\n    AND \"PreviousId\" <> '00000000-0000-0000-0000-000000000000'\n    AND \"PreviousId\" <> \"SnapshotId\"))\nAND (\"Snapshot\" IS NULL OR octet_length(\"Snapshot\") BETWEEN 1 AND 10485760)\nAND (\"Previous\" IS NULL OR octet_length(\"Previous\") BETWEEN 1 AND 10485760)");
-                    table.CheckConstraint("MemberToolObservationIdentity", "\"ActivationId\" <> '00000000-0000-0000-0000-000000000000'\nAND \"ActivationVersion\" <> '00000000-0000-0000-0000-000000000000'\nAND \"OrganizationId\" <> '00000000-0000-0000-0000-000000000000'\nAND \"SourceRevision\" <> '00000000-0000-0000-0000-000000000000'\nAND \"ExecutionBinding\" <> '00000000-0000-0000-0000-000000000000'\nAND \"ObserverId\" <> '00000000-0000-0000-0000-000000000000'\nAND \"Revision\" <> '00000000-0000-0000-0000-000000000000'\nAND btrim(\"GrantId\") <> '' AND btrim(\"SpaceId\") <> ''\nAND btrim(\"ServerId\") <> '' AND btrim(\"ConsumerId\") <> ''\nAND \"Stamp\" COLLATE \"C\" ~ '^[0-9A-F]{64}$'\nAND \"SessionId\" COLLATE \"C\" ~ '^[0-9a-f]{32}$'");
+                    table.CheckConstraint("MemberToolObservationIdentity", "\"ActivationId\" <> '00000000-0000-0000-0000-000000000000'\nAND \"ActivationVersion\" <> '00000000-0000-0000-0000-000000000000'\nAND \"OrganizationId\" <> '00000000-0000-0000-0000-000000000000'\nAND \"SourceRevision\" <> '00000000-0000-0000-0000-000000000000'\nAND \"ExecutionBinding\" <> '00000000-0000-0000-0000-000000000000'\nAND \"ObserverId\" <> '00000000-0000-0000-0000-000000000000'\nAND \"Revision\" <> '00000000-0000-0000-0000-000000000000'\nAND btrim(\"GrantId\") <> '' AND btrim(\"SpaceId\") <> ''\nAND btrim(\"ServerId\") <> '' AND btrim(\"ConsumerId\") <> ''\nAND \"Stamp\" COLLATE \"C\" ~ '^[0-9A-F]{64}$'\nAND \"SessionId\" COLLATE \"C\" ~ '^[0-9a-f]{32}$'\nAND (\"StreamId\" IS NULL OR \"StreamId\" <> '00000000-0000-0000-0000-000000000000')");
                     table.CheckConstraint("MemberToolObservationState", "\"Status\" IN ('pending', 'current', 'unavailable')\nAND (NOT \"CanCompare\" OR (\"Status\" = 'pending' AND \"Snapshot\" IS NOT NULL))\nAND (\"Status\" <> 'current' OR \"Snapshot\" IS NOT NULL)\nAND isfinite(\"UpdatedAt\")");
                     table.ForeignKey(
                         name: "FK_MemberToolObservations_MemberActivations_ActivationId_Grant~",
@@ -48,6 +49,26 @@ namespace Korat.Persistence.Migrations
                         principalTable: "MemberActivations",
                         principalColumns: new[] { "Id", "GrantId" },
                         onDelete: ReferentialAction.Restrict);
+                });
+
+            migrationBuilder.CreateTable(
+                name: "MemberToolStreams",
+                columns: table => new
+                {
+                    SessionId = table.Column<string>(type: "character varying(32)", maxLength: 32, nullable: false),
+                    StreamId = table.Column<Guid>(type: "uuid", nullable: false),
+                    Connected = table.Column<bool>(type: "boolean", nullable: false)
+                },
+                constraints: table =>
+                {
+                    table.PrimaryKey("PK_MemberToolStreams", x => x.SessionId);
+                    table.CheckConstraint("MemberToolStreamIdentity", "\"SessionId\" COLLATE \"C\" ~ '^[0-9a-f]{32}$'\nAND \"StreamId\" <> '00000000-0000-0000-0000-000000000000'");
+                    table.ForeignKey(
+                        name: "FK_MemberToolStreams_MemberSessionReceipts_SessionId",
+                        column: x => x.SessionId,
+                        principalTable: "MemberSessionReceipts",
+                        principalColumn: "SessionId",
+                        onDelete: ReferentialAction.Cascade);
                 });
 
             migrationBuilder.CreateIndex(
@@ -61,6 +82,9 @@ namespace Korat.Persistence.Migrations
         {
             migrationBuilder.DropTable(
                 name: "MemberToolObservations");
+
+            migrationBuilder.DropTable(
+                name: "MemberToolStreams");
         }
     }
 }

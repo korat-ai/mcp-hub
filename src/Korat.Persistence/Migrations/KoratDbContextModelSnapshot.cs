@@ -1624,6 +1624,9 @@ namespace Korat.Persistence.Migrations
                         .HasMaxLength(16)
                         .HasColumnType("character varying(16)");
 
+                    b.Property<Guid?>("StreamId")
+                        .HasColumnType("uuid");
+
                     b.Property<DateTimeOffset>("UpdatedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -1635,9 +1638,29 @@ namespace Korat.Persistence.Migrations
                         {
                             t.HasCheckConstraint("MemberToolObservationEvidence", "(\"SnapshotId\" IS NULL) = (\"Snapshot\" IS NULL)\nAND (\"PreviousId\" IS NULL) = (\"Previous\" IS NULL)\nAND (\"SnapshotId\" IS NULL OR \"SnapshotId\" <> '00000000-0000-0000-0000-000000000000')\nAND (\"PreviousId\" IS NULL OR (\"SnapshotId\" IS NOT NULL\n    AND \"PreviousId\" <> '00000000-0000-0000-0000-000000000000'\n    AND \"PreviousId\" <> \"SnapshotId\"))\nAND (\"Snapshot\" IS NULL OR octet_length(\"Snapshot\") BETWEEN 1 AND 10485760)\nAND (\"Previous\" IS NULL OR octet_length(\"Previous\") BETWEEN 1 AND 10485760)");
 
-                            t.HasCheckConstraint("MemberToolObservationIdentity", "\"ActivationId\" <> '00000000-0000-0000-0000-000000000000'\nAND \"ActivationVersion\" <> '00000000-0000-0000-0000-000000000000'\nAND \"OrganizationId\" <> '00000000-0000-0000-0000-000000000000'\nAND \"SourceRevision\" <> '00000000-0000-0000-0000-000000000000'\nAND \"ExecutionBinding\" <> '00000000-0000-0000-0000-000000000000'\nAND \"ObserverId\" <> '00000000-0000-0000-0000-000000000000'\nAND \"Revision\" <> '00000000-0000-0000-0000-000000000000'\nAND btrim(\"GrantId\") <> '' AND btrim(\"SpaceId\") <> ''\nAND btrim(\"ServerId\") <> '' AND btrim(\"ConsumerId\") <> ''\nAND \"Stamp\" COLLATE \"C\" ~ '^[0-9A-F]{64}$'\nAND \"SessionId\" COLLATE \"C\" ~ '^[0-9a-f]{32}$'");
+                            t.HasCheckConstraint("MemberToolObservationIdentity", "\"ActivationId\" <> '00000000-0000-0000-0000-000000000000'\nAND \"ActivationVersion\" <> '00000000-0000-0000-0000-000000000000'\nAND \"OrganizationId\" <> '00000000-0000-0000-0000-000000000000'\nAND \"SourceRevision\" <> '00000000-0000-0000-0000-000000000000'\nAND \"ExecutionBinding\" <> '00000000-0000-0000-0000-000000000000'\nAND \"ObserverId\" <> '00000000-0000-0000-0000-000000000000'\nAND \"Revision\" <> '00000000-0000-0000-0000-000000000000'\nAND btrim(\"GrantId\") <> '' AND btrim(\"SpaceId\") <> ''\nAND btrim(\"ServerId\") <> '' AND btrim(\"ConsumerId\") <> ''\nAND \"Stamp\" COLLATE \"C\" ~ '^[0-9A-F]{64}$'\nAND \"SessionId\" COLLATE \"C\" ~ '^[0-9a-f]{32}$'\nAND (\"StreamId\" IS NULL OR \"StreamId\" <> '00000000-0000-0000-0000-000000000000')");
 
                             t.HasCheckConstraint("MemberToolObservationState", "\"Status\" IN ('pending', 'current', 'unavailable')\nAND (NOT \"CanCompare\" OR (\"Status\" = 'pending' AND \"Snapshot\" IS NOT NULL))\nAND (\"Status\" <> 'current' OR \"Snapshot\" IS NOT NULL)\nAND isfinite(\"UpdatedAt\")");
+                        });
+                });
+
+            modelBuilder.Entity("Korat.Persistence.MemberToolStream", b =>
+                {
+                    b.Property<string>("SessionId")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<bool>("Connected")
+                        .HasColumnType("boolean");
+
+                    b.Property<Guid>("StreamId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("SessionId");
+
+                    b.ToTable("MemberToolStreams", null, t =>
+                        {
+                            t.HasCheckConstraint("MemberToolStreamIdentity", "\"SessionId\" COLLATE \"C\" ~ '^[0-9a-f]{32}$'\nAND \"StreamId\" <> '00000000-0000-0000-0000-000000000000'");
                         });
                 });
 
@@ -2753,6 +2776,15 @@ namespace Korat.Persistence.Migrations
                         .HasForeignKey("ActivationId", "GrantId")
                         .HasPrincipalKey("Id", "GrantId")
                         .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Korat.Persistence.MemberToolStream", b =>
+                {
+                    b.HasOne("Korat.Persistence.MemberSessionReceipt", null)
+                        .WithOne()
+                        .HasForeignKey("Korat.Persistence.MemberToolStream", "SessionId")
+                        .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
                 });
 

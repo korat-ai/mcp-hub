@@ -29,12 +29,16 @@ PRODUCT_CASES = {
         *PILOT_WEB_CASES,
         "ToolObservationOnlyLatestAttemptCanPublishAcrossHosts",
         "ToolObservationsKeepIndependentSpacesAndApplicationsAcrossGrantReplacement",
+        "ToolObservationsKeepTwoApplicationsOnTheSameServiceIndependent",
         "ToolObservationReadsTheActualPaginatedListingAndInvalidatesIt",
+        "ToolObservationBreaksContinuityAfterSuccessfulNotificationReconnect",
+        "ToolObservationLosesCurrentStatusWhenEvidenceStorageIsTemporarilyUnavailable",
         "ToolObservationReportsApprovedLocalProfileAsUnsupportedWithoutAccessChanges",
     ),
     f"{PERSISTENCE_PROJECT}.MemberActivationStorageTests": (
         "MemberToolObservationMigrationDropsOnlyReviewEvidenceAndCanBeReapplied",
         "MemberToolObservationMigrationEnforcesEvidenceShapeScopeAndRevision",
+        "MemberToolObservationMigrationEnforcesStreamMarkerAndKeepsItsReceipt",
     ),
 }
 SUITES = {
@@ -49,7 +53,7 @@ SUITES = {
         "SpaceMcp.ToolMetadataTests", "SpaceMcp.MemberToolDefinitionTests",
         "SpaceMcp.MemberToolSnapshotTests",
         "SpaceMcp.ConsumerSessionPageTests", "NatsUrlTests", "HttpDispatchTests", "SessionRoutingTableTests",
-        "NatsRecipientIntegrationTests",
+        "HttpMcpClientNotificationTests", "NatsRecipientIntegrationTests",
     ),
     "Korat.Cli.Tests": (
         "MemberPublisherDispatchTests", "SessionBridgeRoutingTests", "ResolvedSpaceIdTests",

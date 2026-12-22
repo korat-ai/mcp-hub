@@ -41,6 +41,12 @@ internal sealed partial class OrganizationPublications
             """).SingleOrDefaultAsync(ct);
         if (active != scope.SessionId || !verified.Within()) return MemberToolReading.Unavailable;
 
+        // A backend session can survive multiple HTTP notification streams.
+        // Only an uninterrupted GET can carry versions between discoveries.
+        var stream = await db.Set<MemberToolStream>().FromSql($"""
+            SELECT * FROM "MemberToolStreams" WHERE "SessionId" = {scope.SessionId} FOR SHARE
+            """).AsNoTracking().SingleOrDefaultAsync(ct);
+        var connected = stream is { Connected: true } ? stream.StreamId : (Guid?)null;
         var row = await db.Set<MemberToolObservation>().FromSql($"""
             SELECT * FROM "MemberToolObservations"
             WHERE "ActivationId" = {scope.Pin.ActivationId} FOR UPDATE
@@ -68,7 +74,7 @@ internal sealed partial class OrganizationPublications
             row.Stamp != scope.Pin.Stamp)
             return MemberToolReading.Unavailable;
 
-        var result = ApplyObservation(row, scope, operation, revision, definitions);
+        var result = ApplyObservation(row, scope, operation, revision, definitions, connected);
         if (!verified.Within()) return MemberToolReading.Unavailable;
         if (db.ChangeTracker.HasChanges())
         {
@@ -81,23 +87,26 @@ internal sealed partial class OrganizationPublications
     }
 
     private static MemberToolReading ApplyObservation(MemberToolObservation row, MemberToolScope scope,
-        MemberToolOperation operation, Guid revision, MemberToolDefinitions? definitions)
+        MemberToolOperation operation, Guid revision, MemberToolDefinitions? definitions, Guid? connected)
     {
         var sameStream = row.ObserverId == scope.ObserverId && row.SessionId == scope.SessionId;
         if (operation is MemberToolOperation.Begin or MemberToolOperation.Restart)
         {
             // A second start can always replace a crashed or abandoned read.
             // Overlap, failure and connection changes break continuity.
-            row.CanCompare = sameStream && operation != MemberToolOperation.Restart && (row.Status == "current" ||
+            row.CanCompare = sameStream && connected.HasValue && row.StreamId == connected &&
+                operation != MemberToolOperation.Restart && (row.Status == "current" ||
                 row.Status == "unavailable" && revision != Guid.Empty && revision == row.Revision &&
                 row.Snapshot is not null);
             row.Revision = Guid.NewGuid();
             row.Status = "pending";
             row.ObserverId = scope.ObserverId;
             row.SessionId = scope.SessionId;
+            row.StreamId = connected;
             return new(MemberToolStatus.Pending, row.Revision);
         }
-        if (!sameStream) return MemberToolReading.Unavailable;
+        if (!sameStream || row.StreamId.HasValue && row.StreamId != connected)
+            return MemberToolReading.Unavailable;
         if (operation == MemberToolOperation.Read)
             return row.Status == "current" && row.Snapshot is { } bytes
                 ? new(MemberToolStatus.Current, row.Revision, row.SnapshotId, MemberToolSnapshot.Decode(bytes))
@@ -130,6 +139,9 @@ internal sealed partial class OrganizationPublications
             row.SnapshotId = Guid.NewGuid();
             row.Snapshot = encoded;
         }
+        // The initial GET may have been established while fetching the very
+        // first list. This case always produces new generations.
+        row.StreamId = connected;
         row.Status = "current";
         return new(MemberToolStatus.Current, row.Revision, row.SnapshotId, snapshot);
     }

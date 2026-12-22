@@ -59,7 +59,10 @@ internal sealed class SpaceWebEntry
         // Capture owner-review evidence only on explicitly enabled employee
         // installations. Observation never changes a service grant.
         if (enableMemberEntry && settings.GetValue<bool>("Organizations:MemberToolObservationsEnabled"))
+        {
             builder.Services.AddSingleton<Korat.Cloud.Mcp.Space.MemberToolObserver>();
+            builder.Services.AddSingleton<Korat.Cloud.Mcp.Space.MemberToolStreams>();
+        }
         // This switch marks only new admissions, after a coordinated rollout.
         // It cannot turn on employee entry or exempt already covered sessions.
         builder.Services.AddSingleton(new MemberHttpCoverage(enableMemberEntry &&

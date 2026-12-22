@@ -62,7 +62,8 @@ The call path still holds these opaque versions in memory. [Member tool
 observations](member-tool-observations.md) from [#141](https://github.com/korat-ai/mcp-hub/issues/141)
 optionally record separate durable generations for review of employee grants
 to anonymous HTTP sources. These generations have a stricter continuity
-boundary across backend connections and are unavailable to the call policy.
+boundary across backend connections and HTTP notification streams and are
+unavailable to the call policy.
 Neither comparison can tell what a person saw before dispatch, detect silent
 server changes or attest to one upstream revision across pages. A service-wide
 grant still covers new tools. The owner editor, decisions and enforcement

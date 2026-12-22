@@ -14,6 +14,13 @@ public sealed partial class OrganizationPublicationWebTests
 {
     [Fact]
     public Task ToolObservationsKeepIndependentSpacesAndApplicationsAcrossGrantReplacement() =>
+        CheckIndependentToolObservationsAsync(sameService: false);
+
+    [Fact]
+    public Task ToolObservationsKeepTwoApplicationsOnTheSameServiceIndependent() =>
+        CheckIndependentToolObservationsAsync(sameService: true);
+
+    private static Task CheckIndependentToolObservationsAsync(bool sameService) =>
         WithRenewalHostsAsync(async (writer, reader, clock) =>
         {
             const string secondClient = "synthetic-second-editor";
@@ -132,13 +139,14 @@ public sealed partial class OrganizationPublicationWebTests
             var northPublication = await Publish(north, "North");
             var first = await Activate(north, northPublication, ConsentClientId, option: 0);
             // The two available choices for the second app are ordered by organization name.
-            var second = await Activate(south, await Publish(south, "South"), secondClient, option: 1);
+            var second = sameService ? await Activate(north, northPublication, secondClient, option: 0)
+                : await Activate(south, await Publish(south, "South"), secondClient, option: 1);
             Assert.Equal(first.Pin.AccountId, second.Pin.AccountId);
-            Assert.NotEqual(first.Pin.SpaceId, second.Pin.SpaceId);
+            Assert.Equal(sameService, first.Pin.SpaceId == second.Pin.SpaceId);
             Assert.NotEqual(first.Pin.ApplicationId, second.Pin.ApplicationId);
             Assert.NotEqual(first.Pin.ClientId, second.Pin.ClientId);
             Assert.NotEqual(first.Pin.ActivationId, second.Pin.ActivationId);
-            Assert.NotEqual(first.Pin.ServerId, second.Pin.ServerId);
+            Assert.Equal(sameService, first.Pin.ServerId == second.Pin.ServerId);
             Assert.NotEqual(first.Pin.GrantId, second.Pin.GrantId);
             Assert.NotEqual(first.Consumer, second.Consumer);
             Assert.Equal(first.Target.Server.DisplayName, second.Target.Server.DisplayName);
@@ -250,6 +258,7 @@ public sealed partial class OrganizationPublicationWebTests
             var afterWithdrawal = await Stored(scopeReplacement);
             Assert.Equal(record.SnapshotId, afterWithdrawal.SnapshotId);
             Assert.Equal(record.Snapshot, afterWithdrawal.Snapshot);
-            await AssertIndependentCurrent(freshReader);
+            if (sameService) AssertUnavailable(await freshReader.ReadAsync(scopeB, ct));
+            else await AssertIndependentCurrent(freshReader);
         }, EnableServiceEntry);
 }

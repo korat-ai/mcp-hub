@@ -26,6 +26,9 @@ public sealed partial class OrganizationPublicationWebTests
             var store = new EfMetadataRepository(opening.ReceiverDatabases, opening.Authority);
             var target = HttpDispatchTarget.Capture(opening.Target.Server);
             var watch = new MemberToolWatch(observer, scope);
+            var streams = new MemberToolStreams(opening.ReceiverDatabases);
+            var connected = Guid.NewGuid();
+            await streams.OpenAsync(session.Id, session.AgentConnectionId, connected, default);
             var cursors = new List<string?>();
             const string first = """{"tools":[{"name":"get_runbook","outputSchema":{"type":"string"}}],"nextCursor":"page 2"}""";
             const string second = """{"tools":[{"name":"guide","x-local":{"format":"plain"}}]}""";
@@ -106,6 +109,68 @@ public sealed partial class OrganizationPublicationWebTests
             interruptPage = false;
             var revalidated = await Discover();
             Assert.NotEqual(returned.GenerationOf("guide"), revalidated.GenerationOf("guide"));
+
+            var reading = await observer.BeginAsync(scope, default);
+            Assert.Equal(MemberToolStatus.Pending, reading.Status);
+            await streams.CloseAsync(session.Id, connected);
+            Assert.Equal(MemberToolStatus.Unavailable, (await observer.CompleteAsync(scope, reading.Revision,
+                ObserveDefinitions("""[{"name":"guide"}]"""), default)).Status);
+            var nextStream = Guid.NewGuid();
+            await streams.OpenAsync(session.Id, session.AgentConnectionId, nextStream, default);
+            var next = await Discover();
+            Assert.NotEqual(revalidated.GenerationOf("guide"), next.GenerationOf("guide"));
+            await streams.CloseAsync(session.Id, connected);
+            Assert.True(next.SameVersions(await Discover()));
+            await streams.CloseAsync(session.Id, nextStream);
+            Assert.Null((await witness.ReadAsync(scope, default)).Snapshot);
+            var unobserved = await Discover();
+            Assert.NotEqual(unobserved.GenerationOf("guide"), (await Discover()).GenerationOf("guide"));
+        });
+
+    [Fact]
+    public Task ToolObservationLosesCurrentStatusWhenEvidenceStorageIsTemporarilyUnavailable() =>
+        WithApprovedOpeningAsync(async opening =>
+        {
+            var session = await OpenHttpDispatchSessionAsync(opening);
+            var scope = new MemberToolScope(opening.Pin, opening.Consumer, session.Id.Value, Guid.NewGuid());
+            var observer = new MemberToolObserver(opening.ReaderScopes);
+            var witness = new MemberToolObserver(opening.WriterScopes);
+            var watch = new MemberToolWatch(observer, scope);
+            var store = new EfMetadataRepository(opening.ReceiverDatabases, opening.Authority);
+            var target = HttpDispatchTarget.Capture(opening.Target.Server);
+            var title = "before";
+            var backend = await MemberToolDefinitionTests.CreateBackendAsync(request =>
+                MemberToolDefinitionTests.ResultEnvelope(request,
+                    $$"""{"tools":[{"name":"get_runbook","title":"{{title}}"}]}"""),
+                watch, opening.Pin.ServerId, session.Id.Value, async (_, _, ct) =>
+                {
+                    var permit = await store.CheckHttpDispatchAsync(session.Id, session.AgentConnectionId, target, ct);
+                    return permit?.Invoke() == true;
+                });
+            var first = await backend.ReadToolListingAsync(true, default);
+            Assert.Equal("before", Assert.Single(first.Tools).Title);
+            var before = await witness.ReadAsync(scope, default);
+            Assert.Equal(MemberToolStatus.Current, before.Status);
+            Assert.Null((await witness.ReadAsync(scope with { }, default)).Snapshot);
+            await using var db = await opening.Databases.CreateDbContextAsync();
+            await using (var tx = await db.Database.BeginTransactionAsync())
+            {
+                await db.Database.ExecuteSqlRawAsync("LOCK TABLE \"MemberToolObservations\" IN ACCESS EXCLUSIVE MODE");
+                title = "after";
+                await backend.OnInboundBytesAsync(Encoding.UTF8.GetBytes(
+                    "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n"), 0, default);
+                var updated = await backend.ReadToolListingAsync(true, default);
+                Assert.Equal("after", Assert.Single(updated.Tools).Title);
+                await tx.RollbackAsync();
+            }
+            var history = await db.Set<MemberToolObservation>().AsNoTracking().SingleAsync();
+            Assert.Equal(before.SnapshotId, history.SnapshotId);
+            Assert.Equal(MemberToolStatus.Unavailable, (await witness.ReadAsync(scope, default)).Status);
+            await backend.ReadToolListingAsync(true, default);
+            var recovered = await witness.ReadAsync(scope, default);
+            Assert.Equal(MemberToolStatus.Current, recovered.Status);
+            Assert.NotEqual(before.SnapshotId, recovered.SnapshotId);
+            Assert.Equal("after", recovered.Snapshot!.DefinitionOf("get_runbook")!.Value.GetProperty("title").GetString());
         });
 
     [Fact]

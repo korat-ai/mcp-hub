@@ -3,6 +3,7 @@ using System.Net.Http.Headers;
 using System.Threading.Channels; // Finding 16, M6
 using System.Threading.RateLimiting; // Increment 2 (HTTP MCP OAuth), Task 5: per-server egress cap
 using Korat.Cloud.Mcp.Http;
+using Korat.Cloud.Mcp.Space;
 using Korat.Cloud.Mcp.Oauth; // Increment 2 (HTTP MCP OAuth), Task 5
 using Korat.Cloud.Security.Envelope;
 using Korat.Domain;
@@ -72,7 +73,8 @@ public sealed partial class HttpMcpProxyGrain(
     IOutboundHttpClientFactory httpClientFactory,
     SessionRoutingTable routingTable,
     IGrainFactory grainFactory,
-    ILogger<HttpMcpProxyGrain> logger) : Grain, IHttpMcpProxyGrain
+    ILogger<HttpMcpProxyGrain> logger,
+    MemberToolStreams? toolStreams = null) : Grain, IHttpMcpProxyGrain
 {
     // Bound on a single upstream HTTP call (initialize or send). Generous, independently chosen —
     // NOT the old 30s figure, which was implicitly calibrated to Orleans' grain-call ceiling that
@@ -381,13 +383,21 @@ public sealed partial class HttpMcpProxyGrain(
                     if (attempt > 0)
                         await Task.Delay(TimeSpan.FromSeconds(attempt), ct);
                     var observedToken = _oauthToken;
+                    Guid? observedStream = null;
+                    Task ConnectedAsync(CancellationToken token)
+                    {
+                        var stream = Guid.NewGuid();
+                        observedStream = stream;
+                        return toolStreams!.OpenAsync(consumer.SessionId, consumer.ConnectionId, stream, token);
+                    }
                     try
                     {
                         // No replay cursor: these are fresh streams for the same upstream
                         // session, not a claim of lossless event resumption.
                         if (!await consumer.Client.ListenForNotificationsAsync(injectAuth,
                             PayloadLimitPolicy.DefaultPerMessageBytes, PayloadLimitPolicy.DefaultSessionHardLimitBytes,
-                            ct))
+                            ct, consumer.Employee && consumer.Client.SupportsToolChanges && toolStreams is not null
+                                ? ConnectedAsync : null))
                             return; // 405: POST-only is a normal negotiated transport option.
                     }
                     catch (HttpMcpUnauthorizedException) when (_server is not null
@@ -400,6 +410,11 @@ public sealed partial class HttpMcpProxyGrain(
                     catch (Exception ex) when (ex is not HttpMcpDispatchDeniedException)
                     {
                         // Bounded retry only, without logging possibly secret-bearing exceptions.
+                    }
+                    finally
+                    {
+                        if (observedStream is { } stream)
+                            await toolStreams!.CloseAsync(consumer.SessionId, stream);
                     }
                 }
             }
