@@ -27,6 +27,28 @@ public sealed class MemberConsentPageTests
         Revision = "01234abc",
     };
 
+    [Fact]
+    public void OwnerAndEmployeeCanReviewTheSameAppInBothThemesWithoutLoadingAssets()
+    {
+        var consent = Consent(owned: [new("mine", "Personal")]);
+        var owner = KoratAuthorizeEndpoints.RenderConsentPage(Context("en"), consent, Antiforgery);
+        var employee = MemberConsentPage.Render(Context("en"), consent,
+            new("attempt", "Employee", [Publication]), OAuthFields, Antiforgery);
+
+        static string InlineStyle(string page)
+        {
+            Assert.DoesNotMatch(@"(?i)<(?:link|script)\b", page);
+            var style = Assert.Single(Regex.Matches(page, @"<style>(.*?)</style>", RegexOptions.Singleline))
+                .Groups[1].Value;
+            Assert.DoesNotMatch(@"(?i)@import\b|\burl\s*\(", style);
+            Assert.Matches(@"prefers-color-scheme\s*:\s*dark", style);
+            Assert.Matches(@"forced-colors\s*:\s*active", style);
+            return style;
+        }
+
+        Assert.Equal(InlineStyle(owner), InlineStyle(employee));
+    }
+
     [Theory]
     [InlineData("public", false, "http://127.0.0.1:12001/callback", true)]
     [InlineData("public", true, "http://127.0.0.1:12001/callback", false)]
