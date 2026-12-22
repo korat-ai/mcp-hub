@@ -193,9 +193,11 @@ describe('Server and runtime management localization', () => {
       'korat mcp add <name> --command "..."',
       'korat mcp list',
     ];
-    for (const command of commands) {
-      const row = within(dialog.getByText(command, { selector: 'code' }).parentElement!);
-      const copy = row.getByRole('button', { name: 'Копировать команду' });
+    const copies = dialog.getAllByRole('button', { name: 'Копировать команду' });
+    expect(copies).toHaveLength(commands.length);
+    for (const [index, command] of commands.entries()) {
+      const copy = copies[index];
+      expect(copy.parentElement?.querySelector('code')?.textContent).toBe(command);
       copy.focus();
       await user.keyboard('{Enter}');
       expect(await navigator.clipboard.readText()).toBe(command);
