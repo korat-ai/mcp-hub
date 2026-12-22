@@ -138,12 +138,111 @@ public static class MagicLinkEndpoints
 
         return $$"""
             <!doctype html>
-            <html lang="{{language}}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{{title}}</title></head>
-            <body style="font-family:system-ui,sans-serif;max-width:480px;margin:48px auto;padding:0 16px;color:#1c1917">
-              <h1 style="font-size:20px">{{heading}}</h1>
-              <p style="color:#57534e">{{description}}</p>
-              <p><a href="/app/signin" style="display:inline-block;padding:8px 16px;background:#92400e;color:#fff;text-decoration:none;border-radius:6px">{{action}}</a></p>
-            </body></html>
+            <html lang="{{language}}">
+            <head>
+              <meta charset="utf-8">
+              <meta name="viewport" content="width=device-width, initial-scale=1">
+              <title>{{title}}</title>
+              <style>
+                :root {
+                  color-scheme: light;
+                  --takt-base: #F4F6F2;
+                  --paper: #FFFFFF;
+                  --ink: #1A231E;
+                  --muted: #4F5F55;
+                  --line: #BFCBC2;
+                  --primary: #CCF170;
+                  --on-primary: #233311;
+                  --focus: #36743F;
+                  --hub-mark: #243A2C;
+                  --hub-bars: var(--primary);
+                  color: var(--ink);
+                  background: var(--takt-base);
+                  font: 1rem/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+                  letter-spacing: -.005em;
+                }
+                @media (prefers-color-scheme: dark) {
+                  :root {
+                    color-scheme: dark;
+                    --takt-base: #161D19;
+                    --paper: #1E2822;
+                    --ink: #EDF2E9;
+                    --muted: #AEBFB1;
+                    --line: #405046;
+                    --primary: #C2E96D;
+                    --on-primary: #1D2A10;
+                    --focus: #BEE681;
+                    --hub-mark: var(--primary);
+                    --hub-bars: var(--on-primary);
+                  }
+                }
+                *, *::before, *::after { box-sizing: border-box; }
+                body, h1, p { margin: 0; }
+                body { min-height: 100vh; display: flex; flex-direction: column; }
+                :focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+                header { background: var(--paper); border-bottom: 1px solid var(--line); }
+                .brand {
+                  width: min(1250px, 100% - 64px); min-height: 64px; margin-inline: auto;
+                  display: flex; align-items: center; gap: 8px;
+                  font-size: 1.16rem; font-weight: 720; line-height: 1; letter-spacing: -.05em;
+                }
+                .brand::before {
+                  content: ""; flex: 0 0 27px; height: 27px; border-radius: 2px;
+                  background:
+                    linear-gradient(var(--hub-bars), var(--hub-bars)) 5px 14px / 3px 8px,
+                    linear-gradient(var(--hub-bars), var(--hub-bars)) 10px 9px / 3px 13px,
+                    linear-gradient(var(--hub-bars), var(--hub-bars)) 15px 5px / 3px 17px,
+                    linear-gradient(var(--hub-bars), var(--hub-bars)) 20px 12px / 3px 10px,
+                    var(--hub-mark);
+                  background-repeat: no-repeat;
+                }
+                main {
+                  flex: 1; display: grid; grid-template-columns: minmax(0, 1fr);
+                  justify-items: center; align-content: center;
+                  padding: clamp(28px, 6vh, 80px) 32px;
+                }
+                .card {
+                  width: min(100%, 510px); min-width: 0; padding: 32px;
+                  border: 1px solid var(--line); border-top: 4px solid var(--ink);
+                  border-radius: 2px; background: var(--paper); overflow-wrap: anywhere;
+                }
+                h1 { font-size: 1.875rem; font-weight: 650; line-height: 1.15; letter-spacing: -.04em; }
+                p { margin-top: 12px; color: var(--muted); }
+                .action {
+                  display: block; min-height: 46px; margin-top: 24px; padding: 12px;
+                  border: 1px solid var(--primary); border-radius: 4px;
+                  background: var(--primary); color: var(--on-primary); text-align: center;
+                  text-decoration: none; font-size: .9375rem; font-weight: 600; line-height: 1.35;
+                }
+                .action:hover { background: color-mix(in srgb, var(--primary) 85%, white); }
+                @media (max-width: 759px) {
+                  .brand { min-height: 56px; width: calc(100% - 32px); }
+                  main { align-content: start; padding: 20px 16px 28px; }
+                  .card { padding: 24px 20px; }
+                  h1 { font-size: 1.625rem; }
+                }
+                @media (max-width: 359px) {
+                  main { padding: 16px 12px; }
+                  .card { padding: 16px; }
+                  h1 { font-size: 1.5rem; }
+                }
+                @media (forced-colors: active) {
+                  .brand::before { forced-color-adjust: none; --hub-mark: CanvasText; --hub-bars: Canvas; }
+                  :focus-visible { outline-color: Highlight; }
+                }
+              </style>
+            </head>
+            <body>
+              <header><div class="brand">Korat Hub</div></header>
+              <main>
+                <div class="card">
+                  <h1>{{heading}}</h1>
+                  <p>{{description}}</p>
+                  <a class="action" href="/app/signin">{{action}}</a>
+                </div>
+              </main>
+            </body>
+            </html>
             """;
     }
 
