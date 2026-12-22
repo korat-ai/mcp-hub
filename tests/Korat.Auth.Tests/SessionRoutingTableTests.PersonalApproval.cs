@@ -31,7 +31,7 @@ public partial class SessionRoutingTableTests
             authorizePersonal: _ => { checks++; return PersonalDecision(approved); });
 
         Assert.Equal(1, checks);
-        Assert.Equal(approved == true ? FrameForwardOutcome.Delivered : FrameForwardOutcome.Rejected, outcome);
+        Assert.Equal(approved == true ? FrameForwardOutcome.Delivered : FrameForwardOutcome.GrantUnavailable, outcome);
         Assert.Empty(backplane.Published);
         if (approved == true)
         {
@@ -64,7 +64,7 @@ public partial class SessionRoutingTableTests
             authorizePersonal: _ => { checks++; return PersonalDecision(approved); });
 
         Assert.Equal(1, checks);
-        Assert.Equal(approved == true ? FrameForwardOutcome.Delivered : FrameForwardOutcome.Rejected, outcome);
+        Assert.Equal(approved == true ? FrameForwardOutcome.Delivered : FrameForwardOutcome.GrantUnavailable, outcome);
         if (approved == true)
         {
             var sent = Assert.Single(backplane.Published);
@@ -99,7 +99,7 @@ public partial class SessionRoutingTableTests
             authorizePersonal: _ => { checks++; return PersonalDecision(approved); });
 
         Assert.Equal(1, checks);
-        Assert.Equal(approved == true ? FrameForwardOutcome.Delivered : FrameForwardOutcome.Rejected, outcome);
+        Assert.Equal(approved == true ? FrameForwardOutcome.Delivered : FrameForwardOutcome.GrantUnavailable, outcome);
         if (approved == true)
             Assert.Equal(frame, Assert.Single(writer.Written).Frame);
         else

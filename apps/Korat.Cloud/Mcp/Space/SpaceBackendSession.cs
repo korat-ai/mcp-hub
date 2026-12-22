@@ -197,6 +197,8 @@ internal sealed class SpaceBackendSession
         // detailed outcome here: fail fast for every non-delivery, but authorize an automatic
         // retry only when the routing layer proves that no transport attempted the frame.
         var outcome = await _forwardFrame(_senderSentinel, frame, ct);
+        if (outcome == FrameForwardOutcome.GrantUnavailable)
+            throw new BackendApprovalUnavailableException();
         if (outcome != FrameForwardOutcome.Delivered)
         {
             OnClosed("backend unreachable");
@@ -482,3 +484,6 @@ internal sealed class SpaceBackendSession
 /// </summary>
 internal sealed class BackendRequestNotDeliveredException()
     : InvalidOperationException("backend request was not delivered");
+
+internal sealed class BackendApprovalUnavailableException()
+    : InvalidOperationException("backend approval unavailable");

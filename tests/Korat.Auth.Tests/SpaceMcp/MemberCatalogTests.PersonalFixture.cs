@@ -74,6 +74,7 @@ public sealed partial class MemberCatalogTests
                 Assert.Equal(ConsumerId, principal.ConsumerId);
                 Assert.Equal(SpaceId, principal.ConsumerSpaceId);
                 Assert.Equal(SpaceMcpConsumerIdentity.SyntheticConnectionId(OpeningHandle), principal.AgentConnectionId);
+                if (server == _runbooks.Server.Id && HeldReadmission is { } held) return held;
                 if (server == _runbooks.Server.Id && !RunbooksAvailable)
                     return Task.FromResult<AdmissionResult>(new AdmissionResult.Denied("synthetic source unavailable"));
                 if (!_grants.TryGetValue(server, out var grant) || principal.ExpectedGrantId is { } expected && expected != grant.Id)
@@ -91,6 +92,9 @@ public sealed partial class MemberCatalogTests
         }
 
         public bool RunbooksAvailable { get; set; } = true;
+        public Task<AdmissionResult>? HeldReadmission { get; set; }
+        public TaskCompletionSource<string>? DelayRunbookInitialization { get; set; }
+        public Grant ActiveRunbookGrant => _grants[_runbooks.Server.Id];
         public Func<RelayFrame, Task>? BeforeReceive { get; set; }
         public Func<Task<Grant?>>? RunbookApprovalRead { get; set; }
         public SpaceMcpAggregatorGrain Grain { get; }
@@ -179,6 +183,13 @@ public sealed partial class MemberCatalogTests
             var request = JsonRpcMessage.Parse(frame.Ciphertext.ToStringUtf8().Trim());
             _received.Enqueue((frame.SessionId, request.Method));
             if (request.IsNotification) return;
+            if (request.Method == "initialize" && _sessions[frame.SessionId] == _runbooks.Server.Id
+                && DelayRunbookInitialization is { } waiting)
+            {
+                DelayRunbookInitialization = null;
+                waiting.SetResult(frame.SessionId);
+                return;
+            }
             if (request.Method == "tools/call")
             {
                 Assert.True(SyntheticRunbooks.Matches(request.Params));

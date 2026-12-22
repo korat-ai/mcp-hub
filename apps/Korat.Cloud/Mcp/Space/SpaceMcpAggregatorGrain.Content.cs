@@ -69,11 +69,15 @@ public sealed partial class SpaceMcpAggregatorGrain
     {
         // A stale grant read for an earlier call must never remove a replacement.
         if (Member is not null || _catalog.ApprovalFor(serverId) != expected) return false;
-        if (FindLiveBackend(serverId) is { } backend && backend.Approval == expected)
+        // A lazy reopen receives handshake replies before it joins the live slug map.
+        // Unbind it as well. The open's finally block owns its unfinished session.
+        foreach (var backend in _backendsBySessionId.Values
+                     .Where(b => b.ServerId == serverId && b.Approval == expected).ToArray())
         {
+            var published = _backendsBySlug.GetValueOrDefault(backend.Slug) == backend;
             RemoveBackendLocal(backend);
             backend.OnClosed("approval ended");
-            _ = TerminateBackendBestEffortAsync(backend, SessionCloseReason.Revoked);
+            if (published) _ = TerminateBackendBestEffortAsync(backend, SessionCloseReason.Revoked);
         }
         if (!keepSlug) ReleaseReservedSlug(serverId);
         RemoveContent(serverId);

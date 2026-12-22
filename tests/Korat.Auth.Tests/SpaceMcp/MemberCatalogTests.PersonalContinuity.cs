@@ -5,6 +5,33 @@ namespace Korat.Auth.Tests.SpaceMcp;
 public sealed partial class MemberCatalogTests
 {
     [Theory]
+    [InlineData("Revoked")]
+    [InlineData("ServerDisabled")]
+    public async Task PersonalDelayedCloseDuringReopenLeavesFreshCatalogIntact(string close)
+    {
+        await using var source = new PersonalOwnerSource();
+        await source.InitializeAsync();
+        await source.IdleCloseAsync();
+        var waiting = source.DelayRunbookInitialization = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var old = source.CallAsync(true);
+        var retiring = await waiting.Task.WaitAsync(TestTimeout);
+        Assert.False(old.IsCompleted);
+        source.ReapproveRunbooks();
+        await ReconcilePersonalCatalog(source.Grain, default).WaitAsync(TestTimeout);
+        var current = source.RunbookSession;
+        Assert.NotEqual(retiring, current);
+        AssertPersonalSuccess(await source.CallAsync(true).WaitAsync(TestTimeout), true);
+        await source.Grain.OnDeliveryAsync(retiring, [], 0, close).WaitAsync(TestTimeout);
+        AssertPersonalRejected(await old.WaitAsync(TestTimeout), true);
+        Assert.Contains(PersonalRead, await source.ListAsync());
+        AssertPersonalSuccess(await source.CallAsync(true).WaitAsync(TestTimeout), true);
+        Assert.Equal(current, source.RunbookSession);
+        Assert.Equal(3, source.RunbookAdmissions.Length);
+        Assert.Equal(2, source.RunbookCalls);
+        Assert.Equal(1, source.GuideAdmissions);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task PersonalUnchangedApprovalPreservesIdleReopen(bool observed)

@@ -24,6 +24,7 @@ internal enum FrameForwardOutcome
     PeerUnavailable,
     Rejected,
     DeliveryUnknown,
+    GrantUnavailable,
 }
 
 /// <summary>
@@ -1112,7 +1113,7 @@ public sealed partial class SessionRoutingTable : IAsyncDisposable
             // HTTP, a local publisher or the backplane. Never send this callback over the wire.
             if (authorizePersonal is not null && (memberAuthorized ||
                 !await CheckPersonalHandoffAsync(authorizePersonal, cancellationToken)))
-                return FrameForwardOutcome.Rejected;
+                return FrameForwardOutcome.GrantUnavailable;
 
             // Increment 1 (Crux Finding 13/15): dispatch ONE-WAY to HttpMcpProxyGrain and return
             // as soon as it ACCEPTS the frame — this leg's bytes were already limit-checked/
@@ -1375,8 +1376,8 @@ public sealed partial class SessionRoutingTable : IAsyncDisposable
 
         if (authorizePersonal is null)
             await entry.Lock.WaitAsync(cancellationToken);
-        else if (!await TryTakePersonalWriterAsync(entry.Lock, authorizePersonal, cancellationToken))
-            return FrameForwardOutcome.Rejected;
+        else if (await PersonalWriterFailureAsync(entry.Lock, authorizePersonal, cancellationToken) is { } failure)
+            return failure;
         try
         {
             if (authorizePersonal is not null &&
@@ -1408,10 +1409,11 @@ public sealed partial class SessionRoutingTable : IAsyncDisposable
     // If we can write immediately, the caller just checked this approval. After a
     // wait, yield the publisher to other sessions during the database read. Only
     // write if the lock is still available as soon as the check returns.
-    private async Task<bool> TryTakePersonalWriterAsync(SemaphoreSlim writer,
+    // A null result transfers the acquired writer lock to the caller.
+    private async Task<FrameForwardOutcome?> PersonalWriterFailureAsync(SemaphoreSlim writer,
         Func<CancellationToken, Task<bool>> authorize, CancellationToken ct)
     {
-        if (writer.Wait(0, ct)) return true;
+        if (writer.Wait(0, ct)) return null;
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
         budget.CancelAfter(TimeSpan.FromSeconds(8));
         try
@@ -1420,11 +1422,12 @@ public sealed partial class SessionRoutingTable : IAsyncDisposable
             {
                 await writer.WaitAsync(budget.Token);
                 writer.Release();
-                if (!await CheckPersonalHandoffAsync(authorize, budget.Token)) return false;
+                if (!await CheckPersonalHandoffAsync(authorize, budget.Token))
+                    return budget.IsCancellationRequested ? FrameForwardOutcome.Rejected : FrameForwardOutcome.GrantUnavailable;
             } while (!writer.Wait(0, budget.Token));
-            return true;
+            return null;
         }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return false; }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return FrameForwardOutcome.Rejected; }
     }
 
     private async Task<bool> CheckPersonalHandoffAsync(Func<CancellationToken, Task<bool>> authorize, CancellationToken ct)

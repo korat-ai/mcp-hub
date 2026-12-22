@@ -1,4 +1,6 @@
 using Korat.Cloud.Gateways;
+using Korat.Cloud.Gateways.Admission;
+using Korat.Cloud.Mcp.Space;
 using Korat.Domain.Entities;
 using Korat.Mcp;
 
@@ -6,6 +8,63 @@ namespace Korat.Auth.Tests.SpaceMcp;
 
 public sealed partial class MemberCatalogTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PersonalFirstRediscoveryOpensFreshGrantWhileOldAdmissionIsPending(bool observed)
+    {
+        await using var source = new PersonalOwnerSource();
+        await source.InitializeAsync();
+        await source.IdleCloseAsync();
+        var old = new TaskCompletionSource<AdmissionResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        source.HeldReadmission = old.Task;
+        var pending = source.CallAsync(observed);
+        try
+        {
+            Assert.False(pending.IsCompleted);
+            source.HeldReadmission = null;
+            source.ReapproveRunbooks();
+            var poll = ReconcilePersonalCatalog(source.Grain, default);
+            AssertPersonalSuccess(await source.CallAsync(observed, OtherPersonalRead).WaitAsync(TestTimeout), observed);
+            await poll.WaitAsync(TestTimeout);
+            Assert.False(pending.IsCompleted);
+            Assert.Contains(PersonalRead, await source.ListAsync());
+            Assert.Equal(0, source.RunbookCalls);
+            Assert.Equal(source.Approval, source.RunbookAdmissions.Last().Expected);
+            AssertPersonalSuccess(await source.CallAsync(observed).WaitAsync(TestTimeout), observed);
+        }
+        finally { old.TrySetResult(new AdmissionResult.Denied("previous approval ended")); }
+        AssertPersonalRejected(await pending.WaitAsync(TestTimeout), observed);
+        AssertPersonalSuccess(await source.CallAsync(observed).WaitAsync(TestTimeout), observed);
+        Assert.Equal(2, source.RunbookAdmissions.Length);
+        Assert.Equal(2, source.RunbookCalls);
+        Assert.Equal(1, source.GuideAdmissions);
+    }
+
+    [Fact]
+    public async Task PersonalGrantLostAtHandoffIsReportedAsDenied()
+    {
+        await using var source = new PersonalOwnerSource();
+        await source.InitializeAsync();
+        // Complete the route lookup on the original grant. At the next handoff the
+        // service and consumer are identical and the active decision has changed.
+        source.RunbookApprovalRead = () =>
+        {
+            source.RunbookApprovalRead = () =>
+            {
+                source.RunbookApprovalRead = null;
+                source.ReapproveRunbooks();
+                return Task.FromResult<Grant?>(source.ActiveRunbookGrant);
+            };
+            return Task.FromResult<Grant?>(source.ActiveRunbookGrant);
+        };
+        var result = await source.CallAsync(true).WaitAsync(TestTimeout);
+        Assert.NotEqual(source.RunbookAdmissions.Single().Grant, source.Approval);
+        AssertPersonalRejected(result, true);
+        Assert.Equal(SpaceMcpToolCallReason.GrantUnavailable, result.Reason);
+        Assert.Equal(0, source.RunbookCalls);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -108,7 +167,11 @@ public sealed partial class MemberCatalogTests
 
         AssertPersonalSuccess(await guide.WaitAsync(TestTimeout), observed);
         var result = await queued.WaitAsync(TestTimeout);
-        if (replace) AssertPersonalRejected(result, observed);
+        if (replace)
+        {
+            AssertPersonalRejected(result, observed);
+            if (observed) Assert.Equal(SpaceMcpToolCallReason.GrantUnavailable, result.Reason);
+        }
         else AssertPersonalSuccess(result, observed);
         Assert.Single(source.RunbookAdmissions);
         Assert.Equal(replace ? 0 : 1, source.RunbookCalls);
