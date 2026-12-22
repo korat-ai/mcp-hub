@@ -90,7 +90,7 @@ internal sealed partial class MemberConsentWorkflow
                 attempt.Id, resource.Listing.Id, OrganizationPublications.ConsentFingerprint(resource),
                 match.Id, match.Version)))
             : null;
-        return new(match.Approved, match.ExpiresAt, key, consumed);
+        return new(match.Id, match.Approved, match.ExpiresAt, key, consumed);
     }
 
     private IResult ConfirmActivation(HttpContext ctx, IFormCollection form, SharingActor caller,
