@@ -9,6 +9,7 @@ import { setLanguage } from '@/i18n';
 import { catalogMessages } from '@/i18n/catalog';
 import { serviceRequestMessages } from '@/i18n/serviceRequests';
 import { queryKeys } from '@/lib/queryKeys';
+import { withdrawalReceiptsKey } from '@/account/serviceRequests';
 import { routeTree } from '@/routeTree.gen';
 import type { CatalogDto, ServiceRequestDto, SharedServiceListing } from '@/types/api';
 import { server } from '../setup';
@@ -466,6 +467,7 @@ describe('Returning to the registered app after approval', () => {
     });
     server.use(http.get(requestsPath, () => inbox([expired, {
       ...approved, status, confirmation: status === 'approved' ? 'returnToApp' : null,
+      version: status === 'withdrawn' ? '55b00000-1111-4111-a111-111111111111' : approved.version,
     }])), http.post(`${requestsPath}/${approved.id}/withdraw`, withdraw));
     const { user, history } = renderCatalog();
     const hints = await selectListing(user);
@@ -1336,12 +1338,12 @@ describe('Returning to service instructions from an own approved request', () =>
   });
 
   async function openApprovedInstructions(target: ServiceRequestDto, mobile: boolean, language: keyof typeof catalogMessages = 'en') {
-    const { user } = renderCatalog(mobile);
+    const { user, history, query } = renderCatalog(mobile);
     const row = await openSentRequest(user, target, language);
     await user.click(row.getByRole('button', { name: serviceRequestMessages[language].continueInstructions }));
     const guide = await screen.findByRole('button', { name: catalogMessages[language].resumeGuideTitle });
     await waitFor(() => expect(guide).toHaveFocus());
-    return { user, guide };
+    return { user, guide, history, query };
   }
 
   async function settleFocusFrame() {
@@ -1444,6 +1446,181 @@ describe('Returning to service instructions from an own approved request', () =>
       expect(withdraw).toHaveBeenCalledTimes(1);
     },
   );
+
+  it('after POST 204 and a 503 on the detail read, retrying should show new guidance', async () => {
+    const target = request('approved');
+    let row = target;
+    let shouldFail = false;
+    const withdraw = vi.fn(() => {
+      row = { ...target, status: 'withdrawn', confirmation: null, version: '55b00000-1111-4111-a111-111111111111' };
+      shouldFail = true;
+      return new HttpResponse(null, { status: 204 });
+    });
+    server.use(http.get(requestsPath, () => inbox([row])),
+      http.get(listingPath, () => shouldFail ? new HttpResponse(null, { status: 503 }) : HttpResponse.json(listing)),
+      http.post(`${requestsPath}/${target.id}/withdraw`, withdraw));
+    const { user } = await openApprovedInstructions(target, false);
+    const queue = await withdrawFromInstructions(user, target);
+    expect(await queue.findByText(requests.withdrawn)).toBeVisible();
+    const retry = await screen.findByRole('button', { name: t.listingRetry });
+    shouldFail = false;
+    await user.click(retry);
+    expect(await screen.findByRole('heading', {name: listing.name})).toBeVisible();
+    expect(await queue.findByText(requests.withdrawn)).toBeVisible();
+    await settleFocusFrame();
+    expect(withdraw).toHaveBeenCalledTimes(1);
+    const panel=within(await screen.findByRole('region', {name: t.listingRequests}));
+    expect(await panel.findByRole('button', { name: t.newRequestGuideTitle })).toBeVisible();
+  });
+
+  it('repeated shortcut should not resume approval known to be withdrawn after POST 204 and stale reads', async () => {
+    const target = request('approved');
+    const row = target;
+    const withdraw = vi.fn(() => new HttpResponse(null, { status: 204 }));
+    server.use(http.get(requestsPath, () => inbox([row])), http.post(`${requestsPath}/${target.id}/withdraw`, withdraw));
+    const { user } = await openApprovedInstructions(target, false);
+    const queue = await withdrawFromInstructions(user, target);
+    expect(await queue.findByText(requests.requestWithdrawn)).toBeVisible();
+    expect(await screen.findByText(failureNotice)).toBeVisible();
+    const again = await openSentRequest(user, target);
+    expect(again.queryByRole('button', { name: continueAction })).toBeNull();
+    expect(again.queryByRole('button', { name: requests.withdraw })).toBeNull();
+    await waitFor(() => expect(screen.queryByText(failureNotice) || screen.queryByRole('button', {name: t.resumeGuideTitle})).not.toBeNull());
+    await settleFocusFrame();
+    const resume = screen.queryByRole('button', { name: t.resumeGuideTitle });
+    expect(withdraw).toHaveBeenCalledTimes(1);
+    expect(resume).toBeNull();
+  });
+
+  it('withdrawal by another person with fresh version is not a local withdrawal', async () => {
+    const target = request('approved');
+    let row = target;
+    server.use(http.get(requestsPath, () => inbox([row])));
+    const { user } = await openApprovedInstructions(target, false);
+    row = { ...target, status: 'withdrawn', confirmation: null, version: '55b00000-1111-4111-a111-111111111111' };
+    const queue = within(screen.getByRole('region', { name: requests.sent }));
+    await user.click(queue.getByRole('button', { name: requests.refresh }));
+    expect(await queue.findByText(requests.withdrawn)).toBeVisible();
+    expect(await screen.findByText(failureNotice)).toBeVisible();
+    expect(screen.queryByRole('button', {name: t.newRequestGuideTitle})).toBeNull();
+  });
+
+  it.each(['reselect', 'repeat POST', 'changed approved version', 'after verification and later stale read'] as const)('repeated operations after withdrawal (%s)', async mode => {
+    const target = request('approved');
+    let row = target;
+    const withdraw = vi.fn(() => {
+      if (mode === 'after verification and later stale read') row = { ...target, status: 'withdrawn', confirmation: null, version: '55b00000-1111-4111-a111-111111111111' };
+      if (mode === 'changed approved version') row = { ...target, version: '55b00000-1111-4111-a111-111111111111' };
+      return new HttpResponse(null, { status: 204 });
+    });
+    server.use(http.get(requestsPath, () => inbox([row])), http.post(`${requestsPath}/${target.id}/withdraw`, withdraw));
+    const { user } = await openApprovedInstructions(target, false);
+    const queue = await withdrawFromInstructions(user, target);
+    expect(await queue.findByText(requests.requestWithdrawn)).toBeVisible();
+    if (mode === 'after verification and later stale read') {
+      expect(await screen.findByRole('button', { name: t.newRequestGuideTitle })).toBeVisible();
+      row = target;
+      await user.click(queue.getByRole('button', {name: requests.refresh}));
+      await queue.findByText(requests.approved);
+    } else {
+      expect(await screen.findByText(failureNotice)).toBeVisible();
+      if (mode === 'reselect') {
+        await selectListing(user);
+      } else {
+        const again = await openSentRequest(user, target);
+        expect(again.queryByRole('button', { name: requests.withdraw })).toBeNull();
+      }
+    }
+    await settleFocusFrame();
+    expect(withdraw).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('button', { name: t.resumeGuideTitle })).toBeNull();
+    expect(screen.queryByRole('button', { name: t.requestGuideCopyAddress })).toBeNull();
+    const again = await openSentRequest(user, target);
+    expect(again.queryByRole('button', { name: continueAction })).toBeNull();
+    expect(again.queryByRole('button', { name: requests.withdraw })).toBeNull();
+  });
+
+  it.each(['leaving Catalog', 'temporary account read failure'] as const)('remembers the acknowledged withdrawal during %s while the POST is pending', async scenario => {
+    const target = request('approved');
+    const neighbour = request('approved', { id: '44b00000-1111-4111-a111-111111111111', clientId: 'second-release-console' });
+    let release!: () => void;
+    let begin!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const started = new Promise<void>(resolve => { begin = resolve; });
+    let accountAvailable = true;
+    const withdraw = vi.fn(async () => {
+      begin();
+      await pending;
+      return new HttpResponse(null, { status: 204 });
+    });
+    server.use(http.get('/api/auth/me', () => accountAvailable ? HttpResponse.json({
+      userId: employee, displayName: 'Synthetic Employee', primaryEmail: 'employee@example.test',
+      providers: [], pendingEmailChange: null,
+    }) : new HttpResponse(null, { status: 503 })),
+    http.get(requestsPath, () => inbox([target, neighbour])), http.post(`${requestsPath}/${target.id}/withdraw`, withdraw));
+    const { user, history, query } = await openApprovedInstructions(target, false);
+    try {
+      await withdrawFromInstructions(user, target);
+      await started;
+      if (scenario === 'leaving Catalog') {
+        act(() => { history.push('/app/sessions'); });
+        await waitFor(() => expect(screen.queryByRole('heading', { name: t.heading })).toBeNull());
+      } else {
+        accountAvailable = false;
+        await act(async () => { await query.invalidateQueries({ queryKey: queryKeys.auth.me() }); });
+        expect(query.getQueryState(queryKeys.auth.me())?.status).toBe('error');
+      }
+      release();
+      await waitFor(() => expect(query.getQueryData(withdrawalReceiptsKey(employee))).toEqual([target]));
+      if (scenario === 'leaving Catalog') act(() => { history.push('/app/catalog'); });
+      else {
+        accountAvailable = true;
+        await act(async () => { await query.invalidateQueries({ queryKey: queryKeys.auth.me() }); });
+      }
+      const old = await openSentRequest(user, target);
+      expect(old.queryByRole('button', { name: continueAction })).toBeNull();
+      expect(old.queryByRole('button', { name: requests.withdraw })).toBeNull();
+      const inspector = await selectListing(user);
+      const guides = await inspector.findAllByRole('button', { name: t.resumeGuideTitle });
+      expect(guides).toHaveLength(1);
+      expect(within(guides[0].closest('li')!).getByTitle(neighbour.id)).toBeVisible();
+      const other = await openSentRequest(user, neighbour);
+      expect(other.getByRole('button', { name: requests.withdraw })).toBeEnabled();
+      await user.click(other.getByRole('button', { name: continueAction }));
+      const resume = await screen.findByRole('button', { name: t.resumeGuideTitle });
+      expect(within(resume.closest('li')!).getByTitle(neighbour.id)).toBeVisible();
+      expect(withdraw).toHaveBeenCalledTimes(1);
+    } finally {
+      release();
+    }
+  });
+
+  it('does not use the first employee’s withdrawal acknowledgement for the next employee', async () => {
+    const target = request('approved');
+    const other = request('approved', { employeeId: owner, ownerId: employee });
+    let currentAccount = employee;
+    const withdraw = vi.fn(() => new HttpResponse(null, { status: 204 }));
+    server.use(http.get('/api/auth/me', () => HttpResponse.json({
+      userId: currentAccount, displayName: 'Synthetic Employee', primaryEmail: 'employee@example.test',
+      providers: [], pendingEmailChange: null,
+    })), http.get('/api/catalog', () => HttpResponse.json({ ...catalog, accountId: currentAccount })),
+    http.get(listingPath, () => HttpResponse.json({ ...listing, accountId: currentAccount })),
+    http.get(requestsPath, () => HttpResponse.json({
+      accountId: currentAccount, sent: [currentAccount === employee ? target : other], received: [], registrationChanged: false,
+    })), http.post(`${requestsPath}/${target.id}/withdraw`, withdraw));
+    const { user, query } = await openApprovedInstructions(target, false);
+    const queue = await withdrawFromInstructions(user, target);
+    expect(await queue.findByText(requests.requestWithdrawn)).toBeVisible();
+    expect(await screen.findByText(failureNotice)).toBeVisible();
+    currentAccount = owner;
+    await act(async () => { await query.invalidateQueries({ queryKey: queryKeys.auth.me() }); });
+    await waitFor(() => expect(screen.getByText(requests.sent)).toBeVisible());
+    const next = await openSentRequest(user, other);
+    expect(next.getByRole('button', { name: requests.withdraw })).toBeEnabled();
+    await user.click(next.getByRole('button', { name: continueAction }));
+    expect(await screen.findByRole('button', { name: t.resumeGuideTitle })).toBeVisible();
+    expect(withdraw).toHaveBeenCalledTimes(1);
+  });
 
   it('waits for a later authoritative withdrawal after a successful write and stale first reads', async () => {
     const target = request('approved');

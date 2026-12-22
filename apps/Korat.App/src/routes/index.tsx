@@ -16,7 +16,7 @@ import { useSessions } from '@/hooks/useSessions';
 import { useApproveRequest } from '@/hooks/useApproveRequest';
 import { useDenyRequest } from '@/hooks/useDenyRequest';
 import { getIdValue } from '@/lib/api';
-import { isOpenSession, shortId } from '@/lib/format';
+import { isOpenSession, shortId, visibleName } from '@/lib/format';
 import { computeSkew, deriveServerAvailability, isNodeOnline, type ServerAvailability } from '@/lib/presence';
 import { relativeFromNow } from '@/lib/time';
 import type { AccessRequestSummaryDto } from '@/types/api';
@@ -69,15 +69,19 @@ function statValue<TData>(
 
 /** Find identical display labels that refer to different identities. IDs are shown only
  * where the current overview data reveals an ambiguity. */
-function repeatedLabels(entries: { label: string; id: string }[]): Set<string> {
+function repeatedLabels(entries: { label: string; id: string }[], normalize: (text: string) => string = visibleName) {
   const first = new Map<string, string>();
   const repeated = new Set<string>();
-  for (const { label, id } of entries) {
+  for (const { label: raw, id } of entries) {
+    const label = normalize(raw);
     const other = first.get(label);
     if (other !== undefined && other !== id) repeated.add(label);
     else first.set(label, id);
   }
-  return repeated;
+  return (raw: string) => {
+    const label = normalize(raw);
+    return !label || repeated.has(label);
+  };
 }
 
 /** A mutation observer for each request keeps independent rows actionable even when responses
@@ -181,7 +185,7 @@ export function Overview() {
     : 0;
   const offlineCount = runtimes.length - onlineRuntimes;
 
-  const clientLabels = repeatedLabels([
+  const ambiguousClient = repeatedLabels([
     ...pending.map(request => ({
       id: getIdValue(request.consumerId),
       label: request.consumerDisplayName ?? shortId(getIdValue(request.consumerId)),
@@ -191,17 +195,17 @@ export function Overview() {
       label: grant.agentName ?? shortId(grant.consumerId),
     })),
   ]);
-  const serverLabels = repeatedLabels([
+  const ambiguousServer = repeatedLabels([
     ...pending.map(request => ({
       id: getIdValue(request.mcpServerId),
       label: request.mcpServerDisplayName ?? shortId(getIdValue(request.mcpServerId)),
     })),
     ...s.mcpServers.map(server => ({ id: getIdValue(server.id), label: server.displayName })),
   ]);
-  const requestPrefixes = repeatedLabels(pending.map(request => {
+  const ambiguousPrefix = repeatedLabels(pending.map(request => {
     const id = getIdValue(request.id);
     return { id, label: id.slice(0, 8) };
-  }));
+  }), prefix => prefix);
 
   const tasks: ReactNode = (
     <section className="overview-tasks" aria-labelledby="overview-task-heading">
@@ -219,7 +223,7 @@ export function Overview() {
         )}
         {servers.filter(({ availability }) => availability === 'NeedsReauth' || availability === 'Unavailable').map(({ server, availability }) => {
           const serverId = getIdValue(server.id);
-          const label = serverLabels.has(server.displayName) ? `${server.displayName} · ${serverId}` : server.displayName;
+          const label = ambiguousServer(server.displayName) ? `${server.displayName} · ${serverId}` : server.displayName;
           return (
             <Link to="/servers/$serverId" params={{ serverId }} key={serverId} className="overview-row">
               <TaskContent
@@ -271,9 +275,9 @@ export function Overview() {
               focused={pending.length === 1}
               spaceName={s.displayName}
               availability={serverAvailability.get(getIdValue(request.mcpServerId))}
-              showClientId={clientLabels.has(request.consumerDisplayName ?? shortId(getIdValue(request.consumerId)))}
-              showServerId={serverLabels.has(request.mcpServerDisplayName ?? shortId(getIdValue(request.mcpServerId)))}
-              showRequestId={requestPrefixes.has(getIdValue(request.id).slice(0, 8))}
+              showClientId={ambiguousClient(request.consumerDisplayName ?? shortId(getIdValue(request.consumerId)))}
+              showServerId={ambiguousServer(request.mcpServerDisplayName ?? shortId(getIdValue(request.mcpServerId)))}
+              showRequestId={ambiguousPrefix(getIdValue(request.id).slice(0, 8))}
             />
           ))}
         </div>

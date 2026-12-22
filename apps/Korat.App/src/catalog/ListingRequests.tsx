@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, type Ref } from 'react';
-import { requestHint, requestStatus, requestsForListing, sameRequestDetails, sameReturnRequest } from '@/account/serviceRequests';
+import { confirmsWithdrawal, requestHint, requestStatus, requestsForListing, sameRequestDetails, sameReturnRequest, withdrawalReceiptFor } from '@/account/serviceRequests';
 import type { SentRequestState } from '@/account/serviceRequests';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -14,7 +14,7 @@ import { verifiedRequestEndpoint } from './requestGuideEndpoint';
 import type { GuideAction } from './catalog';
 
 export function ListingRequests({ state, now, onOpen, listing, onGuideAction, instructionsTarget, onInstructionsReady,
-  onInstructionsUnavailable, withdrawalSucceeded, onInstructionsWithdrawn }: {
+  onInstructionsUnavailable, withdrawalReceipts, onInstructionsWithdrawn }: {
   state: SentRequestState;
   now: number;
   onOpen: (request: ServiceRequestDto) => void;
@@ -23,7 +23,7 @@ export function ListingRequests({ state, now, onOpen, listing, onGuideAction, in
   instructionsTarget?: ServiceRequestDto;
   onInstructionsReady?: (request: ServiceRequestDto, button: HTMLButtonElement) => void;
   onInstructionsUnavailable?: (request: ServiceRequestDto, element: HTMLParagraphElement) => void;
-  withdrawalSucceeded?: boolean;
+  withdrawalReceipts: readonly ServiceRequestDto[];
   onInstructionsWithdrawn?: (request: ServiceRequestDto) => void;
 }) {
   const headingId = useId();
@@ -33,12 +33,14 @@ export function ListingRequests({ state, now, onOpen, listing, onGuideAction, in
   const listingKey = [listing.accountId, listing.id, listing.revision, listing.requestEndpoint];
   const { rows, inconsistent } = requestsForListing(state.kind === 'ready' ? state.rows : [], listing);
   const endpoint = verifiedRequestEndpoint(listing);
-  const target = !withdrawalSucceeded && instructionsTarget && state.kind === 'ready' && !state.registrationChanged && !inconsistent
+  const receipt = instructionsTarget && withdrawalReceiptFor(withdrawalReceipts, instructionsTarget);
+  const target = !receipt && instructionsTarget && state.kind === 'ready' && !state.registrationChanged && !inconsistent
     ? rows.find(row => sameReturnRequest(row, instructionsTarget, now) && endpoint && row.resource === endpoint)
     : undefined;
-  const withdrawnTarget = withdrawalSucceeded && instructionsTarget && state.kind === 'ready' && !state.registrationChanged && !inconsistent
-    ? rows.find(row => row.id === instructionsTarget.id && row.status === 'withdrawn' && row.version !== instructionsTarget.version
-      && sameRequestDetails(row, instructionsTarget) && endpoint && row.resource === endpoint)
+  const withdrawnTarget = receipt && instructionsTarget && receipt.version === instructionsTarget.version
+    && receipt.status === instructionsTarget.status && receipt.confirmation === instructionsTarget.confirmation
+    && sameRequestDetails(receipt, instructionsTarget) && state.kind === 'ready' && !state.registrationChanged && !inconsistent
+    ? rows.find(row => confirmsWithdrawal(row, receipt) && endpoint && row.resource === endpoint)
     : undefined;
   const resumeButton = useRef<HTMLButtonElement>(null);
 
@@ -53,7 +55,13 @@ export function ListingRequests({ state, now, onOpen, listing, onGuideAction, in
   if (state.kind === 'hidden' && !instructionsTarget) return null;
 
   const targetMissing = Boolean(instructionsTarget && state.kind !== 'checking' && !target && !withdrawnTarget);
-  const canStart = state.kind === 'ready' && !state.registrationChanged && !inconsistent && rows.every(row => {
+  const { rows: listingReceipts, inconsistent: receiptListingChanged } = requestsForListing(withdrawalReceipts, listing);
+  const unresolvedWithdrawal = receiptListingChanged || listingReceipts.some(acknowledged => !rows.some(row => confirmsWithdrawal(row, acknowledged)))
+    || rows.some(row => {
+      const acknowledged = withdrawalReceiptFor(withdrawalReceipts, row);
+      return acknowledged && !confirmsWithdrawal(row, acknowledged);
+    });
+  const canStart = state.kind === 'ready' && !state.registrationChanged && !inconsistent && !unresolvedWithdrawal && rows.every(row => {
     const status = requestStatus(row, now);
     return status === 'withdrawn' || status === 'expired';
   });
@@ -69,11 +77,11 @@ export function ListingRequests({ state, now, onOpen, listing, onGuideAction, in
       {!targetMissing && !withdrawnTarget && state.kind === 'ready' && (
         <>
           {state.registrationChanged && <p role="status" className="text-sm">{t.listingRequestsRegistrationChanged}</p>}
-          {inconsistent && <p role="status" className="text-sm">{t.listingRequestsChanged}</p>}
+          {(inconsistent || unresolvedWithdrawal) && <p role="status" className="text-sm">{t.listingRequestsChanged}</p>}
           {rows.length > 0 && (
             <ListingRequestRows rows={rows} now={now} onOpen={onOpen} listing={listing}
               target={target} resumeButton={target ? resumeButton : undefined}
-              addressBlocked={state.registrationChanged || inconsistent} onGuideAction={onGuideAction} />
+              addressBlocked={state.registrationChanged || inconsistent} withdrawalReceipts={withdrawalReceipts} onGuideAction={onGuideAction} />
           )}
           {!instructionsTarget && canStart && (
             <RequestGuide key={JSON.stringify([...listingKey, rows.map(row => [row.id, row.version, row.expiresAt])])}
@@ -106,12 +114,13 @@ function compactReferences(ids: readonly string[]) {
   };
 }
 
-function ListingRequestRows({ rows, now, onOpen, listing, addressBlocked, onGuideAction, target, resumeButton }: {
+function ListingRequestRows({ rows, now, onOpen, listing, addressBlocked, onGuideAction, withdrawalReceipts, target, resumeButton }: {
   rows: readonly ServiceRequestDto[];
   now: number;
   onOpen: (request: ServiceRequestDto) => void;
   listing: SharedServiceListing;
   addressBlocked: boolean;
+  withdrawalReceipts: readonly ServiceRequestDto[];
   onGuideAction: (action: GuideAction) => boolean;
   target?: ServiceRequestDto;
   resumeButton?: Ref<HTMLButtonElement>;
@@ -127,14 +136,15 @@ function ListingRequestRows({ rows, now, onOpen, listing, addressBlocked, onGuid
     <ul role="list" className="divide-y divide-border">
       {(target ? [target] : rows).map(row => {
         const status = requestStatus(row, now);
-        const hint = requestHint(row, 'sent', now);
+        const receipt = withdrawalReceiptFor(withdrawalReceipts, row);
+        const hint = receipt ? undefined : requestHint(row, 'sent', now);
         const appDescriptionId = `${detailsPrefix}-${row.id}-app`;
         const requestDescriptionId = `${detailsPrefix}-${row.id}-request`;
         const describedBy = `${appDescriptionId} ${requestDescriptionId}`;
         const canResume = hint === 'employeeReturnToApp' && endpoint && endpoint === row.resource && !addressBlocked;
         const unverifiedResumeAddress = hint === 'employeeReturnToApp'
           && listing.requestEndpoint !== undefined && !canResume;
-        const guidance = unverifiedResumeAddress ? t.resumeAddressUnverified
+        const guidance = receipt ? undefined : unverifiedResumeAddress ? t.resumeAddressUnverified
           : hint ? requests[hint]
           : status === 'pending' ? t.listingRequestPending
           : status === 'approved' ? t.listingRequestOwnerApproved
