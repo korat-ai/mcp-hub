@@ -439,13 +439,53 @@ public sealed class MemberConsentPageTests
 
         var html = MemberConsentPage.Render(Context(language), Consent(), offer, OAuthFields, Antiforgery);
 
-        Assert.Contains("""data-request-status="consumed">""", html);
-        Assert.Contains(used, html);
-        Assert.Contains(check, html);
+        var intro = Assert.Single(Regex.Matches(html,
+            $"<h1>{Regex.Escape(used)}</h1>\\s*<p class=\"lede\">{Regex.Escape(check)}</p>"));
+        Assert.Single(Regex.Matches(html, "<h1>"));
+        var context = html.IndexOf("<section class=\"context\"", StringComparison.Ordinal);
+        var row = Assert.Single(Regex.Matches(html, """<li [^>]*data-request-status="consumed">.*?</li>""", RegexOptions.Singleline));
+        Assert.True(intro.Index + intro.Length <= context && context < row.Index);
+        Assert.Contains("<dd><bdi>Fixture app</bdi></dd>", html);
+        Assert.Contains($"<strong>{used}</strong>", row.Value);
+        Assert.Contains(consumed.Name, row.Value);
         Assert.Contains("""<a href="/app/catalog">""", html);
+        Assert.Contains("""name="submit" value="member_deny" formnovalidate""", html);
         Assert.DoesNotContain("korat_activation", html);
         Assert.DoesNotContain("member_activate", html);
         Assert.DoesNotContain("member_request", html);
+    }
+
+    [Theory]
+    [InlineData("en", "Consent to connect an app", "This approval has already been used.")]
+    [InlineData("ru", "Согласие на подключение приложения", "Это одобрение уже использовано.")]
+    [InlineData("es", "Consentimiento para conectar una aplicación", "Esta aprobación ya se utilizó.")]
+    public void OtherApprovalStatesKeepTheConsentHeading(string language, string heading, string used)
+    {
+        var consumed = ReviewablePublication with { Key = null, Existing = new(true, RequestDeadline, Consumed: true) };
+        var pending = consumed with { Reference = "pending-ref", Existing = new(false, RequestDeadline) };
+        var ready = consumed with { Reference = "ready-ref", Existing = new(true, RequestDeadline, "ready-key") };
+        var fresh = ReviewablePublication with { Reference = "fresh-ref" };
+        var offer = new MemberConsentOffer("attempt", "Employee", [], MemberRequestMode.Available,
+            ActivationAttempt: "activation-attempt");
+
+        var consumedOther = consumed with { Reference = "other-consumed-ref" };
+        var pendingConsumed = pending with { Existing = pending.Existing! with { Consumed = true } };
+        MemberConsentOption[][] options =
+        [
+            [pending], [pendingConsumed], [ready],
+            [consumed, fresh], [fresh, consumed], [consumed, ready], [ready, consumed],
+            [consumed, pending], [pending, consumed], [consumed, consumedOther],
+        ];
+        foreach (var items in options)
+        {
+            var html = MemberConsentPage.Render(Context(language), Consent(), offer with { Options = items }, OAuthFields, Antiforgery);
+
+            Assert.Equal($"<h1>{heading}</h1>", Assert.Single(Regex.Matches(html, "<h1>.*?</h1>")).Value);
+            Assert.DoesNotContain($"<h1>{used}</h1>", html);
+            Assert.Equal(items.Contains(consumed), html.Contains($"<strong>{used}</strong>", StringComparison.Ordinal));
+            Assert.Equal(items.Contains(ready), html.Contains("value=\"member_activate\"", StringComparison.Ordinal));
+            Assert.Equal(items.Contains(fresh), html.Contains("value=\"member_request\"", StringComparison.Ordinal));
+        }
     }
 
     [Theory]
