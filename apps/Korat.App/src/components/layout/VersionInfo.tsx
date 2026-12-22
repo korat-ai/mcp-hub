@@ -2,6 +2,7 @@ import { useLocale, useMessages } from '@/i18n';
 import { shell } from '@/i18n/shell';
 import type { ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import { Info } from 'lucide-react';
 import { api } from '@/lib/api';
 import {
   Dialog,
@@ -14,6 +15,7 @@ import {
 
 // Injected at build time by vite.config.ts (git short sha + ISO build time).
 const COMMIT = (import.meta.env.VITE_COMMIT_SHA as string | undefined) ?? 'dev';
+const SHORT_COMMIT = COMMIT.slice(0, 8);
 const BUILD_TIME = (import.meta.env.VITE_BUILD_TIME as string | undefined) ?? null;
 const REPO_URL = 'https://github.com/korat-ai/mcp-hub';
 
@@ -39,7 +41,7 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
 }
 
 /**
- * Small clickable build line at the bottom of the sidebar. Click opens a dialog
+ * Compact build label in the header. Opens a dialog
  * with fuller console build + server runtime details.
  */
 export function VersionInfo() {
@@ -58,9 +60,10 @@ export function VersionInfo() {
         <button
           type="button"
           title={t.versionDetail}
-          className="px-[18px] py-2 text-left text-[10px] font-mono text-muted-foreground/60 hover:text-muted-foreground transition-colors border-t border-border/40"
+          className="inline-flex min-h-11 shrink-0 items-center gap-1 px-1 text-[11px] font-mono text-[var(--takt-muted)] hover:text-[var(--takt-ink)] hover:underline focus-visible:outline-2 focus-visible:outline-[var(--takt-focus)]"
         >
-          {t.build} {COMMIT}
+          <Info className="hidden size-3.5 max-[359px]:inline-block" aria-hidden="true" />
+          <span className="max-[359px]:sr-only">{t.build}</span>{' '}{SHORT_COMMIT}
         </button>
       </DialogTrigger>
       <DialogContent>

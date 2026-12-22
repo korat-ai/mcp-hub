@@ -16,6 +16,7 @@
  */
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import {
   createMemoryHistory,
   createRouter,
@@ -405,9 +406,12 @@ describe('SessionsPage — localized connection history', () => {
 
     for (const [i, { reason, expected }] of cases.entries()) {
       const row = screen.getByRole('link', { name: records[i].agentName }).closest('tr')!;
-      expect(within(row).getAllByRole('cell')).toHaveLength(7);
+      expect(within(row).getAllByRole('cell')).toHaveLength(4);
       expect(within(row).getByText(expected)).toBeVisible();
-      if (typeof reason === 'string' && reason) expect(within(row).queryByText(reason)).toBeNull();
+      if (typeof reason === 'string' && reason) {
+        expect(within(row).queryByText(reason)).toBeNull();
+        expect(within(row).queryByTitle(reason)).toBeNull();
+      }
     }
     expect(screen.getAllByText(restartHints[index])).toHaveLength(1);
   });
@@ -461,6 +465,25 @@ describe('SessionsPage — localized connection history', () => {
     expect(link).toHaveAttribute('href', '/grants?agent=' + id);
   });
 
+  it('distinguishes unnamed clients whose short identifiers are the same', async () => {
+    const first = { ...SESSION_ALPHA, consumerId: '1'.repeat(32), agentName: ' \u200b ' };
+    const second = { ...SESSION_BETA, consumerId: '1'.repeat(31) + '2', agentName: '' };
+    mockSessionsList.mockResolvedValue([first, second]);
+    const { router } = renderPage();
+    const links = await screen.findAllByRole('link', { name: '1'.repeat(12) });
+    expect(links).toHaveLength(2);
+    for (const [i, client] of [first, second].entries()) {
+      // The router JSON-encodes numeric-looking strings to preserve their type.
+      const href = new URL(links[i].getAttribute('href')!, 'https://example.test');
+      expect(href.pathname).toBe('/grants');
+      expect(JSON.parse(href.searchParams.get('agent')!)).toBe(client.consumerId);
+      expect(within(links[i].closest('tr')!).getByText(client.consumerId)).toBeVisible();
+    }
+    fireEvent.click(links[1]);
+    await screen.findByText('Grants page');
+    expect(router.state.location.search).toEqual({ agent: second.consumerId });
+  });
+
   it('does not repeat the client id for multiple sessions by one client', async () => {
     mockSessionsList.mockResolvedValue([SESSION_ALPHA, { ...SESSION_ALPHA, id: { value: 'second-session' } }]);
     renderPage('/sessions');
@@ -503,7 +526,7 @@ describe('SessionsPage — localized connection history', () => {
       act(() => setLanguage(language));
       const table = screen.getByRole('table');
       expect(within(table).getByRole('columnheader', { name: heading })).toBeInTheDocument();
-      expect(within(table).getAllByRole('row')).toHaveLength(3);
+      expect(within(table).getAllByRole('row')).toHaveLength(i === 0 ? 3 : 4);
       const row = within(table).getByText(restartLabel).closest('tr')!;
       const revokedRow = within(table).getByText(revokedLabel).closest('tr')!;
       expect(within(row).getByText(restartHints[i])).toBeVisible();
@@ -521,13 +544,96 @@ describe('SessionsPage — localized connection history', () => {
       const date = (iso: string) => new Date(iso).toLocaleString(language);
       const quantity = (value: number) => value.toLocaleString(language, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
       expect(within(row).getByText(date(restarted.startedAt))).toBeVisible();
-      expect(within(row).getByText(date(restarted.endedAt))).toBeVisible();
-      expect(within(row).getByText(`${quantity(1)} kB`, { exact: false })).toBeVisible();
-      expect(within(row).getByText(`${quantity(2)} kB`, { exact: false })).toBeVisible();
+      const detailToggle = within(row).getByRole('button');
+      if (i === 0) fireEvent.click(detailToggle);
+      expect(detailToggle).toHaveAttribute('aria-expanded', 'true');
+      const detail = document.getElementById(detailToggle.getAttribute('aria-controls')!)!;
+      expect(within(detail).getByText(restarted.id.value)).toBeVisible();
+      expect(within(detail).getByText(date(restarted.startedAt))).toBeVisible();
+      expect(within(detail).getByText(date(restarted.endedAt))).toBeVisible();
+      expect(within(detail).getByText(`${quantity(1)} kB`, { exact: false })).toBeVisible();
+      expect(within(detail).getByText(`${quantity(2)} kB`, { exact: false })).toBeVisible();
       expect(screen.getByText('2', { exact: true })).toBeVisible();
       expect(screen.getByTestId('active-filter-chip')).toHaveTextContent(restarted.agentName);
       expect(screen.getByRole('button', { name: clearFilter })).toBeVisible();
       expect(screen.queryByRole('link', { name: 'Local Assistant Preview' })).toBeNull();
     }
+  });
+});
+
+describe('SessionsPage — connection details', () => {
+  it.each([
+    ['Active', 'Active', 'The connection is reported as active.', 'Активен', 'Соединение отмечено как активное.', 'Activa', 'La conexión figura como activa.'],
+    ['Denied', 'Denied', 'This connection was denied.', 'Отказано', 'В этом подключении было отказано.', 'Denegada', 'Esta conexión fue denegada.'],
+  ] as const)('shows only the recorded connection status for %s in each language', async (
+    status, enLabel, enHint, ruLabel, ruHint, esLabel, esHint,
+  ) => {
+    mockSessionsList.mockResolvedValue([{ ...SESSION_ALPHA, status, effectiveStatus: status }]);
+    renderPage();
+    const row = (await screen.findByRole('link', { name: SESSION_ALPHA.agentName })).closest('tr')!;
+    await userEvent.setup().hover(within(row).getByText(enLabel));
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(enHint);
+    act(() => setLanguage('ru'));
+    expect(within(row).getByText(ruLabel)).toBeVisible();
+    expect(screen.getByRole('tooltip')).toHaveTextContent(ruHint);
+    act(() => setLanguage('es'));
+    expect(within(row).getByText(esLabel)).toBeVisible();
+    expect(screen.getByRole('tooltip')).toHaveTextContent(esHint);
+  });
+
+  it('discloses the observed values of one session using the keyboard without expanding another', async () => {
+    mockSessionsList.mockResolvedValue([SESSION_ALPHA, SESSION_BETA]);
+    const user = userEvent.setup();
+    renderPage();
+    const first = await screen.findByRole('button', { name: 'Show session details for session-aaa-111' });
+    const second = screen.getByRole('button', { name: 'Show session details for session-bbb-222' });
+    const firstDetails = document.getElementById(first.getAttribute('aria-controls')!)!;
+    const secondDetails = document.getElementById(second.getAttribute('aria-controls')!)!;
+    expect(firstDetails).not.toBeVisible();
+    expect(secondDetails).not.toBeVisible();
+    expect(within(second.closest('tr')!).getByText('Session completed')).toBeVisible();
+    // Connection status and byte counters do not establish individual tool results.
+    expect(screen.getByText('Sessions show connection status and traffic. Check the MCP client for individual tool results.')).toBeVisible();
+    // Native button remains keyboard-operable; focus from the visible row's links in order.
+    await user.tab();
+    expect(screen.getByRole('link', { name: 'claude-flagship' })).toHaveFocus();
+    await user.tab();
+    await user.tab();
+    await user.tab();
+    expect(first).toHaveFocus();
+    await user.tab();
+    await user.tab();
+    await user.tab();
+    await user.tab();
+    expect(second).toHaveFocus();
+    await user.keyboard('{Enter}');
+    expect(second).toHaveAttribute('aria-expanded', 'true');
+    expect(secondDetails).toBeVisible();
+    expect(firstDetails).not.toBeVisible();
+    expect(within(secondDetails).getByText('session-bbb-222')).toBeInTheDocument();
+    expect(within(secondDetails).getByText('512 B')).toBeInTheDocument();
+    expect(within(secondDetails).getByText('256 B')).toBeInTheDocument();
+    expect(within(secondDetails).getByText('Client to server (C→S)')).toBeInTheDocument();
+    expect(within(secondDetails).getByText('Server to client (S→C)')).toBeInTheDocument();
+    await user.keyboard(' ');
+    expect(second).toHaveAttribute('aria-expanded', 'false');
+    expect(secondDetails).not.toBeVisible();
+    expect(second).toHaveFocus();
+  });
+
+  it('uses the server-provided effective status and handles null publisher/close reason', async () => {
+    mockSessionsList.mockResolvedValue([{ ...SESSION_ALPHA, effectiveStatus: 'Stale', publisherNodeId: null, publisherNodeName: null }]);
+    renderPage();
+    const row = (await screen.findByText('claude-flagship')).closest('tr')!;
+    expect(within(row).getByText('Stale')).toBeInTheDocument();
+    expect(within(row).getByText('cloud-terminated')).toBeInTheDocument();
+    expect(within(row).queryByText('Active')).toBeNull();
+    expect(within(row).getByText('—')).toBeVisible();
+    const toggle = within(row).getByRole('button', { name: /show session details/i });
+    fireEvent.click(toggle);
+    const details = document.getElementById(toggle.getAttribute('aria-controls')!)!;
+    expect(within(details).getByText('Recorded status')).toBeInTheDocument();
+    expect(within(details).getByText('Active')).toBeInTheDocument();
+    expect(within(details).getByText('—')).toBeVisible();
   });
 });

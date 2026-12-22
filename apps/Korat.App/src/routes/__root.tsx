@@ -2,50 +2,54 @@ import { createRootRoute, Outlet, useRouterState } from '@tanstack/react-router'
 import { AppShell } from '@/components/layout/AppShell';
 import { ErrorBoundary } from '@/components/layout/ErrorBoundary';
 import { AuthGate } from '@/components/layout/AuthGate';
+import { HubBrand } from '@/components/layout/HubBrand';
+import { LanguagePicker } from '@/components/layout/LanguagePicker';
 import { ThemeToggle } from '@/components/layout/ThemeToggle';
 import { SyncIndicator, SyncDot } from '@/components/layout/SyncIndicator';
 import { AuthBanner } from '@/components/layout/AuthBanner';
 import { MobileAccountLink, UserMenu } from '@/components/UserMenu';
+import '@/styles/signin.css';
 
 export const Route = createRootRoute({
   component: RootLayout,
 });
 
-/**
- * Reads the current pathname and returns whether we are on the sign-in page
- * (or any /signin/* sub-route like /signin/link-confirm). Scoped subscription
- * so only this component re-renders on navigation — AppShell itself does not.
- */
-function useIsSignInRoute(): boolean {
-  return useRouterState({
-    select: (s) =>
-      s.location.pathname === '/signin' || s.location.pathname.startsWith('/signin/'),
-  });
-}
-
-/** Exported for tests — allows mounting the root shell in a minimal router. */
+/** Public routes have their own masthead. No workspace data is needed to sign in. */
 export function RootLayout() {
-  const isSignIn = useIsSignInRoute();
+  // Use committed matches just like Outlet. During a redirect the URL can
+  // change before the previous page unmounts.
+  const isSignIn = useRouterState({
+    select: (s) => s.matches.some(m => m.routeId === '/signin' || m.routeId.startsWith('/signin/')),
+  });
+
+  if (isSignIn) {
+    return (
+      <ErrorBoundary>
+        <div className="signin-layout">
+          <header className="signin-masthead">
+            <div>
+              <HubBrand />
+              <LanguagePicker />
+              <ThemeToggle />
+            </div>
+          </header>
+          <main className="signin-main"><Outlet /></main>
+        </div>
+      </ErrorBoundary>
+    );
+  }
 
   return (
     <ErrorBoundary>
-      <AppShell
-        headerActions={
-          isSignIn ? undefined : (
-            <>
-              <SyncIndicator />
-              <ThemeToggle />
-              <UserMenu />
-            </>
-          )
-        }
-        mobileHeaderActions={isSignIn ? undefined : <><SyncDot /><ThemeToggle /><MobileAccountLink /></>}
-        banner={isSignIn ? undefined : <AuthBanner />}
-      >
-        <AuthGate>
+      <AuthGate>
+        <AppShell
+          headerActions={<><SyncIndicator /><ThemeToggle /><UserMenu /></>}
+          mobileHeaderActions={<><SyncDot /><ThemeToggle /><MobileAccountLink /></>}
+          banner={<AuthBanner />}
+        >
           <Outlet />
-        </AuthGate>
-      </AppShell>
+        </AppShell>
+      </AuthGate>
     </ErrorBoundary>
   );
 }

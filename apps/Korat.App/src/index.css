@@ -6,73 +6,102 @@
 
 @custom-variant dark (&:is(.dark *));
 
-/* ── LIGHT (override). Default page state is .dark ─────────────────────────── */
-/* These follow the vendored shadcn styles so warm-amber wins the cascade. */
-:root,
-.light {
+/* Takt, selected in #11. Ink for links and lime for filled actions are
+   separate on purpose. Lime lettering on white is not legible. */
+:root, .light {
   color-scheme: light;
+  --takt-base: #F4F6F2;
+  --takt-surface: #FFFFFF;
+  --takt-ink: #1A231E;
+  --takt-muted: #4F5F55;
+  --takt-line: #BFCBC2;
+  --takt-accent: #CCF170;
+  --takt-on: #233311;
+  --takt-soft: #E5F3C7;
+  --takt-lift: #EBF0EB;
+  --takt-warn: #704C00;
+  --takt-good: #226345;
+  --takt-bad: #A03044;
+  --takt-bad-on: #FFFFFF;
+  --takt-badsoft: #F9EBEF;
+  --takt-focus: #36743F;
+  --takt-hero: #EEF2E7;
+  --takt-hero-ink: #243A2C;
+  --takt-stroke: #8B9E8C;
+  --hub-mark: var(--takt-hero-ink);
+  --hub-bars: var(--takt-accent);
+}
 
-  /* Surfaces — warm paper, hue 80 */
-  --background:        oklch(0.985 0.008 80);
-  --foreground:        oklch(0.16  0.014 80);
-  --card:              oklch(1     0.004 80);
-  --card-foreground:   oklch(0.16  0.014 80);
-  --popover:           oklch(1     0.004 80);
-  --popover-foreground:oklch(0.16  0.014 80);
+.dark {
+  color-scheme: dark;
+  --takt-base: #161D19;
+  --takt-surface: #1E2822;
+  --takt-ink: #EDF2E9;
+  --takt-muted: #AEBFB1;
+  --takt-line: #405046;
+  --takt-accent: #C2E96D;
+  --takt-on: #1D2A10;
+  --takt-soft: #364326;
+  --takt-lift: #26322A;
+  --takt-warn: #EDCB77;
+  --takt-good: #99DBAA;
+  --takt-bad: #FFADB6;
+  --takt-bad-on: #411821;
+  --takt-badsoft: #3F2C34;
+  --takt-focus: #BEE681;
+  --takt-hero: #243026;
+  --takt-hero-ink: #E2EBD9;
+  --takt-stroke: #758C75;
+  --hub-mark: var(--takt-accent);
+  --hub-bars: var(--takt-on);
+}
 
-  /* Brand — signature amber */
-  --primary:           oklch(0.62  0.135 65);
-  --primary-foreground:oklch(0.985 0.008 80);
-
-  /* Secondary surfaces */
-  --secondary:           oklch(0.95 0.010 80);
-  --secondary-foreground:oklch(0.22 0.012 80);
-  --muted:               oklch(0.95 0.010 80);
-  --muted-foreground:    oklch(0.45 0.010 80);
-  --accent:              oklch(0.95 0.010 80);
-  --accent-foreground:   oklch(0.22 0.012 80);
-
-  /* Status */
-  --destructive:           oklch(0.55 0.220 25);
-  --destructive-foreground:oklch(0.985 0.008 80);
-
-  /* Chrome */
-  --border: oklch(0.16 0.012 80 / 12%);
-  --input:  oklch(0.16 0.012 80 / 16%);
-  --ring:   oklch(0.62 0.135 65);
-
-  /* Charts — amber → silver-grey + 1 cool anchor for diff data */
-  --chart-1: oklch(0.62 0.135 65);
-  --chart-2: oklch(0.55 0.080 60);
-  --chart-3: oklch(0.52 0.040 70);
-  --chart-4: oklch(0.45 0.025 80);
-  --chart-5: oklch(0.36 0.058 234);
-
-  /* Sidebar — same family as card chrome */
-  --sidebar:                    var(--card);
-  --sidebar-foreground:         var(--card-foreground);
-  --sidebar-primary:            var(--primary);
+:root, .light, .dark {
+  --background: var(--takt-base);
+  --foreground: var(--takt-ink);
+  --card: var(--takt-surface);
+  --card-foreground: var(--foreground);
+  --popover: var(--card);
+  --popover-foreground: var(--foreground);
+  --primary: var(--takt-accent);
+  --primary-foreground: var(--takt-on);
+  --secondary: var(--takt-lift);
+  --secondary-foreground: var(--foreground);
+  --muted: var(--takt-lift);
+  --muted-foreground: var(--takt-muted);
+  --accent: var(--takt-soft);
+  --accent-foreground: var(--foreground);
+  --destructive: var(--takt-bad);
+  --destructive-foreground: var(--takt-bad-on);
+  --border: var(--takt-line);
+  --input: var(--takt-stroke);
+  --ring: var(--takt-focus);
+  --chart-1: var(--takt-good);
+  --chart-2: var(--takt-warn);
+  --chart-3: var(--takt-bad);
+  --chart-4: var(--takt-focus);
+  --chart-5: var(--takt-muted);
+  --sidebar: var(--card);
+  --sidebar-foreground: var(--foreground);
+  --sidebar-primary: var(--primary);
   --sidebar-primary-foreground: var(--primary-foreground);
-  --sidebar-accent:             var(--accent);
-  --sidebar-accent-foreground:  var(--accent-foreground);
-  --sidebar-border:             var(--border);
-  --sidebar-ring:               var(--ring);
+  --sidebar-accent: var(--accent);
+  --sidebar-accent-foreground: var(--foreground);
+  --sidebar-border: var(--border);
+  --sidebar-ring: var(--ring);
 
-  /* Geometry */
-  --radius:    0.625rem;
-  --radius-sm: calc(var(--radius) * 0.6);
-  --radius-md: calc(var(--radius) * 0.8);
-  --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) * 1.4);
-  --radius-2xl:calc(var(--radius) * 1.8);
-  --radius-3xl:calc(var(--radius) * 2.2);
+  --radius: 4px;
+  --radius-sm: 2px;
+  --radius-md: 3px;
+  --radius-lg: 4px;
+  --radius-xl: 4px;
+  --radius-2xl: 4px;
+  --radius-3xl: 4px;
   --radius-pill: 999px;
-
-  /* Shadows — matte, never glow */
-  --shadow-1: 0 1px 0 oklch(0.16 0.012 80 / 4%);
-  --shadow-2: 0 1px 2px  oklch(0.16 0.012 80 / 6%),  0 0 0 0.5px oklch(0.16 0.012 80 / 5%);
-  --shadow-3: 0 4px 12px oklch(0.16 0.012 80 / 8%),  0 0 0 0.5px oklch(0.16 0.012 80 / 6%);
-  --shadow-4: 0 18px 40px oklch(0.16 0.012 80 / 14%),0 0 0 0.5px oklch(0.16 0.012 80 / 8%);
+  --shadow-1: none;
+  --shadow-2: 0 1px 2px rgb(0 0 0 / 8%);
+  --shadow-3: 0 4px 12px rgb(0 0 0 / 10%);
+  --shadow-4: 0 12px 28px rgb(0 0 0 / 14%);
 
   /* Motion */
   --ease-default: cubic-bezier(0.32, 0, 0.16, 1);
@@ -101,52 +130,11 @@
   --font-display: var(--font-sans);
 
   /* Bilingual line-heights & tracking */
-  --lh-body:   1.55;
+  --lh-body:   1.5;
   --lh-tight:  1.2;
   --tracking-display: -0.025em;
   --tracking-body:    -0.005em;
   --tracking-mono:    0;
-}
-
-/* ── DARK (default for the brand) ─────────────────────────────────────────── */
-.dark,
-:root.dark {
-  color-scheme: dark;
-
-  --background:        oklch(0.13 0.012 80);
-  --foreground:        oklch(0.96 0.006 80);
-  --card:              oklch(0.16 0.014 80);
-  --card-foreground:   oklch(0.96 0.006 80);
-  --popover:           oklch(0.16 0.014 80);
-  --popover-foreground:oklch(0.96 0.006 80);
-
-  --primary:           oklch(0.74 0.155 70);
-  --primary-foreground:oklch(0.13 0.012 80);
-
-  --secondary:           oklch(0.22 0.012 80);
-  --secondary-foreground:oklch(0.96 0.006 80);
-  --muted:               oklch(0.22 0.012 80);
-  --muted-foreground:    oklch(0.68 0.010 80);
-  --accent:              oklch(0.22 0.012 80);
-  --accent-foreground:   oklch(0.96 0.006 80);
-
-  --destructive:           oklch(0.68 0.190 25);
-  --destructive-foreground:oklch(0.13 0.012 80);
-
-  --border: oklch(1 0.005 80 / 10%);
-  --input:  oklch(1 0.005 80 / 14%);
-  --ring:   oklch(0.74 0.155 70);
-
-  --chart-1: oklch(0.74 0.155 70);
-  --chart-2: oklch(0.66 0.085 65);
-  --chart-3: oklch(0.58 0.045 75);
-  --chart-4: oklch(0.46 0.025 80);
-  --chart-5: oklch(0.36 0.058 234);
-
-  --shadow-1: 0 1px 0 oklch(0 0 0 / 30%);
-  --shadow-2: 0 1px 2px  oklch(0 0 0 / 35%), 0 0 0 0.5px oklch(1 0.005 80 / 6%);
-  --shadow-3: 0 6px 18px oklch(0 0 0 / 45%), 0 0 0 0.5px oklch(1 0.005 80 / 8%);
-  --shadow-4: 0 24px 60px oklch(0 0 0 / 60%), 0 0 0 0.5px oklch(1 0.005 80 / 10%);
 }
 
 @theme inline {
@@ -157,6 +145,7 @@
   --color-popover: var(--popover);
   --color-popover-foreground: var(--popover-foreground);
   --color-primary: var(--primary);
+  --text-color-primary: var(--takt-good);
   --color-primary-foreground: var(--primary-foreground);
   --color-secondary: var(--secondary);
   --color-secondary-foreground: var(--secondary-foreground);
@@ -192,7 +181,7 @@
   --radius-xl: var(--radius-xl);
   --radius-2xl: var(--radius-2xl);
   --radius-3xl: var(--radius-3xl);
-  --radius-4xl: calc(var(--radius) * 2.6);
+  --radius-4xl: var(--radius);
 }
 
 /* ── Base layer (shadcn @apply utilities) ─────────────────────────────────── */
@@ -220,14 +209,29 @@ body {
   background: var(--background);
   color: var(--foreground);
   margin: 0;
-  font-size: 15px;
+  font-size: 16px;
   line-height: var(--lh-body);
   letter-spacing: var(--tracking-body);
   transition: background var(--d-base) var(--ease-default),
               color      var(--d-base) var(--ease-default);
 }
 
-:lang(ru) { letter-spacing: 0; line-height: 1.62; }
+.hub-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+  color: var(--foreground);
+  font-size: 1.16rem;
+  font-weight: 720;
+  line-height: 1;
+  letter-spacing: -.05em;
+}
+
+:where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+  outline: 3px solid var(--ring);
+  outline-offset: 2px;
+}
 
 ::selection { background: oklch(from var(--primary) l c h / 30%); }
 
@@ -236,7 +240,7 @@ body {
    beat layered utilities regardless of specificity and paint button labels
    text-primary on bg-primary → invisible until hover. */
 @layer base {
-  a { color: var(--primary); text-decoration: none; }
+  a { color: var(--takt-good); text-decoration: none; }
   a:hover { text-decoration: underline; text-underline-offset: 3px; }
 }
 
@@ -245,7 +249,7 @@ body {
 /* Typography scale — opt-in classes */
 .k-display-1 { font: 600 56px/1.04 var(--font-display); letter-spacing: var(--tracking-display); }
 .k-display-2 { font: 600 40px/1.06 var(--font-display); letter-spacing: var(--tracking-display); }
-.k-h1        { font: 600 32px/1.12 var(--font-display); letter-spacing: -0.02em; }
+.k-h1        { font: 650 30px/34px var(--font-display); letter-spacing: -0.04em; }
 .k-h2        { font: 600 24px/1.2  var(--font-display); letter-spacing: -0.015em; }
 .k-h3        { font: 600 19px/1.3  var(--font-display); letter-spacing: -0.01em; }
 .k-h4        { font: 600 16px/1.35 var(--font-display); letter-spacing: -0.005em; }

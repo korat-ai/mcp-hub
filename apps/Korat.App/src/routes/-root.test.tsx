@@ -51,7 +51,7 @@ vi.mock('@/lib/api', () => ({
 vi.mock('@/lib/queries/space', () => ({
   spaceQueryOptions: () => ({
     queryKey: ['space'],
-    queryFn: () => new Promise(() => undefined), // stays pending — no 401 injected
+    queryFn: async () => ({ displayName: 'Studio', pendingAccessRequests: [] }),
     staleTime: Infinity,
     retry: false,
   }),
@@ -66,7 +66,7 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
 
 import { ThemeProvider } from '@/components/layout/ThemeProvider';
 import { RootLayout } from '@/routes/__root';
-import { api, ApiError } from '@/lib/api';
+import { api } from '@/lib/api';
 
 // ---------------------------------------------------------------------------
 // Test harness
@@ -171,19 +171,15 @@ describe('RootLayout on /signin', () => {
     expect(screen.queryByText(/syncing|synced/i)).toBeNull();
   });
 
-  it('does NOT render auth-only chrome when the auth query rejects with 401', async () => {
-    (api.auth.me as ReturnType<typeof vi.fn>).mockRejectedValueOnce(
-      new ApiError(401, '{"error":"unauthorized"}'),
-    );
-
+  it('only mounts public controls and never starts workspace queries on the sign-in route', async () => {
     const { qc } = renderAt('/signin');
-
     expect(await screen.findByTestId('signin-page')).toBeInTheDocument();
-    await waitFor(() =>
-      expect(qc.getQueryState(['auth', 'me'])?.status).toBe('error'),
-    );
-    expect(screen.queryByRole('link', { name: /account/i })).toBeNull();
-    expect(screen.queryByRole('button', { name: /sign out/i })).toBeNull();
+    expect(screen.getByRole('combobox', { name: 'Language' })).toBeVisible();
+    expect(screen.getByRole('button', { name: /switch to .* theme/i })).toBeVisible();
+    expect(screen.queryByRole('navigation')).toBeNull();
+    expect(screen.queryByText(/build |Korat\.Console/)).toBeNull();
+    expect(api.auth.me).not.toHaveBeenCalled();
+    expect(qc.getQueryCache().getAll()).toHaveLength(0);
   });
 });
 

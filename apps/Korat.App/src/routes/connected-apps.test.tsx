@@ -102,6 +102,7 @@ describe('Connected apps', () => {
     const { user } = renderPage();
 
     expect(await screen.findByText(primary.clientDisplayName)).toBeVisible();
+    expect(screen.getByRole('list', { name: 'Connected apps' })).toContainElement(screen.getByText(primary.spaceName));
     expect(screen.getByText(primary.spaceName)).toBeVisible();
     expect(screen.getByText(dateLabel(primary))).toBeVisible();
     expect(screen.getByText(/consent created/i)).toBeVisible();

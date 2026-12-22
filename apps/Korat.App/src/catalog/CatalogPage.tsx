@@ -5,7 +5,7 @@ import { LibraryBig, RefreshCw, Search, X } from 'lucide-react';
 import { useMe } from '@/account/hooks';
 import { normalizeAccountId } from '@/account/organizationSharing';
 import { ServiceRequestsSection } from '@/account/ServiceRequestsSection';
-import { serviceRequestsKey } from '@/account/serviceRequests';
+import { sameRequestDetails, serviceRequestsKey } from '@/account/serviceRequests';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { formatMessage, useLocale, useMessages } from '@/i18n';
@@ -192,6 +192,7 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
   const [verifying, setVerifying] = useState(false);
   const [instructionsTarget, setInstructionsTarget] = useState<ServiceRequestDto>();
   const [instructionsFailed, setInstructionsFailed] = useState(false);
+  const [withdrawnInstructions, setWithdrawnInstructions] = useState<ServiceRequestDto>();
   const [selected, setSelected] = useState<string | null>();
   const instructionsActive = useRef(false);
   const navigationRunning = useRef(false);
@@ -286,6 +287,7 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
     pendingInstructionsFocus.current = undefined;
     pendingInstructionsFailure.current = undefined;
     setInstructionsTarget(undefined);
+    setWithdrawnInstructions(undefined);
     setInstructionsFailed(false);
     onInstructionsAccount(undefined);
   }, [onInstructionsAccount]);
@@ -418,6 +420,7 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
     navigationRunning.current = true;
     onInstructionsAccount(accountId);
     setInstructionsTarget(request);
+    setWithdrawnInstructions(undefined);
     setInstructionsFailed(false);
     // The previous listing's retry belongs to its own catalog read.
     setListingBlock(undefined);
@@ -727,7 +730,11 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
               <CatalogSharedInspector mobileOpen={showingMobileDetail || blockedInspector} headingRef={headingRef} onBack={backToResults}
                 data={!checkingListing && listing.isSuccess ? listing.data : undefined} reference={sharedEntry?.reference} failure={listingFailure}
                 onRetry={retryListing} onRefreshResults={blockedInspector ? backToResults : undefined} onGuideAction={handleGuideAction}
-                instructionsTarget={instructionsTarget} onInstructionsReady={focusInstructions} onInstructionsUnavailable={focusInstructionsFailure} />
+                instructionsTarget={instructionsTarget} onInstructionsReady={focusInstructions} onInstructionsUnavailable={focusInstructionsFailure}
+                withdrawalSucceeded={instructionsTarget !== undefined && withdrawnInstructions === instructionsTarget}
+                onInstructionsWithdrawn={request => {
+                  if (latestListingVisit.current === listingVisit && instructionsActive.current && request === instructionsTarget) clearInstructions();
+                }} />
             ) : selectedEntry && selectedEntry.kind !== 'listing' ? (
               <CatalogInspector entry={selectedEntry} mobileOpen={showingMobileDetail}
                 headingRef={headingRef} onBack={backToResults}
@@ -756,6 +763,19 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
       onReviewStart={() => {
         // A late listing would refresh the inbox and dismiss the employee's decision dialog.
         if (instructionsTarget && (verifying || listing.isFetching)) closeInstructions();
+      }}
+      onWithdrawalSucceeded={request => {
+        // The queue has recorded the write. An exact, freshly read withdrawn row
+        // must still confirm the transition before the shortcut can be released.
+        if (mountedRef.current && latestListingVisit.current === listingVisit && instructionsActive.current && instructionsTarget
+          && request.id === instructionsTarget.id && request.version === instructionsTarget.version
+          && request.status === instructionsTarget.status && request.confirmation === instructionsTarget.confirmation
+          && sameRequestDetails(request, instructionsTarget)) {
+          setWithdrawnInstructions(instructionsTarget);
+          // The publication may have changed while the decision was in flight.
+          startListingVisit();
+          void refreshCatalog();
+        }
       }}
       onRequestsRefreshed={() => { if (instructionsFailed && !catalogBlocked && selected === null) clearInstructions(); }}>
       {content}

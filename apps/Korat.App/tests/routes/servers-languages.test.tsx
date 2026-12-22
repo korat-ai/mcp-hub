@@ -90,7 +90,8 @@ describe('Server and runtime management localization', () => {
     );
     const { user, history } = renderConsole('/app/servers');
     expect(await screen.findByText('Нет серверов MCP')).toBeVisible();
-    const add = screen.getByRole('link', { name: 'Добавить сервер MCP через HTTP' });
+    const add = screen.getByRole('link', { name: 'Добавить HTTP-сервер' });
+    expect(add).toHaveAttribute('href', '/app/servers/new');
     add.focus();
     await user.keyboard('{Enter}');
     const dialog = within(await screen.findByRole('dialog', { name: 'Добавить сервер MCP через HTTP' }));
