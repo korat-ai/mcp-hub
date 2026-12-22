@@ -1,11 +1,11 @@
 import { useMessages, useLocale, formatMessage } from '@/i18n';
 import { accessMessages } from '@/i18n/access';
+import { overviewMessages } from '@/i18n/overview';
 import { createFileRoute, Link } from '@tanstack/react-router';
-import { useMemo } from 'react';
-import { Inbox, ChevronRight, ChevronDown } from 'lucide-react';
-import { Card } from '@/components/ui/card';
+import { useMemo, type ReactNode } from 'react';
+import { Activity, ChevronRight, ChevronDown, KeyRound, Plug, WifiOff, Server, type LucideIcon } from 'lucide-react';
 import { Skeleton } from '@/components/ui/skeleton';
-import { EmptyState } from '@/components/domain/EmptyState';
+import { Button } from '@/components/ui/button';
 import { ErrorState } from '@/components/domain/ErrorState';
 import { AccessRequestCard } from '@/components/domain/AccessRequestCard';
 import { OnboardingEmptyState } from '@/components/domain/OnboardingEmptyState';
@@ -17,66 +17,45 @@ import { useApproveRequest } from '@/hooks/useApproveRequest';
 import { useDenyRequest } from '@/hooks/useDenyRequest';
 import { getIdValue } from '@/lib/api';
 import { isOpenSession, shortId } from '@/lib/format';
-import { computeSkew, deriveServerAvailability, isNodeOnline } from '@/lib/presence';
+import { computeSkew, deriveServerAvailability, isNodeOnline, type ServerAvailability } from '@/lib/presence';
 import { relativeFromNow } from '@/lib/time';
+import type { AccessRequestSummaryDto } from '@/types/api';
+import '@/styles/overview.css';
 
 export const Route = createFileRoute('/')({
   component: Overview,
 });
 
-export function StatCard({
-  label, value, sub, accent, to, onClick, scrollIcon,
-}: {
+function SummaryRow({ label, value, sub, to, onClick }: {
   label: string;
   value: string | number;
-  /** Contextual sub-label under the value, e.g. "of 3", "across consumers", "awaiting you". */
   sub?: string | number;
-  accent?: boolean;
-  /** TanStack route to navigate to on click. */
   to?: '/nodes' | '/servers' | '/grants' | '/sessions';
-  /** Same-page action (e.g. scroll to the pending section) when there's no dedicated page. */
   onClick?: () => void;
-  /** When true, shows a chevron-down instead of chevron-right (scroll affordance vs navigate). */
-  scrollIcon?: boolean;
 }) {
   const locale = useLocale();
-  const interactive = to !== undefined || onClick !== undefined;
-  const cls =
-    'p-4 relative ' +
-    (accent ? 'border-primary/50 ' : '') +
-    (interactive ? 'transition-colors hover:border-primary/50 hover:bg-muted/40' : '');
   const body = (
-    <Card className={cls}>
-      {/* group-hover:underline only fires under an interactive `group` ancestor (Link/button),
-          so the LABEL underlines on hover while the value never does. */}
-      <div className="text-xs font-mono uppercase tracking-wide text-muted-foreground wrap-anywhere group-hover:underline">
-        {label}
-      </div>
-      <div className="flex flex-wrap items-baseline gap-1.5 mt-1">
-        <span className={'text-2xl font-semibold tabular-nums ' + (accent ? 'text-primary' : '')}>
-          {typeof value === 'number' ? value.toLocaleString(locale) : value}
-        </span>
-        {sub !== undefined && (
-          <span className="font-mono text-[11px] text-muted-foreground">{sub}</span>
-        )}
-      </div>
-      {/* #112: persistent navigate/scroll affordance icon in the top-right corner */}
-      {interactive && (
-        <span className="absolute top-2 right-2 text-muted-foreground/50 group-hover:text-muted-foreground transition-colors" aria-hidden="true">
-          {scrollIcon
-            ? <ChevronDown className="size-3.5" />
-            : <ChevronRight className="size-3.5" />}
-        </span>
-      )}
-    </Card>
+    <>
+      <span className="overview-row-text">
+        <strong>{label}</strong>
+        {sub !== undefined && <small>{sub}</small>}
+      </span>
+      <span className="overview-summary-value">{typeof value === 'number' ? value.toLocaleString(locale) : value}</span>
+      {onClick ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
+    </>
   );
 
-  // `group` lets the label react to card hover; `no-underline` kills the global a:hover underline
-  // on the whole card so only the label (group-hover:underline) is underlined, not the value.
-  const ring = 'group block rounded-xl no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
-  if (to) return <Link to={to} className={ring}>{body}</Link>;
-  if (onClick) return <button type="button" onClick={onClick} className={ring + ' w-full text-left'}>{body}</button>;
-  return body;
+  if (to) return <Link to={to} className="overview-row">{body}</Link>;
+  return <button className="overview-row" type="button" onClick={onClick}>{body}</button>;
+}
+
+function TaskContent({ label, hint, icon: Icon }: { label: string; hint: string; icon: LucideIcon }) {
+  return (
+    <>
+      <span className="overview-row-text"><strong>{label}</strong><small>{hint}</small></span>
+      <Icon aria-hidden="true" />
+    </>
+  );
 }
 
 function statValue<TData>(
@@ -88,61 +67,103 @@ function statValue<TData>(
   return query.data === undefined ? '—' : render(query.data);
 }
 
+/** Find identical display labels that refer to different identities. IDs are shown only
+ * where the current overview data reveals an ambiguity. */
+function repeatedLabels(entries: { label: string; id: string }[]): Set<string> {
+  const first = new Map<string, string>();
+  const repeated = new Set<string>();
+  for (const { label, id } of entries) {
+    const other = first.get(label);
+    if (other !== undefined && other !== id) repeated.add(label);
+    else first.set(label, id);
+  }
+  return repeated;
+}
+
+/** A mutation observer for each request keeps independent rows actionable even when responses
+ * arrive out of order. Until the Space query refreshes, a successful row shows its receipt. */
+function PendingRequest({ request, nowMs, focused, spaceName, availability, showClientId, showServerId, showRequestId }: {
+  request: AccessRequestSummaryDto;
+  nowMs: number;
+  focused: boolean;
+  spaceName: string;
+  availability?: ServerAvailability;
+  showClientId: boolean;
+  showServerId: boolean;
+  showRequestId: boolean;
+}) {
+  const approve = useApproveRequest();
+  const deny = useDenyRequest();
+  const requestId = getIdValue(request.id);
+  const agentId = getIdValue(request.consumerId);
+  const serverId = getIdValue(request.mcpServerId);
+  const agentLabel = request.consumerDisplayName ?? shortId(agentId);
+  const serverLabel = request.mcpServerDisplayName || serverId;
+  // Keep the toast receipt as distinguishable as the row that triggered it.
+  const args = {
+    requestId,
+    agentLabel: showClientId ? `${agentLabel} (${agentId})` : agentLabel,
+    serverLabel: showServerId ? `${serverLabel} (${serverId})` : serverLabel,
+  };
+  return (
+    <AccessRequestCard request={request} nowMs={nowMs} focused={focused}
+      spaceName={spaceName} serverAvailability={availability}
+      showClientId={showClientId} showServerId={showServerId} showRequestId={showRequestId}
+      onApprove={() => { deny.reset(); approve.mutate(args); }}
+      onDeny={() => { approve.reset(); deny.mutate(args); }}
+      approvePending={approve.isPending}
+      denyPending={deny.isPending}
+      outcome={approve.isSuccess ? 'approved' : deny.isSuccess ? 'denied' : undefined}
+      failure={approve.isError ? 'approve' : deny.isError ? 'deny' : undefined}
+    />
+  );
+}
+
 export function Overview() {
   const t = useMessages(accessMessages);
+  const v = useMessages(overviewMessages);
   const locale = useLocale();
   const space = useSpace();
   const nowMs = useNow(8_000);
   const grants = useGrants();
   const sessions = useSessions();
-  const approve = useApproveRequest();
-  const deny = useDenyRequest();
 
   // Skew is stable between fetches — derive once per serverTime change.
-  const skewMs = useMemo(
-    () => computeSkew(space.data?.serverTime),
-     
-    [space.data?.serverTime],
-  );
+  const skewMs = useMemo(() => computeSkew(space.data?.serverTime), [space.data?.serverTime]);
 
   if (space.isPaused) return <ErrorState message={t.offline} onRetry={() => void space.refetch()} />;
 
   if (space.isPending) {
     return (
-      <div className="grid grid-cols-2 min-[720px]:grid-cols-5 gap-4">
-        {Array.from({ length: 5 }).map((_, i) => (
-          <Card key={i} className={`p-4${i === 4 ? ' col-span-2 min-[720px]:col-span-1' : ''}`}>
-            <Skeleton className="h-8" />
-          </Card>
-        ))}
+      <div className="overview-layout" aria-busy="true">
+        <div className="request-decision request-decision-focus space-y-5">
+          <Skeleton className="h-5 w-1/3" />
+          <Skeleton className="h-12 w-2/3" />
+          <Skeleton className="h-16" />
+          <Skeleton className="h-11 w-1/2" />
+        </div>
+        <div>{Array.from({ length: 4 }).map((_, i) => (
+          <div className="overview-row" key={i}><Skeleton className="h-8 w-full" /></div>
+        ))}</div>
       </div>
     );
   }
 
   if (space.isError) {
-    return (
-      <ErrorState
-        message={t.loadSpace}
-        onRetry={() => space.refetch()}
-      />
-    );
+    return <ErrorState message={t.loadSpace} onRetry={() => space.refetch()} />;
   }
 
   const s = space.data;
-  const runtimes = s.nodes.filter((n) => n.kind !== 'agent');
-
-  // Brand-new Space: no publisher runtimes, no servers, nothing pending. Synthetic consumer
-  // identities do not suppress onboarding.
-  // step (install → login → up) instead of a premature "No pending requests" empty state.
-  if (runtimes.length === 0 && s.mcpServers.length === 0 && s.pendingAccessRequests.length === 0) {
-    return <OnboardingEmptyState cloudOrigin={window.location.origin} />;
-  }
-
-  const onlineRuntimes = runtimes.filter((n) =>
-    isNodeOnline(n.status, n.lastSeenAt, s.presenceStaleSeconds, skewMs, nowMs),
+  const runtimes = s.nodes.filter((node) => node.kind !== 'agent');
+  const pending = s.pendingAccessRequests;
+  // The cloud consumer identity can exist without a publisher; it does not suppress onboarding.
+  const isNew = runtimes.length === 0 && s.mcpServers.length === 0 && pending.length === 0;
+  const onlineRuntimes = runtimes.filter((node) =>
+    isNodeOnline(node.status, node.lastSeenAt, s.presenceStaleSeconds, skewMs, nowMs),
   ).length;
-  const availableServers = s.mcpServers.filter((server) =>
-    deriveServerAvailability(
+  const servers = s.mcpServers.map((server) => ({
+    server,
+    availability: deriveServerAvailability(
       server.status,
       server.isAsserted,
       server.publisherNodeStatus,
@@ -151,123 +172,155 @@ export function Overview() {
       skewMs,
       nowMs,
       server.transport,
-    ) === 'Available',
-  ).length;
-  const pending = s.pendingAccessRequests;
+    ),
+  }));
+  const availableServers = servers.filter(({ availability }) => availability === 'Available').length;
+  const serverAvailability = new Map(servers.map(({ server, availability }) => [getIdValue(server.id), availability]));
+  const failedSessions = sessions.isSuccess && !sessions.isPaused
+    ? sessions.data.filter((session) => session.effectiveStatus === 'Failed' || session.effectiveStatus === 'Stale').length
+    : 0;
+  const offlineCount = runtimes.length - onlineRuntimes;
 
-  // #113: find the oldest pending request to show a "waiting" hint on the pending card.
-  const oldestPendingMs = pending.length > 0
-    ? Math.min(...pending.map((r) => new Date(r.requestedAt).getTime()))
-    : null;
+  const clientLabels = repeatedLabels([
+    ...pending.map(request => ({
+      id: getIdValue(request.consumerId),
+      label: request.consumerDisplayName ?? shortId(getIdValue(request.consumerId)),
+    })),
+    ...(grants.data ?? []).map(grant => ({
+      id: grant.consumerId,
+      label: grant.agentName ?? shortId(grant.consumerId),
+    })),
+  ]);
+  const serverLabels = repeatedLabels([
+    ...pending.map(request => ({
+      id: getIdValue(request.mcpServerId),
+      label: request.mcpServerDisplayName ?? shortId(getIdValue(request.mcpServerId)),
+    })),
+    ...s.mcpServers.map(server => ({ id: getIdValue(server.id), label: server.displayName })),
+  ]);
+  const requestPrefixes = repeatedLabels(pending.map(request => {
+    const id = getIdValue(request.id);
+    return { id, label: id.slice(0, 8) };
+  }));
 
-  const scrollToPending = () =>
-    document.getElementById('pending-requests')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-
-  const statsGrid = (
-    <div className="grid grid-cols-2 min-[720px]:grid-cols-5 gap-4">
-      <StatCard label={t.runtimesOnline} value={onlineRuntimes} sub={formatMessage(t.of, { count: runtimes.length.toLocaleString(locale) })} to="/nodes" />
-      <StatCard label={t.servers} value={availableServers} sub={formatMessage(t.available, { count: availableServers.toLocaleString(locale) })} to="/servers" />
-      <StatCard
-        label={t.active}
-        value={statValue(grants, (data) => data.filter((g) => g.status === 'Active').length)}
-        sub={t.across}
-        to="/grants"
-      />
-      <StatCard
-        label={t.open}
-        value={statValue(sessions, (data) => data.filter((s) => isOpenSession(s.effectiveStatus)).length)}
-        sub={statValue(sessions, (data) => formatMessage(t.total, { count: data.length.toLocaleString(locale) }))}
-        to="/sessions"
-      />
-      {/* Pending card is full-width on mobile (col-span-2) to match mockup amber-accented row */}
-      <div className="col-span-2 min-[720px]:col-span-1">
-        <StatCard
-          label={t.requests}
-          value={pending.length}
-          sub={t.awaiting}
-          accent={pending.length > 0}
-          scrollIcon
-          onClick={scrollToPending}
-        />
+  const tasks: ReactNode = (
+    <section className="overview-tasks" aria-labelledby="overview-task-heading">
+      {pending.length
+        ? <h2 id="overview-task-heading">{v.otherTasks}</h2>
+        : <h1 id="overview-task-heading">{v.nextTasks}</h1>}
+      <div className="overview-rows">
+        <Link to="/catalog" className="overview-row">
+          <TaskContent label={v.connectMcp} hint={v.connectMcpHint} icon={Plug} />
+        </Link>
+        {failedSessions > 0 && (
+          <Link to="/sessions" className="overview-row">
+            <TaskContent label={v.checkSessions} hint={formatMessage(v.sessionIssues, { count: failedSessions.toLocaleString(locale) })} icon={Activity} />
+          </Link>
+        )}
+        {servers.filter(({ availability }) => availability === 'NeedsReauth' || availability === 'Unavailable').map(({ server, availability }) => {
+          const serverId = getIdValue(server.id);
+          const label = serverLabels.has(server.displayName) ? `${server.displayName} · ${serverId}` : server.displayName;
+          return (
+            <Link to="/servers/$serverId" params={{ serverId }} key={serverId} className="overview-row">
+              <TaskContent
+                label={availability === 'NeedsReauth' ? v.checkOAuth : v.checkServer}
+                hint={`${label} · ${availability === 'NeedsReauth' ? v.oauthHint : v.unavailableHint}`}
+                icon={availability === 'NeedsReauth' ? KeyRound : Server}
+              />
+            </Link>
+          );
+        })}
+        {offlineCount > 0 && (
+          <Link to="/nodes" className="overview-row">
+            <TaskContent label={v.checkConnection} hint={formatMessage(v.offlineRuntimes, { count: offlineCount.toLocaleString(locale) })} icon={WifiOff} />
+          </Link>
+        )}
+        {s.mcpServers.length > 0 && (
+          <Link to="/servers/how_to_connect" className="overview-row">
+            <TaskContent label={v.connectClient} hint={v.connectClientHint} icon={Plug} />
+          </Link>
+        )}
       </div>
-    </div>
+    </section>
   );
 
+  const oldestPendingMs = pending.length
+    ? Math.min(...pending.map((request) => Date.parse(request.requestedAt)))
+    : null;
+  const waitingHint = oldestPendingMs !== null && Number.isFinite(oldestPendingMs)
+    ? Math.round((nowMs - oldestPendingMs) / 1000) < 5
+      ? t.nowReview
+      : formatMessage(t.waitingReview, { time: relativeFromNow(new Date(oldestPendingMs).toISOString(), nowMs) })
+    : undefined;
+
   const pendingSection = (
-    /* #112: target: ring highlights the section when the URL fragment points here */
-    <section id="pending-requests" className="scroll-mt-6 target:outline target:outline-2 target:outline-primary/30 target:outline-offset-4 target:rounded-lg transition-all">
-      <h2 className="text-sm font-mono uppercase tracking-wide text-muted-foreground mb-3 flex items-center gap-2">
-        {t.pending}
-        <span className="inline-flex items-center justify-center rounded-full bg-muted px-1.5 py-0.5 text-[10px] normal-case tracking-normal text-foreground">
-          {pending.length.toLocaleString(locale)}
-        </span>
-      </h2>
-      {/* #113: show live "oldest waiting N ago" hint when there are pending requests */}
-      {pending.length > 0 && oldestPendingMs !== null && (
-        <p className="text-xs text-muted-foreground mb-3" data-testid="pending-waiting-hint">
-          {(() => {
-            const oldestIso = new Date(oldestPendingMs).toISOString();
-            const rel = relativeFromNow(oldestIso, nowMs);
-            return Math.round((nowMs - oldestPendingMs) / 1000) < 5
-              ? t.nowReview
-              : formatMessage(t.waitingReview, { time: rel });
-          })()}
-        </p>
+    <section id="pending-requests" className="overview-pending" aria-label={t.pending}>
+      {pending.length > 1 && (
+        <header className="overview-queue-header">
+          <h1>{t.pending} <span>{pending.length.toLocaleString(locale)}</span></h1>
+          {waitingHint && <p data-testid="pending-waiting-hint">{waitingHint}</p>}
+        </header>
       )}
-      {pending.length === 0 ? (
-        <EmptyState
-          icon={Inbox}
-          title={t.none}
-          hint={t.noneHint}
-        />
-      ) : (
-        <div className="flex flex-col gap-2">
-          {pending.map((req) => {
-            const requestId = getIdValue(req.id);
-            const agentId = getIdValue(req.consumerId);
-            const agentLabel = req.consumerDisplayName ?? shortId(agentId);
-            const serverLabel = req.mcpServerDisplayName || getIdValue(req.mcpServerId);
-            return (
-              <AccessRequestCard
-                key={requestId}
-                request={req}
-                nowMs={nowMs}
-                onApprove={() =>
-                  approve.mutate({ requestId, agentLabel, serverLabel })
-                }
-                onDeny={() =>
-                  deny.mutate({ requestId, agentLabel, serverLabel })
-                }
-                approvePending={approve.isPending && approve.variables?.requestId === requestId}
-                denyPending={deny.isPending && deny.variables?.requestId === requestId}
-              />
-            );
-          })}
+      {pending.length > 0 && (
+        <div className="overview-queue">
+          {pending.map((request) => (
+            <PendingRequest
+              key={`${getIdValue(s.id)}:${getIdValue(request.id)}`}
+              request={request}
+              nowMs={nowMs}
+              focused={pending.length === 1}
+              spaceName={s.displayName}
+              availability={serverAvailability.get(getIdValue(request.mcpServerId))}
+              showClientId={clientLabels.has(request.consumerDisplayName ?? shortId(getIdValue(request.consumerId)))}
+              showServerId={serverLabels.has(request.mcpServerDisplayName ?? shortId(getIdValue(request.mcpServerId)))}
+              showRequestId={requestPrefixes.has(getIdValue(request.id).slice(0, 8))}
+            />
+          ))}
+        </div>
+      )}
+      {pending.length === 0 && !isNew && (
+        <div className="overview-no-requests">
+          <h2>{t.none}</h2>
+          <p>{t.noneHint}</p>
         </div>
       )}
     </section>
   );
 
-  return (
-    <div className="flex flex-col gap-8">
-      {/*
-        Desktop: 5-column single row.
-        Mobile: 2-column grid; Pending spans full width.
-        Tailwind v4 arbitrary breakpoint: min-[720px]:grid-cols-5.
+  const summary = (
+    <section className="overview-summary" aria-labelledby="overview-summary-heading">
+      <h2 id="overview-summary-heading">{v.spaceSummary}</h2>
+      <div className="overview-rows">
+        <SummaryRow label={t.runtimesOnline} value={onlineRuntimes} sub={formatMessage(t.of, { count: runtimes.length.toLocaleString(locale) })} to="/nodes" />
+        <SummaryRow label={t.servers} value={s.mcpServers.length} sub={formatMessage(t.available, { count: availableServers.toLocaleString(locale) })} to="/servers" />
+        <SummaryRow label={t.active} value={statValue(grants, data => data.filter(g => g.status === 'Active').length)} sub={grants.isError ? t.loadPermissions : t.across} to="/grants" />
+        <SummaryRow label={t.open} value={statValue(sessions, data => data.filter(session => isOpenSession(session.effectiveStatus)).length)}
+          sub={sessions.isError ? t.loadSessions : statValue(sessions, data => formatMessage(t.total, { count: data.length.toLocaleString(locale) }))} to="/sessions" />
+        <SummaryRow label={t.requests} value={pending.length} sub={t.awaiting}
+          onClick={() => document.getElementById('pending-requests')?.scrollIntoView({ behavior: 'smooth', block: 'start' })} />
+      </div>
+    </section>
+  );
 
-        #108: when there are pending requests, surface the pending section ABOVE the stats
-        so the approver sees actionable items first without scrolling.
-      */}
-      {pending.length > 0 ? (
-        <>
-          {pendingSection}
-          {statsGrid}
-        </>
+  if (isNew) {
+    return (
+      <div className="overview-layout">
+        <div id="pending-requests" className="overview-pending">
+          <OnboardingEmptyState cloudOrigin={window.location.origin} catalogAction={
+            <Button asChild className="request-action"><Link to="/catalog">{v.openCatalog}</Link></Button>
+          } />
+        </div>
+        <aside className="overview-aside">{summary}</aside>
+      </div>
+    );
+  }
+
+  return (
+    <div className="overview-layout">
+      {pending.length ? (
+        <>{pendingSection}<aside className="overview-aside">{tasks}{summary}</aside></>
       ) : (
-        <>
-          {statsGrid}
-          {pendingSection}
-        </>
+        <>{tasks}<aside className="overview-aside">{pendingSection}{summary}</aside></>
       )}
     </div>
   );

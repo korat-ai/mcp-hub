@@ -24,14 +24,14 @@ export type Tone = 'good' | 'warn' | 'bad' | 'idle';
 
 const TONE_CLASSES: Record<Tone, string> = {
   good: 'bg-primary/15 text-primary border-transparent',
-  warn: 'bg-transparent text-primary border-primary/45',
+  warn: 'bg-[color-mix(in_srgb,var(--takt-warn)_8%,var(--card))] text-[var(--takt-warn)] border-transparent',
   bad:  'bg-destructive/15 text-destructive border-transparent',
   idle: 'bg-muted text-muted-foreground border-transparent',
 };
 
 const DOT_CLASSES: Record<Tone, string> = {
-  good: 'bg-primary',
-  warn: 'bg-primary',
+  good: 'bg-[var(--takt-good)]',
+  warn: 'bg-[var(--takt-warn)]',
   bad:  'bg-destructive',
   idle: 'bg-muted-foreground/60',
 };

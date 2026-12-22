@@ -1,10 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 160" role="img" aria-label="Korat">
-  
-  
-  <g class="ink" transform="translate(8 0) skewX(-9)">
-    <rect x="20" y="10" width="26" height="140"></rect>
-    <path d="M46,68 L130,10 L154,10 L46,80 Z"></path>
-    <path d="M46,80 L154,150 L130,150 L46,92 Z"></path>
-  </g>
-  <circle cx="185" cy="80" r="13" fill="oklch(0.74 0.155 70)"></circle>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 27 27">
+  <rect width="27" height="27" rx="2" fill="#243a2c"/>
+  <path d="M5 22v-8h3v8zm5 0V9h3v13zm5 0V5h3v17zm5 0V12h3v10z" fill="#ccf170"/>
 </svg>

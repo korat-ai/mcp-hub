@@ -1,0 +1,256 @@
+import { act, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, describe, expect, it } from 'vitest';
+import { http, HttpResponse } from 'msw';
+import { createMemoryHistory, createRouter, RouterProvider } from '@tanstack/react-router';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { ThemeProvider } from '@/components/layout/ThemeProvider';
+import { routeTree } from '@/routeTree.gen';
+import { setLanguage } from '@/i18n';
+import type { AccessRequestSummaryDto, McpServerDto, SpaceDto } from '@/types/api';
+import { server } from '../setup';
+
+const now = new Date().toISOString();
+const source: McpServerDto = {
+  id: { value: 'notes' },
+  displayName: 'Synthetic notes',
+  status: 'NeedsReauth',
+  publisherNodeId: null,
+  publisherNodeName: null,
+  publisherNodeLastSeenAt: null,
+  publisherNodeStatus: null,
+  lastSeenAt: null,
+  isAsserted: true,
+  transport: 'http_cloud',
+};
+
+function request(id: string, client: string): AccessRequestSummaryDto {
+  return {
+    id: { value: id },
+    consumerId: { value: client },
+    consumerDisplayName: client,
+    mcpServerId: source.id,
+    mcpServerDisplayName: source.displayName,
+    publisherNodeName: null,
+    status: 'Pending',
+    requestedAt: now,
+  };
+}
+
+function space(pending: AccessRequestSummaryDto[], servers: McpServerDto[] = [source]): SpaceDto {
+  return {
+    id: { value: 'demo-space' },
+    displayName: 'Test Space',
+    nodes: [],
+    mcpServers: servers,
+    pendingAccessRequests: pending,
+  };
+}
+
+function open(initialSpace: SpaceDto) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const router = createRouter({ routeTree, history: createMemoryHistory({ initialEntries: ['/app/'] }), basepath: '/app' });
+  server.use(
+    http.get('/api/auth/me', () => HttpResponse.json({
+      userId: 'test-owner', displayName: 'Test owner', email: 'owner@example.test', providers: [],
+      pendingEmailChange: null,
+    })),
+    http.get('/api/version', () => HttpResponse.json({})),
+    http.get('/api/space', () => HttpResponse.json(initialSpace)),
+    http.get('/downloads/v1/manifest.json', () => new HttpResponse(null, { status: 404 })),
+  );
+  const result = render(<ThemeProvider><QueryClientProvider client={client}>
+    <RouterProvider router={router} />
+  </QueryClientProvider></ThemeProvider>);
+  return { ...result, user: userEvent.setup(), client };
+}
+
+afterEach(() => act(() => setLanguage('auto')));
+
+describe('Takt decision overview', () => {
+  it.each([
+    ['en', 'Allow access?', 'Entire server', 'Approve', 'Deny', 'Open request details', 'A separate provider sign-in is required for Synthetic notes.'],
+    ['ru', 'Дать доступ?', 'Весь сервер', 'Разрешить', 'Отклонить', 'Открыть заявку', 'Для Synthetic notes отдельно требуется вход у провайдера.'],
+    ['es', '¿Permitir el acceso?', 'Servidor completo', 'Permitir', 'Rechazar', 'Ver detalles de la solicitud', 'Synthetic notes requiere un inicio de sesión adicional con el proveedor.'],
+  ] as const)('shows the decision, data and actions in %s', async (locale, title, scope, approve, deny, detail, warning) => {
+    setLanguage(locale);
+    open(space([request('r1', 'Synthetic client')]));
+    const decision = within(await screen.findByRole('article'));
+    expect(decision.getByRole('heading', { name: title })).toBeInTheDocument();
+    expect(decision.getByRole('link', { name: 'Synthetic client' })).toHaveAttribute('href', '/app/grants?agent=Synthetic+client');
+    expect(decision.getByRole('link', { name: source.displayName })).toBeInTheDocument();
+    expect(decision.getByText('Test Space')).toBeInTheDocument();
+    expect(decision.getByText(scope)).toBeInTheDocument();
+    expect(decision.getByRole('button', { name: approve })).toBeEnabled();
+    expect(decision.getByRole('button', { name: deny })).toBeEnabled();
+    expect(decision.getByRole('link', { name: detail })).toHaveAttribute('href', '/app/approve/r1');
+    expect(decision.getByText(warning)).toBeInTheDocument();
+    expect(screen.queryByTestId('pending-waiting-hint')).toBeNull();
+    if (locale === 'ru') {
+      expect(screen.getByRole('heading', { name: 'Сводка по пространству' })).toBeInTheDocument();
+      expect(screen.getByText('Настроить клиент для этого пространства')).toBeInTheDocument();
+    }
+  });
+
+  it('keeps concurrent decisions and their failures on their original rows', async () => {
+    setLanguage('en');
+    let finishA!: () => void;
+    let finishB!: () => void;
+    const waitA = new Promise<void>(resolve => { finishA = resolve; });
+    const waitB = new Promise<void>(resolve => { finishB = resolve; });
+    const writes: string[] = [];
+    server.use(
+      http.post('/api/access-requests/a/approve', async () => {
+        writes.push('approve-a');
+        await waitA;
+        return HttpResponse.json({ id: 'grant-a', status: 'Active' });
+      }),
+      http.post('/api/access-requests/b/deny', async () => {
+        writes.push('deny-b');
+        await waitB;
+        return new HttpResponse(null, { status: 409 });
+      }),
+    );
+    const { user } = open(space([request('a', 'Client A'), request('b', 'Client B')]));
+    const [rowA, rowB] = (await screen.findAllByRole('article')).map(article => within(article));
+    expect(rowA.getByRole('link', { name: 'Client A' })).toBeInTheDocument();
+    expect(rowB.getByRole('link', { name: 'Client B' })).toBeInTheDocument();
+    expect(screen.getByTestId('pending-waiting-hint')).toBeInTheDocument();
+    await user.click(rowA.getByRole('button', { name: 'Approve' }));
+    await waitFor(() => expect(rowA.getByRole('button', { name: 'Deny' })).toBeDisabled());
+    await user.click(rowB.getByRole('button', { name: 'Deny' }));
+    await waitFor(() => expect(rowB.getByRole('button', { name: 'Approve' })).toBeDisabled());
+    expect(writes).toEqual(['approve-a', 'deny-b']);
+    finishB();
+    expect(await rowB.findByRole('alert')).toHaveTextContent('access denial failed');
+    expect(rowB.getByRole('button', { name: 'Deny' })).toBeEnabled();
+    expect(rowA.getByRole('button', { name: 'Approve' })).toBeDisabled();
+    expect(rowA.queryByRole('alert')).toBeNull();
+    finishA();
+    expect(await rowA.findByText('Access granted')).toBeInTheDocument();
+    expect(rowA.queryByRole('button', { name: 'Approve' })).toBeNull();
+    expect(rowB.getByRole('button', { name: 'Approve' })).toBeEnabled();
+  });
+
+  it('keeps an in-flight decision when the other request disappears after refetch', async () => {
+    setLanguage('en');
+    const a = request('a', 'Client A');
+    const b = request('b', 'Client B');
+    let pending = [a, b];
+    let releaseA!: () => void;
+    let releaseB!: () => void;
+    const waitA = new Promise<void>(resolve => { releaseA = resolve; });
+    const waitB = new Promise<void>(resolve => { releaseB = resolve; });
+    const { user } = open(space(pending));
+    server.use(
+      http.get('/api/space', () => HttpResponse.json(space(pending))),
+      http.post('/api/access-requests/a/approve', async () => {
+        await waitA;
+        pending = pending.filter(row => row.id.value !== 'a');
+        return HttpResponse.json({ id: 'grant-a', status: 'Active' });
+      }),
+      http.post('/api/access-requests/b/deny', async () => {
+        await waitB;
+        pending = pending.filter(row => row.id.value !== 'b');
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+    const [rowA, rowB] = (await screen.findAllByRole('article')).map(article => within(article));
+    await user.click(rowA.getByRole('button', { name: 'Approve' }));
+    await user.click(rowB.getByRole('button', { name: 'Deny' }));
+    await waitFor(() => expect(rowB.getByRole('button', { name: 'Approve' })).toBeDisabled());
+    releaseA();
+    await waitFor(() => expect(screen.getAllByRole('article')).toHaveLength(1));
+    const remaining = within(screen.getByRole('article'));
+    expect(remaining.getByRole('heading', { name: 'Allow access?' })).toBeInTheDocument();
+    expect(remaining.getByRole('link', { name: 'Client B' })).toBeInTheDocument();
+    expect(remaining.getByRole('button', { name: 'Deny' })).toBeDisabled();
+    expect(remaining.getByRole('button', { name: 'Approve' })).toBeDisabled();
+    releaseB();
+    expect(await screen.findByRole('heading', { name: 'No pending access requests' })).toBeInTheDocument();
+  });
+
+  it('shows exact identities when names and shortened request IDs collide and approves the selected row', async () => {
+    setLanguage('en');
+    const a = {
+      ...request('same-req-first', 'Shared client'),
+      consumerId: { value: 'shared-client-id-a' },
+      mcpServerId: { value: 'shared-server-id-a' },
+    };
+    const b = {
+      ...request('same-req-second', 'Shared client'),
+      consumerId: { value: 'shared-client-id-b' },
+      mcpServerId: { value: 'shared-server-id-b' },
+    };
+    const writes: string[] = [];
+    server.use(
+      http.post('/api/access-requests/:requestId/approve', ({ params }) => {
+        writes.push(String(params.requestId));
+        return HttpResponse.json({ id: 'grant-b', status: 'Active' });
+      }),
+    );
+    const { user, client } = open(space([a, b], [
+      { ...source, id: a.mcpServerId },
+      { ...source, id: b.mcpServerId },
+    ]));
+    const [rowA, rowB] = (await screen.findAllByRole('article')).map(article => within(article));
+    expect(rowA.getByText(a.consumerId.value)).toBeVisible();
+    expect(rowB.getByText(b.consumerId.value)).toBeVisible();
+    expect(rowA.getByText(a.mcpServerId.value)).toBeVisible();
+    expect(rowB.getByText(b.mcpServerId.value)).toBeVisible();
+    expect(rowA.getByText(/same-req-first/)).toBeVisible();
+    expect(rowB.getByText(/same-req-second/)).toBeVisible();
+    expect(rowB.getByRole('button', { name: 'Approve' })).toHaveAccessibleDescription(/shared-client-id-b.*shared-server-id-b.*same-req-second/);
+    expect(screen.getByRole('link', { name: /Check OAuth.*shared-server-id-b/ })).toHaveAttribute('href', '/app/servers/shared-server-id-b');
+    await user.click(rowB.getByRole('button', { name: 'Approve' }));
+    await waitFor(() => expect(writes).toEqual([b.id.value]));
+    expect(client.getMutationCache().getAll()[0].state.variables).toEqual({
+      requestId: b.id.value,
+      agentLabel: 'Shared client (shared-client-id-b)',
+      serverLabel: 'Synthetic notes (shared-server-id-b)',
+    });
+    expect(rowA.getByRole('button', { name: 'Approve' })).toBeEnabled();
+  });
+
+  it('shows the exact server ID on the focused request when the inventory contains the same name twice', async () => {
+    setLanguage('en');
+    const a = request('r1', 'Client');
+    open(space([a], [source, { ...source, id: { value: 'other-notes' } }]));
+    const row = within(await screen.findByRole('article'));
+    expect(row.getByText(source.id.value)).toBeVisible();
+    expect(row.getByRole('button', { name: 'Approve' })).toHaveAccessibleDescription(/Synthetic notes.*notes/);
+    expect(row.queryByText('Client', { selector: '.request-identity-id' })).toBeNull();
+  });
+
+  it('requires opening the request comparison for a changed definition', async () => {
+    setLanguage('en');
+    open(space([{ ...request('r3', 'Client'), hasDefinitionChange: true }]));
+    const row = within(await screen.findByRole('article'));
+    expect(row.getByRole('link', { name: 'Compare commands' })).toHaveAttribute('href', '/app/approve/r3');
+    expect(row.queryByRole('button', { name: 'Approve' })).toBeNull();
+    expect(row.queryByRole('button', { name: 'Deny' })).toBeNull();
+  });
+
+  it('offers a real catalog entry and runtime setup for a new Space', async () => {
+    setLanguage('en');
+    open(space([], []));
+    expect(await screen.findByRole('heading', { name: 'Connect your first MCP server' })).toBeInTheDocument();
+    const catalog = screen.getByRole('link', { name: 'Browse MCP catalog' });
+    expect(catalog).toHaveAttribute('href', '/app/catalog');
+    expect(screen.getByRole('heading', { name: 'Connect your first runtime' })).toBeInTheDocument();
+  });
+
+  it('prioritizes next tasks and preserves the links to current counters with no requests', async () => {
+    setLanguage('en');
+    open(space([]));
+    const heading = await screen.findByRole('heading', { name: 'What to do next' });
+    const empty = screen.getByRole('heading', { name: 'No pending access requests' });
+    expect(heading.compareDocumentPosition(empty) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByRole('link', { name: /Check OAuth/ })).toHaveAttribute('href', '/app/servers/notes');
+    expect(screen.getByRole('link', { name: /MCP servers/ })).toHaveAttribute('href', '/app/servers');
+    expect(screen.getByRole('link', { name: /Active permissions/ })).toHaveAttribute('href', '/app/grants');
+    expect(screen.getByRole('link', { name: /Open sessions/ })).toHaveAttribute('href', '/app/sessions');
+    expect(screen.getByRole('link', { name: /Runtimes online/ })).toHaveAttribute('href', '/app/nodes');
+    expect(screen.getByRole('button', { name: /Pending requests/ })).toBeInTheDocument();
+  });
+});

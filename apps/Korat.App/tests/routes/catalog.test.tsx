@@ -82,7 +82,7 @@ function renderCatalog({
   account?: () => string | null; initialEntry?: string; mobile?: boolean; client?: QueryClient;
 } = {}) {
   vi.stubGlobal('matchMedia', (media: string) => ({
-    matches: media === '(min-width: 1024px)' && !mobile,
+    matches: (media === '(min-width: 1024px)' && !mobile) || (media === '(max-width: 719px)' && mobile),
     media, addEventListener: vi.fn(), removeEventListener: vi.fn(),
   }));
   server.use(
@@ -184,6 +184,7 @@ describe('MCP Catalog', () => {
     mockListings();
     const { user, history } = renderCatalog({ initialEntry: '/app/servers', mobile: true });
     const nav = within(await screen.findByRole('navigation', { name: 'Mobile navigation' }));
+    await user.click(nav.getByRole('button', { name: 'More' }));
     await user.click(nav.getByRole('link', { name: 'Catalog' }));
 
     const search = await screen.findByRole('searchbox', { name: 'Search services' });

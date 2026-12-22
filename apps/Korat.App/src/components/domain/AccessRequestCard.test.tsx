@@ -3,9 +3,7 @@
  *
  * Key a11y assertion: the mobile Deny/Approve buttons must be reachable by
  * keyboard and screen readers (no aria-hidden, no tabIndex=-1).
- * The desktop copies carry `hidden` + `min-[720px]:inline-flex` and do NOT
- * carry aria-hidden either — both sets of buttons are in the a11y tree but
- * visually mutually exclusive via CSS.
+ * One action per request remains accessible at every viewport.
  *
  * #117: agent and server labels are now EntityLink components (navigable links
  * to /grants filtered by agent or server id).
@@ -90,7 +88,7 @@ describe('AccessRequestCard — mobile button accessibility', () => {
     renderCard();
     // getAllByRole finds all buttons in the a11y tree (aria-hidden excludes them).
     const denyButtons = screen.getAllByRole('button', { name: /deny/i });
-    expect(denyButtons.length).toBeGreaterThanOrEqual(1);
+    expect(denyButtons).toHaveLength(1);
     denyButtons.forEach((btn) => {
       expect(btn).not.toHaveAttribute('aria-hidden', 'true');
     });
@@ -99,7 +97,7 @@ describe('AccessRequestCard — mobile button accessibility', () => {
   it('renders at least one Approve button that is NOT aria-hidden', () => {
     renderCard();
     const approveButtons = screen.getAllByRole('button', { name: /approve/i });
-    expect(approveButtons.length).toBeGreaterThanOrEqual(1);
+    expect(approveButtons).toHaveLength(1);
     approveButtons.forEach((btn) => {
       expect(btn).not.toHaveAttribute('aria-hidden', 'true');
     });
@@ -107,8 +105,7 @@ describe('AccessRequestCard — mobile button accessibility', () => {
 
   it('mobile Deny button does not carry tabIndex=-1', () => {
     renderCard();
-    // The mobile buttons have h-11 class; desktop have size="sm" (no h-11).
-    // We check that none of the Deny buttons carry tabIndex=-1.
+    // Responsive actions stay in the keyboard tab order.
     const denyButtons = screen.getAllByRole('button', { name: /deny/i });
     denyButtons.forEach((btn) => {
       expect(btn).not.toHaveAttribute('tabindex', '-1');
@@ -132,7 +129,7 @@ describe('AccessRequestCard — interactions', () => {
   it('clicking a Deny button calls onDeny', async () => {
     const user = userEvent.setup();
     const { onDeny } = renderCard();
-    // Click the first accessible Deny button (mobile full-width one).
+    // Click the responsive Deny action.
     const [firstDeny] = screen.getAllByRole('button', { name: /deny/i });
     await user.click(firstDeny);
     expect(onDeny).toHaveBeenCalledTimes(1);

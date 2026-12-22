@@ -15,7 +15,7 @@
  *  - Error state.
  */
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import {
   createMemoryHistory,
   createRouter,
@@ -347,5 +347,46 @@ describe('SessionsPage — chip clear navigation', () => {
     });
     expect(await screen.findByText('claude-flagship')).toBeInTheDocument();
     expect(screen.getByText('gpt-bridge')).toBeInTheDocument();
+  });
+});
+
+describe('SessionsPage — connection details', () => {
+  it('discloses the observed values of one session without expanding another', async () => {
+    mockSessionsList.mockResolvedValue([SESSION_ALPHA, SESSION_BETA]);
+    renderPage();
+    const first = await screen.findByRole('button', { name: 'Show session details for session-aaa-111' });
+    const second = screen.getByRole('button', { name: 'Show session details for session-bbb-222' });
+    const firstDetails = document.getElementById(first.getAttribute('aria-controls')!)!;
+    const secondDetails = document.getElementById(second.getAttribute('aria-controls')!)!;
+    expect(firstDetails).not.toBeVisible();
+    expect(secondDetails).not.toBeVisible();
+    fireEvent.click(second);
+    expect(second).toHaveAttribute('aria-expanded', 'true');
+    expect(secondDetails).toBeVisible();
+    expect(firstDetails).not.toBeVisible();
+    expect(within(secondDetails).getByText('session-bbb-222')).toBeInTheDocument();
+    expect(within(secondDetails).getByText('512 B')).toBeInTheDocument();
+    expect(within(secondDetails).getByText('256 B')).toBeInTheDocument();
+    expect(within(secondDetails).getByText('Completed')).toBeInTheDocument();
+    expect(within(secondDetails).getByText('Client to server (C→S)')).toBeInTheDocument();
+    expect(within(secondDetails).getByText('Server to client (S→C)')).toBeInTheDocument();
+    fireEvent.click(second);
+    expect(second).toHaveAttribute('aria-expanded', 'false');
+    expect(secondDetails).not.toBeVisible();
+  });
+
+  it('uses the server-provided effective status and handles null publisher/close reason', async () => {
+    mockSessionsList.mockResolvedValue([{ ...SESSION_ALPHA, effectiveStatus: 'Stale', publisherNodeId: null, publisherNodeName: null }]);
+    renderPage();
+    const row = (await screen.findByText('claude-flagship')).closest('tr')!;
+    expect(within(row).getByText('Stale')).toBeInTheDocument();
+    expect(within(row).getByText('cloud-terminated')).toBeInTheDocument();
+    expect(within(row).queryByText('Active')).toBeNull();
+    const toggle = within(row).getByRole('button', { name: /show session details/i });
+    fireEvent.click(toggle);
+    const details = document.getElementById(toggle.getAttribute('aria-controls')!)!;
+    expect(within(details).getByText('Recorded status')).toBeInTheDocument();
+    expect(within(details).getByText('Active')).toBeInTheDocument();
+    expect(within(details).getAllByText('—')).toHaveLength(2);
   });
 });

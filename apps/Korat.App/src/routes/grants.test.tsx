@@ -170,6 +170,13 @@ describe('GrantsPage — unfiltered list', () => {
   it('renders all grants when no filter param', async () => {
     renderPage();
     expect(await screen.findByText('Claude Agent')).toBeInTheDocument();
+    const table = screen.getByRole('table', { name: 'Permissions' });
+    const headers = Array.from(table.querySelectorAll('th'), head => head.textContent);
+    expect(headers.slice(0, -1)).toEqual(['Consumer', 'Server', 'Status', 'Granted']);
+    for (const row of table.querySelectorAll('tbody tr')) {
+      expect(Array.from(row.querySelectorAll('td[data-label]'), cell => cell.getAttribute('data-label')))
+        .toEqual(headers.slice(0, -1));
+    }
     expect(screen.getByText('GPT Bridge')).toBeInTheDocument();
   });
 
