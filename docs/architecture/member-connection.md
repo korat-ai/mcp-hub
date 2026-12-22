@@ -295,6 +295,11 @@ The catalog URL takes no OAuth parameters.
    the rendered page if the clock has regressed since the decision check.
    Reads do not expire, renew, consume or approve a request.
 4. Show the publication reference, original UTC deadline and status.
+   For each matched row, show the full request ID from the verified match
+   in the same hyphenated format as the employee's request history. A second
+   request for the same publication has a different ID. Omit the request
+   reference on unmatched choices. Keep it out of URLs, form values and
+   selection keys. It serves only to identify the record on screen.
    Never issue a new-request selection key for a match. Offer **Connect**
    separately for an eligible, unused pilot approval. Leave choices unselected.
    When all publications match, omit the new-request selection instructions
