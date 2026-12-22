@@ -363,7 +363,12 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Equal(approval.Id, confirmed.Id);
             Assert.Equal(approval.Version, confirmed.Version);
             Assert.Equal("approved", confirmed.Status);
-            Assert.Equal("confirmed", confirmed.Confirmation);
+            // This host has no pilot inbox hints. Verify the confirmation against the saved request.
+            Assert.Null(confirmed.Confirmation);
+            await using var db = Database(app);
+            var activation = await db.Set<MemberActivation>().SingleAsync();
+            Assert.Equal(confirmed.Id, activation.RequestId);
+            Assert.Equal(employee.Id, activation.AccountId);
             var consumed = await ReadReturnPageAsync(browser, ConsentUrl());
             AssertReturnRow(consumed, confirmed with { Status = "consumed" }, "This approval has already been used.");
             Assert.DoesNotContain("value=\"member_activate\"", consumed);
