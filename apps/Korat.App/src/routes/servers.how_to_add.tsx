@@ -28,8 +28,8 @@ function AddMcpServerModal() {
 
   return (
     <Dialog open onOpenChange={handleClose}>
-      <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg">
-        <DialogHeader>
+      <DialogContent className="max-h-[calc(100dvh-2rem)] grid-cols-1 overflow-y-auto sm:max-w-lg">
+        <DialogHeader className="pr-8">
           <DialogTitle>{t.addLocalTitle}</DialogTitle>
         </DialogHeader>
         <div className="mt-1">

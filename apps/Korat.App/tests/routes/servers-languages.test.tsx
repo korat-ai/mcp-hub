@@ -183,6 +183,33 @@ describe('Server and runtime management localization', () => {
     clipboard.mockRestore();
   });
 
+  it('copies each complete local server command from the guide and returns to the server list', async () => {
+    setLanguage('ru');
+    const { user, history } = renderConsole('/app/servers');
+    await user.click(await screen.findByRole('link', { name: 'Добавить локальный сервер' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Добавление сервера MCP' }));
+    const commands = [
+      'korat service install',
+      'korat mcp add <name> --command "..."',
+      'korat mcp list',
+    ];
+    const copies = dialog.getAllByRole('button', { name: 'Копировать команду' });
+    expect(copies).toHaveLength(commands.length);
+    for (const [index, command] of commands.entries()) {
+      const copy = copies[index];
+      expect(copy.parentElement?.querySelector('code')?.textContent).toBe(command);
+      copy.focus();
+      await user.keyboard('{Enter}');
+      expect(await navigator.clipboard.readText()).toBe(command);
+    }
+    expect(toastReceipt).toHaveBeenCalledTimes(commands.length);
+    expect(toastReceipt).toHaveBeenLastCalledWith('good', 'Скопировано', 'команда');
+
+    await user.click(dialog.getByRole('button', { name: 'Закрыть' }));
+    await waitFor(() => expect(history.location.pathname).toBe('/app/servers'));
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
   it('updates runtime time and labels while preserving an in-progress note and its exact PATCH payload', async () => {
     setLanguage('ru');
     const data = space();

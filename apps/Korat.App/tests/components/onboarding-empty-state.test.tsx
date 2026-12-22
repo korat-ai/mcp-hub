@@ -10,7 +10,8 @@ describe('OnboardingEmptyState', () => {
     // macOS tab is active by default — shows the curl installer.
     expect(screen.getByText(/get\.korat\.ai\/install\.sh/)).toBeInTheDocument();
     // Non-default cloud (dev) → the flag is required so login targets THIS console.
-    expect(screen.getByText('korat login --cloud https://my.korat.dev')).toBeInTheDocument();
+    const login = 'korat login --cloud https://my.korat.dev';
+    expect(screen.getByText((_, el) => el?.textContent === login, { selector: 'code' })).toBeVisible();
     expect(screen.getByText('korat service install')).toBeInTheDocument();
   });
 
