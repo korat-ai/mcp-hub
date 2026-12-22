@@ -259,7 +259,7 @@ export function McpServerCreateForm({ onCreated }: Props) {
             id="mcp-http-auth-mode"
             value={form.authMode}
             onChange={(e) => handleAuthModeChange(e.target.value)}
-            className={INPUT_CLASS}
+            className={`${INPUT_CLASS} max-sm:px-1`}
           >
             <option value="none">{t.authNone}</option>
             <option value="bearer">{t.authBearer}</option>

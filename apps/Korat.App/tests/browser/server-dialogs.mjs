@@ -68,6 +68,18 @@ async function exercise(browser, locale, width) {
         if (element.clientWidth && element.scrollWidth > element.clientWidth + 1)
           errors.push(`${element.tagName} ${element.scrollWidth} > ${element.clientWidth}`);
       }
+      // A native select reports no overflow even when Chrome clips the selected label.
+      const select = box.querySelector('#mcp-http-auth-mode');
+      if (select) {
+        const natural = select.cloneNode(true);
+        natural.removeAttribute('id');
+        Object.assign(natural.style, { width: 'max-content', minWidth: '0', maxWidth: 'none',
+          position: 'absolute', visibility: 'hidden' });
+        select.after(natural);
+        if (natural.offsetWidth > select.offsetWidth)
+          errors.push(`option group needs ${natural.offsetWidth}px, has ${select.offsetWidth}px`);
+        natural.remove();
+      }
       return errors;
     });
     for (const problem of problems) failures.push(name + ' ' + problem);
