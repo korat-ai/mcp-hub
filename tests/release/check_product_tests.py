@@ -22,6 +22,18 @@ PILOT_WEB_CASES = (
     "PilotWebAnOpenConfirmationSurvivesHostReplacementWithoutReissuingPeerAccess",
     "PilotWebOwnerSeesOneCompletionAfterMissedStopAndInterruptedConfirmation",
 )
+QUEUED_REMOVAL_METHODS = (
+    "QueuedRemovalWorkerStopsTheOriginalReceiverAndKeepsFreshApproval",
+    "QueuedRemovalScheduledRecoveryKeepsPeerAndFreshApproval",
+)
+# Require each exact VSTest theory row, since a second result for the same
+# parameter pair can leave the total count unchanged while dropping a case.
+QUEUED_REMOVAL_ROWS = {
+    f"{PILOT_WEB_CLASS}.{method}(self: {self_removal}, interrupted: {interrupted})": method
+    for method in QUEUED_REMOVAL_METHODS
+    for self_removal in (False, True)
+    for interrupted in (False, True)
+}
 # Reviewed xUnit rows by method. A different passing method in the same class
 # cannot replace a missing scenario, even when the class total is unchanged.
 LOGIN_CASES = {
@@ -98,6 +110,8 @@ def check_trx(path: Path, required: set[str]) -> None:
 
     passed = Counter()
     web_cases = Counter()
+    queued_removal_ids = set()
+    queued_removal_rows = set()
     login_cases = {name: Counter() for name in required.intersection(LOGIN_CASES)}
     login_ids = set()
     login_rows = set()
@@ -109,9 +123,19 @@ def check_trx(path: Path, required: set[str]) -> None:
         passed[name] += 1
         if name == PILOT_WEB_CLASS:
             web_cases[method] += 1
+        row = result.get("testName")
+        if PILOT_WEB_CLASS in required and (
+            (name == PILOT_WEB_CLASS and method in QUEUED_REMOVAL_METHODS)
+            or row in QUEUED_REMOVAL_ROWS
+        ):
+            if not test_id or name != PILOT_WEB_CLASS or QUEUED_REMOVAL_ROWS.get(row) != method:
+                raise ValueError(f"{path.name} has an inconsistent queued removal test identity for {row}")
+            if test_id in queued_removal_ids or row in queued_removal_rows:
+                raise ValueError(f"{path.name} has a duplicate queued removal result for {row}")
+            queued_removal_ids.add(test_id)
+            queued_removal_rows.add(row)
         if name in login_cases:
             # Distinguish repeated results from a second ID for the same theory row.
-            row = result.get("testName")
             if not test_id or not row or row.partition("(")[0] != f"{name}.{method}":
                 raise ValueError(f"{path.name} has an inconsistent test identity for {name}.{method}")
             if test_id in login_ids or row in login_rows:
@@ -145,6 +169,14 @@ def check_trx(path: Path, required: set[str]) -> None:
             if web_cases[case] != 1:
                 raise ValueError(f"{path.name} expected one passing result for {case}, found {web_cases[case]}")
         print(f"Verified pilot scenarios: {', '.join(PILOT_WEB_CASES)}")
+        for row in QUEUED_REMOVAL_ROWS:
+            if row not in queued_removal_rows:
+                raise ValueError(f"{path.name} expected one passing result for {row}, found 0")
+        for test_id, (name, method) in definitions.items():
+            if name == PILOT_WEB_CLASS and method in QUEUED_REMOVAL_METHODS and test_id not in queued_removal_ids:
+                raise ValueError(f"{path.name} has no result for {name}.{method}")
+        print(f"Verified queued removal scenarios: {len(queued_removal_rows)} passing rows across "
+              f"{', '.join(QUEUED_REMOVAL_METHODS)}")
     for name, count in sorted(passed.items()):
         print(f"{name} passed {count} cases")
 

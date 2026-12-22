@@ -6,12 +6,22 @@ import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 
-from check_product_tests import LOGIN_CASES, SUITES, check_trx
+from check_product_tests import AUTH_PROJECT, LOGIN_CASES, PILOT_WEB_CASES, SUITES, check_trx
 
 
 PROFILE = "Korat.Auth.Tests.OrganizationWorkProfileTests"
 PROVISION = "Korat.Auth.Tests.UserProvisioningTests"
 CONSENT = "Korat.Cloud.IntegrationTests.SpaceMcpOAuth.KoratAuthorizeConsentPageTests"
+PUBLICATION = "Korat.Auth.Tests.OrganizationPublicationWebTests"
+QUEUED_WORKER = "QueuedRemovalWorkerStopsTheOriginalReceiverAndKeepsFreshApproval"
+QUEUED_SCHEDULED = "QueuedRemovalScheduledRecoveryKeepsPeerAndFreshApproval"
+# VSTest uses these exact parameter names, order, capitalization and spacing.
+QUEUED_SUFFIXES = (
+    "(self: False, interrupted: False)",
+    "(self: False, interrupted: True)",
+    "(self: True, interrupted: False)",
+    "(self: True, interrupted: True)",
+)
 
 
 class EmployeeReportTests(unittest.TestCase):
@@ -26,16 +36,31 @@ class EmployeeReportTests(unittest.TestCase):
         self.definitions = ET.SubElement(self.run, "TestDefinitions")
         self.results = ET.SubElement(self.run, "Results")
         for name in classes:
-            for method, count in LOGIN_CASES[name].items():
-                for index in range(count):
-                    key = str(len(self.results))
-                    test = ET.SubElement(self.definitions, "UnitTest", id=key)
-                    ET.SubElement(test, "TestMethod", className=f"{name}, Example", name=method)
-                    row = f"{name}.{method}" + (f"(row: {index})" if count > 1 else "")
-                    ET.SubElement(self.results, "UnitTestResult", testId=key, testName=row, outcome="Passed")
+            if name in LOGIN_CASES:
+                for method, count in LOGIN_CASES[name].items():
+                    for index in range(count):
+                        self.add_result(name, method, f"(row: {index})" if count > 1 else "")
+            elif name == PUBLICATION:
+                for method in (*PILOT_WEB_CASES, "OrdinaryPassingTest"):
+                    self.add_result(name, method)
+                for method in (QUEUED_WORKER, QUEUED_SCHEDULED):
+                    for suffix in QUEUED_SUFFIXES:
+                        self.add_result(name, method, suffix)
+            else:
+                self.add_result(name, "OrdinaryPassingTest")
         self.summary = ET.SubElement(self.run, "ResultSummary", outcome="Completed")
         self.counts = ET.SubElement(self.summary, "Counters")
         self.recount()
+
+    def add_result(self, name, method, suffix=""):
+        key = str(len(self.results))
+        test = ET.SubElement(self.definitions, "UnitTest", id=key)
+        ET.SubElement(test, "TestMethod", className=f"{name}, Example", name=method)
+        ET.SubElement(self.results, "UnitTestResult", testId=key,
+                      testName=f"{name}.{method}{suffix}", outcome="Passed")
+
+    def full_auth_report(self):
+        self.report(*(f"{AUTH_PROJECT}.{name}" for name in SUITES[AUTH_PROJECT]))
 
     def recount(self):
         for key in ("total", "passed", "executed"):
@@ -43,16 +68,74 @@ class EmployeeReportTests(unittest.TestCase):
 
     def verify(self):
         ET.ElementTree(self.run).write(self.path, encoding="utf-8")
-        with redirect_stdout(io.StringIO()):
+        with redirect_stdout(io.StringIO()) as output:
             check_trx(self.path, self.required)
+        return output.getvalue()
 
     def test_registered_classes_have_the_reviewed_coverage(self):
         selected = {f"{project}.{suite}" for project, suites in SUITES.items() for suite in suites}
-        self.assertLessEqual({PROFILE, PROVISION, CONSENT}, selected)
+        self.assertLessEqual({PROFILE, PROVISION, CONSENT, PUBLICATION}, selected)
         for name, methods, cases in [(PROFILE, 9, 56), (PROVISION, 5, 21), (CONSENT, 10, 10)]:
             self.assertEqual(len(LOGIN_CASES[name]), methods)
             self.report(name)
             self.assertEqual(len(self.results), cases)
+            self.verify()
+
+    def test_complete_auth_report_includes_all_queued_removal_scenarios(self):
+        self.full_auth_report()
+        report = self.verify()
+        self.assertEqual(report.count("Verified queued removal scenarios: 8 passing rows"), 1)
+        self.assertIn(QUEUED_WORKER, report)
+        self.assertIn(QUEUED_SCHEDULED, report)
+
+    def test_each_queued_removal_row_is_required_even_when_the_total_is_unchanged(self):
+        for method in (QUEUED_WORKER, QUEUED_SCHEDULED):
+            for index, suffix in enumerate(QUEUED_SUFFIXES):
+                name = f"{PUBLICATION}.{method}{suffix}"
+                other_suffix = QUEUED_SUFFIXES[(index + 1) % len(QUEUED_SUFFIXES)]
+                for replacement, diagnostic in (
+                    ("ordinary", "expected one passing result"),
+                    ("duplicate row", "duplicate queued removal result"),
+                    ("repeated ID", "duplicate queued removal result"),
+                    ("other method", "inconsistent queued removal test identity"),
+                    ("unrelated method", "inconsistent queued removal test identity"),
+                    ("other class", "inconsistent queued removal test identity"),
+                    ("unknown arguments", "inconsistent queued removal test identity"),
+                ):
+                    with self.subTest(row=name, replacement=replacement):
+                        self.full_auth_report()
+                        total = len(self.results)
+                        row = next(result for result in self.results if result.get("testName") == name)
+                        definition = next(test for test in self.definitions if test.get("id") == row.get("testId"))[0]
+                        other = next(result for result in self.results
+                                     if result.get("testName") == f"{PUBLICATION}.{method}{other_suffix}")
+                        if replacement == "ordinary":
+                            definition.set("name", "ReplacementPassingTest")
+                            row.set("testName", f"{PUBLICATION}.ReplacementPassingTest")
+                        elif replacement == "duplicate row":
+                            self.assertNotEqual(row.get("testId"), other.get("testId"))
+                            row.set("testName", other.get("testName"))
+                        elif replacement == "repeated ID":
+                            row.set("testId", other.get("testId"))
+                        elif replacement == "other method":
+                            definition.set("name", QUEUED_SCHEDULED if method == QUEUED_WORKER else QUEUED_WORKER)
+                        elif replacement == "unrelated method":
+                            definition.set("name", "OrdinaryPassingTest")
+                        elif replacement == "other class":
+                            definition.set("className", f"{AUTH_PROJECT}.OrganizationSharingWebTests, Example")
+                        elif replacement == "unknown arguments":
+                            row.set("testName", name.replace("interrupted:", "unknown:"))
+                        self.assertEqual(len(self.results), total)
+                        self.assertEqual(len(self.definitions), total)
+                        self.assertEqual(self.counts.get("total"), str(total))
+                        with self.assertRaisesRegex(ValueError, diagnostic):
+                            self.verify()
+
+    def test_queued_removal_definition_without_a_result_blocks_publication(self):
+        self.full_auth_report()
+        test = ET.SubElement(self.definitions, "UnitTest", id="orphan")
+        ET.SubElement(test, "TestMethod", className=PUBLICATION, name=QUEUED_WORKER)
+        with self.assertRaisesRegex(ValueError, "has no result"):
             self.verify()
 
     def test_a_partial_report_fails_even_with_matching_totals(self):
