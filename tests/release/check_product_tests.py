@@ -30,7 +30,7 @@ SUITES = {
         "PublicationSourceRevisionTests", "SpaceMcp.SharedServiceAccessTests", "SpaceMcp.PublicationReviewTests",
         "SpaceMcp.SpaceMcpTelemetryTests", "SpaceMcp.ConsumerDeliveryLegTests",
         "SpaceMcp.SessionAdmissionCharacterizationTests", "SpaceMcp.MemberCatalogTests",
-        "SpaceMcp.ToolMetadataTests",
+        "SpaceMcp.ToolMetadataTests", "SpaceMcp.MemberToolDefinitionTests",
         "SpaceMcp.ConsumerSessionPageTests", "NatsUrlTests", "HttpDispatchTests", "SessionRoutingTableTests",
         "NatsRecipientIntegrationTests",
     ),

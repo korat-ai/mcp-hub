@@ -25,6 +25,7 @@ on:
       - 'src/Korat.Mcp/**'
       - 'apps/Korat.Cloud/Mcp/Space/AggregateCatalog.cs'
       - 'apps/Korat.Cloud/Mcp/Space/SpaceBackendSession.cs'
+      - 'apps/Korat.Cloud/Mcp/Space/MemberToolDefinitions.cs'
       - 'apps/Korat.Cloud/Mcp/Space/SpaceMcpAggregatorGrain*.cs'
       - 'apps/Korat.Cloud/Mcp/Space/ISpaceMcpConsumerSessionsGrain.cs'
       - 'apps/Korat.Cloud/Mcp/Space/SpaceMcpConsumerSessionsGrain.cs'

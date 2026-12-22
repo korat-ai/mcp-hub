@@ -326,13 +326,7 @@ public sealed partial class MemberCatalogTests
         var pin = Pin(target);
         var policy = new Policy(pin, target);
         var grain = Grain(pin, policy);
-        Seed(grain, target, "runbooks");
-        Slugs(grain)[target.Server.Id.Value] = "runbooks";
-        var backend = new SpaceBackendSession(null!, SessionAdmission.AggregatorSentinelNodeId,
-            target.Server.Id.Value, "runbooks", "session",
-            (method, args, ct) => AuthorizeSend(grain, target.Server.Id.Value, method, args, ct));
-        Backends(grain)[backend.SessionId] = backend;
-        BySlug(grain)[backend.Slug] = backend;
+        var backend = await OpenReadBackendAsync(grain, target);
         var sent = new TaskCompletionSource<JsonRpcMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
         Forward(backend) = (_, frame, _) =>
         {
@@ -405,13 +399,7 @@ public sealed partial class MemberCatalogTests
         var pin = Pin(target);
         var policy = new Policy(pin, target);
         var grain = Grain(pin, policy);
-        Seed(grain, target, "runbooks");
-        Slugs(grain)[target.Server.Id.Value] = "runbooks";
-        var backend = new SpaceBackendSession(null!, SessionAdmission.AggregatorSentinelNodeId,
-            target.Server.Id.Value, "runbooks", "session",
-            (method, args, ct) => AuthorizeSend(grain, target.Server.Id.Value, method, args, ct));
-        Backends(grain)[backend.SessionId] = backend;
-        BySlug(grain)[backend.Slug] = backend;
+        var backend = await OpenReadBackendAsync(grain, target);
         var sends = 0;
         Forward(backend) = (_, _, _) =>
         {
@@ -505,6 +493,36 @@ public sealed partial class MemberCatalogTests
         "application", "client", SpaceId.Value, target.Server.Id.Value, target.Grant.Id.Value, OwnerId, "original-authority");
     private static void Seed(SpaceMcpAggregatorGrain grain, MemberServiceTarget target, string slug) =>
         Catalog(grain).SetGranted(target.Server.Id.Value, slug, target.Server.DisplayName, [new(slug + "__read", "read", slug, null, "Synthetic")]);
+
+    // A seeded display row alone has no source definition. Exercise the same listing that
+    // supplies the opaque version at each of the two member dispatch entry points.
+    private static async Task<SpaceBackendSession> OpenReadBackendAsync(SpaceMcpAggregatorGrain grain, MemberServiceTarget target)
+    {
+        var server = target.Server.Id.Value;
+        var backend = new SpaceBackendSession(null!, SessionAdmission.AggregatorSentinelNodeId, server, "runbooks", "session",
+            (method, args, ct) => AuthorizeSend(grain, server, method, args, ct));
+        Slugs(grain)[server] = backend.Slug;
+        Backends(grain)[backend.SessionId] = backend;
+        BySlug(grain)[backend.Slug] = backend;
+        Forward(backend) = async (_, frame, ct) =>
+        {
+            var request = JsonRpcMessage.Parse(frame.Ciphertext.ToStringUtf8().Trim());
+            if (request.Id is null) return FrameForwardOutcome.Delivered;
+            var result = request.Method switch
+            {
+                "initialize" => """{"capabilities":{"tools":{}}}""",
+                "tools/list" => """{"tools":[{"name":"read","inputSchema":{"type":"object"}}]}""",
+                _ => throw new InvalidOperationException()
+            };
+            await backend.OnInboundBytesAsync(Encoding.UTF8.GetBytes(JsonRpcMessage.Result(request.Id, result) + "\n"), 0, ct);
+            return FrameForwardOutcome.Delivered;
+        };
+        await backend.InitializeAsync(default).WaitAsync(TestTimeout);
+        await Refresh(grain, backend, default).WaitAsync(TestTimeout);
+        Assert.True(Catalog(grain).TryResolve("runbooks__read", out _));
+        return backend;
+    }
+
     private static SpaceMcpAggregatorGrain Grain(MemberServicePin pin, IMemberServicePolicy? policy)
     {
         var grain = new SpaceMcpAggregatorGrain(null!, null!, null!, null!, null!, null!, NullLogger<SpaceMcpAggregatorGrain>.Instance, policy);

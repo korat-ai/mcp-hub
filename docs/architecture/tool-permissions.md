@@ -22,6 +22,53 @@ catalog is a complete approval record. For example, the client-facing
 projection omits the upstream output schema. Collect review evidence before
 the projection, at a point that can verify the whole listing and its scope.
 
+### Pending calls in an employee session
+
+An employee requests a runbook. While the request waits, the service changes
+the output schema without changing the tool name. Both listings can look
+identical in the app. With [#137](https://github.com/korat-ai/mcp-hub/issues/137)
+the earlier request cannot move to the new definition. A fresh request can
+use the new definition under the existing service-wide grant.
+
+1. [Read every page](../../apps/Korat.Cloud/Mcp/Space/SpaceBackendSession.cs)
+   within the existing limits of 100 pages, 10,000 tools and 8 MiB of
+   reserialized responses. Pass [opaque cursors](https://modelcontextprotocol.io/specification/2025-06-18/server/utilities/pagination)
+   through unchanged. Reject ambiguous pages, duplicate names and duplicate
+   JSON keys. A complete empty list removes all operations.
+2. [Compare entire tool objects](../../apps/Korat.Cloud/Mcp/Space/MemberToolDefinitions.cs)
+   by original name before formatting. Include extensions, both schemas,
+   titles and annotations. [JSON comparison](https://learn.microsoft.com/en-us/dotnet/api/system.text.json.jsonelement.deepequals?view=net-10.0)
+   ignores object property order and preserves array order. Each changed or
+   returning name gets a fresh version, even after a change followed by a
+   restore. Unchanged names keep their versions.
+3. [Install the result](../../apps/Korat.Cloud/Mcp/Space/SpaceMcpAggregatorGrain.MemberTools.cs)
+   only for the current read, backend and authorized member binding. The
+   binding includes the activation, Space, service and grant. Check the
+   consumer separately. A change notification supersedes a read in progress.
+   Withhold member listings and calls until a complete refresh succeeds.
+   Two notifications without an intervening complete read break continuity
+   for every name. Ordinary idle reconnects can preserve identical definitions.
+4. Both dispatch paths remember an opaque version before their first
+   asynchronous permission check. [Orleans can interleave requests at waits](https://learn.microsoft.com/en-us/dotnet/orleans/grains/request-scheduling).
+   Recheck the version before each handoff, including the single retry after
+   confirmed non-delivery, and before returning a result from the grain.
+   A withheld result cannot undo an operation already sent. Treat that
+   outcome as uncertain. Never infer that an operation is safe to repeat.
+
+Only the member activation holds this comparison state. It adds no review
+record, audit payload, personal grant change or client-visible definition
+fields. It cannot tell what a person saw before dispatch, detect silent
+server changes, attest to one upstream revision across pages or carry a
+decision across activations. A service-wide grant still covers new tools.
+Durable per-tool review and restrictions remain in [#9](https://github.com/korat-ai/mcp-hub/issues/9)
+and [#22](https://github.com/korat-ai/mcp-hub/issues/22).
+
+The [reader](../../tests/Korat.Auth.Tests/SpaceMcp/MemberToolDefinitionTests.cs),
+[queued call](../../tests/Korat.Auth.Tests/SpaceMcp/MemberCatalogTests.ToolContinuity.cs)
+and [reopen](../../tests/Korat.Auth.Tests/SpaceMcp/MemberCatalogTests.ToolReopen.cs)
+tests use synthetic in-memory sources. Check both the source's received
+requests and the responses released to the caller.
+
 ### Discovery in the local .NET client
 
 The [local client](../../apps/Korat.Cli/Mcp/Aggregation/BackendSession.cs)

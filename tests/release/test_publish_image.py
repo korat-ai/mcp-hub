@@ -425,6 +425,8 @@ esac""")
         self.assertIn("SessionRoutingTableTests", SUITES[AUTH_PROJECT])
         self.assertIn("NatsRecipientIntegrationTests", SUITES[AUTH_PROJECT])
         self.assertIn("SpaceMcp.ToolMetadataTests", SUITES[AUTH_PROJECT])
+        self.assertIn("SpaceMcp.MemberToolDefinitionTests", SUITES[AUTH_PROJECT])
+        self.assertIn("SpaceMcp.MemberCatalogTests", SUITES[AUTH_PROJECT])
         self.assertIn("ToolMetadataTests", SUITES["Korat.Cli.Tests"])
 
     def test_linux_jobs_require_a_private_storage_cluster_and_propagate_failures(self):
