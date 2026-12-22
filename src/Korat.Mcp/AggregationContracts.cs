@@ -51,6 +51,78 @@ public sealed record ToolInfo(
     JsonObject? Schema,
     string? Description)
 {
-    /// <summary>Explicit upstream MCP annotation; null means unknown, not safe to infer.</summary>
+    /// <summary>Upstream tool title, distinct from the routing name.</summary>
+    public string? Title { get; init; }
+
+    /// <summary>Upstream annotations.title, independent of the top-level title.</summary>
+    public string? AnnotationTitle { get; init; }
+
+    // Advisory upstream MCP annotations. Null means the service did not provide a valid value.
+    // Neither these hints nor the titles establish authorization or verified tool behavior.
     public bool? ReadOnlyHint { get; init; }
+    public bool? DestructiveHint { get; init; }
+    public bool? IdempotentHint { get; init; }
+    public bool? OpenWorldHint { get; init; }
+
+    /// <summary>Capture the supported upstream metadata and retain the original routing name.</summary>
+    public static ToolInfo? FromBackend(string slug, JsonObject tool)
+    {
+        var name = tool["name"]?.GetValue<string>();
+        if (string.IsNullOrEmpty(name)) return null;
+
+        var description = tool["description"]?.GetValue<string>();
+        var schema = (tool["inputSchema"] as JsonObject)?.DeepClone() as JsonObject;
+        var annotations = tool["annotations"] as JsonObject;
+        return new ToolInfo(
+            ToolNamespacer.Namespaced(slug, name),
+            name,
+            slug,
+            schema,
+            description)
+        {
+            Title = ReadString(tool["title"]),
+            AnnotationTitle = ReadString(annotations?["title"]),
+            ReadOnlyHint = ReadBoolean(annotations?["readOnlyHint"]),
+            DestructiveHint = ReadBoolean(annotations?["destructiveHint"]),
+            IdempotentHint = ReadBoolean(annotations?["idempotentHint"]),
+            OpenWorldHint = ReadBoolean(annotations?["openWorldHint"]),
+        };
+    }
+
+    /// <summary>Build a fresh aggregate tool definition without sharing mutable JSON nodes.</summary>
+    public JsonObject ToCatalogTool(string displayName)
+    {
+        var tool = new JsonObject
+        {
+            ["name"] = NamespacedName,
+            ["description"] = $"[{displayName}] {Description ?? ""}",
+            ["inputSchema"] = Schema is not null
+                ? (JsonObject)Schema.DeepClone()
+                : new JsonObject { ["type"] = "object" }
+        };
+        if (Title is { } title)
+            tool["title"] = title;
+
+        var annotations = new JsonObject();
+        if (AnnotationTitle is { } annotationTitle)
+            annotations["title"] = annotationTitle;
+        if (ReadOnlyHint is { } readOnly)
+            annotations["readOnlyHint"] = readOnly;
+        if (DestructiveHint is { } destructive)
+            annotations["destructiveHint"] = destructive;
+        if (IdempotentHint is { } idempotent)
+            annotations["idempotentHint"] = idempotent;
+        if (OpenWorldHint is { } openWorld)
+            annotations["openWorldHint"] = openWorld;
+        if (annotations.Count > 0)
+            tool["annotations"] = annotations;
+
+        return tool;
+    }
+
+    private static string? ReadString(JsonNode? node) =>
+        node is JsonValue value && value.TryGetValue<string>(out var result) ? result : null;
+
+    private static bool? ReadBoolean(JsonNode? node) =>
+        node is JsonValue value && value.TryGetValue<bool>(out var result) ? result : null;
 }
