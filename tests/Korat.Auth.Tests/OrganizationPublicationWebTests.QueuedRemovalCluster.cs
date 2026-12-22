@@ -26,12 +26,12 @@ public sealed partial class OrganizationPublicationWebTests
 {
     // Observe the actual callback from the original subscription. No tools
     // or backend protocol are attached. Only one-byte test markers are held.
-    private sealed class QueuedDeliveryProbe(CancellationToken ct) : IIncomingGrainCallFilter
+    private sealed class QueuedDeliveryProbe(CancellationToken ct, bool discoveryEnabled) : IIncomingGrainCallFilter
     {
         public readonly TaskCompletionSource Started = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public readonly TaskCompletionSource Release = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public readonly ConcurrentQueue<(string Handle, string Session, byte Value)> Calls = new();
-        public readonly ConcurrentQueue<string> Admissions = new();
+        public readonly ConcurrentQueue<(string Handle, Guid Activation, string Server)> Admissions = new();
 
         public async Task Invoke(IIncomingGrainCallContext context)
         {
@@ -47,7 +47,7 @@ public sealed partial class OrganizationPublicationWebTests
                 }
             }
             await context.Invoke();
-            if (context.Grain is SpaceMcpAggregatorGrain initialized &&
+            if (!discoveryEnabled && context.Grain is SpaceMcpAggregatorGrain initialized &&
                 context.InterfaceMethod.Name == nameof(ISpaceMcpAggregatorGrain.InitializeMemberAsync))
             {
                 // This test must attribute the close to the worker. A periodic
@@ -83,8 +83,13 @@ public sealed partial class OrganizationPublicationWebTests
                 services.AddSingleton<SessionTerminator>();
                 services.AddSingleton(InvalidationFake<ISessionAdmission>((method, args) =>
                 {
-                    Assert.Equal(nameof(ISessionAdmission.AdmitAsync), method.Name);
-                    Admissions.Enqueue(Assert.IsType<ConsumerPrincipal>(args![1]).MemberHandle!);
+                    // An exception during admission is treated as an unavailable backend.
+                    // Capture the actual identity and assert it from the test instead.
+                    if (method.Name == nameof(ISessionAdmission.AdmitAsync) &&
+                        args is [McpServerId server, ConsumerPrincipal { MemberHandle: { } handle, Member: { } pin }, _])
+                        Admissions.Enqueue((handle, pin.ActivationId, server.Value));
+                    else
+                        Admissions.Enqueue(("", Guid.Empty, ""));
                     return Task.FromResult<AdmissionResult>(new AdmissionResult.Denied("no test backend"));
                 }));
             }));
@@ -108,8 +113,7 @@ public sealed partial class OrganizationPublicationWebTests
         var context = new SpaceMcpSessionContext(opening.Consumer, opening.Target.Server.SpaceId, new(opening.Pin.OwnerId));
         await PlaceOn(silo, () => grain.InitializeMemberAsync(context, opening.Pin, "{}")).WaitAsync(ct);
         Assert.Equal(silo, LocationIn(cluster, grain).SiloAddress);
-        Assert.True(probe.Admissions.TryDequeue(out var attempted));
-        Assert.Equal(handle, attempted);
+        Assert.Contains((handle, opening.Pin.ActivationId, opening.Pin.ServerId), probe.Admissions);
         Assert.Equal(opening.Pin, (await grain.GetBindingAsync().WaitAsync(ct))?.Member);
         Assert.True(cluster.TryGetGrainContext(grain.GetGrainId(), out var activation));
         var registration = Assert.IsType<Registration>(
