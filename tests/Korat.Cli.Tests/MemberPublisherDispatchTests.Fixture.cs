@@ -50,7 +50,7 @@ public sealed partial class MemberPublisherDispatchTests
         public ConcurrentQueue<RecordingProcess> Processes { get; } = new();
         public ConcurrentQueue<MemberPublisherStopped> StopAttempts { get; } = new();
         public SessionBridge Bridge { get; }
-        public ManualClock Clock { get; } = new();
+        public ManualClock Clock { get; } = new(TestDeadline);
         public int ChecksSent => Volatile.Read(ref _checksSent);
         public int LeaseChecksSent => Volatile.Read(ref _leaseChecksSent);
         public IOException? CheckFailure { get; set; }
@@ -251,71 +251,6 @@ public sealed partial class MemberPublisherDispatchTests
                 _output.Writer.TryComplete();
                 _disposed.TrySetResult();
             }
-        }
-    }
-
-    private sealed class ManualClock : TimeProvider
-    {
-        private readonly Channel<ManualTimer> _timers = Channel.CreateUnbounded<ManualTimer>();
-        private readonly ConcurrentQueue<ManualTimer> _scheduled = new();
-        private long _ticks;
-        private long _wallTicks;
-
-        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
-        public override long GetTimestamp() => Interlocked.Read(ref _ticks);
-        public override DateTimeOffset GetUtcNow() => DateTimeOffset.UnixEpoch.AddTicks(Interlocked.Read(ref _wallTicks));
-
-        public void Elapse(TimeSpan elapsed, bool monotonic = true, bool wall = true)
-        {
-            if (monotonic)
-                Interlocked.Add(ref _ticks, elapsed.Ticks);
-            if (wall)
-                Interlocked.Add(ref _wallTicks, elapsed.Ticks);
-        }
-
-        public Task<ManualTimer> NextTimerAsync() => _timers.Reader.ReadAsync().AsTask().WaitAsync(TestDeadline);
-
-        public void FireDueTimers()
-        {
-            var now = GetTimestamp();
-            foreach (var timer in _scheduled.ToArray())
-            {
-                if (timer.DueAt <= now)
-                    timer.Fire();
-            }
-        }
-
-        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
-        {
-            Assert.Equal(Timeout.InfiniteTimeSpan, period);
-            var dueAt = dueTime == Timeout.InfiniteTimeSpan ? long.MaxValue : GetTimestamp() + dueTime.Ticks;
-            var timer = new ManualTimer(callback, state, dueAt);
-            _scheduled.Enqueue(timer);
-            _timers.Writer.TryWrite(timer);
-            return timer;
-        }
-    }
-
-    private sealed class ManualTimer(TimerCallback callback, object? state, long dueAt) : ITimer
-    {
-        private int _active = 1;
-        public long DueAt { get; } = dueAt;
-
-        public void Fire()
-        {
-            if (Interlocked.Exchange(ref _active, 0) == 1)
-                callback(state);
-        }
-
-        public bool Change(TimeSpan dueTime, TimeSpan period) =>
-            throw new InvalidOperationException("The publisher's decision timeout is a one-shot timer.");
-
-        public void Dispose() => Interlocked.Exchange(ref _active, 0);
-
-        public ValueTask DisposeAsync()
-        {
-            Dispose();
-            return ValueTask.CompletedTask;
         }
     }
 }

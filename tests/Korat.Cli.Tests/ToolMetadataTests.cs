@@ -381,6 +381,26 @@ public sealed class ToolMetadataTests
         Assert.Equal(previous, catalog.ToolsListJson());
     }
 
+    [Fact]
+    public async Task Discovery_deadline_is_shared_by_all_pages()
+    {
+        var clock = new ManualClock(TimeSpan.FromSeconds(5));
+        var source = new ScriptedListing("s1", "runbooks", Page("[]", "more"),
+            """[{"name":"late"}]""");
+        source.OnRequest = _ =>
+        {
+            // Each page fits into a 10-second budget on its own.
+            clock.Elapse(TimeSpan.FromSeconds(6));
+            clock.FireDueTimers();
+        };
+        await Assert.ThrowsAsync<TimeoutException>(() =>
+            source.PublishAsync(new AggregateCatalog(), "Runbooks",
+                timeout: TimeSpan.FromSeconds(10), discoveryClock: clock));
+        Assert.Equal(2, source.Requests.Count);
+        Assert.Empty(source.Tools);
+        Assert.False(source.LastTransportToken.IsCancellationRequested);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -407,8 +427,9 @@ public sealed class ToolMetadataTests
             return Task.CompletedTask;
         };
 
+        var clock = new ManualClock(TimeSpan.FromSeconds(5));
         var discovery = source.PublishAsync(catalog, "Runbooks", cancellation.Token,
-            cancel ? TimeSpan.FromSeconds(5) : TimeSpan.FromMilliseconds(500));
+            BackendSession.HandshakeTimeout, clock);
         Assert.NotNull(lateReply);
         if (cancel)
         {
@@ -417,6 +438,8 @@ public sealed class ToolMetadataTests
         }
         else
         {
+            clock.Elapse(BackendSession.HandshakeTimeout);
+            clock.FireDueTimers();
             await Assert.ThrowsAsync<TimeoutException>(() => discovery).WaitAsync(TimeSpan.FromSeconds(5));
         }
         Assert.Equal(3, source.Requests.Count);
@@ -446,9 +469,9 @@ public sealed class ToolMetadataTests
     public async Task Failed_discovery_does_not_cancel_the_shared_writer_or_wait_for_its_close()
     {
         var connection = new SharedWriterGateway();
-        var guard = TimeSpan.FromSeconds(5);
-        await using var manager = new BackendSessionManager(connection, "agent",
-            handshakeTimeout: TimeSpan.FromMilliseconds(500));
+        var guard = TimeSpan.FromSeconds(10);
+        var clock = new ManualClock(guard);
+        await using var manager = new BackendSessionManager(connection, "agent", discoveryClock: clock);
         var catalog = new AggregateCatalog();
         var existing = await manager.OpenAsync(new ServerDescriptor("existing", "Existing", true),
             "existing", default).WaitAsync(guard);
@@ -460,6 +483,9 @@ public sealed class ToolMetadataTests
         try
         {
             var transportToken = await connection.StalledWriteEntered.Task.WaitAsync(guard);
+            // Expire only the stalled discovery. Healthy handshakes retain their normal budget.
+            clock.Elapse(BackendSession.HandshakeTimeout);
+            clock.FireDueTimers();
             await connection.CloseAttempted.Task.WaitAsync(guard);
             Assert.Same(failed, await Task.WhenAny(failed, Task.Delay(guard)));
             await Assert.ThrowsAsync<TimeoutException>(() => failed);
@@ -524,9 +550,11 @@ public sealed class ToolMetadataTests
         }
 
         public async Task PublishAsync(AggregateCatalog catalog, string displayName,
-            CancellationToken cancellationToken = default, TimeSpan? timeout = null)
+            CancellationToken cancellationToken = default, TimeSpan? timeout = null,
+            TimeProvider? discoveryClock = null)
         {
-            var tools = await _session.ListToolsAsync(cancellationToken, timeout ?? TimeSpan.FromSeconds(5));
+            var tools = await _session.ListToolsAsync(cancellationToken, timeout ?? TimeSpan.FromSeconds(5),
+                discoveryClock);
             catalog.SetGranted(_session.ServerId, _session.Slug, displayName, tools);
         }
 

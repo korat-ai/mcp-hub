@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -320,12 +319,14 @@ internal sealed class BackendSession
         await SendNotificationAsync("notifications/initialized", null, ct);
     }
 
-    public async Task<IReadOnlyList<ToolInfo>> ListToolsAsync(CancellationToken ct, TimeSpan? handshakeTimeout = null)
+    public async Task<IReadOnlyList<ToolInfo>> ListToolsAsync(CancellationToken ct, TimeSpan? handshakeTimeout = null,
+        TimeProvider? discoveryClock = null)
     {
         var timeout = handshakeTimeout ?? HandshakeTimeout;
-        var elapsed = Stopwatch.StartNew();
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        deadline.CancelAfter(timeout);
+        var clock = discoveryClock ?? TimeProvider.System;
+        var started = clock.GetTimestamp();
+        using var expiry = new CancellationTokenSource(timeout, clock);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct, expiry.Token);
         var cursors = new HashSet<string>(StringComparer.Ordinal);
         var names = new HashSet<string>(StringComparer.Ordinal);
         var list = new List<ToolInfo>();
@@ -391,7 +392,7 @@ internal sealed class BackendSession
         void CheckDeadline()
         {
             deadline.Token.ThrowIfCancellationRequested();
-            if (timeout != Timeout.InfiniteTimeSpan && elapsed.Elapsed >= timeout)
+            if (timeout != Timeout.InfiniteTimeSpan && clock.GetElapsedTime(started) >= timeout)
                 throw new TimeoutException("Backend catalog discovery timed out.");
         }
     }

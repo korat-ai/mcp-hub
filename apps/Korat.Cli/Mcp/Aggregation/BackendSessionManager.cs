@@ -29,6 +29,7 @@ internal sealed class BackendSessionManager : IBackendSessions, IAsyncDisposable
     // Timeout overrides — production uses BackendSession.*Timeout constants; tests inject small values.
     private readonly TimeSpan _handshakeTimeout;
     private readonly TimeSpan _toolCallTimeout;
+    private readonly TimeProvider _discoveryClock;
 
     // MAJOR-5: E2E policy forwarded from --e2e flag. Defaults to Prefer.
     private readonly ConnectCommand.E2ePolicy _e2ePolicy;
@@ -64,12 +65,14 @@ internal sealed class BackendSessionManager : IBackendSessions, IAsyncDisposable
         string agentClientId,
         TimeSpan? handshakeTimeout = null,
         TimeSpan? toolCallTimeout = null,
-        ConnectCommand.E2ePolicy e2ePolicy = ConnectCommand.E2ePolicy.Prefer)
+        ConnectCommand.E2ePolicy e2ePolicy = ConnectCommand.E2ePolicy.Prefer,
+        TimeProvider? discoveryClock = null)
     {
         _conn = conn;
         _agentClientId = agentClientId;
         _handshakeTimeout = handshakeTimeout ?? BackendSession.HandshakeTimeout;
         _toolCallTimeout = toolCallTimeout ?? BackendSession.ToolCallTimeout;
+        _discoveryClock = discoveryClock ?? TimeProvider.System;
         _e2ePolicy = e2ePolicy;
         _drainTask = Task.Run(() => DrainLoopAsync(_cts.Token));
     }
@@ -357,7 +360,7 @@ internal sealed class BackendSessionManager : IBackendSessions, IAsyncDisposable
                     }
 
                     await session.InitializeAsync(ct, _handshakeTimeout);
-                    var tools = await session.ListToolsAsync(ct, _handshakeTimeout);
+                    var tools = await session.ListToolsAsync(ct, _handshakeTimeout, _discoveryClock);
                     // MINOR-2 fix: insert into live routing tables BEFORE removing from
                     // _handshakingSessions to close the gap where a frame arriving between
                     // the two operations would be dropped (not found in either dictionary).
