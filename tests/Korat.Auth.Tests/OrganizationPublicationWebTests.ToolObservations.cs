@@ -112,19 +112,97 @@ public sealed partial class OrganizationPublicationWebTests
 
             var reading = await observer.BeginAsync(scope, default);
             Assert.Equal(MemberToolStatus.Pending, reading.Status);
-            await streams.CloseAsync(session.Id, connected);
+            await streams.CloseAsync(session.Id, session.AgentConnectionId, connected);
             Assert.Equal(MemberToolStatus.Unavailable, (await observer.CompleteAsync(scope, reading.Revision,
                 ObserveDefinitions("""[{"name":"guide"}]"""), default)).Status);
             var nextStream = Guid.NewGuid();
             await streams.OpenAsync(session.Id, session.AgentConnectionId, nextStream, default);
             var next = await Discover();
             Assert.NotEqual(revalidated.GenerationOf("guide"), next.GenerationOf("guide"));
-            await streams.CloseAsync(session.Id, connected);
+            await streams.CloseAsync(session.Id, session.AgentConnectionId, connected);
             Assert.True(next.SameVersions(await Discover()));
-            await streams.CloseAsync(session.Id, nextStream);
+            await streams.CloseAsync(session.Id, session.AgentConnectionId, nextStream);
             Assert.Null((await witness.ReadAsync(scope, default)).Snapshot);
-            var unobserved = await Discover();
-            Assert.NotEqual(unobserved.GenerationOf("guide"), (await Discover()).GenerationOf("guide"));
+            Assert.Equal(2, (await backend.ReadToolListingAsync(true, default)).Tools.Count);
+            Assert.Null((await witness.ReadAsync(scope, default)).Snapshot);
+        });
+
+    [Fact]
+    public Task ToolObservationWithoutAStreamRequiresFreshGenerationsAndExpiresAtFirstGet() =>
+        WithApprovedOpeningAsync(async opening =>
+        {
+            var session = await OpenHttpDispatchSessionAsync(opening);
+            var scope = new MemberToolScope(opening.Pin, opening.Consumer, session.Id.Value, Guid.NewGuid());
+            var observer = new MemberToolObserver(opening.ReaderScopes);
+            var streams = new MemberToolStreams(opening.ReceiverDatabases);
+            var definitions = ObserveDefinitions("""[{"name":"read"}]""");
+            async Task<Guid?> Capture()
+            {
+                var start = await observer.BeginAsync(scope, default);
+                var result = await observer.CompleteAsync(scope, start.Revision, definitions, default);
+                Assert.Equal(MemberToolStatus.Current, result.Status);
+                return result.Snapshot!.GenerationOf("read");
+            }
+            Assert.NotEqual(await Capture(), await Capture());
+            await streams.LostChangeAsync(session.Id, session.AgentConnectionId, null);
+            Assert.Null((await observer.ReadAsync(scope, default)).Snapshot);
+            await Capture();
+            var pending = await observer.BeginAsync(scope, default);
+            var first = Guid.NewGuid();
+            await streams.OpenAsync(session.Id, session.AgentConnectionId, first, default);
+            Assert.Null((await observer.CompleteAsync(scope, pending.Revision, definitions, default)).Snapshot);
+            var active = await Capture();
+            await streams.LostChangeAsync(session.Id, session.AgentConnectionId, null);
+            await streams.LostChangeAsync(session.Id, session.AgentConnectionId, Guid.NewGuid());
+            Assert.Equal(active, (await observer.ReadAsync(scope, default)).Snapshot!.GenerationOf("read"));
+            await streams.CloseAsync(session.Id, session.AgentConnectionId, first);
+            Assert.Null((await observer.ReadAsync(scope, default)).Snapshot);
+        });
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task ToolObservationDiscardsEvidenceWhenOneGapWriteIsBlocked(bool blockMarker) =>
+        WithApprovedOpeningAsync(async opening =>
+        {
+            var session = await OpenHttpDispatchSessionAsync(opening);
+            var scope = new MemberToolScope(opening.Pin, opening.Consumer, session.Id.Value, Guid.NewGuid());
+            var observer = new MemberToolObserver(opening.ReaderScopes);
+            var streams = new MemberToolStreams(opening.ReceiverDatabases);
+            var first = Guid.NewGuid();
+            await streams.OpenAsync(session.Id, session.AgentConnectionId, first, default);
+            var definitions = ObserveDefinitions("""[{"name":"read"}]""");
+            async Task<MemberToolReading> Capture()
+            {
+                var start = await observer.BeginAsync(scope, default);
+                var result = await observer.CompleteAsync(scope, start.Revision, definitions, default);
+                Assert.Equal(MemberToolStatus.Current, result.Status);
+                return result;
+            }
+            var before = await Capture();
+            await using var db = await opening.Databases.CreateDbContextAsync();
+            await using (var tx = await db.Database.BeginTransactionAsync())
+            {
+                if (blockMarker)
+                {
+                    await db.Database.ExecuteSqlRawAsync("LOCK TABLE \"MemberToolStreams\" IN ACCESS EXCLUSIVE MODE");
+                    await streams.CloseAsync(session.Id, session.AgentConnectionId, first);
+                }
+                else
+                {
+                    await db.Database.ExecuteSqlRawAsync("LOCK TABLE \"MemberToolObservations\" IN ACCESS EXCLUSIVE MODE");
+                    await streams.LostChangeAsync(session.Id, session.AgentConnectionId, first);
+                }
+                await tx.RollbackAsync();
+            }
+            var witness = new MemberToolObserver(opening.WriterScopes);
+            Assert.Null((await witness.ReadAsync(scope, default)).Snapshot);
+            var saved = await db.Set<MemberToolObservation>().AsNoTracking().SingleAsync();
+            Assert.Equal(before.SnapshotId, saved.SnapshotId);
+            Assert.Equal(blockMarker, (await db.Set<MemberToolStream>().AsNoTracking().SingleAsync()).Connected);
+            await streams.OpenAsync(session.Id, session.AgentConnectionId, Guid.NewGuid(), default);
+            var after = await Capture();
+            Assert.NotEqual(before.Snapshot!.GenerationOf("read"), after.Snapshot!.GenerationOf("read"));
         });
 
     [Fact]

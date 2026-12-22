@@ -251,7 +251,20 @@ public sealed partial class HttpMcpProxyGrain(
                 async (notification, ct) =>
                 {
                     ct.ThrowIfCancellationRequested();
-                    await PushResponseWithGrainOwnedCapAsync(consumerSessionId, consumer!, notification.ToUtf8Bytes());
+                    var watch = toolStreams is not null && consumer!.Employee &&
+                        notification.Method == "notifications/tools/list_changed";
+                    var stream = consumer!.ToolStream;
+                    var delivered = false;
+                    try
+                    {
+                        delivered = await PushResponseWithGrainOwnedCapAsync(consumerSessionId, consumer,
+                            notification.ToUtf8Bytes()) == PushOutcome.Delivered;
+                    }
+                    finally
+                    {
+                        if (watch && !delivered)
+                            await toolStreams!.LostChangeAsync(consumerSessionId, consumerConnectionId, stream?.Id);
+                    }
                 },
                 ct => CheckRequestAsync(consumer!, ct)),
             consumerConnectionId, consumerSessionId, ReadPermission);
@@ -383,12 +396,11 @@ public sealed partial class HttpMcpProxyGrain(
                     if (attempt > 0)
                         await Task.Delay(TimeSpan.FromSeconds(attempt), ct);
                     var observedToken = _oauthToken;
-                    Guid? observedStream = null;
                     Task ConnectedAsync(CancellationToken token)
                     {
-                        var stream = Guid.NewGuid();
-                        observedStream = stream;
-                        return toolStreams!.OpenAsync(consumer.SessionId, consumer.ConnectionId, stream, token);
+                        var stream = new ToolStreamMarker(Guid.NewGuid());
+                        consumer.ToolStream = stream;
+                        return toolStreams!.OpenAsync(consumer.SessionId, consumer.ConnectionId, stream.Id, token);
                     }
                     try
                     {
@@ -413,8 +425,11 @@ public sealed partial class HttpMcpProxyGrain(
                     }
                     finally
                     {
-                        if (observedStream is { } stream)
-                            await toolStreams!.CloseAsync(consumer.SessionId, stream);
+                        if (consumer.ToolStream is { } stream)
+                        {
+                            await toolStreams!.CloseAsync(consumer.SessionId, consumer.ConnectionId, stream.Id);
+                            consumer.ToolStream = null;
+                        }
                     }
                 }
             }
@@ -1028,6 +1043,8 @@ public sealed partial class HttpMcpProxyGrain(
     /// via a Channel + exactly one worker task (replaces the SemaphoreSlim gate). Finding 16, M3:
     /// BytesPushed is the grain-owned, placement-independent cumulative response-byte counter.
     /// </summary>
+    private sealed record ToolStreamMarker(Guid Id);
+
     private sealed class ConsumerUpstream(HttpMcpClient client, ConnectionId connectionId, SessionId sessionId,
         Func<bool, CancellationToken, Task<HttpDispatchPermission?>> readPermission)
     {
@@ -1036,6 +1053,7 @@ public sealed partial class HttpMcpProxyGrain(
         public SessionId SessionId { get; } = sessionId;
         public Func<bool, CancellationToken, Task<HttpDispatchPermission?>> ReadPermission { get; } = readPermission;
         public volatile NotificationWindow? Window;
+        public volatile ToolStreamMarker? ToolStream;
         private int _kind;
         public bool Employee => Volatile.Read(ref _kind) == 2;
         public bool PinKind(bool employee)

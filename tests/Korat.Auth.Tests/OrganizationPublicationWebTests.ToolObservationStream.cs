@@ -57,127 +57,340 @@ public sealed partial class OrganizationPublicationWebTests
 
     [Fact]
     public Task ToolObservationBreaksContinuityAfterSuccessfulNotificationReconnect() =>
+        WithToolObservationStreamAsync(async scenario =>
+        {
+            await scenario.WaitForReadAsync(scenario.First);
+            var initial = await scenario.DiscoverAsync();
+
+            // One list_changed on an uninterrupted stream preserves the unchanged tool.
+            await scenario.NotifyAsync(scenario.First);
+            AssertSameObservation(initial, await scenario.DiscoverAsync());
+            Assert.Equal(1, scenario.OpenedGets);
+
+            // A successful reconnect has already lost continuity, even before the
+            // new stream emits a notification or the backend refreshes its listing.
+            Assert.True(scenario.First.End());
+            await scenario.WaitForReadAsync(scenario.Second);
+            Assert.Equal(2, scenario.OpenedGets);
+            await scenario.AssertActiveSessionAsync();
+            await scenario.AssertUnavailableAsync();
+
+            await scenario.NotifyAsync(scenario.Second);
+            var reconnected = await scenario.DiscoverAsync();
+            AssertNewObservation(initial, reconnected);
+
+            // Normal comparison must resume on the same new stream.
+            await scenario.NotifyAsync(scenario.Second);
+            AssertSameObservation(reconnected, await scenario.DiscoverAsync());
+            await scenario.ReadRunbookAsync();
+            await scenario.AssertActiveSessionAsync();
+            scenario.AssertTransport(gets: 2, listings: 4, calls: 1);
+        });
+
+    [Fact]
+    public Task ToolObservationDropsEvidenceOnUndeliveredListChanged() =>
+        CheckUndeliveredToolChangeAsync(local: false);
+
+    [Fact]
+    public Task ToolObservationLocalWriteCancelledOnListChanged() =>
+        CheckUndeliveredToolChangeAsync(local: true);
+
+    private static Task CheckUndeliveredToolChangeAsync(bool local) =>
+        WithToolObservationStreamAsync(async scenario =>
+        {
+            await scenario.WaitForReadAsync(scenario.First);
+            var initial = await scenario.DiscoverAsync();
+            await scenario.NotifyAsync(scenario.First);
+            AssertSameObservation(initial, await scenario.DiscoverAsync());
+
+            // Reject delivery at a local writer or remote backplane, leaving the SSE reader
+            // and the admitted backend session live.
+            await scenario.DropNotificationAsync(scenario.First);
+            Assert.Equal(1, scenario.OpenedGets);
+            await scenario.AssertActiveSessionAsync();
+            await scenario.AssertUnavailableAsync();
+
+            var recovered = await scenario.DiscoverAsync();
+            AssertNewObservation(initial, recovered);
+
+            // The successful reconciliation reestablishes continuity on that GET.
+            await scenario.NotifyAsync(scenario.First);
+            AssertSameObservation(recovered, await scenario.DiscoverAsync());
+            await scenario.AssertActiveSessionAsync();
+            scenario.AssertTransport(gets: 1, listings: 4);
+        }, local: local);
+
+    [Fact]
+    public Task ToolObservationGetReconnectWhileFirstListingInFlight() =>
+        WithToolObservationStreamAsync(async scenario =>
+        {
+            var firstGet = await scenario.WaitForGetRequestAsync();
+            scenario.BeforeListingResponse = async () =>
+            {
+                Assert.True(firstGet.TrySetResult());
+                await scenario.WaitForReadAsync(scenario.First);
+                Assert.True(scenario.First.End());
+                var secondGet = await scenario.WaitForGetRequestAsync();
+                Assert.True(secondGet.TrySetResult());
+                await scenario.WaitForReadAsync(scenario.Second);
+            };
+            await scenario.ReadServiceListingAsync();
+            Assert.Equal(2, scenario.OpenedGets);
+            await scenario.AssertUnavailableAsync();
+            await scenario.AssertActiveSessionAsync();
+            await scenario.NotifyAsync(scenario.Second);
+            await scenario.DiscoverAsync();
+            scenario.AssertTransport(gets: 2, listings: 2);
+        }, holdGets: true);
+
+    [Fact]
+    public Task ToolObservationDelayedFirstGetThenReconnect() =>
+        WithToolObservationStreamAsync(async scenario =>
+        {
+            // Finish the initial service-wide listing while the first GET
+            // response is still held back by the transport.
+            var firstGet = await scenario.WaitForGetRequestAsync();
+            var initial = await scenario.DiscoverAsync();
+            Assert.Equal(0, scenario.OpenedGets);
+            Assert.True(firstGet.TrySetResult());
+            await scenario.WaitForReadAsync(scenario.First);
+            Assert.Equal(1, scenario.OpenedGets);
+            await scenario.AssertUnavailableAsync();
+
+            // Hold the replacement GET too, so the disconnected interval is
+            // distinct from the state after successful reconnection.
+            Assert.True(scenario.First.End());
+            var secondGet = await scenario.WaitForGetRequestAsync();
+            Assert.Equal(1, scenario.OpenedGets);
+            await scenario.AssertUnavailableAsync();
+            Assert.True(secondGet.TrySetResult());
+            await scenario.WaitForReadAsync(scenario.Second);
+            Assert.Equal(2, scenario.OpenedGets);
+            await scenario.AssertActiveSessionAsync();
+            await scenario.AssertUnavailableAsync();
+
+            await scenario.NotifyAsync(scenario.Second);
+            var refreshed = await scenario.DiscoverAsync();
+            AssertNewObservation(initial, refreshed);
+
+            await scenario.NotifyAsync(scenario.Second);
+            AssertSameObservation(refreshed, await scenario.DiscoverAsync());
+            await scenario.AssertActiveSessionAsync();
+            scenario.AssertTransport(gets: 2, listings: 3);
+        }, holdGets: true);
+
+    private static void AssertSameObservation(MemberToolReading before, MemberToolReading after)
+    {
+        Assert.Equal(before.SnapshotId, after.SnapshotId);
+        Assert.Equal(before.Snapshot!.GenerationOf("get_runbook"), after.Snapshot!.GenerationOf("get_runbook"));
+    }
+
+    private static void AssertNewObservation(MemberToolReading before, MemberToolReading after)
+    {
+        Assert.NotEqual(before.SnapshotId, after.SnapshotId);
+        Assert.NotEqual(before.Snapshot!.GenerationOf("get_runbook"), after.Snapshot!.GenerationOf("get_runbook"));
+    }
+
+    private static Task WithToolObservationStreamAsync(Func<ToolObservationScenario, Task> run,
+        bool holdGets = false, bool local = false) =>
         WithApprovedOpeningAsync(async opening =>
         {
             var session = await OpenHttpDispatchSessionAsync(opening);
-            var scope = new MemberToolScope(opening.Pin, opening.Consumer, session.Id.Value, Guid.NewGuid());
+            using var scenario = new ToolObservationScenario(opening, session, holdGets);
+            await scenario.RunAsync(run, local);
+        });
+
+    private sealed class ToolObservationScenario : IDisposable
+    {
+        private readonly ApprovedOpening _opening;
+        private readonly RelaySession _session;
+        private readonly MemberToolScope _scope;
+        private readonly MemberToolObserver _witness;
+        private readonly SpaceBackendSession _backend;
+        private readonly NotificationsHttpTransport _transport;
+        private readonly Channel<TaskCompletionSource> _heldGets = Channel.CreateUnbounded<TaskCompletionSource>();
+        private NotificationProbe _probe = null!;
+        private int _openedGets, _dropListChanged;
+        private string? _upstreamSession;
+
+        public EndableNotificationStream First { get; } = new();
+        public EndableNotificationStream Second { get; } = new();
+        public int OpenedGets => Volatile.Read(ref _openedGets);
+        public Func<Task>? BeforeListingResponse { get; set; }
+        private CancellationToken Token => _probe.Token;
+
+        public ToolObservationScenario(ApprovedOpening opening, RelaySession session, bool holdGets)
+        {
+            _opening = opening;
+            _session = session;
+            _scope = new MemberToolScope(opening.Pin, opening.Consumer, session.Id.Value, Guid.NewGuid());
             var observer = new MemberToolObserver(opening.ReaderScopes);
-            var witness = new MemberToolObserver(opening.WriterScopes);
+            _witness = new MemberToolObserver(opening.WriterScopes);
             var store = new EfMetadataRepository(opening.ReceiverDatabases, opening.Authority);
             var target = HttpDispatchTarget.Capture(opening.Target.Server);
-            var backend = new SpaceBackendSession(null!, NodeId.New(), opening.Pin.ServerId, "docs", session.Id.Value,
+            _backend = new SpaceBackendSession(null!, NodeId.New(), opening.Pin.ServerId, "docs", session.Id.Value,
                 async (_, _, ct) =>
                 {
                     var permission = await store.CheckHttpDispatchAsync(session.Id, session.AgentConnectionId, target, ct);
                     return permission?.Invoke() == true;
-                }) { ToolWatch = new MemberToolWatch(observer, scope) };
+                }) { ToolWatch = new MemberToolWatch(observer, _scope) };
+            _transport = new NotificationsHttpTransport(OpenStream, beforeGet: holdGets ? HoldGetAsync : null);
+        }
 
-            using var first = new EndableNotificationStream();
-            using var second = new EndableNotificationStream();
-            var gets = 0;
-            using var transport = new NotificationsHttpTransport(_ => Interlocked.Increment(ref gets) == 1 ? first : second);
-            await WithNotificationProxyAsync(opening, opening.Authority, transport, TimeProvider.System, async probe =>
+        private Stream OpenStream(string upstreamSession)
+        {
+            _upstreamSession ??= upstreamSession;
+            Assert.Equal(_upstreamSession, upstreamSession);
+            return Interlocked.Increment(ref _openedGets) switch
             {
-                var ct = probe.Token;
-                Task Inbound(JsonNode result) =>
-                    backend.OnInboundBytesAsync(Encoding.UTF8.GetBytes(result.ToJsonString() + "\n"), 0, ct);
+                1 => First,
+                2 => Second,
+                _ => throw new InvalidOperationException("Unexpected additional notification GET.")
+            };
+        }
 
-                ToolObservationForward(backend) = async (_, frame, _) =>
+        private async Task HoldGetAsync(CancellationToken ct)
+        {
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            await _heldGets.Writer.WriteAsync(release, ct);
+            await release.Task.WaitAsync(ct);
+        }
+
+        public ValueTask<TaskCompletionSource> WaitForGetRequestAsync() => _heldGets.Reader.ReadAsync(Token);
+
+        private bool DropPublish(GatewayToNodeMessage message)
+        {
+            if (Volatile.Read(ref _dropListChanged) == 0 || message.Frame is not { } frame ||
+                frame.SessionId != _session.Id.Value) return false;
+            var json = JsonNode.Parse(frame.Ciphertext.ToByteArray())!;
+            return json["method"]?.GetValue<string>() == "notifications/tools/list_changed" &&
+                Interlocked.Exchange(ref _dropListChanged, 0) == 1;
+        }
+
+        public Task RunAsync(Func<ToolObservationScenario, Task> run, bool local) =>
+            WithNotificationProxyAsync(_opening, _opening.Authority, _transport, TimeProvider.System, async probe =>
+            {
+                _probe = probe;
+                ToolObservationForward(_backend) = ForwardAsync;
+                await _backend.InitializeAsync(Token);
+                await run(this);
+            }, toolStreams: new MemberToolStreams(_opening.ReceiverDatabases),
+                localConnection: local ? _session.AgentConnectionId : null,
+                beforePublish: local ? (_, message, _) => DropPublish(message)
+                    ? Task.FromException(new OperationCanceledException("Synthetic writer cancelled."))
+                    : Task.CompletedTask : null,
+                dropPublish: local ? null : DropPublish);
+
+        private Task InboundAsync(JsonNode result) =>
+            _backend.OnInboundBytesAsync(Encoding.UTF8.GetBytes(result.ToJsonString() + "\n"), 0, Token);
+
+        private async Task<FrameForwardOutcome> ForwardAsync(NodeId sender, RelayFrame frame, CancellationToken ct)
+        {
+            Assert.Equal(_session.Id.Value, frame.SessionId);
+            var bytes = frame.Ciphertext.ToByteArray();
+            var message = JsonNode.Parse(bytes)!;
+            _probe.Proxy.EnqueueFrame(bytes, _session.AgentConnectionId, _session.Id);
+            if (message["id"] is not null)
+            {
+                var result = await _probe.ReadFrame(_session);
+                if (message["method"]!.GetValue<string>() == "tools/list")
                 {
-                    Assert.Equal(session.Id.Value, frame.SessionId);
-                    var bytes = frame.Ciphertext.ToByteArray();
-                    var message = JsonNode.Parse(bytes)!;
-                    probe.Proxy.EnqueueFrame(bytes, session.AgentConnectionId, session.Id);
-                    if (message["id"] is not null)
+                    AssertRunbookToolList(result["result"], qualified: false);
+                    if (BeforeListingResponse is { } wait)
                     {
-                        var result = await probe.ReadFrame(session);
-                        if (message["method"]!.GetValue<string>() == "tools/list")
-                            AssertRunbookToolList(result["result"], qualified: false);
-                        await Inbound(result);
+                        BeforeListingResponse = null;
+                        await wait();
                     }
-                    return FrameForwardOutcome.Delivered;
-                };
-
-                async Task<MemberToolReading> Discover()
-                {
-                    var listing = await backend.ReadToolListingAsync(forMember: true, ct);
-                    Assert.Equal("get_runbook", Assert.Single(listing.Tools).OriginalName);
-                    var reading = await witness.ReadAsync(scope, ct);
-                    Assert.Equal(MemberToolStatus.Current, reading.Status);
-                    Assert.NotEqual(Guid.Empty, Assert.IsType<Guid>(reading.SnapshotId));
-                    var snapshot = Assert.IsType<MemberToolSnapshot>(reading.Snapshot);
-                    Assert.Equal(1, snapshot.Count);
-                    Assert.True(JsonNode.DeepEquals(SyntheticRunbooks.Load()["tool"],
-                        JsonNode.Parse(snapshot.DefinitionOf("get_runbook")!.Value.GetRawText())));
-                    Assert.NotEqual(Guid.Empty, Assert.IsType<Guid>(snapshot.GenerationOf("get_runbook")));
-                    return reading;
                 }
+                await InboundAsync(result);
+            }
+            return FrameForwardOutcome.Delivered;
+        }
 
-                async Task Notify(EndableNotificationStream stream)
-                {
-                    Assert.True(stream.SendChange());
-                    var change = await probe.ReadFrame(session);
-                    Assert.Equal("notifications/tools/list_changed", change["method"]!.GetValue<string>());
-                    await Inbound(change);
-                    await stream.WaitForReadAsync(ct);
-                }
+        public async Task ReadServiceListingAsync()
+        {
+            var listing = await _backend.ReadToolListingAsync(forMember: true, Token);
+            Assert.Equal("get_runbook", Assert.Single(listing.Tools).OriginalName);
+        }
 
-                async Task AssertActiveSession()
-                {
-                    Assert.True(backend.IsAlive);
-                    var (row, receipt) = await ReadAdmissionReceiverAsync(opening, session.Id);
-                    Assert.Equal(SessionStatus.Active, Assert.IsType<SessionRecord>(row).Status);
-                    Assert.False(Assert.IsType<MemberSessionReceipt>(receipt).Sealed);
-                }
+        public async Task<MemberToolReading> DiscoverAsync()
+        {
+            await ReadServiceListingAsync();
+            var reading = await _witness.ReadAsync(_scope, Token);
+            Assert.Equal(MemberToolStatus.Current, reading.Status);
+            Assert.NotEqual(Guid.Empty, Assert.IsType<Guid>(reading.SnapshotId));
+            var snapshot = Assert.IsType<MemberToolSnapshot>(reading.Snapshot);
+            Assert.Equal(1, snapshot.Count);
+            Assert.True(JsonNode.DeepEquals(SyntheticRunbooks.Load()["tool"],
+                JsonNode.Parse(snapshot.DefinitionOf("get_runbook")!.Value.GetRawText())));
+            Assert.NotEqual(Guid.Empty, Assert.IsType<Guid>(snapshot.GenerationOf("get_runbook")));
+            return reading;
+        }
 
-                await backend.InitializeAsync(ct);
-                await first.WaitForReadAsync(ct);
-                var initial = await Discover();
-                var generation = initial.Snapshot!.GenerationOf("get_runbook");
+        public async Task AssertUnavailableAsync()
+        {
+            _probe.AssertEmpty();
+            var reading = await _witness.ReadAsync(_scope, Token);
+            Assert.Equal(MemberToolStatus.Unavailable, reading.Status);
+            Assert.Null(reading.SnapshotId);
+            Assert.Null(reading.Snapshot);
+        }
 
-                // One list_changed on an uninterrupted stream preserves the unchanged tool.
-                await Notify(first);
-                var unchanged = await Discover();
-                Assert.Equal(initial.SnapshotId, unchanged.SnapshotId);
-                Assert.Equal(generation, unchanged.Snapshot!.GenerationOf("get_runbook"));
-                Assert.Equal(1, Volatile.Read(ref gets));
+        public ValueTask<bool> WaitForReadAsync(EndableNotificationStream stream) => stream.WaitForReadAsync(Token);
 
-                // A successful reconnect has already lost continuity, even before the
-                // new stream emits a notification or the backend refreshes its listing.
-                Assert.True(first.End());
-                await second.WaitForReadAsync(ct);
-                Assert.Equal(2, Volatile.Read(ref gets));
-                probe.AssertEmpty();
-                await AssertActiveSession();
-                var disconnected = await witness.ReadAsync(scope, ct);
-                Assert.Equal(MemberToolStatus.Unavailable, disconnected.Status);
-                Assert.Null(disconnected.SnapshotId);
-                Assert.Null(disconnected.Snapshot);
+        public async Task NotifyAsync(EndableNotificationStream stream)
+        {
+            Assert.True(stream.SendChange());
+            var change = await _probe.ReadFrame(_session);
+            Assert.Equal("notifications/tools/list_changed", change["method"]!.GetValue<string>());
+            await InboundAsync(change);
+            await WaitForReadAsync(stream);
+        }
 
-                await Notify(second);
-                var reconnected = await Discover();
-                Assert.NotEqual(initial.SnapshotId, reconnected.SnapshotId);
-                Assert.NotEqual(generation, reconnected.Snapshot!.GenerationOf("get_runbook"));
+        public async Task DropNotificationAsync(EndableNotificationStream stream)
+        {
+            Assert.Equal(0, Interlocked.Exchange(ref _dropListChanged, 1));
+            Assert.True(stream.SendChange());
+            await WaitForReadAsync(stream);
+            Assert.Equal(0, Volatile.Read(ref _dropListChanged));
+            _probe.AssertEmpty();
+        }
 
-                // Normal comparison must resume on the same new stream.
-                await Notify(second);
-                var stable = await Discover();
-                Assert.Equal(reconnected.SnapshotId, stable.SnapshotId);
-                Assert.Equal(reconnected.Snapshot.GenerationOf("get_runbook"), stable.Snapshot!.GenerationOf("get_runbook"));
-                var response = await backend.SendRequestAsync("tools/call", new JsonObject
-                {
-                    ["name"] = "get_runbook",
-                    ["arguments"] = new JsonObject { ["runbook_id"] = "release-rollback" }
-                }, ct, SpaceBackendSession.ToolCallTimeout);
-                var callResult = JsonNode.Parse(response.Raw())!;
-                Assert.Null(callResult["error"]);
-                AssertRunbookResult(callResult["result"]);
-                Assert.Equal(2, Volatile.Read(ref gets));
-                Assert.Single(transport.Sent, request => request.StartsWith("initialize:", StringComparison.Ordinal));
-                Assert.Equal(4, transport.Sent.Count(request => request == "tools/list"));
-                Assert.Equal(1, transport.Sent.Count(request => request == "tools/call"));
-                await AssertActiveSession();
-                probe.AssertEmpty();
-            }, toolStreams: new MemberToolStreams(opening.ReceiverDatabases));
-        });
+        public async Task AssertActiveSessionAsync()
+        {
+            Assert.True(_backend.IsAlive);
+            var (row, receipt) = await ReadAdmissionReceiverAsync(_opening, _session.Id);
+            Assert.Equal(SessionStatus.Active, Assert.IsType<SessionRecord>(row).Status);
+            Assert.False(Assert.IsType<MemberSessionReceipt>(receipt).Sealed);
+        }
+
+        public async Task ReadRunbookAsync()
+        {
+            var response = await _backend.SendRequestAsync("tools/call", new JsonObject
+            {
+                ["name"] = "get_runbook",
+                ["arguments"] = new JsonObject { ["runbook_id"] = "release-rollback" }
+            }, Token, SpaceBackendSession.ToolCallTimeout);
+            var result = JsonNode.Parse(response.Raw())!;
+            Assert.Null(result["error"]);
+            AssertRunbookResult(result["result"]);
+        }
+
+        public void AssertTransport(int gets, int listings, int calls = 0)
+        {
+            Assert.Equal(gets, OpenedGets);
+            Assert.Equal(gets, _transport.Sent.Count(request => request == "GET"));
+            Assert.Single(_transport.Sent, request => request.StartsWith("initialize:", StringComparison.Ordinal));
+            Assert.Equal(listings, _transport.Sent.Count(request => request == "tools/list"));
+            Assert.Equal(calls, _transport.Sent.Count(request => request == "tools/call"));
+            _probe.AssertEmpty();
+        }
+
+        public void Dispose()
+        {
+            _transport.Dispose();
+            First.Dispose();
+            Second.Dispose();
+        }
+    }
 }

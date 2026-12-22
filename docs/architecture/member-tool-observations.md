@@ -72,8 +72,14 @@ Each exit, including normal EOF, retires that exact ID. A late close leaves the
 replacement alone. A reconnect uses the same backend session but cannot replay
 missed events. The worker and discovery reader use PostgreSQL to compare stream IDs
 even on separate hosts. A changed or closed stream invalidates the preceding result
-and any attempt pinned to it. Without a confirmed stream, including POST-only
-services, a complete listing establishes a point-in-time result with fresh generations.
+and any attempt pinned to it. When a POST-only service has never established a
+stream, a full listing supplies a point-in-time result with fresh generations.
+A first GET starting after discovery changes the binding too. A known disconnected
+stream supplies no current result. If delivery of a tool change fails inside the
+Hub, the worker invalidates the corresponding observation even though the backend
+never received the notification. If that write is blocked, the worker tries
+to retire the independent stream marker. A blocked close likewise falls back
+to invalidating the observation. Ordinary service-wide access stays active.
 
 This continuity is bounded by what the live observer witnessed. Upstream may change
 silently, coalesce notifications or return pages from different revisions. There is
@@ -139,8 +145,8 @@ and treat schema downgrade as evidence deletion.
   responses, invalidation, a blocked evidence write, stale attempts, restarts of the observer and lost authority.
   [Stream test](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ToolObservationStream.cs)
   joins the backend to an HTTP worker with a synthetic HTTP handler. It checks
-  normal EOF, reconnect, unchanged generations on each continuous stream and
-  one successful read-only tool call after the reconnect.
+  normal EOF, reconnect, a late first GET, lost delivery, unchanged generations
+  on each continuous stream and one read-only tool call after the reconnect.
   [Scope tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ToolObservationScopes.cs)
   use two hosts and two app registrations, both across Spaces and within one
   service, including grant replacement and publication withdrawal by the owner.

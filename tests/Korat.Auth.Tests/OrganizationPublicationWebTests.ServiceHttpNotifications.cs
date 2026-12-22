@@ -81,13 +81,14 @@ public sealed partial class OrganizationPublicationWebTests
         NotificationsHttpTransport transport, TimeProvider clock, Func<NotificationProbe, Task> run,
         Func<ConnectionId, GatewayToNodeMessage, CancellationToken, Task>? beforePublish = null,
         ConnectionId? localConnection = null, TimeSpan? scenarioTimeout = null,
-        MemberToolStreams? toolStreams = null)
+        MemberToolStreams? toolStreams = null, Func<GatewayToNodeMessage, bool>? dropPublish = null)
     {
         var repository = new EfMetadataRepository(opening.ReceiverDatabases, authority);
         var captured = Channel.CreateUnbounded<(ConnectionId Connection, GatewayToNodeMessage Message)>();
         async Task<bool> PublishAsync(ConnectionId connection, GatewayToNodeMessage message, CancellationToken ct)
         {
             if (beforePublish is not null) await beforePublish(connection, message, ct);
+            if (dropPublish?.Invoke(message) == true) return false;
             return captured.Writer.TryWrite((connection, message));
         }
         var backplane = InvalidationFake<IRelayBackplane>((method, args) =>
@@ -209,7 +210,8 @@ public sealed partial class OrganizationPublicationWebTests
 
     private sealed class NotificationsHttpTransport(Func<string, Stream>? openStream = null,
         Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? getResponse = null,
-        Func<int?, CancellationToken, Task>? beforePostResponse = null, Action<int>? clientDisposed = null)
+        Func<int?, CancellationToken, Task>? beforePostResponse = null, Action<int>? clientDisposed = null,
+        Func<CancellationToken, Task>? beforeGet = null)
         : HttpMessageHandler, IOutboundHttpClientFactory
     {
         public ConcurrentQueue<string> Sent { get; } = new();
@@ -223,6 +225,7 @@ public sealed partial class OrganizationPublicationWebTests
             if (request.Method == HttpMethod.Get)
             {
                 Sent.Enqueue("GET");
+                if (beforeGet is not null) await beforeGet(ct);
                 if (getResponse is not null) return await getResponse(request, ct);
                 if (openStream is not null)
                 {

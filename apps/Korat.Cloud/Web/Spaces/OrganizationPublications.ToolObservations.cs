@@ -46,7 +46,10 @@ internal sealed partial class OrganizationPublications
         var stream = await db.Set<MemberToolStream>().FromSql($"""
             SELECT * FROM "MemberToolStreams" WHERE "SessionId" = {scope.SessionId} FOR SHARE
             """).AsNoTracking().SingleOrDefaultAsync(ct);
-        var connected = stream is { Connected: true } ? stream.StreamId : (Guid?)null;
+        // A negotiated stream that ended is a gap, distinct from a service
+        // that never established a stream. A later GET has its own identity.
+        if (stream is { Connected: false }) return MemberToolReading.Unavailable;
+        var connected = stream?.StreamId;
         var row = await db.Set<MemberToolObservation>().FromSql($"""
             SELECT * FROM "MemberToolObservations"
             WHERE "ActivationId" = {scope.Pin.ActivationId} FOR UPDATE
@@ -105,7 +108,7 @@ internal sealed partial class OrganizationPublications
             row.StreamId = connected;
             return new(MemberToolStatus.Pending, row.Revision);
         }
-        if (!sameStream || row.StreamId.HasValue && row.StreamId != connected)
+        if (!sameStream || row.StreamId != connected)
             return MemberToolReading.Unavailable;
         if (operation == MemberToolOperation.Read)
             return row.Status == "current" && row.Snapshot is { } bytes
@@ -139,9 +142,6 @@ internal sealed partial class OrganizationPublications
             row.SnapshotId = Guid.NewGuid();
             row.Snapshot = encoded;
         }
-        // The initial GET may have been established while fetching the very
-        // first list. This case always produces new generations.
-        row.StreamId = connected;
         row.Status = "current";
         return new(MemberToolStatus.Current, row.Revision, row.SnapshotId, snapshot);
     }
