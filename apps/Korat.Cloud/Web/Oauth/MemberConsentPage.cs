@@ -7,7 +7,7 @@ namespace Korat.Cloud.Web.Oauth;
 internal enum MemberRequestMode { Disabled, ReceiptOnly, Available }
 
 internal sealed record ExistingMemberRequest(
-    bool Approved, DateTimeOffset ExpiresAt, string? ActivationKey = null, bool Consumed = false);
+    Guid RequestId, bool Approved, DateTimeOffset ExpiresAt, string? ActivationKey = null, bool Consumed = false);
 
 internal sealed record MemberConsentOption(
     string? Key, string Name, string OrganizationName, string SpaceName, string Mode,
@@ -141,7 +141,8 @@ internal static class MemberConsentPage
 
         return option.Existing is null
             ? !string.IsNullOrWhiteSpace(option.Key)
-            : requestAvailable && option.Key is null && !string.IsNullOrWhiteSpace(option.Reference);
+            : requestAvailable && option.Key is null && option.Existing.RequestId != Guid.Empty &&
+                !string.IsNullOrWhiteSpace(option.Reference);
     }
 
     public static string Result(HttpContext ctx, bool recorded)
@@ -237,6 +238,9 @@ internal static class MemberConsentPage
                 <span id="{{id}}-owner">{{request.Owner}} <bdi>{{Encode(option.Owner!)}}</bdi></span>
                 <span id="{{id}}-revision">{{request.Revision}} <code><bdi>{{Encode(option.Revision!)}}</bdi></code></span>
             """;
+        var requestReference = option.Existing is { } matched
+            ? $$"""<span id="{{id}}-request-ref">{{returning.RequestReference}} <code><bdi>{{matched.RequestId:D}}</bdi></code></span>"""
+            : "";
         var details = $$"""
               <span class="option-details">
                 <bdi id="{{id}}-name" class="publication-name">{{Encode(option.Name)}}</bdi>
@@ -246,6 +250,7 @@ internal static class MemberConsentPage
                 <span id="{{id}}-time">{{publicationApproval}} {{UtcTime(option.ApprovedAt, culture)}}</span>
                 <span id="{{id}}-mode">{{mode}}</span>
                 <span id="{{id}}-ref">{{copy.Reference}} <code><bdi>{{Encode(option.Reference)}}</bdi></code></span>
+                {{requestReference}}
               </span>
             """;
         if (option.Existing is { } existing)
@@ -300,7 +305,7 @@ internal static class MemberConsentPage
               {{offline}}
               <div class="actions">
                 <button type="submit" name="submit" value="member_activate" class="primary"
-                  aria-labelledby="{{id}}-connect {{id}}-name {{id}}-org {{id}}-space {{id}}-ref"
+                  aria-labelledby="{{id}}-connect {{id}}-name {{id}}-org {{id}}-space {{id}}-ref {{id}}-request-ref"
                   aria-describedby="{{id}}-identity {{id}}-expiry {{id}}-effect{{offlineId}}"><span id="{{id}}-connect">{{activation.Connect}}</span></button>
               </div>
             </form>
@@ -348,8 +353,8 @@ internal static class MemberConsentPage
     private static string Encode(string value) => WebUtility.HtmlEncode(value);
 
     private sealed record ExistingRequestCopy(
-        string Heading, string Pending, string Approved, string PublicationApproved, string Expires, string ChooseAnother,
-        string CancelAttempt, string CancelNote, string CatalogNote)
+        string Heading, string Pending, string Approved, string PublicationApproved, string RequestReference, string Expires,
+        string ChooseAnother, string CancelAttempt, string CancelNote, string CatalogNote)
     {
         public static ExistingRequestCopy For(string language) => language switch
         {
@@ -358,6 +363,7 @@ internal static class MemberConsentPage
                 Pending: "Ожидает решения владельца",
                 Approved: "Одобрено. Подключение пока недоступно.",
                 PublicationApproved: "Публикация одобрена",
+                RequestReference: "Идентификатор запроса",
                 Expires: "Заявка действует до",
                 ChooseAnother: "Выберите другую публикацию",
                 CancelAttempt: "Отменить эту попытку",
@@ -368,6 +374,7 @@ internal static class MemberConsentPage
                 Pending: "Pendiente de la decisión del propietario",
                 Approved: "Aprobada. La conexión aún no está disponible.",
                 PublicationApproved: "Publicación aprobada el",
+                RequestReference: "Referencia de la solicitud",
                 Expires: "La solicitud vence el",
                 ChooseAnother: "Elige otra publicación",
                 CancelAttempt: "Cancelar este intento",
@@ -378,6 +385,7 @@ internal static class MemberConsentPage
                 Pending: "Waiting for the owner",
                 Approved: "Approved. Connection is still unavailable.",
                 PublicationApproved: "Publication approved on",
+                RequestReference: "Request reference",
                 Expires: "Request expires on",
                 ChooseAnother: "Choose another publication",
                 CancelAttempt: "Cancel this attempt",

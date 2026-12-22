@@ -87,6 +87,10 @@ public sealed partial class OrganizationPublicationWebTests
             var mixedUrl = ConsentUrl();
             var mixedHtml = await ReadReturnPageAsync(onSecondReplica, mixedUrl);
             AssertReturnRow(mixedHtml, northApproved, "Approved. Connection is still unavailable.");
+            var choices = Assert.Single(Regex.Matches(mixedHtml,
+                """<fieldset aria-describedby="publication-hint request-permissions-note">.*?</fieldset>""", RegexOptions.Singleline));
+            Assert.DoesNotContain("-request-ref", choices.Value);
+            AssertRequestIdAbsent(choices.Value, northApproved.Id);
             Assert.Contains("<bdi>South</bdi>", mixedHtml);
             Assert.Equal(2, Regex.Matches(mixedHtml, Regex.Escape(SourceName)).Count);
             Assert.Contains("value=\"member_request\"", mixedHtml);
@@ -152,7 +156,9 @@ public sealed partial class OrganizationPublicationWebTests
             var approved = Assert.Single((await ReadRequestsAsync(employee)).Sent);
             using var duplicate = await PostConsentAsync(browser, unsubmitted.Submit("member_request"));
             Assert.Equal(Conflict, duplicate.StatusCode);
-            var returning = await GetConsentFormAsync(browser, ConsentUrl());
+            var returningUrl = ConsentUrl();
+            AssertReturnRow(await ReadReturnPageAsync(browser, returningUrl), approved, "Approved. Connection is still unavailable.");
+            var returning = await GetConsentFormAsync(browser, returningUrl);
             Assert.Empty(returning.Choices);
             Assert.Equal(NoContent, await ActOnRequestAsync(employee, approved, "withdraw"));
 
@@ -162,18 +168,26 @@ public sealed partial class OrganizationPublicationWebTests
             crossAttempt["korat_publication"] = originalForm.Choices[0];
             using var selectionFromOriginal = await PostConsentAsync(browser, crossAttempt);
             Assert.Equal(BadRequest, selectionFromOriginal.StatusCode);
-            Assert.Equal("withdrawn", Assert.Single((await ReadRequestsAsync(employee)).Sent).Status);
+            var withdrawn = Assert.Single((await ReadRequestsAsync(employee)).Sent);
+            Assert.Equal("withdrawn", withdrawn.Status);
+            Assert.Equal(approved.Id, withdrawn.Id);
             await using var db = Database(app);
             await AssertReturnWritesAsync(db, decisions: 1, requestEvents: 3);
 
             var freshUrl = ConsentUrl();
             var html = await ReadReturnPageAsync(browser, freshUrl);
-            AssertNoRequestStatus(html);
-            Assert.Contains("value=\"member_request\"", html);
+            AssertUnmatchedRequest(html, withdrawn.Id);
             await SubmitServiceRequestAsync(browser, url: freshUrl);
-            var replacement = Assert.Single((await ReadRequestsAsync(employee)).Sent, row => row.Status == "pending");
+            var history = (await ReadRequestsAsync(employee)).Sent;
+            var replacement = Assert.Single(history, row => row.Status == "pending");
             Assert.NotEqual(approved.Id, replacement.Id);
             Assert.Equal(approved.PublicationId, replacement.PublicationId);
+            Assert.Equal(2, history.Length);
+            Assert.Equal(withdrawn, Assert.Single(history, row => row.Id == withdrawn.Id));
+            Assert.Equal(history.OrderBy(row => row.Id), (await ReadRequestsAsync(owner)).Received.OrderBy(row => row.Id));
+            var replacementPage = await ReadReturnPageAsync(browser, ConsentUrl());
+            AssertReturnRow(replacementPage, replacement, "Waiting for the owner");
+            AssertRequestIdAbsent(replacementPage, withdrawn.Id);
             await AssertReturnWritesAsync(db, decisions: 2, requestEvents: 4);
         });
 
@@ -205,11 +219,11 @@ public sealed partial class OrganizationPublicationWebTests
             var pending = Assert.Single((await ReadRequestsAsync(employee)).Sent);
             AssertReturnRow(await ReadReturnPageAsync(browser, ConsentUrl()), pending, "Waiting for the owner");
             app.Configuration[RequestSwitch] = "false";
-            AssertReceiptOnly(await ReadReturnPageAsync(browser, ConsentUrl()));
+            AssertReceiptOnly(await ReadReturnPageAsync(browser, ConsentUrl()), pending.Id);
             app.Configuration[RequestSwitch] = "true";
             app.Configuration[MemberConsentWorkflow.EnabledKey] = "false";
             var consentDisabled = await browser.GetStringAsync(ConsentUrl());
-            AssertNoRequestStatus(consentDisabled);
+            AssertNoRequestStatus(consentDisabled, pending.Id);
             Assert.DoesNotContain(SourceName, consentDisabled);
             Assert.Contains("name=\"korat_space\"", consentDisabled);
             app.Configuration[MemberConsentWorkflow.EnabledKey] = "true";
@@ -219,15 +233,15 @@ public sealed partial class OrganizationPublicationWebTests
             var offline = ConsentUrl().Replace("scope=korat%3Amcp", "scope=korat%3Amcp%20offline_access", StringComparison.Ordinal);
             var offlinePage = await ReadReturnPageAsync(browser, offline);
             Assert.Contains("<code>offline_access</code>", offlinePage);
-            AssertUnmatchedRequest(offlinePage);
-            AssertUnmatchedRequest(await ReadReturnPageAsync(browser, otherCallback));
-            AssertUnmatchedRequest(await ReadReturnPageAsync(browser, ConsentUrl(client: "another-registered-client")));
+            AssertUnmatchedRequest(offlinePage, pending.Id);
+            AssertUnmatchedRequest(await ReadReturnPageAsync(browser, otherCallback), pending.Id);
+            AssertUnmatchedRequest(await ReadReturnPageAsync(browser, ConsentUrl(client: "another-registered-client")), pending.Id);
 
-            AssertReceiptOnly(await ReadReturnPageAsync(browser, ConsentUrl(client: "dynamic-client")));
+            AssertReceiptOnly(await ReadReturnPageAsync(browser, ConsentUrl(client: "dynamic-client")), pending.Id);
 
             using var otherBrowser = ConsentBrowser(app, otherEmployee);
             var otherPage = await ReadReturnPageAsync(otherBrowser, ConsentUrl());
-            AssertUnmatchedRequest(otherPage);
+            AssertUnmatchedRequest(otherPage, pending.Id);
             Assert.Contains("<bdi>South</bdi>", otherPage);
             Assert.DoesNotContain(pending.PublicationId.ToString("N")[..8], otherPage);
             Assert.DoesNotContain("<bdi>North</bdi>", otherPage);
@@ -240,7 +254,7 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Equal(beforeUpsert.Id, afterUpsert.Id);
             Assert.Null(beforeUpsert.RegistrationInvalidatedAt);
             Assert.NotNull(afterUpsert.RegistrationInvalidatedAt);
-            AssertUnmatchedRequest(await ReadReturnPageAsync(browser, ConsentUrl()));
+            AssertUnmatchedRequest(await ReadReturnPageAsync(browser, ConsentUrl()), pending.Id);
             Assert.Equivalent(afterUpsert, await db.Set<MemberServiceRequest>().AsNoTracking().SingleAsync(), strict: true);
             await AssertReturnWritesAsync(db, decisions: 1, requestEvents: 1);
         });
@@ -274,7 +288,7 @@ public sealed partial class OrganizationPublicationWebTests
             var url = ConsentUrl();
             await using var db = Database(app);
             var before = await db.Set<MemberServiceRequest>().AsNoTracking().SingleAsync();
-            AssertUnmatchedRequest(await ReadReturnPageAsync(renewed, url));
+            AssertUnmatchedRequest(await ReadReturnPageAsync(renewed, url), approved.Id);
             Assert.Equivalent(before, await db.Set<MemberServiceRequest>().AsNoTracking().SingleAsync(), strict: true);
             await AssertReturnWritesAsync(db, decisions: 1, requestEvents: 2);
 
@@ -318,12 +332,47 @@ public sealed partial class OrganizationPublicationWebTests
             var replacement = await SubmitAsync(owner, owner, await AssignmentAsync(owner, review, reassigned));
             Assert.Equal(NoContent, await ActAsync(reviewer, replacement, "approve"));
             var html = await ReadReturnPageAsync(browser, ConsentUrl());
-            AssertUnmatchedRequest(html);
+            AssertUnmatchedRequest(html, approved.Id);
             Assert.Contains(SourceName, html);
             Assert.Contains(replacement.ToString("N")[..8], html);
             await using var db = Database(app);
             Assert.Equal(approved.Version, (await db.Set<MemberServiceRequest>().AsNoTracking().SingleAsync()).Version);
             await AssertReturnWritesAsync(db, decisions: 1, requestEvents: 2);
+        });
+
+    [Fact]
+    public Task RequestReferenceRemainsTheSameWhenApprovalBecomesReadyAndIsConsumed()
+        => WithFreshDatabaseAsync(async connection =>
+        {
+            await using var app = await StartConsentHostAsync(connection, issuance: true);
+            app.Configuration[RequestSwitch] = "true";
+            await RegisterConsentClientAsync(app);
+            using var owner = await SignInAsync(app, "owner");
+            using var employee = await SignInAsync(app, "employee");
+            using var browser = ConsentBrowser(app, employee);
+            var approval = await ApproveConfirmationAsync(app, owner, employee, browser);
+
+            var url = ConsentUrl();
+            var ready = await ReadReturnPageAsync(browser, url);
+            AssertReturnRow(ready, approval, "Approved. Ready to connect.", canActivate: true);
+            var form = await ConfirmationFormAsync(browser, url);
+            using var response = await PostConsentAsync(browser, form.Submit("member_activate", null));
+            AssertConsentCallback(response, form.Hidden["state"]);
+
+            var confirmed = Assert.Single((await ReadRequestsAsync(employee)).Sent);
+            Assert.Equal(approval.Id, confirmed.Id);
+            Assert.Equal(approval.Version, confirmed.Version);
+            Assert.Equal("approved", confirmed.Status);
+            // This host has no pilot inbox hints. Verify the confirmation against the saved request.
+            Assert.Null(confirmed.Confirmation);
+            await using var db = Database(app);
+            var activation = await db.Set<MemberActivation>().SingleAsync();
+            Assert.Equal(confirmed.Id, activation.RequestId);
+            Assert.Equal(employee.Id, activation.AccountId);
+            var consumed = await ReadReturnPageAsync(browser, ConsentUrl());
+            AssertReturnRow(consumed, confirmed with { Status = "consumed" }, "This approval has already been used.");
+            Assert.DoesNotContain("value=\"member_activate\"", consumed);
+            Assert.DoesNotContain("value=\"member_request\"", consumed);
         });
 
     private static async Task<string> ReadReturnPageAsync(HttpClient browser, string url)
@@ -337,7 +386,7 @@ public sealed partial class OrganizationPublicationWebTests
         return html;
     }
 
-    private static void AssertReturnRow(string html, RequestRow original, string statusText)
+    private static void AssertReturnRow(string html, RequestRow original, string statusText, bool canActivate = false)
     {
         var rows = Regex.Matches(html, $$"""<li\b[^>]*data-request-status="{{original.Status}}"[^>]*>.*?</li>""",
             RegexOptions.Singleline).Select(match => match.Value);
@@ -348,30 +397,47 @@ public sealed partial class OrganizationPublicationWebTests
         Assert.Contains(original.SpaceName, text);
         Assert.Contains(original.OwnerId.ToString("N")[..8], text);
         Assert.Contains(statusText, text);
-        Assert.DoesNotContain("<input", row);
+        var requestReference = Assert.Single(Regex.Matches(row,
+            """<span id="publication-[0-9]+-request-ref">.*?</span>"""));
+        Assert.Matches($$"""^<span id="publication-[0-9]+-request-ref">Request reference <code><bdi>{{original.Id:D}}</bdi></code></span>$""",
+            requestReference.Value);
+        Assert.Single(Regex.Matches(html, original.Id.ToString("D"), RegexOptions.IgnoreCase));
+        Assert.DoesNotContain(original.Id.ToString("N"), html, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(canActivate, row.Contains("value=\"member_activate\"", StringComparison.Ordinal));
+        if (!canActivate)
+            Assert.DoesNotContain("<input", row);
         var time = Assert.Single(Regex.Matches(row, """<time\b[^>]*data-request-expiry[^>]*>"""));
         var timestamp = Regex.Match(time.Value, "datetime=\"([^\"]+)\"").Groups[1].Value;
         Assert.Equal(original.ExpiresAt, DateTimeOffset.Parse(timestamp, CultureInfo.InvariantCulture));
     }
 
-    private static void AssertNoRequestStatus(string response)
+    private static void AssertRequestIdAbsent(string html, Guid requestId)
+    {
+        Assert.DoesNotContain(requestId.ToString("D"), html, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(requestId.ToString("N"), html, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static void AssertNoRequestStatus(string response, params Guid[] unmatchedRequestIds)
     {
         // The shared stylesheet includes selectors for every status. Check all other
         // content, including plain error responses and unexpected elements.
         var content = Regex.Replace(response, "<style>.*?</style>", "", RegexOptions.Singleline);
         Assert.DoesNotMatch(@"(?i)\bdata-request-status\s*=", content);
+        Assert.DoesNotMatch(@"publication-[0-9]+-request-ref", content);
+        foreach (var requestId in unmatchedRequestIds)
+            AssertRequestIdAbsent(response, requestId);
     }
 
-    private static void AssertUnmatchedRequest(string html)
+    private static void AssertUnmatchedRequest(string html, params Guid[] unmatchedRequestIds)
     {
-        AssertNoRequestStatus(html);
+        AssertNoRequestStatus(html, unmatchedRequestIds);
         Assert.Contains("value=\"member_request\"", html);
         Assert.Contains("name=\"korat_publication\"", html);
     }
 
-    private static void AssertReceiptOnly(string html)
+    private static void AssertReceiptOnly(string html, params Guid[] unmatchedRequestIds)
     {
-        AssertNoRequestStatus(html);
+        AssertNoRequestStatus(html, unmatchedRequestIds);
         Assert.DoesNotContain("value=\"member_request\"", html);
         Assert.Contains("value=\"member_confirm\"", html);
     }

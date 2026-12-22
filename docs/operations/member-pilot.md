@@ -131,8 +131,9 @@ again under the same name must require a new selection.
    action for that approval. Keep the original registration for step 3.
 3. Restart the host with the same registration, database and keys. Start a new
    attempt from the same app with the exact callback, resource and scopes, and
-   fresh state and S256 again. In **Your active requests**, check the original
-   request and deadline, then choose **Connect** on the approved service.
+   fresh state and S256 again. In **Your active requests**, compare the full
+   **Request reference** and deadline with **View request** in the catalog.
+   Choose **Connect** on the approved service only if both match.
    Verify that confirmation commits before the callback. Both accounts should
    see that confirmation was recorded. Verify code exchange in the app
    separately. Reopen the listing and check that the same request no longer
@@ -143,8 +144,11 @@ again under the same name must require a new selection.
    specific request. After a fresh check, **How to request again** appears
    when all requests for this listing have expired or been withdrawn.
    Submit from the app and check that the new pending request has a new
-   reference and requires an owner decision. The old record must remain
-   visible. Use a separate test identity for this recovery check so the
+   reference and requires an owner decision. Return from the app again.
+   The publication reference stays the same. The form must show only the
+   new request reference for that service. Check that the withdrawn record
+   keeps its original reference in the employee's history.
+   Use a separate test identity for this recovery check so the
    original connected employee can continue to step 4.
 4. Verify MCP discovery separately from a read. Expect
    `runbooks__get_runbook` from the **Runbooks** service. Call it with
