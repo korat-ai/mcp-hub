@@ -366,17 +366,25 @@ internal sealed class BackendSessionManager : IBackendSessions, IAsyncDisposable
                     _handshakingSessions.TryRemove(session.SessionId, out _);
                     return tools;
                 }
-                catch
+                catch (Exception failure)
                 {
                     // Remove from handshaking table and mark dead so pending requests fault.
                     _handshakingSessions.TryRemove(session.SessionId, out _);
                     session.OnClosed("handshake failed");
-                    // cli-m8: notify cloud to close the session (best-effort).
-                    try { await _conn.SendCloseSessionAsync(session.SessionId, "handshake-failed", ct); }
-                    catch { /* best-effort */ }
+                    // A failed write may still own the shared writer. Queue the close in
+                    // order but do not make a timed-out or cancelled open wait for that write.
+                    var close = CloseFailedSessionAsync(session.SessionId, ct);
+                    if (failure is not (TimeoutException or OperationCanceledException))
+                        await close;
                     throw;
                 }
         }
+    }
+
+    private async Task CloseFailedSessionAsync(string sessionId, CancellationToken ct)
+    {
+        try { await _conn.SendCloseSessionAsync(sessionId, "handshake-failed", ct); }
+        catch { /* Best effort even when the opener has already returned. */ }
     }
 
     /// <summary>

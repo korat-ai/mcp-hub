@@ -17,11 +17,36 @@ behavior. Grants still cover the server. This change adds no permission
 settings, persistent review or enforcement. Independent [publication
 review](publication-review-policy.md) remains a separate decision.
 
-Space-MCP reads paginated listings. The local CLI currently reads the first
-page only. Neither projected catalog is a complete approval record. For
-example, the client-facing projection omits the upstream output schema.
-Collect review evidence before the projection, at a point that can verify
-the whole listing and its scope.
+Space-MCP and the local CLI both follow paginated listings. Neither projected
+catalog is a complete approval record. For example, the client-facing
+projection omits the upstream output schema. Collect review evidence before
+the projection, at a point that can verify the whole listing and its scope.
+
+### Discovery in the local .NET client
+
+The [local client](../../apps/Korat.Cli/Mcp/Aggregation/BackendSession.cs)
+requests the first page without a cursor. A nonempty `nextCursor` is opaque.
+Even an empty page can point to more tools. The session replaces its list
+only after the final page, under one discovery deadline (20 seconds by
+default). It accepts up to 100 pages, 10,000 tools and 8 MiB total across the
+reserialized UTF-8 response envelopes. This limit applies after decoding.
+It does not limit raw transport buffering.
+
+An invalid result, a repeated cursor or source tool name, a failed request
+or an exceeded limit stops discovery. A failed first discovery keeps the
+source out of the aggregate. A failed explicit refresh cannot replace an
+earlier snapshot with a partial one. A successful empty listing clears it.
+The discovery timer stops the local wait. It never cancels a write on the
+shared connection. After a timeout the client removes the failed session
+locally and requests closure without waiting for a stalled writer. It cannot
+recall a request already sent to the service. The caller's lifetime token
+continues to apply to the transport.
+
+These [client checks](../../tests/Korat.Cli.Tests/ToolMetadataTests.cs) use
+scripted in-memory responses. The client still needs a new discovery to
+observe changes. Automatic refresh on `notifications/tools/list_changed`,
+a stable source revision across pages and per-call authorization remain
+separate work.
 
 ## Proposed review for [#9](https://github.com/korat-ai/mcp-hub/issues/9)
 
