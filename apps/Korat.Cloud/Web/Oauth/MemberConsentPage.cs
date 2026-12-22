@@ -39,6 +39,9 @@ internal static class MemberConsentPage
         var existingRequests = new List<string>();
         var returning = ExistingRequestCopy.For(language);
         var activationCopy = ActivationCopy.For(language);
+        if (offer.Options is [{ Existing: { Approved: true, Consumed: true } }])
+            copy = copy with { Heading = activationCopy.Consumed, Intro = activationCopy.CheckApp };
+
         var activationAttempt = requestAvailable && !string.IsNullOrWhiteSpace(offer.ActivationAttempt) &&
             !string.Equals(offer.ActivationAttempt, offer.Attempt, StringComparison.Ordinal) ? offer.ActivationAttempt : null;
         var uniqueActivationKeys = activationAttempt is null ? null : offer.Options
