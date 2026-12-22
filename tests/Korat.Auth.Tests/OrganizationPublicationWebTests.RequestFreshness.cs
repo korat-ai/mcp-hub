@@ -80,7 +80,7 @@ public sealed partial class OrganizationPublicationWebTests
                     """);
             }
             var before = await ReadReturnPageAsync(browser, ConsentUrl());
-            Assert.Contains("data-request-status=\"approved\"", before);
+            Assert.Matches("""<li\b[^>]*\sdata-request-status="approved"[^>]*>""", before);
             keys.AdvanceOnNextAttempt = limit switch
             {
                 "proof" => TimeSpan.FromMinutes(11),
@@ -95,12 +95,12 @@ public sealed partial class OrganizationPublicationWebTests
             {
                 Assert.Empty((await ReadServicesAsync(employee)).Catalog);
                 using var fresh = await browser.GetAsync(ConsentUrl());
-                Assert.DoesNotContain("data-request-status=", await fresh.Content.ReadAsStringAsync());
+                AssertNoRequestStatus(await fresh.Content.ReadAsStringAsync());
             }
             await AssertReturnWritesAsync(db, decisions: 1, requestEvents: 2);
             Assert.True(response.StatusCode is BadRequest or Forbidden);
             Assert.True(response.Headers.CacheControl?.NoStore);
-            Assert.DoesNotContain("data-request-status=", body);
+            AssertNoRequestStatus(body);
             Assert.DoesNotContain(SourceName, body);
             Assert.DoesNotContain("value=\"member_request\"", body);
         });
