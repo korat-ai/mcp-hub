@@ -110,7 +110,7 @@ function GrantsTable({ grants }: { grants: ReturnType<typeof useGrants> }) {
 
   return (
     <>
-      <div className="mb-3 flex items-center justify-between gap-2">
+      <div className="access-summary flex flex-wrap items-center justify-between gap-2">
         {(server || agent) ? (
           <ActiveFilterChip
             label={chipLabel}
@@ -120,7 +120,7 @@ function GrantsTable({ grants }: { grants: ReturnType<typeof useGrants> }) {
             }
           />
         ) : (
-          <span />
+          <h2 className="text-base font-semibold">{t.permissions}</h2>
         )}
         <Badge variant="outline" className="font-mono text-muted-foreground">
           {rows.length.toLocaleString(locale)}
@@ -140,24 +140,24 @@ function GrantsTable({ grants }: { grants: ReturnType<typeof useGrants> }) {
           }
         />
       ) : (
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead className="eyebrow">{t.consumer}</TableHead>
-              <TableHead className="eyebrow">{t.server}</TableHead>
-              <TableHead className="eyebrow">{t.status}</TableHead>
-              <TableHead className="eyebrow text-right">{t.granted}</TableHead>
-              <TableHead className="eyebrow text-right"> </TableHead>
+        <Table className="access-records" role="table" aria-label={t.permissions}>
+          <TableHeader role="rowgroup">
+            <TableRow role="row">
+              <TableHead role="columnheader" className="eyebrow">{t.consumer}</TableHead>
+              <TableHead role="columnheader" className="eyebrow">{t.server}</TableHead>
+              <TableHead role="columnheader" className="eyebrow">{t.status}</TableHead>
+              <TableHead role="columnheader" className="eyebrow text-right">{t.granted}</TableHead>
+              <TableHead role="columnheader" className="eyebrow text-right"><span className="sr-only">{t.revoke}</span></TableHead>
             </TableRow>
           </TableHeader>
-          <TableBody>
+          <TableBody role="rowgroup">
             {rows.map((g) => {
               const grantId = getIdValue(g.id);
               const agentId = getIdValue(g.consumerId);
               const serverId = getIdValue(g.mcpServerId);
               return (
-                <TableRow key={grantId}>
-                  <TableCell>
+                <TableRow role="row" key={grantId}>
+                  <TableCell role="cell" data-label={t.consumer}>
                     <EntityLink
                       name={g.agentName}
                       rawId={agentId}
@@ -165,7 +165,7 @@ function GrantsTable({ grants }: { grants: ReturnType<typeof useGrants> }) {
                       search={g.agentName ? { agent: agentId } : undefined}
                     />
                   </TableCell>
-                  <TableCell>
+                  <TableCell role="cell" data-label={t.server}>
                     <EntityLink
                       name={g.serverName}
                       rawId={serverId}
@@ -173,14 +173,14 @@ function GrantsTable({ grants }: { grants: ReturnType<typeof useGrants> }) {
                       params={g.serverName ? { serverId } : undefined}
                     />
                   </TableCell>
-                  <TableCell><GrantStatusBadge status={g.status} /></TableCell>
-                  <TableCell
+                  <TableCell role="cell" data-label={t.status}><GrantStatusBadge status={g.status} /></TableCell>
+                  <TableCell role="cell" data-label={t.granted}
                     className="text-right font-mono text-muted-foreground"
                     title={formatTimestamp(g.approvedAt)}
                   >
                     {relativeFromNow(g.approvedAt)}
                   </TableCell>
-                  <TableCell className="text-right">
+                  <TableCell role="cell" className="text-right">
                     {canRevoke(g.status) ? (
                       <Button
                         variant="destructive"

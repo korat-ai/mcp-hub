@@ -12,6 +12,7 @@ export function ThemeToggle() {
     <Button
       variant="ghost"
       size="icon"
+      className="size-11 shrink-0"
       aria-label={next === 'dark' ? t.toDark : t.toLight}
       onClick={toggle}
     >

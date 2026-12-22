@@ -73,27 +73,27 @@ function ConnectedAppsPage() {
 
   return (
     <AccessSection>
-      <Table>
-        <TableHeader>
-          <TableRow>
-            <TableHead className="eyebrow">{t.client}</TableHead>
-            <TableHead className="eyebrow">{t.space}</TableHead>
-            <TableHead className="eyebrow text-right">{t.connected}</TableHead>
-            <TableHead className="eyebrow text-right"> </TableHead>
+      <Table className="access-records" role="table" aria-label={t.apps}>
+        <TableHeader role="rowgroup">
+          <TableRow role="row">
+            <TableHead role="columnheader" className="eyebrow">{t.client}</TableHead>
+            <TableHead role="columnheader" className="eyebrow">{t.space}</TableHead>
+            <TableHead role="columnheader" className="eyebrow text-right">{t.connected}</TableHead>
+            <TableHead role="columnheader" className="eyebrow text-right"><span className="sr-only">{t.revoke}</span></TableHead>
           </TableRow>
         </TableHeader>
-        <TableBody>
+        <TableBody role="rowgroup">
           {consents.data.map((c) => (
-            <TableRow key={c.id}>
-              <TableCell>{c.clientDisplayName ?? c.clientId ?? shortId(c.id)}</TableCell>
-              <TableCell>{c.spaceName || shortId(c.spaceId)}</TableCell>
-              <TableCell
+            <TableRow role="row" key={c.id}>
+              <TableCell role="cell" data-label={t.client}>{c.clientDisplayName ?? c.clientId ?? shortId(c.id)}</TableCell>
+              <TableCell role="cell" data-label={t.space}>{c.spaceName || shortId(c.spaceId)}</TableCell>
+              <TableCell role="cell" data-label={t.connected}
                 className="text-right font-mono text-muted-foreground"
                 title={formatTimestamp(c.createdAt)}
               >
                 {formatTimestamp(c.createdAt)}
               </TableCell>
-              <TableCell className="text-right">
+              <TableCell role="cell" className="text-right">
                 <Button
                   variant="destructive"
                   size="sm"

@@ -33,7 +33,7 @@ function LinkConfirmPage() {
   // Never show the previous account details or confirmation during that interval.
   if (pending.isFetching) {
     return (
-      <div className="flex min-h-screen items-center justify-center p-6">
+      <div className="signin-result">
         <p role="status" className="text-muted-foreground text-sm">{t.linkLoading}</p>
       </div>
     )
@@ -44,7 +44,7 @@ function LinkConfirmPage() {
     const loadFailed = pending.isPaused || (pending.isError &&
       !(pending.error instanceof ApiError && pending.error.status === 404))
     return (
-      <div className="flex min-h-screen items-center justify-center p-6">
+      <div className="signin-result">
         <div className="w-full max-w-md text-center space-y-4">
           <h1 className="text-2xl font-semibold">{loadFailed ? t.linkLoadFailed : t.nothingToConfirm}</h1>
           <p role={expired || loadFailed ? 'alert' : undefined} className="text-muted-foreground text-sm">
@@ -74,7 +74,7 @@ function LinkConfirmPage() {
   }
 
   return (
-    <div className="flex min-h-screen items-center justify-center p-6">
+    <div className="signin-result">
       <div className="w-full max-w-md space-y-6">
         <div className="space-y-2 text-center">
           <h1 className="text-2xl font-bold tracking-tight">{t.linkAccounts}</h1>
@@ -84,16 +84,16 @@ function LinkConfirmPage() {
         </div>
 
         <div className="rounded-lg border border-border bg-muted/40 p-4 space-y-1 text-sm">
-          <div className="flex justify-between">
+          <div className="flex justify-between gap-3 text-right">
             <span className="text-muted-foreground">{t.newProvider}</span>
             <span className="font-medium capitalize">{provider}</span>
           </div>
-          <div className="flex justify-between">
+          <div className="flex justify-between gap-3 text-right">
             <span className="text-muted-foreground">{t.email}</span>
             <span className="font-medium">{email}</span>
           </div>
           {displayName && (
-            <div className="flex justify-between">
+            <div className="flex justify-between gap-3 text-right">
               <span className="text-muted-foreground">{t.name}</span>
               <span className="font-medium">{displayName}</span>
             </div>
@@ -119,12 +119,12 @@ function LinkConfirmPage() {
         </div>
 
         {confirm.isError && (
-          <p className="text-xs text-destructive text-center" role="alert">
+          <p className="text-sm text-destructive" role="alert">
             {t.linkFailed}
           </p>
         )}
         {cancel.isError && (
-          <p className="text-xs text-destructive text-center" role="alert">
+          <p className="text-sm text-destructive" role="alert">
             {t.cancelFailed}
           </p>
         )}

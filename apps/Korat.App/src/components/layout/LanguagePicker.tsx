@@ -10,7 +10,7 @@ export function LanguagePicker() {
   const locale = useLocale();
   const text = useMessages(shell);
   return (
-    <label className="relative flex h-10 shrink-0 items-center gap-1 rounded-md px-1.5 text-xs font-medium hover:bg-muted focus-within:ring-2 focus-within:ring-ring">
+    <label className="relative flex min-h-11 min-w-11 shrink-0 items-center gap-1 rounded-sm px-1.5 text-xs font-medium hover:bg-[var(--takt-lift)] focus-within:ring-2 focus-within:ring-[var(--takt-focus)]">
       <Globe2 aria-hidden="true" className="size-4" />
       <span aria-hidden="true">{locale.toUpperCase()}</span>
       <select aria-label={text.language} title={text.language}

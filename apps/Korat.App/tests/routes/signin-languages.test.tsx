@@ -218,3 +218,26 @@ describe('Sign-in in English, Russian and Spanish', () => {
     expect(history.location.href).toBe(path);
   });
 });
+
+describe('public entry from the console', () => {
+  it.each(['/app/', '/app/signin?returnUrl=%2Fapp%2F'])('offers sign-in without mounting private queries at %s', async entry => {
+    setLanguage('en');
+    const requests: string[] = [];
+    server.use(http.get('/api/*', ({ request }) => {
+      requests.push(new URL(request.url).pathname);
+      return new HttpResponse(null, { status: 401 });
+    }));
+    const { user, history } = renderSignIn(entry);
+    expect(await screen.findByRole('heading', { name: 'Sign in to Korat' })).toBeVisible();
+    expect(history.location.pathname).toBe('/app/signin');
+    expect(screen.queryByRole('navigation')).toBeNull();
+    const field = screen.getByRole('textbox', { name: 'Email address' });
+    await user.type(field, email);
+    await user.click(screen.getByRole('button', { name: /Switch to .* theme/ }));
+    await user.selectOptions(screen.getByRole('combobox'), 'ru');
+    expect(screen.getByRole('textbox', { name: 'Адрес электронной почты' })).toHaveValue(email);
+    expect(screen.getByRole('link', { name: 'Продолжить через GitHub' })).toHaveAttribute('href', '/signin/github?returnUrl=%2Fapp%2F');
+    expect(screen.getByRole('link', { name: 'Продолжить через Google' })).toHaveAttribute('href', '/signin/google?returnUrl=%2Fapp%2F');
+    expect(requests).toEqual(entry === '/app/' ? ['/api/space'] : []);
+  });
+});

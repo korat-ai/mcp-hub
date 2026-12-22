@@ -80,6 +80,13 @@ describe('ConnectedAppsPage', () => {
     mockConsentsList.mockResolvedValue([CONSENT_1]);
     await renderPage();
     expect(await screen.findByText('Korat MCP client')).toBeInTheDocument();
+    const table = screen.getByRole('table', { name: 'Connected apps' });
+    const headers = Array.from(table.querySelectorAll('th'), head => head.textContent);
+    expect(headers.slice(0, -1)).toEqual(['Client', 'Space', 'Connected']);
+    for (const row of table.querySelectorAll('tbody tr')) {
+      expect(Array.from(row.querySelectorAll('td[data-label]'), cell => cell.getAttribute('data-label')))
+        .toEqual(headers.slice(0, -1));
+    }
   });
 
   it('revokes via confirm dialog', async () => {
