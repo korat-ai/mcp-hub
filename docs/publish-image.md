@@ -38,7 +38,7 @@ For local validation run `actionlint .github/workflows/publish-image.yml .github
 
 The Linux pull request job runs the consent page against an isolated in-memory test host and runs the profile and provisioning cases with Auth. The publication job uses the same selector on the reviewed revision. A successful earlier pull request run cannot replace this check. Both jobs have a 50-minute limit.
 
-The three suites currently exercise 56 profile cases, 21 provisioning cases and 10 owner consent cases. The [release checker](../tests/release/check_product_tests.py) checks the method and distinct test IDs for each group of xUnit rows. Two long names can look identical in the test display. If cases change, compare the new rows with the intended scenarios and update `LOGIN_CASES` and the report tests in the same review.
+The three suites currently exercise 56 profile cases, 21 provisioning cases and 10 owner consent cases. The [release checker](../tests/release/check_product_tests.py) requires a consistent run summary, distinct test IDs and distinct display names for the reviewed rows of each method. Give long inputs different prefixes because xUnit truncates their display names. When cases change, compare the new rows with the intended scenarios and update `LOGIN_CASES` and the report tests in the same review.
 
 To repeat the consent check on the Linux test runner, use a new directory each time.
 

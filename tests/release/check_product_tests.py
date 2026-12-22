@@ -100,6 +100,7 @@ def check_trx(path: Path, required: set[str]) -> None:
     web_cases = Counter()
     login_cases = {name: Counter() for name in required.intersection(LOGIN_CASES)}
     login_ids = set()
+    login_rows = set()
     for result in root.findall("./{*}Results/{*}UnitTestResult"):
         test_id = result.attrib["testId"]
         name, method = definitions.get(test_id, (None, None))
@@ -109,10 +110,14 @@ def check_trx(path: Path, required: set[str]) -> None:
         if name == PILOT_WEB_CLASS:
             web_cases[method] += 1
         if name in login_cases:
-            # Two long theory inputs can have identical truncated display names.
-            if test_id in login_ids:
+            # Distinguish repeated results from a second ID for the same theory row.
+            row = result.get("testName")
+            if not test_id or not row or row.partition("(")[0] != f"{name}.{method}":
+                raise ValueError(f"{path.name} has an inconsistent test identity for {name}.{method}")
+            if test_id in login_ids or row in login_rows:
                 raise ValueError(f"{path.name} has a duplicate result for {name}.{method}")
             login_ids.add(test_id)
+            login_rows.add(row)
             login_cases[name][method] += 1
     missing = required.difference(passed)
     if missing:
@@ -120,8 +125,11 @@ def check_trx(path: Path, required: set[str]) -> None:
     if login_cases:
         summary = root.find("./{*}ResultSummary")
         counts = root.find("./{*}ResultSummary/{*}Counters")
+        total = str(sum(passed.values()))
+        expected_counts = {"total", "executed", "passed"}
         if (summary is None or summary.get("outcome") not in {"Completed", "Passed"} or counts is None
-                or any(counts.get(key) != str(sum(passed.values())) for key in ("total", "executed", "passed"))):
+                or any(counts.get(key) != total for key in expected_counts)
+                or any(value != "0" for key, value in counts.attrib.items() if key not in expected_counts)):
             raise ValueError(f"{path.name} has an incomplete or inconsistent run summary")
     for name, actual in login_cases.items():
         expected = LOGIN_CASES[name]

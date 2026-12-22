@@ -21,18 +21,18 @@ class EmployeeReportTests(unittest.TestCase):
         self.path = Path(tmp.name) / "employee.trx"
 
     def report(self, *classes):
-        # Some xUnit theory rows share a display name. Only the test IDs distinguish them.
         self.required = set(classes)
         self.run = ET.Element("TestRun", xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010")
         self.definitions = ET.SubElement(self.run, "TestDefinitions")
         self.results = ET.SubElement(self.run, "Results")
         for name in classes:
             for method, count in LOGIN_CASES[name].items():
-                for _ in range(count):
+                for index in range(count):
                     key = str(len(self.results))
                     test = ET.SubElement(self.definitions, "UnitTest", id=key)
                     ET.SubElement(test, "TestMethod", className=f"{name}, Example", name=method)
-                    ET.SubElement(self.results, "UnitTestResult", testId=key, testName=method, outcome="Passed")
+                    row = f"{name}.{method}" + (f"(row: {index})" if count > 1 else "")
+                    ET.SubElement(self.results, "UnitTestResult", testId=key, testName=row, outcome="Passed")
         self.summary = ET.SubElement(self.run, "ResultSummary", outcome="Completed")
         self.counts = ET.SubElement(self.summary, "Counters")
         self.recount()
@@ -74,8 +74,15 @@ class EmployeeReportTests(unittest.TestCase):
         self.results[1].set("testId", self.results[0].get("testId"))
         with self.assertRaisesRegex(ValueError, "duplicate result"):
             self.verify()
+        self.report(PROFILE)
+        self.results[1].set("testName", self.results[0].get("testName"))
+        with self.assertRaisesRegex(ValueError, "duplicate result"):
+            self.verify()
         self.report(CONSENT)
         self.definitions[1][0].set("name", self.definitions[0][0].get("name"))
+        with self.assertRaisesRegex(ValueError, "inconsistent test identity"):
+            self.verify()
+        self.results[1].set("testName", self.results[0].get("testName") + "(new row)")
         with self.assertRaisesRegex(ValueError, "expected .* results"):
             self.verify()
 
@@ -103,6 +110,11 @@ class EmployeeReportTests(unittest.TestCase):
         self.summary.set("outcome", "Aborted")
         with self.assertRaisesRegex(ValueError, "summary"):
             self.verify()
+        for counter in ("failed", "notExecuted", "aborted", "pending"):
+            self.report(CONSENT)
+            self.counts.set(counter, "1")
+            with self.subTest(counter=counter), self.assertRaisesRegex(ValueError, "summary"):
+                self.verify()
 
 
 if __name__ == "__main__":
