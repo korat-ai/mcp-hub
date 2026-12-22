@@ -213,10 +213,10 @@ export function McpServerCreateForm({ onCreated }: Props) {
   }
 
   return (
-    <Card className="p-5">
+    <Card className="p-3 sm:p-5">
       <form onSubmit={handleSubmit} className="flex flex-col gap-4">
         <div className="flex items-center gap-2">
-          <Globe className="size-4 text-primary" aria-hidden="true" />
+          <Globe className="size-4 shrink-0 text-primary" aria-hidden="true" />
           <h2 className="text-sm font-semibold">{t.createTitle}</h2>
         </div>
         <p className="text-xs text-muted-foreground max-w-xl">
@@ -259,7 +259,7 @@ export function McpServerCreateForm({ onCreated }: Props) {
             id="mcp-http-auth-mode"
             value={form.authMode}
             onChange={(e) => handleAuthModeChange(e.target.value)}
-            className={INPUT_CLASS}
+            className={`${INPUT_CLASS} max-sm:px-1`}
           >
             <option value="none">{t.authNone}</option>
             <option value="bearer">{t.authBearer}</option>
@@ -312,7 +312,7 @@ export function McpServerCreateForm({ onCreated }: Props) {
         )}
 
         <div className="flex justify-end">
-          <Button type="submit" disabled={!!validationError || create.isPending}>
+          <Button type="submit" className="h-auto min-h-10 w-full whitespace-normal py-1.5 text-center sm:min-h-8 sm:w-auto" disabled={!!validationError || create.isPending}>
             {create.isPending ? t.creating : t.addHttp}
           </Button>
         </div>
