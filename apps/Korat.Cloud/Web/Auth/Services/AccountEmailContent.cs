@@ -70,7 +70,7 @@ internal sealed record AccountEmailContent(string Subject, string Html, string T
         };
 
         var htmlChanged = string.Format(CultureInfo.InvariantCulture, changed,
-            $"<strong><bdi>{WebUtility.HtmlEncode(newEmail)}</bdi></strong>");
+            $"<strong><bdi>{WrapForDisplay(newEmail)}</bdi></strong>");
         var textChanged = string.Format(CultureInfo.InvariantCulture, changed, newEmail);
         var html = RenderHtml(language, $$"""
             <p style="margin:0 0 16px;overflow-wrap:anywhere;word-wrap:break-word">{{htmlChanged}}</p>
@@ -102,11 +102,29 @@ internal sealed record AccountEmailContent(string Subject, string Html, string T
               </tr>
             </table>
             <p style="margin:24px 0 8px;color:#4F5F55">{{pasteLink}}</p>
-            <p style="margin:0 0 20px;padding:12px;border:1px solid #BFCBC2;background-color:#EBF0EB;color:#1A231E;font-size:13px;overflow-wrap:anywhere;word-wrap:break-word;word-break:break-all"><code>{{encodedUrl}}</code></p>
+            <p style="margin:0 0 20px;padding:12px;border:1px solid #BFCBC2;background-color:#EBF0EB;color:#1A231E;font-size:13px;overflow-wrap:anywhere;word-wrap:break-word;word-break:break-all"><code>{{WrapForDisplay(rawUrl)}}</code></p>
             <p style="margin:0;padding-top:16px;border-top:1px solid #BFCBC2;color:#4F5F55;font-size:14px">{{expires}} {{ifUnrequested}}</p>
             """);
         var text = $"{intro}\n\n{action}\n{rawUrl}\n\n{expires}\n{ifUnrequested}";
         return new AccountEmailContent(subject, html, text);
+    }
+
+    // Some mail readers strip CSS. Offer line breaks only in visible text,
+    // keeping the actual href and plain-text copy intact.
+    private static string WrapForDisplay(string text)
+    {
+        const int chunkSize = 16;
+        var starts = StringInfo.ParseCombiningCharacters(text);
+        if (starts.Length <= chunkSize) return WebUtility.HtmlEncode(text);
+
+        var html = new System.Text.StringBuilder();
+        for (var i = 0; i < starts.Length; i += chunkSize)
+        {
+            if (i > 0) html.Append("<wbr>");
+            var end = i + chunkSize < starts.Length ? starts[i + chunkSize] : text.Length;
+            html.Append(WebUtility.HtmlEncode(text[starts[i]..end]));
+        }
+        return html.ToString();
     }
 
     // Share the Takt masthead and card across account emails. Inline styles and

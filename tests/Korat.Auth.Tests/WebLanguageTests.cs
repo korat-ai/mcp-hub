@@ -195,7 +195,7 @@ public sealed class WebLanguageTests
         var alert = captured[2];
         Assert.Equal(alertSubject, Read(alert, "subject"));
         Assert.Equal(oldEmail, alert.GetProperty("to")[0].GetString());
-        Assert.Contains(WebUtility.HtmlEncode(newEmail), Read(alert, "html"));
+        Assert.Contains(WebUtility.HtmlEncode(newEmail), Read(alert, "html").Replace("<wbr>", ""));
         Assert.DoesNotContain(newEmail, Read(alert, "html"));
         Assert.Contains(newEmail, Read(alert, "text"));
         Assert.Contains(contactSupport, Read(alert, "html"));
@@ -227,6 +227,32 @@ public sealed class WebLanguageTests
         }
     }
 
+    [Fact]
+    public void LongMailValuesAllowWrappingWithoutChangingTheAddressOrFallbackLink()
+    {
+        var url = new Uri("https://example.test/confirm?ref=" + new string('x', 180) + "&lang=es");
+        foreach (var mail in new[] { AccountEmailContent.SignIn("es", url, TimeSpan.FromHours(1)),
+                                    AccountEmailContent.VerifyEmailChange("es", url, TimeSpan.FromHours(1)) })
+        {
+            var encoded = WebUtility.HtmlEncode(url.ToString());
+            Assert.Equal(encoded, OnlyEncodedLinkTarget(mail.Html));
+            var fallback = Assert.Single(Regex.Matches(mail.Html, "<code>(.*?)</code>")).Groups[1].Value;
+            Assert.Contains("<wbr>", fallback);
+            Assert.Equal(encoded, fallback.Replace("<wbr>", ""));
+            Assert.Contains(url.ToString(), mail.Text.Split('\n'));
+        }
+
+        // A combining mark and a supplementary character straddle possible break points.
+        var address = new string('a', 15) + "e\u0301" + new string('b', 15) + "🌱&one@example.test";
+        var notice = AccountEmailContent.EmailChanged("en", address);
+        var value = Assert.Single(Regex.Matches(notice.Html, "<bdi>(.*?)</bdi>")).Groups[1].Value;
+        Assert.Contains("<wbr>", value);
+        Assert.Contains("e\u0301", value);
+        Assert.Equal(WebUtility.HtmlEncode(address), value.Replace("<wbr>", ""));
+        Assert.Contains(address, notice.Text);
+        Assert.DoesNotContain("<wbr>", notice.Text);
+    }
+
     private static void AssertLinkMessage(JsonElement payload, string recipient, string subject, Uri url, string expiry)
     {
         Assert.Equal(recipient, payload.GetProperty("to")[0].GetString());
@@ -235,7 +261,7 @@ public sealed class WebLanguageTests
         var href = OnlyEncodedLinkTarget(html);
         Assert.Contains("&amp;", href);
         Assert.Equal(url.ToString(), WebUtility.HtmlDecode(href));
-        Assert.Contains($"<code>{href}</code>", html);
+        Assert.Contains($"<code>{href}</code>", html.Replace("<wbr>", ""));
         Assert.Contains(url.ToString(), Read(payload, "text").Split('\n'));
         Assert.Contains(expiry, html);
         Assert.Contains(expiry, Read(payload, "text"));
