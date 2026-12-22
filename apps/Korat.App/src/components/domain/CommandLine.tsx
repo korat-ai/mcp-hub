@@ -24,11 +24,11 @@ export function CommandLine({ command }: { command: string }) {
   }
 
   return (
-    <div className="flex items-center gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 font-mono text-xs">
+    <div className="flex items-center gap-2 rounded-md border border-border bg-muted/40 px-2 py-1 font-mono text-xs sm:px-3 sm:py-2">
       <span aria-hidden className="select-none text-muted-foreground">$</span>
-      <code className="min-w-0 flex-1 overflow-x-auto whitespace-pre">{command}</code>
-      <Button type="button" variant="ghost" size="icon-xs" aria-label={t.copyCommand} onClick={copy}>
-        <Copy aria-hidden="true" />
+      <code className="min-w-0 flex-1 whitespace-pre-wrap wrap-anywhere">{command}</code>
+      <Button type="button" variant="ghost" size="icon-xs" className="size-10 sm:size-6" aria-label={t.copyCommand} onClick={copy}>
+        <Copy aria-hidden="true" className="size-4 sm:size-3" />
       </Button>
     </div>
   );
