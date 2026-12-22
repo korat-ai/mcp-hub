@@ -72,6 +72,38 @@ and [reopen](../../tests/Korat.Auth.Tests/SpaceMcp/MemberCatalogTests.ToolReopen
 tests use synthetic in-memory sources. Check both the source's received
 requests and the responses released to the caller.
 
+### Reapproving a personal app
+
+Marina revokes an app's access to Runbooks and approves it again. Even
+with the same service definition, the new grant cannot authorize a call
+already waiting under the old one. In [#139](https://github.com/korat-ai/mcp-hub/issues/139),
+[admission](../../apps/Korat.Cloud/Gateways/Admission/SessionAdmission.cs)
+checks the grant selected during discovery and returns the admitted grant
+ID internally. The ID stays off the MCP wire.
+
+The [Space aggregator](../../apps/Korat.Cloud/Mcp/Space/SpaceMcpAggregatorGrain.cs)
+keeps that ID and the approved service definition digest with the tool
+catalog across idle disconnects. It checks the active approval for the
+session's Space, consumer and service before forwarding a call and releasing
+its result. Only confirmed non-delivery permits one retry under the same
+approval. A replacement requires fresh discovery. A late refresh or failed
+reopen for the old grant cannot replace or evict the new connection.
+
+The [sender](../../apps/Korat.Cloud/Gateways/SessionRoutingTable.cs)
+checks the decision before HTTP dispatch, backplane publication or a
+local write. A queued local write checks again after waiting. Other
+sessions can use the writer during that read. This check ends at handoff.
+It does not make two repository reads atomic with a write or recall
+work already handed to a remote machine.
+
+In an in-memory check, hold one call before forwarding and another reply
+after delivery. Replace the grant, then release both waits. Expect zero
+deliveries for the queued call and no old result for the app. Verify that
+a fresh call succeeds after rediscovery and a second service keeps working.
+Withholding a reply cannot undo work already sent. This check covers
+personal tool calls within one activation. It cannot establish per-tool
+approval or verify a live client, transport or remote publisher.
+
 ### Discovery in the local .NET client
 
 The [local client](../../apps/Korat.Cli/Mcp/Aggregation/BackendSession.cs)

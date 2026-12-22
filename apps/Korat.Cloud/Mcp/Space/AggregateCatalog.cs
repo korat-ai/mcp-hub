@@ -37,7 +37,9 @@ public sealed class AggregateCatalog
     // Kept separately because an MCP server may legitimately expose zero tools. Reconcile uses
     // this set to distinguish "never cataloged" from "cataloged but temporarily unavailable"
     // without reopening offline mobile nodes on every timer tick.
-    private readonly HashSet<string> _knownGrantedServerIds = new(StringComparer.Ordinal);
+    // Keep a personal catalog paired with the grant that produced it, even after an
+    // idle disconnect. Employee catalogs use the activation's existing member pin.
+    private readonly Dictionary<string, PersonalApproval?> _approvals = new(StringComparer.Ordinal);
 
     // Rebuilt on every mutation (and once at construction, mirroring the CLI's shape even though
     // there are no always-present synthetic tools here — an empty tools/list is a valid result).
@@ -52,11 +54,15 @@ public sealed class AggregateCatalog
     /// Register or replace the granted tools for one backend server.
     /// Each tool becomes a namespaced MCP tool prefixed with [displayName] in its description.
     /// </summary>
-    public void SetGranted(string serverId, string slug, string displayName, IReadOnlyList<ToolInfo> tools)
+    public void SetGranted(string serverId, string slug, string displayName, IReadOnlyList<ToolInfo> tools) =>
+        SetGranted(serverId, slug, displayName, tools, null);
+
+    internal void SetGranted(string serverId, string slug, string displayName, IReadOnlyList<ToolInfo> tools,
+        PersonalApproval? approval)
     {
         lock (_lock)
         {
-            _knownGrantedServerIds.Add(serverId);
+            _approvals[serverId] = approval;
 
             // Remove stale entries for this server.
             var stale = _granted
@@ -89,7 +95,7 @@ public sealed class AggregateCatalog
                 .Select(kv => kv.Key)
                 .ToList();
             foreach (var key in stale) _granted.Remove(key);
-            var knownServerRemoved = _knownGrantedServerIds.Remove(serverId);
+            var knownServerRemoved = _approvals.Remove(serverId);
             var changed = stale.Count > 0 || knownServerRemoved;
             if (changed) Rebuild();
             return changed;
@@ -99,7 +105,12 @@ public sealed class AggregateCatalog
     /// <summary>Whether this server has a cached granted catalog, including an empty tool list.</summary>
     public bool HasGrantedServer(string serverId)
     {
-        lock (_lock) return _knownGrantedServerIds.Contains(serverId);
+        lock (_lock) return _approvals.ContainsKey(serverId);
+    }
+
+    internal PersonalApproval? ApprovalFor(string serverId)
+    {
+        lock (_lock) return _approvals.GetValueOrDefault(serverId);
     }
 
     /// <summary>
@@ -111,13 +122,13 @@ public sealed class AggregateCatalog
     {
         lock (_lock)
         {
-            var staleServerIds = _knownGrantedServerIds
+            var staleServerIds = _approvals.Keys
                 .Where(id => !grantedServerIds.Contains(id))
                 .ToList();
             if (staleServerIds.Count == 0) return false;
 
             foreach (var serverId in staleServerIds)
-                _knownGrantedServerIds.Remove(serverId);
+                _approvals.Remove(serverId);
 
             var staleTools = _granted
                 .Where(kv => kv.Value.Route.ServerId is { } id && !grantedServerIds.Contains(id))

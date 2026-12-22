@@ -66,9 +66,14 @@ public sealed partial class MemberCatalogTests
         const string slug = "runbooks";
         var serverId = server.Id.Value;
         Slugs(grain)[serverId] = slug;
+        var approval = caller.Member is null
+            ? PersonalApproval.Resolve(server, caller.SpaceId, caller.ConsumerIdentity, server.Id,
+                await repository!.GetActiveGrantAsync(caller.SpaceId, caller.ConsumerIdentity, server.Id))
+            : null;
+        if (caller.Member is null) Assert.NotNull(approval);
         var backend = new SpaceBackendSession(null!, SessionAdmission.AggregatorSentinelNodeId,
             serverId, slug, backendSessionId, caller.Member is null ? null :
-            (method, args, ct) => AuthorizeSend(grain, serverId, method, args, ct));
+            (method, args, ct) => AuthorizeSend(grain, serverId, method, args, ct)) { Approval = approval };
         Backends(grain)[backend.SessionId] = backend;
         BySlug(grain)[slug] = backend;
         Forward(backend) = async (_, frame, ct) =>

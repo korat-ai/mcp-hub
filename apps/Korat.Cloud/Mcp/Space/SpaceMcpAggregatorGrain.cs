@@ -112,7 +112,8 @@ public sealed partial class SpaceMcpAggregatorGrain(
     private readonly Dictionary<string, SpaceBackendSession> _backendsBySlug = new();
     // This grain is [Reentrant]: concurrent calls for one offline tool must share one admission /
     // APNs wake / handshake operation instead of opening duplicate relay sessions and pushes.
-    private readonly Dictionary<string, Task<SpaceMcpToolCallReason>> _backendOpenTasks = new(StringComparer.Ordinal);
+    // An admission still waiting on approval A cannot open a backend for approval B.
+    private readonly Dictionary<(string ServerId, PersonalApproval? Approval), Task<SpaceMcpToolCallReason>> _backendOpenTasks = new();
     private readonly HashSet<string> _takenSlugs = new();
     // A cached catalog keeps its namespace while the publisher is temporarily offline. Without
     // this reservation, two same-name servers reconnecting in the opposite order can silently
@@ -384,7 +385,7 @@ public sealed partial class SpaceMcpAggregatorGrain(
     }
 
     /// <summary>
-    /// Opens at most one relay session per server. The activation is reentrant, so multiple tool
+    /// Opens at most one relay session per server and approval. The activation is reentrant, so multiple tool
     /// calls can arrive while admission is awaiting a mobile wake; every caller joins the same
     /// task and observes its outcome and any resulting live backend.
     /// </summary>
@@ -393,12 +394,13 @@ public sealed partial class SpaceMcpAggregatorGrain(
         SpaceMcpSessionContext ctx,
         CancellationToken ct)
     {
-        if (_tornDown || ctx.Member != Member
+        if (_tornDown || ctx.Member != Member || Member is null && server.Approval is null
             || Member is not null && await ResolveMemberTargetAsync(server.Id.Value, ct) is null)
             return (null, SpaceMcpToolCallReason.GrantUnavailable);
         var live = FindLiveBackend(server.Id.Value);
         if (live is not null)
-            return (live, SpaceMcpToolCallReason.Completed);
+            return live.Approval == server.Approval
+                ? (live, SpaceMcpToolCallReason.Completed) : (null, SpaceMcpToolCallReason.GrantUnavailable);
 
         // Release any dead entry's slug/session before a new open computes its namespace.
         var dead = _backendsBySlug.Values
@@ -406,10 +408,11 @@ public sealed partial class SpaceMcpAggregatorGrain(
         if (dead is not null)
             EvictDeadBackendLocal(dead);
 
-        if (!_backendOpenTasks.TryGetValue(server.Id.Value, out var openTask))
+        var key = (server.Id.Value, server.Approval);
+        if (!_backendOpenTasks.TryGetValue(key, out var openTask))
         {
             openTask = OpenBackendAsync(server, ctx, ct);
-            _backendOpenTasks[server.Id.Value] = openTask;
+            _backendOpenTasks[key] = openTask;
         }
 
         SpaceMcpToolCallReason reason;
@@ -419,14 +422,16 @@ public sealed partial class SpaceMcpAggregatorGrain(
         }
         finally
         {
-            if (_backendOpenTasks.TryGetValue(server.Id.Value, out var current)
+            if (_backendOpenTasks.TryGetValue(key, out var current)
                 && ReferenceEquals(current, openTask))
             {
-                _backendOpenTasks.Remove(server.Id.Value);
+                _backendOpenTasks.Remove(key);
             }
         }
 
         var backend = FindLiveBackend(server.Id.Value);
+        if (backend is not null && backend.Approval != server.Approval)
+            return (null, SpaceMcpToolCallReason.GrantUnavailable);
         if (backend is null && reason == SpaceMcpToolCallReason.Completed)
             reason = SpaceMcpToolCallReason.BackendUnavailable;
         return (backend, reason);
@@ -453,7 +458,7 @@ public sealed partial class SpaceMcpAggregatorGrain(
 
     private void ReleaseReservedSlugIfUncataloged(string serverId)
     {
-        if (!_catalog.HasGrantedServer(serverId))
+        if (!_catalog.HasGrantedServer(serverId) && !_backendsBySessionId.Values.Any(b => b.ServerId == serverId))
             ReleaseReservedSlug(serverId);
     }
 
@@ -482,6 +487,7 @@ public sealed partial class SpaceMcpAggregatorGrain(
     private async Task<SpaceMcpToolCallReason> OpenBackendAsync(
         BackendServer server, SpaceMcpSessionContext ctx, CancellationToken ct)
     {
+        var reopening = server.Approval is not null && _catalog.ApprovalFor(server.Id.Value) == server.Approval;
         if (ctx.Member is { } pin && !HasActiveMemberDelivery(pin))
         {
             InvalidateMemberLocal();
@@ -500,6 +506,7 @@ public sealed partial class SpaceMcpAggregatorGrain(
         {
             Member = ctx.Member,
             MemberHandle = ctx.Member is null ? null : this.GetPrimaryKeyString(),
+            ExpectedGrantId = server.Approval?.Id,
         };
 
         AdmissionResult result;
@@ -541,6 +548,9 @@ public sealed partial class SpaceMcpAggregatorGrain(
         var cataloged = false;
         try
         {
+            if (ctx.Member is null && (server.Approval is null || opened.AdmittedGrantId != server.Approval.Id
+                || reopening && _catalog.ApprovalFor(server.Id.Value) != server.Approval))
+                return SpaceMcpToolCallReason.GrantUnavailable;
             if (_tornDown || ctx.Member != Member
                 || Member is not null && await ResolveMemberTargetAsync(server.Id.Value, ct) is null
                 || ct.IsCancellationRequested)
@@ -549,7 +559,11 @@ public sealed partial class SpaceMcpAggregatorGrain(
             var slug = ReserveSlug(server);
             backend = new SpaceBackendSession(
                 routingTable, SessionAdmission.AggregatorSentinelNodeId, server.Id.Value, slug, sessionId,
-                Member is null ? null : (method, parameters, token) => AuthorizeMemberSendAsync(server.Id.Value, method, parameters, token));
+                Member is null ? null : (method, parameters, token) => AuthorizeMemberSendAsync(server.Id.Value, method, parameters, token))
+            {
+                Approval = server.Approval,
+                AuthorizePersonal = Member is null ? token => AuthorizePersonalFrameAsync(backend!, token) : null,
+            };
             backend.Notification += (method, parameters) => OnBackendNotification(backend, method, parameters);
             if (!TryBindBackend(delivery, backend)) return SpaceMcpToolCallReason.BackendUnavailable;
 
@@ -561,10 +575,11 @@ public sealed partial class SpaceMcpAggregatorGrain(
 
             // A close, replacement or teardown can interleave with the handshake or final grant check.
             if (!IsCurrentBackend(backend)) return SpaceMcpToolCallReason.BackendUnavailable;
-            var granted = await IsServerGrantedAsync(backend.ServerId, ct);
+            var granted = await IsServerGrantedAsync(backend.ServerId, backend.Approval, ct);
             if (!IsCurrentBackend(backend) || !delivery.IsActive || ct.IsCancellationRequested)
                 return SpaceMcpToolCallReason.BackendUnavailable;
-            if (!granted) return SpaceMcpToolCallReason.GrantUnavailable;
+            if (!granted || reopening && _catalog.ApprovalFor(backend.ServerId) != backend.Approval)
+                return SpaceMcpToolCallReason.GrantUnavailable;
 
             if (Member is null) _content.SetServer(server.Id.Value, slug, backend.Resources, backend.ResourceTemplates, backend.Prompts);
             if (!PublishTools(read, backend, server.DisplayName, listing))
@@ -573,6 +588,10 @@ public sealed partial class SpaceMcpAggregatorGrain(
             StartRestoreSubscriptions(backend);
             cataloged = true;
             return SpaceMcpToolCallReason.Completed;
+        }
+        catch (BackendApprovalUnavailableException)
+        {
+            return SpaceMcpToolCallReason.GrantUnavailable;
         }
         catch (Exception ex)
         {
@@ -697,6 +716,18 @@ public sealed partial class SpaceMcpAggregatorGrain(
 
         var grantedServers = servers.Where(s => s.Granted).ToList();
         var grantedServerIds = grantedServers.Select(s => s.Id.Value).ToHashSet();
+
+        // A replacement can keep the same server ID, display name and definition.
+        // Discard the old connection and its cached tools before deciding what to open.
+        if (Member is null)
+        {
+            foreach (var server in grantedServers)
+            {
+                var id = server.Id.Value;
+                if (_catalog.ApprovalFor(id) is { } previous && previous != server.Approval)
+                    changed |= WithdrawPersonalCatalog(id, previous, keepSlug: true);
+            }
+        }
 
         // Snapshot BEFORE any await below — this grain is [Reentrant]; OnDeliveryAsync (a
         // concurrent sync revoke-close) or another interleaved call could mutate
@@ -972,12 +1003,13 @@ public sealed partial class SpaceMcpAggregatorGrain(
     private async Task<(string Response, SpaceMcpToolCallReason Reason)> HandleToolRouteAsync(
         JsonRpcMessage msg, ToolRoute route, object? memberVersion)
     {
-        if (route.ServerId is null || route.OriginalName is null)
+        if (route.ServerId is null || route.OriginalName is null || route.Slug is null)
             return (JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable."), SpaceMcpToolCallReason.BackendUnavailable);
 
         // Validate this route's current grant even while its backend is live. If the relay is
         // down, enter shared admission (including APNs wake) without scanning unrelated servers.
-        var (backend, openFailure) = await OpenBackendForToolCallAsync(route.ServerId);
+        var approval = _catalog.ApprovalFor(route.ServerId);
+        var (backend, openFailure) = await OpenBackendForToolCallAsync(route.ServerId, approval);
         if (backend is null)
             return (JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable."), openFailure);
 
@@ -991,7 +1023,11 @@ public sealed partial class SpaceMcpAggregatorGrain(
         // Check the same version at the last synchronous point before each attempt.
         Task<JsonRpcMessage> SendAsync(SpaceBackendSession session, JsonObject parameters) =>
             session.SendRequestAsync("tools/call", parameters, CancellationToken.None, SpaceBackendSession.ToolCallTimeout,
-                memberVersion is null ? null : () => IsCurrentBackend(session) && memberVersion == MemberToolVersion(route));
+                () => IsCurrentBackend(session) && (memberVersion is not null
+                    ? memberVersion == MemberToolVersion(route)
+                    : approval is not null && session.Approval == approval && _catalog.ApprovalFor(session.ServerId) == approval
+                        && _catalog.TryResolve(ToolNamespacer.Namespaced(route.Slug, route.OriginalName), out var current)
+                        && current == route));
 
         JsonRpcMessage backendResp;
         try
@@ -1007,7 +1043,7 @@ public sealed partial class SpaceMcpAggregatorGrain(
                 route.ServerId);
             EvictDeadBackendLocal(backend);
 
-            (backend, openFailure) = await OpenBackendForToolCallAsync(route.ServerId);
+            (backend, openFailure) = await OpenBackendForToolCallAsync(route.ServerId, approval);
             if (backend is null)
                 return (JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable."), openFailure);
 
@@ -1019,11 +1055,19 @@ public sealed partial class SpaceMcpAggregatorGrain(
                 var retryParams = (JsonObject)@params.DeepClone();
                 backendResp = await SendAsync(backend, retryParams);
             }
+            catch (BackendApprovalUnavailableException)
+            {
+                return (JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable."), SpaceMcpToolCallReason.GrantUnavailable);
+            }
             catch (Exception)
             {
                 logger.LogWarning("Space-MCP: tools/call failed after reopening serverId={ServerId}", route.ServerId);
                 return (JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable."), SpaceMcpToolCallReason.BackendUnavailable);
             }
+        }
+        catch (BackendApprovalUnavailableException)
+        {
+            return (JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable."), SpaceMcpToolCallReason.GrantUnavailable);
         }
         catch (Exception)
         {
@@ -1033,8 +1077,8 @@ public sealed partial class SpaceMcpAggregatorGrain(
 
         if (_tornDown || !backend.IsAlive)
             return (JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable."), SpaceMcpToolCallReason.BackendUnavailable);
-        if (!await IsServerGrantedAsync(route.ServerId, CancellationToken.None) || _tornDown || !backend.IsAlive
-            || Member is not null && !IsCurrentBackend(backend))
+        if (!await IsServerGrantedAsync(route.ServerId, approval, CancellationToken.None) || !IsCurrentBackend(backend)
+            || approval != _catalog.ApprovalFor(route.ServerId))
             return (JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable."), SpaceMcpToolCallReason.GrantUnavailable);
         if (memberVersion is not null && memberVersion != MemberToolVersion(route))
             return (JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable."), SpaceMcpToolCallReason.BackendUnavailable);
@@ -1094,7 +1138,7 @@ public sealed partial class SpaceMcpAggregatorGrain(
     /// server-assertion, and node-status checks after any wake wait.
     /// </summary>
     private async Task<(SpaceBackendSession? Backend, SpaceMcpToolCallReason Failure)> OpenBackendForToolCallAsync(
-        string serverId)
+        string serverId, PersonalApproval? approval)
     {
         if (_tornDown)
             return (null, SpaceMcpToolCallReason.NotInitialized);
@@ -1102,11 +1146,16 @@ public sealed partial class SpaceMcpAggregatorGrain(
         try
         {
             using var cts = new CancellationTokenSource(PerBackendTimeout);
-            var server = await GetGrantedServerAsync(serverId, cts.Token);
+            var server = await GetGrantedServerAsync(serverId, approval, cts.Token);
 
             if (_tornDown)
                 return (null, SpaceMcpToolCallReason.NotInitialized);
 
+            if (Member is null && (server is null || _catalog.ApprovalFor(serverId) != approval))
+            {
+                if (WithdrawPersonalCatalog(serverId, approval)) BumpListChanged();
+                return (null, SpaceMcpToolCallReason.GrantUnavailable);
+            }
             if (server is null)
             {
                 // The cached route is no longer authorized/published. Remove it immediately
@@ -1125,10 +1174,11 @@ public sealed partial class SpaceMcpAggregatorGrain(
 
             var existing = FindLiveBackend(serverId);
             if (existing is not null)
-                return (existing, default);
+                return existing.Approval == approval ? (existing, default) : (null, SpaceMcpToolCallReason.GrantUnavailable);
 
             var ctx = new SpaceMcpSessionContext(_consumerIdentity, _spaceId, _owner) { Member = Member };
-            var descriptor = new BackendServer(server.Id, server.DisplayName, server.IsAsserted, Granted: true);
+            var descriptor = new BackendServer(server.Id, server.DisplayName, server.IsAsserted, Granted: true)
+                { Approval = approval };
             var (backend, reason) = await EnsureBackendOpenAsync(descriptor, ctx, cts.Token);
             if (backend is not null
                 && !string.Equals(_catalog.ToolsListJson(), _announcedToolsListJson, StringComparison.Ordinal))
@@ -1454,7 +1504,8 @@ public sealed partial class SpaceMcpAggregatorGrain(
             // Keep them cached so a later tools/call can wake/reopen the publisher. Revocation
             // and explicit disable are authorization/catalog changes, so those still evict and
             // synchronously wake list_changed listeners.
-            if (ShouldInvalidateCatalog(closeReason))
+            if (ShouldInvalidateCatalog(closeReason)
+                && (Member is not null || _catalog.ApprovalFor(backend.ServerId) == backend.Approval))
             {
                 ReleaseReservedSlug(backend.ServerId);
                 RemoveContent(backend.ServerId);

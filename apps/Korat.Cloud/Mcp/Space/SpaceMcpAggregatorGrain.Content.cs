@@ -41,29 +41,58 @@ public sealed partial class SpaceMcpAggregatorGrain
     private static bool StringArguments(JsonNode? value) => value is null
         || value is JsonObject obj && obj.All(p => StringValue(p.Value) is not null);
 
-    private async Task<bool> IsServerGrantedAsync(string serverId, CancellationToken ct) =>
-        await GetGrantedServerAsync(serverId, ct) is not null;
+    private async Task<bool> IsServerGrantedAsync(string serverId, PersonalApproval? expected, CancellationToken ct) =>
+        await GetGrantedServerAsync(serverId, expected, ct) is not null;
 
-    private async Task<McpServer?> GetGrantedServerAsync(string serverId, CancellationToken ct)
+    private async Task<McpServer?> GetGrantedServerAsync(string serverId, PersonalApproval? expected, CancellationToken ct)
     {
         if (Member is not null) return (await ResolveMemberTargetAsync(serverId, ct))?.Server;
+        if (expected is null || _tornDown) return null;
         var id = new McpServerId(serverId);
         var server = await repository.GetMcpServerAsync(id, ct);
         if (_tornDown || server is null || server.SpaceId != _spaceId
             || server.Status != McpServerStatus.Published) return null;
         var grant = await repository.GetActiveGrantAsync(_spaceId, _consumerIdentity, id, ct);
-        return !_tornDown && grant is not null
-            && string.Equals(grant.ApprovedDefinitionDigest, McpServerDefinition.Digest(server), StringComparison.Ordinal)
-                ? server : null;
+        return !_tornDown && expected == PersonalApproval.Resolve(server, _spaceId, _consumerIdentity, id, grant)
+            ? server : null;
+    }
+
+    // Waits for a publisher writer can outlive the grant check that selected this backend.
+    // This callback runs on the sending activation and never changes a shared writer.
+    private async Task<bool> AuthorizePersonalFrameAsync(SpaceBackendSession backend, CancellationToken ct)
+    {
+        if (!IsCurrentBackend(backend) || Member is not null || backend.Approval is null) return false;
+        return await IsServerGrantedAsync(backend.ServerId, backend.Approval, ct) && IsCurrentBackend(backend);
+    }
+
+    private bool WithdrawPersonalCatalog(string serverId, PersonalApproval? expected, bool keepSlug = false)
+    {
+        // A stale grant read for an earlier call must never remove a replacement.
+        if (Member is not null || _catalog.ApprovalFor(serverId) != expected) return false;
+        // A lazy reopen receives handshake replies before it joins the live slug map.
+        // Unbind it as well. The open's finally block owns its unfinished session.
+        foreach (var backend in _backendsBySessionId.Values
+                     .Where(b => b.ServerId == serverId && b.Approval == expected).ToArray())
+        {
+            var published = _backendsBySlug.GetValueOrDefault(backend.Slug) == backend;
+            RemoveBackendLocal(backend);
+            backend.OnClosed("approval ended");
+            if (published) _ = TerminateBackendBestEffortAsync(backend, SessionCloseReason.Revoked);
+        }
+        if (!keepSlug) ReleaseReservedSlug(serverId);
+        RemoveContent(serverId);
+        return _catalog.RemoveGranted(serverId);
     }
 
     private async Task PruneUnauthorizedContentAsync()
     {
         foreach (var serverId in _reservedSlugsByServerId.Keys.ToArray())
         {
-            if (await IsServerGrantedAsync(serverId, CancellationToken.None)) continue;
-            RemoveContent(serverId);
-            if (_catalog.RemoveGranted(serverId)) BumpListChanged();
+            // An opening backend has a slug before it has an approved catalog.
+            if (!_catalog.HasGrantedServer(serverId)) continue;
+            var approval = _catalog.ApprovalFor(serverId);
+            if (await IsServerGrantedAsync(serverId, approval, CancellationToken.None)) continue;
+            if (WithdrawPersonalCatalog(serverId, approval)) BumpListChanged();
         }
         AnnounceContentChanges();
     }
@@ -138,7 +167,7 @@ public sealed partial class SpaceMcpAggregatorGrain
             capability = "completions";
         }
 
-        var (backend, _) = await OpenBackendForToolCallAsync(route.ServerId);
+        var (backend, _) = await OpenBackendForToolCallAsync(route.ServerId, _catalog.ApprovalFor(route.ServerId));
         if (backend is null) return JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable.");
         if (!backend.Supports(capability))
             return capability == "completions" ? EmptyCompletion(msg.Id)
@@ -159,7 +188,7 @@ public sealed partial class SpaceMcpAggregatorGrain
                     ? SpaceBackendSession.HandshakeTimeout : SpaceBackendSession.ToolCallTimeout);
             // A grant can be revoked while the server is preparing its response. The data must
             // not leave this session after a revoke even if the backend answered successfully.
-            if (!backend.IsAlive || !await IsServerGrantedAsync(backend.ServerId, CancellationToken.None))
+            if (!await AuthorizePersonalFrameAsync(backend, CancellationToken.None))
                 return JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable.");
             var envelope = JsonNode.Parse(response.Raw())!;
             if (envelope["error"] is JsonObject error)
@@ -188,10 +217,13 @@ public sealed partial class SpaceMcpAggregatorGrain
         if (uri == KoratGuide.ResourceUri) return JsonRpcMessage.Result(msg.Id, "{}"); // Immutable.
         if (!_content.TryResolveResource(uri, out var route) || route is null)
             return JsonRpcMessage.Error(msg.Id, -32002, "Resource not found.");
+        var approval = _catalog.ApprovalFor(route.ServerId);
         if (!await _subscriptionGate.WaitAsync(SpaceBackendSession.HandshakeTimeout))
             return JsonRpcMessage.Error(msg.Id, -32000, "A subscription change is still in progress.");
         try
         {
+            if (approval is null || approval != _catalog.ApprovalFor(route.ServerId))
+                return JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable.");
             var key = new Subscription(route.ServerId, route.OriginalValue);
             var subscribe = msg.Method == "resources/subscribe";
             if (!subscribe)
@@ -203,7 +235,7 @@ public sealed partial class SpaceMcpAggregatorGrain
                 if (!existed || FindLiveBackend(route.ServerId) is null)
                     return JsonRpcMessage.Result(msg.Id, "{}");
             }
-            var (backend, _) = await OpenBackendForToolCallAsync(route.ServerId);
+            var (backend, _) = await OpenBackendForToolCallAsync(route.ServerId, approval);
             if (backend is null) return JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable.");
             if (!backend.SupportsSubscriptions)
                 return JsonRpcMessage.Error(msg.Id, -32601, "The source server does not support subscriptions.");
@@ -218,7 +250,7 @@ public sealed partial class SpaceMcpAggregatorGrain
             try
             {
                 var response = await ForwardContentRequestAsync(msg, backend, forwarded);
-                if (subscribe && JsonNode.Parse(response)?["error"] is null)
+                if (subscribe && IsCurrentBackend(backend) && JsonNode.Parse(response)?["error"] is null)
                 {
                     _subscriptions[key] = backend.SessionId;
                     if (pending.Updated) PublishResourceUpdated(key);
@@ -272,7 +304,7 @@ public sealed partial class SpaceMcpAggregatorGrain
             var ct = timeout.Token;
             if (!IsCurrentBackend(backend)
                 || !_subscriptions.TryGetValue(pair.Key, out var previousSession) || previousSession != pair.Value
-                || !await IsServerGrantedAsync(backend.ServerId, ct)) return;
+                || !await AuthorizePersonalFrameAsync(backend, ct)) return;
             if (!backend.SupportsSubscriptions)
             {
                 _subscriptions.Remove(pair.Key);
@@ -281,7 +313,7 @@ public sealed partial class SpaceMcpAggregatorGrain
             }
             var reply = await backend.SendRequestAsync("resources/subscribe", new JsonObject { ["uri"] = pair.Key.Uri },
                 ct, SpaceBackendSession.HandshakeTimeout);
-            if (!IsCurrentBackend(backend) || !await IsServerGrantedAsync(backend.ServerId, ct)) return;
+            if (!await AuthorizePersonalFrameAsync(backend, ct)) return;
             var envelope = JsonNode.Parse(reply.Raw());
             if (envelope?["error"] is JsonObject)
             {
@@ -361,7 +393,7 @@ public sealed partial class SpaceMcpAggregatorGrain
             if (_refreshingCatalogs.Contains(sessionId)) continue;
             // An opening member backend is already reading its first list. Do not let an
             // interleaved request install a second snapshot before the open commits.
-            if (Member is not null && _backendsBySessionId.TryGetValue(sessionId, out var opening)
+            if (_backendsBySessionId.TryGetValue(sessionId, out var opening)
                 && !ReferenceEquals(FindLiveBackend(opening.ServerId), opening)) continue;
             _dirtyCatalogs.Remove(sessionId);
             if (!_backendsBySessionId.TryGetValue(sessionId, out var backend) || !backend.IsAlive) continue;
@@ -382,7 +414,7 @@ public sealed partial class SpaceMcpAggregatorGrain
             var read = BeginMemberToolRead();
             var listing = await backend.ReadToolListingAsync(read is not null, timeout.Token);
             if (Member is null) await backend.ListContentAsync(timeout.Token);
-            var server = await GetGrantedServerAsync(backend.ServerId, timeout.Token);
+            var server = await GetGrantedServerAsync(backend.ServerId, backend.Approval, timeout.Token);
             // Permission or backend session may have changed while any await was pending.
             if (server is null || !IsCurrentBackend(backend)) return;
             timeout.Token.ThrowIfCancellationRequested();
@@ -442,7 +474,7 @@ public sealed partial class SpaceMcpAggregatorGrain
         var pending = _notifications.Values.Where(n => n.Cursor > Math.Max(knownCursor, _deliveredNotificationCursor)).ToArray();
         var allowed = new HashSet<string>(StringComparer.Ordinal);
         foreach (var id in pending.Where(n => n.Subscription is not null).Select(n => n.Subscription!.ServerId).Distinct())
-            if (await IsServerGrantedAsync(id, cancellationToken)) allowed.Add(id);
+            if (await IsServerGrantedAsync(id, _catalog.ApprovalFor(id), cancellationToken)) allowed.Add(id);
         cancellationToken.ThrowIfCancellationRequested();
         if (_tornDown) return new(_notificationCursor, []);
         // Snapshot cursor with this batch, not after awaits (which can admit newer events).

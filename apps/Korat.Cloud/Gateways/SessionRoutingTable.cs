@@ -24,6 +24,7 @@ internal enum FrameForwardOutcome
     PeerUnavailable,
     Rejected,
     DeliveryUnknown,
+    GrantUnavailable,
 }
 
 /// <summary>
@@ -872,7 +873,7 @@ public sealed partial class SessionRoutingTable : IAsyncDisposable
             message.MemberDispatchDecision is not null || message.MemberLeaseDecision is not null) return false;
         var local = await WriteLocalAsync(nodeId, message, cancellationToken);
         if (local.HasValue)
-            return local.Value;
+            return local.Value == FrameForwardOutcome.Delivered;
         return await _backplane.PublishToNodeAsync(nodeId, message, cancellationToken);
     }
 
@@ -942,12 +943,13 @@ public sealed partial class SessionRoutingTable : IAsyncDisposable
         NodeId senderNode,
         RelayFrame frame,
         CancellationToken cancellationToken,
-        bool memberAuthorized = false) =>
-        ForwardFrameCoreAsync(senderNode, frame, cancellationToken, memberAuthorized, null, "");
+        bool memberAuthorized = false,
+        Func<CancellationToken, Task<bool>>? authorizePersonal = null) =>
+        ForwardFrameCoreAsync(senderNode, frame, cancellationToken, memberAuthorized, null, "", authorizePersonal);
 
     private async Task<FrameForwardOutcome> ForwardFrameCoreAsync(NodeId senderNode, RelayFrame frame,
         CancellationToken cancellationToken, bool memberAuthorized, MemberPublisherStream? outputSource,
-        string leaseId)
+        string leaseId, Func<CancellationToken, Task<bool>>? authorizePersonal = null)
     {
         var sessionId = new SessionId(frame.SessionId);
         var route = await GetRouteAsync(sessionId, cancellationToken);
@@ -1107,6 +1109,12 @@ public sealed partial class SessionRoutingTable : IAsyncDisposable
         {
             frame.McpServerId = r.McpServerId.Value;
 
+            // Check the sending app after route resolution and before handing anything to
+            // HTTP, a local publisher or the backplane. Never send this callback over the wire.
+            if (authorizePersonal is not null && (memberAuthorized ||
+                !await CheckPersonalHandoffAsync(authorizePersonal, cancellationToken)))
+                return FrameForwardOutcome.GrantUnavailable;
+
             // Increment 1 (Crux Finding 13/15): dispatch ONE-WAY to HttpMcpProxyGrain and return
             // as soon as it ACCEPTS the frame — this leg's bytes were already limit-checked/
             // accounted above like any other frame; only the delivery TARGET differs. The grain
@@ -1147,9 +1155,9 @@ public sealed partial class SessionRoutingTable : IAsyncDisposable
                     }
                 }
                 : new GatewayToNodeMessage { Frame = frame };
-            var local = await WriteLocalAsync(r.Publisher, message, cancellationToken);
+            var local = await WriteLocalAsync(r.Publisher, message, cancellationToken, authorizePersonal);
             if (local.HasValue)
-                return local.Value ? FrameForwardOutcome.Delivered : FrameForwardOutcome.DeliveryUnknown;
+                return local.Value;
             if (r.IsMemberPublisher && _backplane is not IMemberBackplane) return FrameForwardOutcome.Rejected;
             var published = await _backplane.PublishToNodeAsync(r.Publisher, message, cancellationToken);
             return ClassifyBackplaneResult(published);
@@ -1350,31 +1358,37 @@ public sealed partial class SessionRoutingTable : IAsyncDisposable
 
     /// <summary>
     /// Write a message to a PUBLISHER node's LOCAL stream with per-writer serialization.
-    /// Returns null when the node has no local stream on this machine (caller should try the
-    /// backplane), true on success, false when the local write failed (peer half-closed) — in
-    /// which case the dead writer is evicted (its subscription is torn down later by
-    /// UnregisterStreamAsync on stream teardown).
+    /// Only a missing local stream allows backplane fallback. A failed approval must
+    /// not evict a healthy publisher writer used by other apps.
     /// </summary>
-    private async Task<bool?> WriteLocalAsync(NodeId nodeId, GatewayToNodeMessage message, CancellationToken cancellationToken)
+    private async Task<FrameForwardOutcome?> WriteLocalAsync(NodeId nodeId, GatewayToNodeMessage message,
+        CancellationToken cancellationToken, Func<CancellationToken, Task<bool>>? authorizePersonal = null)
     {
         if (!_streamsByNode.TryGetValue(nodeId, out var entry))
             return null;
         if (message.MemberForward is { } work)
-            return entry.Member is not null && await entry.Member.DispatchAsync(work, cancellationToken);
+            return entry.Member is not null && await entry.Member.DispatchAsync(work, cancellationToken)
+                ? FrameForwardOutcome.Delivered : FrameForwardOutcome.DeliveryUnknown;
         if (message.MemberDispatchOffer is not null || message.MemberDispatchDecision is not null ||
             message.MemberLeaseDecision is not null)
-            return false;
+            return FrameForwardOutcome.Rejected;
         if (message.CloseSession is { } close) entry.Member?.Cancel(close.SessionId);
 
-        await entry.Lock.WaitAsync(cancellationToken);
+        if (authorizePersonal is null)
+            await entry.Lock.WaitAsync(cancellationToken);
+        else if (await PersonalWriterFailureAsync(entry.Lock, authorizePersonal, cancellationToken) is { } failure)
+            return failure;
         try
         {
+            if (authorizePersonal is not null &&
+                (!_streamsByNode.TryGetValue(nodeId, out var current) || !ReferenceEquals(current, entry)))
+                return FrameForwardOutcome.Rejected;
             await entry.Writer.WriteAsync(message, cancellationToken);
-            return true;
+            return FrameForwardOutcome.Delivered;
         }
         catch (OperationCanceledException)
         {
-            return false;
+            return FrameForwardOutcome.DeliveryUnknown;
         }
         catch (Exception ex)
         {
@@ -1384,11 +1398,47 @@ public sealed partial class SessionRoutingTable : IAsyncDisposable
             if (_streamsByNode.TryRemove(new KeyValuePair<NodeId, StreamEntry>(nodeId, entry)))
                 entry.Member?.Cancel();
             _logger.LogDebug("Local write failed node={NodeId} errorType={ErrorType}", nodeId.Value, ex.GetType().Name);
-            return false;
+            return FrameForwardOutcome.DeliveryUnknown;
         }
         finally
         {
             entry.Lock.Release();
+        }
+    }
+
+    // If we can write immediately, the caller just checked this approval. After a
+    // wait, yield the publisher to other sessions during the database read. Only
+    // write if the lock is still available as soon as the check returns.
+    // A null result transfers the acquired writer lock to the caller.
+    private async Task<FrameForwardOutcome?> PersonalWriterFailureAsync(SemaphoreSlim writer,
+        Func<CancellationToken, Task<bool>> authorize, CancellationToken ct)
+    {
+        if (writer.Wait(0, ct)) return null;
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        budget.CancelAfter(TimeSpan.FromSeconds(8));
+        try
+        {
+            do
+            {
+                await writer.WaitAsync(budget.Token);
+                writer.Release();
+                if (!await CheckPersonalHandoffAsync(authorize, budget.Token))
+                    return budget.IsCancellationRequested ? FrameForwardOutcome.Rejected : FrameForwardOutcome.GrantUnavailable;
+            } while (!writer.Wait(0, budget.Token));
+            return null;
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return FrameForwardOutcome.Rejected; }
+    }
+
+    private async Task<bool> CheckPersonalHandoffAsync(Func<CancellationToken, Task<bool>> authorize, CancellationToken ct)
+    {
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        budget.CancelAfter(TimeSpan.FromSeconds(8));
+        try { return await authorize(budget.Token).WaitAsync(budget.Token); }
+        catch (Exception ex)
+        {
+            _logger.LogDebug("Personal approval check unavailable errorType={ErrorType}", ex.GetType().Name);
+            return false;
         }
     }
 

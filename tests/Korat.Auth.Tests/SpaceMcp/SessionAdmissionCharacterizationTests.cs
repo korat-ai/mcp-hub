@@ -56,7 +56,7 @@ public partial class SessionAdmissionCharacterizationTests
     // ── Fake IMetadataRepository — only GetMcpServerAsync/GetActiveGrantAsync are exercised ────
 
     /// <summary>
-    /// <see cref="SessionAdmission.AdmitAsync"/> calls <c>GetMcpServerAsync</c> up to twice
+    /// NodeTofu admission calls <c>GetMcpServerAsync</c> up to twice
     /// (the initial load, and — only on the post-wake path — a re-fetch after the wake wait).
     /// <see cref="ServerAfterWake"/>, when set, is returned starting from the 2nd call so a test
     /// can simulate the server having changed state while the wake wait elapsed.
@@ -76,7 +76,7 @@ public partial class SessionAdmissionCharacterizationTests
         }
 
         /// <summary>
-        /// Fable should-fix SF1: <see cref="SessionAdmission.AdmitAsync"/> calls
+        /// Fable should-fix SF1: NodeTofu admission calls
         /// <c>GetActiveGrantAsync</c> TWICE on the happy path — the initial gate (do we have a
         /// grant at all?) and, once past the availability/wake checks, the pre-open re-check
         /// (Step-A defense-in-depth — has the grant been revoked in the window since the initial
@@ -85,12 +85,15 @@ public partial class SessionAdmissionCharacterizationTests
         /// actually runs and is load-bearing, not dead code.
         /// </summary>
         public bool RevokeGrantOnSecondCall;
+        public Exception? ActiveGrantFailure;
         private int _getActiveGrantCalls;
         public int GetActiveGrantCallCount => _getActiveGrantCalls;
 
         public Task<Grant?> GetActiveGrantAsync(SpaceId spaceId, ConsumerId agentClientId, McpServerId mcpServerId, CancellationToken cancellationToken = default)
         {
             _getActiveGrantCalls++;
+            if (ActiveGrantFailure is { } failure)
+                return Task.FromException<Grant?>(failure);
             var result = RevokeGrantOnSecondCall && _getActiveGrantCalls > 1 ? null : Grant;
             return Task.FromResult(result);
         }
@@ -1072,10 +1075,11 @@ public partial class SessionAdmissionCharacterizationTests
         var ownerGrant = NewGrant(f.Server.SpaceId, ownerConsumer, f.Server, f.Grant.ApprovedByUserId);
         f.Harness.Repo.Grant = ownerGrant;
 
-        Assert.IsType<AdmissionResult.Opened>(await f.Harness.Admission.AdmitAsync(f.Server.Id, owner, CancellationToken.None));
+        var opened = Assert.IsType<AdmissionResult.Opened>(await f.Harness.Admission.AdmitAsync(f.Server.Id, owner, CancellationToken.None));
 
+        Assert.Equal(ownerGrant.Id, opened.AdmittedGrantId);
         Assert.Equal(ownerGrant.Id, Assert.Single(f.Harness.GrainClient.Sessions).Value.Opened!.GrantId);
-        Assert.Equal(2, f.Harness.Repo.GetActiveGrantCallCount);
+        Assert.True(f.Harness.Repo.GetActiveGrantCallCount >= 2);
         Assert.Empty(f.Policy.Calls);
         Assert.Equal(0, f.Policy.ReservationCalls);
         Assert.Empty(f.Harness.GrainClient.Spaces);
