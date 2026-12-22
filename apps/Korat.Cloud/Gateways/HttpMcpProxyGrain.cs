@@ -3,6 +3,7 @@ using System.Net.Http.Headers;
 using System.Threading.Channels; // Finding 16, M6
 using System.Threading.RateLimiting; // Increment 2 (HTTP MCP OAuth), Task 5: per-server egress cap
 using Korat.Cloud.Mcp.Http;
+using Korat.Cloud.Mcp.Space;
 using Korat.Cloud.Mcp.Oauth; // Increment 2 (HTTP MCP OAuth), Task 5
 using Korat.Cloud.Security.Envelope;
 using Korat.Domain;
@@ -72,7 +73,8 @@ public sealed partial class HttpMcpProxyGrain(
     IOutboundHttpClientFactory httpClientFactory,
     SessionRoutingTable routingTable,
     IGrainFactory grainFactory,
-    ILogger<HttpMcpProxyGrain> logger) : Grain, IHttpMcpProxyGrain
+    ILogger<HttpMcpProxyGrain> logger,
+    MemberToolStreams? toolStreams = null) : Grain, IHttpMcpProxyGrain
 {
     // Bound on a single upstream HTTP call (initialize or send). Generous, independently chosen —
     // NOT the old 30s figure, which was implicitly calibrated to Orleans' grain-call ceiling that
@@ -246,10 +248,31 @@ public sealed partial class HttpMcpProxyGrain(
         ConsumerUpstream? consumer = null;
         consumer = new ConsumerUpstream(
             new HttpMcpClient(httpClientFactory.CreateClient("mcp-http-cloud"), server?.RemoteUrl ?? string.Empty,
-                async (notification, ct) =>
+                async (notification, source, ct) =>
                 {
                     ct.ThrowIfCancellationRequested();
-                    await PushResponseWithGrainOwnedCapAsync(consumerSessionId, consumer!, notification.ToUtf8Bytes());
+                    var watch = toolStreams is not null && consumer!.Employee &&
+                        notification.Method == "notifications/tools/list_changed";
+                    var stream = consumer!.ToolStream;
+                    var delivered = false;
+                    try
+                    {
+                        delivered = await PushResponseWithGrainOwnedCapAsync(consumerSessionId, consumer,
+                            notification.ToUtf8Bytes()) == PushOutcome.Delivered;
+                    }
+                    finally
+                    {
+                        if (watch && !delivered)
+                        {
+                            // A POST response is independent of the standalone GET.
+                            // The GET reader awaits this callback before it can close.
+                            var origin = source == HttpMethod.Post ? ToolChangeOrigin.PostResponse
+                                : stream is { Recorded: false } ? ToolChangeOrigin.UnrecordedGet
+                                : ToolChangeOrigin.RecordedGet;
+                            await toolStreams!.LostChangeAsync(consumerSessionId, consumerConnectionId,
+                                stream?.Id, origin);
+                        }
+                    }
                 },
                 ct => CheckRequestAsync(consumer!, ct)),
             consumerConnectionId, consumerSessionId, ReadPermission);
@@ -381,13 +404,20 @@ public sealed partial class HttpMcpProxyGrain(
                     if (attempt > 0)
                         await Task.Delay(TimeSpan.FromSeconds(attempt), ct);
                     var observedToken = _oauthToken;
+                    async Task ConnectedAsync(CancellationToken token)
+                    {
+                        var stream = new ToolStreamMarker(Guid.NewGuid());
+                        consumer.ToolStream = stream;
+                        stream.Recorded = await toolStreams!.OpenAsync(consumer.SessionId, consumer.ConnectionId, stream.Id, token);
+                    }
                     try
                     {
                         // No replay cursor: these are fresh streams for the same upstream
                         // session, not a claim of lossless event resumption.
                         if (!await consumer.Client.ListenForNotificationsAsync(injectAuth,
                             PayloadLimitPolicy.DefaultPerMessageBytes, PayloadLimitPolicy.DefaultSessionHardLimitBytes,
-                            ct))
+                            ct, consumer.Employee && consumer.Client.SupportsToolChanges && toolStreams is not null
+                                ? ConnectedAsync : null))
                             return; // 405: POST-only is a normal negotiated transport option.
                     }
                     catch (HttpMcpUnauthorizedException) when (_server is not null
@@ -400,6 +430,14 @@ public sealed partial class HttpMcpProxyGrain(
                     catch (Exception ex) when (ex is not HttpMcpDispatchDeniedException)
                     {
                         // Bounded retry only, without logging possibly secret-bearing exceptions.
+                    }
+                    finally
+                    {
+                        if (consumer.ToolStream is { } stream)
+                        {
+                            await toolStreams!.CloseAsync(consumer.SessionId, consumer.ConnectionId, stream.Id);
+                            consumer.ToolStream = null;
+                        }
                     }
                 }
             }
@@ -1013,6 +1051,11 @@ public sealed partial class HttpMcpProxyGrain(
     /// via a Channel + exactly one worker task (replaces the SemaphoreSlim gate). Finding 16, M3:
     /// BytesPushed is the grain-owned, placement-independent cumulative response-byte counter.
     /// </summary>
+    private sealed record ToolStreamMarker(Guid Id)
+    {
+        public bool Recorded { get; set; }
+    }
+
     private sealed class ConsumerUpstream(HttpMcpClient client, ConnectionId connectionId, SessionId sessionId,
         Func<bool, CancellationToken, Task<HttpDispatchPermission?>> readPermission)
     {
@@ -1021,6 +1064,7 @@ public sealed partial class HttpMcpProxyGrain(
         public SessionId SessionId { get; } = sessionId;
         public Func<bool, CancellationToken, Task<HttpDispatchPermission?>> ReadPermission { get; } = readPermission;
         public volatile NotificationWindow? Window;
+        public volatile ToolStreamMarker? ToolStream;
         private int _kind;
         public bool Employee => Volatile.Read(ref _kind) == 2;
         public bool PinKind(bool employee)

@@ -99,6 +99,7 @@ internal sealed class SpaceBackendSession
     public string Slug { get; }
     public string SessionId { get; }
     internal PersonalApproval? Approval { get; init; }
+    internal MemberToolWatch? ToolWatch { get; init; }
     internal Func<CancellationToken, Task<bool>>? AuthorizePersonal { get; init; }
     private volatile bool _isAlive = true;
     public bool IsAlive => _isAlive;
@@ -264,6 +265,7 @@ internal sealed class SpaceBackendSession
             }
             else if (m.IsNotification && m.Method is { } method)
             {
+                if (method == "notifications/tools/list_changed") ToolWatch?.Changed();
                 Notification?.Invoke(method, m.Params);
             }
             else if (m.Method is not null && m.Id is not null)
@@ -348,6 +350,7 @@ internal sealed class SpaceBackendSession
     public void OnClosed(string? reason)
     {
         _isAlive = false;
+        ToolWatch?.Closed();
         foreach (var kv in _pending)
         {
             if (_pending.TryRemove(kv.Key, out var tcs))
@@ -385,6 +388,50 @@ internal sealed class SpaceBackendSession
 
     internal async Task<(IReadOnlyList<ToolInfo> Tools, MemberToolDefinitions? Definitions)> ReadToolListingAsync(
         bool forMember, CancellationToken ct, TimeSpan? handshakeTimeout = null)
+    {
+        if (!forMember || ToolWatch is null)
+            return await ReadListingCoreAsync(forMember, ct, handshakeTimeout);
+
+        var attempt = await ToolWatch.BeginAsync(ct);
+        try
+        {
+            var listing = await ReadListingCoreAsync(true, ct, handshakeTimeout);
+            if (Supports("tools"))
+            {
+                var next = await ToolWatch.CompleteAsync(attempt, listing.Definitions!, ct, allowStreamRetry: true);
+                if (next.Status == MemberToolStatus.Pending && ToolWatch.IsPending(next))
+                {
+                    // The first GET opened while the initial pages were in flight.
+                    // Re-read only discovery, once, under its own pinned attempt.
+                    // The first valid service-wide response survives a failed retry.
+                    using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    limit.CancelAfter(TimeSpan.FromSeconds(5));
+                    try
+                    {
+                        var fresh = await ReadListingCoreAsync(true, limit.Token, handshakeTimeout);
+                        var result = await ToolWatch.CompleteAsync(next, fresh.Definitions!, limit.Token);
+                        if (result.Status == MemberToolStatus.Current) return fresh;
+                    }
+                    catch
+                    {
+                        await ToolWatch.FailAsync(next);
+                        ct.ThrowIfCancellationRequested();
+                    }
+                }
+            }
+            else
+                await ToolWatch.FailAsync(attempt);
+            return listing;
+        }
+        catch
+        {
+            await ToolWatch.FailAsync(attempt);
+            throw;
+        }
+    }
+
+    private async Task<(IReadOnlyList<ToolInfo> Tools, MemberToolDefinitions? Definitions)> ReadListingCoreAsync(
+        bool forMember, CancellationToken ct, TimeSpan? handshakeTimeout)
     {
         var timeout = handshakeTimeout ?? HandshakeTimeout;
         var arr = Supports("tools")

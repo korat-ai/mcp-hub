@@ -13,8 +13,8 @@ and synthetic control and access tools retain their existing behavior.
 
 The [MCP 2025-06-18 schema](https://modelcontextprotocol.io/specification/2025-06-18/schema#toolannotations)
 describes these annotations as advisory. A service can misdescribe its
-behavior. Grants still cover the server. This change adds no permission
-settings, persistent review or enforcement. Independent [publication
+behavior. Grants still cover the server. The projected metadata adds no
+permission settings or enforcement. Independent [publication
 review](publication-review-policy.md) remains a separate decision.
 
 Space-MCP and the local CLI both follow paginated listings. Neither projected
@@ -58,13 +58,16 @@ use the new definition under the existing service-wide grant.
    A withheld result cannot undo an operation already sent. Treat that
    outcome as uncertain. Never infer that an operation is safe to repeat.
 
-Only the member activation holds this comparison state. It adds no review
-record, audit payload, personal grant change or client-visible definition
-fields. It cannot tell what a person saw before dispatch, detect silent
-server changes, attest to one upstream revision across pages or carry a
-decision across activations. A service-wide grant still covers new tools.
-Durable per-tool review and restrictions remain in [#9](https://github.com/korat-ai/mcp-hub/issues/9)
-and [#22](https://github.com/korat-ai/mcp-hub/issues/22).
+The call path still holds these opaque versions in memory. [Member tool
+observations](member-tool-observations.md) from [#141](https://github.com/korat-ai/mcp-hub/issues/141)
+optionally record separate durable generations for review of employee grants
+to anonymous HTTP sources. These generations have a stricter continuity
+boundary across backend connections and HTTP notification streams and are
+unavailable to the call policy.
+Neither comparison can tell what a person saw before dispatch, detect silent
+server changes or attest to one upstream revision across pages. A service-wide
+grant still covers new tools. The owner editor, decisions and enforcement
+remain in [#9](https://github.com/korat-ai/mcp-hub/issues/9).
 
 The [reader](../../tests/Korat.Auth.Tests/SpaceMcp/MemberToolDefinitionTests.cs),
 [queued call](../../tests/Korat.Auth.Tests/SpaceMcp/MemberCatalogTests.ToolContinuity.cs)
@@ -168,13 +171,10 @@ deployment or reviewing a publication conveys no grant-management rights.
    checks. The [personal grant repository](../../src/Korat.Persistence/EfMetadataRepository.cs)
    excludes member grants. Never substitute another active grant for the
    same pair, even after OAuth refresh or reconnect.
-2. Publish a versioned observation only after reading every page under that
-   identity. Reject incomplete results, repeated cursors and duplicate names.
-   Compare original names, descriptions, input and output schemas, titles
-   and hints before catalog formatting. Track each tool's generation across
-   changes, removal and return. Hide and deny new, changed, missing or stale
-   entries until current evidence and a matching decision exist. Invalidate
-   on a change notification and discard late refreshes from older versions.
+2. Build on the scoped [#141 observations](member-tool-observations.md) and
+   extend their verified source coverage before applying decisions. Hide and
+   deny new, changed, missing or stale entries until current evidence and a
+   matching decision exist. These restrictions are future work.
 3. Commit decisions with the expected observation and policy versions,
    current owner authority and an audit record. Reject stale edits. Keep
    arguments, results and credentials out of audit data.
@@ -187,7 +187,7 @@ deployment or reviewing a publication conveys no grant-management rights.
    constrain an [opaque relay](runtime-and-operations.md). Withhold restricted
    routes on transports that cannot enforce the decision.
 
-## Rollout and acceptance
+## Future enforcement rollout and acceptance
 
 Deploy compatible readers and enforcement to every serving replica before
 enabling a scoped pilot. Keep existing server-wide grants unchanged outside

@@ -271,7 +271,8 @@ public sealed partial class OrganizationPublicationWebTests
     private static async Task<LiveMemberBinding> ValidateRenewalMemberAsync(WebApplication host, string access,
         RequestRow approval, bool accessOffline)
     {
-        var identity = await ValidateRenewalAccessAsync(host, access, approval.EmployeeId, approval.Resource, accessOffline);
+        var identity = await ValidateRenewalAccessAsync(host, access, approval.EmployeeId, approval.Resource,
+            accessOffline, approval.ClientId);
         await using var scope = host.Services.CreateAsyncScope();
         var policy = scope.ServiceProvider.GetRequiredService<OrganizationPublications>();
         var binding = Assert.IsType<LiveMemberBinding>(await policy.ResolveMemberAccessAsync(
@@ -309,13 +310,13 @@ public sealed partial class OrganizationPublicationWebTests
     }
 
     private static async Task<ClaimsPrincipal> ValidateRenewalAccessAsync(WebApplication host, string access,
-        Guid account, string resource, bool offline)
+        Guid account, string resource, bool offline, string clientId = ConsentClientId)
     {
         var validator = host.Services.GetRequiredService<OpenIddictValidationService>();
         var identity = await validator.ValidateAccessTokenAsync(access, default);
         Assert.Equal(account.ToString("N"), identity.GetClaim(Claims.Subject));
         Assert.Equal(resource, Assert.Single(identity.GetAudiences()));
-        Assert.Equal(ConsentClientId, Assert.Single(identity.GetPresenters()));
+        Assert.Equal(clientId, Assert.Single(identity.GetPresenters()));
         string[] scopes = offline ? [KoratOAuthConstants.McpScope, Scopes.OfflineAccess] : [KoratOAuthConstants.McpScope];
         Assert.Equal(scopes, identity.GetScopes().Order(StringComparer.Ordinal));
         return identity;

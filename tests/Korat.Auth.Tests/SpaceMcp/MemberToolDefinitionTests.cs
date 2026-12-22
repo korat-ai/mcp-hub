@@ -305,10 +305,12 @@ public sealed class MemberToolDefinitionTests
         Assert.Equal([1UL], frames);
     }
 
-    private static async Task<SpaceBackendSession> CreateBackendAsync(Func<JsonRpcMessage, string> listingReply)
+    internal static async Task<SpaceBackendSession> CreateBackendAsync(Func<JsonRpcMessage, string> listingReply,
+        MemberToolWatch? watch = null, string serverId = "source", string sessionId = "session",
+        Func<string?, JsonObject?, CancellationToken, Task<bool>>? authorize = null)
     {
-        var backend = new SpaceBackendSession(null!, NodeId.New(), "source", "docs", "session",
-            (_, _, _) => Task.FromResult(true));
+        var backend = new SpaceBackendSession(null!, NodeId.New(), serverId, "docs", sessionId,
+            authorize ?? ((_, _, _) => Task.FromResult(true))) { ToolWatch = watch };
         Forward(backend) = async (_, frame, ct) =>
         {
             var request = JsonRpcMessage.Parse(frame.Ciphertext.ToStringUtf8());
@@ -326,7 +328,7 @@ public sealed class MemberToolDefinitionTests
         return backend;
     }
 
-    private static string ResultEnvelope(JsonRpcMessage request, string result) =>
+    internal static string ResultEnvelope(JsonRpcMessage request, string result) =>
         "{\"jsonrpc\":\"2.0\",\"id\":" + request.Id!.ToJsonString() + ",\"result\":" + result + "}";
 
     private static Task ReplyAsync(SpaceBackendSession backend, string line, CancellationToken ct) =>

@@ -98,12 +98,13 @@ public sealed partial class OrganizationPublicationWebTests
     }
 
     private static async Task<RequestRow> RequestRenewalApprovalAsync(HttpClient browser, Account owner,
-        Account employee, Guid publication, bool offline)
+        Account employee, Guid publication, bool offline, string clientId = ConsentClientId, int option = 0)
     {
-        var (url, _) = BeginRenewalAuthorization(ConsentOrigin + "/mcp", offline);
-        await SubmitServiceRequestAsync(browser, url: url);
+        var (url, _) = BeginRenewalAuthorization(ConsentOrigin + "/mcp", offline, clientId: clientId);
+        await SubmitServiceRequestAsync(browser, option, url);
         var request = Assert.Single((await ReadRequestsAsync(owner)).Received,
             r => r.PublicationId == publication && r.EmployeeId == employee.Id && r.Status == "pending");
+        Assert.Equal(clientId, request.ClientId);
         Assert.Equal(NoContent, await ActOnRequestAsync(owner, request, "approve"));
         var approval = Assert.Single((await ReadRequestsAsync(employee)).Sent, r => r.Id == request.Id);
         Assert.Equal("approved", approval.Status);
@@ -113,20 +114,21 @@ public sealed partial class OrganizationPublicationWebTests
 
     private static async Task<RenewalCode> ConfirmRenewalAsync(HttpClient browser, RequestRow approval)
     {
-        var (url, verifier) = BeginRenewalAuthorization(approval.Resource, approval.OfflineAccess);
+        var (url, verifier) = BeginRenewalAuthorization(approval.Resource, approval.OfflineAccess, clientId: approval.ClientId);
         var form = await ConfirmationFormAsync(browser, url);
         using var response = await PostConsentAsync(browser, form.Submit("member_activate", null));
         return ReadRenewalCode(response, form, verifier);
     }
 
-    private static (string Url, string Verifier) BeginRenewalAuthorization(string resource, bool offline, bool omitRedirect = false)
+    private static (string Url, string Verifier) BeginRenewalAuthorization(string resource, bool offline,
+        bool omitRedirect = false, string clientId = ConsentClientId)
     {
         var verifier = WebEncoders.Base64UrlEncode(RandomNumberGenerator.GetBytes(48));
         var challenge = WebEncoders.Base64UrlEncode(SHA256.HashData(Encoding.ASCII.GetBytes(verifier)));
         var scope = offline ? $"{KoratOAuthConstants.McpScope} {Scopes.OfflineAccess}" : KoratOAuthConstants.McpScope;
         var url = QueryHelpers.AddQueryString(ConsentEndpoint, new Dictionary<string, string?>
         {
-            ["client_id"] = ConsentClientId, ["redirect_uri"] = omitRedirect ? null : ConsentCallback, ["response_type"] = "code",
+            ["client_id"] = clientId, ["redirect_uri"] = omitRedirect ? null : ConsentCallback, ["response_type"] = "code",
             ["scope"] = scope, ["state"] = Guid.NewGuid().ToString("N"), ["resource"] = resource,
             ["code_challenge"] = challenge, ["code_challenge_method"] = "S256"
         });
@@ -150,12 +152,13 @@ public sealed partial class OrganizationPublicationWebTests
         public override string ToString() => nameof(RenewalResponse);
     }
 
-    private static Task<RenewalResponse> ExchangeRenewalCodeAsync(HttpClient client, RenewalCode code) =>
+    private static Task<RenewalResponse> ExchangeRenewalCodeAsync(HttpClient client, RenewalCode code,
+        string clientId = ConsentClientId) =>
         SendRenewalTokenRequestAsync(client, new()
         {
             ["grant_type"] = "authorization_code", ["code"] = code.Value,
             ["code_verifier"] = code.Verifier, ["redirect_uri"] = ConsentCallback
-        });
+        }, clientId);
 
     private static Task<RenewalResponse> RotateRenewalAsync(HttpClient client, string refresh, bool narrow = false)
     {
@@ -165,9 +168,9 @@ public sealed partial class OrganizationPublicationWebTests
     }
 
     private static async Task<RenewalResponse> SendRenewalTokenRequestAsync(HttpClient client,
-        Dictionary<string, string> fields)
+        Dictionary<string, string> fields, string clientId = ConsentClientId)
     {
-        fields.Add("client_id", ConsentClientId);
+        fields.Add("client_id", clientId);
         using var body = new FormUrlEncodedContent(fields);
         using var response = await client.PostAsync("/connect/token", body);
         using var document = JsonDocument.Parse(await response.Content.ReadAsStreamAsync());

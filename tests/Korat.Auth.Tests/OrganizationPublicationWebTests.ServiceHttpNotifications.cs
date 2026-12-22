@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json.Nodes;
 using System.Threading.Channels;
 using Korat.Cloud.Gateways;
+using Korat.Cloud.Mcp.Space;
 using Korat.Cloud.Observability;
 using Korat.Domain;
 using Korat.Domain.Entities;
@@ -79,13 +80,15 @@ public sealed partial class OrganizationPublicationWebTests
     private static async Task WithNotificationProxyAsync(ApprovedOpening opening, IMemberSessionAuthority authority,
         NotificationsHttpTransport transport, TimeProvider clock, Func<NotificationProbe, Task> run,
         Func<ConnectionId, GatewayToNodeMessage, CancellationToken, Task>? beforePublish = null,
-        ConnectionId? localConnection = null, TimeSpan? scenarioTimeout = null)
+        ConnectionId? localConnection = null, TimeSpan? scenarioTimeout = null,
+        MemberToolStreams? toolStreams = null, Func<GatewayToNodeMessage, bool>? dropPublish = null)
     {
         var repository = new EfMetadataRepository(opening.ReceiverDatabases, authority);
         var captured = Channel.CreateUnbounded<(ConnectionId Connection, GatewayToNodeMessage Message)>();
         async Task<bool> PublishAsync(ConnectionId connection, GatewayToNodeMessage message, CancellationToken ct)
         {
             if (beforePublish is not null) await beforePublish(connection, message, ct);
+            if (dropPublish?.Invoke(message) == true) return false;
             return captured.Writer.TryWrite((connection, message));
         }
         var backplane = InvalidationFake<IRelayBackplane>((method, args) =>
@@ -110,7 +113,7 @@ public sealed partial class OrganizationPublicationWebTests
         await using var routes = new SessionRoutingTable(backplane, null!, inspector,
             Session, _ => throw new NotSupportedException(), NullLogger<SessionRoutingTable>.Instance);
         var proxy = new HttpMcpProxyGrain(repository, null!, transport, routes, grainFactory,
-            NullLogger<HttpMcpProxyGrain>.Instance) { NotificationClock = clock };
+            NullLogger<HttpMcpProxyGrain>.Instance, toolStreams) { NotificationClock = clock };
         SetReceiverContext(proxy, InvalidationFake<IGrainContext>((method, _) => method.Name == "get_GrainId"
             ? GrainId.Create("http-proxy", opening.Target.Server.Id.Value)
             : throw new NotSupportedException(method.Name)));
@@ -207,10 +210,12 @@ public sealed partial class OrganizationPublicationWebTests
 
     private sealed class NotificationsHttpTransport(Func<string, Stream>? openStream = null,
         Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? getResponse = null,
-        Func<int?, CancellationToken, Task>? beforePostResponse = null, Action<int>? clientDisposed = null)
+        Func<int?, CancellationToken, Task>? beforePostResponse = null, Action<int>? clientDisposed = null,
+        Func<CancellationToken, Task>? beforeGet = null)
         : HttpMessageHandler, IOutboundHttpClientFactory
     {
         public ConcurrentQueue<string> Sent { get; } = new();
+        public bool ChangeOnCall { get; set; }
         private int _createdClients;
         public HttpClient CreateClient(string purposeLabel) => clientDisposed is null
             ? new HttpClient(this, disposeHandler: false)
@@ -221,6 +226,7 @@ public sealed partial class OrganizationPublicationWebTests
             if (request.Method == HttpMethod.Get)
             {
                 Sent.Enqueue("GET");
+                if (beforeGet is not null) await beforeGet(ct);
                 if (getResponse is not null) return await getResponse(request, ct);
                 if (openStream is not null)
                 {
@@ -254,6 +260,13 @@ public sealed partial class OrganizationPublicationWebTests
                 "tools/call" when SyntheticRunbooks.Matches(body["params"]) => RunbookResult,
                 _ => throw new NotSupportedException(method)
             };
+
+            if (ChangeOnCall && method == "tools/call")
+            {
+                var sse = "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n\n" +
+                    "data: " + $$"""{"jsonrpc":"2.0","id":{{id}},"result":{{result}}}""" + "\n\n";
+                return new(HttpStatusCode.OK) { Content = new StringContent(sse, Encoding.UTF8, "text/event-stream") };
+            }
             var response = new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent($$"""{"jsonrpc":"2.0","id":{{id}},"result":{{result}}}""")

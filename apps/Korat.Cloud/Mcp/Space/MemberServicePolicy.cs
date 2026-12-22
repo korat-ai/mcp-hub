@@ -52,8 +52,11 @@ internal sealed record MemberResponseAdmission(Func<CancellationToken, Task<bool
 
 // Test composition only. Each operation owns its scope and snapshot.
 // Never hold a transaction or a principal over a backend wait.
-internal sealed partial class MemberServicePolicy(IServiceScopeFactory scopes, TimeProvider clock) : IMemberReceiverPolicy
+internal sealed partial class MemberServicePolicy(IServiceScopeFactory scopes, TimeProvider clock,
+    MemberToolObserver? toolObserver = null) : IMemberReceiverPolicy
 {
+    internal MemberToolObserver? ToolObserver { get; } = toolObserver;
+
     internal async Task<SpaceMcpPrincipal?> AuthorizeAsync(MemberAccessEvidence evidence, CancellationToken ct)
     {
         var snapshot = await ReadAsync(null, evidence, ct);
