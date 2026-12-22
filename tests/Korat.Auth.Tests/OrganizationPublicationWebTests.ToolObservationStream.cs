@@ -7,6 +7,7 @@ using Korat.Cloud.Mcp.Space;
 using Korat.Domain;
 using Korat.Domain.Entities;
 using Korat.Domain.Persistence;
+using Korat.Mcp;
 using Korat.Persistence;
 using Korat.Relay.V1;
 using Microsoft.EntityFrameworkCore;
@@ -122,27 +123,178 @@ public sealed partial class OrganizationPublicationWebTests
         }, local: local);
 
     [Fact]
+    public Task ToolObservationFirstStreamRacingDiscoveryRequiresANewListing() =>
+        WithToolObservationStreamAsync(async scenario =>
+        {
+            var firstGet = await scenario.WaitForGetRequestAsync();
+            MemberToolObservation? firstAttempt = null, secondAttempt = null;
+            MemberToolReading? duringRetry = null;
+            scenario.BeforeListingResponse = async result =>
+            {
+                firstAttempt = await scenario.ReadObservationRowAsync();
+                Assert.True(firstGet.TrySetResult());
+                await scenario.WaitForReadAsync(scenario.First);
+                result["result"]!["tools"]![0]!["title"] = "Before the first notification stream";
+                result["result"]!["tools"]![0]!["x-synthetic-version"] = "before-stream";
+                scenario.BeforeListingResponse = async retryResponse =>
+                {
+                    secondAttempt = await scenario.ReadObservationRowAsync();
+                    duringRetry = await scenario.ReadObservationAsync();
+                };
+            };
+
+            // A single discovery must fetch again after the initial GET opened.
+            var listing = await scenario.ReadServiceListingAsync();
+            Assert.Null(listing.Title);
+            var initial = Assert.IsType<MemberToolObservation>(firstAttempt);
+            var retry = Assert.IsType<MemberToolObservation>(secondAttempt);
+            Assert.Null(initial.StreamId);
+            Assert.Equal("pending", initial.Status);
+            Assert.Null(initial.SnapshotId);
+            Assert.NotEqual(initial.Revision, retry.Revision);
+            Assert.NotNull(retry.StreamId);
+            Assert.Equal("pending", retry.Status);
+            Assert.Null(retry.SnapshotId);
+            AssertUnavailableObservation(Assert.IsType<MemberToolReading>(duringRetry));
+
+            // Only the second, unmodified upstream definition may be observed.
+            var current = await scenario.ReadCurrentObservationAsync();
+            Assert.Equal(retry.Revision, current.Revision);
+            var saved = await scenario.ReadObservationRowAsync();
+            Assert.Equal(retry.StreamId, saved.StreamId);
+            Assert.Null(saved.PreviousId);
+            Assert.Null(saved.Previous);
+            await scenario.AssertActiveSessionAsync();
+            scenario.AssertTransport(gets: 1, listings: 2);
+        }, holdGets: true);
+
+    [Fact]
     public Task ToolObservationGetReconnectWhileFirstListingInFlight() =>
         WithToolObservationStreamAsync(async scenario =>
         {
             var firstGet = await scenario.WaitForGetRequestAsync();
-            scenario.BeforeListingResponse = async () =>
+            MemberToolReading? duringRetry = null;
+            MemberToolObservation? firstAttempt = null, secondAttempt = null;
+            MemberToolStream? firstStream = null, replacementStream = null;
+            scenario.BeforeListingResponse = async _ =>
             {
+                firstAttempt = await scenario.ReadObservationRowAsync();
                 Assert.True(firstGet.TrySetResult());
                 await scenario.WaitForReadAsync(scenario.First);
+                firstStream = await scenario.ReadStreamAsync();
                 Assert.True(scenario.First.End());
                 var secondGet = await scenario.WaitForGetRequestAsync();
                 Assert.True(secondGet.TrySetResult());
                 await scenario.WaitForReadAsync(scenario.Second);
+                replacementStream = await scenario.ReadStreamAsync();
+                scenario.BeforeListingResponse = async retryResponse =>
+                {
+                    secondAttempt = await scenario.ReadObservationRowAsync();
+                    duringRetry = await scenario.ReadObservationAsync();
+                };
             };
             await scenario.ReadServiceListingAsync();
             Assert.Equal(2, scenario.OpenedGets);
-            await scenario.AssertUnavailableAsync();
+            var initial = Assert.IsType<MemberToolObservation>(firstAttempt);
+            var retry = Assert.IsType<MemberToolObservation>(secondAttempt);
+            var previousStream = Assert.IsType<MemberToolStream>(firstStream);
+            var activeStream = Assert.IsType<MemberToolStream>(replacementStream);
+            Assert.Null(initial.StreamId);
+            Assert.Equal("pending", initial.Status);
+            Assert.Null(initial.SnapshotId);
+            Assert.NotEqual(initial.Revision, retry.Revision);
+            Assert.True(previousStream.Connected);
+            Assert.True(activeStream.Connected);
+            Assert.NotEqual(previousStream.StreamId, activeStream.StreamId);
+            Assert.Equal(activeStream.StreamId, retry.StreamId);
+            Assert.Equal("pending", retry.Status);
+            Assert.Null(retry.SnapshotId);
+            AssertUnavailableObservation(Assert.IsType<MemberToolReading>(duringRetry));
+
+            var current = await scenario.ReadCurrentObservationAsync();
+            Assert.Equal(retry.Revision, current.Revision);
+            Assert.Null((await scenario.ReadObservationRowAsync()).PreviousId);
             await scenario.AssertActiveSessionAsync();
-            await scenario.NotifyAsync(scenario.Second);
-            await scenario.DiscoverAsync();
             scenario.AssertTransport(gets: 2, listings: 2);
+
+            await scenario.NotifyAsync(scenario.Second);
+            AssertSameObservation(current, await scenario.DiscoverAsync());
+            scenario.AssertTransport(gets: 2, listings: 3);
         }, holdGets: true);
+
+    [Fact]
+    public Task ToolObservationFailedFirstStreamRetryPreservesServiceListing() =>
+        WithToolObservationStreamAsync(async scenario =>
+        {
+            var firstGet = await scenario.WaitForGetRequestAsync();
+            var retryFailed = false;
+            MemberToolReading? duringRetry = null;
+            scenario.BeforeListingResponse = async result =>
+            {
+                Assert.True(firstGet.TrySetResult());
+                await scenario.WaitForReadAsync(scenario.First);
+                result["result"]!["tools"]![0]!["title"] = "Original service listing";
+                scenario.BeforeListingResponse = async retry =>
+                {
+                    duringRetry = await scenario.ReadObservationAsync();
+                    retry.AsObject().Remove("result");
+                    retry["error"] = new JsonObject
+                    {
+                        ["code"] = -32603,
+                        ["message"] = "Synthetic retry failure."
+                    };
+                    retryFailed = true;
+                };
+            };
+
+            Assert.Equal("Original service listing", (await scenario.ReadServiceListingAsync()).Title);
+            Assert.True(retryFailed);
+            AssertUnavailableObservation(Assert.IsType<MemberToolReading>(duringRetry));
+            await scenario.AssertUnavailableAsync();
+            var saved = await scenario.ReadObservationRowAsync();
+            Assert.Equal("unavailable", saved.Status);
+            Assert.Null(saved.SnapshotId);
+            Assert.Null(saved.Snapshot);
+            Assert.Null(saved.PreviousId);
+            await scenario.AssertActiveSessionAsync();
+            scenario.AssertTransport(gets: 1, listings: 2);
+
+            await scenario.DiscoverAsync();
+            Assert.Null((await scenario.ReadObservationRowAsync()).PreviousId);
+            await scenario.ReadRunbookAsync();
+            scenario.AssertTransport(gets: 1, listings: 3, calls: 1);
+        }, holdGets: true);
+
+    [Fact]
+    public Task ToolObservationImmediateDiscoveryWithNotificationStream() =>
+        WithToolObservationStreamAsync(async scenario =>
+        {
+            await scenario.ReadServiceListingAsync();
+            await scenario.WaitForReadAsync(scenario.First);
+            await scenario.AssertActiveSessionAsync();
+            var listings = scenario.ListingCount;
+            Assert.InRange(listings, 1, 2);
+            scenario.AssertTransport(gets: 1, listings: listings);
+
+            var saved = await scenario.ReadObservationRowAsync();
+            Assert.NotNull(saved.SnapshotId);
+            var stream = await scenario.ReadStreamAsync();
+            Assert.True(stream.Connected);
+            if (saved.StreamId is null)
+            {
+                // The GET may genuinely have opened after the initial completion.
+                Assert.Equal(1, listings);
+                await scenario.AssertUnavailableAsync();
+            }
+            else
+            {
+                Assert.Equal(stream.StreamId, saved.StreamId);
+                await scenario.ReadCurrentObservationAsync();
+            }
+
+            await scenario.DiscoverAsync();
+            scenario.AssertTransport(gets: 1, listings: listings + 1);
+        });
 
     [Fact]
     public Task ToolObservationDelayedFirstGetThenReconnect() =>
@@ -245,6 +397,13 @@ public sealed partial class OrganizationPublicationWebTests
             }, local: false);
         });
 
+    private static void AssertUnavailableObservation(MemberToolReading reading)
+    {
+        Assert.Equal(MemberToolStatus.Unavailable, reading.Status);
+        Assert.Null(reading.SnapshotId);
+        Assert.Null(reading.Snapshot);
+    }
+
     private static void AssertSameObservation(MemberToolReading before, MemberToolReading after)
     {
         Assert.Equal(before.SnapshotId, after.SnapshotId);
@@ -282,7 +441,8 @@ public sealed partial class OrganizationPublicationWebTests
         public EndableNotificationStream First { get; } = new();
         public EndableNotificationStream Second { get; } = new();
         public int OpenedGets => Volatile.Read(ref _openedGets);
-        public Func<Task>? BeforeListingResponse { get; set; }
+        public Func<JsonNode, Task>? BeforeListingResponse { get; set; }
+        public int ListingCount => _transport.Sent.Count(request => request == "tools/list");
         private CancellationToken Token => _probe.Token;
 
         public ToolObservationScenario(ApprovedOpening opening, RelaySession session, bool holdGets)
@@ -365,7 +525,7 @@ public sealed partial class OrganizationPublicationWebTests
                     if (BeforeListingResponse is { } wait)
                     {
                         BeforeListingResponse = null;
-                        await wait();
+                        await wait(result);
                     }
                 }
                 await InboundAsync(result);
@@ -373,16 +533,39 @@ public sealed partial class OrganizationPublicationWebTests
             return FrameForwardOutcome.Delivered;
         }
 
-        public async Task ReadServiceListingAsync()
+        public async Task<ToolInfo> ReadServiceListingAsync()
         {
             var listing = await _backend.ReadToolListingAsync(forMember: true, Token);
-            Assert.Equal("get_runbook", Assert.Single(listing.Tools).OriginalName);
+            var tool = Assert.Single(listing.Tools);
+            Assert.Equal("get_runbook", tool.OriginalName);
+            return tool;
+        }
+
+        public Task<MemberToolReading> ReadObservationAsync() => _witness.ReadAsync(_scope, Token);
+
+        public async Task<MemberToolObservation> ReadObservationRowAsync()
+        {
+            await using var db = await _opening.Databases.CreateDbContextAsync(Token);
+            return await db.Set<MemberToolObservation>().AsNoTracking()
+                .SingleAsync(row => row.ActivationId == _opening.Pin.ActivationId, Token);
+        }
+
+        public async Task<MemberToolStream> ReadStreamAsync()
+        {
+            await using var db = await _opening.Databases.CreateDbContextAsync(Token);
+            return await db.Set<MemberToolStream>().AsNoTracking()
+                .SingleAsync(row => row.SessionId == _session.Id.Value, Token);
         }
 
         public async Task<MemberToolReading> DiscoverAsync()
         {
             await ReadServiceListingAsync();
-            var reading = await _witness.ReadAsync(_scope, Token);
+            return await ReadCurrentObservationAsync();
+        }
+
+        public async Task<MemberToolReading> ReadCurrentObservationAsync()
+        {
+            var reading = await ReadObservationAsync();
             Assert.Equal(MemberToolStatus.Current, reading.Status);
             Assert.NotEqual(Guid.Empty, Assert.IsType<Guid>(reading.SnapshotId));
             var snapshot = Assert.IsType<MemberToolSnapshot>(reading.Snapshot);
@@ -396,10 +579,7 @@ public sealed partial class OrganizationPublicationWebTests
         public async Task AssertUnavailableAsync()
         {
             _probe.AssertEmpty();
-            var reading = await _witness.ReadAsync(_scope, Token);
-            Assert.Equal(MemberToolStatus.Unavailable, reading.Status);
-            Assert.Null(reading.SnapshotId);
-            Assert.Null(reading.Snapshot);
+            AssertUnavailableObservation(await ReadObservationAsync());
         }
 
         public ValueTask<bool> WaitForReadAsync(EndableNotificationStream stream) => stream.WaitForReadAsync(Token);

@@ -79,8 +79,15 @@ missed events. The worker and discovery reader use PostgreSQL to compare stream 
 even on separate hosts. A changed or closed stream invalidates the preceding result
 and any attempt pinned to it. When a POST-only service has never established a
 stream, a full listing supplies a point-in-time result with fresh generations.
-A first GET starting after discovery changes the binding too. A known disconnected
-stream supplies no current result. If delivery of a tool change fails inside the
+A first GET starting after discovery changes the binding too. If a stream becomes
+available while an initial listing without a stream is in flight, only its exact
+pending revision can reserve a replacement under the latest stream lock. The
+backend discards the earlier pages for evidence and requests one fresh listing
+with a five-second budget. Only a verified second response can replace the first
+service-wide listing. A failed retry supplies no current evidence. It never repeats
+a tool call. A later stream transition after completion requires a new discovery.
+Reading the client's cached catalog alone cannot confirm a fresh version.
+A known disconnected stream supplies no current result. If delivery of a tool change fails inside the
 Hub, the worker invalidates the corresponding observation even though the backend
 never received the notification. A blocked invalidation, first GET registration
 or close records a gap independently of both tables. A gap for the current
@@ -166,7 +173,8 @@ and treat schema downgrade as evidence deletion.
   and ticket storage, and a fresh successful discovery after each interruption.
   [Stream test](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ToolObservationStream.cs)
   joins the backend to an HTTP worker with a synthetic HTTP handler. It checks
-  normal EOF, reconnect, a late first GET, blocked opening and closing updates,
+  immediate discovery, a first GET during discovery, a failed refresh, normal
+  EOF, reconnect, a late first GET, blocked opening and closing updates,
   lost delivery, unchanged generations
   on each continuous stream and one read-only tool call after the reconnect.
   [Scope tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ToolObservationScopes.cs)

@@ -29,21 +29,27 @@ internal sealed class MemberToolWatch(MemberToolObserver observer, MemberToolSco
         return await observer.BeginAsync(scope, ct);
     }
 
-    internal Task CompleteAsync(MemberToolReading attempt, MemberToolDefinitions definitions, CancellationToken ct)
+    internal Task<MemberToolReading> CompleteAsync(MemberToolReading attempt, MemberToolDefinitions definitions,
+        CancellationToken ct, bool allowStreamRetry = false)
     {
         lock (_gate)
         {
-            if (!Owns(attempt)) return Task.CompletedTask;
-            return _state = CompleteCoreAsync(attempt.Revision, definitions, ct);
+            if (!Owns(attempt)) return Task.FromResult(MemberToolReading.Unavailable);
+            return _state = CompleteCoreAsync(attempt.Revision, definitions, ct, allowStreamRetry);
         }
     }
 
     private async Task<MemberToolReading> CompleteCoreAsync(Guid revision, MemberToolDefinitions definitions,
-        CancellationToken ct)
+        CancellationToken ct, bool allowStreamRetry)
     {
-        var result = await observer.CompleteAsync(scope, revision, definitions, ct);
+        var result = await observer.CompleteAsync(scope, revision, definitions, ct, allowStreamRetry);
         // Do not retain the full definitions for the lifetime of this task.
         return result with { Snapshot = null };
+    }
+
+    internal bool IsPending(MemberToolReading attempt)
+    {
+        lock (_gate) return Owns(attempt);
     }
 
     internal Task FailAsync(MemberToolReading attempt)

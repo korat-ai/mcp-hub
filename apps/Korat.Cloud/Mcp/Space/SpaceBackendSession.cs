@@ -397,7 +397,28 @@ internal sealed class SpaceBackendSession
         {
             var listing = await ReadListingCoreAsync(true, ct, handshakeTimeout);
             if (Supports("tools"))
-                await ToolWatch.CompleteAsync(attempt, listing.Definitions!, ct);
+            {
+                var next = await ToolWatch.CompleteAsync(attempt, listing.Definitions!, ct, allowStreamRetry: true);
+                if (next.Status == MemberToolStatus.Pending && ToolWatch.IsPending(next))
+                {
+                    // The first GET opened while the initial pages were in flight.
+                    // Re-read only discovery, once, under its own pinned attempt.
+                    // The first valid service-wide response survives a failed retry.
+                    using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    limit.CancelAfter(TimeSpan.FromSeconds(5));
+                    try
+                    {
+                        var fresh = await ReadListingCoreAsync(true, limit.Token, handshakeTimeout);
+                        var result = await ToolWatch.CompleteAsync(next, fresh.Definitions!, limit.Token);
+                        if (result.Status == MemberToolStatus.Current) return fresh;
+                    }
+                    catch
+                    {
+                        await ToolWatch.FailAsync(next);
+                        ct.ThrowIfCancellationRequested();
+                    }
+                }
+            }
             else
                 await ToolWatch.FailAsync(attempt);
             return listing;

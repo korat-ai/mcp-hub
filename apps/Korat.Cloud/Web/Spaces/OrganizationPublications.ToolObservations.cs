@@ -179,6 +179,21 @@ internal sealed partial class OrganizationPublications
             row.StreamId = connected;
             return new(MemberToolStatus.Pending, row.Revision);
         }
+        // The notification GET can become ready during the first tools/list.
+        // Retire that page set. Only the exact pending attempt may reserve one
+        // fresh read on the established stream, never over a newer session.
+        if (operation == MemberToolOperation.CompleteDiscovery)
+        {
+            if (sameStream && row.Status == "pending" && row.Revision == revision &&
+                row.StreamId is null && connected.HasValue)
+            {
+                row.Revision = Guid.NewGuid();
+                row.StreamId = connected;
+                row.CanCompare = false;
+                return new(MemberToolStatus.Pending, row.Revision);
+            }
+            operation = MemberToolOperation.Complete;
+        }
         if (!sameStream || row.StreamId != connected)
             return MemberToolReading.Unavailable;
         if (operation == MemberToolOperation.Read)

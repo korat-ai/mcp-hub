@@ -11,6 +11,44 @@ namespace Korat.Auth.Tests;
 public sealed partial class OrganizationPublicationWebTests
 {
     [Fact]
+    public Task ToolObservationFirstStreamRetryCannotReplaceAnotherSession() =>
+        WithApprovedOpeningAsync(async opening =>
+        {
+            var first = await OpenHttpDispatchSessionAsync(opening);
+            var second = await OpenHttpDispatchSessionAsync(opening);
+            Assert.NotEqual(first.Id, second.Id);
+            Assert.Equal(first.GrantId, second.GrantId);
+            var a = new MemberToolScope(opening.Pin, opening.Consumer, first.Id.Value, Guid.NewGuid());
+            var b = new MemberToolScope(opening.Pin, opening.Consumer, second.Id.Value, Guid.NewGuid());
+            var reader = new MemberToolObserver(opening.ReaderScopes);
+            var writer = new MemberToolObserver(opening.WriterScopes);
+            var streams = new MemberToolStreams(opening.ReceiverDatabases);
+            var old = ObserveDefinitions("""[{"name":"before"}]""");
+            var after = ObserveDefinitions("""[{"name":"after"}]""");
+            var start = await reader.BeginAsync(a, default);
+            Assert.Equal(MemberToolStatus.Pending, start.Status);
+            await streams.OpenAsync(first.Id, first.AgentConnectionId, Guid.NewGuid(), default);
+            var retry = await reader.CompleteAsync(a, start.Revision, old, default, allowStreamRetry: true);
+            Assert.Equal(MemberToolStatus.Pending, retry.Status);
+            Assert.NotEqual(start.Revision, retry.Revision);
+            Assert.Null(retry.SnapshotId);
+            Assert.Equal(MemberToolStatus.Unavailable, (await reader.ReadAsync(a, default)).Status);
+
+            var newer = await writer.BeginAsync(b, default);
+            var current = await writer.CompleteAsync(b, newer.Revision, after, default);
+            Assert.Equal(MemberToolStatus.Current, current.Status);
+            Assert.Equal(MemberToolStatus.Unavailable,
+                (await reader.CompleteAsync(a, start.Revision, old, default, allowStreamRetry: true)).Status);
+            Assert.Equal(MemberToolStatus.Unavailable,
+                (await reader.CompleteAsync(a, retry.Revision, old, default)).Status);
+            await reader.FailAsync(a, retry.Revision, default);
+            var durable = await reader.ReadAsync(b, default);
+            Assert.Equal(current.SnapshotId, durable.SnapshotId);
+            Assert.NotNull(durable.Snapshot!.GenerationOf("after"));
+            Assert.Null(durable.Snapshot.GenerationOf("before"));
+        });
+
+    [Fact]
     public Task ToolObservationRejectsOldSessionWhenNewerDiscoveryCannotWriteHistory() =>
         CheckCompetingToolReadsAsync(BlockedStore.History, delayFirstResponse: false);
 

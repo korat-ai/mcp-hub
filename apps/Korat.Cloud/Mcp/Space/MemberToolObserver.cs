@@ -39,12 +39,12 @@ internal sealed record MemberToolScope(MemberServicePin Pin, ConsumerId Consumer
             if (ticket == _starting) _pending = revision;
     }
 
-    internal void Finish(Guid revision, bool success)
+    internal void Finish(Guid revision, bool success, Guid replacement = default)
     {
         lock (_gate)
         {
             if (_pending != revision || revision == Guid.Empty) return;
-            _pending = Guid.Empty;
+            _pending = replacement;
             _confirmed = success ? revision : Guid.Empty;
         }
     }
@@ -63,7 +63,7 @@ internal sealed record MemberToolScope(MemberServicePin Pin, ConsumerId Consumer
 }
 
 internal enum MemberToolStatus { Unavailable, Unsupported, Pending, Current }
-internal enum MemberToolOperation { Begin, Restart, Complete, Fail, Invalidate, Read }
+internal enum MemberToolOperation { Begin, Restart, Complete, CompleteDiscovery, Fail, Invalidate, Read }
 
 internal sealed record MemberToolReading(MemberToolStatus Status, Guid Revision = default,
     Guid? SnapshotId = null, MemberToolSnapshot? Snapshot = null)
@@ -95,10 +95,12 @@ internal sealed class MemberToolObserver(IServiceScopeFactory scopes)
     }
 
     internal async Task<MemberToolReading> CompleteAsync(MemberToolScope scope, Guid revision,
-        MemberToolDefinitions definitions, CancellationToken ct)
+        MemberToolDefinitions definitions, CancellationToken ct, bool allowStreamRetry = false)
     {
-        var result = await ExecuteAsync(scope, MemberToolOperation.Complete, revision, definitions, ct);
-        scope.Finish(revision, result.Status == MemberToolStatus.Current);
+        var operation = allowStreamRetry ? MemberToolOperation.CompleteDiscovery : MemberToolOperation.Complete;
+        var result = await ExecuteAsync(scope, operation, revision, definitions, ct);
+        scope.Finish(revision, result.Status == MemberToolStatus.Current,
+            result.Status == MemberToolStatus.Pending ? result.Revision : Guid.Empty);
         return result;
     }
 
