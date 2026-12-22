@@ -194,19 +194,28 @@ public sealed class WebLanguageTests
     }
 
     [Theory]
-    [InlineData("en", "Link expired or already used", "Request a new link")]
-    [InlineData("ru", "Ссылка устарела или уже использована", "Запросить новую ссылку")]
-    [InlineData("es", "El enlace venció o ya se usó", "Solicitar un nuevo enlace")]
-    public void ExpiredLinkRendersLocalizedPageWithSameSignInAction(string language, string heading, string action)
+    [InlineData("en", "Link expired", "Link expired or already used", "Magic links expire 1 hour after they're sent and can only be used once.", "Request a new link")]
+    [InlineData("ru", "Ссылка устарела", "Ссылка устарела или уже использована", "Ссылка для входа действует один час с момента отправки. Ею можно воспользоваться только один раз.", "Запросить новую ссылку")]
+    [InlineData("es", "El enlace venció", "El enlace venció o ya se usó", "Los enlaces de acceso vencen una hora después de su envío y solo se pueden usar una vez.", "Solicitar un nuevo enlace")]
+    public void ExpiredLinkRendersLocalizedPageWithSameSignInAction(
+        string language, string title, string heading, string description, string action)
     {
         var context = CreateRequest(null, language);
         var result = Assert.IsType<ContentHttpResult>(MagicLinkEndpoints.ExpiredLink(context));
+        var html = result.ResponseContent!;
         Assert.Equal("text/html; charset=utf-8", result.ContentType);
         Assert.Equal("no-store", context.Response.Headers.CacheControl.ToString());
-        Assert.Contains($"<html lang=\"{language}\">", result.ResponseContent);
-        Assert.Contains($">{heading}</h1>", result.ResponseContent);
-        Assert.Contains("href=\"/app/signin\"", result.ResponseContent);
-        Assert.Contains($">{action}</a>", result.ResponseContent);
+        Assert.Contains($"<html lang=\"{language}\">", html);
+        Assert.Contains($"<title>{title}", html);
+        Assert.Contains($">{heading}</h1>", html);
+        Assert.Contains(description, VisibleBodyText(html));
+        Assert.Equal("/app/signin", WebUtility.HtmlDecode(OnlyEncodedLinkTarget(html)));
+        Assert.Contains($">{action}</a>", html);
+        AssertSelfContainedHtml(html);
+        AssertTaktBrand(html);
+        Assert.Contains("#CCF170", html, StringComparison.OrdinalIgnoreCase);
+        Assert.Matches(@"prefers-color-scheme\s*:\s*dark", html);
+        Assert.Contains(":focus-visible", html);
     }
 
     [Theory]
@@ -241,19 +250,26 @@ public sealed class WebLanguageTests
         Assert.Equal(3, captured.Count);
         Assert.All(captured, payload =>
         {
-            Assert.Contains($"<html lang=\"{language}\">", Read(payload, "html"));
+            var html = Read(payload, "html");
+            Assert.Contains($"<html lang=\"{language}\">", html);
             Assert.Equal("Korat <sender@example.test>", Read(payload, "from"));
+            Assert.Equal(1, payload.GetProperty("to").GetArrayLength());
+            AssertSelfContainedHtml(html);
+            AssertTaktBrand(html);
         });
         AssertLinkMessage(captured[0], oldEmail, signInSubject, signInUrl, expiry);
         AssertLinkMessage(captured[1], newEmail, verificationSubject, verifyUrl, expiry);
         var alert = captured[2];
         Assert.Equal(alertSubject, Read(alert, "subject"));
         Assert.Equal(oldEmail, alert.GetProperty("to")[0].GetString());
-        Assert.Contains(WebUtility.HtmlEncode(newEmail), Read(alert, "html"));
+        Assert.Contains(WebUtility.HtmlEncode(newEmail), Read(alert, "html").Replace("<wbr>", ""));
         Assert.DoesNotContain(newEmail, Read(alert, "html"));
         Assert.Contains(newEmail, Read(alert, "text"));
         Assert.Contains(contactSupport, Read(alert, "html"));
         Assert.Contains(contactSupport, Read(alert, "text"));
+        Assert.Empty(Regex.Matches(Read(alert, "html"), @"(?i)\bhref\s*="));
+
+        AssertLocalizedEmailCopy(language, captured, signInUrl, verifyUrl, newEmail);
     }
 
     [Theory]
@@ -278,18 +294,142 @@ public sealed class WebLanguageTests
         }
     }
 
+    [Fact]
+    public void LongMailValuesAllowWrappingWithoutChangingTheAddressOrFallbackLink()
+    {
+        var url = new Uri("https://example.test/confirm?ref=" + new string('x', 180) + "&lang=es");
+        foreach (var mail in new[] { AccountEmailContent.SignIn("es", url, TimeSpan.FromHours(1)),
+                                    AccountEmailContent.VerifyEmailChange("es", url, TimeSpan.FromHours(1)) })
+        {
+            var encoded = WebUtility.HtmlEncode(url.ToString());
+            Assert.Equal(encoded, OnlyEncodedLinkTarget(mail.Html));
+            var fallback = Assert.Single(Regex.Matches(mail.Html, "<code>(.*?)</code>")).Groups[1].Value;
+            Assert.Contains("<wbr>", fallback);
+            Assert.Equal(encoded, fallback.Replace("<wbr>", ""));
+            Assert.Contains(url.ToString(), mail.Text.Split('\n'));
+        }
+
+        // A combining mark and a supplementary character straddle possible break points.
+        var address = new string('a', 15) + "e\u0301" + new string('b', 15) + "🌱&one@example.test";
+        var notice = AccountEmailContent.EmailChanged("en", address);
+        var value = Assert.Single(Regex.Matches(notice.Html, "<bdi>(.*?)</bdi>")).Groups[1].Value;
+        Assert.Contains("<wbr>", value);
+        Assert.Contains("e\u0301", value);
+        Assert.Equal(WebUtility.HtmlEncode(address), value.Replace("<wbr>", ""));
+        Assert.Contains(address, notice.Text);
+        Assert.DoesNotContain("<wbr>", notice.Text);
+    }
+
     private static void AssertLinkMessage(JsonElement payload, string recipient, string subject, Uri url, string expiry)
     {
         Assert.Equal(recipient, payload.GetProperty("to")[0].GetString());
         Assert.Equal(subject, Read(payload, "subject"));
         var html = Read(payload, "html");
-        var href = Regex.Match(html, "href=\"([^\"]*)\"").Groups[1].Value;
+        var href = OnlyEncodedLinkTarget(html);
         Assert.Contains("&amp;", href);
         Assert.Equal(url.ToString(), WebUtility.HtmlDecode(href));
-        Assert.Contains($"<code>{href}</code>", html);
+        Assert.Contains($"<code>{href}</code>", html.Replace("<wbr>", ""));
         Assert.Contains(url.ToString(), Read(payload, "text").Split('\n'));
         Assert.Contains(expiry, html);
         Assert.Contains(expiry, Read(payload, "text"));
+    }
+
+    private static void AssertLocalizedEmailCopy(
+        string language, List<JsonElement> captured, Uri signInUrl, Uri verifyUrl, string newEmail)
+    {
+        (string signInIntro, string signInAction, string signInIgnore, string verifyIntro, string verifyAction,
+            string verifyIgnore, string alertChanged, string alertNoAction, string alertContact, string expires,
+            string pasteLink) = language switch
+        {
+            "ru" => (
+                "Чтобы войти в Korat, нажмите кнопку ниже.",
+                "Вход в Korat",
+                "Если вы не запрашивали ссылку, проигнорируйте это письмо.",
+                "Этот адрес указали как новый для вашей учётной записи Korat. Подтвердите его, чтобы завершить замену.",
+                "Подтвердить новый адрес",
+                "Если вы не запрашивали замену, проигнорируйте это письмо. Адрес в вашей учётной записи не изменится.",
+                $"Основной адрес электронной почты для вашей учётной записи Korat изменён на {newEmail}.",
+                "Если вы изменили адрес, ничего делать не нужно.",
+                "Если вы не меняли адрес, немедленно обратитесь в службу поддержки.",
+                "Срок действия ссылки истекает через 1 минуту.",
+                "Или вставьте ссылку в браузер:"),
+            "es" => (
+                "Selecciona el botón para iniciar sesión en Korat.",
+                "Inicia sesión en Korat",
+                "Si no solicitaste este enlace, ignora este correo.",
+                "Alguien solicitó cambiar el correo de tu cuenta de Korat a esta dirección. Verifícala para completar el cambio.",
+                "Verificar el cambio de correo",
+                "Si no solicitaste el cambio, ignora este correo. Tu cuenta seguirá igual.",
+                $"El correo principal de tu cuenta de Korat cambió a {newEmail}.",
+                "Si hiciste este cambio, no necesitas hacer nada.",
+                "Si no hiciste este cambio, comunícate de inmediato con el equipo de soporte.",
+                "El enlace vence en 1 minuto.",
+                "También puedes pegar este enlace en tu navegador:"),
+            _ => (
+                "Click the button below to sign in to Korat.",
+                "Sign in to Korat",
+                "If you didn't request it, ignore this email.",
+                "Someone requested to change the email address on your Korat account to this address. Verify this address to complete the change.",
+                "Verify email change",
+                "If you did not request this, ignore this email. Your account will remain unchanged.",
+                $"The primary email address on your Korat account was changed to {newEmail}.",
+                "If you made this change, no action is needed.",
+                "If you did not make this change, contact support immediately.",
+                "This link expires in 1 minute.",
+                "Or paste this link into your browser:"),
+        };
+
+        AssertCopy(captured[0], $"{signInIntro}\n\n{signInAction}\n{signInUrl}\n\n{expires}\n{signInIgnore}");
+        AssertCopy(captured[1], $"{verifyIntro}\n\n{verifyAction}\n{verifyUrl}\n\n{expires}\n{verifyIgnore}");
+        AssertCopy(captured[2], $"{alertChanged}\n\n{alertNoAction}\n{alertContact}");
+
+        AssertLinkCopy(captured[0], signInAction);
+        AssertLinkCopy(captured[1], verifyAction);
+
+        void AssertLinkCopy(JsonElement payload, string action)
+        {
+            var html = Read(payload, "html");
+            Assert.Contains(pasteLink, VisibleBodyText(html));
+            var link = Assert.Single(Regex.Matches(html, @"<a\b[^>]*>(.*?)</a>", RegexOptions.Singleline));
+            Assert.Equal(action, WebUtility.HtmlDecode(link.Groups[1].Value.Trim()));
+            Assert.Contains("#CCF170", link.Value, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("#233311", link.Value, StringComparison.OrdinalIgnoreCase);
+        }
+
+        static void AssertCopy(JsonElement payload, string expectedText)
+        {
+            Assert.Equal(expectedText, Read(payload, "text"));
+            var visible = VisibleBodyText(Read(payload, "html"));
+            foreach (var line in expectedText.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+                Assert.Contains(line, visible);
+        }
+    }
+
+    private static string VisibleBodyText(string html)
+    {
+        var body = Regex.Match(html, @"(?is)<body\b[^>]*>(.*?)</body>").Groups[1].Value;
+        return WebUtility.HtmlDecode(Regex.Replace(body, "<[^>]+>", ""));
+    }
+
+    private static string OnlyEncodedLinkTarget(string html)
+    {
+        Assert.Single(Regex.Matches(html, @"(?i)<a\b"));
+        Assert.Single(Regex.Matches(html, @"(?i)\bhref\s*="));
+        return Assert.Single(Regex.Matches(html, @"(?i)\bhref\s*=\s*([""'])(.*?)\1")).Groups[2].Value;
+    }
+
+    private static void AssertSelfContainedHtml(string html)
+    {
+        Assert.DoesNotMatch(@"(?i)<(?:script|link|img|iframe|object|embed|source|video|audio|form)\b", html);
+        Assert.DoesNotMatch(@"(?i)\s(?:src|srcset|background|ping|formaction|on\w+)\s*=", html);
+        Assert.DoesNotMatch(@"(?i)http-equiv\s*=\s*[""']refresh", html);
+        Assert.DoesNotMatch(@"(?i)@import\b|\burl\s*\(", html);
+    }
+
+    private static void AssertTaktBrand(string html)
+    {
+        Assert.Matches(@">\s*Korat Hub\s*<", html);
+        Assert.Contains("#1A231E", html, StringComparison.OrdinalIgnoreCase);
     }
 
     private static string Read(JsonElement payload, string property) => payload.GetProperty(property).GetString()!;
@@ -314,6 +454,10 @@ public sealed class WebLanguageTests
     {
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            Assert.Equal(HttpMethod.Post, request.Method);
+            Assert.Equal("https://api.resend.com/emails", request.RequestUri!.AbsoluteUri);
+            Assert.Equal("Bearer", request.Headers.Authorization!.Scheme);
+            Assert.Equal("fixture-key", request.Headers.Authorization.Parameter);
             using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(cancellationToken));
             captured.Add(body.RootElement.Clone());
             return new HttpResponseMessage(HttpStatusCode.OK);
