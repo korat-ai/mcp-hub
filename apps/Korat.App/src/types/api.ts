@@ -438,7 +438,44 @@ export interface SharingBinding {
 
 export type SharingOrganizationChoice = { organizationId: string } | { organizationName: string };
 
+/** Current, server-confirmed service permission of an employee application. */
+export interface EmployeeGrant {
+  activationId: string;
+  grantId: string;
+  employeeId: string;
+  employeeName: string | null;
+  clientId: string;
+  clientName: string;
+  organizationId: string;
+  organizationName: string;
+  spaceId: string;
+  spaceName: string;
+  serverId: string;
+  serviceName: string;
+  publicationId: string;
+  executionBinding: string;
+  mode: 'anonymousHttp' | 'localProfile';
+  issuedAt: string;
+  expiresAt: string;
+}
+
+interface EmployeeGrantSnapshot {
+  accountId: string;
+  checkedAt: string;
+  recheckAt: string;
+}
+
+export interface EmployeeGrantPage extends EmployeeGrantSnapshot {
+  grants: EmployeeGrant[];
+  next: string | null;
+}
+
+export interface EmployeeGrantDetails extends EmployeeGrantSnapshot {
+  grant: EmployeeGrant;
+}
+
 export interface MeDto {
+  employeeGrantReviewEnabled?: boolean;
   userId: string;
   displayName: string | null;
   primaryEmail: string;

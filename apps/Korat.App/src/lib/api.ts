@@ -4,6 +4,8 @@ import type {
   CatalogDto,
   CliTokenDto,
   GrantDto,
+  EmployeeGrantPage,
+  EmployeeGrantDetails,
   IdValue,
   MeDto,
   OrganizationSharingDto,
@@ -274,6 +276,21 @@ export const api = {
         readSharingRemovals<SharingRemovalPage>(scope, null, after, signal),
       details: (scope: SharingRemovalScope, assignmentId: string, after: string | null, signal: AbortSignal) =>
         readSharingRemovals<SharingRemovalDetailsPage>(scope, assignmentId, after, signal),
+    },
+    employeeGrants: {
+      list: (accountId: string, after: string | null, signal: AbortSignal) => {
+        const params = new URLSearchParams({ accountId });
+        if (after !== null) params.set('after', after);
+        return request<EmployeeGrantPage>(`${ORGANIZATION_SHARING_PATH}/employee-grants?${params}`, {
+          cache: 'no-store', redirect: 'error', expectedStatus: 200, signal,
+        });
+      },
+      details: (accountId: string, activationId: string, grantId: string, signal: AbortSignal) => {
+        const params = new URLSearchParams({ accountId, grantId });
+        return request<EmployeeGrantDetails>(`${ORGANIZATION_SHARING_PATH}/employee-grants/${encodeURIComponent(activationId)}?${params}`, {
+          cache: 'no-store', redirect: 'error', expectedStatus: 200, signal,
+        });
+      },
     },
     serviceRequests: {
       list: (signal: AbortSignal) => request<ServiceRequestsDto>(SERVICE_REQUESTS_PATH, {

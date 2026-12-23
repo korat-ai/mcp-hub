@@ -135,6 +135,10 @@ separate work.
 
 ## Proposed review for [#9](https://github.com/korat-ai/mcp-hub/issues/9)
 
+The first [employee permission view](employee-grant-review.md) verifies the
+service-wide grant and execution context, even when the app is disconnected.
+The following action comparison and decisions remain proposed.
+
 The Space owner opens **Access → Permissions**, selects the exact grant and
 checks the Space, caller, client, server, approved revision and upstream
 execution identity. Show the original tool name beside its display title.

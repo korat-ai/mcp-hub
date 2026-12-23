@@ -84,6 +84,18 @@ internal sealed partial class OrganizationPublications
     }
 
     private async Task<MemberServiceSnapshot?> ReadBindingAsync(
+        KoratDbContext db, MemberBindingKey expected, DateTimeOffset started, CancellationToken ct) =>
+        (await ReadVerifiedMemberAsync(db, expected, started, ct))?.Service;
+
+    // Keep display data out of the binding, session and delivery proofs. The owner
+    // projection needs labels from the very same verification as the service.
+    private readonly record struct VerifiedMember(MemberServiceSnapshot Service, PublicationParticipant Owner,
+        RecipientPublication Recipient, string? ClientName)
+    {
+        public override string ToString() => nameof(VerifiedMember);
+    }
+
+    private async Task<VerifiedMember?> ReadVerifiedMemberAsync(
         KoratDbContext db, MemberBindingKey expected, DateTimeOffset started, CancellationToken ct)
     {
         // Join by the immutable references, never by the first active grant
@@ -164,8 +176,9 @@ internal sealed partial class OrganizationPublications
         if (recipient is null || now < started || authority.CurrentUntil(now) is not { } directoryUntil ||
             MatchRequest(request, registration, intent, authority, recipient, now) is not { Approved: true }) return null;
 
-        return await EvaluateBindingAsync(expected, request, activation, saved.Grant, authority, recipient,
+        var service = await EvaluateBindingAsync(expected, request, activation, saved.Grant, authority, recipient,
             now, directoryUntil, ct);
+        return service is null ? null : new(service, authority.Owner, recipient, registration.DisplayName);
     }
 
     // The five-minute receipt deadline limits the submission, not subsequent

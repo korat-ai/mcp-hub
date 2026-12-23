@@ -1,0 +1,302 @@
+import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
+import type { FocusEvent, ReactNode } from 'react';
+import { onlineManager } from '@tanstack/react-query';
+import { ArrowLeft, ArrowRight, ChevronRight, RefreshCw } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { formatMessage, useLocale, useMessages } from '@/i18n';
+import { employeeGrantMessages } from '@/i18n/employeeGrants';
+import { ApiError } from '@/lib/api';
+import { visibleName } from '@/lib/format';
+import type { EmployeeGrant } from '@/types/api';
+import { useMe } from './hooks';
+import { normalizeAccountId } from './organizationSharing';
+import { snapshotIsCurrent, useEmployeeGrantSnapshot } from './employeeGrants';
+import type { GrantReviewTarget } from './employeeGrants';
+
+type Messages = typeof employeeGrantMessages.en;
+type GrantReference = Pick<EmployeeGrant, 'activationId' | 'grantId'>;
+const firstPage = { kind: 'page', after: null } satisfies GrantReviewTarget;
+const idClass = 'block min-w-0 font-mono text-xs text-muted-foreground wrap-anywhere';
+const mobileFocusMargin = 'max-[720px]:scroll-mb-[calc(5rem+env(safe-area-inset-bottom))] max-[720px]:scroll-mt-4';
+const buttonClass = `h-auto min-h-10 max-w-full whitespace-normal max-sm:min-h-11 ${mobileFocusMargin}`;
+const subscribeOnline = (notify: () => void) => onlineManager.subscribe(notify);
+const isOnline = () => onlineManager.isOnline();
+
+function keepFocusVisible(event: FocusEvent<HTMLElement>) {
+  const control = event.target;
+  if (window.innerWidth >= 720 || !(control instanceof HTMLElement) || !control.matches(':focus-visible')) return;
+  // The fixed mobile tab bar is outside the scroller. Apply the local focus
+  // margin after native tabbing so the focused control clears that bar.
+  window.requestAnimationFrame(() => {
+    if (document.activeElement === control && control.isConnected) {
+      control.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+    }
+  });
+}
+
+export function EmployeeGrantsSection({ me }: { me: ReturnType<typeof useMe> }) {
+  const accountId = typeof me.data?.userId === 'string' ? normalizeAccountId(me.data.userId) : undefined;
+  if (!accountId || me.data?.employeeGrantReviewEnabled !== true) return null;
+  return <ReviewForAccount key={accountId} accountId={accountId} me={me} />;
+}
+
+function ReviewForAccount({ accountId, me }: { accountId: string; me: ReturnType<typeof useMe> }) {
+  const t = useMessages(employeeGrantMessages);
+  const headingId = useId();
+  const heading = useRef<HTMLHeadingElement>(null);
+  const [page, setPage] = useState<GrantReviewTarget & { kind: 'page' }>(firstPage);
+  const [detail, setDetail] = useState<(GrantReviewTarget & { kind: 'details' }) | null>(null);
+  const [revision, setRevision] = useState(0);
+  const [refreshingAccount, setRefreshingAccount] = useState(false);
+  const refreshEpoch = useRef(0);
+  const [visible, setVisible] = useState(() => document.visibilityState !== 'hidden');
+  const online = useSyncExternalStore(subscribeOnline, isOnline);
+  const { refetch: refetchAccount } = me;
+  const refresh = useCallback(() => {
+    setRevision(current => current + 1);
+    if (!isOnline()) return;
+    const epoch = ++refreshEpoch.current;
+    setRefreshingAccount(true);
+    function finish() {
+      if (refreshEpoch.current === epoch) setRefreshingAccount(false);
+    }
+    void refetchAccount({ cancelRefetch: false }).then(finish, finish);
+  }, [refetchAccount]);
+
+  useEffect(() => {
+    function visibilityChanged() {
+      const foreground = document.visibilityState !== 'hidden';
+      setVisible(foreground);
+      if (foreground) refresh();
+    }
+    function restored(event: PageTransitionEvent) {
+      if (event.persisted) refresh();
+    }
+    document.addEventListener('visibilitychange', visibilityChanged);
+    window.addEventListener('focus', refresh);
+    window.addEventListener('pageshow', restored);
+    return () => {
+      document.removeEventListener('visibilitychange', visibilityChanged);
+      window.removeEventListener('focus', refresh);
+      window.removeEventListener('pageshow', restored);
+    };
+  }, [refresh]);
+
+  function moveToPage(after: string | null) {
+    setPage({ kind: 'page', after });
+    setDetail(null);
+    setRevision(current => current + 1);
+    heading.current?.focus();
+  }
+  function openDetail({ activationId, grantId }: GrantReference) {
+    setDetail({ kind: 'details', activationId, grantId });
+    setRevision(current => current + 1);
+    heading.current?.focus();
+  }
+  function back() {
+    setDetail(null);
+    setRevision(current => current + 1);
+    heading.current?.focus();
+  }
+
+  const target = detail ?? page;
+  const accountChecking = refreshingAccount || me.isFetching || me.isPending;
+  const offline = !online || me.isPaused;
+  const accountError = me.isError && !accountChecking;
+  const accountStatus = me.error instanceof ApiError ? me.error.status : undefined;
+  const accountProblem = offline ? t.offline : accountError ? errorMessage(t, accountStatus, false) : null;
+  return (
+    <section data-employee-grants aria-labelledby={headingId} onFocus={keepFocusVisible} className="min-w-0 space-y-3 border-b border-border pb-5">
+      <header className="flex min-w-0 flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-1 basis-48 space-y-1">
+          <h3 id={headingId} ref={heading} tabIndex={-1} className={`text-lg font-semibold tracking-tight ${mobileFocusMargin}`}>{t.title}</h3>
+          <p className="text-sm text-muted-foreground">{t.description}</p>
+        </div>
+        <Button type="button" variant="outline" className={buttonClass} disabled={offline || accountChecking} onClick={refresh}>
+          <RefreshCw aria-hidden="true" /> {t.refresh}
+        </Button>
+      </header>
+      {detail && (
+        <Button type="button" variant="ghost" className={`${buttonClass} px-1`} onClick={back}>
+          <ArrowLeft aria-hidden="true" /> {t.back}
+        </Button>
+      )}
+      {accountProblem ? <p role="alert" className="text-sm text-destructive">{accountProblem}</p>
+        : !visible || accountChecking ? <p role="status" className="text-sm text-muted-foreground">{t.checking}</p>
+        : me.isSuccess && (
+          <ReviewRead key={revision} accountId={accountId} target={target} onOpen={openDetail} onPage={moveToPage} />
+        )}
+      {!detail && page.after !== null && (
+        <Button type="button" variant="outline" className={buttonClass} onClick={() => moveToPage(null)}>
+          <ArrowLeft aria-hidden="true" /> {t.first}
+        </Button>
+      )}
+    </section>
+  );
+}
+
+function errorMessage(t: Messages, code: number | undefined, detail: boolean) {
+  if (code === 401 || code === 403) return t.auth;
+  if (code === 409) return t.accountChanged;
+  if (code === 404) return detail ? t.gone : t.unavailable;
+  return t.failed;
+}
+
+function nameOf(name: string | null, id: string) {
+  return name && visibleName(name) ? name : id;
+}
+
+function ReviewRead({ accountId, target, onOpen, onPage }: {
+  accountId: string;
+  target: GrantReviewTarget;
+  onOpen: (grant: GrantReference) => void;
+  onPage: (after: string) => void;
+}) {
+  const t = useMessages(employeeGrantMessages);
+  const read = useEmployeeGrantSnapshot(accountId, target);
+  if (read.status === 'checking') return <p role="status" className="text-sm text-muted-foreground">{t.checking}</p>;
+  if (read.status === 'expired') return <p role="status" className="text-sm">{t.expired}</p>;
+  if (read.status === 'failed') return <p role="alert" className="text-sm text-destructive">{errorMessage(t, read.code, target.kind === 'details')}</p>;
+  const { snapshot } = read;
+  return (
+    <>
+      <div className="rounded-lg border border-border bg-muted/30 px-3 py-2.5 space-y-1">
+        <p className="text-sm">{t.scope}</p>
+        <p role="status" className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+          <span>{t.checked} <ReviewTime value={snapshot.checkedAt} /></span>
+          <span>{t.recheck} <ReviewTime value={snapshot.recheckAt} /></span>
+        </p>
+      </div>
+      {target.kind === 'details' ? <GrantDetail grant={snapshot.grants[0]} t={t} />
+        : snapshot.grants.length === 0 ? <p className="text-sm text-muted-foreground">{t.empty}</p>
+        : <ul className="grid min-w-0 gap-3 xl:grid-cols-2">
+          {snapshot.grants.map(grant => (
+            <GrantRow key={grant.grantId} grant={grant} page={snapshot.grants} t={t} onOpen={() => {
+              if (snapshotIsCurrent(snapshot)) onOpen(grant);
+            }} />
+          ))}
+        </ul>}
+      {target.kind === 'page' && snapshot.next !== null && (
+        <Button type="button" variant="outline" className={buttonClass} onClick={() => {
+          if (snapshotIsCurrent(snapshot) && snapshot.next !== null) onPage(snapshot.next);
+        }}>
+          {t.next} <ArrowRight aria-hidden="true" />
+        </Button>
+      )}
+    </>
+  );
+}
+
+function ReviewTime({ value }: { value: string }) {
+  const locale = useLocale();
+  const time = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'medium', timeZone: 'UTC' });
+  return <time dateTime={value}>{time.format(new Date(value))} UTC</time>;
+}
+
+function Reference({ value }: { value: string }) {
+  return <bdi className={idClass}>{value}</bdi>;
+}
+
+function Field({ label, children }: { label: string; children: ReactNode }) {
+  return <div className="min-w-0">
+    <dt className="text-xs text-muted-foreground">{label}</dt>
+    <dd className="min-w-0 text-sm wrap-anywhere">{children}</dd>
+  </div>;
+}
+
+type IdentityName = 'employeeName' | 'clientName' | 'serviceName' | 'spaceName' | 'organizationName';
+type IdentityId = 'employeeId' | 'clientId' | 'serverId' | 'spaceId' | 'organizationId';
+
+function ListIdentity({ grant, page, nameField, idField }: {
+  grant: EmployeeGrant;
+  page: EmployeeGrant[];
+  nameField: IdentityName;
+  idField: IdentityId;
+}) {
+  const id = grant[idField];
+  const name = nameOf(grant[nameField], id);
+  const comparison = visibleName(name);
+  const ambiguous = page.some(other => other[idField] !== id
+    && visibleName(nameOf(other[nameField], other[idField])) === comparison);
+  return name === id ? <Reference value={id} /> : <>
+    <bdi className="font-medium wrap-anywhere">{name}</bdi>
+    {ambiguous && <Reference value={id} />}
+  </>;
+}
+
+function compactGrantId(id: string, page: EmployeeGrant[]) {
+  for (const length of [8, 12, 16, 20, 24, 28]) {
+    const end = id.slice(-length);
+    if (!page.some(other => other.grantId !== id && other.grantId.endsWith(end))) return `…${end}`;
+  }
+  return id;
+}
+
+function ContextField({ label, children }: { label: string; children: ReactNode }) {
+  return <div className="grid grid-cols-[minmax(0,6rem)_minmax(0,1fr)] items-baseline gap-2 text-sm">
+    <dt className="text-xs text-muted-foreground wrap-anywhere">{label}</dt>
+    <dd className="min-w-0 wrap-anywhere">{children}</dd>
+  </div>;
+}
+
+function GrantRow({ grant, page, t, onOpen }: { grant: EmployeeGrant; page: EmployeeGrant[]; t: Messages; onOpen: () => void }) {
+  return (
+    <li className="min-w-0 space-y-3 rounded-xl border border-border bg-card p-3 sm:p-4">
+      <dl className="grid min-w-0 gap-x-4 gap-y-2 sm:grid-cols-2">
+        <Field label={t.application}><ListIdentity grant={grant} page={page} nameField="clientName" idField="clientId" /></Field>
+        <Field label={t.service}><ListIdentity grant={grant} page={page} nameField="serviceName" idField="serverId" /></Field>
+      </dl>
+      <dl className="grid min-w-0 gap-1.5">
+        <ContextField label={t.employee}><ListIdentity grant={grant} page={page} nameField="employeeName" idField="employeeId" /></ContextField>
+        <ContextField label={t.organization}><ListIdentity grant={grant} page={page} nameField="organizationName" idField="organizationId" /></ContextField>
+        <ContextField label={t.space}><ListIdentity grant={grant} page={page} nameField="spaceName" idField="spaceId" /></ContextField>
+        <ContextField label={t.expires}><ReviewTime value={grant.expiresAt} /></ContextField>
+      </dl>
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 border-t border-border pt-2">
+        <p className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-xs text-muted-foreground">{t.grantId}<Reference value={compactGrantId(grant.grantId, page)} /></p>
+        <Button type="button" variant="outline" className={`${buttonClass} max-sm:w-full`} data-employee-grant-open data-grant-id={grant.grantId}
+          aria-label={formatMessage(t.open, { app: nameOf(grant.clientName, grant.clientId), service: nameOf(grant.serviceName, grant.serverId), id: grant.grantId })}
+          onClick={onOpen}>
+          {t.view} <ChevronRight aria-hidden="true" />
+        </Button>
+      </div>
+    </li>
+  );
+}
+
+function GrantDetail({ grant, t }: { grant: EmployeeGrant; t: Messages }) {
+  return (
+    <article data-employee-grant-detail className="min-w-0 space-y-4 rounded-xl border border-border bg-card p-4">
+      <h4 className="font-semibold">{t.details}</h4>
+      <dl className="grid min-w-0 gap-x-6 gap-y-3 sm:grid-cols-2">
+        <Field label={t.application}><bdi className="font-semibold">{nameOf(grant.clientName, grant.clientId)}</bdi></Field>
+        <Field label={t.service}><bdi className="font-semibold">{nameOf(grant.serviceName, grant.serverId)}</bdi></Field>
+        <Field label={t.employee}><bdi>{nameOf(grant.employeeName, grant.employeeId)}</bdi></Field>
+        <Field label={t.organization}><bdi>{nameOf(grant.organizationName, grant.organizationId)}</bdi></Field>
+        <Field label={t.space}><bdi>{nameOf(grant.spaceName, grant.spaceId)}</bdi></Field>
+        <Field label={t.expires}><ReviewTime value={grant.expiresAt} /></Field>
+      </dl>
+      <div className="space-y-2 rounded-lg bg-muted/30 p-3">
+        <dl className="grid min-w-0 gap-3 sm:grid-cols-2">
+          <Field label={t.mode}>{t[grant.mode]}</Field>
+          <Field label={t.execution}><Reference value={grant.executionBinding} /></Field>
+          <Field label={t.issued}><ReviewTime value={grant.issuedAt} /></Field>
+        </dl>
+        <p className="text-xs text-muted-foreground">{grant.mode === 'anonymousHttp' ? t.anonymousHint : t.profileHint}</p>
+      </div>
+      <div className="space-y-2 border-t border-border pt-3">
+        <h5 className="text-sm font-medium">{t.identifiers}</h5>
+        <dl className="grid min-w-0 gap-x-6 gap-y-2 sm:grid-cols-2">
+          <Field label={t.clientId}><Reference value={grant.clientId} /></Field>
+          <Field label={t.serverId}><Reference value={grant.serverId} /></Field>
+          <Field label={t.employeeId}><Reference value={grant.employeeId} /></Field>
+          <Field label={t.organizationId}><Reference value={grant.organizationId} /></Field>
+          <Field label={t.spaceId}><Reference value={grant.spaceId} /></Field>
+          <Field label={t.publicationId}><Reference value={grant.publicationId} /></Field>
+          <Field label={t.activationId}><Reference value={grant.activationId} /></Field>
+          <Field label={t.grantId}><Reference value={grant.grantId} /></Field>
+        </dl>
+      </div>
+    </article>
+  );
+}

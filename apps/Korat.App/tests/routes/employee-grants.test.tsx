@@ -1,0 +1,359 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { createMemoryHistory, createRouter, RouterProvider } from '@tanstack/react-router';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { http, HttpResponse } from 'msw';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ThemeProvider } from '@/components/layout/ThemeProvider';
+import { setLanguage } from '@/i18n';
+import { employeeGrantMessages } from '@/i18n/employeeGrants';
+import { queryKeys } from '@/lib/queryKeys';
+import { routeTree } from '@/routeTree.gen';
+import type { EmployeeGrant } from '@/types/api';
+import { server } from '../setup';
+
+const owner = '22000000-1111-4111-a111-111111111111';
+const otherOwner = '33000000-1111-4111-a111-111111111111';
+const endpoint = '/api/organization-sharing/employee-grants';
+const firstGrant = '11223344556677889900112233445566';
+const secondGrant = '11223344556677889900112233445577';
+const replacementGrant = '11223344556677889900112233445588';
+const t = employeeGrantMessages.en;
+
+function grant(overrides: Partial<EmployeeGrant> = {}): EmployeeGrant {
+  return {
+    activationId: '44000000-1111-4111-a111-111111111111', grantId: firstGrant,
+    employeeId: '11000000-1111-4111-a111-111111111111', employeeName: 'Anna',
+    clientId: 'registered-editor-app-very-long-same-prefix-01', clientName: 'Editor',
+    organizationId: '55000000-1111-4111-a111-111111111111', organizationName: 'Engineering',
+    spaceId: '66000000-1111-4111-a111-111111111111', spaceName: 'Payments',
+    serverId: '77000000-1111-4111-a111-111111111111', serviceName: 'Runbooks',
+    publicationId: '88000000-1111-4111-a111-111111111111', executionBinding: 'synthetic-profile-a',
+    mode: 'localProfile', issuedAt: new Date(Date.now() - 60_000).toISOString(),
+    expiresAt: new Date(Date.now() + 300_000).toISOString(), ...overrides,
+  };
+}
+
+function envelope(accountId = owner, ttl = 60_000, now = Date.now()) {
+  return { accountId, checkedAt: new Date(now).toISOString(), recheckAt: new Date(now + ttl).toISOString() };
+}
+
+function deferred() {
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  return { release, pending };
+}
+
+function renderReview(enabled: unknown = true) {
+  const first = grant();
+  const second = grant({
+    activationId: '44000000-1111-4111-a111-111111111222', grantId: secondGrant,
+    clientId: 'registered-editor-app-very-long-same-prefix-02',
+    serverId: '77000000-1111-4111-a111-111111111222', executionBinding: 'synthetic-http-b', mode: 'anonymousHttp',
+  });
+  const account = { id: owner, enabled };
+  const rows = [first, second];
+  const lists = vi.fn<(account: string | null, after: string | null) => Response | Promise<Response>>(() =>
+    HttpResponse.json({ ...envelope(account.id), grants: rows, next: null }));
+  const details = vi.fn((_account: string | null, activationId: string, grantId: string | null): Response | Promise<Response> => {
+    const item = rows.find(row => row.activationId === activationId && row.grantId === grantId);
+    return item ? HttpResponse.json({ ...envelope(account.id), grant: item }) : new HttpResponse(null, { status: 404 });
+  });
+  const reads: Request[] = [];
+  server.use(
+    http.get('/api/auth/me', () => HttpResponse.json({
+      userId: account.id, employeeGrantReviewEnabled: account.enabled,
+      displayName: 'Marina', primaryEmail: 'fixture@example.test', providers: [], pendingEmailChange: null,
+    })),
+    http.get('/api/version', () => HttpResponse.json({ version: 'test' })),
+    http.get('/api/organization-sharing/service-requests', () => HttpResponse.json({ accountId: account.id, sent: [], received: [] })),
+    http.get(endpoint, ({ request }) => {
+      reads.push(request);
+      const url = new URL(request.url);
+      return lists(url.searchParams.get('accountId'), url.searchParams.get('after'));
+    }),
+    http.get(`${endpoint}/:activationId`, ({ params, request }) => {
+      reads.push(request);
+      const url = new URL(request.url);
+      return details(url.searchParams.get('accountId'), String(params.activationId), url.searchParams.get('grantId'));
+    }),
+  );
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 4_000 } } });
+  const router = createRouter({ routeTree, basepath: '/app', history: createMemoryHistory({ initialEntries: ['/app/grants'] }) });
+  const user = userEvent.setup();
+  vi.stubGlobal('matchMedia', (media: string) => ({ matches: false, media, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+  render(<QueryClientProvider client={client}><ThemeProvider><RouterProvider router={router} /></ThemeProvider></QueryClientProvider>);
+  return { first, second, account, rows, lists, details, reads, client, user };
+}
+
+async function region() {
+  return within(await screen.findByRole('region', { name: t.title }));
+}
+
+async function openButton(view: ReturnType<typeof within>, id: string) {
+  return view.findByRole('button', { name: new RegExp(id) });
+}
+
+beforeEach(() => setLanguage('en'));
+afterEach(() => {
+  act(() => setLanguage('auto'));
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe('employee grant review on /grants', () => {
+  it.each([false, null, 'true'])('does not read the owner inventory if the feature is not explicitly true (%s)', async enabled => {
+    const { lists, details, client } = renderReview(enabled);
+    await screen.findByText('No personal permissions yet');
+    await waitFor(() => expect(client.getQueryState(queryKeys.auth.me())?.status).toBe('success'));
+    expect(screen.queryByRole('region', { name: t.title })).toBeNull();
+    expect(lists).not.toHaveBeenCalled();
+    expect(details).not.toHaveBeenCalled();
+  });
+
+  it('opens the exact same-named app by keyboard and re-reads the original page on return', async () => {
+    const fixture = renderReview();
+    const view = await region();
+    const second = await openButton(view, secondGrant);
+    expect(view.getByText(fixture.first.clientId)).toBeVisible();
+    expect(view.getByText(fixture.second.clientId)).toBeVisible();
+    expect(view.getByText(fixture.first.serverId)).toBeVisible();
+    expect(view.getByText(fixture.second.serverId)).toBeVisible();
+    expect(view.getByText(t.scope)).toBeVisible();
+    expect(view.getByText(`…${firstGrant.slice(-8)}`)).toBeVisible();
+    expect(view.getByText(`…${secondGrant.slice(-8)}`)).toBeVisible();
+    expect(fixture.lists).toHaveBeenCalledExactlyOnceWith(owner, null);
+    const pending = deferred();
+    fixture.details.mockImplementationOnce(async () => {
+      await pending.pending;
+      return HttpResponse.json({ ...envelope(), grant: fixture.second });
+    });
+    second.focus();
+    await fixture.user.keyboard('{Enter}');
+    expect(view.getByText(t.checking)).toBeVisible();
+    expect(view.queryByText(fixture.first.clientId)).toBeNull();
+    expect(view.queryByText(fixture.second.clientId)).toBeNull();
+    expect(await view.findByRole('button', { name: t.back })).toBeVisible();
+    await waitFor(() => expect(fixture.details).toHaveBeenCalledExactlyOnceWith(owner, fixture.second.activationId, secondGrant));
+    pending.release();
+    expect(await view.findByText(fixture.second.executionBinding)).toBeVisible();
+    expect(view.getByText(fixture.second.publicationId)).toBeVisible();
+    expect(view.getByText(t.anonymousHttp)).toBeVisible();
+    expect(view.queryByText(fixture.first.clientId)).toBeNull();
+    expect(view.getByText(secondGrant)).toBeVisible();
+    for (const request of fixture.reads) {
+      expect(request.method).toBe('GET');
+      expect(request.cache).toBe('no-store');
+      expect(request.redirect).toBe('error');
+    }
+    expect(screen.getByText('No personal permissions yet')).toBeVisible();
+    await fixture.user.click(view.getByRole('button', { name: t.back }));
+    expect(await openButton(view, firstGrant)).toBeVisible();
+    expect(fixture.lists).toHaveBeenCalledTimes(2);
+  });
+
+  it('expands grant suffix collisions and full identities for same-named employees, Spaces and organizations', async () => {
+    const fixture = renderReview();
+    const sameSuffix = `ffff${firstGrant.slice(4)}`;
+    fixture.rows[1] = {
+      ...fixture.second, grantId: sameSuffix,
+      employeeId: '11000000-1111-4111-a111-111111111222',
+      organizationId: '55000000-1111-4111-a111-111111111222',
+      spaceId: '66000000-1111-4111-a111-111111111222',
+    };
+    const view = await region();
+    await openButton(view, firstGrant);
+    expect(view.getByText(firstGrant)).toBeVisible();
+    expect(view.getByText(sameSuffix)).toBeVisible();
+    for (const row of fixture.rows) {
+      expect(view.getByText(row.employeeId)).toBeVisible();
+      expect(view.getByText(row.organizationId)).toBeVisible();
+      expect(view.getByText(row.spaceId)).toBeVisible();
+    }
+  });
+
+  it('keeps an old permission closed when reissued under the same activation, with the other permission intact', async () => {
+    const fixture = renderReview();
+    const view = await region();
+    await fixture.user.click(await openButton(view, firstGrant));
+    expect(await view.findByText(fixture.first.executionBinding)).toBeVisible();
+    fixture.rows[0] = { ...fixture.first, grantId: replacementGrant, executionBinding: 'replacement' };
+    await fixture.user.click(view.getByRole('button', { name: t.refresh }));
+    expect(await view.findByText(t.gone)).toBeVisible();
+    expect(view.queryByText(firstGrant)).toBeNull();
+    expect(view.queryByText(replacementGrant)).toBeNull();
+    expect(view.queryByText('replacement')).toBeNull();
+    expect(fixture.details.mock.calls).toEqual([
+      [owner, fixture.first.activationId, firstGrant], [owner, fixture.first.activationId, firstGrant],
+    ]);
+    await fixture.user.click(view.getByRole('button', { name: t.back }));
+    expect(await openButton(view, replacementGrant)).toBeVisible();
+    expect(await openButton(view, secondGrant)).toBeVisible();
+    expect(view.queryByRole('button', { name: new RegExp(firstGrant) })).toBeNull();
+  });
+
+  it('rejects a response for another exact grant or another account', async () => {
+    const fixture = renderReview();
+    const view = await region();
+    fixture.details.mockImplementationOnce(() => HttpResponse.json({
+      ...envelope(), grant: { ...fixture.first, grantId: replacementGrant },
+    }));
+    await fixture.user.click(await openButton(view, firstGrant));
+    expect(await view.findByText(t.failed)).toBeVisible();
+    expect(view.queryByText(replacementGrant)).toBeNull();
+    fixture.details.mockImplementationOnce(() => HttpResponse.json({ ...envelope(otherOwner), grant: fixture.first }));
+    await fixture.user.click(view.getByRole('button', { name: t.refresh }));
+    expect(await view.findByText(t.accountChanged)).toBeVisible();
+    expect(view.queryByText(firstGrant)).toBeNull();
+  });
+
+  it('drops visible details while rechecking on window focus, and after a failed recheck', async () => {
+    const fixture = renderReview();
+    const view = await region();
+    await fixture.user.click(await openButton(view, firstGrant));
+    expect(await view.findByText(fixture.first.executionBinding)).toBeVisible();
+    const pending = deferred();
+    fixture.details.mockImplementationOnce(async () => {
+      await pending.pending;
+      return new HttpResponse(null, { status: 503 });
+    });
+    act(() => window.dispatchEvent(new Event('focus')));
+    expect(view.queryByText(fixture.first.executionBinding)).toBeNull();
+    await waitFor(() => expect(fixture.details).toHaveBeenCalledTimes(2));
+    expect(view.getByText(t.checking)).toBeVisible();
+    pending.release();
+    expect(await view.findByText(t.failed)).toBeVisible();
+    expect(view.queryByText(fixture.first.executionBinding)).toBeNull();
+    await fixture.user.click(view.getByRole('button', { name: t.refresh }));
+    expect(await view.findByText(fixture.first.executionBinding)).toBeVisible();
+    expect(fixture.details).toHaveBeenCalledTimes(3);
+  });
+
+  it('ignores a delayed response for the prior account after the account changes', async () => {
+    const fixture = renderReview();
+    const view = await region();
+    const pending = deferred();
+    fixture.details.mockImplementationOnce(async () => {
+      await pending.pending;
+      return HttpResponse.json({ ...envelope(), grant: fixture.first });
+    });
+    await fixture.user.click(await openButton(view, firstGrant));
+    await waitFor(() => expect(fixture.details).toHaveBeenCalledTimes(1));
+    fixture.account.id = otherOwner;
+    fixture.rows.splice(0, 2, grant({ grantId: replacementGrant, employeeName: 'Other employee', clientId: 'other-app' }));
+    await act(() => fixture.client.invalidateQueries({ queryKey: queryKeys.auth.me() }));
+    expect(await screen.findByText('Other employee')).toBeVisible();
+    pending.release();
+    await waitFor(() => expect(fixture.lists).toHaveBeenLastCalledWith(otherOwner, null));
+    expect(screen.queryByText(fixture.first.clientId)).toBeNull();
+    expect(screen.queryByText(firstGrant)).toBeNull();
+    expect(screen.queryByText(fixture.first.executionBinding)).toBeNull();
+  });
+
+  it('removes the section if the refreshed feature switch is disabled', async () => {
+    const fixture = renderReview();
+    const view = await region();
+    await fixture.user.click(await openButton(view, firstGrant));
+    expect(await view.findByText(fixture.first.executionBinding)).toBeVisible();
+    fixture.account.enabled = false;
+    await act(() => fixture.client.invalidateQueries({ queryKey: queryKeys.auth.me() }));
+    await waitFor(() => expect(screen.queryByRole('region', { name: t.title })).toBeNull());
+    expect(screen.queryByText(fixture.first.executionBinding)).toBeNull();
+    expect(screen.getByText('No personal permissions yet')).toBeVisible();
+  });
+
+  it('reads the next page with the opaque cursor and discards all data from the first page', async () => {
+    const fixture = renderReview();
+    const cursor = 'opaque+/=?& cursor';
+    fixture.lists.mockImplementation((_account, after) => HttpResponse.json({
+      ...envelope(), grants: after === null ? [fixture.first] : [fixture.second], next: after === null ? cursor : null,
+    }));
+    const view = await region();
+    expect(await openButton(view, firstGrant)).toBeVisible();
+    await fixture.user.click(view.getByRole('button', { name: t.next }));
+    expect(await openButton(view, secondGrant)).toBeVisible();
+    expect(fixture.lists).toHaveBeenLastCalledWith(owner, cursor);
+    expect(view.queryByRole('button', { name: new RegExp(firstGrant) })).toBeNull();
+    expect(view.queryByText(`…${firstGrant.slice(-8)}`)).toBeNull();
+    expect(view.queryByRole('button', { name: t.next })).toBeNull();
+    await fixture.user.click(view.getByRole('button', { name: t.first }));
+    expect(await openButton(view, firstGrant)).toBeVisible();
+    expect(fixture.lists).toHaveBeenLastCalledWith(owner, null);
+  });
+
+  it.each([
+    [401, t.auth], [403, t.auth], [404, t.unavailable], [409, t.accountChanged], [503, t.failed],
+  ])('reports HTTP %d safely without retained list data', async (code, message) => {
+    const fixture = renderReview();
+    const view = await region();
+    await openButton(view, firstGrant);
+    fixture.lists.mockImplementationOnce(() => new HttpResponse('private diagnostic', { status: code }));
+    await fixture.user.click(view.getByRole('button', { name: t.refresh }));
+    expect(await view.findByText(message)).toBeVisible();
+    expect(view.queryByRole('button', { name: new RegExp(firstGrant) })).toBeNull();
+    expect(view.queryByText(`…${firstGrant.slice(-8)}`)).toBeNull();
+    expect(view.queryByText('private diagnostic')).toBeNull();
+  });
+
+  it('expires the snapshot on a phone with its clock set backwards, without polling', async () => {
+    const fixture = renderReview();
+    fixture.lists.mockImplementationOnce(() => HttpResponse.json({ ...envelope(owner, 800), grants: [fixture.first], next: 'opaque' }));
+    const view = await region();
+    await openButton(view, firstGrant);
+    const realNow = Date.now();
+    vi.spyOn(Date, 'now').mockReturnValue(realNow - 60_000);
+    expect(await view.findByText(t.expired, {}, { timeout: 2_000 })).toBeVisible();
+    expect(view.queryByRole('button', { name: new RegExp(firstGrant) })).toBeNull();
+    expect(view.queryByText(`…${firstGrant.slice(-8)}`)).toBeNull();
+    expect(view.queryByRole('button', { name: t.next })).toBeNull();
+    expect(fixture.lists).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears permissions when a grant expires sooner than the page recheck deadline', async () => {
+    const fixture = renderReview();
+    fixture.lists.mockImplementationOnce(() => HttpResponse.json({
+      ...envelope(), grants: [{ ...fixture.first, expiresAt: new Date(Date.now() + 600).toISOString() }], next: null,
+    }));
+    const view = await region();
+    await openButton(view, firstGrant);
+    expect(await view.findByText(t.expired, {}, { timeout: 2_000 })).toBeVisible();
+    expect(view.queryByRole('button', { name: new RegExp(firstGrant) })).toBeNull();
+    expect(fixture.lists).toHaveBeenCalledTimes(1);
+  });
+
+  it('never gives a delayed snapshot its full lifetime starting at receipt', async () => {
+    const fixture = renderReview();
+    const pending = deferred();
+    const serverTime = Date.now();
+    fixture.lists.mockImplementationOnce(async () => {
+      await pending.pending;
+      return HttpResponse.json({ ...envelope(owner, 100, serverTime), grants: [fixture.first], next: null });
+    });
+    const view = await region();
+    await waitFor(() => expect(fixture.lists).toHaveBeenCalled());
+    vi.spyOn(Date, 'now').mockReturnValue(serverTime - 60_000);
+    await new Promise(resolve => setTimeout(resolve, 150));
+    pending.release();
+    expect(await view.findByText(t.expired)).toBeVisible();
+    expect(view.queryByRole('button', { name: new RegExp(firstGrant) })).toBeNull();
+  });
+
+  it('preserves the reviewed identity on RU/ES switches with translated scope and controls', async () => {
+    const fixture = renderReview();
+    const view = await region();
+    await fixture.user.click(await openButton(view, secondGrant));
+    expect(await view.findByText(fixture.second.executionBinding)).toBeVisible();
+    for (const locale of ['ru', 'es'] as const) {
+      act(() => setLanguage(locale));
+      const messages = employeeGrantMessages[locale];
+      const translated = within(screen.getByRole('region', { name: messages.title }));
+      expect(translated.getByText(messages.scope)).toBeVisible();
+      expect(translated.getByText(messages.details)).toBeVisible();
+      expect(translated.getByText(fixture.second.clientId)).toBeVisible();
+      expect(translated.getByText(secondGrant)).toBeVisible();
+      expect(translated.getByRole('button', { name: messages.back })).toBeVisible();
+      expect(translated.getByRole('button', { name: messages.refresh })).toBeVisible();
+    }
+    expect(fixture.details).toHaveBeenCalledExactlyOnceWith(owner, fixture.second.activationId, secondGrant);
+  });
+});

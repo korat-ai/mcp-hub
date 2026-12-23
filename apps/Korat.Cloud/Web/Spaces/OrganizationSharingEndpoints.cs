@@ -28,6 +28,8 @@ internal static partial class OrganizationSharingEndpoints
             {
                 var ctx = context.HttpContext;
                 ctx.Response.Headers.CacheControl = "private, no-store";
+                if (ctx.GetEndpoint()?.Metadata.GetMetadata<EmployeeGrantRoute>() is not null &&
+                    !EmployeeGrantReviewEnabled(ctx.RequestServices)) return Results.NotFound();
                 if (ctx.GetEndpoint()?.Metadata.GetMetadata<MemberRequestRoute>() is not null &&
                     CheckMemberRequests(ctx) is { } denied) return denied;
                 if (!ctx.Request.Cookies.ContainsKey(CanonicalSigninHandler.SessionCookieName))
@@ -71,6 +73,7 @@ internal static partial class OrganizationSharingEndpoints
         var writes = group.MapGroup("").RequireAntiforgeryValidation();
         MapServices(group, writes);
         MapMemberRequests(group, writes);
+        MapEmployeeGrantReview(group);
         writes.MapPost("/spaces/{spaceId}/enable", (HttpContext ctx, string spaceId, Enable body) =>
             ApplyAsync(ctx, body.AccountId, new EnableSharing(body.OperationId, spaceId,
                 body.OrganizationId, body.OrganizationName)));
