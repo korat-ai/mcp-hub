@@ -15,9 +15,9 @@ const ownerA = '11111111-1111-4111-8111-111111111111';
 const ownerB = '22222222-2222-4222-8222-222222222222';
 const draft = 'Synthetic display name';
 
-function space(viewerId = ownerA, spaceId = `${viewerId}-space`): SpaceDto {
+function space(viewerId: string | null = ownerA, spaceId = `${viewerId ?? ownerA}-space`): SpaceDto {
   return {
-    id: { value: spaceId }, viewerId, displayName: 'Synthetic Space',
+    id: { value: spaceId }, ...(viewerId ? { viewerId } : {}), displayName: 'Synthetic Space',
     nodes: [], mcpServers: [], pendingAccessRequests: [],
   };
 }
@@ -36,11 +36,11 @@ function restoreTab() {
   act(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
 }
 
-async function openDraft() {
+function renderDraft({ legacy = false, profileFailed = false } = {}) {
   const writes: string[] = [];
   server.use(
-    http.get('/api/space', () => HttpResponse.json(space())),
-    http.get('/api/auth/me', () => profile()),
+    http.get('/api/space', () => HttpResponse.json(space(legacy ? null : ownerA))),
+    http.get('/api/auth/me', () => profileFailed ? new HttpResponse(null, { status: 403 }) : profile()),
     http.get('/api/version', () => HttpResponse.json({ version: 'test' })),
     http.get('/downloads/v1/manifest.json', () => new HttpResponse(null, { status: 404 })),
     http.post('/api/mcp-servers', () => {
@@ -63,10 +63,14 @@ async function openDraft() {
       </QueryClientProvider>
     </ThemeProvider>,
   );
-  const user = userEvent.setup();
-  await user.type(await screen.findByLabelText('Name'), draft);
+  return { user: userEvent.setup(), client, history, writes };
+}
+
+async function openDraft(options?: Parameters<typeof renderDraft>[0]) {
+  const context = renderDraft(options);
+  await context.user.type(await screen.findByLabelText('Name'), draft);
   expect(screen.getByLabelText('Name')).toHaveValue(draft);
-  return { user, client, history, writes };
+  return context;
 }
 
 afterEach(() => {
@@ -77,6 +81,186 @@ afterEach(() => {
 });
 
 describe('HTTP server draft after workspace revalidation', () => {
+  it.each([true, false])('allows a cold profile error to be retried (legacy contract: %s)', async legacy => {
+    const { user, client, writes } = renderDraft({ legacy, profileFailed: true });
+    await waitFor(() => expect(client.getQueryState(queryKeys.auth.me())?.status).toBe('error'));
+    expect(screen.queryByLabelText('Name')).toBeNull();
+    const retry = await screen.findByRole('button', { name: 'Retry' });
+    if (legacy) expect(screen.getByRole('dialog')).toBeVisible();
+    server.use(http.get('/api/auth/me', () => profile()));
+    await user.click(retry);
+    expect(await screen.findByLabelText('Name')).toHaveValue('');
+    expect(writes).toEqual([]);
+  });
+
+  it('allows the unknown-account form to close after a cold legacy profile error', async () => {
+    const { user, history, writes } = renderDraft({ legacy: true, profileFailed: true });
+    const dialog = within(await screen.findByRole('dialog'));
+    expect(await dialog.findByText('Could not load space')).toBeVisible();
+    expect(screen.queryByLabelText('Name')).toBeNull();
+    await user.click(dialog.getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(history.location.pathname).toBe('/app/servers'));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(writes).toEqual([]);
+  });
+
+  it('waits for Space after an initially failed profile recovers first', async () => {
+    const { user, client, writes } = renderDraft({ profileFailed: true });
+    const freshSpace = holdResponse();
+    try {
+      const retry = await screen.findByRole('button', { name: 'Retry' });
+      server.use(
+        http.get('/api/auth/me', () => profile()),
+        http.get('/api/space', async () => {
+          await freshSpace.pending;
+          return HttpResponse.json(space(ownerA, 'replacement-space'));
+        }),
+      );
+      await user.click(retry);
+      await waitFor(() => expect(client.getQueryState(queryKeys.auth.me())?.status).toBe('success'));
+      expect(await screen.findByRole('dialog')).toBeVisible();
+      expect(client.getQueryState(queryKeys.space.all)?.fetchStatus).toBe('fetching');
+      expect(screen.queryByLabelText('Name')).toBeNull();
+      freshSpace.release();
+      expect(await screen.findByLabelText('Name')).toHaveValue('');
+      expect(writes).toEqual([]);
+    } finally {
+      freshSpace.release();
+    }
+  });
+
+  it.each([true, false])('rechecks the profile on a Space Retry (legacy contract: %s)', async legacy => {
+    const { user, client, writes } = await openDraft({ legacy });
+    const freshProfile = holdResponse();
+    let profileReads = 0;
+    try {
+      server.use(http.get('/api/space', () => new HttpResponse(null, { status: 403 })));
+      restoreTab();
+      const retry = await screen.findByRole('button', { name: 'Retry' });
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      server.use(
+        http.get('/api/space', () => HttpResponse.json(space(legacy ? null : ownerA))),
+        http.get('/api/auth/me', async () => { profileReads++; await freshProfile.pending; return profile(); }),
+      );
+      await user.click(retry);
+      await waitFor(() => expect(client.getQueryState(queryKeys.space.all)?.status).toBe('success'));
+      await waitFor(() => expect(profileReads).toBeGreaterThan(0));
+      expect(screen.queryByLabelText('Name')).toBeNull();
+      freshProfile.release();
+      expect(await screen.findByLabelText('Name')).toHaveValue(draft);
+      expect(writes).toEqual([]);
+    } finally {
+      freshProfile.release();
+    }
+  });
+
+  it('keeps Retry focused and busy until a repeated profile failure completes', async () => {
+    const { user, client, writes } = await openDraft();
+    const response = holdResponse();
+    try {
+      server.use(http.get('/api/auth/me', () => new HttpResponse(null, { status: 403 })));
+      restoreTab();
+      const retry = await screen.findByRole('button', { name: 'Retry' });
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      server.use(http.get('/api/auth/me', async () => {
+        await response.pending;
+        return new HttpResponse(null, { status: 403 });
+      }));
+      act(() => retry.focus());
+      await user.keyboard('{Enter}');
+      await waitFor(() => expect(retry).toHaveAttribute('aria-busy', 'true'));
+      expect(retry).toHaveAttribute('aria-disabled', 'true');
+      expect(retry).toHaveFocus();
+      expect(screen.queryByLabelText('Name')).toBeNull();
+      response.release();
+      await waitFor(() => expect(retry).toHaveAttribute('aria-busy', 'false'));
+      expect(screen.getByRole('button', { name: 'Retry' })).toBe(retry);
+      expect(retry).toHaveFocus();
+      expect(retry).toHaveAttribute('aria-disabled', 'false');
+      server.use(http.get('/api/auth/me', () => profile()));
+      await user.keyboard('{Enter}');
+      expect(await screen.findByLabelText('Name')).toHaveValue(draft);
+      expect(writes).toEqual([]);
+    } finally {
+      response.release();
+    }
+  });
+
+  it.each(['ordinary poll', 'failed tab refresh'] as const)('rechecks legacy identity after automatic recovery from a %s', async failure => {
+    const { user, client, writes } = await openDraft({ legacy: true });
+    const freshProfile = holdResponse();
+    const firstProfile = holdResponse();
+    let profileReads = 0;
+    try {
+      server.use(http.get('/api/space', () => new HttpResponse(null, { status: 403 })));
+      if (failure === 'ordinary poll') {
+        await act(() => client.refetchQueries({ queryKey: queryKeys.space.all, exact: true }));
+      } else {
+        server.use(http.get('/api/auth/me', async () => {
+          await firstProfile.pending;
+          return profile();
+        }));
+        restoreTab();
+      }
+      expect(await screen.findByRole('button', { name: 'Retry' })).toBeVisible();
+      // Even a profile read that completes after the failed Space response
+      // cannot certify a subsequent successful poll.
+      firstProfile.release();
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      server.use(
+        http.get('/api/space', () => HttpResponse.json(space(null))),
+        http.get('/api/auth/me', async () => {
+          profileReads++;
+          await freshProfile.pending;
+          return new HttpResponse(null, { status: 403 });
+        }),
+      );
+      // This is the same ordinary read as the next poll, without tab restore
+      // or an explicit click on Retry.
+      await act(() => client.refetchQueries({ queryKey: queryKeys.space.all, exact: true }));
+      await waitFor(() => expect(profileReads).toBeGreaterThan(0));
+      expect(screen.queryByLabelText('Name')).toBeNull();
+      freshProfile.release();
+      expect(await screen.findByText('Could not load space')).toBeVisible();
+      expect(screen.queryByLabelText('Name')).toBeNull();
+      server.use(http.get('/api/auth/me', () => profile()));
+      await user.click(screen.getByRole('button', { name: 'Retry' }));
+      expect(await screen.findByLabelText('Name')).toHaveValue(draft);
+      expect(writes).toEqual([]);
+    } finally {
+      firstProfile.release();
+      freshProfile.release();
+    }
+  });
+
+  it('keeps the focused input node and name across an ordinary five-second poll', async () => {
+    const { client, writes } = await openDraft();
+    const field = screen.getByLabelText('Name');
+    expect(field).toHaveFocus();
+    const freshSpace = holdResponse();
+    let polls = 0;
+    try {
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      server.use(http.get('/api/space', async () => {
+        polls++;
+        await freshSpace.pending;
+        return HttpResponse.json(space());
+      }));
+      await waitFor(() => expect(polls).toBeGreaterThan(0), { timeout: 8_000 });
+      expect(screen.getByLabelText('Name')).toBe(field);
+      expect(field).toHaveFocus();
+      expect(field).toHaveValue(draft);
+      freshSpace.release();
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      expect(screen.getByLabelText('Name')).toBe(field);
+      expect(field).toHaveFocus();
+      expect(field).toHaveValue(draft);
+      expect(writes).toEqual([]);
+    } finally {
+      freshSpace.release();
+    }
+  }, 12_000);
+
   it('restores the same name after a failed poll and Retry', async () => {
     const { user, history, writes } = await openDraft();
     let profileReads = 0;

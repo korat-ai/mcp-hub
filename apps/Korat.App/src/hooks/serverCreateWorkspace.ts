@@ -4,6 +4,10 @@ import { createContext } from 'react';
  * status without creating another polling observer. */
 export const ServerCreateWorkspace = createContext<{
   available: boolean;
+  fetching: boolean;
+  retrying: boolean;
+  confirmedReads: number;
+  retry: () => void;
   spaceId?: string;
   viewerId?: string;
-}>({ available: false });
+}>({ available: false, fetching: false, retrying: false, confirmedReads: 0, retry: () => undefined });

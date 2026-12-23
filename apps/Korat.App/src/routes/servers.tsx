@@ -3,7 +3,9 @@ import { formatMessage, useLocale } from '@/i18n';
 import { serversMessages } from '@/i18n/servers';
 import { registryMessages } from '@/i18n/registry';
 import { statusMessages } from '@/i18n/status';
-import { useContext, useMemo } from 'react';
+import { useCallback, useContext, useMemo, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { queryKeys } from '@/lib/queryKeys';
 import { PersonalWorkspacePending } from '@/hooks/personalWorkspace';
 import { ServerCreateWorkspace } from '@/hooks/serverCreateWorkspace';
 import { ChevronRight, Cloud, Info, Server, Plus, Terminal } from 'lucide-react';
@@ -61,6 +63,34 @@ export function ServersPage() {
   const atDetail = useAtChildRoute('/servers/$serverId');
   const atNew = useAtChildRoute('/servers/new');
   const unavailable = space.isPaused || space.isError || space.isPending;
+  const client = useQueryClient();
+  const { refetch } = space;
+  const [workspaceRetry, setWorkspaceRetry] = useState<{
+    request?: Promise<unknown>;
+    confirmedReads: number;
+  }>({ confirmedReads: 0 });
+  const retryDraftWorkspace = useCallback(() => {
+    const spaceKey = queryKeys.space.all;
+    const profileKey = queryKeys.auth.me();
+    const previousSpaceReads = client.getQueryState(spaceKey)?.dataUpdateCount ?? 0;
+    const previousProfileReads = client.getQueryState(profileKey)?.dataUpdateCount ?? 0;
+    const request = Promise.all([
+      refetch(),
+      client.refetchQueries({ queryKey: profileKey, exact: true }),
+    ]);
+    setWorkspaceRetry(latest => ({ ...latest, request }));
+    void request.then(() => {
+      const freshSpace = client.getQueryState(spaceKey);
+      const freshProfile = client.getQueryState(profileKey);
+      const confirmed = freshSpace?.status === 'success' && freshSpace.fetchStatus === 'idle'
+        && freshSpace.dataUpdateCount > previousSpaceReads
+        && freshProfile?.status === 'success' && freshProfile.fetchStatus === 'idle'
+        && freshProfile.dataUpdateCount > previousProfileReads;
+      setWorkspaceRetry(latest => latest.request === request
+        ? { confirmedReads: latest.confirmedReads + Number(confirmed) }
+        : latest);
+    });
+  }, [client, refetch]);
 
   if (atDetail) return <Outlet />;
 
@@ -69,9 +99,13 @@ export function ServersPage() {
   // button must remain available while the workspace is unavailable.
   return (
     <div className="registry-page">
-      <ServersList space={space} />
+      <ServersList space={space} onRetry={atNew ? retryDraftWorkspace : () => void refetch()} />
       <ServerCreateWorkspace.Provider value={{
         available: !unavailable,
+        fetching: space.fetchStatus !== 'idle',
+        retrying: !!workspaceRetry.request,
+        confirmedReads: workspaceRetry.confirmedReads,
+        retry: retryDraftWorkspace,
         spaceId: space.data ? getIdValue(space.data.id) : undefined,
         viewerId: space.data?.viewerId,
       }}>
@@ -81,7 +115,7 @@ export function ServersPage() {
   );
 }
 
-function ServersList({ space }: { space: ReturnType<typeof useSpace> }) {
+function ServersList({ space, onRetry }: { space: ReturnType<typeof useSpace>; onRetry: () => void }) {
   const locale = useLocale();
   const t = serversMessages[locale];
   const copy = registryMessages[locale];
@@ -106,9 +140,9 @@ function ServersList({ space }: { space: ReturnType<typeof useSpace> }) {
     return (
       <>
         {title}
-        {space.isPaused ? <ErrorState message={t.offlineNotice} onRetry={() => void space.refetch()} />
+        {space.isPaused ? <ErrorState message={t.offlineNotice} onRetry={onRetry} />
           : space.isPending ? <TableSkeleton headers={[copy.serverColumn, t.status]} />
-          : <ErrorState message={t.loadListFailed} onRetry={() => space.refetch()} />}
+          : <ErrorState message={t.loadListFailed} onRetry={onRetry} />}
       </>
     );
   }
