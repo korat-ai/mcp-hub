@@ -67,7 +67,7 @@ public sealed partial class EfOrganizationSharing
                 || !spaces.TryGetValue(binding.SpaceId, out var space)
                 || space.OwnerUserId != binding.OwnerId.ToString("N")) continue;
             var manager = binding.OwnerId == actor;
-            var showNames = false;
+            var canInspectAssignments = false;
             if (manager)
             {
                 if (Administrator(directory, caller.Identity, now) == null) continue;
@@ -75,7 +75,7 @@ public sealed partial class EfOrganizationSharing
                 if (!IsManager(binding, directory, caller.Identity, caller.LoginId, now))
                     needsReset.Add(binding.SpaceId);
                 else
-                    showNames = recordedManagers.Contains(binding.OrganizationId);
+                    canInspectAssignments = recordedManagers.Contains(binding.OrganizationId);
             }
             else if (!people.TryGetValue(binding.OwnerLoginId, out var login)
                 || !IsManager(binding, directory, new(login.UserId, caller.Identity.Issuer, login.ProviderUserId),
@@ -84,12 +84,29 @@ public sealed partial class EfOrganizationSharing
             {
                 if (!invitation.IsOpen(now)) continue;
                 var dto = ToInvite(invitation, binding, space, directories[binding.OrganizationId].DisplayName!);
-                // A pending invitation may predate membership. Resolve only the
-                // exact accepted assignment, never a replacement login or account.
-                if (showNames && invitation.AcceptedAt is not null && invitation.MemberGeneration is > 0 &&
-                    people.TryGetValue(invitation.RecipientLoginId, out var link) && link.UserId.Value == invitation.RecipientId &&
-                    Eligible(directory, new(link.UserId, caller.Identity.Issuer, link.ProviderUserId), invitation.MemberGeneration, now))
-                    dto = dto with { RecipientName = DisplayLabel(link.DisplayName, link.ProviderUserId) };
+                // Acceptance is historical. Only the original login and a current membership
+                // can establish a match or a need to replace the old assignment.
+                if (canInspectAssignments && invitation.AcceptedAt is not null)
+                {
+                    var state = "unconfirmed";
+                    if (directory.Configuration.Issuer == caller.Identity.Issuer &&
+                        invitation.MemberGeneration is > 0 &&
+                        people.TryGetValue(invitation.RecipientLoginId, out var link) &&
+                        link.UserId.Value == invitation.RecipientId &&
+                        directory.SignIn(new(link.UserId, caller.Identity.Issuer, link.ProviderUserId), now) is { } session)
+                    {
+                        if (session.Generation == invitation.MemberGeneration)
+                        {
+                            state = "matched";
+                            dto = dto with { RecipientName = DisplayLabel(link.DisplayName, link.ProviderUserId) };
+                        }
+                        else if (session.Generation > invitation.MemberGeneration)
+                        {
+                            state = "reinvite";
+                        }
+                    }
+                    dto = dto with { AssignmentCheck = new(state, now) };
+                }
                 if (manager) sent.Add(dto);
                 else if (IsRecipient(invitation, directory, caller, now)) received.Add(dto);
             }

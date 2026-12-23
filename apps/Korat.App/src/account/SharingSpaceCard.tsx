@@ -1,9 +1,9 @@
-import { useId, useState } from 'react';
+import { memo, useId, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
-import { useMessages } from '@/i18n';
+import { useLocale, useMessages } from '@/i18n';
 import { sharingMessages } from '@/i18n/sharing';
 import type { SharingMessageKey } from '@/i18n/sharing';
 import { api } from '@/lib/api';
@@ -36,11 +36,54 @@ export function SpaceIdLabel({ spaceId }: { spaceId: string }) {
   return <>{t.spaceId}: <bdi dir="ltr"><code>{spaceId}</code></bdi></>;
 }
 
-export function InvitationDetails({ invitation, now, recipient, detailsId }: {
+const assignmentCheckLabels = {
+  matched: 'assignmentMatched',
+  unconfirmed: 'assignmentUnconfirmed',
+  reinvite: 'assignmentReinvite',
+} as const;
+
+function checkedTime(value: unknown) {
+  if (typeof value !== 'string' || value.trim() !== value
+    || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,7})?(?:Z|\+00:00)$/.test(value)) return;
+  // Display seconds, preserving the original precision on the machine-readable element.
+  const seconds = value.slice(0, 19);
+  const date = new Date(seconds + 'Z');
+  if (Number.isFinite(date.getTime()) && date.toISOString().startsWith(seconds)) return date;
+}
+
+const AssignmentCheckDetails = memo(function AssignmentCheckDetails({ check, id }: {
+  check: SharingInvitationDto['assignmentCheck'];
+  id: string;
+}) {
+  const t = useMessages(sharingMessages);
+  const locale = useLocale();
+  const checkedAt = checkedTime(check?.checkedAt);
+  const state = check?.state;
+  const knownState = state === 'matched' || state === 'unconfirmed' || state === 'reinvite';
+  const result = knownState && checkedAt ? state : undefined;
+
+  return (
+    <div id={id} className="space-y-1 text-sm wrap-anywhere">
+      <p className="font-medium">{result ? t[assignmentCheckLabels[result]] : t.assignmentCheckMissing}</p>
+      {result && checkedAt && (
+        <p className="text-xs text-muted-foreground">
+          {t.assignmentCheckedAt}{' '}
+          <time dateTime={check?.checkedAt}>{checkedAt.toLocaleString(locale, { timeZone: 'UTC' })} UTC</time>
+        </p>
+      )}
+      {result !== 'matched' && (
+        <p className="text-muted-foreground">{result === 'reinvite' ? t.assignmentReinviteNext : t.assignmentRefresh}</p>
+      )}
+    </div>
+  );
+});
+
+export function InvitationDetails({ invitation, now, recipient, detailsId, assignmentCheckId }: {
   invitation: SharingInvitationDto;
   now: number;
   detailsId?: string;
   recipient?: SharingRecipient & { detailsId: string; spaceName: string };
+  assignmentCheckId?: string;
 }) {
   const t = useMessages(sharingMessages);
   const accepted = invitation.status === 'accepted';
@@ -71,6 +114,9 @@ export function InvitationDetails({ invitation, now, recipient, detailsId }: {
         </Badge>
       </div>
       {!recipient && <p className="break-words text-xs text-muted-foreground">{invitation.organizationName}</p>}
+      {accepted && recipient && assignmentCheckId && (
+        <AssignmentCheckDetails check={invitation.assignmentCheck} id={assignmentCheckId} />
+      )}
       {!accepted && expiresAt && Number.isFinite(Date.parse(expiresAt)) && (
         <p className="text-xs text-muted-foreground">
           {expired ? t.expiredOn : t.expires} <time dateTime={expiresAt}>{formatTimestamp(expiresAt)}</time>
@@ -251,13 +297,17 @@ export function SharingSpaceCard({ space, accountId, organizations, invitations,
               };
               const actionId = `${controlId}-${invitation.id}-action`;
               const detailsId = `${controlId}-${invitation.id}-recipient`;
+              const assignmentCheckId = accepted && binding && organization && !space.needsReset
+                && invitation.organizationId === space.organizationId
+                ? `${controlId}-${invitation.id}-assignment-check` : undefined;
               return (
                 <li key={invitation.id} className="flex flex-wrap items-center justify-between gap-3 py-3 last:pb-0">
-                  <InvitationDetails invitation={invitation} now={now}
+                  <InvitationDetails invitation={invitation} now={now} assignmentCheckId={assignmentCheckId}
                     recipient={{ ...recipient, detailsId, spaceName: space.name }} />
                   {canManage && (
                     <Button variant="outline" size="sm" disabled={disabled}
                       aria-labelledby={`${actionId} ${detailsId} ${spaceIdentityId}`}
+                      aria-describedby={assignmentCheckId}
                       onClick={(event) => onAction({
                         run: (identity) => api.organizationSharing.respond(invitation.id, 'revoke', identity),
                         success: accepted ? 'assignmentRevoked' : 'invitationRevoked',

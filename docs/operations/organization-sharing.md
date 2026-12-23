@@ -122,6 +122,43 @@ or unsuitable label stays empty. Incoming invitations have no such label.
 Revoke the selected invitation by its ID. If someone has joined again, the
 replacement has its own ID and requires a new decision.
 
+## When a colleague returns
+
+**Accepted** records a past decision. In **Team sharing**, find the correct
+Space and account ID. Read the membership check under that invitation and
+its UTC time. Refresh the page before acting. A directory administrator can
+also use **Refresh status** to read the same overview. These reads do not
+import a new snapshot, send invitations, revoke assignments or call a service.
+
+| Result at the check | Owner action |
+| --- | --- |
+| Membership confirmed | Keep the assignment. Each service and connected app still requires its own approval. |
+| Unconfirmed or no check available | Refresh and verify the account and [directory freshness](../architecture/directory-status.md). An expired snapshot can temporarily hide the Space. A new observation with uninterrupted membership can restore the same assignment. |
+| Previous assignment no longer valid | If the colleague should return, verify the account ID, revoke the old assignment, then invite the colleague again. The recipient must accept the new invitation. |
+
+An open accepted invitation can prevent a new invitation for that account
+and Space. Verify the selected row before confirming removal. A separate
+service publication can also need withdrawal, reassignment and fresh review.
+Rejoining the Space never reinstates an old service grant.
+
+The optional `sent[].assignmentCheck` contains only `state` and `checkedAt`.
+The server checks the original manager, login, binding and recorded administration
+epoch. A pending or incoming invitation, or a binding awaiting reset, carries
+no check. A matched profile may have no displayable name.
+
+- `matched` requires the original account link and a current membership with
+  the generation that accepted the invitation.
+- `unconfirmed` includes unavailable, suspended and stale memberships.
+  The private reason is omitted.
+- `reinvite` requires the original linked account to have an active, newer
+  membership. A changed account link cannot trigger this advice.
+
+This observation uses the same database snapshot and clock as the overview.
+It reports no live connection, notification delivery or client authorization.
+Only a fresh server check can establish the assignment for a subsequent action.
+See the [approved AD export profile](../architecture/directory-ldif.md) for the
+synthetic directory path used in the [acceptance test](../../tests/Korat.Persistence.Tests/ScimDirectoryImportTests.SpaceAssignment.cs).
+
 ## API and failure handling
 
 `GET /api/organization-sharing` returns a private, non-cacheable view scoped

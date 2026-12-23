@@ -266,11 +266,18 @@ public sealed class OrganizationSharingWebTests
         var wire = await owner.GetFromJsonAsync<JsonElement>(Api);
         var rows = wire.GetProperty("sent").EnumerateArray().ToDictionary(invite => invite.GetProperty("id").GetGuid());
         Assert.Equal(name, rows[first.Id].GetProperty("recipientName").GetString());
+        var check = rows[first.Id].GetProperty("assignmentCheck");
+        Assert.Equal(new[] { "checkedAt", "state" }, check.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal));
+        Assert.Equal("matched", check.GetProperty("state").GetString());
+        Assert.Equal(TimeSpan.Zero, check.GetProperty("checkedAt").GetDateTimeOffset().Offset);
+        Assert.False(rows[second.Id].TryGetProperty("assignmentCheck", out _));
         Assert.False(rows[second.Id].TryGetProperty("recipientName", out var pendingName) &&
             pendingName.ValueKind != JsonValueKind.Null);
         var received = await Overview(guest);
         Assert.Empty(received.Sent);
         Assert.Null(Assert.Single(received.Received).RecipientName);
+        var guestWire = await guest.GetFromJsonAsync<JsonElement>(Api);
+        Assert.False(Assert.Single(guestWire.GetProperty("received").EnumerateArray()).TryGetProperty("assignmentCheck", out _));
 
         Assert.Equal(NoContent, await Send(other, Invite(second.Id) + "/accept", Command(otherAccount)));
         var accepted = (await Overview(owner)).Sent.ToDictionary(invite => invite.Id);
@@ -282,13 +289,16 @@ public sealed class OrganizationSharingWebTests
             await SetDisplayName(db, guestAccount, identifier);
             var sent = (await Overview(owner)).Sent.ToDictionary(invite => invite.Id);
             Assert.Null(sent[first.Id].RecipientName);
+            Assert.Equal("matched", sent[first.Id].AssignmentCheck?.State);
             Assert.Equal(name, sent[second.Id].RecipientName);
         }
         await SetDisplayName(db, guestAccount, name);
 
         var account = db.Users.Where(u => u.Id == new UserId(guestAccount));
         Assert.Equal(1, await account.ExecuteUpdateAsync(set => set.SetProperty(u => u.Status, UserStatus.Suspended)));
-        Assert.Null(Assert.Single((await Overview(owner)).Sent, invite => invite.Id == first.Id).RecipientName);
+        var unavailable = Assert.Single((await Overview(owner)).Sent, invite => invite.Id == first.Id);
+        Assert.Null(unavailable.RecipientName);
+        Assert.Equal("unconfirmed", unavailable.AssignmentCheck?.State);
         Assert.Equal(1, await account.ExecuteUpdateAsync(set => set.SetProperty(u => u.Status, UserStatus.Active)));
         Assert.Equal(name, Assert.Single((await Overview(owner)).Sent, invite => invite.Id == first.Id).RecipientName);
 
@@ -304,6 +314,8 @@ public sealed class OrganizationSharingWebTests
         var afterRelink = (await Overview(owner)).Sent.ToDictionary(invite => invite.Id);
         Assert.Equal("accepted", afterRelink[first.Id].Status);
         Assert.Null(afterRelink[first.Id].RecipientName);
+        Assert.Equal("unconfirmed", afterRelink[first.Id].AssignmentCheck?.State);
+        Assert.Equal("matched", afterRelink[second.Id].AssignmentCheck?.State);
         Assert.Equal(name, afterRelink[second.Id].RecipientName);
 
         Assert.Equal(NoContent, await Send(owner, Invite(first.Id) + "/revoke", Command(manager.AccountId)));
@@ -340,6 +352,7 @@ public sealed class OrganizationSharingWebTests
         var legacy = Assert.Single((await Overview(owner)).Sent);
         Assert.Equal(invitation.Id, legacy.Id);
         Assert.Null(legacy.RecipientName);
+        Assert.Null(legacy.AssignmentCheck);
     });
 
     [Theory]
@@ -430,6 +443,7 @@ public sealed class OrganizationSharingWebTests
         Assert.Equal(id, retiring.Id);
         Assert.Equal("accepted", retiring.Status);
         Assert.Null(retiring.RecipientName);
+        Assert.Null(retiring.AssignmentCheck);
         Assert.Equal(NotFound, await Send(replacement, path + "/invite", Target(manager.AccountId, space, colleague.AccountId)));
         Assert.Equal(NoContent, await Send(replacement, Invite(id) + "/revoke", Command(manager.AccountId)));
         Assert.Equal(NoContent, await Send(replacement, path + "/disable",
@@ -540,17 +554,24 @@ public sealed class OrganizationSharingWebTests
             new SetLocalSuspension(admin, original.Member.User, original.Member.Generation, true));
         Assert.Null(await sharing.ResolveAsync(actor, space.SpaceId));
         Assert.Empty((await Overview(guest)).Received);
-        Assert.Null(Assert.Single((await Overview(owner)).Sent).RecipientName);
+        var paused = Assert.Single((await Overview(owner)).Sent);
+        Assert.Null(paused.RecipientName);
+        Assert.Equal("unconfirmed", paused.AssignmentCheck?.State);
         await directory.ApplyAsync(Guid.NewGuid(), new SetLocalSuspension(admin, original.Member.User, suspended, false));
         Assert.Null(await sharing.ResolveAsync(actor, space.SpaceId));
         Assert.Empty((await Overview(guest)).Received);
-        Assert.Null(Assert.Single((await Overview(owner)).Sent).RecipientName);
+        var stale = Assert.Single((await Overview(owner)).Sent);
+        Assert.Null(stale.RecipientName);
+        Assert.Equal("reinvite", stale.AssignmentCheck?.State);
+        Assert.Equal(Conflict, await Send(owner, path + "/invite", Target(manager.AccountId, space, colleague.AccountId)));
         Assert.Equal(NoContent, await Send(owner, Invite(original.AssignmentId) + "/revoke", Command(manager.AccountId)));
         var renewed = await Join();
         Assert.NotEqual(original.Member.Generation, renewed.Member.Generation);
         Assert.NotEqual(original.AssignmentId, renewed.AssignmentId);
         Assert.Equal(original.BindingId, renewed.BindingId);
-        Assert.Equal(name, Assert.Single((await Overview(owner)).Sent).RecipientName);
+        var current = Assert.Single((await Overview(owner)).Sent);
+        Assert.Equal(name, current.RecipientName);
+        Assert.Equal("matched", current.AssignmentCheck?.State);
     });
 
     [Fact]
