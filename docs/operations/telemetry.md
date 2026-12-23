@@ -15,7 +15,7 @@ Supply any required collector credentials through deployment secrets using the e
 ## From health to a call
 
 1. Use deployment health checks to establish availability. Inspect the tool call count and duration by outcome to narrow the failure window.
-2. Search the trace store for service `korat-cloud` and span `korat.space_mcp.tool.call` in that window. Filter by outcome and reason, then inspect the span attributes for the authenticated caller and resolved target. Use the trace ID to correlate with any logs that carry the same trace ID.
+2. Search the trace store for service `korat-cloud` and span `korat.space_mcp.tool.call` in that window. If you enabled [tool outcome logs](#optional-tool-outcome-logs), search by the same service and event body in the log store, including for unsampled requests. Filter by outcome and reason, then inspect the attributes for the authenticated caller and resolved target. Use the trace ID for correlation when available.
 3. For alerting, apply the existing metrics stack's thresholds for failure rate or mean duration. Check histogram resolution before using a percentile for a latency objective. Counts and the duration histogram cover the observed outcome even if the corresponding trace was sampled out. Configure application and collector sampling for the degree of per-call attribution you need.
 
 | Metric | Instrument | Dimensions |
@@ -28,7 +28,7 @@ Supply any required collector credentials through deployment secrets using the e
 
 The outcome labels are `succeeded`, `denied`, and `failed`. The legacy relay count has no outcome and may include the same logical call or a delivery retry. Queries on its former Space, server, or tool labels should use the Space-MCP traces for attribution.
 
-The structured completion span has the following attributes.
+The structured completion span and optional log record share these attributes.
 
 | Attribute | Meaning |
 | --- | --- |
@@ -36,7 +36,7 @@ The structured completion span has the following attributes.
 | `korat.space.id` | Space from the authenticated request |
 | `korat.caller.user.id` | Employee account for member requests, otherwise the Space owner |
 | `korat.caller.consumer.id` | Durable authorization identity derived from the OAuth client, user and Space |
-| `korat.application.id` | Validated OAuth registration ID or `unknown`. A registration can represent a shared client, and the ID does not establish the application product or instance. |
+| `korat.application.id` | Validated OAuth client ID (`client_id`) or `unknown`. A registration can represent a shared client, and the ID does not establish the application product or instance. |
 | `korat.upstream.identity` | `unknown` until a trusted source can establish an effective upstream identity |
 | `mcp.server.id` | Server ID from the resolved catalog route or `unknown` |
 | `mcp.tool.id` | Lowercase SHA-256 of the UTF-8 registered tool name, scoped by server ID, or `unknown`. This is a correlation value and can be matched against a known catalog. |
@@ -49,7 +49,55 @@ The structured completion span has the following attributes.
 
 Unresolved tools include unknown names and names hidden by the caller's catalog. A resolved route produces `grant_unavailable` when authorization cannot confirm publication, a grant and its approved definition, or when shared admission subsequently denies access or requests approval. The backend's JSON-RPC error and an MCP result with a valid envelope and `isError: true` both produce `backend_error`. Missing or invalid `content` or a non-boolean `isError` produce `malformed_backend_response` in telemetry while preserving the existing MCP response. Request-access tools have separate success reasons because they do not invoke an upstream tool.
 
-Keep completion spans and their identifiers in a restricted trace or log destination with customer-defined retention. The signal omits raw session IDs, credentials, arbitrary request IDs, raw tool names, arguments, results and exception text. Legacy relay spans remain a separate signal with Space ID, server ID and relay direction.
+Keep completion spans, logs and their identifiers in a restricted destination with customer-defined retention. The signal omits raw session IDs, credentials, arbitrary request IDs, raw tool names, arguments, results and exception text. Legacy relay spans remain a separate signal with Space ID, server ID and relay direction.
+
+## Optional tool outcome logs
+
+Use this profile for **one dedicated installation** with one destination authorized to receive the entire installation's tool outcomes. A Space ID is not a tenant boundary. Never point a shared service at an individual customer's log store. For separate installations use separate Collectors and destinations, even when Space and server IDs overlap.
+
+1. Prepare an OTLP/HTTP JSON receiver on loopback port 4318. Restrict reader access and set retention in the receiving system. Keep user, Space, application, server, tool and trace IDs out of index labels. The [overlay](../../operations/telemetry/collector-tool-logs.yaml) forwards to `/v1/logs`. For another destination, configure its supported encoding, endpoint, TLS and authentication on the [OTLP HTTP exporter](https://github.com/open-telemetry/opentelemetry-collector/tree/v0.167.0/exporter/otlphttpexporter). The sample assumes trusted processes on one host.
+2. Start the pinned Collector with both files from the repository root. The base file alone has no log pipeline. Its Prometheus endpoint stays on port 9464, and its trace pipeline still discards received spans.
+
+   ```sh
+   otelcol --config operations/telemetry/collector.yaml \
+           --config operations/telemetry/collector-tool-logs.yaml
+   ```
+
+3. After the rollout checks above, configure each Cloud process on that host and restart it. The [pinned .NET exporter](https://github.com/open-telemetry/opentelemetry-dotnet/blob/core-1.15.3/src/OpenTelemetry.Exporter.OpenTelemetryProtocol/OtlpExporterOptions.cs#L235-L248) uses the common OTLP endpoint, protocol and headers. Setting only `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` will not redirect these logs. Route them at the Collector. Disable any span-to-log conversion for this event to avoid duplicates.
+
+   ```ini
+   OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4317
+   OTEL_EXPORTER_OTLP_PROTOCOL=grpc
+   Korat__Cloud__SpaceMcp__ExportToolOutcomes=true
+   Korat__Cloud__SpaceMcp__ExportToolLogs=true
+   ```
+
+4. Search a narrow time range in the receiving system for service `korat-cloud`, scope `Korat.Cloud.SpaceMcp` and event name and body `korat.space_mcp.tool.call`. To investigate a denied call, filter `korat.outcome=denied` by the employee's `korat.caller.user.id` and the registration's `korat.application.id`. Inspect `korat.reason`, Space and route. For example, `grant_unavailable` with an unknown route is insufficient to decide whether a backend executed. Use the installation's approved client registry for names. A caller's Hub account does not identify their upstream account.
+5. To stop per-call log export, remove `Korat__Cloud__SpaceMcp__ExportToolLogs` on all instances and restart them. Drain the Collector before removing the overlay. Metrics and completion spans keep their own settings. Existing records follow the destination's retention policy.
+
+The private provider emits only the tool outcome signal. It does not collect application stdout, exceptions, logging scopes or baggage. It uses [the current request's trace context](https://opentelemetry.io/docs/languages/dotnet/logs/correlation/) when present. The log can exist without a stored trace. Its span ID can belong to the enclosing request. The Collector filters by service, scope, event name and body, then keeps the listed attributes. This filter assumes trusted input and cannot authenticate a sender.
+
+Log shipping uses a bounded in-memory batch queue. If you override the [batch settings](https://github.com/open-telemetry/opentelemetry-dotnet/blob/core-1.15.3/src/OpenTelemetry/Logs/Processor/BatchExportLogRecordProcessorOptions.cs), keep `OTEL_BLRP_MAX_EXPORT_BATCH_SIZE` at or below `OTEL_BLRP_MAX_QUEUE_SIZE`. If initialization fails, tool outcomes stay enabled and Cloud attempts to log a single warning, `Space MCP tool log export could not be initialized and has been disabled.` Fix the settings and restart the affected process.
+
+Process termination, congestion or an unavailable destination can cause loss. Retries can produce duplicates. Use the external system to monitor delivery and alert on gaps. These are operational observations. They provide neither a durable audit history nor confirmation of delivery to the caller. See [coverage](#coverage) and [buffered employee responses](#buffered-employee-responses).
+
+### Look up an employee and application
+
+If your destination exports OTLP/HTTP JSON batches, try this `jq` example on a bounded export from one installation. Each row in `events.jsonl` holds one unmodified OTLP request. These IDs are synthetic. The example matches the employee's denied request, excluding the owner using the same client and the same employee using a second client. The sample Collector sends HTTP requests and does not create this file.
+
+```sh
+jq --arg user '0000000a-0000-0000-0000-000000000002' --arg client 'oauth-a-shared' '
+  .resourceLogs[]
+  | select(any(.resource.attributes[];
+      .key == "service.name" and .value.stringValue == "korat-cloud"))
+  | .scopeLogs[] | select(.scope.name == "Korat.Cloud.SpaceMcp")
+  | .logRecords[] | select(.eventName == "korat.space_mcp.tool.call")
+  | (.attributes | map({key, value: .value.stringValue}) | from_entries) as $fields
+  | select($fields["korat.caller.user.id"] == $user and $fields["korat.application.id"] == $client)
+  | {timeUnixNano, traceId, outcome: $fields["korat.outcome"], reason: $fields["korat.reason"],
+     space: $fields["korat.space.id"], server: $fields["mcp.server.id"], tool: $fields["mcp.tool.id"]}
+' events.jsonl
+```
 
 ## Buffered employee responses
 
@@ -154,8 +202,16 @@ python3 -IB tests/operations/telemetry/check.py --bin-dir "$work/tools"
 ```
 
 The downloader verifies pinned Collector and Prometheus archives. The
-check builds opt-in fixtures in the auth test project. First it runs
-the delivery reporter in three processes, on temporary loopback ports, with
+check builds opt-in fixtures in the auth test project and verifies the provider
+and dispatcher tests ran without skips. It compares the
+unfiltered OTLP log signal with the output of the overlay at two independent
+loopback receivers. It checks the nine fields, trace context, a sampled-out
+denial, two registrations, overlapping IDs and both single-switch controls.
+The extra unfiltered pipeline exists only in this synthetic test. A separate
+Collector run checks that other services, scopes, events and extra fields
+stay out of the destination.
+
+It then runs the delivery reporter in three processes, on temporary loopback ports, with
 one-second scrapes. Two processes set the environment flag shown above.
 A third omits it and emits only a legacy control. The two reporters use
 different synthetic durations (100 and 250 ms) and event volumes so each
@@ -173,7 +229,7 @@ instance for the isolation test. Each has its own Collector.
 The check starts neither a Hub nor a Grafana server. It verifies the
 instrumentation and queries, leaving browser rendering, live employee
 requests, multi-host delivery and recovery to separate acceptance checks.
-Both reporters skip themselves outside the test harness if a previous opt-in
+All reporters skip themselves outside the test harness if a previous opt-in
 build is reused with `dotnet test --no-build`.
 
 ## Collector and log integration
@@ -181,7 +237,7 @@ build is reused with `dotnet test --no-build`.
 - **Prometheus.** Configure the collector's OTLP receiver and Prometheus exporter, then scrape the exporter's endpoint with Prometheus. Use the exported instrument names shown by your collector. The exporter can translate dots, counter suffixes, and units according to its naming configuration. Aggregate replicas by `korat_outcome` for call counts and durations. [Prometheus exporter configuration](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/main/exporter/prometheusexporter)
 - **Grafana.** Query the Prometheus data source for dashboards or alerts and send the trace pipeline to Tempo with an OTLP exporter. Use Grafana Explore to inspect the completion span and, where available, follow trace-to-logs links. [Grafana telemetry pipelines](https://grafana.com/docs/grafana-cloud/send-data/alloy/collect/opentelemetry-to-lgtm-stack/), [Tempo trace-to-logs configuration](https://grafana.com/docs/grafana/latest/datasources/tempo/configure-tempo-data-source/configure-trace-to-logs/)
 - **Azure Monitor.** Forward the collector's metrics and traces using Azure Monitor's OTLP ingestion instructions for a configured Application Insights resource and managed workspace. Map the workspace and region in the collector, then query metrics in the Azure Monitor workspace and find individual spans in Application Insights. [Azure Monitor OTLP ingestion](https://learn.microsoft.com/azure/azure-monitor/containers/opentelemetry-protocol-ingestion)
-- **Log integration.** The completion record is an OTLP span. To centralize this record in a log store, configure collector-side span-to-log conversion with a filter for `korat.space_mcp.tool.call`, a field allowlist matching the table above, and the trace ID retained as a structured field. For Grafana Alloy, use its span logging connector and Loki trace correlation. Keep user, Space, app, server, tool and trace IDs out of log index labels. Application stdout and error tracking have their own configuration. [Grafana Alloy span logging](https://grafana.com/docs/tempo/latest/set-up-for-tracing/instrument-send/set-up-collector/grafana-alloy/automatic-logging/)
+- **Log integration.** Use the [dedicated OTLP log profile](#optional-tool-outcome-logs). For installations already using [Grafana Alloy span logging](https://grafana.com/docs/tempo/latest/set-up-for-tracing/instrument-send/set-up-collector/grafana-alloy/automatic-logging/), select one source per event. Span conversion depends on trace sampling.
 
 ## Member session recovery
 
@@ -295,4 +351,8 @@ Client names, organization IDs and session IDs are absent from the tags.
 
 ## Coverage
 
-The completion signal covers authenticated, successfully parsed Space-MCP `tools/call` requests that pass the transport header checks. It includes missing or mismatched sessions, route and grant outcomes, backend outcomes, and failures retrieving the binding or dispatching. Duration ends before the HTTP response write. The signal does not classify rate limiting, authentication or transport rejection before body parsing, malformed request bodies, JSON-RPC notifications, discovery, prompts, resources, or direct CLI relay calls. It describes the result returned by the Space boundary and cannot prove whether an upstream operation ran after a timeout.
+The completion signal covers authenticated, successfully parsed Space-MCP `tools/call` requests that pass the transport header checks. It includes missing or mismatched sessions, route and grant outcomes, backend outcomes, and failures retrieving the binding or dispatching.
+
+For a buffered reply, duration includes the HTTP write and ends before the separate receipt wait. An interrupted write produces no completion record. A withheld member reply produces `grant_unavailable` with unknown route IDs even if the tool completed. Consult the [employee response counter](#buffered-employee-responses) for the separate dispatch result.
+
+The signal does not classify rate limiting, authentication or transport rejection before body parsing, malformed request bodies, JSON-RPC notifications, discovery, prompts, resources, or direct CLI relay calls. It describes the result returned by the Space boundary and cannot prove whether an upstream operation ran after a timeout.

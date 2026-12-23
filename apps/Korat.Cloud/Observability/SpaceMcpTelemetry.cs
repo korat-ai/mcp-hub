@@ -2,6 +2,8 @@ using System.Diagnostics;
 using System.Diagnostics.Metrics;
 using Korat.Cloud.Mcp.Space;
 using Korat.Cloud.Web.Mcp.Space;
+using OpenTelemetry;
+using OpenTelemetry.Logs;
 using OpenTelemetry.Metrics;
 using OpenTelemetry.Resources;
 using OpenTelemetry.Trace;
@@ -17,10 +19,11 @@ internal enum MemberToolResponseOutcome
 }
 
 /// <summary>Opt-in operational signals for authenticated Space-MCP tool requests.</summary>
-public sealed class SpaceMcpTelemetry(bool enabled)
+public sealed class SpaceMcpTelemetry(bool enabled) : IDisposable
 {
     internal const string ExportToolOutcomesKey = "Korat:Cloud:SpaceMcp:ExportToolOutcomes";
     internal const string ExportToolLatencyKey = "Korat:Cloud:SpaceMcp:ExportToolLatency";
+    internal const string ExportToolLogsKey = "Korat:Cloud:SpaceMcp:ExportToolLogs";
     internal const string SourceName = "Korat.Cloud.SpaceMcp";
     internal const string CallSpanName = "korat.space_mcp.tool.call";
     internal const string CallsName = "korat.space_mcp.tool.calls";
@@ -42,7 +45,28 @@ public sealed class SpaceMcpTelemetry(bool enabled)
     private static readonly Counter<long> MemberResponses =
         Meter.CreateCounter<long>(MemberResponsesName, "{response}", "Buffered member Space-MCP tool response outcomes.");
 
+    private readonly ServiceProvider? _toolLogServices;
+    private readonly ILogger? _toolLogger;
+
+    internal SpaceMcpTelemetry(bool enabled, ServiceProvider toolLogServices) : this(enabled)
+    {
+        try
+        {
+            _toolLogger = toolLogServices.GetRequiredService<ILoggerFactory>().CreateLogger(SourceName);
+            _toolLogServices = toolLogServices;
+        }
+        catch (Exception)
+        {
+            try { toolLogServices.Dispose(); }
+            catch (Exception) { /* Preserve the original initialization failure. */ }
+            throw;
+        }
+    }
+
     internal bool Enabled { get; } = enabled;
+    internal bool ToolLogsEnabled => _toolLogger is not null;
+
+    public void Dispose() => _toolLogServices?.Dispose();
 
     internal static void AddCloudTelemetry(IServiceCollection services, IConfiguration configuration)
     {
@@ -51,7 +75,31 @@ public sealed class SpaceMcpTelemetry(bool enabled)
             && bool.TryParse(configuration[ExportToolOutcomesKey], out var requested) && requested;
         var exportToolLatency = exportToolOutcomes
             && bool.TryParse(configuration[ExportToolLatencyKey], out var latencyRequested) && latencyRequested;
-        services.AddSingleton(new SpaceMcpTelemetry(exportToolOutcomes));
+        var exportToolLogs = exportToolOutcomes
+            && bool.TryParse(configuration[ExportToolLogsKey], out var logsRequested) && logsRequested;
+        services.AddSingleton(provider =>
+        {
+            if (exportToolLogs)
+            {
+                try
+                {
+                    return new SpaceMcpTelemetry(exportToolOutcomes,
+                        CreateToolLogServices(configuration, options => options.AddOtlpExporter((_, processor) =>
+                            processor.ExportProcessorType = ExportProcessorType.Batch)));
+                }
+                catch (Exception)
+                {
+                    try
+                    {
+                        provider.GetService<ILogger<SpaceMcpTelemetry>>()?.LogWarning(
+                            "Space MCP tool log export could not be initialized and has been disabled.");
+                    }
+                    catch (Exception) { /* An application logging failure must not prevent fallback. */ }
+                }
+            }
+
+            return new SpaceMcpTelemetry(exportToolOutcomes);
+        });
         if (!hasCollector)
             return;
 
@@ -71,6 +119,27 @@ public sealed class SpaceMcpTelemetry(bool enabled)
                 if (exportToolLatency)
                     AddToolLatencyViews(metrics);
             });
+    }
+
+    internal static ServiceProvider CreateToolLogServices(IConfiguration configuration,
+        Action<OpenTelemetryLoggerOptions> addExporter)
+    {
+        // Resolve OTLP options in this factory's own service collection. It has no
+        // application providers. Own this collection explicitly so we can dispose
+        // even if resolving its logger factory fails partway through initialization.
+        var services = new ServiceCollection();
+        services.AddSingleton(configuration);
+        services.AddLogging(logging =>
+        {
+            logging.SetMinimumLevel(LogLevel.Information);
+            logging.AddOpenTelemetry(options =>
+            {
+                options.IncludeScopes = false;
+                options.SetResourceBuilder(ResourceBuilder.CreateEmpty().AddService("korat-cloud", autoGenerateServiceInstanceId: false));
+                addExporter(options);
+            });
+        });
+        return services.BuildServiceProvider();
     }
 
     private static void AddToolLatencyViews(MeterProviderBuilder metrics)
@@ -102,23 +171,28 @@ public sealed class SpaceMcpTelemetry(bool enabled)
 
         var (outcome, reasonName) = Classify(reason);
         var elapsed = Stopwatch.GetElapsedTime(started);
+        if (_toolLogger is not null)
+        {
+            try
+            {
+                // The log is independent of span sampling and owns its attribute
+                // collection, so span and metric listeners cannot modify it.
+                _toolLogger.Log(LogLevel.Information, new EventId(0, CallSpanName),
+                    CallAttributes(principal, outcome, reasonName, serverId, toolId), null,
+                    static (_, _) => CallSpanName);
+            }
+            catch (Exception)
+            {
+                // A failure of the dedicated log provider must not prevent other signals or alter MCP results.
+            }
+        }
+
         try
         {
             var outcomeTag = new KeyValuePair<string, object?>(OutcomeKey, outcome);
             Calls.Add(1, outcomeTag);
             Duration.Record(elapsed.TotalSeconds, outcomeTag);
-            var tags = new ActivityTagsCollection
-            {
-                { OutcomeKey, outcome },
-                { ReasonKey, reasonName },
-                { "korat.space.id", principal.SpaceId.Value },
-                { "korat.caller.user.id", (principal.Member?.AccountId ?? principal.Owner.Value).ToString("D") },
-                { "korat.caller.consumer.id", principal.ConsumerIdentity.Value },
-                { "korat.application.id", principal.ApplicationId ?? Unknown },
-                { "korat.upstream.identity", Unknown },
-                { "mcp.server.id", serverId ?? Unknown },
-                { "mcp.tool.id", toolId ?? Unknown },
-            };
+            var tags = CallAttributes(principal, outcome, reasonName, serverId, toolId);
             using var activity = Source.StartActivity(CallSpanName, ActivityKind.Internal,
                 Activity.Current?.Context ?? default, tags, startTime: DateTimeOffset.UtcNow - elapsed);
             if (outcome == "failed")
@@ -129,6 +203,20 @@ public sealed class SpaceMcpTelemetry(bool enabled)
             // A listener or exporter failure must never change the outcome returned by MCP.
         }
     }
+
+    private static ActivityTagsCollection CallAttributes(SpaceMcpPrincipal principal, string outcome,
+        string reasonName, string? serverId, string? toolId) => new()
+    {
+        { OutcomeKey, outcome },
+        { ReasonKey, reasonName },
+        { "korat.space.id", principal.SpaceId.Value },
+        { "korat.caller.user.id", (principal.Member?.AccountId ?? principal.Owner.Value).ToString("D") },
+        { "korat.caller.consumer.id", principal.ConsumerIdentity.Value },
+        { "korat.application.id", principal.ApplicationId ?? Unknown },
+        { "korat.upstream.identity", Unknown },
+        { "mcp.server.id", serverId ?? Unknown },
+        { "mcp.tool.id", toolId ?? Unknown },
+    };
 
     internal void RecordMemberResponse(MemberToolResponseOutcome outcome, SpaceMcpToolCallReason reason)
     {
