@@ -1,4 +1,5 @@
 using Korat.Cloud.Mcp.Space;
+using Korat.Cloud.Mcp.Http;
 using Korat.Domain;
 using Korat.Domain.Persistence;
 using Korat.GrainInterfaces;
@@ -92,6 +93,36 @@ public sealed class MemberToolWorkerTests
 
     [Fact]
     public void Post_invalidates_siblings_before_delivery() => AssertReceipt(post: true);
+
+    [Fact]
+    public async Task Cancelled_post_still_reports_a_recognized_change_before_delivery()
+    {
+        var first = Open("a");
+        var sibling = Open("b");
+        var before = Read(first, "a");
+        var cancelled = new CancellationToken(true);
+        var delivered = false;
+        var change = HttpMcpMessage.Parse("""{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}""");
+        // Exercise only the local callback boundary. No request or stream is opened.
+        using var client = new HttpMcpClient(new HttpClient(), "https://example.invalid/",
+            (notification, source, ct) =>
+            {
+                Assert.Equal(change.Method, notification.Method);
+                Assert.Equal(HttpMethod.Post, source);
+                sibling.ReceiveChange(source);
+                ct.ThrowIfCancellationRequested();
+                delivered = true;
+                return Task.CompletedTask;
+            }, _ => throw new InvalidOperationException());
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            client.ObserveNotificationAsync(change, HttpMethod.Post, 1024, cancelled));
+        Assert.NotEqual(before.ChangeVersion, Read(first, "a").ChangeVersion);
+        using var ordinary = new HttpMcpClient(new HttpClient(), "https://example.invalid/",
+            (_, _) => { delivered = true; return Task.CompletedTask; });
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            ordinary.ObserveNotificationAsync(change, HttpMethod.Post, 1024, cancelled));
+        Assert.False(delivered);
+    }
 
     private void AssertReceipt(bool post)
     {

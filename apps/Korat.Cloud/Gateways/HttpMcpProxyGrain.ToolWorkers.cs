@@ -37,6 +37,7 @@ public sealed partial class HttpMcpProxyGrain
         internal sealed class Worker(MemberToolWorkers registry)
         {
             private MemberHttpExecutionBinding? _binding;
+            private Key? _invalidationOnly;
             private Guid? _stream;
             private bool _recorded;
             private bool _stopped;
@@ -44,7 +45,23 @@ public sealed partial class HttpMcpProxyGrain
             private static Key Grant(MemberHttpExecutionBinding pin) =>
                 new(pin.ActivationId, pin.ActivationVersion, pin.GrantId);
 
-            public void Bind(MemberHttpExecutionBinding pin, ConsumerExecution execution, string? serverId)
+            public void Bind(HttpExecutionReservation reservation, ConsumerExecution execution, string? serverId)
+            {
+                if (reservation.Binding is { } pin)
+                {
+                    Bind(pin, execution, serverId);
+                    return;
+                }
+                if (reservation.LegacyChanges is not { } legacy || legacy.SessionId != execution.SessionId.Value ||
+                    legacy.ConnectionId != execution.ConnectionId.Value || legacy.ServerId != serverId ||
+                    legacy.ActivationId == Guid.Empty || legacy.ActivationVersion == Guid.Empty ||
+                    string.IsNullOrWhiteSpace(legacy.GrantId)) return;
+                lock (registry._grants)
+                    if (!_stopped && _binding is null)
+                        _invalidationOnly ??= new(legacy.ActivationId, legacy.ActivationVersion, legacy.GrantId);
+            }
+
+            internal void Bind(MemberHttpExecutionBinding pin, ConsumerExecution execution, string? serverId)
             {
                 if (pin.ExecutionId != execution.ExecutionId || pin.SessionId != execution.SessionId.Value ||
                     pin.ConnectionId != execution.ConnectionId.Value || pin.ServerId != serverId ||
@@ -54,7 +71,7 @@ public sealed partial class HttpMcpProxyGrain
 
                 lock (registry._grants)
                 {
-                    if (_stopped || _binding is not null) return;
+                    if (_stopped || _binding is not null || _invalidationOnly is not null) return;
                     var key = Grant(pin);
                     if (!registry._grants.TryGetValue(key, out var changes))
                         registry._grants.Add(key, changes = new());
@@ -97,6 +114,8 @@ public sealed partial class HttpMcpProxyGrain
                 lock (registry._grants)
                 {
                     if (_binding is { } pin) registry._grants[Grant(pin)].Version = Guid.NewGuid();
+                    else if (_invalidationOnly is { } legacy && registry._grants.TryGetValue(legacy, out var changes))
+                        changes.Version = Guid.NewGuid();
                     return (_stream, source == HttpMethod.Post ? ToolChangeOrigin.PostResponse
                         : _recorded ? ToolChangeOrigin.RecordedGet : ToolChangeOrigin.UnrecordedGet);
                 }
@@ -120,6 +139,7 @@ public sealed partial class HttpMcpProxyGrain
                 lock (registry._grants)
                 {
                     _stopped = true;
+                    _invalidationOnly = null;
                     if (_binding is not { } pin) return;
                     _binding = null;
                     var key = Grant(pin);

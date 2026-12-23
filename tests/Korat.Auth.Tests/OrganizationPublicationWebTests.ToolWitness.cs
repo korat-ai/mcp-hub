@@ -65,14 +65,16 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Equal(a.GrantId, b.GrantId);
             Assert.NotEqual(a.Id, b.Id);
 
-            async Task<MemberToolWorkers.Worker> Bind(RelaySession session)
+            async Task<MemberToolWorkers.Worker> Bind(RelaySession session, bool covered = true)
             {
                 var execution = new ConsumerExecution(session.Id, session.AgentConnectionId,
                     new TaskCompletionSource().Task);
                 var reserved = await store.ReserveHttpExecutionAsync(session.Id, session.AgentConnectionId,
                     target, execution.ExecutionId);
+                Assert.NotNull(reserved);
+                Assert.Equal(covered, reserved.Binding is not null);
                 var worker = new MemberToolWorkers.Worker(registry);
-                worker.Bind(Assert.IsType<MemberHttpExecutionBinding>(reserved?.Binding), execution, opening.Pin.ServerId);
+                worker.Bind(reserved, execution, opening.Pin.ServerId);
                 return worker;
             }
 
@@ -126,6 +128,23 @@ public sealed partial class OrganizationPublicationWebTests
             var recovered = await watch.CompleteAsync(clean, empty, default);
             var fresh = Assert.IsType<MemberToolWitness>(watch.CreateWitness(recovered, before, after));
             Assert.Equal(fresh.Stamp, Stamp());
+
+            // A session admitted before execution tracking can still receive
+            // changes for this grant. It may invalidate, but never certify.
+            var legacySession = await OpenHttpDispatchSessionAsync(opening);
+            var legacy = await Bind(legacySession, covered: false);
+            legacy.RecordStream(legacy.BeginStream());
+            Assert.Null(legacy.Read(legacySession.Id.Value, legacySession.AgentConnectionId.Value, opening.Pin.ActivationId,
+                opening.Pin.GrantId, new NotificationWindow(opening.Clock)));
+            legacy.ReceiveChange(HttpMethod.Get);
+            var newStamp = Assert.IsType<MemberToolWorkerStamp>(Stamp());
+            Assert.NotEqual(fresh.Stamp.ChangeVersion, newStamp.ChangeVersion);
+            legacy.ReceiveChange(HttpMethod.Post);
+            Assert.NotEqual(newStamp.ChangeVersion, Assert.IsType<MemberToolWorkerStamp>(Stamp()).ChangeVersion);
+            var owner = await Bind(await OpenOwnerHttpStopSessionAsync(opening), covered: false);
+            newStamp = Assert.IsType<MemberToolWorkerStamp>(Stamp());
+            owner.ReceiveChange(HttpMethod.Post);
+            Assert.Equal(newStamp, Stamp());
             watch.Closed();
             Assert.Null(watch.CreateWitness(recovered, before, after));
             await watch.Settled;

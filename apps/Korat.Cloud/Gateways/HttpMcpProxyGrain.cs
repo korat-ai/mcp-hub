@@ -309,12 +309,9 @@ public sealed partial class HttpMcpProxyGrain(
                 {
                     reservation = await RegisterExecutionAsync(store, consumer, target);
                     if (reservation is null || consumer.Stopping) break;
-                    if (reservation.Binding is { } pin)
-                    {
-                        if (!await CheckOpeningAsync(consumer)) break;
-                        if (toolStreams is not null)
-                            consumer.Tools.Bind(pin, consumer.Execution, target?.ServerId.Value);
-                    }
+                    if (reservation.Binding is not null && !await CheckOpeningAsync(consumer)) break;
+                    if (toolStreams is not null)
+                        consumer.Tools.Bind(reservation, consumer.Execution, target?.ServerId.Value);
                 }
                 byte[]? responseBytes;
                 try

@@ -74,6 +74,7 @@ PRODUCT_CASES = {
     f"{AUTH_PROJECT}.MemberToolWorkerTests": (
         "Get_invalidates_siblings_before_delivery",
         "Post_invalidates_siblings_before_delivery",
+        "Cancelled_post_still_reports_a_recognized_change_before_delivery",
         "Close_is_immediate_and_a_late_record_cannot_certify_a_retry",
         "Post_only_and_unrecorded_get_invalidate_exact_grant_without_proving_their_own_stream",
     ),
