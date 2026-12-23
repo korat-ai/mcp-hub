@@ -1,4 +1,6 @@
 import type { ReactNode } from 'react';
+import { useContext } from 'react';
+import { PersonalWorkspacePending } from '@/hooks/personalWorkspace';
 import { Layers } from 'lucide-react';
 import { useMessages } from '@/i18n';
 import { shell } from '@/i18n/shell';
@@ -15,7 +17,8 @@ function SpaceLabel() {
   const t = useMessages(shell);
   const spaceQuery = useSpace();
   const identity = useMe();
-  if (!identity.isSuccess || identity.isPaused || !identity.data || !spaceQuery.isSuccess || spaceQuery.isPaused) return null;
+  const pending = useContext(PersonalWorkspacePending);
+  if (pending || !identity.isSuccess || identity.isPaused || !identity.data || !spaceQuery.isSuccess || spaceQuery.isPaused) return null;
   // Keep the stored Space name even if the owner renames their account.
   const label = spaceQuery.data?.displayName;
   if (!label?.trim()) return null;
@@ -37,7 +40,7 @@ interface AppShellProps {
 
 export function AppShell({ children, headerActions, mobileHeaderActions, banner }: AppShellProps) {
   const t = useMessages(shell);
-  const identity = useMe();
+  const pending = useContext(PersonalWorkspacePending);
   return (
     <SignOutProvider>
       <div className="takt-shell">
@@ -58,7 +61,7 @@ export function AppShell({ children, headerActions, mobileHeaderActions, banner 
             </div>
           </div>
           <div className="takt-shell-wrap">
-            <ConsoleNavigation showPending={identity.isSuccess && !identity.isPaused} />
+            <ConsoleNavigation showPending={!pending} />
           </div>
         </header>
         {banner}
