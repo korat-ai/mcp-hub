@@ -495,6 +495,128 @@ describe('employee grant review on /grants', () => {
     expect(view.queryByText(t.actionEmpty)).toBeNull();
   });
 
+  it.each(['en', 'ru', 'es'] as const)(
+    'closes the exact withdrawn action comparison for same-named apps on the same service (%s)', async locale => {
+      const fixture = renderReview();
+      // Both approvals belong to the same employee and published HTTP service.
+      Object.assign(fixture.first, {
+        serverId: fixture.second.serverId, executionBinding: fixture.second.executionBinding, mode: fixture.second.mode,
+      });
+      const replacement = grant({ ...fixture.second, activationId: '44000000-1111-4111-a111-111111111333', grantId: replacementGrant });
+      fixture.details.mockImplementation((_account, activationId, grantId) => {
+        const item = fixture.rows.find(row => row.activationId === activationId && row.grantId === grantId);
+        return item ? HttpResponse.json(verifiedDetail(item)) : new HttpResponse(null, { status: 404 });
+      });
+      const withdrawalRead = deferred();
+      fixture.actions.mockImplementation(async (_account, activationId, grantId, after) => {
+        const item = fixture.rows.find(row => row.activationId === activationId && row.grantId === grantId);
+        if (!item) {
+          await withdrawalRead.pending;
+          return new HttpResponse(null, { status: 404 });
+        }
+        if (after !== null) {
+          if (grantId !== secondGrant || after !== actionCursor) return new HttpResponse(null, { status: 400 });
+          const comparison = {
+            offset: 20, totalCount: 21, hasBaseline: true, next: null,
+            rows: [actionRow('retired_20', { status: 'removed', current: null })],
+          };
+          return HttpResponse.json({ ...verifiedDetail(item), comparison });
+        }
+        const comparison: EmployeeActionComparison = grantId === secondGrant ? {
+          offset: 0, totalCount: 21, hasBaseline: true, next: actionCursor,
+          rows: Array.from({ length: 20 }, (_, index) => actionRow(`retired_${String(index).padStart(2, '0')}`, {
+            status: 'removed', current: null, previous: source({ title: index === 0 ? 'Retired guide' : null }),
+          })),
+        } : {
+          offset: 0, totalCount: 1, hasBaseline: false, next: null,
+          rows: [actionRow(grantId === firstGrant ? 'original-action' : 'replacement-action', { status: 'noBaseline', previous: null })],
+        };
+        return HttpResponse.json({ ...verifiedDetail(item), comparison });
+      });
+      act(() => setLanguage(locale));
+      const m = employeeGrantMessages[locale];
+      const view = within(await screen.findByRole('region', { name: m.title }));
+      await fixture.user.click(await openButton(view, secondGrant));
+      await fixture.user.click(await view.findByRole('button', { name: m.viewActions }));
+      const row = within((await view.findByText('retired_00')).closest('li')!);
+      expect(view.getAllByText(m.removed)).toHaveLength(20);
+      expect(view.getByText(m.actionScope)).toBeVisible();
+      await fixture.user.click(row.getByText(m.actionMetadata));
+      expect(row.getByText('Retired guide')).toBeVisible();
+      expect(row.getByText(m.absentSource)).toBeVisible();
+      await fixture.user.click(view.getByText(m.identifiers));
+      expect(view.getByText(fixture.second.clientId)).toBeVisible();
+      expect(view.queryByText(fixture.first.clientId)).toBeNull();
+      expect(fixture.actions).toHaveBeenCalledExactlyOnceWith(owner, fixture.second.activationId, secondGrant, null);
+
+      // Withdrawal followed by a newly issued approval for the very same app.
+      fixture.rows.splice(1, 1, replacement);
+      await fixture.user.click(view.getByRole('button', { name: m.next }));
+      try {
+        expect(await view.findByText(m.checking)).toBeVisible();
+        expect(view.queryByText('retired_00')).toBeNull();
+        expect(view.queryByText('Retired guide')).toBeNull();
+        expect(view.queryByRole('button', { name: m.next })).toBeNull();
+        await waitFor(() => expect(fixture.actions).toHaveBeenLastCalledWith(owner, fixture.second.activationId, secondGrant, actionCursor));
+      } finally {
+        withdrawalRead.release();
+      }
+      expect(await view.findByText(m.actionUnavailable)).toBeVisible();
+      expect(view.queryByText('retired_00')).toBeNull();
+      expect(view.queryByText('Retired guide')).toBeNull();
+      expect(view.queryByText(fixture.second.clientId)).toBeNull();
+      expect(view.queryByText(replacementGrant)).toBeNull();
+      expect(view.queryByText('replacement-action')).toBeNull();
+      expect(view.queryByRole('button', { name: m.next })).toBeNull();
+      expect(fixture.actions.mock.calls).toEqual([
+        [owner, fixture.second.activationId, secondGrant, null],
+        [owner, fixture.second.activationId, secondGrant, actionCursor],
+      ]);
+      await fixture.user.click(view.getByRole('button', { name: m.backToDetail }));
+      expect(await view.findByText(m.gone)).toBeVisible();
+      expect(fixture.details).toHaveBeenLastCalledWith(owner, fixture.second.activationId, secondGrant);
+      await fixture.user.click(view.getByRole('button', { name: m.back }));
+      expect(await openButton(view, replacementGrant)).toBeVisible();
+      expect(view.queryByRole('button', { name: new RegExp(secondGrant) })).toBeNull();
+      await fixture.user.click(await openButton(view, firstGrant));
+      await fixture.user.click(await view.findByRole('button', { name: m.viewActions }));
+      expect(await view.findByText('original-action')).toBeVisible();
+      expect(view.getByText(m.actionNoBaseline)).toBeVisible();
+      expect(view.queryByText('replacement-action')).toBeNull();
+      expect(view.queryByText('retired_00')).toBeNull();
+      expect(fixture.actions).toHaveBeenLastCalledWith(owner, fixture.first.activationId, firstGrant, null);
+    },
+  );
+
+  it('expires an action comparison with open metadata and continuation without another read', async () => {
+    const fixture = renderReview();
+    fixture.details.mockImplementation(() => HttpResponse.json(verifiedDetail(fixture.second)));
+    fixture.actions.mockImplementation(() => HttpResponse.json({
+      ...verifiedDetail(fixture.second), ...envelope(owner, 30_000), comparison: firstActionPage(),
+    }));
+    const view = await region();
+    await fixture.user.click(await openButton(view, secondGrant));
+    const openActions = await view.findByRole('button', { name: t.viewActions });
+    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+    try {
+      fireEvent.click(openActions);
+      await vi.waitFor(() => expect(view.getByText('changed-action')).toBeVisible());
+      const row = within(view.getByText('changed-action').closest('li')!);
+      fireEvent.click(row.getByText(t.actionMetadata));
+      expect(row.getByText('Previous title')).toBeVisible();
+      expect(view.getByRole('button', { name: t.next })).toBeVisible();
+      act(() => vi.advanceTimersByTime(30_001));
+      expect(view.getByText(t.expired)).toBeVisible();
+      expect(view.queryByText('changed-action')).toBeNull();
+      expect(view.queryByText('Previous title')).toBeNull();
+      expect(view.queryByText(t.actionListVerified)).toBeNull();
+      expect(view.queryByRole('button', { name: t.next })).toBeNull();
+      expect(fixture.actions).toHaveBeenCalledExactlyOnceWith(owner, fixture.second.activationId, secondGrant, null);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('does not display a response for the prior account when an action page is pending', async () => {
     const fixture = renderReview();
     fixture.details.mockImplementation(() => HttpResponse.json(verifiedDetail(fixture.second)));
