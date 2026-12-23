@@ -158,6 +158,10 @@ public sealed partial class OrganizationPublicationWebTests
             var activation = await db.Set<MemberActivation>().AsNoTracking().SingleAsync(a => a.Id == key.ActivationId);
             var path = $"{EmployeeGrantReviewRoute}/{key.ActivationId:D}?accountId={owner.Id:D}&grantId={activation.GrantId}";
             var response = await owner.Client.GetFromJsonAsync<JsonElement>(path);
+            var actions = response.GetProperty("actionList");
+            AssertEmployeeGrantProperties(actions, "status", "lastCompletedAt");
+            Assert.Equal("unsupported", actions.GetProperty("status").GetString());
+            Assert.Equal(JsonValueKind.Null, actions.GetProperty("lastCompletedAt").ValueKind);
             var card = response.GetProperty("grant");
             AssertEmployeeGrantCardProperties(card);
             Assert.Equal("localProfile", card.GetProperty("mode").GetString());

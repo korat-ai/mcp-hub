@@ -313,7 +313,11 @@ public sealed partial class OrganizationPublicationWebTests
         AssertPrivateEmployeeGrantResponse(response);
         using var document = JsonDocument.Parse(await response.Content.ReadAsStreamAsync());
         var root = document.RootElement;
-        AssertEmployeeGrantProperties(root, "accountId", "checkedAt", "recheckAt", "grant");
+        AssertEmployeeGrantProperties(root, "accountId", "checkedAt", "recheckAt", "grant", "actionList");
+        var actions = root.GetProperty("actionList");
+        AssertEmployeeGrantProperties(actions, "status", "lastCompletedAt");
+        Assert.Equal("unconfirmed", actions.GetProperty("status").GetString());
+        Assert.Equal(JsonValueKind.Null, actions.GetProperty("lastCompletedAt").ValueKind);
         AssertEmployeeGrantEnvelope(root, owner, clock);
         var card = root.GetProperty("grant");
         AssertEmployeeGrantCardProperties(card);

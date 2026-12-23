@@ -470,8 +470,15 @@ export interface EmployeeGrantPage extends EmployeeGrantSnapshot {
   next: string | null;
 }
 
+/** Evidence available at the time of an exact owner permission check. */
+export interface EmployeeGrantActionList {
+  status: 'verified' | 'observed' | 'unconfirmed' | 'unsupported';
+  lastCompletedAt: string | null;
+}
+
 export interface EmployeeGrantDetails extends EmployeeGrantSnapshot {
   grant: EmployeeGrant;
+  actionList?: EmployeeGrantActionList;
 }
 
 export interface MeDto {

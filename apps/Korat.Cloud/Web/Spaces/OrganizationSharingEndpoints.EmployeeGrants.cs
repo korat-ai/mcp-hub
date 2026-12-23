@@ -39,8 +39,10 @@ internal static partial class OrganizationSharingEndpoints
             if (id == Guid.Empty || query.Count != 2 ||
                 !Guid.TryParseExact(grantId, "N", out var grant) || grant == Guid.Empty || grant.ToString("N") != grantId)
                 return Results.BadRequest();
-            var detail = await publications.ReviewEmployeeGrantsAsync(caller, null, id, grantId, ct);
-            return Results.Ok(new { accountId = account, detail.CheckedAt, detail.RecheckAt, grant = detail.Grants.Single() });
+            var detail = await publications.ReviewEmployeeGrantsAsync(caller, null, id, grantId, ct,
+                ctx.RequestServices.GetService<IClusterClient>());
+            return Results.Ok(new { accountId = account, detail.CheckedAt, detail.RecheckAt,
+                grant = detail.Grants.Single(), detail.ActionList });
         }
 
         // A page can end on an ineligible candidate. Never expose its ID, or
