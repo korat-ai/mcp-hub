@@ -222,6 +222,10 @@ export interface SharingInvitationDto {
   recipientName?: string | null;
   status: 'pending' | 'accepted';
   expiresAt?: string | null;
+  assignmentCheck?: {
+    state: 'matched' | 'unconfirmed' | 'reinvite';
+    checkedAt: string; // UTC ISO-8601, server check time
+  } | null;
 }
 
 export interface SharingSpaceDto {

@@ -13,12 +13,15 @@ on:
       - 'src/Korat.Persistence/EfOrganizationDirectory*.cs'
       - 'src/Korat.Persistence/EfOrganizationSharing*.cs'
       - 'src/Korat.Persistence/SharingContracts.cs'
+      - 'src/Korat.Persistence/SharingRecords.cs'
       - 'src/Korat.Persistence/SharingDirectoryStatus.cs'
       - 'apps/Korat.Cloud/Web/Spaces/OrganizationSharingEndpoints*.cs'
       - 'apps/Korat.App/src/account/DirectoryStatusSection.tsx'
       - 'apps/Korat.App/src/account/OrganizationSharingSection.tsx'
+      - 'apps/Korat.App/src/account/SharingSpaceCard.tsx'
       - 'apps/Korat.App/src/account/organizationSharing.ts'
       - 'apps/Korat.App/src/i18n/directoryStatus.ts'
+      - 'apps/Korat.App/src/i18n/sharing.ts'
       - 'apps/Korat.App/src/types/api.ts'
       - 'apps/Korat.App/src/lib/api.ts'
       - 'apps/Korat.App/src/routes/account.tsx'
@@ -32,13 +35,20 @@ on:
       - 'src/Korat.Persistence/Migrations/**'
       - 'tests/Korat.Domain.Tests/Organizations/**'
       - 'tests/Korat.Domain.Tests/Korat.Domain.Tests.csproj'
+      - 'tests/Korat.Auth.Tests/OrganizationSharingWebTests*.cs'
+      - 'tests/Korat.Auth.Tests/OrganizationSsoHost.cs'
+      - 'tests/Korat.Auth.Tests/TestPostgres.cs'
+      - 'tests/Korat.Auth.Tests/Korat.Auth.Tests.csproj'
       - 'tests/Korat.Persistence.Tests/Scim*.cs'
       - 'tests/Korat.Persistence.Tests/OrganizationDirectoryTests*.cs'
       - 'tests/Korat.Persistence.Tests/Korat.Persistence.Tests.csproj'
+      - 'tests/directory-fixtures/**'
       - 'tests/release/check_product_tests.py'
       - 'docs/architecture/directory-import.md'
+      - 'docs/architecture/directory-ldif.md'
       - 'docs/architecture/directory-automation.md'
       - 'docs/architecture/directory-status.md'
+      - 'docs/operations/organization-sharing.md'
 
 permissions:
   contents: read
@@ -85,6 +95,13 @@ jobs:
         with:
           global-json-file: global.json
 
+      - name: Compare the approved AD fixture with an independent LDAP writer
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="$JAVA_HOME_21_X64/bin:$PATH"
+          bash tests/directory-fixtures/check-export.sh
+
       - name: Test directory changes against a disposable local database
         shell: bash
         run: |
@@ -101,6 +118,9 @@ jobs:
             --results-directory "$work" --logger 'trx;LogFileName=Domain.trx'
           dotnet test tests/Korat.Persistence.Tests --filter 'FullyQualifiedName~OrganizationDirectoryTests|FullyQualifiedName~Scim' \
             --results-directory "$work" --logger 'trx;LogFileName=Persistence.trx'
+          export KORAT_TEST_POSTGRES="Host=$work/socket;Username=$(id -un);Database=postgres;Pooling=false"
+          dotnet test tests/Korat.Auth.Tests --filter 'FullyQualifiedName~Korat.Auth.Tests.OrganizationSharingWebTests' \
+            --results-directory "$work" --logger 'trx;LogFileName=Sharing.trx'
           python3 -IB - "$work" <<'PY'
           from pathlib import Path
           import re
@@ -114,8 +134,10 @@ jobs:
           importer = "Korat.Persistence.Tests.ScimDirectoryImportTests"
           reader = "Korat.Persistence.Tests.ScimPageReaderTests"
           store = "Korat.Persistence.Tests.OrganizationDirectoryTests"
+          sharing = "Korat.Auth.Tests.OrganizationSharingWebTests"
           check(work / "Domain.trx", {domain})
           check(work / "Persistence.trx", {store, reader, importer})
+          check(work / "Sharing.trx", {sharing})
           required = {
               domain + ".ContinuousMembershipKeepsTheCurrentAdministrationEpochAcrossDirectoryRefreshes",
               reader + ".DepartmentMustBelongToDeclaredEnterpriseSchema",
@@ -127,6 +149,24 @@ jobs:
               importer + ".CompleteEmptyExportRequiresExactExplicitRemovalOfAllKnownPeople",
               importer + ".FailedAccountForeignKeyRollsBackMembersWatermarkReceiptAndInvalidation",
               importer + ".Postgres_TwentyThousandEmployeesMoveWithoutDuplicatingAccounts",
+              importer + ".LdifReaderPreservesExactDnsAndDecodesFoldedBase64AndAdGuid",
+              importer + ".ActiveDirectoryLdifMoveAndRejoinPreserveTenantAndStickyLocalState",
+              importer + ".ActiveDirectoryLdifRejectedReadsPreserveSnapshotAndFreshness",
+              importer + ".ActiveDirectoryWriterFixturePreservesObjectIdentityAndDisabledState",
+              importer + ".ActiveDirectoryRequiresApprovalBeforeReadingAndDisposesShortReads",
+              importer + ".ActiveDirectoryProducerErrorsDoNotExposeProviderDetails",
+              importer + ".ActiveDirectoryEmptySnapshotNeedsExplicitRemovalOfEveryKnownPerson",
+              importer + ".ActiveDirectoryDisableAloneInvalidatesOnlyTheAffectedOrganizationSession",
+              importer + ".ActiveDirectorySpaceAssignmentChecksFollowFreshnessAndOriginalMembership",
+              importer + ".OwnerOverviewMaterializesOnlyRelevantOrganizationMembers",
+              importer + ".FirstLocalInvitationRequiresAnUnclaimedSubjectInThatOrganization",
+              sharing + ".SentNamesFollowTheAcceptedInvitationAndItsExactRecipientLogin",
+              sharing + ".SentProfilesRequireARecordedAdministrationEpoch",
+              sharing + ".RelinkedOwnerMayRetireButCannotReviveOldAssignment",
+              sharing + ".SuspensionAndReentryRequireANewSpaceAssignment",
+              importer + ".ActiveDirectoryStopsAtTheFirstUnapprovedByteOverTheStreamLimit",
+              importer + ".ActiveDirectoryRejectsAmbiguousLinksAndIncompleteMemberships",
+              importer + ".ActiveDirectoryTwentyThousandPeopleAndLargeDirectGroups",
               importer + ".AutomationExpiryAndUnavailablePreserveFreshnessAndTenantState",
               importer + ".AutomationRenewalPreservesManualSuspensionAndReconciliation",
               importer + ".AutomationConflictRechecksAgreementBeforeRetry",
@@ -144,12 +184,14 @@ jobs:
               importer + ".DirectoryStatusUsesRealLocalAuthorityAndExactOrganizationEvenForMatchingNames",
               importer + ".DirectoryStatusKeepsPersistedSnapshotSeparateFromAutomationAcrossExpiryAndRestart",
           }
-          for name in ("Domain", "Persistence"):
+          for name in ("Domain", "Persistence", "Sharing"):
               root = ET.parse(work / (name + ".trx")).getroot()
               for result in root.findall("./{*}Results/{*}UnitTestResult"):
                   required.discard(result.attrib["testName"])
                   for line in result.findtext("./{*}Output/{*}StdOut", "").splitlines():
                       if re.fullmatch(r"Import [12] users=20000 userPages=40 groups=100 bytes=\d+ elapsedMs=\d+", line):
+                          print(line)
+                      if re.fullmatch(r"AD users=20000 groups=3 bytes=\d+ convertMs=\d+ importMs=\d+", line):
                           print(line)
           if required:
               raise SystemExit(f"Missing directory checks: {sorted(required)}")

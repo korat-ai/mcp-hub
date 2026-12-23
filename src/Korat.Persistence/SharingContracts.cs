@@ -33,10 +33,14 @@ public sealed record SharingOrganization(Guid Id, string Name)
     public SharingDirectoryStatus? Directory { get; init; }
 }
 public sealed record SharingSpace(string SpaceId, string Name, Guid? OrganizationId, Guid? BindingId, bool NeedsReset);
+// Owner-only observation of this accepted invitation. Never authorizes a service or client.
+public sealed record SharingAssignmentCheck(string State, DateTimeOffset CheckedAt);
 public sealed record SharingInvite(Guid Id, string SpaceId, string SpaceName, Guid OrganizationId, string OrganizationName,
     Guid RecipientId, string Status, DateTimeOffset ExpiresAt)
 {
     public string? RecipientName { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public SharingAssignmentCheck? AssignmentCheck { get; init; }
 }
 public sealed record SharingOverview(Guid AccountId, IReadOnlyList<SharingOrganization> Organizations,
     IReadOnlyList<SharingSpace> OwnedSpaces, IReadOnlyList<SharingInvite> Sent, IReadOnlyList<SharingInvite> Received);

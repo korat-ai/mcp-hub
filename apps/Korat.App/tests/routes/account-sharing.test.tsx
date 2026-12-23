@@ -254,6 +254,8 @@ describe('Account → Team sharing', () => {
     signedInAs(colleague);
     const state = overview(colleague);
     const accepted = invite(2);
+    // A recipient view must ignore the owner-only field even if a server returns it.
+    accepted.assignmentCheck = { state: 'reinvite', checkedAt };
     const declined = { ...invite(3), spaceId: secondSpaceId, spaceName: 'QA' };
     const expired = {
       ...invite(4),
@@ -286,7 +288,11 @@ describe('Account → Team sharing', () => {
     expect(within(expiredRow).getByText('Expired', { exact: true })).toBeVisible();
     expect(within(expiredRow).queryByRole('button')).toBeNull();
     await user.click(screen.getByRole('button', { name: spaceAction('Accept invitation', 'Space ID', spaceId) }));
-    expect(await screen.findByText('Active assignment')).toBeVisible();
+    const activeAssignment = await screen.findByText('Active assignment');
+    expect(activeAssignment).toBeVisible();
+    const acceptedRow = activeAssignment.closest('li')!;
+    expect(within(acceptedRow).queryByText(/membership|previous Space assignment|new invitation/i)).toBeNull();
+    expect(acceptedRow.querySelector('time')).toBeNull();
     await user.click(screen.getByRole('button', { name: spaceAction('Decline', 'Space ID', secondSpaceId, 'QA') }));
     await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Decline invitation' }));
     expect(await screen.findByText('Invitation declined.')).toBeVisible();
@@ -582,7 +588,10 @@ describe('Account → Team sharing', () => {
     document.cookie = csrfCookie;
     signedInAs(owner);
     const state = overview(owner);
-    const assignment: SharingInvitationDto = { ...invite(5), status: 'accepted', expiresAt: null, recipientName: 'Hidden profile' };
+    const assignment: SharingInvitationDto = {
+      ...invite(5), status: 'accepted', expiresAt: null, recipientName: 'Hidden profile',
+      assignmentCheck: { state: 'reinvite', checkedAt },
+    };
     state.ownedSpaces.push({ spaceId, name: spaceName, organizationId: organization.id, bindingId, needsReset: true });
     state.sent.push(assignment);
     const commands: unknown[] = [];
@@ -603,7 +612,10 @@ describe('Account → Team sharing', () => {
     expect(screen.queryByRole('textbox', { name: 'Colleague’s account ID' })).toBeNull();
     const disable = spaceAction('Turn off sharing', 'Space ID', spaceId);
     expect(screen.getByRole('button', { name: disable })).toBeDisabled();
-    expect(screen.getByText('Accepted', { exact: true })).toBeVisible();
+    const resetRow = screen.getByText('Accepted', { exact: true }).closest('li')!;
+    expect(resetRow).toBeVisible();
+    expect(within(resetRow).queryByText(/membership|previous Space assignment|new invitation/i)).toBeNull();
+    expect(resetRow.querySelector('time')).toBeNull();
     await user.click(screen.getByRole('button', { name: `Revoke assignment Account ID: ${colleague} Space: ${spaceName} Space ID: ${spaceId}` }));
     await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Revoke assignment' }));
     await waitFor(() => expect(screen.getByRole('button', { name: disable })).toBeEnabled());
@@ -615,7 +627,10 @@ describe('Account → Team sharing', () => {
     document.cookie = csrfCookie;
     signedInAs(owner);
     const state = overview(owner);
-    const pending = { ...invite(9), recipientName: 'Hidden pending profile' };
+    const pending = {
+      ...invite(9), recipientName: 'Hidden pending profile',
+      assignmentCheck: { state: 'reinvite', checkedAt } as const,
+    };
     state.organizations.push(organization);
     state.ownedSpaces.push({ spaceId, name: spaceName, organizationId: organization.id, bindingId });
     state.sent.push(pending);
@@ -632,7 +647,11 @@ describe('Account → Team sharing', () => {
     );
 
     renderRoute();
-    await user.click(await screen.findByRole('button', { name: `Withdraw invitation Account ID: ${colleague} Space: ${spaceName} Space ID: ${spaceId}` }));
+    const withdraw = await screen.findByRole('button', { name: `Withdraw invitation Account ID: ${colleague} Space: ${spaceName} Space ID: ${spaceId}` });
+    const pendingRow = withdraw.closest('li')!;
+    expect(within(pendingRow).queryByText(/membership|previous Space assignment|new invitation/i)).toBeNull();
+    expect(Array.from(pendingRow.querySelectorAll('time'), time => time.dateTime)).toEqual([pending.expiresAt]);
+    await user.click(withdraw);
     expect(screen.queryByText('Hidden pending profile')).toBeNull();
     const dialog = within(screen.getByRole('dialog'));
     expect(dialog.getByText(/if the colleague accepts before withdrawal completes/i)).toBeVisible();
@@ -713,11 +732,14 @@ describe('Account → Team sharing', () => {
   });
 
   it.each([
-    ['en', 'Revoke assignment', 'Profile name', 'Account ID', 'Space', 'Space ID', 'Revoke this colleague’s assignment to Runbooks?'],
-    ['ru', 'Отозвать доступ', 'Имя в профиле', 'ID учётной записи', 'Пространство', 'ID пространства', 'Отозвать доступ коллеги к «Runbooks»?'],
-    ['es', 'Revocar acceso', 'Nombre del perfil', 'ID de la cuenta', 'Espacio', 'ID del espacio', '¿Revocar el acceso de tu colega a «Runbooks»?'],
-  ] as const)('distinguishes namesakes in the list and confirms the selected assignment in %s', async (
-    locale, action, profileLabel, accountLabel, spaceLabel, spaceIdLabel, title,
+    ['en', 'Revoke assignment', 'Profile name', 'Account ID', 'Space', 'Space ID', 'Revoke this colleague’s assignment to Runbooks?',
+      'Accepted', /Space membership confirmed at last check/i, /previous Space assignment is no longer valid/i, /revoke the previous assignment first, then send a new invitation/i],
+    ['ru', 'Отозвать доступ', 'Имя в профиле', 'ID учётной записи', 'Пространство', 'ID пространства', 'Отозвать доступ коллеги к «Runbooks»?',
+      'Принято', /участие в Пространстве подтверждено на момент проверки/i, /прежний доступ к Пространству больше не действует/i, /нажмите «Отозвать доступ», затем пригласите коллегу заново/i],
+    ['es', 'Revocar acceso', 'Nombre del perfil', 'ID de la cuenta', 'Espacio', 'ID del espacio', '¿Revocar el acceso de tu colega a «Runbooks»?',
+      'Aceptada', /participación en el Espacio confirmada en la última comprobación/i, /asignación anterior al Espacio ya no es válida/i, /pulsa «Revocar acceso» y después vuelve a invitar a tu colega/i],
+  ] as const)('distinguishes namesakes and confirms the selected historical assignment in %s', async (
+    locale, action, profileLabel, accountLabel, spaceLabel, spaceIdLabel, title, accepted, matched, reinvite, nextStep,
   ) => {
     act(() => setLanguage(locale));
     const user = userEvent.setup();
@@ -725,11 +747,20 @@ describe('Account → Team sharing', () => {
     signedInAs(owner);
     const state = ownerOverview();
     const otherAccount = 'ee000000-1111-4111-e111-111111111111';
+    const returningAccount = 'ee000000-1111-4111-e111-111111111112';
     const profile = 'Alex Rivera'.repeat(16);
-    const first: SharingInvitationDto = { ...invite(12), status: 'accepted', expiresAt: null, recipientName: profile };
-    const second = { ...first, id: invite(13).id, recipientId: otherAccount };
-    const replacement = { ...second, id: invite(14).id };
-    state.sent.push(first, second);
+    const first: SharingInvitationDto = {
+      ...invite(12), status: 'accepted', expiresAt: null, recipientName: profile,
+      assignmentCheck: { state: 'matched', checkedAt },
+    };
+    const second: SharingInvitationDto = {
+      ...first, id: invite(13).id, recipientId: otherAccount,
+    };
+    const returning: SharingInvitationDto = {
+      ...first, id: invite(14).id, recipientId: returningAccount, recipientName: null,
+      assignmentCheck: { state: 'reinvite', checkedAt: finishedAt },
+    };
+    state.sent.push(first, second, returning);
     const commands: unknown[] = [];
     server.use(
       http.get(path, () => HttpResponse.json(state)),
@@ -742,25 +773,196 @@ describe('Account → Team sharing', () => {
     );
 
     renderRoute();
-    const buttonName = (id: string) =>
-      `${action} ${profileLabel}: ${profile} ${accountLabel}: ${id} ${spaceLabel}: ${spaceName} ${spaceIdLabel}: ${spaceId}`;
-    await screen.findByRole('button', { name: buttonName(colleague) });
-    const trigger = screen.getByRole('button', { name: buttonName(otherAccount) });
-    act(() => trigger.focus());
-    await user.keyboard('{Enter}');
-    const dialog = screen.getByRole('dialog', { name: title });
-    expect(dialog).toHaveAccessibleDescription(expect.stringContaining(`${profileLabel}: ${profile} ${accountLabel}: ${otherAccount}`));
-    await user.keyboard('{Escape}');
-    await waitFor(() => expect(trigger).toHaveFocus());
-    expect(commands).toEqual([]);
+    const buttonName = (id: string, showName = true) =>
+      `${action} ${showName ? `${profileLabel}: ${profile} ` : ''}${accountLabel}: ${id} ${spaceLabel}: ${spaceName} ${spaceIdLabel}: ${spaceId}`;
+    const firstTrigger = await screen.findByRole('button', { name: buttonName(colleague) });
+    const secondTrigger = screen.getByRole('button', { name: buttonName(otherAccount) });
+    const returningTrigger = screen.getByRole('button', { name: buttonName(returningAccount, false) });
+    for (const trigger of [firstTrigger, secondTrigger]) {
+      const row = within(trigger.closest('li')!);
+      expect(row.getByText(accepted, { exact: true })).toBeVisible();
+      expect(row.getByText(profile, { exact: true })).toBeVisible();
+      expect(row.getByText(matched)).toBeVisible();
+      expect(row.queryByText(reinvite)).toBeNull();
+      expect(row.queryByText(nextStep)).toBeNull();
+      expect(trigger.closest('li')!.querySelector('time')).toHaveAttribute('datetime', checkedAt);
+      expect(trigger).toHaveAccessibleDescription(matched);
+    }
+    const returningRow = within(returningTrigger.closest('li')!);
+    expect(returningRow.getByText(accepted, { exact: true })).toBeVisible();
+    expect(returningRow.queryByText(profile, { exact: true })).toBeNull();
+    expect(returningRow.getByText(reinvite)).toBeVisible();
+    expect(returningRow.getByText(nextStep)).toBeVisible();
+    expect(returningRow.queryByText(matched)).toBeNull();
+    expect(returningTrigger.closest('li')!.querySelector('time')).toHaveAttribute('datetime', finishedAt);
+    expect(returningTrigger).toHaveAccessibleDescription(nextStep);
+    expect(returningRow.getAllByRole('button')).toEqual([returningTrigger]);
 
-    await user.keyboard('{Enter}');
-    // A replacement for the same account exists on the server before the owner confirms.
-    state.sent = [first, replacement];
-    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: action }));
-    await waitFor(() => expect(commands).toEqual([
-      { accountId: owner, operationId: expect.stringMatching(uuid) }, second.id,
-    ]));
+    const expected: unknown[] = [];
+    for (const [invitation, hasName, replacementId] of [[second, true, invite(16).id], [returning, false, invite(17).id]] as const) {
+      const trigger = await waitFor(() => {
+        const button = screen.getByRole('button', { name: buttonName(invitation.recipientId, hasName) });
+        expect(button).toBeEnabled();
+        return button;
+      });
+      act(() => trigger.focus());
+      await user.keyboard('{Enter}');
+      const dialog = screen.getByRole('dialog', { name: title });
+      expect(dialog).toHaveAccessibleDescription(expect.stringContaining(`${accountLabel}: ${invitation.recipientId}`));
+      expect(dialog).toHaveAccessibleDescription(expect.stringContaining(`${spaceIdLabel}: ${spaceId}`));
+      if (hasName) expect(dialog).toHaveAccessibleDescription(expect.stringContaining(`${profileLabel}: ${profile}`));
+      else expect(dialog).not.toHaveAccessibleDescription(expect.stringContaining(profile));
+      expect(dialog).not.toHaveAccessibleDescription(expect.stringContaining(colleague));
+      expect(dialog).not.toHaveAccessibleDescription(expect.stringContaining(hasName ? returningAccount : otherAccount));
+      await user.keyboard('{Escape}');
+      await waitFor(() => expect(trigger).toHaveFocus());
+      expect(commands).toEqual(expected);
+
+      await user.keyboard('{Enter}');
+      // A replacement for the same account exists on the server before the owner confirms.
+      state.sent = state.sent.map(item => item.id === invitation.id ? { ...item, id: replacementId } : item);
+      const confirm = within(screen.getByRole('dialog')).getByRole('button', { name: action });
+      act(() => confirm.focus());
+      await user.keyboard('{Enter}');
+      expected.push({ accountId: owner, operationId: expect.stringMatching(uuid) }, invitation.id);
+      await waitFor(() => expect(commands).toEqual(expected));
+      await waitFor(() => expect(screen.getByRole('button', { name: buttonName(invitation.recipientId, hasName) })).toBeEnabled());
+    }
+  });
+
+  it('replaces the owner’s membership check on read-only refresh and treats missing or malformed confirmation conservatively', async () => {
+    const user = userEvent.setup();
+    signedInAs(owner);
+    const state = ownerOverview();
+    state.organizations[0].directory = directoryStatus();
+    const profile = 'Previously reported profile';
+    const assignment: SharingInvitationDto = { ...invite(15), status: 'accepted', expiresAt: null, recipientName: profile };
+    state.sent = [assignment];
+    let reads = 0;
+    const unexpected: string[] = [];
+    server.use(
+      http.get(path, ({ request }) => {
+        expect(request.cache).toBe('no-store');
+        reads++;
+        return HttpResponse.json(state);
+      }),
+      http.all(/\/api\/organization-sharing(?:\/|$)/, ({ request }) => {
+        unexpected.push(`${request.method} ${new URL(request.url).pathname}`);
+        return new HttpResponse(null, { status: 400 });
+      }),
+    );
+
+    const accepted = 'Accepted';
+    const matched = /Space membership confirmed at last check/i;
+    const unconfirmed = /Space membership could not be confirmed/i;
+    const reinvite = /previous Space assignment is no longer valid/i;
+    const missing = /Space membership has not been confirmed/i;
+    const reload = /refresh this page before deciding what to do/i;
+    const nextStep = /revoke the previous assignment first, then send a new invitation/i;
+    const revokeName = (showName: boolean) =>
+      `Revoke assignment ${showName ? `Profile name: ${profile} ` : ''}Account ID: ${colleague} Space: ${spaceName} Space ID: ${spaceId}`;
+
+    const { client } = renderRoute();
+    async function expectDialogProfile(action: HTMLElement, showName: boolean) {
+      await user.click(action);
+      const dialog = screen.getByRole('dialog');
+      expect(dialog).toHaveAccessibleDescription(expect.stringContaining(`Account ID: ${colleague}`));
+      expect(dialog).toHaveAccessibleDescription(expect.stringContaining(`Space ID: ${spaceId}`));
+      if (showName) {
+        expect(within(dialog).getByText(profile, { exact: true })).toBeVisible();
+        expect(dialog).toHaveAccessibleDescription(expect.stringContaining(`Profile name: ${profile}`));
+      } else {
+        expect(dialog).not.toHaveTextContent(profile);
+        expect(dialog).not.toHaveAccessibleDescription(expect.stringContaining(profile));
+      }
+      await user.keyboard('{Escape}');
+      await waitFor(() => expect(action).toHaveFocus());
+    }
+    async function expectCheck(message: RegExp, timestamp?: string, instruction?: RegExp, showName = false) {
+      const action = await screen.findByRole('button', { name: revokeName(showName) });
+      const row = action.closest('li')!;
+      const scoped = within(row);
+      expect(scoped.getByText(accepted, { exact: true })).toBeVisible();
+      expect(scoped.getByText(message)).toBeVisible();
+      expect(action).toHaveAccessibleDescription(message);
+      if (showName) expect(scoped.getByText(profile, { exact: true })).toBeVisible();
+      else expect(row).not.toHaveTextContent(profile);
+      for (const other of [matched, unconfirmed, reinvite, missing].filter(text => text !== message)) {
+        expect(scoped.queryByText(other)).toBeNull();
+      }
+      for (const other of [reload, nextStep]) {
+        if (other === instruction) expect(scoped.getByText(other)).toBeVisible();
+        else expect(scoped.queryByText(other)).toBeNull();
+      }
+      expect(Array.from(row.querySelectorAll('time'), time => time.dateTime)).toEqual(timestamp ? [timestamp] : []);
+      if (timestamp) expect(row.querySelector('time')).toHaveTextContent(
+        new Date(timestamp).toLocaleString('en', { timeZone: 'UTC' }) + ' UTC',
+      );
+      expect(scoped.getAllByRole('button')).toEqual([action]);
+      expect(scoped.queryByText('Active assignment')).toBeNull();
+      return action;
+    }
+
+    async function refresh(check: SharingInvitationDto['assignmentCheck']) {
+      assignment.assignmentCheck = check;
+      const expectedReads = reads + 1;
+      await user.click(screen.getByRole('button', { name: 'Refresh status' }));
+      await waitFor(() => expect(reads).toBe(expectedReads));
+    }
+
+    // An old response can confirm only the historical invitation acceptance.
+    await expectDialogProfile(await expectCheck(missing, undefined, reload, true), true);
+    await refresh(null);
+    await expectDialogProfile(await expectCheck(missing, undefined, reload, true), true);
+    const serializedTime = '2026-12-16T12:00:00.1234567+00:00';
+    await refresh({ state: 'matched', checkedAt: serializedTime });
+    const matchedAction = await expectCheck(matched, serializedTime, undefined, true);
+
+    // If the overview changes while confirmation is open, it must also discard the old profile.
+    await user.click(matchedAction);
+    expect(screen.getByRole('dialog')).toHaveTextContent(profile);
+    assignment.assignmentCheck = { state: 'unconfirmed', checkedAt: finishedAt };
+    await act(() => client.invalidateQueries({ queryKey: ['organization-sharing'] }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(screen.queryByText(profile, { exact: true })).toBeNull();
+    await expectDialogProfile(await expectCheck(unconfirmed, finishedAt, reload), false);
+    act(() => setLanguage('ru'));
+    expect(screen.getByText(/не удалось подтвердить участие в Пространстве/i)).toBeVisible();
+    expect(screen.getByText(/обновите эту страницу, прежде чем принимать решение/i)).toBeVisible();
+    act(() => setLanguage('es'));
+    expect(screen.getByText(/no se pudo confirmar la participación en el Espacio/i)).toBeVisible();
+    expect(screen.getByText(/actualiza esta página antes de decidir qué hacer/i)).toBeVisible();
+    act(() => setLanguage('en'));
+
+    await refresh({ state: 'reinvite', checkedAt });
+    await expectDialogProfile(await expectCheck(reinvite, checkedAt, nextStep), false);
+    await refresh(undefined);
+    await expectCheck(missing, undefined, reload, true);
+    // Unknown states and malformed dates cannot become positive membership evidence.
+    await refresh({ state: 'internalUnknownProjectionReason', checkedAt } as unknown as SharingInvitationDto['assignmentCheck']);
+    await expectCheck(missing, undefined, reload);
+    expect(screen.queryByText(/internalUnknownProjectionReason/)).toBeNull();
+    await refresh({ state: 'matched', checkedAt: 'unexpected internal date value' });
+    await expectDialogProfile(await expectCheck(missing, undefined, reload), false);
+    expect(screen.queryByText(/unexpected internal date value/)).toBeNull();
+    // Date.parse rolls invalid calendar days into the next month.
+    await refresh({ state: 'reinvite', checkedAt: '2026-02-31T12:00:00Z' });
+    await expectCheck(missing, undefined, reload);
+
+    assignment.organizationId = 'ab000000-1111-4111-a111-111111111112';
+    for (const check of [{ state: 'matched', checkedAt } as const, undefined]) {
+      await refresh(check);
+      const unscopedButton = await screen.findByRole('button', { name: revokeName(false) });
+      const unscopedRow = unscopedButton.closest('li')!;
+      expect(within(unscopedRow).getByText(accepted, { exact: true })).toBeVisible();
+      expect(within(unscopedRow).queryByText(/membership|previous Space assignment/i)).toBeNull();
+      expect(unscopedRow).not.toHaveTextContent(profile);
+      expect(unscopedRow.querySelector('time')).toBeNull();
+      expect(unscopedButton).not.toHaveAccessibleDescription();
+      await expectDialogProfile(unscopedButton, false);
+    }
+    expect(unexpected).toEqual([]);
+    expect(reads).toBe(11);
   });
 
   it('dismisses the selected assignment when the signed-in account changes', async () => {
