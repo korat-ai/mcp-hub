@@ -192,8 +192,12 @@ describe('Catalog in English, Russian and Spanish', () => {
     const results = within(await screen.findByRole('region', { name: shared }));
     await user.click(results.getByRole('button', { name: `${serviceName}, ${sharedSpace}, ${listingOnly}` }));
     const inspector = within(await screen.findByRole('region', { name: details }));
-    expect(await inspector.findByText(registrationChanged)).toHaveAttribute('role', 'status');
-    expect(inspector.getByText(registeredAppGuidance)).toBeVisible();
+    const notice = await inspector.findByText(registrationChanged);
+    expect(notice).toBeVisible();
+    expect(notice).toHaveAttribute('role', 'status');
+    const guidance = inspector.getByText(registeredAppGuidance);
+    expect(guidance).toBeVisible();
+    expect(guidance.closest('[role="status"]')).toBeNull();
   });
 
   it.each(cases)('$locale keeps identical URLs, setup payloads and ownership boundaries', async ({
