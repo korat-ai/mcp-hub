@@ -22,6 +22,7 @@
  *  - An 'unknown' result leaves the current selection untouched and shows a manual-pick hint.
  *  - Re-blurring the same URL does not call detectAuth a second time.
  */
+import { useState } from 'react';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -61,9 +62,13 @@ function makeQC() {
 
 function renderForm(onCreated: (serverId: string) => void = vi.fn()) {
   const qc = makeQC();
+  function ControlledForm() {
+    const [displayName, setDisplayName] = useState('');
+    return <McpServerCreateForm displayName={displayName} onDisplayNameChange={setDisplayName} onCreated={onCreated} />;
+  }
   render(
     <QueryClientProvider client={qc}>
-      <McpServerCreateForm onCreated={onCreated} />
+      <ControlledForm />
     </QueryClientProvider>,
   );
   return { onCreated };

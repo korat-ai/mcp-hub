@@ -5,6 +5,7 @@ import { registryMessages } from '@/i18n/registry';
 import { statusMessages } from '@/i18n/status';
 import { useContext, useMemo } from 'react';
 import { PersonalWorkspacePending } from '@/hooks/personalWorkspace';
+import { ServerCreateWorkspace } from '@/hooks/serverCreateWorkspace';
 import { ChevronRight, Cloud, Info, Server, Plus, Terminal } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/domain/EmptyState';
@@ -56,13 +57,35 @@ function ServerAddActions({ locale }: { locale: ReturnType<typeof useLocale> }) 
 }
 
 export function ServersPage() {
+  const space = useSpace();
+  const atDetail = useAtChildRoute('/servers/$serverId');
+  const atNew = useAtChildRoute('/servers/new');
+  const unavailable = space.isPaused || space.isError || space.isPending;
+
+  if (atDetail) return <Outlet />;
+
+  // Keep the new-server route's draft mounted across failed/paused reads. Its
+  // portalled dialog decides whether it can expose the form; the list's Retry
+  // button must remain available while the workspace is unavailable.
+  return (
+    <div className="registry-page">
+      <ServersList space={space} />
+      <ServerCreateWorkspace.Provider value={{
+        available: !unavailable,
+        spaceId: space.data ? getIdValue(space.data.id) : undefined,
+        viewerId: space.data?.viewerId,
+      }}>
+        {(atNew || !unavailable) && <Outlet />}
+      </ServerCreateWorkspace.Provider>
+    </div>
+  );
+}
+
+function ServersList({ space }: { space: ReturnType<typeof useSpace> }) {
   const locale = useLocale();
   const t = serversMessages[locale];
   const copy = registryMessages[locale];
   const statuses = statusMessages[locale];
-  const atDetail = useAtChildRoute('/servers/$serverId');
-
-  const space = useSpace();
   const hideRequests = useContext(PersonalWorkspacePending);
   const disable = useDisableServer();
   const enable = useEnableServer();
@@ -76,19 +99,17 @@ export function ServersPage() {
   const nowMs = useNow(8_000);
   const skewMs = useMemo(() => computeSkew(space.data?.serverTime), [space.data?.serverTime]);
 
-  if (atDetail) return <Outlet />;
-
   const title = <h1 className="registry-title">{copy.servers}</h1>;
   const heading = <header className="registry-header">{title}<ServerAddActions locale={locale} /></header>;
 
   if (space.isPaused || space.isError || space.isPending) {
     return (
-      <div className="registry-page">
+      <>
         {title}
         {space.isPaused ? <ErrorState message={t.offlineNotice} onRetry={() => void space.refetch()} />
           : space.isPending ? <TableSkeleton headers={[copy.serverColumn, t.status]} />
           : <ErrorState message={t.loadListFailed} onRetry={() => space.refetch()} />}
-      </div>
+      </>
     );
   }
 
@@ -97,7 +118,7 @@ export function ServersPage() {
 
   if (space.data.mcpServers.length === 0) {
     return (
-      <div className="registry-page">
+      <>
         {heading}
         <EmptyState
           icon={Server}
@@ -105,8 +126,7 @@ export function ServersPage() {
           hint={formatMessage(t.emptyHint, { command: 'korat mcp add <name> --command "..."' })}
         />
         {connectCard}
-        <Outlet />
-      </div>
+      </>
     );
   }
 
@@ -132,7 +152,7 @@ export function ServersPage() {
   const countMessage = plural === 'one' || plural === 'few' || plural === 'many' ? countForms[plural] : countForms.other;
 
   return (
-    <div className="registry-page">
+    <>
       {heading}
       <div className="registry-filter-bar">
         <div className="registry-filters">
@@ -246,7 +266,6 @@ export function ServersPage() {
         </>
       )}
       {connectCard}
-      <Outlet />
-    </div>
+    </>
   );
 }

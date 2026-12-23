@@ -90,8 +90,7 @@ interface FormState {
   secret: string;
 }
 
-const DEFAULT_FORM: FormState = {
-  displayName: '',
+const DEFAULT_FORM: Omit<FormState, 'displayName'> = {
   remoteUrl: '',
   authMode: 'none',
   authHeaderName: '',
@@ -127,12 +126,16 @@ function looksLikeAbsoluteHttpsUrl(value: string): boolean {
 }
 
 interface Props {
+  displayName: string;
+  onDisplayNameChange: (value: string) => void;
+  suspended?: boolean;
   onCreated: (serverId: string) => void;
 }
 
-export function McpServerCreateForm({ onCreated }: Props) {
+export function McpServerCreateForm({ displayName, onDisplayNameChange, suspended, onCreated }: Props) {
   const t = useMessages(serversMessages);
-  const [form, setForm] = useState<FormState>(DEFAULT_FORM);
+  const [fields, setForm] = useState(DEFAULT_FORM);
+  const form: FormState = { displayName, ...fields };
   const [submitError, setSubmitError] = useState<ServerMessageKey | null>(null);
   const create = useCreateHttpMcpServer();
 
@@ -156,6 +159,7 @@ export function McpServerCreateForm({ onCreated }: Props) {
   }
 
   async function handleRemoteUrlBlur() {
+    if (suspended) return;
     const url = form.remoteUrl.trim();
     if (!url || !looksLikeAbsoluteHttpsUrl(url) || url === lastDetectedUrl) return;
 
@@ -182,6 +186,7 @@ export function McpServerCreateForm({ onCreated }: Props) {
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (suspended) return;
     setSubmitError(null);
     const err = validate(form);
     if (err) {
@@ -202,6 +207,7 @@ export function McpServerCreateForm({ onCreated }: Props) {
     create.mutate(body, {
       onSuccess: (created) => {
         setForm(DEFAULT_FORM); // write-only secret: drop it from state immediately
+        onDisplayNameChange('');
         if (created.connect?.authorizeUrl) {
           window.location.href = created.connect.authorizeUrl;
           return;
@@ -211,6 +217,10 @@ export function McpServerCreateForm({ onCreated }: Props) {
       onError: (err2) => setSubmitError(mapCreateHttpMcpServerError(err2)),
     });
   }
+
+  // During a healthy revalidation we can retain field state in memory, but no
+  // input is rendered until the same owner and workspace are confirmed again.
+  if (suspended) return null;
 
   return (
     <Card className="p-3 sm:p-5">
@@ -228,7 +238,7 @@ export function McpServerCreateForm({ onCreated }: Props) {
             id="mcp-http-name"
             type="text"
             value={form.displayName}
-            onChange={(e) => setForm((f) => ({ ...f, displayName: e.target.value }))}
+            onChange={(e) => onDisplayNameChange(e.target.value)}
             placeholder="my-remote-server"
             maxLength={64}
             autoComplete="off"
