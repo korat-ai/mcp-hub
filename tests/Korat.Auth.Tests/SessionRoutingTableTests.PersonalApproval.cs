@@ -155,6 +155,9 @@ public partial class SessionRoutingTableTests
             return Task.CompletedTask;
         }
 
+        public Task<MemberToolWorkerStamp?> ReadMemberToolStampAsync(string sessionId, string connectionId,
+            Guid activationId, string grantId, CancellationToken cancellationToken) => throw new NotSupportedException();
+
         public Task CloseConsumerSessionAsync(SessionId consumerSessionId) => Task.CompletedTask;
 
         public Task EvictAsync() => throw new NotSupportedException();

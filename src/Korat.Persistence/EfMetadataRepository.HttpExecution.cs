@@ -105,18 +105,23 @@ public sealed partial class EfMetadataRepository : IMemberHttpExecutionStore
 
         // An uncovered session can still receive the ordinary rejection for
         // a late frame. Verify its original address even after withdrawal.
-        var known = member
-            ? await (from route in routes
-                     join b in db.Set<MemberBackendIntent>() on route.Session.Id equals b.SessionId
-                     join h in db.Set<MemberHandleIntent>() on b.Handle equals h.Handle
-                     where b.Transport == McpServerTransports.HttpCloud && b.PublisherNodeId == "" &&
-                         route.Session.ClientNodeId == WellKnownNodeIds.AggregatorSentinelNodeId &&
-                         route.Session.AgentConnectionId == ConnectionId.AggregatorPrefix + h.Handle &&
-                         h.GrantId == route.Grant.Id && h.ConsumerId == route.Session.ConsumerId &&
-                         h.ActivationId == route.Grant.MemberActivationId
-                     select h.Handle).AnyAsync(ct)
-            : await routes.AnyAsync(x => x.Grant.MemberActivationId == null &&
-                !db.Set<MemberBackendIntent>().Any(b => b.SessionId == x.Session.Id), ct);
+        if (member)
+        {
+            var source = await (from route in routes
+                                join b in db.Set<MemberBackendIntent>() on route.Session.Id equals b.SessionId
+                                join h in db.Set<MemberHandleIntent>() on b.Handle equals h.Handle
+                                where b.Transport == McpServerTransports.HttpCloud && b.PublisherNodeId == "" &&
+                                    route.Session.ClientNodeId == WellKnownNodeIds.AggregatorSentinelNodeId &&
+                                    route.Session.AgentConnectionId == ConnectionId.AggregatorPrefix + h.Handle &&
+                                    h.GrantId == route.Grant.Id && h.ConsumerId == route.Session.ConsumerId &&
+                                    h.ActivationId == route.Grant.MemberActivationId
+                                select new UntrackedHttpChangeSource(route.Session.Id, route.Session.AgentConnectionId,
+                                    route.Session.McpServerId, h.ActivationId, h.ActivationVersion, h.GrantId))
+                .SingleOrDefaultAsync(ct);
+            return source is null ? null : new HttpExecutionReservation(null) { LegacyChanges = source };
+        }
+        var known = await routes.AnyAsync(x => x.Grant.MemberActivationId == null &&
+            !db.Set<MemberBackendIntent>().Any(b => b.SessionId == x.Session.Id), ct);
         return known ? new HttpExecutionReservation(null) : null;
     }
 

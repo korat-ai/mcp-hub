@@ -25,7 +25,11 @@ public sealed class HttpMcpClient(HttpClient httpClient, string remoteUrl,
     private int _getStarted;
     private readonly Func<CancellationToken, Task<Func<bool>?>>? _checkDispatch;
     private readonly Func<HttpMcpMessage, HttpMethod, CancellationToken, Task>? _notify =
-        onNotification is null ? null : (message, _, ct) => onNotification(message, ct);
+        onNotification is null ? null : (message, _, ct) =>
+        {
+            ct.ThrowIfCancellationRequested();
+            return onNotification(message, ct);
+        };
     public bool SupportsNotifications { get; private set; }
     internal bool SupportsToolChanges { get; private set; }
 
@@ -248,16 +252,7 @@ public sealed class HttpMcpClient(HttpClient httpClient, string remoteUrl,
                         && (parsed.Root.ContainsKey("result") || parsed.HasError)
                         && JsonNode.DeepEquals(parsed.Id, requestId))
                         return parsed;
-                    var notification = SupportedNotification(parsed);
-                    if (notification is not null && _notify is not null)
-                    {
-                        ct.ThrowIfCancellationRequested();
-                        // JsonNode's serializer can expand non-ASCII characters into escapes.
-                        // The forwarded message must obey the cap as well as its SSE wire form.
-                        if (notification.ToUtf8Bytes().LongLength + 1 > maxMessageBytes)
-                            throw new HttpMcpUpstreamException("Upstream notification exceeded the per-message size limit.");
-                        await _notify(notification, source, ct);
-                    }
+                    await ObserveNotificationAsync(parsed, source, maxMessageBytes, ct);
                     continue;
                 }
                 if (line == "data") data.Add(string.Empty);
@@ -270,6 +265,18 @@ public sealed class HttpMcpClient(HttpClient httpClient, string remoteUrl,
             }
             return null;
         }
+    }
+
+    internal Task ObserveNotificationAsync(HttpMcpMessage parsed, HttpMethod source, long maxMessageBytes, CancellationToken ct)
+    {
+        if (_notify is null || SupportedNotification(parsed) is not { } notification)
+            return Task.CompletedTask;
+        // JsonNode may expand non-ASCII characters. Bound the normalized form as well.
+        if (notification.ToUtf8Bytes().LongLength + 1 > maxMessageBytes)
+            throw new HttpMcpUpstreamException("Upstream notification exceeded the per-message size limit.");
+        // The worker must see an accepted change even when this POST has just
+        // timed out. It invalidates first and checks cancellation before delivery.
+        return _notify(notification, source, ct);
     }
 
     private static HttpMcpMessage? SupportedNotification(HttpMcpMessage message)

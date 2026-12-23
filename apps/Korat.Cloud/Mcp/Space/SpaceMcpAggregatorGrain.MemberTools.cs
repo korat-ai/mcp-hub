@@ -1,4 +1,5 @@
 using Korat.Domain;
+using Korat.GrainInterfaces;
 using Korat.Mcp;
 
 namespace Korat.Cloud.Mcp.Space;
@@ -11,6 +12,7 @@ public sealed partial class SpaceMcpAggregatorGrain
     private MemberToolRead? _memberToolRead;
     private MemberToolRead? _memberToolScope;
     private MemberToolDefinitions? _memberTools;
+    private MemberToolWitness? _memberToolWitness;
     private bool _memberToolsDirty;
 
     private void ClearMemberTools()
@@ -18,6 +20,7 @@ public sealed partial class SpaceMcpAggregatorGrain
         _memberToolRead = null;
         _memberToolScope = null;
         _memberTools = null;
+        _memberToolWitness = null;
         _memberToolsDirty = false;
     }
 
@@ -25,6 +28,7 @@ public sealed partial class SpaceMcpAggregatorGrain
     private MemberToolRead? BeginMemberToolRead()
     {
         if (Member is not { } pin) return null;
+        _memberToolWitness = null;
         return _memberToolRead = new(pin, _consumerIdentity);
     }
 
@@ -32,6 +36,7 @@ public sealed partial class SpaceMcpAggregatorGrain
     {
         // The read now in progress can no longer publish, even after its last page arrives.
         _memberToolRead = null;
+        _memberToolWitness = null;
         // A second notification before a complete read leaves a gap in the history.
         if (_memberToolsDirty) _memberTools = null;
         _memberToolsDirty = true;
@@ -40,7 +45,7 @@ public sealed partial class SpaceMcpAggregatorGrain
     // Called after rechecking the backend and the grant. No await between the two publications.
     // Reopening an idle source may preserve unchanged operations for requests waiting on it.
     private bool PublishTools(MemberToolRead? read, SpaceBackendSession backend, string displayName,
-        (IReadOnlyList<ToolInfo> Tools, MemberToolDefinitions? Definitions) listing)
+        MemberToolListing listing)
     {
         if (read is null)
         {
@@ -58,7 +63,29 @@ public sealed partial class SpaceMcpAggregatorGrain
         _memberToolRead = null;
         _memberTools = next;
         _memberToolsDirty = false;
+        _memberToolWitness = listing.Witness;
         return true;
+    }
+
+    // Owner reads only inspect the exact published catalog and observer. Never
+    // resolve a target, open a backend, wait on a pending read or fetch pages here.
+    public Task<MemberToolWorkerStamp?> ReadMemberToolWitnessAsync(MemberToolWitnessKey key,
+        CancellationToken cancellationToken)
+    {
+        if (key is null || cancellationToken.IsCancellationRequested || !_initialized || _tornDown || _memberInvalidated ||
+            _memberToolsDirty || _memberToolRead is not null || _memberToolScope is not { } published ||
+            _memberToolWitness is not { } witness || Member != key.Pin || published.Pin != key.Pin ||
+            _consumerIdentity.Value != key.ConsumerId || published.Consumer.Value != key.ConsumerId ||
+            _syntheticConn.Value != key.ConnectionId || _delivery is not { IsActive: true } ||
+            _memberRegistration?.TransferTarget is not { } receiver || receiver.Handle != key.Handle ||
+            receiver.ReceiverId != key.ReceiverId || key.ReceiverId == Guid.Empty ||
+            string.IsNullOrWhiteSpace(key.SessionId) ||
+            !_backendsBySessionId.TryGetValue(key.SessionId, out var backend) || !backend.IsAlive ||
+            backend.ServerId != key.Pin.ServerId || !ReferenceEquals(FindLiveBackend(key.Pin.ServerId), backend) ||
+            _dirtyCatalogs.Contains(key.SessionId) || !_catalog.HasGrantedServer(backend.ServerId))
+            return Task.FromResult<MemberToolWorkerStamp?>(null);
+
+        return Task.FromResult(backend.ToolWatch?.ReadWitness(witness, key));
     }
 
     // Pending calls carry only an opaque version, never a copy of the catalog.

@@ -440,6 +440,8 @@ esac""")
         self.assertIn("SpaceMcp.ToolMetadataTests", SUITES[AUTH_PROJECT])
         self.assertIn("SpaceMcp.MemberToolDefinitionTests", SUITES[AUTH_PROJECT])
         self.assertIn("SpaceMcp.MemberToolSnapshotTests", SUITES[AUTH_PROJECT])
+        self.assertIn("SpaceMcp.MemberToolWitnessTests", SUITES[AUTH_PROJECT])
+        self.assertIn("MemberToolWorkerTests", SUITES[AUTH_PROJECT])
         self.assertIn("SpaceMcp.MemberCatalogTests", SUITES[AUTH_PROJECT])
         self.assertIn("ToolMetadataTests", SUITES["Korat.Cli.Tests"])
 
@@ -453,6 +455,15 @@ esac""")
             "apps/Korat.Cloud/Mcp/Http/HttpMcpClient.cs",
             "apps/Korat.Cloud/Gateways/HttpMcpProxyGrain.cs",
             "apps/Korat.Cloud/Mcp/Space/MemberToolWatch.cs",
+            "apps/Korat.Cloud/Mcp/Space/MemberToolWitness.cs",
+            "apps/Korat.Cloud/Mcp/Space/ISpaceMcpAggregatorGrain.cs",
+            "apps/Korat.Cloud/Gateways/HttpMcpProxyGrain.ToolWorkers.cs",
+            "src/Korat.GrainInterfaces/IGrains.cs",
+            "src/Korat.Domain/IMemberHttpExecutionStore.cs",
+            "src/Korat.Persistence/EfMetadataRepository.HttpExecution.cs",
+            "tests/Korat.Auth.Tests/MemberToolWorkerTests.cs",
+            "tests/Korat.Auth.Tests/SpaceMcp/MemberToolWitnessTests.cs",
+            "tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ToolWitness.cs",
             "apps/Korat.Cloud/Web/Spaces/OrganizationPublications.ToolObservations.cs",
             "apps/Korat.Cloud/Web/Spaces/OrganizationPublications.EmployeeGrants.cs",
             "apps/Korat.Cloud/Web/Spaces/OrganizationPublications.LiveBinding.cs",
@@ -585,7 +596,9 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
         web = f"{AUTH_PROJECT}.OrganizationPublicationWebTests"
         snapshot = f"{AUTH_PROJECT}.SpaceMcp.MemberToolSnapshotTests"
         storage = f"{PERSISTENCE_PROJECT}.MemberActivationStorageTests"
-        required = {web, snapshot, storage}
+        worker = f"{AUTH_PROJECT}.MemberToolWorkerTests"
+        witness = f"{AUTH_PROJECT}.SpaceMcp.MemberToolWitnessTests"
+        required = {web, snapshot, storage, worker, witness}
         critical = [
             (web, "PilotWebAnOpenConfirmationSurvivesHostReplacementWithoutReissuingPeerAccess"),
             (web, "PilotWebOwnerSeesOneCompletionAfterMissedStopAndInterruptedConfirmation"),
@@ -596,6 +609,18 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
             (web, "EmployeeGrantReviewDiscardsTheCardWhenWithdrawalCommitsDuringTheRead"),
             (web, "EmployeeGrantReviewRejectsPartialPagesWhenTheRegistrationReadFails"),
             (web, "EmployeeGrantReviewShowsOnlyTheVerifiedLocalExecutionRevision"),
+            (web, "ToolWitnessContractsPreserveEachIdentityThroughOrleansSerialization"),
+            (web, "ToolWitnessColdActivationsOnSeparateSilosCannotRestoreProofOrOpenAConnection"),
+            (web, "ToolWitnessRequiresAFreshPairAfterStreamStartupAndBeforeSiblingDelivery"),
+            (worker, "Get_invalidates_siblings_before_delivery"),
+            (worker, "Post_invalidates_siblings_before_delivery"),
+            (worker, "Cancelled_post_still_reports_a_recognized_change_before_delivery"),
+            (worker, "Close_is_immediate_and_a_late_record_cannot_certify_a_retry"),
+            (worker, "Post_only_and_unrecorded_get_invalidate_exact_grant_without_proving_their_own_stream"),
+            (witness, "CompleteReadConfirmsOnlyTheExactLiveObservation"),
+            (witness, "RetryCannotReuseStampsFromTheRetiredRead"),
+            (witness, "InvalidatedOrOverlappingReadsCannotRestoreTheirEvidence"),
+            (witness, "OptionalReadHasItsOwnDeadline"),
             (web, "ToolObservationOnlyLatestAttemptCanPublishAcrossHosts"),
             (web, "ToolObservationCompletionTracksOnlyAcceptedCompleteLists"),
             (web, "ToolObservationCompletionWaitsForStreamRetryAcceptance"),
