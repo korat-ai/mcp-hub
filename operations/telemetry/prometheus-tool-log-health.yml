@@ -1,0 +1,18 @@
+# Optional separate scrape job for collector-tool-log-health.yaml.
+# Label each Collector target by deployment and instance.
+scrape_configs:
+  - job_name: korat-log-delivery
+    scrape_interval: 15s
+    scrape_timeout: 10s
+    honor_labels: false
+    static_configs:
+      - targets: ['127.0.0.1:8888']
+        labels:
+          korat_deployment: primary
+    metric_relabel_configs:
+      # Queue gauges use queue units; counters measure log records.
+      - source_labels: [__name__, exporter, receiver, data_type]
+        regex: 'otelcol_exporter_queue_(size|capacity);otlp_http/tool_logs;;logs|otelcol_exporter_(sent|send_failed|enqueue_failed)_log_records;otlp_http/tool_logs;;|otelcol_receiver_(accepted|refused)_log_records;;otlp;'
+        action: keep
+      - regex: '__name__|job|instance|korat_deployment|exporter|receiver|data_type|transport'
+        action: labelkeep

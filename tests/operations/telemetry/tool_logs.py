@@ -15,12 +15,22 @@ class Handler(BaseHTTPRequestHandler):
             self.server.invalid = True
             self.send_error(400)
             return
-        self.server.batches[self.path].append(self.rfile.read(length))
-        self.send_response(200)
+        body = self.rfile.read(length)
+        failure = self.server.failure if self.path == "/v1/logs" else None
+        if failure == 503:
+            self.server.rejected[503].append(body)
+            status, response = 503, b'{"code":14,"message":"temporarily unavailable"}'
+        elif failure == 400:
+            self.server.rejected[400].append(body)
+            status, response = 400, b'{"code":3,"message":"invalid record"}'
+        else:
+            self.server.batches[self.path].append(body)
+            status, response = 200, b"{}"
+        self.send_response(status)
         self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", "2")
+        self.send_header("Content-Length", str(len(response)))
         self.end_headers()
-        self.wfile.write(b"{}")
+        self.wfile.write(response)
 
     def log_message(self, *args):
         pass
@@ -31,6 +41,8 @@ def receiver():
     with HTTPServer(("127.0.0.1", 0), Handler) as server:
         server.address = f"127.0.0.1:{server.server_port}"
         server.batches = {"/source": [], "/v1/logs": []}
+        server.failure = None
+        server.rejected = {503: [], 400: []}
         server.invalid = False
         worker = threading.Thread(target=server.serve_forever, daemon=True)
         worker.start()
@@ -79,26 +91,54 @@ def records(batches):
                 yield from group["logRecords"]
 
 
+def field(key, value):
+    return {"key": key, "value": {"stringValue": value}}
+
+
+def log_resource(record, service="korat-cloud", scope="Korat.Cloud.SpaceMcp", extra_fields=()):
+    return {
+        "resource": {"attributes": [field("service.name", service), *extra_fields]},
+        "scopeLogs": [{
+            "scope": {"name": scope, "attributes": list(extra_fields)},
+            "logRecords": [record],
+        }],
+    }
+
+
 def filter_examples():
     """One matching and four unrelated records, each carrying unlisted fields."""
-    def field(key, value):
-        return {"key": key, "value": {"stringValue": value}}
 
     def example(service="korat-cloud", scope="Korat.Cloud.SpaceMcp",
                 name="korat.space_mcp.tool.call", body="korat.space_mcp.tool.call"):
         extra = field("private.extra", "PRIVATE_INPUT")
-        return {
-            "resource": {"attributes": [field("service.name", service), extra]},
-            "scopeLogs": [{
-                "scope": {"name": scope, "attributes": [extra]},
-                "logRecords": [{"eventName": name, "body": {"stringValue": body},
-                                "attributes": [field("korat.outcome", "failed"), extra]}],
-            }],
-        }
+        return log_resource({"eventName": name, "body": {"stringValue": body},
+                             "attributes": [field("korat.outcome", "failed"), extra]},
+                            service, scope, extra_fields=(extra,))
 
     return json.dumps({"resourceLogs": [
         example(), example(service="other"), example(scope="other"), example(name="other"), example(body="other"),
     ]}).encode()
+
+
+def pressure_id(role, sequence):
+    if role not in ("a", "b") or not 1 <= sequence <= 1000:
+        raise ValueError("Expected role a or b and sequence 1..1000")
+    # The .NET reporter uses a leading zero for trace IDs.
+    return f"f000000{role}{sequence:024x}"
+
+
+def pressure_payload(role, sequence):
+    record = {
+        "eventName": "korat.space_mcp.tool.call",
+        "body": {"stringValue": "korat.space_mcp.tool.call"},
+        "timeUnixNano": str(1_700_000_000_000_000_000 + sequence),
+        "severityNumber": 9,
+        "traceId": pressure_id(role, sequence),
+        "spanId": f"{role}{sequence:015x}",
+        "flags": 1,
+        "attributes": [field("korat.outcome", "succeeded"), field("korat.reason", "completed")],
+    }
+    return json.dumps({"resourceLogs": [log_resource(record)]}).encode()
 
 
 def verify_logs(role, sink):
