@@ -132,8 +132,9 @@ when the pending attempt becomes current. The binding, revision, session,
 observer and stream must still match. This covers both the preceding writer
 and the new model. It measures row acceptance inside the transaction. The time
 becomes visible to other readers only on commit. A rollback preserves the
-prior record. Use the revision for ordering even if two timestamps match or
-the wall clock moves backwards.
+prior record. Check the revision against the active attempt. Revision IDs
+are random, and timestamps can tie or move backwards. Neither provides a
+sort order for attempts.
 
 | Event | Stored completion time |
 | --- | --- |
