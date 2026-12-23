@@ -7,7 +7,7 @@ import { formatMessage, useLocale, useMessages } from '@/i18n';
 import { employeeGrantMessages } from '@/i18n/employeeGrants';
 import { ApiError } from '@/lib/api';
 import { visibleName } from '@/lib/format';
-import type { EmployeeGrant, EmployeeGrantActionList } from '@/types/api';
+import type { EmployeeActionComparison, EmployeeActionRow, EmployeeActionSource, EmployeeGrant, EmployeeGrantActionList } from '@/types/api';
 import { useMe } from './hooks';
 import { normalizeAccountId } from './organizationSharing';
 import { snapshotIsCurrent, useEmployeeGrantSnapshot } from './employeeGrants';
@@ -19,6 +19,7 @@ const firstPage = { kind: 'page', after: null } satisfies GrantReviewTarget;
 const idClass = 'block min-w-0 font-mono text-xs text-muted-foreground wrap-anywhere';
 const mobileFocusMargin = 'max-[720px]:scroll-mb-[calc(5rem+env(safe-area-inset-bottom))] max-[720px]:scroll-mt-4';
 const buttonClass = `h-auto min-h-10 max-w-full whitespace-normal max-sm:min-h-11 ${mobileFocusMargin}`;
+const summaryClass = `flex min-h-11 cursor-pointer list-none items-center gap-1 rounded-sm text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden ${mobileFocusMargin}`;
 const subscribeOnline = (notify: () => void) => onlineManager.subscribe(notify);
 const isOnline = () => onlineManager.isOnline();
 
@@ -51,7 +52,7 @@ function ReviewForAccount({ accountId, me, onRefreshRequests, decisionAccountId 
   const headingId = useId();
   const heading = useRef<HTMLHeadingElement>(null);
   const [page, setPage] = useState<GrantReviewTarget & { kind: 'page' }>(firstPage);
-  const [detail, setDetail] = useState<(GrantReviewTarget & { kind: 'details' }) | null>(null);
+  const [detail, setDetail] = useState<Exclude<GrantReviewTarget, { kind: 'page' }> | null>(null);
   const [revision, setRevision] = useState(0);
   const [refreshingAccount, setRefreshingAccount] = useState(false);
   const refreshEpoch = useRef(0);
@@ -59,6 +60,8 @@ function ReviewForAccount({ accountId, me, onRefreshRequests, decisionAccountId 
   const online = useSyncExternalStore(subscribeOnline, isOnline);
   const { refetch: refetchAccount } = me;
   const refresh = useCallback(() => {
+    setDetail(current => current?.kind === 'actions' && current.after !== null
+      ? { ...current, after: null, offset: 0 } : current);
     setRevision(current => current + 1);
     if (!isOnline()) return;
     const epoch = ++refreshEpoch.current;
@@ -99,8 +102,19 @@ function ReviewForAccount({ accountId, me, onRefreshRequests, decisionAccountId 
     setRevision(current => current + 1);
     heading.current?.focus();
   }
+  function openActions({ activationId, grantId }: GrantReference) {
+    setDetail({ kind: 'actions', activationId, grantId, after: null, offset: 0 });
+    setRevision(current => current + 1);
+    heading.current?.focus();
+  }
+  function moveActionPage(after: string | null, offset: number) {
+    setDetail(current => current?.kind === 'actions' ? { ...current, after, offset } : current);
+    setRevision(current => current + 1);
+    heading.current?.focus();
+  }
   function back() {
-    setDetail(null);
+    setDetail(current => current?.kind === 'actions'
+      ? { kind: 'details', activationId: current.activationId, grantId: current.grantId } : null);
     setRevision(current => current + 1);
     heading.current?.focus();
   }
@@ -126,16 +140,22 @@ function ReviewForAccount({ accountId, me, onRefreshRequests, decisionAccountId 
       </header>
       {detail && (
         <Button type="button" variant="ghost" className={`${buttonClass} px-1`} onClick={back}>
-          <ArrowLeft aria-hidden="true" /> {t.back}
+          <ArrowLeft aria-hidden="true" /> {detail.kind === 'actions' ? t.backToDetail : t.back}
         </Button>
       )}
       {accountProblem ? <p role="alert" className="text-sm text-destructive">{accountProblem}</p>
         : !visible || accountChecking ? <p role="status" className="text-sm text-muted-foreground">{t.checking}</p>
         : me.isSuccess && (
-          <ReviewRead key={revision} accountId={accountId} target={target} onOpen={openDetail} onPage={moveToPage} />
+          <ReviewRead key={revision} accountId={accountId} target={target} onOpen={openDetail} onPage={moveToPage}
+            onOpenActions={openActions} onActionPage={moveActionPage} />
         )}
       {!detail && page.after !== null && (
         <Button type="button" variant="outline" className={buttonClass} onClick={() => moveToPage(null)}>
+          <ArrowLeft aria-hidden="true" /> {t.first}
+        </Button>
+      )}
+      {detail?.kind === 'actions' && detail.after !== null && (
+        <Button type="button" variant="outline" className={buttonClass} onClick={() => moveActionPage(null, 0)}>
           <ArrowLeft aria-hidden="true" /> {t.first}
         </Button>
       )}
@@ -154,28 +174,42 @@ function nameOf(name: string | null, id: string) {
   return name && visibleName(name) ? name : id;
 }
 
-function ReviewRead({ accountId, target, onOpen, onPage }: {
+function ReviewRead({ accountId, target, onOpen, onPage, onOpenActions, onActionPage }: {
   accountId: string;
   target: GrantReviewTarget;
   onOpen: (grant: GrantReference) => void;
   onPage: (after: string) => void;
+  onOpenActions: (grant: GrantReference) => void;
+  onActionPage: (after: string, offset: number) => void;
 }) {
   const t = useMessages(employeeGrantMessages);
   const read = useEmployeeGrantSnapshot(accountId, target);
   if (read.status === 'checking') return <p role="status" className="text-sm text-muted-foreground">{t.checking}</p>;
   if (read.status === 'expired') return <p role="status" className="text-sm">{t.expired}</p>;
-  if (read.status === 'failed') return <p role="alert" className="text-sm text-destructive">{errorMessage(t, read.code, target.kind === 'details')}</p>;
+  if (read.status === 'failed') {
+    const message = target.kind === 'actions' && (read.code === 400 || read.code === 409) ? t.actionStale
+      : target.kind === 'actions' && read.code === 404 ? t.actionUnavailable
+      : errorMessage(t, read.code, target.kind !== 'page');
+    return <p role="alert" className="text-sm text-destructive">{message}</p>;
+  }
   const { snapshot } = read;
   return (
     <>
       <div className="rounded-lg border border-border bg-muted/30 px-3 py-2.5 space-y-1">
-        <p className="text-sm">{target.kind === 'details' ? t.detailScope : t.scope}</p>
+        <p className="text-sm">{target.kind === 'actions' ? t.actionScope : target.kind === 'details' ? t.detailScope : t.scope}</p>
         <p role="status" className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
           <span>{t.checked} <ReviewTime value={snapshot.checkedAt} /></span>
           <span>{t.recheck} <ReviewTime value={snapshot.recheckAt} /></span>
         </p>
       </div>
-      {target.kind === 'details' ? <GrantDetail grant={snapshot.grants[0]} actionList={snapshot.actionList} t={t} />
+      {target.kind === 'details' ? <GrantDetail grant={snapshot.grants[0]} actionList={snapshot.actionList} t={t}
+        onOpenActions={() => { if (snapshotIsCurrent(snapshot)) onOpenActions(snapshot.grants[0]); }} />
+        : target.kind === 'actions' ? <ActionReview grant={snapshot.grants[0]} actionList={snapshot.actionList} comparison={snapshot.comparison} t={t}
+          onNext={() => {
+            if (snapshotIsCurrent(snapshot) && snapshot.comparison?.next) {
+              onActionPage(snapshot.comparison.next, snapshot.comparison.offset + snapshot.comparison.rows.length);
+            }
+          }} />
         : snapshot.grants.length === 0 ? <p className="text-sm text-muted-foreground">{t.empty}</p>
         : <ul className="grid min-w-0 gap-3 xl:grid-cols-2">
           {snapshot.grants.map(grant => (
@@ -292,19 +326,41 @@ function ActionListEvidence({ actionList, t }: { actionList: EmployeeGrantAction
   );
 }
 
-function GrantDetail({ grant, actionList, t }: { grant: EmployeeGrant; actionList: EmployeeGrantActionList; t: Messages }) {
+function GrantContext({ grant, t }: { grant: EmployeeGrant; t: Messages }) {
+  return <dl className="grid min-w-0 gap-x-6 gap-y-3 sm:grid-cols-2">
+    <Field label={t.application}><bdi className="font-semibold">{nameOf(grant.clientName, grant.clientId)}</bdi></Field>
+    <Field label={t.service}><bdi className="font-semibold">{nameOf(grant.serviceName, grant.serverId)}</bdi></Field>
+    <Field label={t.employee}><bdi>{nameOf(grant.employeeName, grant.employeeId)}</bdi></Field>
+    <Field label={t.organization}><bdi>{nameOf(grant.organizationName, grant.organizationId)}</bdi></Field>
+    <Field label={t.space}><bdi>{nameOf(grant.spaceName, grant.spaceId)}</bdi></Field>
+    <Field label={t.expires}><ReviewTime value={grant.expiresAt} /></Field>
+  </dl>;
+}
+
+function GrantIdentifiers({ grant, t, includeGrantId = true }: { grant: EmployeeGrant; t: Messages; includeGrantId?: boolean }) {
+  return <dl className="grid min-w-0 gap-x-6 gap-y-2 sm:grid-cols-2">
+    <Field label={t.clientId}><Reference value={grant.clientId} /></Field>
+    <Field label={t.serverId}><Reference value={grant.serverId} /></Field>
+    <Field label={t.employeeId}><Reference value={grant.employeeId} /></Field>
+    <Field label={t.organizationId}><Reference value={grant.organizationId} /></Field>
+    <Field label={t.spaceId}><Reference value={grant.spaceId} /></Field>
+    <Field label={t.publicationId}><Reference value={grant.publicationId} /></Field>
+    <Field label={t.activationId}><Reference value={grant.activationId} /></Field>
+    {includeGrantId && <Field label={t.grantId}><Reference value={grant.grantId} /></Field>}
+  </dl>;
+}
+
+function GrantDetail({ grant, actionList, t, onOpenActions }: {
+  grant: EmployeeGrant; actionList: EmployeeGrantActionList; t: Messages; onOpenActions: () => void;
+}) {
   return (
     <article data-employee-grant-detail className="min-w-0 space-y-4 rounded-xl border border-border bg-card p-4">
       <h4 className="font-semibold">{t.details}</h4>
-      <dl className="grid min-w-0 gap-x-6 gap-y-3 sm:grid-cols-2">
-        <Field label={t.application}><bdi className="font-semibold">{nameOf(grant.clientName, grant.clientId)}</bdi></Field>
-        <Field label={t.service}><bdi className="font-semibold">{nameOf(grant.serviceName, grant.serverId)}</bdi></Field>
-        <Field label={t.employee}><bdi>{nameOf(grant.employeeName, grant.employeeId)}</bdi></Field>
-        <Field label={t.organization}><bdi>{nameOf(grant.organizationName, grant.organizationId)}</bdi></Field>
-        <Field label={t.space}><bdi>{nameOf(grant.spaceName, grant.spaceId)}</bdi></Field>
-        <Field label={t.expires}><ReviewTime value={grant.expiresAt} /></Field>
-      </dl>
+      <GrantContext grant={grant} t={t} />
       <ActionListEvidence actionList={actionList} t={t} />
+      {actionList.status === 'verified' && <Button type="button" variant="outline" data-employee-action-open className={buttonClass} onClick={onOpenActions}>
+        {t.viewActions} <ChevronRight aria-hidden="true" />
+      </Button>}
       <div className="space-y-2 rounded-lg bg-muted/30 p-3">
         <dl className="grid min-w-0 gap-3 sm:grid-cols-2">
           <Field label={t.mode}>{t[grant.mode]}</Field>
@@ -315,17 +371,88 @@ function GrantDetail({ grant, actionList, t }: { grant: EmployeeGrant; actionLis
       </div>
       <div className="space-y-2 border-t border-border pt-3">
         <h5 className="text-sm font-medium">{t.identifiers}</h5>
-        <dl className="grid min-w-0 gap-x-6 gap-y-2 sm:grid-cols-2">
-          <Field label={t.clientId}><Reference value={grant.clientId} /></Field>
-          <Field label={t.serverId}><Reference value={grant.serverId} /></Field>
-          <Field label={t.employeeId}><Reference value={grant.employeeId} /></Field>
-          <Field label={t.organizationId}><Reference value={grant.organizationId} /></Field>
-          <Field label={t.spaceId}><Reference value={grant.spaceId} /></Field>
-          <Field label={t.publicationId}><Reference value={grant.publicationId} /></Field>
-          <Field label={t.activationId}><Reference value={grant.activationId} /></Field>
-          <Field label={t.grantId}><Reference value={grant.grantId} /></Field>
-        </dl>
+        <GrantIdentifiers grant={grant} t={t} />
       </div>
     </article>
   );
+}
+
+function ActionReview({ grant, actionList, comparison, t, onNext }: {
+  grant: EmployeeGrant;
+  actionList: EmployeeGrantActionList;
+  comparison: EmployeeActionComparison | null;
+  t: Messages;
+  onNext: () => void;
+}) {
+  return <article className="min-w-0 space-y-4 rounded-xl border border-border bg-card p-3 sm:p-4">
+    <h4 className="font-semibold">{t.actionComparison}</h4>
+    <GrantContext grant={grant} t={t} />
+    <dl><Field label={t.grantId}><Reference value={grant.grantId} /></Field></dl>
+    <details className="group">
+      <summary className={summaryClass}><ChevronRight className="size-4 shrink-0 group-open:rotate-90" aria-hidden="true" /> {t.identifiers}</summary>
+      <div className="min-w-0 space-y-3 rounded-md bg-muted/30 p-3">
+        <dl className="grid min-w-0 gap-x-6 gap-y-2 sm:grid-cols-2">
+          <Field label={t.mode}>{t[grant.mode]}</Field>
+          <Field label={t.execution}><Reference value={grant.executionBinding} /></Field>
+        </dl>
+        <GrantIdentifiers grant={grant} t={t} includeGrantId={false} />
+      </div>
+    </details>
+    <ActionListEvidence actionList={actionList} t={t} />
+    {comparison === null ? <p role="status" className="text-sm text-muted-foreground">{t.actionUnavailable}</p> : <>
+      <div className="space-y-1 border-t border-border pt-3">
+        <p className="text-sm">{comparison.hasBaseline ? t.actionBaseline : t.actionNoBaseline}</p>
+        <p role="status" className="text-sm text-muted-foreground">{comparison.totalCount === 0 ? t.actionEmpty : formatMessage(t.actionRange, {
+          from: comparison.offset + 1, to: comparison.offset + comparison.rows.length, total: comparison.totalCount,
+        })}</p>
+      </div>
+      {comparison.rows.length > 0 && <>
+        <p className="text-xs text-muted-foreground">{t.metadataCaveat}</p>
+        <ul className="min-w-0 divide-y divide-border rounded-lg border border-border">
+          {comparison.rows.map((row, index) => <ActionRow key={comparison.offset + index} row={row} t={t} />)}
+        </ul>
+      </>}
+      {comparison.next !== null && <Button type="button" variant="outline" data-employee-action-next className={buttonClass} onClick={onNext}>
+        {t.next} <ArrowRight aria-hidden="true" />
+      </Button>}
+    </>}
+  </article>;
+}
+
+function ActionRow({ row, t }: { row: EmployeeActionRow; t: Messages }) {
+  return <li data-employee-action-row data-action-status={row.status} className="min-w-0 space-y-2 p-3">
+    <div className="flex min-w-0 flex-wrap items-start justify-between gap-2">
+      <bdi className="min-w-0 flex-1 basis-32 font-mono text-sm font-medium whitespace-pre-wrap wrap-anywhere">{row.name ?? t.nameUnavailable}</bdi>
+      <span className="rounded-md bg-muted px-2 py-0.5 text-xs font-medium wrap-anywhere">{t[row.status]}</span>
+    </div>
+    {row.changes.length > 0 && <dl>
+      <Field label={t.changedFields}>{row.changes.map(change => t[change]).join(', ')}</Field>
+    </dl>}
+    <details className="group">
+      <summary className={summaryClass}>
+        <ChevronRight className="size-4 shrink-0 group-open:rotate-90" aria-hidden="true" /> {t.actionMetadata}
+      </summary>
+      <div className="grid min-w-0 gap-3 rounded-md bg-muted/30 p-3 sm:grid-cols-2">
+        <ActionSource label={t.previousSource} source={row.previous} missing={row.status === 'noBaseline' ? t.noPreviousSource : t.absentSource} t={t} />
+        <ActionSource label={t.currentSource} source={row.current} missing={t.absentSource} t={t} />
+      </div>
+    </details>
+  </li>;
+}
+
+function ActionSource({ label, source, missing, t }: { label: string; source: EmployeeActionSource | null; missing: string; t: Messages }) {
+  function hint(value: boolean | null) {
+    return value === null ? t.unknown : value ? t.hintYes : t.hintNo;
+  }
+  return <div className="min-w-0 space-y-2">
+    <h5 className="text-sm font-medium">{label}</h5>
+    {source === null ? <p className="text-sm text-muted-foreground">{missing}</p> : <dl className="min-w-0 space-y-1.5">
+      <Field label={t.sourceTitle}>{source.title === null ? t.unknown : <bdi className="whitespace-pre-wrap wrap-anywhere">{source.title}</bdi>}</Field>
+      {(['readOnlyHint', 'destructiveHint', 'idempotentHint', 'openWorldHint'] as const).map(field =>
+        <div key={field} className="grid grid-cols-[minmax(0,3fr)_minmax(0,2fr)] items-baseline gap-2">
+          <dt className="text-xs text-muted-foreground wrap-anywhere">{t[field]}</dt>
+          <dd className="min-w-0 text-sm wrap-anywhere">{hint(source[field])}</dd>
+        </div>)}
+    </dl>}
+  </div>;
 }

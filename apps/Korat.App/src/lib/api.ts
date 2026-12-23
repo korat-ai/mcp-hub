@@ -6,6 +6,7 @@ import type {
   GrantDto,
   EmployeeGrantPage,
   EmployeeGrantDetails,
+  EmployeeGrantActions,
   IdValue,
   MeDto,
   OrganizationSharingDto,
@@ -288,6 +289,13 @@ export const api = {
       details: (accountId: string, activationId: string, grantId: string, signal: AbortSignal) => {
         const params = new URLSearchParams({ accountId, grantId });
         return request<EmployeeGrantDetails>(`${ORGANIZATION_SHARING_PATH}/employee-grants/${encodeURIComponent(activationId)}?${params}`, {
+          cache: 'no-store', redirect: 'error', expectedStatus: 200, signal,
+        });
+      },
+      actions: (accountId: string, activationId: string, grantId: string, after: string | null, signal: AbortSignal) => {
+        const params = new URLSearchParams({ accountId, grantId });
+        if (after !== null) params.set('after', after);
+        return request<EmployeeGrantActions>(`${ORGANIZATION_SHARING_PATH}/employee-grants/${encodeURIComponent(activationId)}/actions?${params}`, {
           cache: 'no-store', redirect: 'error', expectedStatus: 200, signal,
         });
       },

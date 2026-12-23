@@ -481,6 +481,37 @@ export interface EmployeeGrantDetails extends EmployeeGrantSnapshot {
   actionList?: EmployeeGrantActionList;
 }
 
+export type EmployeeActionStatus = 'noBaseline' | 'added' | 'removed' | 'same' | 'sameAfterGap' | 'changed';
+export type EmployeeActionChange = 'inputSchema' | 'outputSchema' | 'titles' | 'annotations' | 'other';
+
+export interface EmployeeActionSource {
+  title: string | null;
+  readOnlyHint: boolean | null;
+  destructiveHint: boolean | null;
+  idempotentHint: boolean | null;
+  openWorldHint: boolean | null;
+}
+
+export interface EmployeeActionRow {
+  name: string | null;
+  status: EmployeeActionStatus;
+  changes: EmployeeActionChange[];
+  current: EmployeeActionSource | null;
+  previous: EmployeeActionSource | null;
+}
+
+export interface EmployeeActionComparison {
+  offset: number;
+  totalCount: number;
+  hasBaseline: boolean;
+  rows: EmployeeActionRow[];
+  next: string | null;
+}
+
+export interface EmployeeGrantActions extends EmployeeGrantDetails {
+  comparison: EmployeeActionComparison | null;
+}
+
 export interface MeDto {
   employeeGrantReviewEnabled?: boolean;
   userId: string;

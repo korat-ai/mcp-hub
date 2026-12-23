@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
+import xml.etree.ElementTree as ET
 
 import yaml
 
@@ -91,6 +92,7 @@ class ProductSuiteTests(unittest.TestCase):
                 for name in (
                     "NatsUrlTests", "HttpDispatchTests", "OrganizationPublicationWebTests",
                     "SpaceMcp.MemberToolSnapshotTests", "HttpMcpClientNotificationTests",
+                    "SpaceMcp.SpaceMcpTelemetryTests", "SpaceMcp.SpaceMcpToolLogTelemetryTests",
                 ):
                     self.assertIn(f"FullyQualifiedName~{AUTH_PROJECT}.{name}.", command[4].split("|"))
             elif project == PERSISTENCE_PROJECT and self.use_persistence_cluster:
@@ -441,6 +443,7 @@ esac""")
         self.assertIn("SpaceMcp.MemberToolDefinitionTests", SUITES[AUTH_PROJECT])
         self.assertIn("SpaceMcp.MemberToolSnapshotTests", SUITES[AUTH_PROJECT])
         self.assertIn("SpaceMcp.MemberToolComparisonTests", SUITES[AUTH_PROJECT])
+        self.assertIn("SpaceMcp.EmployeeActionComparisonTests", SUITES[AUTH_PROJECT])
         self.assertIn("SpaceMcp.MemberToolWitnessTests", SUITES[AUTH_PROJECT])
         self.assertIn("MemberToolWorkerTests", SUITES[AUTH_PROJECT])
         self.assertIn("SpaceMcp.MemberCatalogTests", SUITES[AUTH_PROJECT])
@@ -473,6 +476,10 @@ esac""")
             "apps/Korat.Cloud/Web/Spaces/OrganizationPublications.ToolObservations.cs",
             "apps/Korat.Cloud/Web/Spaces/OrganizationPublications.EmployeeGrants.cs",
             "apps/Korat.Cloud/Web/Spaces/OrganizationPublications.EmployeeLists.cs",
+            "apps/Korat.Cloud/Web/Spaces/OrganizationPublications.EmployeeActions.cs",
+            "apps/Korat.Cloud/Web/Spaces/EmployeeActionComparisonDto.cs",
+            "tests/Korat.Auth.Tests/OrganizationPublicationWebTests.EmployeeActions.cs",
+            "tests/Korat.Auth.Tests/SpaceMcp/EmployeeActionComparisonTests.cs",
             "apps/Korat.Cloud/Web/Spaces/OrganizationPublications.LiveBinding.cs",
             "apps/Korat.Cloud/Web/Spaces/OrganizationSharingEndpoints.EmployeeGrants.cs",
             "apps/Korat.Cloud/Web/Auth/Endpoints/AuthApiEndpoints.cs",
@@ -598,6 +605,89 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
             with self.subTest(keys=keys), self.assertRaisesRegex(ValueError, "expected one passing result"):
                 verify(*keys)
 
+    def test_full_product_gate_requires_every_tool_log_result(self):
+        report = self.root / "tool-logs.trx"
+        logs = f"{AUTH_PROJECT}.SpaceMcp.SpaceMcpToolLogTelemetryTests"
+        metrics = f"{AUTH_PROJECT}.SpaceMcp.SpaceMcpTelemetryTests"
+        required = {logs, metrics}
+        # Exact argument display strings from the xUnit VSTest report on the combined source.
+        gate = "DedicatedProviderRequiresBothOptInsAndCollector"
+        setup = "InvalidLogBatchSettingsLeaveToolOutcomesEnabled"
+        listeners = "FailureInOneObservationPathDoesNotPreventTheOther"
+        cases = [
+            (gate, '(collector: null, outcomes: "true", logs: "true", expected: False)'),
+            (gate, '(collector: " ", outcomes: "true", logs: "true", expected: False)'),
+            (gate, '(collector: "http://127.0.0.1:1", outcomes: null, logs: "true", expected: False)'),
+            (gate, '(collector: "http://127.0.0.1:1", outcomes: "false", logs: "true", expected: False)'),
+            (gate, '(collector: "http://127.0.0.1:1", outcomes: "invalid", logs: "true", expected: False)'),
+            (gate, '(collector: "http://127.0.0.1:1", outcomes: "true", logs: null, expected: False)'),
+            (gate, '(collector: "http://127.0.0.1:1", outcomes: "true", logs: "false", expected: False)'),
+            (gate, '(collector: "http://127.0.0.1:1", outcomes: "true", logs: "invalid", expected: False)'),
+            (gate, '(collector: "http://127.0.0.1:1", outcomes: "true", logs: "true", expected: True)'),
+            (setup, "(withLogger: False, throwOnWarning: False)"),
+            (setup, "(withLogger: True, throwOnWarning: False)"),
+            (setup, "(withLogger: True, throwOnWarning: True)"),
+            (listeners, "(failLog: True, failMeter: False)"),
+            (listeners, "(failLog: False, failMeter: True)"),
+            ("LoggerCreationFailureDisposesThePrivateFactory", ""),
+            ("CompletedAndDeniedAndFailedRecordsUseExactlyTheSafeAttributesWhenSpansAreSampledOut", ""),
+            ("DefaultTelemetryAndMemberResponseCounterDoNotEmitToolLogs", ""),
+        ]
+
+        def row(index, owner, method, arguments=""):
+            name = f"{owner}.{method}{arguments}"
+            return dict(id=str(index), owner=owner, method=method, name=name, test_name=name, outcome="Passed")
+
+        log_rows = [row(i, logs, method, arguments) for i, (method, arguments) in enumerate(cases)]
+        metric_row = row(len(cases), metrics, "LegacyRelayHasNoMetricDimensionsOrRawToolAndDirectionFields")
+        rows = log_rows + [metric_row]
+
+        def verify(entries):
+            root = ET.Element("TestRun", xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010")
+            definitions = ET.SubElement(root, "TestDefinitions")
+            results = ET.SubElement(root, "Results")
+            defined = set()
+            for entry in entries:
+                key = entry["id"]
+                if key not in defined:
+                    definition = ET.SubElement(definitions, "UnitTest", id=key, name=entry["name"])
+                    ET.SubElement(definition, "TestMethod", className=entry["owner"], name=entry["method"])
+                    defined.add(key)
+                result = ET.SubElement(results, "UnitTestResult", testId=key, outcome=entry["outcome"])
+                if entry["test_name"] is not None:
+                    result.set("testName", entry["test_name"])
+            ET.ElementTree(root).write(report)
+            check_trx(report, required, required_cases=PRODUCT_CASES)
+
+        with redirect_stdout(io.StringIO()):
+            verify(rows)
+            with self.assertRaisesRegex(ValueError, "lacks passing results.*SpaceMcpToolLogTelemetryTests"):
+                verify([metric_row])
+            for index, entry in enumerate(log_rows):
+                remaining = rows[:index] + rows[index + 1:]
+                # For theory rows the replacement retains the exact same class and method counts.
+                sibling = next((other for other in log_rows if other != entry and other["method"] == entry["method"]),
+                               log_rows[0])
+                invalid = [
+                    ("missing", remaining),
+                    ("repeated", rows + [entry]),
+                    ("replacement with duplicate", remaining + [sibling]),
+                    ("different test ID with repeated case", rows + [{**entry, "id": "duplicate"}]),
+                    ("wrong class", remaining + [{**entry, "owner": metrics}]),
+                    ("wrong method", remaining + [{**entry, "method": "UnrelatedPassingTest"}]),
+                    ("another case's test ID", remaining + [{**entry, "id": sibling["id"]}]),
+                    ("skipped", remaining + [{**entry, "outcome": "NotExecuted"}]),
+                ]
+                if cases[index][1]:
+                    invalid.extend([
+                        ("wrong result name", remaining + [{**entry, "test_name": entry["name"] + " changed"}]),
+                        ("sibling result name", remaining + [{**entry, "test_name": sibling["test_name"]}]),
+                        ("missing result name", remaining + [{**entry, "test_name": None}]),
+                    ])
+                for change, changed_rows in invalid:
+                    with self.subTest(case=entry["test_name"], change=change), self.assertRaises(ValueError):
+                        verify(changed_rows)
+
     def test_full_product_gate_requires_observation_scenarios_in_their_own_classes(self):
         report = self.root / "observations.trx"
         web = f"{AUTH_PROJECT}.OrganizationPublicationWebTests"
@@ -606,7 +696,8 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
         worker = f"{AUTH_PROJECT}.MemberToolWorkerTests"
         witness = f"{AUTH_PROJECT}.SpaceMcp.MemberToolWitnessTests"
         comparison = f"{AUTH_PROJECT}.SpaceMcp.MemberToolComparisonTests"
-        required = {web, snapshot, storage, worker, witness, comparison}
+        display = f"{AUTH_PROJECT}.SpaceMcp.EmployeeActionComparisonTests"
+        required = {web, snapshot, storage, worker, witness, comparison, display}
         critical = [
             (web, "PilotWebAnOpenConfirmationSurvivesHostReplacementWithoutReissuingPeerAccess"),
             (web, "PilotWebOwnerSeesOneCompletionAfterMissedStopAndInterruptedConfirmation"),
@@ -617,6 +708,24 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
             (web, "EmployeeGrantReviewDiscardsTheCardWhenWithdrawalCommitsDuringTheRead"),
             (web, "EmployeeGrantReviewRejectsPartialPagesWhenTheRegistrationReadFails"),
             (web, "EmployeeGrantReviewShowsOnlyTheVerifiedLocalExecutionRevision"),
+            (web, "EmployeeActionsExposeOnlyTheComparedFieldsAndAuditTheDisclosure"),
+            (web, "EmployeeActionsBoundTheEntireEscapedResponse"),
+            (web, "EmployeeActionsRejectOversizedResponsesEvenWhenUtf16TextFits"),
+            (web, "EmployeeActionsRecheckEachPageAndRejectStaleVersionsAndWithdrawal"),
+            (web, "EmployeeActionsRejectPageWhenPreviousContentChangesUnderTheSameId"),
+            (web, "EmployeeActionsDistinguishCompleteRemovalFromUnreadableHistory"),
+            (web, "EmployeeActionsNeverListDuringAnInterruptedRead"),
+            (web, "EmployeeActionsWithholdAllRowsWhenOwnerLosesAccessDuringTheCheck"),
+            (web, "EmployeeActionsRequireTheOriginalAccountAndServerSelectedEvidence"),
+            (web, "EmployeeActionsSignOutBeforeAuditDiscardsTheSerializedPage"),
+            (display, "ProjectsStatusesChangesAndOnlyPresentSources"),
+            (display, "DistinguishesEmptyBaselineFromNoBaseline"),
+            (display, "PagePositionsIncludeSuppressedNamesAndRejectInvalidOffsets"),
+            (display, "LastPageOfMaximumUnionHasNoContinuation"),
+            (display, "AllowsOnlyExplicitDisplayFieldsWithoutDecodingOrCoercion"),
+            (display, "KeepsExactTextAtLimitsAndSuppressesOverLimitWithoutTruncation"),
+            (display, "DiagnosticsOmitAllSourceTextAndContinuation"),
+            (display, "ComparisonFailureAfterFirstPageDoesNotProducePartialResultOrCursor"),
             (web, "EmployeeListStatusVerifiesOnlyTheExactAlternatingWitnesses"),
             (web, "EmployeeListStatusKeepsAnObservationWithoutAStreamHistorical"),
             (web, "EmployeeListStatusBoundsAnUnresponsiveWorker"),

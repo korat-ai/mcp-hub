@@ -17,7 +17,7 @@ public sealed partial class OrganizationPublicationWebTests
     private const string EmployeeListDefinition = """[{"name":"synthetic_private_definition"}]""";
 
     private static Task WithEmployeeListStatusAsync(Func<EmployeeListCard, Task> run, bool stream = true,
-        PauseBeforeReviewAppend? pause = null) =>
+        PauseBeforeReviewAppend? pause = null, string initial = EmployeeListDefinition, string? latest = null) =>
         WithRegisteredDeploymentAsync(async (start, clock) =>
         {
             await using var writer = await start(true);
@@ -61,8 +61,15 @@ public sealed partial class OrganizationPublicationWebTests
             var pending = await observer.BeginAsync(scope, default);
             Assert.Equal(MemberToolStatus.Pending, pending.Status);
             var current = await observer.CompleteAsync(scope, pending.Revision,
-                ObserveDefinitions(EmployeeListDefinition), default);
+                ObserveDefinitions(initial), default);
             Assert.Equal(MemberToolStatus.Current, current.Status);
+            if (latest is not null)
+            {
+                pending = await observer.BeginAsync(scope, default);
+                Assert.Equal(MemberToolStatus.Pending, pending.Status);
+                current = await observer.CompleteAsync(scope, pending.Revision, ObserveDefinitions(latest), default);
+                Assert.Equal(MemberToolStatus.Current, current.Status);
+            }
             await using var db = Database(writer);
             var row = await db.Set<MemberToolObservation>().AsNoTracking().SingleAsync();
             var completed = Assert.IsType<DateTimeOffset>(row.LastCompletedAt);
@@ -84,7 +91,8 @@ public sealed partial class OrganizationPublicationWebTests
 
     private sealed class EmployeeListReads(MemberToolWitnessKey key, MemberToolWorkerStamp stamp)
     {
-        internal MemberToolWitnessKey Key => key;
+        internal MemberToolWitnessKey Key { get; set; } = key;
+        internal MemberToolWorkerStamp Stamp { get; set; } = stamp;
         internal readonly ConcurrentQueue<string> Calls = new();
         internal readonly ConcurrentQueue<string> Unexpected = new();
         internal CancellationToken FirstBudget { get; private set; }
@@ -104,27 +112,27 @@ public sealed partial class OrganizationPublicationWebTests
             var observer = InvalidationFake<ISpaceMcpAggregatorGrain>((method, args) =>
             {
                 if (method.Name != nameof(ISpaceMcpAggregatorGrain.ReadMemberToolWitnessAsync) ||
-                    !Equals(args![0], key) || args[1] is not CancellationToken token || !token.CanBeCanceled)
+                    !Equals(args![0], Key) || args[1] is not CancellationToken token || !token.CanBeCanceled)
                     return Reject(method.Name);
                 if (Calls.IsEmpty) FirstBudget = token;
                 if (token != FirstBudget) return Reject(method.Name);
                 Calls.Enqueue("observer");
-                return Task.FromResult<MemberToolWorkerStamp?>(stamp);
+                return Task.FromResult<MemberToolWorkerStamp?>(Stamp);
             });
             var worker = InvalidationFake<IHttpMcpProxyGrain>((method, args) =>
             {
                 if (method.Name != nameof(IHttpMcpProxyGrain.ReadMemberToolStampAsync) ||
-                    !args!.SequenceEqual([key.SessionId, key.ConnectionId, key.Pin.ActivationId, key.Pin.GrantId, FirstBudget]))
+                    !args!.SequenceEqual([Key.SessionId, Key.ConnectionId, Key.Pin.ActivationId, Key.Pin.GrantId, FirstBudget]))
                     return Reject(method.Name);
                 Calls.Enqueue("worker");
-                return Calls.Count == 4 ? LastWorker(stamp) : Task.FromResult<MemberToolWorkerStamp?>(stamp);
+                return Calls.Count == 4 ? LastWorker(Stamp) : Task.FromResult<MemberToolWorkerStamp?>(Stamp);
             });
             return InvalidationFake<IClusterClient>((method, args) =>
             {
                 if (method.Name != nameof(IClusterClient.GetGrain) || !method.IsGenericMethod) return Reject(method.Name);
                 var type = method.GetGenericArguments().Single();
-                if (type == typeof(ISpaceMcpAggregatorGrain) && Equals(args![0], key.Handle)) return observer;
-                if (type == typeof(IHttpMcpProxyGrain) && Equals(args![0], key.Pin.ServerId)) return worker;
+                if (type == typeof(ISpaceMcpAggregatorGrain) && Equals(args![0], Key.Handle)) return observer;
+                if (type == typeof(IHttpMcpProxyGrain) && Equals(args![0], Key.Pin.ServerId)) return worker;
                 return Reject(method.Name);
             });
         }

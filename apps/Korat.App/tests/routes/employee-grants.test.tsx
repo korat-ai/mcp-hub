@@ -11,7 +11,7 @@ import { queryKeys } from '@/lib/queryKeys';
 import { serviceRequestsKey } from '@/account/serviceRequests';
 import { serviceRequestMessages } from '@/i18n/serviceRequests';
 import { routeTree } from '@/routeTree.gen';
-import type { EmployeeGrant, ServiceRequestDto } from '@/types/api';
+import type { EmployeeActionComparison, EmployeeActionRow, EmployeeActionSource, EmployeeGrant, ServiceRequestDto } from '@/types/api';
 import { server } from '../setup';
 
 const owner = '22000000-1111-4111-a111-111111111111';
@@ -60,6 +60,37 @@ function deferred() {
   return { release, pending };
 }
 
+function verifiedDetail(item: EmployeeGrant) {
+  return { ...envelope(), grant: item, actionList: { status: 'verified', lastCompletedAt: item.issuedAt } };
+}
+
+function source(overrides: Partial<EmployeeActionSource> = {}): EmployeeActionSource {
+  return { title: null, readOnlyHint: null, destructiveHint: null, idempotentHint: null, openWorldHint: null, ...overrides };
+}
+
+function actionRow(name: string, overrides: Partial<EmployeeActionRow> = {}): EmployeeActionRow {
+  return { name, status: 'same', changes: [], current: source(), previous: source(), ...overrides };
+}
+
+const actionCursor = 'opaque+/=?& cursor';
+function firstActionPage(): EmployeeActionComparison {
+  const rows = [
+    actionRow('changed-action', { status: 'changed', changes: ['inputSchema', 'outputSchema', 'titles', 'annotations', 'other'],
+      current: source({ title: '&lt;img&gt;   current', readOnlyHint: true, destructiveHint: false }), previous: source({ title: 'Previous title', readOnlyHint: false }) }),
+    actionRow('added-action', { status: 'added', previous: null }),
+    actionRow('removed-action', { status: 'removed', current: null }),
+    actionRow('same-action'),
+    actionRow('same-after-gap', { status: 'sameAfterGap' }),
+    actionRow('', { name: null }),
+    ...Array.from({ length: 14 }, (_, index) => actionRow(`first-page-${index}`)),
+  ];
+  return { offset: 0, totalCount: 21, hasBaseline: true, rows, next: actionCursor };
+}
+
+function lastActionPage(): EmployeeActionComparison {
+  return { offset: 20, totalCount: 21, hasBaseline: true, rows: [actionRow('last-page-action')], next: null };
+}
+
 function renderReview(enabled: unknown = true) {
   const first = grant();
   const second = grant({
@@ -80,6 +111,8 @@ function renderReview(enabled: unknown = true) {
     const item = rows.find(row => row.activationId === activationId && row.grantId === grantId);
     return item ? HttpResponse.json({ ...envelope(account.id), grant: item }) : new HttpResponse(null, { status: 404 });
   });
+  const actions = vi.fn<(_account: string | null, activationId: string, grantId: string | null, after: string | null) => Response | Promise<Response>>(() =>
+    new HttpResponse(null, { status: 404 }));
   const reads: Request[] = [];
   const inboxReads: Request[] = [];
   server.use(
@@ -104,13 +137,18 @@ function renderReview(enabled: unknown = true) {
       const url = new URL(request.url);
       return details(url.searchParams.get('accountId'), String(params.activationId), url.searchParams.get('grantId'));
     }),
+    http.get(`${endpoint}/:activationId/actions`, ({ params, request }) => {
+      reads.push(request);
+      const url = new URL(request.url);
+      return actions(url.searchParams.get('accountId'), String(params.activationId), url.searchParams.get('grantId'), url.searchParams.get('after'));
+    }),
   );
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 4_000 } } });
   const router = createRouter({ routeTree, basepath: '/app', history: createMemoryHistory({ initialEntries: ['/app/grants'] }) });
   const user = userEvent.setup();
   vi.stubGlobal('matchMedia', (media: string) => ({ matches: false, media, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
   render(<QueryClientProvider client={client}><ThemeProvider><RouterProvider router={router} /></ThemeProvider></QueryClientProvider>);
-  return { first, second, account, rows, lists, details, reads, requests, inbox, inboxReads, decide, client, user };
+  return { first, second, account, rows, lists, details, actions, reads, requests, inbox, inboxReads, decide, client, user };
 }
 
 async function region() {
@@ -307,6 +345,326 @@ describe('employee grant review on /grants', () => {
     expect(await openButton(view, firstGrant)).toBeVisible();
     expect(fixture.lists).toHaveBeenLastCalledWith(owner, null);
   });
+
+  it('opens actions only after explicit selection of verified evidence and supports an older server', async () => {
+    const fixture = renderReview();
+    const view = await region();
+    await fixture.user.click(await openButton(view, firstGrant));
+    expect(await view.findByText(t.actionListUnconfirmed)).toBeVisible();
+    expect(view.queryByRole('button', { name: t.viewActions })).toBeNull();
+    expect(fixture.actions).not.toHaveBeenCalled();
+    await fixture.user.click(view.getByRole('button', { name: t.back }));
+    fixture.details.mockImplementation(() => HttpResponse.json(verifiedDetail(fixture.second)));
+    await fixture.user.click(await openButton(view, secondGrant));
+    const openActions = await view.findByRole('button', { name: t.viewActions });
+    expect(fixture.actions).not.toHaveBeenCalled();
+    await fixture.user.click(openActions);
+    expect(await view.findByText(t.actionUnavailable)).toBeVisible();
+    expect(fixture.actions).toHaveBeenCalledExactlyOnceWith(owner, fixture.second.activationId, secondGrant, null);
+    await fixture.user.click(view.getByRole('button', { name: t.backToDetail }));
+    expect(await view.findByRole('button', { name: t.viewActions })).toBeVisible();
+  });
+
+  it('shows actions, their explicit comparison status and reported source metadata', async () => {
+    const fixture = renderReview();
+    fixture.details.mockImplementation(() => HttpResponse.json(verifiedDetail(fixture.second)));
+    fixture.actions.mockImplementation((_account, _activationId, _grantId, after) => HttpResponse.json({
+      ...verifiedDetail(fixture.second), comparison: after === null ? firstActionPage() : lastActionPage(),
+    }));
+    const view = await region();
+    await fixture.user.click(await openButton(view, secondGrant));
+    await fixture.user.click(await view.findByRole('button', { name: t.viewActions }));
+    expect(await view.findByText('changed-action')).toBeVisible();
+    expect(view.getByText(t.actionScope)).toBeVisible();
+    expect(view.getByText(t.actionListVerified)).toBeVisible();
+    expect(view.getByText('Showing 1–20 of 21 actions')).toBeVisible();
+    expect(view.getByText(t.actionBaseline)).toBeVisible();
+    await fixture.user.click(view.getByText(t.identifiers));
+    for (const id of [fixture.second.clientId, fixture.second.serverId, fixture.second.spaceId, fixture.second.executionBinding]) {
+      expect(view.getByText(id)).toBeVisible();
+    }
+    const changed = view.getByText('changed-action').closest('li')!;
+    const row = within(changed);
+    expect(row.getByText(t.changed)).toBeVisible();
+    expect(row.getByText([t.inputSchema, t.outputSchema, t.titles, t.annotations, t.other].join(', '))).toBeVisible();
+    for (const status of [t.added, t.removed, t.sameAfterGap, t.nameUnavailable]) expect(view.getByText(status)).toBeVisible();
+    expect(view.getAllByText(t.same)).toHaveLength(16);
+    await fixture.user.click(row.getByText(t.actionMetadata));
+    expect(changed.querySelector('details')).toHaveAttribute('open');
+    expect(row.getByText('Previous title')).toBeVisible();
+    expect(row.getByText('&lt;img&gt; current').textContent).toEqual('&lt;img&gt;   current');
+    expect(row.getByText('&lt;img&gt; current').tagName).toBe('BDI');
+    expect(changed.querySelector('img')).toBeNull();
+    expect(row.getByText(t.hintYes)).toBeVisible();
+    expect(row.getAllByText(t.hintNo)).toHaveLength(2);
+    expect(row.getAllByText(t.unknown)).toHaveLength(5);
+    expect(view.getByText(t.metadataCaveat)).toBeVisible();
+    const added = within(view.getByText('added-action').closest('li')!);
+    await fixture.user.click(added.getByText(t.actionMetadata));
+    expect(added.getByText(t.absentSource)).toBeVisible();
+    expect(added.queryByText(t.noPreviousSource)).toBeNull();
+  });
+
+  it('encodes cursor, clears the old page immediately and restarts page one on refresh and focus', async () => {
+    const fixture = renderReview();
+    fixture.details.mockImplementation(() => HttpResponse.json(verifiedDetail(fixture.second)));
+    fixture.actions.mockImplementation((_account, _activationId, _grantId, after) => HttpResponse.json({
+      ...verifiedDetail(fixture.second), comparison: after === null ? firstActionPage() : lastActionPage(),
+    }));
+    const view = await region();
+    await fixture.user.click(await openButton(view, secondGrant));
+    await fixture.user.click(await view.findByRole('button', { name: t.viewActions }));
+    expect(await view.findByText('changed-action')).toBeVisible();
+    const pending = deferred();
+    fixture.actions.mockImplementationOnce(async () => {
+      await pending.pending;
+      return HttpResponse.json({ ...verifiedDetail(fixture.second), comparison: lastActionPage() });
+    });
+    await fixture.user.click(view.getByRole('button', { name: t.next }));
+    expect(view.queryByText('changed-action')).toBeNull();
+    await waitFor(() => expect(fixture.actions).toHaveBeenLastCalledWith(owner, fixture.second.activationId, secondGrant, actionCursor));
+    pending.release();
+    expect(await view.findByText('last-page-action')).toBeVisible();
+    expect(view.queryByRole('button', { name: t.next })).toBeNull();
+    expect(view.getByText('Showing 21–21 of 21 actions')).toBeVisible();
+    await fixture.user.click(view.getByRole('button', { name: t.refresh }));
+    expect(await view.findByText('changed-action')).toBeVisible();
+    expect(fixture.actions).toHaveBeenLastCalledWith(owner, fixture.second.activationId, secondGrant, null);
+    expect(view.queryByText('last-page-action')).toBeNull();
+    await fixture.user.click(view.getByRole('button', { name: t.next }));
+    expect(await view.findByText('last-page-action')).toBeVisible();
+    act(() => window.dispatchEvent(new Event('focus')));
+    expect(view.queryByText('last-page-action')).toBeNull();
+    expect(await view.findByText('changed-action')).toBeVisible();
+    expect(fixture.actions).toHaveBeenLastCalledWith(owner, fixture.second.activationId, secondGrant, null);
+    const reads = fixture.reads.filter(request => new URL(request.url).pathname.endsWith('/actions'));
+    expect(reads).toHaveLength(5);
+    for (const request of reads) {
+      expect(request.method).toBe('GET');
+      expect(request.cache).toBe('no-store');
+      expect(request.redirect).toBe('error');
+    }
+  });
+
+  it.each([400, 409])('clears actions on stale continuation HTTP %d and allows a new first page', async status => {
+    const fixture = renderReview();
+    fixture.details.mockImplementation(() => HttpResponse.json(verifiedDetail(fixture.second)));
+    fixture.actions.mockImplementation((_account, _activationId, _grantId, after) => after === null
+      ? HttpResponse.json({ ...verifiedDetail(fixture.second), comparison: firstActionPage() })
+      : new HttpResponse(null, { status }));
+    const view = await region();
+    await fixture.user.click(await openButton(view, secondGrant));
+    await fixture.user.click(await view.findByRole('button', { name: t.viewActions }));
+    expect(await view.findByText('changed-action')).toBeVisible();
+    await fixture.user.click(view.getByRole('button', { name: t.next }));
+    expect(await view.findByText(t.actionStale)).toBeVisible();
+    expect(view.queryByText('changed-action')).toBeNull();
+    await fixture.user.click(view.getByRole('button', { name: t.first }));
+    expect(await view.findByText('changed-action')).toBeVisible();
+    expect(fixture.actions).toHaveBeenLastCalledWith(owner, fixture.second.activationId, secondGrant, null);
+  });
+
+  it('distinguishes no baseline, an empty comparison and a comparison that is no longer available', async () => {
+    const fixture = renderReview();
+    fixture.details.mockImplementation(() => HttpResponse.json(verifiedDetail(fixture.second)));
+    fixture.actions.mockImplementationOnce(() => HttpResponse.json({ ...verifiedDetail(fixture.second), comparison: {
+      offset: 0, totalCount: 1, hasBaseline: false, next: null,
+      rows: [actionRow('first-observation', { status: 'noBaseline', previous: null })],
+    }}));
+    const view = await region();
+    await fixture.user.click(await openButton(view, secondGrant));
+    await fixture.user.click(await view.findByRole('button', { name: t.viewActions }));
+    expect(await view.findByText(t.noBaseline)).toBeVisible();
+    expect(view.getByText(t.actionNoBaseline)).toBeVisible();
+    const noBaseline = within(view.getByText('first-observation').closest('li')!);
+    await fixture.user.click(noBaseline.getByText(t.actionMetadata));
+    expect(noBaseline.getByText(t.noPreviousSource)).toBeVisible();
+    expect(noBaseline.queryByText(t.absentSource)).toBeNull();
+    expect(view.queryByRole('button', { name: t.next })).toBeNull();
+    fixture.actions.mockImplementationOnce(() => HttpResponse.json({ ...verifiedDetail(fixture.second), comparison: {
+      offset: 0, totalCount: 0, hasBaseline: true, next: null, rows: [],
+    }}));
+    await fixture.user.click(view.getByRole('button', { name: t.refresh }));
+    expect(await view.findByText(t.actionEmpty)).toBeVisible();
+    expect(view.queryByText('first-observation')).toBeNull();
+    fixture.actions.mockImplementationOnce(() => HttpResponse.json({ ...envelope(), grant: fixture.second,
+      actionList: { status: 'unconfirmed', lastCompletedAt: null }, comparison: null }));
+    await fixture.user.click(view.getByRole('button', { name: t.refresh }));
+    expect(await view.findByText(t.actionUnavailable)).toBeVisible();
+    expect(view.getByText(t.actionListUnconfirmed)).toBeVisible();
+    expect(view.queryByText(t.actionEmpty)).toBeNull();
+  });
+
+  it.each(['en', 'ru', 'es'] as const)(
+    'closes the exact withdrawn action comparison for same-named apps on the same service (%s)', async locale => {
+      const fixture = renderReview();
+      // Both approvals belong to the same employee and published HTTP service.
+      Object.assign(fixture.first, {
+        serverId: fixture.second.serverId, executionBinding: fixture.second.executionBinding, mode: fixture.second.mode,
+      });
+      const replacement = grant({ ...fixture.second, activationId: '44000000-1111-4111-a111-111111111333', grantId: replacementGrant });
+      fixture.details.mockImplementation((_account, activationId, grantId) => {
+        const item = fixture.rows.find(row => row.activationId === activationId && row.grantId === grantId);
+        return item ? HttpResponse.json(verifiedDetail(item)) : new HttpResponse(null, { status: 404 });
+      });
+      const withdrawalRead = deferred();
+      fixture.actions.mockImplementation(async (_account, activationId, grantId, after) => {
+        const item = fixture.rows.find(row => row.activationId === activationId && row.grantId === grantId);
+        if (!item) {
+          await withdrawalRead.pending;
+          return new HttpResponse(null, { status: 404 });
+        }
+        if (after !== null) {
+          if (grantId !== secondGrant || after !== actionCursor) return new HttpResponse(null, { status: 400 });
+          const comparison = {
+            offset: 20, totalCount: 21, hasBaseline: true, next: null,
+            rows: [actionRow('retired_20', { status: 'removed', current: null })],
+          };
+          return HttpResponse.json({ ...verifiedDetail(item), comparison });
+        }
+        const comparison: EmployeeActionComparison = grantId === secondGrant ? {
+          offset: 0, totalCount: 21, hasBaseline: true, next: actionCursor,
+          rows: Array.from({ length: 20 }, (_, index) => actionRow(`retired_${String(index).padStart(2, '0')}`, {
+            status: 'removed', current: null, previous: source({ title: index === 0 ? 'Retired guide' : null }),
+          })),
+        } : {
+          offset: 0, totalCount: 1, hasBaseline: false, next: null,
+          rows: [actionRow(grantId === firstGrant ? 'original-action' : 'replacement-action', { status: 'noBaseline', previous: null })],
+        };
+        return HttpResponse.json({ ...verifiedDetail(item), comparison });
+      });
+      act(() => setLanguage(locale));
+      const m = employeeGrantMessages[locale];
+      const view = within(await screen.findByRole('region', { name: m.title }));
+      await fixture.user.click(await openButton(view, secondGrant));
+      await fixture.user.click(await view.findByRole('button', { name: m.viewActions }));
+      const row = within((await view.findByText('retired_00')).closest('li')!);
+      expect(view.getAllByText(m.removed)).toHaveLength(20);
+      expect(view.getByText(m.actionScope)).toBeVisible();
+      await fixture.user.click(row.getByText(m.actionMetadata));
+      expect(row.getByText('Retired guide')).toBeVisible();
+      expect(row.getByText(m.absentSource)).toBeVisible();
+      await fixture.user.click(view.getByText(m.identifiers));
+      expect(view.getByText(fixture.second.clientId)).toBeVisible();
+      expect(view.queryByText(fixture.first.clientId)).toBeNull();
+      expect(fixture.actions).toHaveBeenCalledExactlyOnceWith(owner, fixture.second.activationId, secondGrant, null);
+
+      // Withdrawal followed by a newly issued approval for the very same app.
+      fixture.rows.splice(1, 1, replacement);
+      await fixture.user.click(view.getByRole('button', { name: m.next }));
+      try {
+        expect(await view.findByText(m.checking)).toBeVisible();
+        expect(view.queryByText('retired_00')).toBeNull();
+        expect(view.queryByText('Retired guide')).toBeNull();
+        expect(view.queryByRole('button', { name: m.next })).toBeNull();
+        await waitFor(() => expect(fixture.actions).toHaveBeenLastCalledWith(owner, fixture.second.activationId, secondGrant, actionCursor));
+      } finally {
+        withdrawalRead.release();
+      }
+      expect(await view.findByText(m.actionUnavailable)).toBeVisible();
+      expect(view.queryByText('retired_00')).toBeNull();
+      expect(view.queryByText('Retired guide')).toBeNull();
+      expect(view.queryByText(fixture.second.clientId)).toBeNull();
+      expect(view.queryByText(replacementGrant)).toBeNull();
+      expect(view.queryByText('replacement-action')).toBeNull();
+      expect(view.queryByRole('button', { name: m.next })).toBeNull();
+      expect(fixture.actions.mock.calls).toEqual([
+        [owner, fixture.second.activationId, secondGrant, null],
+        [owner, fixture.second.activationId, secondGrant, actionCursor],
+      ]);
+      await fixture.user.click(view.getByRole('button', { name: m.backToDetail }));
+      expect(await view.findByText(m.gone)).toBeVisible();
+      expect(fixture.details).toHaveBeenLastCalledWith(owner, fixture.second.activationId, secondGrant);
+      await fixture.user.click(view.getByRole('button', { name: m.back }));
+      expect(await openButton(view, replacementGrant)).toBeVisible();
+      expect(view.queryByRole('button', { name: new RegExp(secondGrant) })).toBeNull();
+      await fixture.user.click(await openButton(view, firstGrant));
+      await fixture.user.click(await view.findByRole('button', { name: m.viewActions }));
+      expect(await view.findByText('original-action')).toBeVisible();
+      expect(view.getByText(m.actionNoBaseline)).toBeVisible();
+      expect(view.queryByText('replacement-action')).toBeNull();
+      expect(view.queryByText('retired_00')).toBeNull();
+      expect(fixture.actions).toHaveBeenLastCalledWith(owner, fixture.first.activationId, firstGrant, null);
+    },
+  );
+
+  it('expires an action comparison with open metadata and continuation without another read', async () => {
+    const fixture = renderReview();
+    fixture.details.mockImplementation(() => HttpResponse.json(verifiedDetail(fixture.second)));
+    fixture.actions.mockImplementation(() => HttpResponse.json({
+      ...verifiedDetail(fixture.second), ...envelope(owner, 30_000), comparison: firstActionPage(),
+    }));
+    const view = await region();
+    await fixture.user.click(await openButton(view, secondGrant));
+    const openActions = await view.findByRole('button', { name: t.viewActions });
+    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+    try {
+      fireEvent.click(openActions);
+      await vi.waitFor(() => expect(view.getByText('changed-action')).toBeVisible());
+      const row = within(view.getByText('changed-action').closest('li')!);
+      fireEvent.click(row.getByText(t.actionMetadata));
+      expect(row.getByText('Previous title')).toBeVisible();
+      expect(view.getByRole('button', { name: t.next })).toBeVisible();
+      act(() => vi.advanceTimersByTime(30_001));
+      expect(view.getByText(t.expired)).toBeVisible();
+      expect(view.queryByText('changed-action')).toBeNull();
+      expect(view.queryByText('Previous title')).toBeNull();
+      expect(view.queryByText(t.actionListVerified)).toBeNull();
+      expect(view.queryByRole('button', { name: t.next })).toBeNull();
+      expect(fixture.actions).toHaveBeenCalledExactlyOnceWith(owner, fixture.second.activationId, secondGrant, null);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not display a response for the prior account when an action page is pending', async () => {
+    const fixture = renderReview();
+    fixture.details.mockImplementation(() => HttpResponse.json(verifiedDetail(fixture.second)));
+    fixture.actions.mockImplementationOnce(() => HttpResponse.json({ ...verifiedDetail(fixture.second), comparison: firstActionPage() }));
+    const pending = deferred();
+    fixture.actions.mockImplementationOnce(async () => {
+      await pending.pending;
+      return HttpResponse.json({ ...verifiedDetail(fixture.second), comparison: lastActionPage() });
+    });
+    const view = await region();
+    await fixture.user.click(await openButton(view, secondGrant));
+    await fixture.user.click(await view.findByRole('button', { name: t.viewActions }));
+    expect(await view.findByText('changed-action')).toBeVisible();
+    await fixture.user.click(view.getByRole('button', { name: t.next }));
+    await waitFor(() => expect(fixture.actions).toHaveBeenLastCalledWith(owner, fixture.second.activationId, secondGrant, actionCursor));
+    fixture.account.id = otherOwner;
+    fixture.rows.splice(0, 2, grant({ grantId: replacementGrant, employeeName: 'Other employee', clientId: 'other-app' }));
+    await act(() => fixture.client.invalidateQueries({ queryKey: queryKeys.auth.me() }));
+    expect(await screen.findByText('Other employee')).toBeVisible();
+    pending.release();
+    await waitFor(() => expect(fixture.lists).toHaveBeenLastCalledWith(otherOwner, null));
+    expect(screen.queryByText('changed-action')).toBeNull();
+    expect(screen.queryByText('last-page-action')).toBeNull();
+    expect(screen.queryByText(t.actionComparison)).toBeNull();
+  });
+
+  it.each(['unverified', 'suppressed name with a title', 'long name', 'incorrect offset'])(
+    'discards malformed action comparison (%s)', async problem => {
+      const fixture = renderReview();
+      fixture.details.mockImplementation(() => HttpResponse.json(verifiedDetail(fixture.second)));
+      const comparison = firstActionPage();
+      if (problem === 'suppressed name with a title') comparison.rows[0].name = null;
+      if (problem === 'long name') comparison.rows[0].name = 'a'.repeat(257);
+      if (problem === 'incorrect offset') comparison.offset = 20;
+      fixture.actions.mockImplementationOnce(() => HttpResponse.json({
+        ...verifiedDetail(fixture.second),
+        ...(problem === 'unverified' ? { actionList: { status: 'unconfirmed', lastCompletedAt: null } } : {}),
+        comparison,
+      }));
+      const view = await region();
+      await fixture.user.click(await openButton(view, secondGrant));
+      await fixture.user.click(await view.findByRole('button', { name: t.viewActions }));
+      expect(await view.findByText(t.failed)).toBeVisible();
+      expect(view.queryByText('changed-action')).toBeNull();
+      expect(view.queryByText('added-action')).toBeNull();
+      expect(view.queryByRole('button', { name: t.next })).toBeNull();
+    },
+  );
 
   it.each([
     [401, t.auth], [403, t.auth], [404, t.unavailable], [409, t.accountChanged], [503, t.failed],

@@ -20,7 +20,7 @@ internal sealed record EmployeeGrantDto(Guid ActivationId, string GrantId, Guid 
 }
 
 internal sealed record EmployeeGrantPage(DateTimeOffset CheckedAt, DateTimeOffset RecheckAt,
-    List<EmployeeGrantDto> Grants, Guid? After, EmployeeActionListDto? ActionList);
+    List<EmployeeGrantDto> Grants, Guid? After, EmployeeActionListDto? ActionList, byte[]? ActionResponse = null);
 
 internal sealed partial class OrganizationPublications
 {
@@ -29,9 +29,11 @@ internal sealed partial class OrganizationPublications
     private const int EmployeeGrantPageSize = 4;
 
     internal async Task<EmployeeGrantPage> ReviewEmployeeGrantsAsync(SharingActor caller, Guid? after,
-        Guid? activationId, string? grantId, CancellationToken ct, IClusterClient? cluster = null)
+        Guid? activationId, string? grantId, CancellationToken ct, IClusterClient? cluster = null,
+        EmployeeActionRequest? actions = null)
     {
-        if (activationId.HasValue != (grantId is not null) || activationId.HasValue && after.HasValue)
+        if (activationId.HasValue != (grantId is not null) || activationId.HasValue && after.HasValue ||
+            actions is not null && activationId is null)
             throw new SharingRejected(Invalid);
         EmployeeListCheck? check = null;
         for (var attempt = 0; ; attempt++)
@@ -39,14 +41,14 @@ internal sealed partial class OrganizationPublications
             try
             {
                 var read = await ReadEmployeeGrantPageAsync(caller, after, activationId, grantId, ct,
-                    canCheck: cluster is not null && check is null, check);
+                    canCheck: cluster is not null && check is null, check, actions);
                 if (read.Pending is not { } pending) return read.Page;
 
                 // The preflight context and transaction have both been disposed.
                 // Never ask a different session to stand in for this one.
                 check = await CheckEmployeeListAsync(cluster!, pending, read.Page, ct);
                 return (await ReadEmployeeGrantPageAsync(caller, after, activationId, grantId, ct,
-                    canCheck: false, check)).Page;
+                    canCheck: false, check, actions)).Page;
             }
             catch (Exception ex) when (ex is DbUpdateConcurrencyException || ex.GetBaseException() is PostgresException
                 { SqlState: PostgresErrorCodes.SerializationFailure or PostgresErrorCodes.DeadlockDetected })
@@ -70,7 +72,7 @@ internal sealed partial class OrganizationPublications
 
     private async Task<(EmployeeGrantPage Page, EmployeeListCandidate? Pending)> ReadEmployeeGrantPageAsync(
         SharingActor caller, Guid? after, Guid? activationId, string? grantId, CancellationToken ct,
-        bool canCheck, EmployeeListCheck? check)
+        bool canCheck, EmployeeListCheck? check, EmployeeActionRequest? actions)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
@@ -154,7 +156,24 @@ internal sealed partial class OrganizationPublications
             CheckTime();
             return (page, candidate);
         }
-        var mirrors = await StageEmployeeGrantReviewAsync(db, caller, activationId, grants, list, ct);
+        string? comparisonStatus = null;
+        if (actions is not null)
+        {
+            CheckTime();
+            var comparison = list?.Status == "verified" && check is not null
+                ? await ReadEmployeeActionsAsync(db, caller, check, actions, ct)
+                : null;
+            if (comparison is null)
+            {
+                if (actions.After is not null) throw new SharingRejected(Conflict);
+                if (list?.Status == "verified") list = list with { Status = "unconfirmed" };
+            }
+            comparisonStatus = comparison is null ? "unavailable" : "available";
+            page = page with { ActionList = list, ActionResponse = EmployeeActionRequest.Serialize(
+                account, checkedAt, until, grants.Single(), list!, comparison) };
+            CheckTime();
+        }
+        var mirrors = await StageEmployeeGrantReviewAsync(db, caller, activationId, grants, list, comparisonStatus, ct);
         CheckTime();
         await tx.CommitAsync(ct);
         foreach (var mirror in mirrors) mirror();
@@ -171,7 +190,8 @@ internal sealed partial class OrganizationPublications
     }
 
     private async Task<List<Action>> StageEmployeeGrantReviewAsync(KoratDbContext db, SharingActor caller,
-        Guid? activationId, List<EmployeeGrantDto> grants, EmployeeActionListDto? list, CancellationToken ct)
+        Guid? activationId, List<EmployeeGrantDto> grants, EmployeeActionListDto? list, string? comparisonStatus,
+        CancellationToken ct)
     {
         if (audit is not ITransactionalAuditLog chain) throw new SharingRejected(Busy);
         var mirrors = new List<Action>();
@@ -188,7 +208,10 @@ internal sealed partial class OrganizationPublications
                 SpaceId: scope.Key.SpaceId, ActorType: AuditActorTypes.User,
                 ActorId: caller.Identity.User.ToString(), AuthKind: "sso",
                 DetailsJson: list is null ? AuditDetails.Json(new { organizationId, activationIds })
-                    : AuditDetails.Json(new { organizationId, activationIds, actionListStatus = list.Status })), ct));
+                    : comparisonStatus is null
+                        ? AuditDetails.Json(new { organizationId, activationIds, actionListStatus = list.Status })
+                        : AuditDetails.Json(new { organizationId, activationIds, actionListStatus = list.Status,
+                            comparisonStatus })), ct));
         }
         if (mirrors.Count > 0)
         {

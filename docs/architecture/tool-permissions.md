@@ -133,13 +133,17 @@ observe changes. Automatic refresh on `notifications/tools/list_changed`,
 a stable source revision across pages and per-call authorization remain
 separate work.
 
-## Proposed review for [#9](https://github.com/korat-ai/mcp-hub/issues/9)
+## Owner review and proposed decisions for [#9](https://github.com/korat-ai/mcp-hub/issues/9)
 
 The first [employee permission view](employee-grant-review.md) verifies the
 service-wide grant and execution context, even when the app is disconnected.
 The detail card also shows the [list verification status and last complete
 read time](employee-grant-review.md#what-the-owner-can-confirm).
-The following action comparison and decisions remain proposed.
+A verified owner can now [compare two saved versions](employee-grant-review.md#comparing-actions)
+in the read-only pilot. The screen shows one title per source and the
+reported hints. The [MCP annotation contract](https://modelcontextprotocol.io/specification/2025-11-25/schema#toolannotations)
+limits destructive and repeat-effect hints to modifying actions. Future
+controls below would add explicit decisions and effective overrides.
 
 The Space owner opens **Access → Permissions**, selects the exact grant and
 checks the Space, caller, client, server, approved revision and upstream

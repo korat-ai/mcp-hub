@@ -1,17 +1,22 @@
 import { useEffect, useState } from 'react';
 import { api, ApiError } from '@/lib/api';
-import type { EmployeeGrant, EmployeeGrantActionList, EmployeeGrantDetails, EmployeeGrantPage } from '@/types/api';
+import type {
+  EmployeeActionChange, EmployeeActionComparison, EmployeeActionRow, EmployeeActionSource,
+  EmployeeGrant, EmployeeGrantActionList, EmployeeGrantActions, EmployeeGrantDetails, EmployeeGrantPage,
+} from '@/types/api';
 import { normalizeAccountId } from './organizationSharing';
 
 export type GrantReviewTarget =
   | { kind: 'page'; after: string | null }
-  | { kind: 'details'; activationId: string; grantId: string };
+  | { kind: 'details'; activationId: string; grantId: string }
+  | { kind: 'actions'; activationId: string; grantId: string; after: string | null; offset: number };
 
 type Snapshot = {
   checkedAt: string;
   recheckAt: string;
   grants: EmployeeGrant[];
   actionList: EmployeeGrantActionList;
+  comparison: EmployeeActionComparison | null;
   next: string | null;
   deadline: number;
   monotonicDeadline: number;
@@ -82,8 +87,60 @@ function actionListOf(value: unknown, grant: EmployeeGrant, checkedAt: string): 
   return { status, lastCompletedAt };
 }
 
+const actionChanges: ReadonlySet<EmployeeActionChange> = new Set(['inputSchema', 'outputSchema', 'titles', 'annotations', 'other']);
+const hintFields = ['readOnlyHint', 'destructiveHint', 'idempotentHint', 'openWorldHint'] as const;
+
+function record(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function validSource(value: unknown, name: string | null): value is EmployeeActionSource {
+  return record(value)
+    && (value.title === null || (name !== null && typeof value.title === 'string' && value.title.length <= 160 && value.title.trim() !== ''))
+    && hintFields.every(field => value[field] === null || typeof value[field] === 'boolean');
+}
+
+function validRow(value: unknown, hasBaseline: boolean): value is EmployeeActionRow {
+  if (!record(value) || (value.name !== null && (typeof value.name !== 'string' || value.name.length > 256 || value.name.trim() === ''))
+    || !Array.isArray(value.changes) || value.changes.some(change => !actionChanges.has(change))
+    || new Set(value.changes).size !== value.changes.length
+    || (value.status === 'changed' ? value.changes.length === 0 : value.changes.length !== 0)) return false;
+  const name = value.name;
+  if (!hasBaseline) return value.status === 'noBaseline' && validSource(value.current, name) && value.previous === null;
+  switch (value.status) {
+    case 'added': return validSource(value.current, name) && value.previous === null;
+    case 'removed': return value.current === null && validSource(value.previous, name);
+    case 'same':
+    case 'sameAfterGap':
+    case 'changed': return validSource(value.current, name) && validSource(value.previous, name);
+    default: return false;
+  }
+}
+
+const actionPageSize = 20;
+
+function comparisonOf(
+  value: unknown,
+  target: Extract<GrantReviewTarget, { kind: 'actions' }>,
+  actionList: EmployeeGrantActionList,
+): EmployeeActionComparison | null {
+  if (value === null) return null;
+  if (actionList.status !== 'verified' || !record(value)) throw new Error('Invalid action comparison');
+  const { offset, totalCount, hasBaseline, rows, next } = value;
+  if (offset !== target.offset || typeof totalCount !== 'number' || !Number.isInteger(totalCount)
+    || totalCount < 0 || totalCount > 20_000 || (target.offset > 0 && target.offset >= totalCount)
+    || typeof hasBaseline !== 'boolean' || !Array.isArray(rows)
+    || rows.length !== Math.min(actionPageSize, totalCount - target.offset)
+    || !rows.every(row => validRow(row, hasBaseline))) throw new Error('Invalid action comparison page');
+  const hasMore = target.offset + rows.length < totalCount;
+  if (hasMore ? typeof next !== 'string' || !next || next.length > 1024 || next === target.after : next !== null) {
+    throw new Error('Invalid action comparison continuation');
+  }
+  return { offset: target.offset, totalCount, hasBaseline, rows, next: hasMore ? next as string : null };
+}
+
 function snapshotOf(
-  response: EmployeeGrantPage | EmployeeGrantDetails,
+  response: EmployeeGrantPage | EmployeeGrantDetails | EmployeeGrantActions,
   accountId: string,
   target: GrantReviewTarget,
   startedAt: number,
@@ -115,11 +172,14 @@ function snapshotOf(
     throw new Error('Invalid permission records');
   }
   const deadline = grants.reduce((time, grant) => Math.min(time, Date.parse(grant.expiresAt)), recheckAt);
+  const actionList = target.kind !== 'page' && 'grant' in response
+    ? actionListOf(response.actionList, response.grant, response.checkedAt)
+    : unconfirmedActionList;
+  const comparison = target.kind === 'actions'
+    ? comparisonOf('comparison' in response ? response.comparison : undefined, target, actionList)
+    : null;
   return {
-    checkedAt: response.checkedAt, recheckAt: response.recheckAt, grants, next, deadline,
-    actionList: target.kind === 'details' && 'grant' in response
-      ? actionListOf(response.actionList, response.grant, response.checkedAt)
-      : unconfirmedActionList,
+    checkedAt: response.checkedAt, recheckAt: response.recheckAt, grants, next, deadline, actionList, comparison,
     // Start the lifetime bound before sending the request. Neither a slow reply
     // nor a wall clock set backwards should extend the server's snapshot horizon.
     monotonicDeadline: startedAt + Math.max(0, deadline - checkedAt),
@@ -151,7 +211,9 @@ export function useEmployeeGrantSnapshot(accountId: string, target: GrantReviewT
       try {
         const response = target.kind === 'page'
           ? await api.organizationSharing.employeeGrants.list(accountId, target.after, signal)
-          : await api.organizationSharing.employeeGrants.details(accountId, target.activationId, target.grantId, signal);
+          : target.kind === 'details'
+            ? await api.organizationSharing.employeeGrants.details(accountId, target.activationId, target.grantId, signal)
+            : await api.organizationSharing.employeeGrants.actions(accountId, target.activationId, target.grantId, target.after, signal);
         if (signal.aborted) return;
         const snapshot = snapshotOf(response, accountId, target, startedAt);
         if (snapshotIsCurrent(snapshot)) setState({ status: 'ready', snapshot });

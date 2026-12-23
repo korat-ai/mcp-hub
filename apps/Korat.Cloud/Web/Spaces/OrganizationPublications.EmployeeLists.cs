@@ -6,20 +6,20 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Korat.Cloud.Web.Spaces;
 
-// The only action metadata disclosed by the owner card. No transport identities,
-// raw definitions, parameters, results or even tool names are needed here.
+// The ordinary detail card contains no names. Only the separate actions
+// read can request a display projection after this check succeeds.
 internal sealed record EmployeeActionListDto(string Status, DateTimeOffset? LastCompletedAt);
 
 internal sealed partial class OrganizationPublications
 {
     private sealed record EmployeeListCandidate(MemberToolWitnessKey Key, Guid Version, Guid Execution,
-        int ExecutionCount, DateTimeOffset LastCompletedAt)
+        int ExecutionCount, DateTimeOffset LastCompletedAt, Guid? PreviousId)
     {
         public override string ToString() => nameof(EmployeeListCandidate);
     }
 
     private sealed record EmployeeListCheck(EmployeeListCandidate Candidate, DateTimeOffset StartedAt,
-        DateTimeOffset RecheckAt, DateTimeOffset? VerifiedAt);
+        DateTimeOffset RecheckAt, DateTimeOffset? VerifiedAt, Guid? ChangeVersion = null);
 
     // Called inside an authorized detail read, on each side of the remote wait.
     // No client-provided observer, attempt, execution, or snapshot selectors.
@@ -40,7 +40,7 @@ internal sealed partial class OrganizationPublications
                 o.SpaceId == pin.SpaceId && o.ServerId == pin.ServerId &&
                 o.SourceRevision == binding.SourceRevision && o.ExecutionBinding == binding.ExecutionBinding)
             .Select(o => new { o.Status, o.SessionId, o.ObserverId, o.StreamId, o.Revision, o.SnapshotId,
-                o.LastCompletedAt, Pending = db.Set<MemberToolReadHead>().Any(h => h.ActivationId == o.ActivationId) })
+                o.PreviousId, o.LastCompletedAt, Pending = db.Set<MemberToolReadHead>().Any(h => h.ActivationId == o.ActivationId) })
             .SingleOrDefaultAsync(ct);
 
         // A failed attempt can preserve the last complete observation. Neither
@@ -99,7 +99,7 @@ internal sealed partial class OrganizationPublications
 
         var key = new MemberToolWitnessKey(pin, consumer.Value, receiver.Handle, receiver.ReceiverId,
             row.SessionId, connection, row.ObserverId, row.Revision, snapshot, marker);
-        return (unavailable, new(key, binding.ActivationVersion, running.ExecutionId, count, last.Value));
+        return (unavailable, new(key, binding.ActivationVersion, running.ExecutionId, count, last.Value, row.PreviousId));
     }
 
     private async Task<EmployeeListCheck> CheckEmployeeListAsync(IClusterClient cluster, EmployeeListCandidate candidate,
@@ -135,7 +135,7 @@ internal sealed partial class OrganizationPublications
             var at = clock.GetUtcNow();
             if (at < page.CheckedAt || at >= page.RecheckAt || await Observe() != expected ||
                 await Inspect() != expected || token.IsCancellationRequested) return unknown;
-            return unknown with { VerifiedAt = at };
+            return unknown with { VerifiedAt = at, ChangeVersion = expected.ChangeVersion };
         }
         catch (Exception)
         {
