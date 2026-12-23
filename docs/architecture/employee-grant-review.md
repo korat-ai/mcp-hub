@@ -52,13 +52,53 @@ Responses use `Cache-Control: private, no-store`.
   The response omits login IDs, credentials, callback and source URLs, commands,
   arguments, tool names, definitions, raw observations and results.
 
+## Comparing actions
+
+In [#185](https://github.com/korat-ai/mcp-hub/issues/185), **View actions** opens a
+separate read-only view from a verified grant. An owner can identify the Space,
+service, employee, client, grant and execution binding even when display names
+match. Access still covers the service. No action can be run from this view.
+
+`GET /api/organization-sharing/employee-grants/{activationId}/actions?accountId=…&grantId=…`
+returns a freshly checked detail plus a nullable `comparison`. Request subsequent
+pages with `after` set to the preceding `next`. Inventory and the ordinary
+detail keep their previous contracts.
+
+- Every request repeats the detail authorization and witness checks below.
+  Only the final matching database snapshot loads both saved lists for this
+  observation. One incomplete read, an unavailable witness or unreadable
+  history withholds the entire comparison. The first page can then show
+  the checked permission and a null comparison. A valid empty comparison
+  has an empty array and a total of zero.
+- A page contains `offset`, `totalCount`, `hasBaseline`, `rows` and `next`.
+  There are up to 20 positions, including suppressed names. The last page
+  has a null continuation. The server measures the entire escaped JSON
+  response before staging the audit. More than 96 KiB fails with an empty 503.
+  See the [display fields and limits](member-tool-comparison.md#owner-display).
+- The [reader](../../apps/Korat.Cloud/Web/Spaces/OrganizationPublications.EmployeeActions.cs)
+  binds the protected position to the owner, login, session, exact grant,
+  observed execution, change version, read attempt and both stored versions
+  including their bytes. A cursor has no authority to select a version.
+  Invalid input returns 400. A changed observation on continuation gives
+  409 with no page. A withdrawn grant gives 404. An expired identity follows
+  the ordinary entry checks. No page is appended to older data.
+- Refresh or returning to the tab restarts at page one. The browser drops
+  old rows before waiting and on expiry, failed reads or an account change.
+  It can display a successful check up to its deadline. There is no push
+  invalidation. A mixed-version server without the route gives no comparison.
+- [HTTP tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.EmployeeActions.cs)
+  exercise the owner flow with synthetic identities, PostgreSQL and controlled
+  worker replies. [UI tests](../../apps/Korat.App/tests/routes/employee-grants.test.tsx)
+  check delayed replies and the difference between an absent action and an
+  absent comparison version.
+
 ## What the owner can confirm
 
 The [detail card](../../apps/Korat.App/src/account/EmployeeGrantsSection.tsx)
 separates `checkedAt` (the instant being verified) from
 `actionList.lastCompletedAt` (the last complete read in UTC, or null).
-Only the detail route reads the observation. It selects metadata without
-loading the stored definitions. A missing summary from an earlier server
+The detail route reads observation metadata without loading the definitions.
+The separate comparison route checks the same metadata first. A missing summary from an earlier server
 gives no confirmation. No status establishes that the client received an
 answer or called an action.
 
@@ -104,7 +144,9 @@ For each Space with disclosed rows, the reader appends one
 final transaction. It records the SSO actor and Space. The target is the
 organization for a page or the activation for a detail. The event includes
 `organizationId` and the corresponding `activationIds`. A detail adds only
-`actionListStatus`. An empty or denied read
+`actionListStatus`. An actions request adds `comparisonStatus` with value
+`available` or `unavailable`. No source fields, positions or cursors enter this
+event. An empty or denied inventory read
 discloses no rows and adds no such event. The event means the transaction
 approved disclosure. It cannot prove delivery to the browser. The current
 shared audit head can still serialize unrelated writers. Independent organization
@@ -143,5 +185,6 @@ use independent web hosts and PostgreSQL with controlled Orleans replies.
 The [component tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ToolWitness.cs)
 exercise worker changes and cold activations on separate silos. A successful
 end-to-end check against both live endpoints still needs verification.
-[Action review](tool-permissions.md) also needs a bounded change summary.
-Per-action decisions and call enforcement are outside this read contract.
+A history of returns, metadata retention and organization capacity limits
+remain open. [Per-action decisions](tool-permissions.md) and call enforcement
+are outside this read contract.

@@ -68,6 +68,8 @@ on:
       - 'apps/Korat.Cloud/Web/Spaces/OrganizationPublications.AssignmentRetirement.cs'
       - 'apps/Korat.Cloud/Web/Spaces/OrganizationPublications.EmployeeGrants.cs'
       - 'apps/Korat.Cloud/Web/Spaces/OrganizationPublications.EmployeeLists.cs'
+      - 'apps/Korat.Cloud/Web/Spaces/OrganizationPublications.EmployeeActions.cs'
+      - 'apps/Korat.Cloud/Web/Spaces/EmployeeActionComparisonDto.cs'
       - 'apps/Korat.Cloud/Web/Spaces/OrganizationPublications.LiveBinding.cs'
       - 'apps/Korat.Cloud/Web/Spaces/OrganizationPublications.Expiry.cs'
       - 'apps/Korat.Cloud/Web/Spaces/OrganizationPublications.InvalidationCompletion.cs'

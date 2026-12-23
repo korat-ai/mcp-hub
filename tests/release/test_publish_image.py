@@ -441,6 +441,7 @@ esac""")
         self.assertIn("SpaceMcp.MemberToolDefinitionTests", SUITES[AUTH_PROJECT])
         self.assertIn("SpaceMcp.MemberToolSnapshotTests", SUITES[AUTH_PROJECT])
         self.assertIn("SpaceMcp.MemberToolComparisonTests", SUITES[AUTH_PROJECT])
+        self.assertIn("SpaceMcp.EmployeeActionComparisonTests", SUITES[AUTH_PROJECT])
         self.assertIn("SpaceMcp.MemberToolWitnessTests", SUITES[AUTH_PROJECT])
         self.assertIn("MemberToolWorkerTests", SUITES[AUTH_PROJECT])
         self.assertIn("SpaceMcp.MemberCatalogTests", SUITES[AUTH_PROJECT])
@@ -473,6 +474,10 @@ esac""")
             "apps/Korat.Cloud/Web/Spaces/OrganizationPublications.ToolObservations.cs",
             "apps/Korat.Cloud/Web/Spaces/OrganizationPublications.EmployeeGrants.cs",
             "apps/Korat.Cloud/Web/Spaces/OrganizationPublications.EmployeeLists.cs",
+            "apps/Korat.Cloud/Web/Spaces/OrganizationPublications.EmployeeActions.cs",
+            "apps/Korat.Cloud/Web/Spaces/EmployeeActionComparisonDto.cs",
+            "tests/Korat.Auth.Tests/OrganizationPublicationWebTests.EmployeeActions.cs",
+            "tests/Korat.Auth.Tests/SpaceMcp/EmployeeActionComparisonTests.cs",
             "apps/Korat.Cloud/Web/Spaces/OrganizationPublications.LiveBinding.cs",
             "apps/Korat.Cloud/Web/Spaces/OrganizationSharingEndpoints.EmployeeGrants.cs",
             "apps/Korat.Cloud/Web/Auth/Endpoints/AuthApiEndpoints.cs",
@@ -606,7 +611,8 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
         worker = f"{AUTH_PROJECT}.MemberToolWorkerTests"
         witness = f"{AUTH_PROJECT}.SpaceMcp.MemberToolWitnessTests"
         comparison = f"{AUTH_PROJECT}.SpaceMcp.MemberToolComparisonTests"
-        required = {web, snapshot, storage, worker, witness, comparison}
+        display = f"{AUTH_PROJECT}.SpaceMcp.EmployeeActionComparisonTests"
+        required = {web, snapshot, storage, worker, witness, comparison, display}
         critical = [
             (web, "PilotWebAnOpenConfirmationSurvivesHostReplacementWithoutReissuingPeerAccess"),
             (web, "PilotWebOwnerSeesOneCompletionAfterMissedStopAndInterruptedConfirmation"),
@@ -617,6 +623,24 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
             (web, "EmployeeGrantReviewDiscardsTheCardWhenWithdrawalCommitsDuringTheRead"),
             (web, "EmployeeGrantReviewRejectsPartialPagesWhenTheRegistrationReadFails"),
             (web, "EmployeeGrantReviewShowsOnlyTheVerifiedLocalExecutionRevision"),
+            (web, "EmployeeActionsExposeOnlyTheComparedFieldsAndAuditTheDisclosure"),
+            (web, "EmployeeActionsBoundTheEntireEscapedResponse"),
+            (web, "EmployeeActionsRejectOversizedResponsesEvenWhenUtf16TextFits"),
+            (web, "EmployeeActionsRecheckEachPageAndRejectStaleVersionsAndWithdrawal"),
+            (web, "EmployeeActionsRejectPageWhenPreviousContentChangesUnderTheSameId"),
+            (web, "EmployeeActionsDistinguishCompleteRemovalFromUnreadableHistory"),
+            (web, "EmployeeActionsNeverListDuringAnInterruptedRead"),
+            (web, "EmployeeActionsWithholdAllRowsWhenOwnerLosesAccessDuringTheCheck"),
+            (web, "EmployeeActionsRequireTheOriginalAccountAndServerSelectedEvidence"),
+            (web, "EmployeeActionsSignOutBeforeAuditDiscardsTheSerializedPage"),
+            (display, "ProjectsStatusesChangesAndOnlyPresentSources"),
+            (display, "DistinguishesEmptyBaselineFromNoBaseline"),
+            (display, "PagePositionsIncludeSuppressedNamesAndRejectInvalidOffsets"),
+            (display, "LastPageOfMaximumUnionHasNoContinuation"),
+            (display, "AllowsOnlyExplicitDisplayFieldsWithoutDecodingOrCoercion"),
+            (display, "KeepsExactTextAtLimitsAndSuppressesOverLimitWithoutTruncation"),
+            (display, "DiagnosticsOmitAllSourceTextAndContinuation"),
+            (display, "ComparisonFailureAfterFirstPageDoesNotProducePartialResultOrCursor"),
             (web, "EmployeeListStatusVerifiesOnlyTheExactAlternatingWitnesses"),
             (web, "EmployeeListStatusKeepsAnObservationWithoutAStreamHistorical"),
             (web, "EmployeeListStatusBoundsAnUnresponsiveWorker"),

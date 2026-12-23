@@ -12,6 +12,10 @@ public sealed partial class OrganizationPublicationWebTests
         ReviewWhileSessionChangesAsync(SessionChange.SignOut);
 
     [Fact]
+    public Task EmployeeActionsSignOutBeforeAuditDiscardsTheSerializedPage() =>
+        ReviewWhileSessionChangesAsync(SessionChange.SignOut, actions: true);
+
+    [Fact]
     public Task EmployeeListStatusSignOutBeforeAuditWithholdsHistoricalDetails() =>
         ReviewWhileSessionChangesAsync(SessionChange.SignOut, stream: false);
 
@@ -64,14 +68,14 @@ public sealed partial class OrganizationPublicationWebTests
 
     private enum SessionChange { SignOut, Refresh, RefreshAfterDeadline, RefreshWithGap }
 
-    private static Task ReviewWhileSessionChangesAsync(SessionChange change, bool stream = true)
+    private static Task ReviewWhileSessionChangesAsync(SessionChange change, bool stream = true, bool actions = false)
     {
         var pause = new PauseBeforeReviewAppend();
         return WithEmployeeListStatusAsync(async card =>
         {
             var head = await card.Db.AuditChainHead.AsNoTracking().SingleAsync();
             pause.Armed = true;
-            var pending = card.GetAsync();
+            var pending = actions ? card.Owner.Client.GetAsync(ActionPath(card.Path)) : card.GetAsync();
             try
             {
                 Assert.Same(pause.Reached.Task, await Task.WhenAny(pause.Reached.Task, pending)

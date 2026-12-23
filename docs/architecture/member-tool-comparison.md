@@ -6,9 +6,10 @@ Part of [#183](https://github.com/korat-ai/mcp-hub/issues/183) and
 internal, read-only operation over two complete
 [snapshots](../../apps/Korat.Cloud/Mcp/Space/MemberToolSnapshot.cs).
 It creates no session, reads no database and makes no permission decision.
-There is no new browser endpoint or storage format.
+The [owner route](employee-grant-review.md#comparing-actions) uses a separate
+display projection. The storage format is unchanged.
 
-## Preconditions for a future owner view
+## Preconditions for the owner view
 
 The caller must authorize the exact employee grant and select the current
 and previous slots of that observation together. Verify that the current
@@ -65,10 +66,34 @@ label or an index as the identity for a decision.
 
 The continuation belongs to exactly one in-memory comparison. It carries
 no upstream cursor or authority. Discard the comparison on revalidation.
-No continuation, untrusted source text or internal model should be
-serialized directly to an owner. A future HTTP contract still needs a byte
-limit, authorization and version checks per page, display handling for
-untrusted text, audit scope and retention limits.
+The browser receives a separate protected continuation. Only display
+fields leave the [owner route](employee-grant-review.md#comparing-actions).
+
+## Owner display
+
+The [projection](../../apps/Korat.Cloud/Web/Spaces/EmployeeActionComparisonDto.cs)
+maps a row to a nullable original name, status, change categories and current
+and previous source summaries. A missing side is null. `noBaseline` means
+there is no previous saved version. Only a known baseline permits `added`
+or `removed`. The remaining states are `changed`, `same` and `sameAfterGap`.
+The latter reports equal definitions across different generations.
+The possible change labels are `inputSchema`, `outputSchema`, `titles`,
+`annotations` and `other`. No schema, examples, descriptions, extension
+contents, arguments or results are copied.
+
+Each source has its four nullable boolean hints and one optional title.
+Use `title` if present, otherwise `annotations.title`. Suppress an invalid
+title or one over 160 UTF-16 units. Suppress titles on both sides if the
+name is suppressed. Controls, formatting and selected invisible characters
+are excluded. Render text literally with isolated direction and preserve
+spaces. This cannot recognize sensitive text embedded in a valid label or
+distinguish all visually similar glyphs. Restrict this pilot to sources
+whose names and titles are suitable for their Space owner.
+
+Each new page repeats the bounded comparison. At maximum size this can
+read 20 MiB of snapshot bytes before decoding. The output limit does not
+bound the total cost of browsing all pages. Concurrent workload measurement,
+retention and per-organization capacity controls remain rollout work.
 
 [Focused tests](../../tests/Korat.Auth.Tests/SpaceMcp/MemberToolComparisonTests.cs)
 cover complete and missing evidence, changed definitions, long names and

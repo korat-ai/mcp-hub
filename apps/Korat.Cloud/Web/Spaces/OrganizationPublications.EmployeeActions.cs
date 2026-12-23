@@ -1,0 +1,98 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using Korat.Cloud.Mcp.Space;
+using Korat.Persistence;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.EntityFrameworkCore;
+using static Korat.Persistence.SharingFailure;
+
+namespace Korat.Cloud.Web.Spaces;
+
+// A cursor only records a position and a fingerprint. It cannot select
+// an observation or substitute for authorization or a new live check.
+internal sealed record EmployeeActionRequest(IDataProtector Protector, EmployeeActionRequest.Cursor? After)
+{
+    internal const int MaxBytes = 96 * 1024;
+    internal sealed record Cursor(string Scope, int Offset);
+
+    internal static EmployeeActionRequest Parse(IDataProtectionProvider provider, string? after)
+    {
+        var protector = provider.CreateProtector("Korat.OrganizationSharing.EmployeeActions.v1");
+        if (after is null) return new(protector, null);
+        if (after.Length is 0 or > 1024) throw new SharingRejected(Invalid);
+        try
+        {
+            var cursor = JsonSerializer.Deserialize<Cursor>(protector.Unprotect(after));
+            if (cursor is not { Scope.Length: 64, Offset: > 0 and < 20_000 } ||
+                cursor.Offset % EmployeeActionComparisonDto.PageSize != 0)
+                throw new SharingRejected(Invalid);
+            return new(protector, cursor);
+        }
+        catch (Exception ex) when (ex is CryptographicException or JsonException)
+        {
+            throw new SharingRejected(Invalid);
+        }
+    }
+
+    internal string Next(string scope, int offset) =>
+        Protector.Protect(JsonSerializer.Serialize(new Cursor(scope, offset)));
+
+    // Measure the exact wire representation including the grant, escaping
+    // and continuation, before approving the read in the audit transaction.
+    internal static byte[] Serialize(Guid accountId, DateTimeOffset checkedAt, DateTimeOffset recheckAt,
+        EmployeeGrantDto grant, EmployeeActionListDto actionList, EmployeeActionComparisonDto? comparison)
+    {
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(
+            new { accountId, checkedAt, recheckAt, grant, actionList, comparison }, JsonSerializerOptions.Web);
+        if (bytes.Length > MaxBytes) throw new SharingRejected(Busy);
+        return bytes;
+    }
+
+    public override string ToString() => nameof(EmployeeActionRequest);
+}
+
+internal sealed partial class OrganizationPublications
+{
+    // Called only in the final authorized repeatable-read snapshot, after
+    // both live witnesses matched. Inventory and ordinary detail never load
+    // these potentially large fields. Both slots belong to the same row.
+    private static async Task<EmployeeActionComparisonDto?> ReadEmployeeActionsAsync(
+        KoratDbContext db, SharingActor caller, EmployeeListCheck check, EmployeeActionRequest request,
+        CancellationToken ct)
+    {
+        var candidate = check.Candidate;
+        var key = candidate.Key;
+        var prior = candidate.PreviousId;
+        var slots = await db.Set<MemberToolObservation>().AsNoTracking()
+            .Where(o => o.ActivationId == key.Pin.ActivationId && o.GrantId == key.Pin.GrantId &&
+                o.Revision == key.Revision && o.Status == "current" && o.SnapshotId == key.SnapshotId &&
+                o.PreviousId == prior)
+            .Select(o => new { o.Snapshot, o.Previous }).SingleOrDefaultAsync(ct);
+        if (slots?.Snapshot is null || prior.HasValue != (slots.Previous is not null) ||
+            prior == Guid.Empty || prior == key.SnapshotId || check.ChangeVersion is null) return null;
+
+        // Also bind the bytes. A changed slot under an old ID must not shift
+        // page boundaries, even when the version metadata was left intact.
+        var scope = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            caller.Identity.User.Value, caller.LoginId, caller.SessionId, candidate, check.ChangeVersion,
+            current = SHA256.HashData(slots.Snapshot),
+            previous = slots.Previous is null ? null : SHA256.HashData(slots.Previous)
+        })));
+        if (request.After is { } after && after.Scope != scope) throw new SharingRejected(Conflict);
+
+        try
+        {
+            ct.ThrowIfCancellationRequested();
+            var current = MemberToolSnapshot.Decode(slots.Snapshot);
+            var previous = slots.Previous is null ? null : MemberToolSnapshot.Decode(slots.Previous);
+            return EmployeeActionComparisonDto.Create(current, previous, request.After?.Offset ?? 0,
+                offset => request.Next(scope, offset));
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or InvalidDataException or JsonException)
+        {
+            // Damaged history is not an absent baseline or a list of removals.
+            return null;
+        }
+    }
+}

@@ -67,6 +67,8 @@ public sealed partial class OrganizationPublicationWebTests
             await AssertEmployeeGrantInventoryAsync(employee, clock);
             await AssertEmployeeGrantInventoryAsync(reviewer, clock);
             await AssertEmployeeGrantStatusAsync(otherOwnerReader.Client, EmployeeGrantDetailPath(otherOwnerReader, first.Binding), NotFound);
+            await AssertEmployeeGrantStatusAsync(otherOwnerReader.Client, ActionPath(EmployeeGrantDetailPath(otherOwnerReader, first.Binding)), NotFound);
+            await AssertEmployeeGrantStatusAsync(employee.Client, ActionPath(EmployeeGrantDetailPath(employee, first.Binding)), NotFound);
             await AssertEmployeeGrantStatusAsync(employee.Client, EmployeeGrantDetailPath(employee, first.Binding), NotFound);
             await AssertEmployeeGrantStatusAsync(reviewer.Client, EmployeeGrantDetailPath(reviewer, first.Binding), NotFound);
             await AssertEmployeeGrantStatusAsync(ownerReader.Client, EmployeeGrantDetailPath(otherOwner, first.Binding), Conflict);
@@ -83,6 +85,9 @@ public sealed partial class OrganizationPublicationWebTests
                 owner, employee, northPublication);
             Assert.NotEqual(first.Binding.Key.ActivationId, replacement.Binding.Key.ActivationId);
             Assert.NotEqual(first.Binding.Approval.Grant, replacement.Binding.Approval.Grant);
+            await AssertEmployeeGrantStatusAsync(ownerReader.Client, ActionPath(EmployeeGrantDetailPath(ownerReader, first.Binding)), NotFound);
+            await AssertEmployeeGrantStatusAsync(ownerReader.Client,
+                ActionPath(EmployeeGrantDetailPath(ownerReader, second.Binding, replacement.Binding.Approval.Grant.Value)), NotFound);
             await AssertEmployeeGrantStatusAsync(ownerReader.Client, EmployeeGrantDetailPath(ownerReader, first.Binding), NotFound);
             await AssertEmployeeGrantStatusAsync(ownerReader.Client,
                 EmployeeGrantDetailPath(ownerReader, first.Binding, replacement.Binding.Approval.Grant.Value), NotFound);
@@ -223,8 +228,11 @@ public sealed partial class OrganizationPublicationWebTests
                 .Where(cookie => !cookie.StartsWith(OrganizationSsoProof.CookieName + "=", StringComparison.Ordinal))));
             var list = EmployeeGrantInventoryPath(owner);
             var detail = $"{EmployeeGrantReviewRoute}/{Guid.NewGuid():D}?accountId={owner.Id:D}&grantId={Guid.NewGuid():N}";
+            var actions = ActionPath(detail);
             if (!pilot)
             {
+                await AssertEmployeeGrantStatusAsync(anonymous, actions, NotFound);
+                await AssertEmployeeGrantStatusAsync(owner.Client, actions, NotFound);
                 await AssertEmployeeGrantStatusAsync(owner.Client, list, NotFound);
                 await AssertEmployeeGrantStatusAsync(owner.Client, detail, NotFound);
                 await AssertEmployeeGrantStatusAsync(anonymous, list, NotFound);
@@ -232,7 +240,7 @@ public sealed partial class OrganizationPublicationWebTests
             }
 
             await AssertEmployeeGrantInventoryAsync(owner, clock);
-            foreach (var path in new[] { list, detail })
+            foreach (var path in new[] { list, detail, actions })
             {
                 await AssertEmployeeGrantStatusAsync(anonymous, path, Unauthorized);
                 await AssertEmployeeGrantStatusAsync(withoutProof, path, Forbidden);
@@ -250,11 +258,13 @@ public sealed partial class OrganizationPublicationWebTests
             {
                 var original = writer.Configuration[key];
                 writer.Configuration[key] = key == "Sso:Issuer" ? null : "false";
+                await AssertEmployeeGrantStatusAsync(owner.Client, actions, NotFound);
                 await AssertEmployeeGrantStatusAsync(owner.Client, list, NotFound);
                 await AssertEmployeeGrantStatusAsync(owner.Client, detail, NotFound);
                 writer.Configuration[key] = original;
             }
             clock.Now += OrganizationSsoProof.Lifetime;
+            await AssertEmployeeGrantStatusAsync(owner.Client, actions, Forbidden);
             await AssertEmployeeGrantStatusAsync(owner.Client, list, Forbidden);
             await AssertEmployeeGrantStatusAsync(owner.Client, detail, Forbidden);
         }, observeMemberTools: pilot);

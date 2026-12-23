@@ -184,8 +184,10 @@ untrusted metadata. They require the same restricted operator and backup handlin
 as other sensitive member data. The recorder adds no call arguments, results,
 credentials, raw response envelopes or snapshot data to audit/log records. A source
 can embed secrets in its tool metadata. There is no dedicated metadata redaction
-or owner history endpoint. The owner review audit includes the summary status
-on a successful detail read. It omits the time of completion and all definitions.
+or full history endpoint. The [owner comparison](employee-grant-review.md#comparing-actions)
+can show names, titles, flags and changes from two saved versions. The
+review event records status and availability only, alongside the owner
+and grant scope. It omits completion time and all source metadata.
 
 Replacement rotates the two saved slots. Closing, expiring or revoking an activation
 removes live read authority but retains the evidence, including after session deletion.
@@ -248,4 +250,4 @@ and treat schema downgrade as evidence deletion.
 
 These tests use synthetic sources and independent database clients. Live client
 discovery through the complete deployed HTTP path, real process failover,
-comparison of named actions and enforcement remain to be demonstrated.
+two-host owner confirmation and enforcement remain to be demonstrated.
