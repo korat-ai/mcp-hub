@@ -85,8 +85,9 @@ function repeatedLabels(entries: { label: string; id: string }[], normalize: (te
   };
 }
 
-function PendingRequest({ accountId, spaceId, request, nowMs, focused, spaceName, availability, showClientId, showServerId, showRequestId }: {
+function PendingRequest({ accountId, profileRefreshing, spaceId, request, nowMs, focused, spaceName, availability, showClientId, showServerId, showRequestId }: {
   accountId?: string;
+  profileRefreshing: boolean;
   spaceId: string;
   request: AccessRequestSummaryDto;
   nowMs: number;
@@ -114,7 +115,7 @@ function PendingRequest({ accountId, spaceId, request, nowMs, focused, spaceName
       showClientId={showClientId} showServerId={showServerId} showRequestId={showRequestId}
       onApprove={() => void decide('approve', labels)}
       onDeny={() => void decide('deny', labels)}
-      disabled={unavailable}
+      disabled={unavailable || profileRefreshing}
       approvePending={decision?.status === 'pending' && decision.action === 'approve'}
       denyPending={decision?.status === 'pending' && decision.action === 'deny'}
       outcome={decision?.status === 'success' ? (decision.action === 'approve' ? 'approved' : 'denied') : undefined}
@@ -137,7 +138,10 @@ export function Overview() {
   // Skew is stable between fetches — derive once per serverTime change.
   const skewMs = useMemo(() => computeSkew(space.data?.serverTime), [space.data?.serverTime]);
 
-  if (space.isPaused) return <ErrorState message={t.offline} onRetry={() => void space.refetch()} />;
+  // If Retry already belongs to the profile, keep that control mounted while
+  // both reads pause. Do not reveal any cached Space summaries while offline.
+  const retryingProfile = !me.isSuccess && me.isFetched && space.isSuccess && space.data.pendingAccessRequests.length > 0;
+  if (space.isPaused && !retryingProfile) return <ErrorState message={t.offline} onRetry={() => void space.refetch()} />;
 
   if (space.isPending) {
     return (
@@ -262,7 +266,8 @@ export function Overview() {
   // Space polling cannot recover a failed profile read. Keep the retry mounted
   // through a second attempt and keep the rest of the overview available.
   const accountId = me.isSuccess && !me.isPaused ? me.data.userId : undefined;
-  const canRetryAccount = !me.isFetching && !me.isPaused;
+  const profileOffline = me.isPaused || space.isPaused;
+  const canRetryAccount = !me.isFetching && !profileOffline;
   const pendingSection = pending.length > 0 && !accountId ? (
     <section id="pending-requests" className="overview-pending" aria-label={t.pending}>
       <h1>{t.pending}</h1>
@@ -270,7 +275,7 @@ export function Overview() {
         <Skeleton className="h-32" aria-busy="true" />
       ) : (
         <div role="alert" className="space-y-3">
-          <p>{me.isPaused ? t.offline : requests.accountLoadFailed}</p>
+          <p>{profileOffline ? t.offline : requests.accountLoadFailed}</p>
           <Button type="button" variant="outline" aria-busy={me.isFetching} aria-disabled={!canRetryAccount}
             onClick={() => { if (canRetryAccount) void me.refetch({ cancelRefetch: false }); }}>
             {t.retry}
@@ -292,6 +297,7 @@ export function Overview() {
             <PendingRequest
               key={`${getIdValue(s.id)}:${getIdValue(request.id)}`}
               accountId={accountId}
+              profileRefreshing={me.isFetching}
               spaceId={getIdValue(s.id)}
               request={request}
               nowMs={nowMs}
@@ -323,8 +329,10 @@ export function Overview() {
         <SummaryRow label={t.active} value={statValue(grants, data => data.filter(g => g.status === 'Active').length)} sub={grants.isError ? t.loadPermissions : t.across} to="/grants" />
         <SummaryRow label={t.open} value={statValue(sessions, data => data.filter(session => isOpenSession(session.effectiveStatus)).length)}
           sub={sessions.isError ? t.loadSessions : statValue(sessions, data => formatMessage(t.total, { count: data.length.toLocaleString(locale) }))} to="/sessions" />
-        <SummaryRow label={t.requests} value={pending.length} sub={t.awaiting}
-          onClick={() => document.getElementById('pending-requests')?.scrollIntoView({ behavior: 'smooth', block: 'start' })} />
+        {accountId && (
+          <SummaryRow label={t.requests} value={pending.length} sub={t.awaiting}
+            onClick={() => document.getElementById('pending-requests')?.scrollIntoView({ behavior: 'smooth', block: 'start' })} />
+        )}
       </div>
     </section>
   );
@@ -345,7 +353,7 @@ export function Overview() {
   return (
     <div className="overview-layout">
       {pending.length ? (
-        <>{pendingSection}<aside className="overview-aside">{tasks}{summary}</aside></>
+        <>{pendingSection}{!space.isPaused && <aside className="overview-aside">{tasks}{summary}</aside>}</>
       ) : (
         <>{tasks}<aside className="overview-aside">{pendingSection}{summary}</aside></>
       )}

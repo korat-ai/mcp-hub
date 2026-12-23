@@ -85,6 +85,23 @@ LOGIN_CASES = {
         "OwnerWithOfflineAccessScope_GetsConsentPage": 1,
         "ConsentPost_AntiforgeryFailure_SelfHealsOnce_ThenOneShot400": 1,
     },
+    f"{INTEGRATION_PROJECT}.Auth.GitHubSigninFlowTests": {
+        "GitHubSignin_AdminEmail_ProvisionesAdminUserAndDefaultSpace": 1,
+        "GitHubSignin_NonAdminEmail_IsProvisioned_AndLandsInApp": 1,
+    },
+    f"{INTEGRATION_PROJECT}.Auth.PendingLinkConfirmTests": {
+        "Confirm_WithValidPendingCookie_AddsTheExternalLogin": 1,
+        "Confirm_Twice_DoesNotCreateASecondIdentityRow": 1,
+        "Confirm_WithoutPendingCookie_LinksNothing": 1,
+        "Confirm_WithForgedPendingCookie_LinksNothing": 1,
+        "Confirm_AfterUserIsSuspended_DoesNotLinkOrCreateAnotherSession": 1,
+        "Cancel_RemovesThePendingLink_WithoutLinking": 1,
+    },
+    f"{INTEGRATION_PROJECT}.SpaceOverviewTests": {
+        "Get_ReturnsOnlyTheCallersOwnSpaceContents": 1,
+        "Get_CarriesThePresenceContract_TheConsoleComputesFrom": 1,
+        "Get_Unauthenticated_Returns401": 1,
+    },
 }
 SUITES = {
     AUTH_PROJECT: (
@@ -107,7 +124,10 @@ SUITES = {
     "Korat.Cloud.ContractTests": (
         "AccessRequestDefinitionChangeContractTests", "MemberPublisherContractTests", "PublisherRegistrationTests",
     ),
-    INTEGRATION_PROJECT: ("SpaceMcpOAuth.KoratAuthorizeConsentPageTests",),
+    INTEGRATION_PROJECT: (
+        "SpaceMcpOAuth.KoratAuthorizeConsentPageTests", "Auth.GitHubSigninFlowTests", "Auth.PendingLinkConfirmTests",
+        "SpaceOverviewTests",
+    ),
     PERSISTENCE_PROJECT: (
         "DbEnforcedInvariantsTests", "OrganizationDirectoryTests", "McpServerHttpCloudPostgresTests",
         "SpaceMcpSentinelReaperPostgresTests", "GrantRepositoryTests", "MemberActivationStorageTests",
@@ -167,7 +187,9 @@ def check_trx(path: Path, required: set[str]) -> None:
             member_pilot_rows.add(row)
         if name in login_cases:
             # Distinguish repeated results from a second ID for the same theory row.
-            if not test_id or not row or row.partition("(")[0] != f"{name}.{method}":
+            method_name = f"{name}.{method}"
+            if (not test_id or not row or row.partition("(")[0] != method_name
+                    or (LOGIN_CASES[name].get(method) == 1 and row != method_name)):
                 raise ValueError(f"{path.name} has an inconsistent test identity for {name}.{method}")
             if test_id in login_ids or row in login_rows:
                 raise ValueError(f"{path.name} has a duplicate result for {name}.{method}")

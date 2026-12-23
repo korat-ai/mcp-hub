@@ -129,7 +129,7 @@ jobs:
         run: |
           "$RUNNER_TEMP/release-tests-venv/bin/python" -B -m unittest discover -s tests/release
 
-      - name: Test owner authorization consent
+      - name: Test sign-in, account linking and owner consent
         run: |
           set -eu
           test "$(dotnet --version)" = "$(jq -er .sdk.version global.json)"
