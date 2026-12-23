@@ -117,11 +117,13 @@ public sealed partial class ScimDirectoryImportTests
         Task<AdLdifApproval?> Next(CancellationToken _) => Task.FromResult<AdLdifApproval?>(fixture.Approval);
         Task<Stream> Open(AdLdifApproval _, CancellationToken ct) => throw new IOException(marker);
         var stream = new FailedRead(marker);
+        var closing = new FailedClose(fixture.Bytes, marker);
         foreach (var source in new[]
         {
             new AdLdifExportSource(_sourceA, _ => throw new IOException(marker), Open),
             new AdLdifExportSource(_sourceA, Next, Open),
-            new AdLdifExportSource(_sourceA, Next, (_, _) => Task.FromResult<Stream>(stream))
+            new AdLdifExportSource(_sourceA, Next, (_, _) => Task.FromResult<Stream>(stream)),
+            new AdLdifExportSource(_sourceA, Next, (_, _) => Task.FromResult<Stream>(closing))
         })
         {
             var error = await Assert.ThrowsAsync<IOException>(() => source.ReadAsync(_sourceA, default));
@@ -129,6 +131,7 @@ public sealed partial class ScimDirectoryImportTests
             Assert.Null(error.InnerException);
         }
         Assert.False(stream.CanRead);
+        Assert.False(closing.CanRead);
         var invalid = new AdLdifExportSource(_sourceA, Next, (_, _) => throw new InvalidDataException(marker));
         var failure = await Assert.ThrowsAsync<InvalidDataException>(() => invalid.ReadAsync(_sourceA, default));
         Assert.DoesNotContain(marker, failure.ToString());
@@ -147,6 +150,15 @@ public sealed partial class ScimDirectoryImportTests
     {
         public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default) =>
             ValueTask.FromException<int>(new IOException(message));
+    }
+
+    private sealed class FailedClose(byte[] bytes, string message) : MemoryStream(bytes, writable: false)
+    {
+        public override async ValueTask DisposeAsync()
+        {
+            await base.DisposeAsync();
+            throw new IOException(message);
+        }
     }
 
     [SkippableFact]
@@ -171,9 +183,26 @@ public sealed partial class ScimDirectoryImportTests
         Assert.Equal(before, await CaptureAsync(factory, _sourceA));
         Assert.NotNull(await directory.ResolveAsync(session));
 
-        var complete = approval with { RemovedObjectGuids = [a.ObjectGuid, b.ObjectGuid] };
-        Assert.Equal(3, await ApplyAdReadAsync(importer, new(complete, bytes)));
+        // Remove just Anna in an intervening observation. Ben is still managed while suspended.
+        var remaining = AdRead(_sourceA, 2, clock.GetUtcNow(), [b], [], [], [a.ObjectGuid]);
+        Assert.Equal(3, await ApplyAdReadAsync(importer, remaining));
         Assert.Null(await directory.ResolveAsync(session));
+        var afterRemoval = await CaptureAsync(factory, _sourceA);
+        clock.Advance(TimeSpan.FromMinutes(1));
+        var excess = approval with
+        {
+            OperationId = Guid.NewGuid(), Revision = 3, ObservedAt = clock.GetUtcNow(),
+            RemovedObjectGuids = [a.ObjectGuid, b.ObjectGuid]
+        };
+        await Assert.ThrowsAsync<InvalidDataException>(() => ApplyAdReadAsync(importer, new(excess, bytes)));
+        Assert.Equal(afterRemoval, await CaptureAsync(factory, _sourceA));
+        var complete = excess with { RemovedObjectGuids = [b.ObjectGuid] };
+        Assert.Equal(4, await ApplyAdReadAsync(importer, new(complete, bytes)));
+        var empty = await CaptureAsync(factory, _sourceA);
+        Assert.Equal(4, await ApplyAdReadAsync(importer, new(complete, bytes)));
+        var unapproved = approval with { OperationId = Guid.NewGuid(), Revision = 4, ObservedAt = clock.GetUtcNow() };
+        await Assert.ThrowsAsync<InvalidDataException>(() => ApplyAdReadAsync(importer, new(unapproved, bytes)));
+        Assert.Equal(empty, await CaptureAsync(factory, _sourceA));
         Assert.Equal(MembershipStatus.Removed, (await ReadStoredAdMemberAsync(factory, _sourceA, _employee)).Status);
         Assert.Equal(MembershipStatus.Removed, (await ReadStoredAdMemberAsync(factory, _sourceA, _colleague)).Status);
         Assert.NotNull(await directory.SignInAsync(_sourceA.Organization, _ownerA));

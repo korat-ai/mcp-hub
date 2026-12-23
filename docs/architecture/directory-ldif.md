@@ -52,8 +52,12 @@ The host must reject a change of source or scope before issuing an approval.
 - Supply LDIF records separated by blank lines. Use LF or CRLF, terminate the
   last line and fold long values with a leading space. A single `version: 1`
   header is optional for a nonempty export. For zero records it is mandatory,
-  together with explicit removal approvals for every previously known employee.
-  A missing snapshot is a different event. Return `null` from the approval callback.
+  together with [explicit removal approvals](directory-import.md#when-a-read-fails)
+  for exactly the remaining directory members, including suspended employees.
+  Exclude local accounts and already removed employees. After the last removal,
+  retry the same approved operation if needed. When no members remain and there
+  is no new observation to apply, return `null` from the approval callback.
+  A new empty revision without any approved removals is rejected.
 - The first field of each record is `dn`. Include the binary `objectGUID::`
   as canonical base64. Use canonical base64 of UTF-8 for non-ASCII values.
   Only the projected attributes below are supported. Exclude operational
