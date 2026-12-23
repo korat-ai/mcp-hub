@@ -274,6 +274,7 @@ describe('NodeDetailPage — node not found', () => {
   it('renders an empty state for an unknown node id', async () => {
     renderPage('/nodes/node-does-not-exist');
     expect(await screen.findByText('Runtime not found')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1 })).toHaveAccessibleName('Runtimes');
   });
 
   it('renders a back link to /nodes', async () => {
@@ -432,5 +433,6 @@ describe('NodeDetailPage — error state', () => {
     mockSpaceGet.mockRejectedValue(new Error('Network error'));
     renderPage('/nodes/node-aaa');
     expect(await screen.findByText(/could not load runtime/i)).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1 })).toHaveAccessibleName('Runtimes');
   });
 });

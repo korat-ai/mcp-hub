@@ -181,18 +181,23 @@ const cases = [
 
 describe('Catalog in English, Russian and Spanish', () => {
   it.each(cases)('$locale offers the registered app step separately from the account-wide notice', async ({
-    locale, shared, details, listingOnly, registrationChanged, registeredAppGuidance,
+    locale, heading, shared, details, listingOnly, registrationChanged, registeredAppGuidance,
   }) => {
     setLanguage(locale);
     server.use(http.get('/api/catalog', () => HttpResponse.json(catalog())));
     const { user } = renderCatalog({ serviceRequests: () => HttpResponse.json({
       accountId, sent: [], received: [], registrationChanged: true,
     }) });
+    expect(await screen.findByRole('heading', { name: heading })).toBeVisible();
     const results = within(await screen.findByRole('region', { name: shared }));
     await user.click(results.getByRole('button', { name: `${serviceName}, ${sharedSpace}, ${listingOnly}` }));
     const inspector = within(await screen.findByRole('region', { name: details }));
-    expect(await inspector.findByText(registrationChanged)).toHaveAttribute('role', 'status');
-    expect(inspector.getByText(registeredAppGuidance)).toBeVisible();
+    const notice = await inspector.findByText(registrationChanged);
+    expect(notice).toBeVisible();
+    expect(notice).toHaveAttribute('role', 'status');
+    const guidance = inspector.getByText(registeredAppGuidance);
+    expect(guidance).toBeVisible();
+    expect(guidance.closest('[role="status"]')).toBeNull();
   });
 
   it.each(cases)('$locale keeps identical URLs, setup payloads and ownership boundaries', async ({

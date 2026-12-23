@@ -1,11 +1,13 @@
+import { useId } from 'react';
 import { useMessages, formatMessage } from '@/i18n';
 import { accessMessages } from '@/i18n/access';
-import { ChevronRight } from 'lucide-react';
+import { overviewMessages } from '@/i18n/overview';
+import { BookOpen, Check, ChevronRight, Clock, KeyRound, Layers, UserRound, X } from 'lucide-react';
 import { Link } from '@tanstack/react-router';
 import { Button } from '@/components/ui/button';
-import { Badge } from '@/components/ui/badge';
 import { relativeFromNow } from '@/lib/time';
 import { getIdValue } from '@/lib/api';
+import type { ServerAvailability } from '@/lib/presence';
 import type { AccessRequestSummaryDto } from '@/types/api';
 import { EntityLink } from '@/components/domain/EntityLink';
 import { DefinitionChangeNotice } from '@/components/domain/DefinitionChangeNotice';
@@ -14,134 +16,151 @@ interface Props {
   request: AccessRequestSummaryDto;
   onApprove: () => void;
   onDeny: () => void;
-  /** Approve mutation in flight for THIS request — drives the "Approving…" label. */
+  disabled?: boolean;
   approvePending: boolean;
-  /** Deny mutation in flight for THIS request. */
   denyPending: boolean;
-  /** Live clock from useNow — pass to keep the relative timestamp ticking without per-card timers. */
   nowMs?: number;
+  /** One pending request is given the full decision panel; multiple use compact rows. */
+  focused?: boolean;
+  spaceName?: string;
+  serverAvailability?: ServerAvailability;
+  outcome?: 'approved' | 'denied';
+  failure?: 'approve' | 'deny';
+  showClientId?: boolean;
+  showServerId?: boolean;
+  showRequestId?: boolean;
 }
 
-export function AccessRequestCard({ request, onApprove, onDeny, approvePending, denyPending, nowMs }: Props) {
+export function AccessRequestCard({
+  request, onApprove, onDeny, disabled, approvePending, denyPending, nowMs, focused = false,
+  spaceName, serverAvailability, outcome, failure, showClientId, showServerId, showRequestId,
+}: Props) {
   const t = useMessages(accessMessages);
+  const v = useMessages(overviewMessages);
+  const identityDescription = useId();
+  const requestDescription = useId();
   const requestId = getIdValue(request.id);
   const agentId = getIdValue(request.consumerId);
   const serverId = getIdValue(request.mcpServerId);
-  // Both buttons stay disabled while EITHER action is in flight (prevents a
-  // double-submit racing the other mutation), but each button's LABEL keys
-  // off its own pending flag only — see the bug this fixes: a single shared
-  // `isPending` used to make Approve mislabel "Approving…" while a Deny was
-  // still running.
   const anyPending = approvePending || denyPending;
   const needsReview = request.hasDefinitionChange || Boolean(request.definitionChange);
+  const agent = (
+    <EntityLink name={request.consumerDisplayName} rawId={agentId}
+      to="/grants" search={{ agent: agentId }} />
+  );
+  const server = (
+    <EntityLink name={request.mcpServerDisplayName} rawId={serverId}
+      to="/grants" search={{ server: serverId }} />
+  );
+
+  const clientIdentifier = showClientId && <small className="request-identity-id">{agentId}</small>;
+  const serverIdentifier = showServerId && <small className="request-identity-id">{serverId}</small>;
+  const describedBy = `${identityDescription} ${requestDescription}`;
+
+  const warning = serverAvailability === 'NeedsReauth'
+    ? formatMessage(v.oauthWarning, { server: request.mcpServerDisplayName ?? serverId })
+    : serverAvailability === 'Disabled' ? v.disabledHint
+    : serverAvailability === 'Unavailable' ? v.unavailableHint
+    : undefined;
 
   return (
-    <div className="border border-border/40 rounded-lg bg-card">
-      {/* Top row: text info + open-detail icon (all breakpoints) + (desktop) action buttons */}
-      <div className="flex items-center gap-3 px-4 py-3">
-        <div className="flex-1 min-w-0">
-          <div className="text-sm font-semibold truncate">
-            {/* #117: agent/server labels link to their grant lists */}
-            <EntityLink
-              name={request.consumerDisplayName}
-              rawId={agentId}
-              to="/grants"
-              search={{ agent: agentId }}
-            />
-            {' → '}
-            <EntityLink
-              name={request.mcpServerDisplayName}
-              rawId={serverId}
-              to="/grants"
-              search={{ server: serverId }}
-            />
+    <article className={focused ? 'request-decision request-decision-focus' : 'request-decision request-decision-row'}>
+      <header className="request-decision-header">
+        <span className={outcome === 'approved' ? 'request-status request-status-approved' : outcome === 'denied' ? 'request-status request-status-denied' : 'request-status'}>
+          {outcome === 'approved' ? <Check aria-hidden="true" /> : outcome === 'denied' ? <X aria-hidden="true" /> : <Clock aria-hidden="true" />}
+          {outcome === 'approved' ? v.approvingDone : outcome === 'denied' ? v.denyingDone : v.waitingDecision}
+        </span>
+        <time className="request-decision-time" dateTime={request.requestedAt}>
+          {formatMessage(t.requestTime, { time: relativeFromNow(request.requestedAt, nowMs) })}
+        </time>
+      </header>
+      {focused && (
+        <div className="request-decision-title">
+          <p>{v.request}</p>
+          <h1>{outcome === 'approved' ? v.approvingDone : outcome === 'denied' ? v.denyingDone : needsReview ? v.reviewQuestion : v.allowQuestion}</h1>
+        </div>
+      )}
+
+      {focused ? (
+        <div className="request-identities" id={identityDescription}>
+          <div className="request-identity">
+            <span className="request-identity-icon"><UserRound aria-hidden="true" /></span>
+            <div><span>{v.client}</span><strong>{agent}</strong>{clientIdentifier}</div>
           </div>
-          <div className="text-xs text-muted-foreground">
-            {/* GAP O2 / Increment 1 (HTTP MCP direct-to-Space, carried LOW from Task 6's
-                review): publisher node name, when the server sends one. A null/absent
-                publisherNodeName specifically means the request is against an http_cloud
-                server — it has no publisher node at all (same null-means-http_cloud signal
-                already used for AccessRequestDto.publisherNodeName in
-                routes/approve.$requestId.tsx and McpServerDto.publisherNodeName in
-                routes/servers.tsx) — so it must be DISCLOSED, always (spec §11 decision 3),
-                not silently dropped via the old `&&` short-circuit (which left this row with
-                no publisher segment whatsoever, cloud-terminated or not). */}
-            {request.publisherNodeName ? (
-              <>
-                {request.publisherNodeName}
-                <span className="opacity-50"> · </span>
-              </>
-            ) : (
-              <>
-                <Badge
-                  variant="outline"
-                  title={t.cloudHint}
-                >
-                  {t.cloud}
-                </Badge>
-                <span className="opacity-50"> · </span>
-              </>
-            )}
-            {formatMessage(t.requestTime, { time: relativeFromNow(request.requestedAt, nowMs) })}
-            <span className="font-mono ml-2 opacity-60" title={requestId}>
-              · {requestId.slice(0, 8)}
-            </span>
+          <div className="request-identity">
+            <span className="request-identity-icon"><BookOpen aria-hidden="true" /></span>
+            <div><span>{v.server}</span><strong>{server}</strong>{serverIdentifier}</div>
           </div>
         </div>
-        {/* GAP O1: open-detail affordance — visible at every breakpoint (previously
-            hidden below 720px), so the full /approve/$requestId screen stays reachable
-            from a phone, alongside the mobile Deny/Approve row below. */}
-        <Button variant="ghost" size="icon-sm" asChild className="shrink-0">
-          <Link
-            to="/approve/$requestId"
-            params={{ requestId }}
-            aria-label={t.openRequest}
-          >
-            <ChevronRight className="size-4" aria-hidden="true" />
-          </Link>
-        </Button>
-        {!needsReview && (
-          <>
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={anyPending}
-              onClick={onDeny}
-              className="min-[720px]:inline-flex hidden"
-            >
-              {t.deny}
-            </Button>
-            <Button
-              size="sm"
-              aria-label={t.approve}
-              disabled={anyPending}
-              onClick={onApprove}
-              className="min-[720px]:inline-flex hidden"
-            >
-              {approvePending ? t.approving : t.approve}
-            </Button>
-          </>
+      ) : (
+        <div className="request-queue-identity font-semibold" id={identityDescription}>
+          <span>{agent}{clientIdentifier}</span>{' → '}<span>{server}{serverIdentifier}</span>
+        </div>
+      )}
+
+      <div className="request-scope">
+        {spaceName && (
+          <span className="request-space"><Layers aria-hidden="true" /> {t.space} <strong>{spaceName}</strong></span>
         )}
+        <span>{v.wholeServer}</span>
       </div>
-      {needsReview ? (
-        <div className="space-y-3 px-4 pb-3">
+      <p className="request-grant-scope">{v.grantScope}{' '}<Link to="/grants">{t.permissions}</Link>.</p>
+
+      {!outcome && (needsReview ? (
+        <div className="request-review">
           {request.definitionChange
             ? <DefinitionChangeNotice change={request.definitionChange} />
             : <p className="text-sm font-semibold text-destructive">{t.changed}</p>}
-          <Button asChild className="min-h-11 w-full sm:w-auto">
+          <Button asChild className="request-action">
             <Link to="/approve/$requestId" params={{ requestId }}>{t.compare}</Link>
           </Button>
         </div>
       ) : (
-        <div className="min-[720px]:hidden flex gap-2 px-4 pb-3">
-          <Button variant="outline" className="flex-1 h-11" disabled={anyPending} onClick={onDeny}>
-            {t.deny}
+        <div className="request-actions">
+          <Button
+            className="request-action"
+            type="button"
+            aria-label={v.approve}
+            aria-describedby={describedBy}
+            disabled={disabled || anyPending}
+            onClick={onApprove}
+          >
+            <Check aria-hidden="true" />
+            {approvePending ? t.approving : v.approve}
           </Button>
-          <Button className="flex-1 h-11" aria-label={t.approve} disabled={anyPending} onClick={onApprove}>
-            {approvePending ? t.approving : t.approve}
+          <Button
+            variant="outline"
+            className="request-action request-deny"
+            type="button"
+            aria-label={t.deny}
+            aria-describedby={describedBy}
+            disabled={disabled || anyPending}
+            onClick={onDeny}
+          >
+            <X aria-hidden="true" />
+            {denyPending ? v.denying : t.deny}
           </Button>
         </div>
+      ))}
+      {failure && !outcome && (
+        <p className="request-error" role="alert">{failure === 'approve' ? t.approvalFailed : t.denyFailed}</p>
       )}
-    </div>
+      {warning && <p className="request-warning"><KeyRound aria-hidden="true" />{warning}</p>}
+
+      <div className="request-detail">
+        <div className="request-publisher" id={requestDescription}>
+          {request.publisherNodeName ? (
+            <span>{t.publisher} <strong>{request.publisherNodeName}</strong></span>
+          ) : (
+            <span title={t.cloudHint}>{t.cloud}</span>
+          )}
+          <span className="request-id" title={requestId}>· {showRequestId ? requestId : requestId.slice(0, 8)}</span>
+        </div>
+        <Link className="request-detail-link" to="/approve/$requestId" params={{ requestId }}>
+          <span>{t.openRequest}</span>
+          <ChevronRight aria-hidden="true" />
+        </Link>
+      </div>
+    </article>
   );
 }

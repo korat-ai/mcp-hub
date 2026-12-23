@@ -25,7 +25,12 @@ const space: SpaceDto = {
   pendingAccessRequests: [],
 };
 
-function renderShell(initialPath = '/') {
+function renderShell(initialPath = '/', compact = false) {
+  vi.stubGlobal('matchMedia', (media: string) => ({
+    matches: media === '(max-width: 719px)' && compact,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }));
   const rootRoute = createRootRoute({
     component: () => <AppShell><Outlet /></AppShell>,
   });
@@ -64,31 +69,37 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-function sidebar() {
-  return within(screen.getByRole('complementary'));
+function masthead() {
+  return within(screen.getByRole('banner'));
+}
+
+function currentMenu() {
+  return masthead().getByRole('navigation');
+}
+
+async function openNavigation(user: ReturnType<typeof userEvent.setup>) {
+  const nav = currentMenu();
+  const more = within(nav).queryByRole('button', { name: /^More/ });
+  if (more && more.getAttribute('aria-expanded') === 'false') {
+    await user.click(more);
+  }
+  return within(nav);
 }
 
 function expectAccessCurrent(current: 'page' | 'location') {
-  const desktop = sidebar().getByRole('navigation');
-  const mobile = screen.getByRole('navigation', { name: 'Mobile navigation' });
-  const desktopAccess = within(desktop).getByRole('link', { name: 'Access' });
-  const mobileAccess = within(mobile).getByRole('link', { name: 'Access' });
-  for (const [nav, access] of [[desktop, desktopAccess], [mobile, mobileAccess]]) {
-    expect(access).toHaveAttribute('href', '/grants');
-    expect(access).toHaveAttribute('aria-current', current);
-    expect(Array.from(nav.querySelectorAll('[aria-current]'))).toEqual([access]);
-  }
-  expect(desktopAccess).toHaveClass('bg-muted', 'text-foreground', 'before:bg-primary');
-  expect(desktopAccess.className.split(/\s+/).filter(name => name === 'bg-muted')).toHaveLength(1);
-  expect(mobileAccess).toHaveClass('text-primary');
-  expect(mobileAccess).not.toHaveClass('text-muted-foreground');
+  const nav = currentMenu();
+  const access = within(nav).getByRole('link', { name: 'Access' });
+  expect(access).toHaveAttribute('href', '/grants');
+  expect(access).toHaveAttribute('aria-current', current);
+  expect(access).toHaveAttribute('data-active', 'true');
+  expect(Array.from(nav.querySelectorAll('[aria-current]'))).toEqual([access]);
   expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Access');
 
   const tabs = screen.getByRole('navigation', { name: 'Access' });
   const links = Array.from(tabs.querySelectorAll('a'));
   const tab = links.find(link => link.getAttribute('href') === (current === 'location' ? '/connected-apps' : '/grants'));
   expect(tab).toHaveAttribute('aria-current', 'page');
-  expect(tab).toHaveClass('border-primary', 'text-foreground');
+  expect(tab).toHaveClass('text-foreground');
   expect(Array.from(tabs.querySelectorAll('[aria-current]'))).toEqual([tab]);
 }
 
@@ -106,6 +117,7 @@ describe('Space title in the app shell', () => {
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
     setLanguage('auto');
   });
 
@@ -121,21 +133,20 @@ describe('Space title in the app shell', () => {
     vi.mocked(api.space.get).mockResolvedValue({ ...space, displayName: name });
     const { user } = renderShell();
     await screen.findByText('Console content');
-    expect(await sidebar().findByText(name)).toHaveTextContent(name);
-    expect(sidebar().getByText('Space')).toBeVisible();
+    expect(await masthead().findByText(name)).toHaveTextContent(name);
+    expect(masthead().getByText('Space')).toBeVisible();
 
     const mobileHeader = screen.getByLabelText('Mobile top bar');
-    const desktopPicker = screen.getAllByRole('combobox', { name: 'Language' })
-      .find(picker => !mobileHeader.contains(picker))!;
+    const desktopPicker = masthead().getByRole('combobox', { name: 'Language' });
     await user.selectOptions(desktopPicker, 'ru');
-    expect(sidebar().getByText('Пространство')).toBeVisible();
-    expect(sidebar().getByText(name).textContent).toBe(name);
+    expect(masthead().getByText('Пространство')).toBeVisible();
+    expect(masthead().getByText(name).textContent).toBe(name);
 
     // The compact mobile header also uses the same live language preference.
     expect(mobileHeader).toHaveAttribute('aria-label', 'Верхняя панель');
-    await user.selectOptions(within(mobileHeader).getByRole('combobox', { name: 'Язык' }), 'es');
-    expect(sidebar().getByText('Espacio')).toBeVisible();
-    const title = sidebar().getByText(name);
+    await user.selectOptions(masthead().getByRole('combobox', { name: 'Язык' }), 'es');
+    expect(masthead().getByText('Espacio')).toBeVisible();
+    const title = masthead().getByText(name);
     expect(title.textContent).toBe(name);
     expect(title.tagName).toBe('BDI');
     expect(title).toHaveClass('wrap-anywhere');
@@ -152,8 +163,8 @@ describe('Space title in the app shell', () => {
       await queryClient.invalidateQueries({ queryKey: queryKeys.auth.me() });
     });
     expect(queryClient.getQueryData(queryKeys.auth.me())).toEqual(changed);
-    expect(sidebar().getByText('default')).toBeVisible();
-    expect(sidebar().queryByText(/maria|different|Мария/i)).not.toBeInTheDocument();
+    expect(masthead().getByText('default')).toBeVisible();
+    expect(masthead().queryByText(/maria|different|Мария/i)).not.toBeInTheDocument();
   });
 
   it('does not show a guessed name while the Space is loading', async () => {
@@ -162,11 +173,11 @@ describe('Space title in the app shell', () => {
     const { queryClient } = renderShell();
     await screen.findByText('Console content');
     await waitFor(() => expect(queryClient.getQueryState(queryKeys.auth.me())?.status).toBe('success'));
-    expect(sidebar().queryByText('Space')).not.toBeInTheDocument();
-    expect(sidebar().queryByText(/default|Мария|maria/i)).not.toBeInTheDocument();
+    expect(masthead().queryByText('Space')).not.toBeInTheDocument();
+    expect(masthead().queryByText(/default|Мария|maria/i)).not.toBeInTheDocument();
 
     await act(async () => pending.resolve(space));
-    expect(await sidebar().findByText(space.displayName)).toBeVisible();
+    expect(await masthead().findByText(space.displayName)).toBeVisible();
   });
 
   it.each(['', '   '])('suppresses a blank stored name (%j)', async (displayName) => {
@@ -175,8 +186,8 @@ describe('Space title in the app shell', () => {
     await screen.findByText('Console content');
     await waitFor(() => expect(queryClient.getQueryState(queryKeys.space.all)?.status).toBe('success'));
     await waitFor(() => expect(queryClient.getQueryState(queryKeys.auth.me())?.status).toBe('success'));
-    expect(sidebar().queryByText('Space')).not.toBeInTheDocument();
-    expect(sidebar().queryByText(/default|Мария|maria/i)).not.toBeInTheDocument();
+    expect(masthead().queryByText('Space')).not.toBeInTheDocument();
+    expect(masthead().queryByText(/default|Мария|maria/i)).not.toBeInTheDocument();
   });
 
   it('does not disclose the stored Space name to an unauthenticated visitor', async () => {
@@ -185,32 +196,34 @@ describe('Space title in the app shell', () => {
     await screen.findByText('Console content');
     await waitFor(() => expect(queryClient.getQueryState(queryKeys.auth.me())?.status).toBe('error'));
     await waitFor(() => expect(queryClient.getQueryState(queryKeys.space.all)?.status).toBe('success'));
-    expect(sidebar().queryByText(space.displayName)).not.toBeInTheDocument();
-    expect(sidebar().queryByText('Space')).not.toBeInTheDocument();
+    expect(masthead().queryByText(space.displayName)).not.toBeInTheDocument();
+    expect(masthead().queryByText('Space')).not.toBeInTheDocument();
   });
 
   it.each(['desktop', 'mobile'])('keeps Access current across tabs and returns to grants via %s navigation', async (navigation) => {
-    const { router, user } = renderShell('/grants');
+    const compact = navigation === 'mobile';
+    const { router, user } = renderShell('/grants', compact);
     await screen.findByText('Route: /grants');
+    if (compact) {
+      expect(within(currentMenu()).getByRole('button', { name: 'More · Access' })).toHaveAttribute('aria-current', 'location');
+    }
+    await openNavigation(user);
     expectAccessCurrent('page');
 
     await act(async () => router.navigate({ to: '/connected-apps' }));
     await screen.findByText('Route: /connected-apps');
+    await openNavigation(user);
     expectAccessCurrent('location');
 
-    const nav = navigation === 'desktop'
-      ? sidebar().getByRole('navigation')
-      : screen.getByRole('navigation', { name: 'Mobile navigation' });
-    await user.click(within(nav).getByRole('link', { name: 'Access' }));
+    await user.click(within(currentMenu()).getByRole('link', { name: 'Access' }));
     await screen.findByText('Route: /grants');
+    const nav = await openNavigation(user);
     expectAccessCurrent('page');
-
-    await user.click(within(nav).getByRole('link', { name: 'Catalog' }));
+    await user.click(nav.getByRole('link', { name: 'Catalog' }));
     await screen.findByText('Route: /catalog');
-    for (const bar of [sidebar().getByRole('navigation'), screen.getByRole('navigation', { name: 'Mobile navigation' })]) {
-      expect(within(bar).getByRole('link', { name: 'Access' })).not.toHaveAttribute('aria-current');
-      expect(Array.from(bar.querySelectorAll('[aria-current]'))).toEqual([within(bar).getByRole('link', { name: 'Catalog' })]);
-    }
+    await openNavigation(user);
+    expect(nav.getByRole('link', { name: 'Access' })).not.toHaveAttribute('aria-current');
+    expect(Array.from(currentMenu().querySelectorAll('[aria-current]'))).toEqual([nav.getByRole('link', { name: 'Catalog' })]);
   });
 
   it.each([
@@ -233,10 +246,8 @@ describe('Space title in the app shell', () => {
   it.each(['/grants-old', '/connected-apps-old', '/catalog-old', '/GRANTS-OLD', '/CONNECTED-APPS-OLD'])('does not mark any navigation item for unrelated path %s', async (path) => {
     renderShell(path);
     await screen.findByText(`Route: ${path.toLowerCase()}`);
-    for (const bar of [sidebar().getByRole('navigation'), screen.getByRole('navigation', { name: 'Mobile navigation' })]) {
-      expect(bar.querySelector('[aria-current]')).toBeNull();
-    }
-    expect(sidebar().getByRole('link', { name: 'Access' })).not.toHaveClass('bg-muted');
-    expect(within(screen.getByRole('navigation', { name: 'Mobile navigation' })).getByRole('link', { name: 'Access' })).not.toHaveClass('text-primary');
+    const menu = currentMenu();
+    expect(menu.querySelector('[aria-current]')).toBeNull();
+    expect(within(menu).getByRole('link', { name: 'Access' })).not.toHaveAttribute('data-active');
   });
 });

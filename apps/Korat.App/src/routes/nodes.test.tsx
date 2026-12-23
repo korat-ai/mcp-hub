@@ -197,6 +197,7 @@ describe('NodesPage — unfiltered list', () => {
     expect(await screen.findByText('Alpha Node')).toBeInTheDocument();
     expect(screen.getByText('Beta Node')).toBeInTheDocument();
     expect(screen.queryByText('Internal Consumer Identity')).toBeNull();
+    expect(screen.getAllByRole('heading', { level: 1 })).toEqual([screen.getByRole('heading', { level: 1, name: 'Runtimes' })]);
   });
 
   it('renders the hostname when the node has reported one', async () => {
@@ -259,6 +260,7 @@ describe('NodesPage — row click navigates to detail', () => {
     // still be present underneath the detail Outlet.
     expect(screen.queryByRole('link', { name: /add node/i })).toBeNull();
     expect(screen.queryByText('Beta Node')).toBeNull();
+    expect(screen.queryByRole('heading', { level: 1, name: 'Runtimes' })).toBeNull();
   });
 
   // Fable review (#186 MEDIUM-1): role="button" on a <tr> is an ARIA violation — it strips the
@@ -372,5 +374,6 @@ describe('NodesPage — error state', () => {
     mockSpaceGet.mockRejectedValue(new Error('Network error'));
     renderPage();
     expect(await screen.findByText(/could not load runtimes/i)).toBeInTheDocument();
+    expect(screen.getAllByRole('heading', { level: 1 })).toEqual([screen.getByRole('heading', { level: 1, name: 'Runtimes' })]);
   });
 });

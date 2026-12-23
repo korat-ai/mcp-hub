@@ -2,6 +2,7 @@ import { useId } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { normalizeAccountId } from '@/account/organizationSharing';
 import { api, ApiError } from '@/lib/api';
+import { visibleName } from '@/lib/format';
 import type { CatalogDto, SharedServiceMode } from '@/types/api';
 
 interface CatalogEntryBase {
@@ -144,8 +145,7 @@ export function catalogEntries({ owned, shared }: CatalogDto): CatalogEntry[] {
   // Use the same eight-hex or full reference as the application's review form.
   const repeated = new Set<string>();
   const seen = new Set<string>();
-  const displayed = (value: string) => value.normalize().trim().replace(/\s+/g, ' ');
-  const label = (name: string, space: string) => JSON.stringify([displayed(name), displayed(space)]);
+  const label = (name: string, space: string) => JSON.stringify([visibleName(name), visibleName(space)]);
   for (const { id, name, spaceName } of shared.services) {
     for (const key of [label(name, spaceName), id.slice(0, 8).toLowerCase()]) {
       if (seen.has(key)) repeated.add(key);

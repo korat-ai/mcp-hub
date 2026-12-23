@@ -5,7 +5,8 @@ import { Link } from '@tanstack/react-router';
 import { ChevronDown, RefreshCw } from 'lucide-react';
 import { useMe } from '@/account/hooks';
 import { normalizeAccountId } from '@/account/organizationSharing';
-import { availableActions, requestHint, requestStatus, SentRequestsContext, serviceRequestsKey, stillReviewable, useServiceRequests, withdrawalConfirmationHint } from '@/account/serviceRequests';
+import { advanceDecision, decisionPending, requestDecision, useRequestDecision, type DecisionPhase } from '@/account/requestDecision';
+import { availableActions, confirmsWithdrawal, rememberWithdrawalReceipt, requestHint, requestStatus, SentRequestsContext, serviceRequestsKey, stillReviewable, stillReviewableNow, useServiceRequests, useWithdrawalReceipts, withdrawalConfirmationHint, withdrawalReceiptFor, withdrawalReceiptsKey } from '@/account/serviceRequests';
 import type { SentRequestState, ServiceRequestDirection, ServiceRequestTarget } from '@/account/serviceRequests';
 import { ConfirmDialog } from '@/components/domain/ConfirmDialog';
 import { Badge } from '@/components/ui/badge';
@@ -15,6 +16,7 @@ import { formatMessage, useMessages } from '@/i18n';
 import { catalogMessages } from '@/i18n/catalog';
 import { serviceRequestMessages } from '@/i18n/serviceRequests';
 import { api, ApiError } from '@/lib/api';
+import { visibleName } from '@/lib/format';
 import { queryKeys } from '@/lib/queryKeys';
 import { formatTimestamp } from '@/lib/time';
 import type { MeDto, ServiceRequestDto, ServiceRequestsDto } from '@/types/api';
@@ -29,6 +31,11 @@ const isOnline = () => onlineManager.isOnline();
 const statusOf = (error: unknown) => error instanceof ApiError ? error.status : undefined;
 const isAuthError = (error: unknown) => statusOf(error) === 401 || statusOf(error) === 403;
 
+// Compare the visible names only. Preserve the original spelling in the UI and decision.
+function employeeNameKey(row: ServiceRequestDto) {
+  return visibleName(row.employeeName?.replace(/\p{Default_Ignorable_Code_Point}/gu, '')) || row.employeeId;
+}
+
 /** One explicit refresh of the received queue for the account reviewing grants. */
 export type OwnerInboxRefresh = { accountId: string };
 
@@ -40,7 +47,7 @@ type ServiceRequestsProps = {
   onRequestsRefreshed?: () => void;
   onReviewStart?: () => void;
   ownerRefresh?: OwnerInboxRefresh;
-  onDecisionStart?: (accountId: string) => () => void;
+  onWithdrawalSucceeded?: (request: ServiceRequestDto) => void;
 };
 
 export function ServiceRequestsSection(props: ServiceRequestsProps) {
@@ -65,7 +72,8 @@ export function ServiceRequestsSection(props: ServiceRequestsProps) {
 }
 
 function RequestsForAccount({
-  accountId, direction, me, children, onContinue, continuing, onRequestsRefreshed, onReviewStart, ownerRefresh, onDecisionStart,
+  accountId, direction, me, children, onContinue, continuing, onRequestsRefreshed, onReviewStart, ownerRefresh,
+  onWithdrawalSucceeded,
 }: ServiceRequestsProps & {
   accountId: string;
   me: ReturnType<typeof useMe>;
@@ -74,8 +82,14 @@ function RequestsForAccount({
   const catalog = useMessages(catalogMessages);
   const headingId = useId();
   const queryClient = useQueryClient();
-  const query = useServiceRequests(accountId, me.isSuccess);
-  const { refetch } = query;
+  const decision = useRequestDecision(accountId, direction);
+  const [localBusy, setBusy] = useState<'refresh' | 'write'>();
+  const busy = decisionPending(decision) ? 'write' : localBusy;
+  // A returning view must not start a read that predates the POST's outcome.
+  const query = useServiceRequests(accountId, me.isSuccess && (decision.phase !== 'pending' || localBusy === 'write'));
+  const { refetch, isFetchedAfterMount } = query;
+  const { data: withdrawalReceipts = noRequests } = useWithdrawalReceipts(accountId);
+  const receiptKey = withdrawalReceiptsKey(accountId);
   // A request may already have expired between the previous tick and receipt.
   const now = Math.max(useNow(1_000), query.dataUpdatedAt);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -84,9 +98,10 @@ function RequestsForAccount({
   const epoch = useRef(0);
   const running = useRef(false);
   const [seen, setSeen] = useState(false);
-  const [busy, setBusy] = useState<'refresh' | 'write'>();
   const [confirmation, setConfirmation] = useState<ServiceRequestTarget>();
-  const [feedback, setFeedback] = useState<Feedback>();
+  const [localFeedback, setFeedback] = useState<Feedback>();
+  const feedback: Feedback | undefined = decision.phase === 'writeFailed' || decision.phase === 'authRequired'
+    ? { kind: 'blocked', message: decision.phase } : localFeedback;
   // Mounting already reads the new account; an older signal must not trigger
   // another account's refresh or survive a round trip through account changes.
   const [handledOwnerRefresh, setHandledOwnerRefresh] = useState(ownerRefresh);
@@ -99,11 +114,11 @@ function RequestsForAccount({
     if (!online) {
       epoch.current++;
       void queryClient.cancelQueries({ queryKey: serviceRequestsKey(accountId), exact: true });
-    } else {
+    } else if (requestDecision(queryClient, accountId, direction).phase !== 'pending') {
       void refetch({ cancelRefetch: false });
     }
     notify();
-  }), [accountId, queryClient, refetch]);
+  }), [accountId, direction, queryClient, refetch]);
   const online = useSyncExternalStore(subscribeOnline, isOnline);
   const offline = !online || query.isPaused || me.isPaused;
   const refreshing = me.isFetching || query.isFetching || Boolean(pendingOwnerRefresh && me.isSuccess && online);
@@ -111,18 +126,28 @@ function RequestsForAccount({
   const ready = !offline && !refreshing && !busy && !authRequired && feedback?.kind !== 'blocked'
     && me.isSuccess && query.isSuccess && query.isFetchedAfterMount;
   const availabilityStatus = statusOf(query.error);
-  const visible = query.isFetchedAfterMount && (query.isSuccess || query.isError && availabilityStatus !== 404);
+  // A cached identity can fail to refresh before the first inbox read.
+  // Preserve the generic outcome and its manual retry without showing rows.
+  const visible = decision.phase !== 'idle' || query.isFetchedAfterMount && (query.isSuccess || query.isError && availabilityStatus !== 404);
   const rows = ready ? query.data[direction] : noRequests;
   const summaryKey = (row: ServiceRequestDto) =>
     JSON.stringify([row.name, row.organizationName, row.spaceName, row.clientName]);
   const nameCounts = new Map<string, number>();
+  const employeeIdsByName = new Map<string, Set<string>>();
   for (const row of rows) {
     const key = summaryKey(row);
     nameCounts.set(key, (nameCounts.get(key) ?? 0) + 1);
+    if (direction === 'received') {
+      const name = employeeNameKey(row);
+      const ids = employeeIdsByName.get(name) ?? new Set<string>();
+      ids.add(normalizeAccountId(row.employeeId) ?? row.employeeId);
+      employeeIdsByName.set(name, ids);
+    }
   }
   if (!seen && visible) setSeen(true);
 
-  const active = confirmation && stillReviewable(rows, direction, confirmation, now) ? confirmation : undefined;
+  const active = confirmation && !withdrawalReceiptFor(withdrawalReceipts, confirmation.request)
+    && stillReviewable(rows, direction, confirmation, now) ? confirmation : undefined;
   if (confirmation && !active) setConfirmation(undefined);
   const confirmationHint = active?.action === 'withdraw' ? withdrawalConfirmationHint(active.request, now) : undefined;
 
@@ -132,11 +157,33 @@ function RequestsForAccount({
       && normalizeAccountId(account.data.userId) === accountId;
   }, [queryClient, accountId]);
 
+  // A focus or account recovery can start an inbox read before the POST
+  // settles. Replace that older snapshot in the original view. On return,
+  // join the mount read: this view stayed disabled while the POST was pending.
+  useEffect(() => {
+    if (decision.phase !== 'checking' || !online || me.isPending) return;
+    let active = true;
+    function finish() {
+      if (active && isOnline()) advanceDecision(queryClient, accountId, direction, decision, 'idle');
+    }
+    if (me.isError) finish();
+    else void refetch({ cancelRefetch: isFetchedAfterMount }).then(finish, finish);
+    return () => { active = false; };
+  }, [decision, direction, online, me.isPending, me.isError, refetch, isFetchedAfterMount, queryClient, accountId]);
+
+  function hasWithdrawalReceipt(row: ServiceRequestDto) {
+    return direction === 'sent' && Boolean(withdrawalReceiptFor(queryClient.getQueryData<readonly ServiceRequestDto[]>(receiptKey), row));
+  }
+
   async function recheck(target?: ServiceRequestTarget) {
     if (!isOnline() || running.current) return;
-    if (target && (!ready || !verifiedAccount() || !stillReviewable(rows, direction, target, Date.now()))) return;
+    const previous = requestDecision(queryClient, accountId, direction);
+    if (decisionPending(previous) || (target && previous.phase !== 'idle')) return;
+    if (target && (!ready || !verifiedAccount() || hasWithdrawalReceipt(target.request) || !stillReviewableNow(rows, direction, target))) return;
+    const operation = target ? advanceDecision(queryClient, accountId, direction, previous, 'pending') : undefined;
+    if (target && !operation) return;
     running.current = true;
-    const releaseDecision = target && onDecisionStart?.(accountId);
+    let outcome: DecisionPhase = 'idle';
     setBusy(target ? 'write' : 'refresh');
     setConfirmation(undefined);
     setFeedback(undefined);
@@ -155,7 +202,10 @@ function RequestsForAccount({
       const latest = await refetch({ throwOnError: true });
       if (!current()) return;
       if (!target) {
-        if (verifiedAccount()) onRequestsRefreshed?.();
+        if (verifiedAccount()) {
+          if (previous.phase !== 'idle') advanceDecision(queryClient, accountId, direction, previous, 'idle');
+          onRequestsRefreshed?.();
+        }
         return;
       }
       // A focus or visibility change can start another account check while
@@ -171,7 +221,7 @@ function RequestsForAccount({
       if (!verifiedAccount()) throw new ApiError(401, 'Account changed');
       const cached = queryClient.getQueryState<ServiceRequestsDto>(serviceRequestsKey(accountId));
       if (cached?.status !== 'success' || cached.fetchStatus !== 'idle' || cached.data !== latest.data
-        || !latest.data || !stillReviewable(latest.data[direction], direction, target, Date.now(), true)) {
+        || !latest.data || hasWithdrawalReceipt(target.request) || !stillReviewableNow(latest.data[direction], direction, target, true)) {
         setFeedback({ kind: 'notice', message: 'changed' });
         return;
       }
@@ -179,25 +229,39 @@ function RequestsForAccount({
       const { request, action } = target;
       // The server checks the original pending version if approval won a withdrawal race.
       posting = true;
+      outcome = 'writeFailed';
       await api.organizationSharing.serviceRequests.update(request.id, action, { accountId, version: request.version });
+      outcome = 'checking';
+      if (direction === 'sent' && action === 'withdraw' && requestDecision(queryClient, accountId, direction) === operation) {
+        // The operation belongs to the initiating account, even if another
+        // account is now visible. Sign-out clears the operation and receipts.
+        rememberWithdrawalReceipt(queryClient, accountId, request);
+      }
       if (!current()) return;
       setFeedback({ kind: 'success', message: done[action] });
+      if (direction === 'sent' && action === 'withdraw') onWithdrawalSucceeded?.(request);
       await refetch();
+      if (current()) outcome = 'idle';
     } catch (error) {
-      if (!current()) return;
       const status = statusOf(error);
+      if (isAuthError(error)) outcome = 'authRequired';
+      else if (posting && (status === 404 || status === 409)) outcome = 'checking';
+      if (!current()) return;
       if (isAuthError(error)) {
         setFeedback({ kind: 'blocked', message: 'authRequired' });
       } else if (status === 404 || status === 409) {
         setFeedback({ kind: 'notice', message: 'changed' });
-        if (posting) await refetch();
+        if (posting) {
+          await refetch();
+          if (current()) outcome = 'idle';
+        }
       } else {
         setFeedback({ kind: 'blocked', message: posting ? 'writeFailed' : 'loadFailed' });
       }
     } finally {
       running.current = false;
       setBusy(undefined);
-      releaseDecision?.();
+      if (operation) advanceDecision(queryClient, accountId, direction, operation, outcome);
     }
   }
 
@@ -230,7 +294,8 @@ function RequestsForAccount({
   function isCurrent() {
     const current = queryClient.getQueryState<ServiceRequestsDto>(serviceRequestsKey(accountId));
     return ready && !running.current && isOnline() && verifiedAccount()
-      && current?.status === 'success' && current.fetchStatus === 'idle' && current.data === query.data;
+      && current?.status === 'success' && current.fetchStatus === 'idle' && current.data === query.data
+      && queryClient.getQueryData<readonly ServiceRequestDto[]>(receiptKey) === withdrawalReceipts;
   }
 
   function openRequest(request: ServiceRequestDto) {
@@ -253,7 +318,7 @@ function RequestsForAccount({
     <section aria-labelledby={headingId} className="min-w-0 space-y-3" data-service-requests={direction}>
       <header className="flex flex-wrap items-center justify-between gap-2">
         <h3 ref={heading} id={headingId} tabIndex={-1} className="text-lg font-semibold tracking-tight">{t[direction]}</h3>
-        <Button type="button" variant="outline" className="min-h-10"
+        <Button type="button" variant="outline" className="h-auto min-h-10 max-w-full whitespace-normal aria-disabled:opacity-50"
           aria-disabled={offline || refreshing || Boolean(busy)} onClick={() => {
             if (!refreshing) void recheck();
           }}>
@@ -284,7 +349,11 @@ function RequestsForAccount({
         <ul className="space-y-2">
           {rows.map(row => {
             const status = requestStatus(row, now);
-            const hint = requestHint(row, direction, now);
+            const receipt = direction === 'sent' ? withdrawalReceiptFor(withdrawalReceipts, row) : undefined;
+            const hint = receipt ? undefined : requestHint(row, direction, now);
+            const nameKey = direction === 'received' ? employeeNameKey(row) : row.employeeId;
+            const showEmployeeName = nameKey !== row.employeeId;
+            const showEmployeeId = !showEmployeeName || (employeeIdsByName.get(nameKey)?.size ?? 0) > 1;
             return (
               <li key={row.id} className="overflow-hidden rounded-xl border border-border bg-card">
                 <details data-request-id={row.id} className="group" ref={element => {
@@ -295,6 +364,12 @@ function RequestsForAccount({
                     <span className="min-w-0 flex-1 basis-32">
                       <span className="block text-sm font-semibold wrap-anywhere">{row.name}</span>
                       <span className="block text-xs text-muted-foreground wrap-anywhere">{row.organizationName} · {row.spaceName} · {row.clientName}</span>
+                      {direction === 'received' && (
+                        <span className="block text-xs text-muted-foreground wrap-anywhere">
+                          {t.employee}: {showEmployeeName && <bdi className="wrap-anywhere">{row.employeeName}</bdi>}
+                          {showEmployeeId && <>{showEmployeeName && ' '}<bdi dir="ltr" className="font-mono wrap-anywhere">{row.employeeId}</bdi></>}
+                        </span>
+                      )}
                       {(nameCounts.get(summaryKey(row)) ?? 0) > 1 && (
                         <span className="block text-xs text-muted-foreground">{t.requestReference} <Reference id={row.id} /></span>
                       )}
@@ -303,6 +378,9 @@ function RequestsForAccount({
                       <Badge variant={status === 'pending' ? 'secondary' : 'outline'}>{t[status]}</Badge>
                       <ChevronDown aria-hidden="true" className="size-4 text-muted-foreground group-open:rotate-180" />
                     </span>
+                    {receipt && !confirmsWithdrawal(row, receipt) && (
+                      <span className="min-w-0 basis-full text-sm text-muted-foreground wrap-anywhere">{t.changed}</span>
+                    )}
                     {hint && (
                       <span className="min-w-0 basis-full text-sm text-muted-foreground wrap-anywhere">{t[hint]}</span>
                     )}
@@ -316,7 +394,7 @@ function RequestsForAccount({
                       {direction === 'sent' && onContinue && hint === 'employeeReturnToApp' && !query.data?.registrationChanged && (
                         <Button type="button" variant="outline" className="h-auto min-h-11 whitespace-normal"
                           disabled={continuing} onClick={() => {
-                            if (!isCurrent() || requestHint(row, 'sent', Date.now()) !== 'employeeReturnToApp') {
+                            if (!isCurrent() || hasWithdrawalReceipt(row) || requestHint(row, 'sent', Date.now()) !== 'employeeReturnToApp') {
                               setFeedback({ kind: 'notice', message: 'instructionsUnavailable' });
                               return;
                             }
@@ -326,10 +404,10 @@ function RequestsForAccount({
                           {t.continueInstructions}
                         </Button>
                       )}
-                      {availableActions(row, direction, now).map(action => (
+                      {!receipt && availableActions(row, direction, now).map(action => (
                         <Button key={action} type="button" variant={action === 'approve' ? 'default' : 'outline'}
                           className="min-h-10 h-auto whitespace-normal" onClick={event => {
-                            if (running.current || !isOnline() || !verifiedAccount()
+                            if (running.current || !isOnline() || !verifiedAccount() || hasWithdrawalReceipt(row)
                               || !availableActions(row, direction, Date.now()).includes(action)) return;
                             trigger.current = event.currentTarget;
                             onReviewStart?.();
@@ -374,7 +452,7 @@ function RequestsForAccount({
   const refresh = busy || feedback?.kind === 'blocked' ? undefined : refreshCurrentRequests;
   return (
     <>
-      <SentRequestsContext.Provider value={{ accountId, now, state, refresh, isCurrent, open: openRequest }}>
+      <SentRequestsContext.Provider value={{ accountId, now, state, withdrawalReceipts, refresh, isCurrent, open: openRequest }}>
         {children}
       </SentRequestsContext.Provider>
       {section}

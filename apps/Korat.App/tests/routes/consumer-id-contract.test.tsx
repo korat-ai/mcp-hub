@@ -50,7 +50,8 @@ beforeEach(() => {
       }],
     })),
     http.get('/api/auth/me', () => HttpResponse.json({
-      id: 'user-1', displayName: 'Test User', email: 'test@example.com',
+      userId: '0d6dc4f94b20457b946f3dccd64cec80', displayName: 'Test User', email: 'test@example.com',
+      isAdmin: false, providers: [], pendingEmailChange: null,
     })),
     http.get('/api/version', () => HttpResponse.json({ version: 'test' })),
     http.get('/api/grants', () => HttpResponse.json([grant])),

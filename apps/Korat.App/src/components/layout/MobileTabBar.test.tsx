@@ -1,231 +1,182 @@
-/**
- * Unit tests for MobileTabBar.
- *
- * Covers:
- *  - Renders six tabs, including the standalone Catalog.
- *  - Active tab receives aria-current="page".
- *  - Pending badge appears on Overview when there are pending access requests.
- *  - No badge when pending count is 0.
- *
- * Network is mocked at the api module boundary. useSpace is mocked so
- * we control pendingAccessRequests without a real server.
- */
-import { describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
-import {
-  createMemoryHistory,
-  createRouter,
-  createRootRoute,
-  createRoute,
-  RouterProvider,
-  Outlet,
-} from '@tanstack/react-router';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { http, HttpResponse } from 'msw';
+import { server } from '../../../tests/setup';
+import { SignOutProvider, UserMenu } from '@/components/UserMenu';
+import { createMemoryHistory, createRouter, createRootRoute, createRoute, RouterProvider, Outlet } from '@tanstack/react-router';
+import { setLanguage } from '@/i18n';
+import { ConsoleNavigation } from './MobileTabBar';
+import { agentPlatformEnabled } from '@/lib/features';
 
-// ---------------------------------------------------------------------------
-// Mocks
-// ---------------------------------------------------------------------------
-
-vi.mock('@/lib/api', () => ({
-  api: {
-    auth: { me: vi.fn() },
-    space: { get: vi.fn() },
-    cli: { tokens: { list: vi.fn() } },
-  },
-  ApiError: class ApiError extends Error {
-    constructor(public status: number, public body: string) {
-      super(`HTTP ${status}`);
-    }
-  },
-  getIdValue: (id: unknown) => String(id),
-}));
-
-// Control pending count via this variable.
-let mockPendingCount = 0;
-
+let pendingCount = 0;
 vi.mock('@/hooks/useSpace', () => ({
-  useSpace: () => ({
-    data: {
-      pendingAccessRequests: Array.from({ length: mockPendingCount }, (_, i) => ({ id: String(i) })),
-    },
-    isPending: false,
-    isError: false,
-  }),
+  useSpace: () => ({ data: { pendingAccessRequests: Array.from({ length: pendingCount }) } }),
 }));
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
+const routes = ['/', '/catalog', '/nodes', '/servers', '/servers/$serverId', '/grants', '/connected-apps', '/sessions', '/approve/$requestId', '/signin', '/inference', '/agents', '/channels', '/rooms'] as const;
 
-import { MobileTabBar } from './MobileTabBar';
-
-function makeQC() {
-  return new QueryClient({ defaultOptions: { queries: { retry: false } } });
+function renderAt(initialPath: string, compact = true, includeDesktopMenu = false) {
+  vi.stubGlobal('matchMedia', (media: string) => ({
+    matches: media === '(max-width: 719px)' && compact,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }));
+  const rootRoute = createRootRoute({ component: () => (
+    <SignOutProvider>
+      {includeDesktopMenu && <UserMenu />}
+      <ConsoleNavigation /><Outlet />
+    </SignOutProvider>
+  ) });
+  const children = routes.map(path => createRoute({
+    getParentRoute: () => rootRoute,
+    path,
+    component: () => <div data-testid="current-page" />,
+  }));
+  const history = createMemoryHistory({ initialEntries: [`/app${initialPath}`] });
+  const router = createRouter({ routeTree: rootRoute.addChildren(children), basepath: '/app', history });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+  render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>);
+  return { history, user: userEvent.setup() };
 }
 
-function renderAt(initialPath: string) {
-  // Root route must render Outlet for child routes to activate.
-  const rootRoute = createRootRoute({
-    component: () => (
-      <>
-        <MobileTabBar />
-        <Outlet />
-      </>
-    ),
-  });
-  const homeRoute = createRoute({
-    getParentRoute: () => rootRoute,
-    path: '/',
-    component: () => <div data-testid="home" />,
-  });
-  const catalogRoute = createRoute({
-    getParentRoute: () => rootRoute,
-    path: '/catalog',
-    component: () => <div data-testid="catalog" />,
-  });
-  const nodesRoute = createRoute({
-    getParentRoute: () => rootRoute,
-    path: '/nodes',
-    component: () => <div data-testid="nodes" />,
-  });
-  const serversRoute = createRoute({
-    getParentRoute: () => rootRoute,
-    path: '/servers',
-    component: () => <div data-testid="servers" />,
-  });
-  const grantsRoute = createRoute({
-    getParentRoute: () => rootRoute,
-    path: '/grants',
-    component: () => <div data-testid="grants" />,
-  });
-  const sessionsRoute = createRoute({
-    getParentRoute: () => rootRoute,
-    path: '/sessions',
-    component: () => <div data-testid="sessions" />,
-  });
+beforeEach(() => {
+  setLanguage('en');
+  pendingCount = 0;
+});
+afterEach(() => {
+  setLanguage('auto');
+  vi.unstubAllGlobals();
+});
 
-  const history = createMemoryHistory({ initialEntries: [initialPath] });
-  const router = createRouter({
-    routeTree: rootRoute.addChildren([
-      homeRoute,
-      catalogRoute,
-      nodesRoute,
-      serversRoute,
-      grantsRoute,
-      sessionsRoute,
-    ]),
-    history,
-  });
+const coreLabels = ['Overview', 'Servers', 'Catalog', 'Access', 'Activity', 'Runtimes'];
+const optionalLabels = ['Inference', 'Agents', 'Channels', 'Rooms'];
 
-  render(
-    <QueryClientProvider client={makeQC()}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
-  );
+function expectedLabels() {
+  return agentPlatformEnabled ? [...coreLabels, ...optionalLabels] : coreLabels;
 }
 
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
+describe('ConsoleNavigation', () => {
+  it('shows all enabled sections on desktop', async () => {
+    renderAt('/', false);
+    await screen.findByTestId('current-page');
+    const nav = within(screen.getByRole('navigation', { name: 'Main' }));
+    expect(nav.getAllByRole('link').map(link => link.textContent)).toEqual(expectedLabels());
+    expect(nav.getByRole('link', { name: 'Overview' })).toHaveAttribute('aria-current', 'page');
+    expect(nav.queryByRole('button')).toBeNull();
+  });
 
-describe('MobileTabBar', () => {
-  it('renders six tabs', async () => {
-    mockPendingCount = 0;
+  it('discloses all enabled sections and supports keyboard dismissal', async () => {
+    const { user } = renderAt('/');
+    await screen.findByTestId('current-page');
+    const nav = within(screen.getByRole('navigation', { name: 'Mobile navigation' }));
+    expect(nav.getAllByRole('link').map(link => link.textContent)).toEqual(coreLabels.slice(0, 2));
+    const more = nav.getByRole('button', { name: 'More' });
+    expect(more).toHaveAttribute('aria-expanded', 'false');
+    more.focus();
+    await user.keyboard('{Enter}');
+    expect(more).toHaveAttribute('aria-expanded', 'true');
+    expect(nav.getAllByRole('link').map(link => link.textContent)).toEqual(expectedLabels());
+    await user.tab();
+    expect(nav.getByRole('link', { name: 'Catalog' })).toHaveFocus();
+    await user.keyboard('{Escape}');
+    expect(more).toHaveAttribute('aria-expanded', 'false');
+    expect(more).toHaveFocus();
+    expect(nav.queryByRole('link', { name: 'Catalog' })).toBeNull();
+  });
+
+  it('retains pending count on Overview and indicates a hidden active section after navigation', async () => {
+    pendingCount = 3;
+    const { history, user } = renderAt('/servers');
+    await screen.findByTestId('current-page');
+    const nav = within(screen.getByRole('navigation', { name: 'Mobile navigation' }));
+    const badge = nav.getByLabelText('3 pending access requests');
+    expect(nav.getByRole('link', { name: /Overview/ })).toContainElement(badge);
+    expect(nav.getByRole('link', { name: 'Servers' })).toHaveAttribute('aria-current', 'page');
+    const more = nav.getByRole('button', { name: 'More' });
+    await user.click(more);
+    await user.click(nav.getByRole('link', { name: 'Catalog' }));
+    expect(history.location.href).toBe('/app/catalog');
+    expect(more).toHaveAttribute('aria-expanded', 'false');
+    expect(more).toHaveAttribute('data-active', 'true');
+    expect(more).toHaveAttribute('aria-current', 'location');
+    expect(more).toHaveAccessibleName('More · Catalog');
+    expect(more).toHaveFocus();
+    await user.click(more);
+    expect(nav.getByRole('link', { name: 'Catalog' })).toHaveAttribute('aria-current', 'page');
+    expect(nav.getByRole('link', { name: 'Servers' })).not.toHaveAttribute('aria-current');
+  });
+
+  it.each(['/servers/server-1', '/connected-apps', '/approve/request-1'] as const)('marks the containing section active at %s', async path => {
+    renderAt(path, false);
+    await screen.findByTestId('current-page');
+    const nav = within(screen.getByRole('navigation', { name: 'Main' }));
+    const active = path.startsWith('/servers/') ? 'Servers' : path === '/connected-apps' ? 'Access' : 'Overview';
+    const activeLinks = nav.getAllByRole('link').filter(link => link.hasAttribute('aria-current'));
+    expect(activeLinks).toHaveLength(1);
+    expect(activeLinks[0]).toHaveAttribute('aria-current', path === '/connected-apps' ? 'location' : 'page');
+    expect(activeLinks[0]).toHaveTextContent(active);
+    expect(activeLinks[0]).toHaveAttribute('data-active', 'true');
+  });
+
+  it('does not show a count for zero requests', async () => {
     renderAt('/');
-    // Wait for the router to settle
-    await screen.findByTestId('home');
-    const nav = screen.getByRole('navigation', { name: /mobile navigation/i });
-    const links = nav.querySelectorAll('a');
-    expect(links).toHaveLength(6);
-  });
-
-  it('uses the relay-focused public labels', async () => {
-    mockPendingCount = 0;
-    renderAt('/');
-    await screen.findByTestId('home');
-    // Tabs use SVG icons + text spans; getAllByText handles multi-element text.
-    const nav = screen.getByRole('navigation', { name: /mobile navigation/i });
-    expect(nav).toHaveTextContent('Overview');
-    expect(nav).toHaveTextContent('Catalog');
-    expect(nav).toHaveTextContent('Servers');
-    expect(nav).toHaveTextContent('Access');
-    expect(nav).toHaveTextContent('Activity');
-    expect(nav).toHaveTextContent('Runtimes');
-    expect(nav).not.toHaveTextContent('Inference');
-  });
-
-  it('Overview tab is active (aria-current=page) when at /', async () => {
-    mockPendingCount = 0;
-    renderAt('/');
-    await screen.findByTestId('home');
-    const nav = screen.getByRole('navigation', { name: /mobile navigation/i });
-    const links = Array.from(nav.querySelectorAll('a'));
-    const spaceLink = links.find((l) => l.getAttribute('href') === '/');
-    expect(spaceLink).toBeDefined();
-    expect(spaceLink!.getAttribute('aria-current')).toBe('page');
-  });
-
-  it('sets Catalog active and leaves pending access requests on Overview', async () => {
-    mockPendingCount = 3;
-    renderAt('/catalog');
-    await screen.findByTestId('catalog');
-    const catalog = screen.getByRole('link', { name: 'Catalog' });
-    const badge = screen.getByLabelText('3 pending access requests');
-    expect(catalog).toHaveAttribute('aria-current', 'page');
-    expect(catalog).not.toContainElement(badge);
-    expect(screen.getByRole('link', { name: /Overview/ })).toContainElement(badge);
-  });
-
-  it('Runtimes tab has correct href and Overview does not have aria-current', async () => {
-    mockPendingCount = 0;
-    renderAt('/nodes');
-    await screen.findByTestId('nodes');
-    const nav = screen.getByRole('navigation', { name: /mobile navigation/i });
-    const links = Array.from(nav.querySelectorAll('a'));
-    const nodesLink = links.find((l) => l.getAttribute('href') === '/nodes');
-    const spaceLink = links.find((l) => l.getAttribute('href') === '/');
-    expect(nodesLink!.getAttribute('aria-current')).toBe('page');
-    expect(spaceLink!.getAttribute('aria-current')).toBeNull();
-  });
-
-  it('shows no badge on Overview when pending count is 0', async () => {
-    mockPendingCount = 0;
-    renderAt('/');
-    await screen.findByTestId('home');
+    await screen.findByTestId('current-page');
     expect(screen.queryByLabelText(/pending access requests/i)).toBeNull();
   });
 
-  it('shows a badge on Overview with the pending count', async () => {
-    mockPendingCount = 3;
+  it('uses the existing sign-out endpoint exactly once and shares its pending state with the desktop button', async () => {
+    let release!: () => void;
+    const responseReady = new Promise<void>(resolve => { release = resolve; });
+    const handler = vi.fn(async () => {
+      await responseReady;
+      return new HttpResponse(null, { status: 204 });
+    });
+    server.use(http.post('/api/auth/signout', handler));
+    const { history, user } = renderAt('/', true, true);
+    await screen.findByTestId('current-page');
+    const nav = within(screen.getByRole('navigation', { name: 'Mobile navigation' }));
+    await user.click(nav.getByRole('button', { name: 'More' }));
+    const signOut = nav.getByRole('button', { name: 'Sign out' });
+    await user.click(signOut);
+    await waitFor(() => expect(handler).toHaveBeenCalledOnce());
+    const buttons = screen.getAllByRole('button', { name: 'Sign out' });
+    expect(buttons).toHaveLength(2);
+    expect(buttons.every(button => (button as HTMLButtonElement).disabled)).toBe(true);
+    await user.click(buttons[0]);
+    await user.click(signOut);
+    release();
+    await waitFor(() => expect(history.location.href).toBe('/app/signin'));
+    expect(handler).toHaveBeenCalledOnce();
+  });
+
+  it('caps the displayed count without dropping the accessible pending total', async () => {
+    pendingCount = 200;
     renderAt('/');
-    await screen.findByTestId('home');
-    const badge = screen.getByLabelText('3 pending access requests');
-    expect(badge).toBeInTheDocument();
-    expect(badge.textContent).toBe('3');
+    await screen.findByTestId('current-page');
+    expect(screen.getByLabelText('200 pending access requests')).toHaveTextContent('99+');
   });
 
-  it('badge count reflects actual pending count', async () => {
-    mockPendingCount = 7;
-    renderAt('/');
-    await screen.findByTestId('home');
-    const badge = screen.getByLabelText('7 pending access requests');
-    expect(badge).toBeInTheDocument();
-    expect(badge.textContent).toBe('7');
-  });
-});
-
-describe('Responsive stat grid — class contract', () => {
-  it('dashboard stat card grid uses 2-column default and 5-column at 720px+', () => {
-    // Structural check: the class string that index.tsx applies to the grid.
-    // Visual correctness is verified post-deploy via screenshot at 390px.
-    const cls = 'grid grid-cols-2 min-[720px]:grid-cols-5 gap-4';
-    expect(cls).toContain('grid-cols-2');
-    expect(cls).toContain('min-[720px]:grid-cols-5');
+  it.each([
+    { locale: 'ru', nav: 'Мобильная навигация', more: 'Ещё · Журнал', activity: 'Журнал' },
+    { locale: 'es', nav: 'Navegación móvil', more: 'Más · Actividad', activity: 'Actividad' },
+  ] as const)('localizes overflow navigation in $locale', async ({ locale, nav, more, activity }) => {
+    setLanguage(locale);
+    const { user } = renderAt('/sessions');
+    await screen.findByTestId('current-page');
+    const region = within(screen.getByRole('navigation', { name: nav }));
+    await user.click(region.getByRole('button', { name: more }));
+    expect(region.getByRole('link', { name: activity })).toHaveAttribute('aria-current', 'page');
   });
 
-  it('pending card uses col-span-2 on mobile and col-span-1 on desktop', () => {
-    const wrapperCls = 'col-span-2 min-[720px]:col-span-1';
-    expect(wrapperCls).toContain('col-span-2');
-    expect(wrapperCls).toContain('min-[720px]:col-span-1');
+  it.each([
+    ['/SESSIONS/', 'Activity'], ['/Sessions', 'Activity'], ['/CATALOG', 'Catalog'],
+    ['/GRANTS', 'Access'], ['/CONNECTED-APPS', 'Access'],
+  ])('names the current group in More after following %s', async (path, section) => {
+    renderAt(path);
+    await screen.findByTestId('current-page');
+    const nav = within(screen.getByRole('navigation', { name: 'Mobile navigation' }));
+    expect(nav.getByRole('button', { name: 'More · ' + section })).toHaveAttribute('aria-current', 'location');
   });
 });

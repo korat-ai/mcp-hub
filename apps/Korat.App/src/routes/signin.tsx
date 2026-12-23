@@ -1,7 +1,8 @@
 import { useQuery } from '@tanstack/react-query'
 import { createFileRoute, Link, Outlet, useSearch } from '@tanstack/react-router'
-import { BriefcaseBusinessIcon } from 'lucide-react'
+import { ArrowRight, BriefcaseBusinessIcon, MailCheck } from 'lucide-react'
 import { useState } from 'react'
+import { HubDiagram } from '@/components/layout/HubDiagram'
 import { useMagicLinkRequest } from '@/hooks/useMagicLinkRequest'
 import { formatMessage, useLocale } from '@/i18n'
 import { signinMessages } from '@/i18n/signin'
@@ -36,8 +37,6 @@ function providerHref(provider: string, returnUrl?: string) {
   const qs = params.toString()
   return `/signin/${provider}${qs ? `?${qs}` : ''}`
 }
-
-const providerLinkClass = 'flex w-full items-center justify-center gap-3 rounded-md border border-input bg-background px-4 py-2.5 text-sm font-medium shadow-sm hover:bg-muted transition-colors'
 
 function getErrorMessage(error: string | undefined, t: typeof signinMessages.en): string | null {
   switch (error) {
@@ -79,6 +78,7 @@ function SignInPage() {
 
   function handleMagicLink(e: React.FormEvent) {
     e.preventDefault()
+    if (magicLink.isPending) return
     // onSuccess (not onSettled): the anti-enumeration story applies to the
     // server's 2xx-for-unknown-email response, NOT to transport/server
     // failures. Show the generic copy only when the request actually reached
@@ -91,8 +91,9 @@ function SignInPage() {
 
   if (submittedEmail !== undefined) {
     return (
-      <div className="flex min-h-screen items-center justify-center p-6">
-        <div className="w-full max-w-md space-y-5 text-center">
+      <div className="signin-result" role="status">
+        <div className="space-y-5">
+          <MailCheck size={28} aria-hidden="true" />
           <h1 className="text-2xl font-semibold">{t.checkEmail}</h1>
           <p className="text-muted-foreground">
             {t.emailSentTo}{' '}
@@ -120,31 +121,27 @@ function SignInPage() {
     )
   }
 
-
   return (
-    <div className="flex min-h-screen items-center justify-center p-6">
-      <div className="w-full max-w-md space-y-8">
-        <div className="space-y-2 text-center">
-          <h1 className="text-3xl font-bold tracking-tight">{t.signInTitle}</h1>
-          <p className="text-muted-foreground text-sm">
-            {t.intro}
-          </p>
-        </div>
-
+    <div className="signin-panel">
+      <div className="signin-intro">
+        <h1>{t.signInTitle}</h1>
+        <p>{t.intro}</p>
+        <HubDiagram />
+      </div>
+      <div className="signin-options">
         {errorMessage && (
           <div
             role="alert"
-            className="rounded-md border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive"
+            className="mb-4 rounded-sm border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive"
           >
             {errorMessage}
           </div>
         )}
 
-        {/* Provider buttons */}
-        <div className="space-y-3">
+        <div className="signin-providers">
           <a
             href={providerHref('github', returnUrl)}
-            className={providerLinkClass}
+            className="signin-provider"
           >
             <svg viewBox="0 0 16 16" className="size-4 fill-current" aria-hidden="true">
               <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.69 7.69 0 0 1 2-.27c.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z" />
@@ -154,7 +151,7 @@ function SignInPage() {
 
           <a
             href={providerHref('google', returnUrl)}
-            className={providerLinkClass}
+            className="signin-provider"
           >
             <svg viewBox="0 0 24 24" className="size-4" aria-hidden="true">
               <path
@@ -178,21 +175,14 @@ function SignInPage() {
           </a>
 
           {showWorkSignIn && (
-            <a href={providerHref('korat', returnUrl)} className={`${providerLinkClass} text-center`}>
+            <a href={providerHref('korat', returnUrl)} className="signin-provider">
               <BriefcaseBusinessIcon className="size-4 shrink-0" aria-hidden="true" />
               {t.workSignIn}
             </a>
           )}
         </div>
 
-        <div className="relative">
-          <div className="absolute inset-0 flex items-center">
-            <span className="w-full border-t border-border" />
-          </div>
-          <div className="relative flex justify-center text-xs uppercase">
-            <span className="bg-background px-2 text-muted-foreground">{t.orEmail}</span>
-          </div>
-        </div>
+        <div className="signin-divider">{t.orEmail}</div>
 
         {/* Magic link form */}
         <form onSubmit={handleMagicLink} className="space-y-3">
@@ -203,6 +193,9 @@ function SignInPage() {
             <input
               id="email"
               type="email"
+              autoComplete="email"
+              autoCapitalize="none"
+              spellCheck={false}
               required
               value={email}
               onChange={(e) => {
@@ -217,16 +210,16 @@ function SignInPage() {
               aria-invalid={emailError !== undefined}
               aria-describedby={emailError ? 'signin-email-error' : undefined}
               placeholder="you@example.com"
-              className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring"
             />
             {emailError && <p id="signin-email-error" role="alert" className="text-xs text-destructive">{t[emailError]}</p>}
           </div>
           <button
             type="submit"
             disabled={magicLink.isPending}
-            className="w-full rounded-md bg-primary px-4 py-2.5 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50 transition-colors"
+            className="signin-submit"
           >
             {magicLink.isPending ? t.sending : t.sendLink}
+            {!magicLink.isPending && <ArrowRight size={17} aria-hidden="true" />}
           </button>
           {magicLink.isError && !emailError && (
             <p className="text-xs text-destructive" role="alert">
@@ -235,8 +228,8 @@ function SignInPage() {
           )}
         </form>
 
-        {returnUrl && (
-          <p className="text-center text-xs text-muted-foreground">
+        {returnUrl && returnUrl !== '/app/' && returnUrl !== '/app' && (
+          <p className="signin-return">
             {t.returnAfter}{' '}
             <Link to="/" className="underline underline-offset-2 hover:text-foreground">
               {t.home}

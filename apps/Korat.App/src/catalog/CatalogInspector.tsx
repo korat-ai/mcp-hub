@@ -38,7 +38,7 @@ export function CatalogServiceRow({ entry, selected, buttonRef, onSelect }: {
   const Icon = MODE_ICON[entry.mode];
 
   return (
-    <li className="min-w-0">
+    <li className="@container min-w-0">
       <button
         ref={buttonRef}
         type="button"
@@ -50,7 +50,7 @@ export function CatalogServiceRow({ entry, selected, buttonRef, onSelect }: {
         )}
         onClick={onSelect}
       >
-        <span className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-border bg-card text-muted-foreground">
+        <span className="hidden size-9 shrink-0 items-center justify-center rounded-lg border border-border bg-card text-muted-foreground @3xs:flex">
           <Icon className="size-4" aria-hidden="true" />
         </span>
         <span className="min-w-0 flex-1 space-y-0.5">
@@ -146,7 +146,7 @@ export function CatalogInspector({ entry, mobileOpen, headingRef, onBack, onSetu
 type GuideHandler = (listing: SharedServiceListing, action: GuideAction) => boolean;
 
 export function CatalogSharedInspector({ mobileOpen, headingRef, onBack, data, reference, failure, onRetry, onRefreshResults, onGuideAction,
-  instructionsTarget, onInstructionsReady, onInstructionsUnavailable }: InspectorNavigation & {
+  instructionsTarget, onInstructionsReady, onInstructionsUnavailable, onInstructionsWithdrawn }: InspectorNavigation & {
   data: SharedServiceListing | undefined;
   reference?: string;
   failure?: 'unavailable' | 'retryable';
@@ -156,6 +156,7 @@ export function CatalogSharedInspector({ mobileOpen, headingRef, onBack, data, r
   instructionsTarget?: ServiceRequestDto;
   onInstructionsReady?: (request: ServiceRequestDto, button: HTMLButtonElement) => void;
   onInstructionsUnavailable?: (request: ServiceRequestDto, element: HTMLParagraphElement) => void;
+  onInstructionsWithdrawn?: (request: ServiceRequestDto) => void;
 }) {
   const t = useMessages(catalogMessages);
   const requests = useMessages(serviceRequestMessages);
@@ -195,7 +196,8 @@ export function CatalogSharedInspector({ mobileOpen, headingRef, onBack, data, r
             </dl>
             <CurrentListingRequests listing={data} onGuideAction={onGuideAction}
               instructionsTarget={instructionsTarget} onInstructionsReady={onInstructionsReady}
-              onInstructionsUnavailable={onInstructionsUnavailable} />
+              onInstructionsUnavailable={onInstructionsUnavailable}
+              onInstructionsWithdrawn={onInstructionsWithdrawn} />
             <p className="text-sm text-muted-foreground">{isLocal ? t.listingLocalMode : t.listingRemoteMode}</p>
             <p className="text-sm text-muted-foreground">{t.listingDescription}</p>
           </>
@@ -219,12 +221,14 @@ export function CatalogSharedInspector({ mobileOpen, headingRef, onBack, data, r
   );
 }
 
-function CurrentListingRequests({ listing, onGuideAction, instructionsTarget, onInstructionsReady, onInstructionsUnavailable }: {
+function CurrentListingRequests({ listing, onGuideAction, instructionsTarget, onInstructionsReady, onInstructionsUnavailable,
+  onInstructionsWithdrawn }: {
   listing: SharedServiceListing;
   onGuideAction: GuideHandler;
   instructionsTarget?: ServiceRequestDto;
   onInstructionsReady?: (request: ServiceRequestDto, button: HTMLButtonElement) => void;
   onInstructionsUnavailable?: (request: ServiceRequestDto, element: HTMLParagraphElement) => void;
+  onInstructionsWithdrawn?: (request: ServiceRequestDto) => void;
 }) {
   const inbox = useContext(SentRequestsContext);
   const refresh = inbox?.refresh;
@@ -247,9 +251,12 @@ function CurrentListingRequests({ listing, onGuideAction, instructionsTarget, on
     ? { kind: instructionsTarget && checked?.listing === listing ? 'unavailable' : 'checking' } : inbox.state;
   return <ListingRequests state={state} now={inbox.now} onOpen={inbox.open} listing={listing}
     onGuideAction={action => inbox.isCurrent() && onGuideAction(listing, action)}
-    instructionsTarget={instructionsTarget} onInstructionsReady={(request, button) => {
+    withdrawalReceipts={inbox.withdrawalReceipts} instructionsTarget={instructionsTarget} onInstructionsReady={(request, button) => {
       if (inbox.isCurrent() && onGuideAction(listing, 'resume')) onInstructionsReady?.(request, button);
-    }} onInstructionsUnavailable={onInstructionsUnavailable} />;
+    }} onInstructionsUnavailable={onInstructionsUnavailable}
+    onInstructionsWithdrawn={request => {
+      if (inbox.isCurrent() && onGuideAction(listing, 'resume')) onInstructionsWithdrawn?.(request);
+    }} />;
 }
 
 export function CatalogInspectorPlaceholder() {

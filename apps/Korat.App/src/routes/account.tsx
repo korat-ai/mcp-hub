@@ -92,7 +92,7 @@ export function AccountLayout() {
     <div className="space-y-6">
       {/* ── Header ────────────────────────────────────────────────── */}
       <div className="space-y-1">
-        <h2 className="text-2xl font-bold tracking-tight">{t.account}</h2>
+        <h1 className="text-2xl font-bold tracking-tight">{t.account}</h1>
         {me.isPending && (
           <div className="h-4 w-40 rounded bg-muted animate-pulse" aria-hidden="true" />
         )}

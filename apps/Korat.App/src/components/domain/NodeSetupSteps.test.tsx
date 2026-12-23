@@ -111,7 +111,7 @@ describe('runtime setup downloads', () => {
     expect(screen.getByText('curl -fsSL https://get.korat.ai/install.sh | sh')).toBeInTheDocument();
     expect(screen.getByText('brew install korat-ai/tap/korat')).toBeInTheDocument();
     const hostedCommand = host === 'https://my.korat.ai' ? 'korat login' : `korat login --cloud ${host}`;
-    expect(signInStep().getByText(hostedCommand)).toBeInTheDocument();
+    expect(signInStep().getByText((_, el) => el?.textContent === hostedCommand, { selector: 'code' })).toBeVisible();
     expect(signInStep().getByRole('button', { name: 'Copy command' })).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Windows' }));
     expect(screen.getByText('irm https://get.korat.ai/install.ps1 | iex')).toBeInTheDocument();

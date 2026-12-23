@@ -5,13 +5,14 @@ import { LibraryBig, RefreshCw, Search, X } from 'lucide-react';
 import { useMe } from '@/account/hooks';
 import { normalizeAccountId } from '@/account/organizationSharing';
 import { ServiceRequestsSection } from '@/account/ServiceRequestsSection';
-import { serviceRequestsKey } from '@/account/serviceRequests';
+import { sameRequestDetails, serviceRequestsKey, withdrawalReceiptFor, withdrawalReceiptsKey } from '@/account/serviceRequests';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { formatMessage, useLocale, useMessages } from '@/i18n';
 import { catalogMessages } from '@/i18n/catalog';
 import { catalogReturnMessages } from '@/i18n/catalogReturn';
 import { ApiError, apiErrorCode } from '@/lib/api';
+import { visibleName } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import type { ServiceRequestDto, SharedServiceListing } from '@/types/api';
 import { catalogEntries, catalogQueryKey, isAuthFailure, sharedListingQueryKey, useCatalog, useSharedListing } from './catalog';
@@ -97,10 +98,10 @@ function CatalogHeader({ refreshing, onRefresh }: { refreshing: boolean; onRefre
   return (
     <header className="flex flex-wrap items-start justify-between gap-x-4 gap-y-3">
       <div className="min-w-0 space-y-1.5">
-        <h2 id="catalog-heading" className="text-3xl font-semibold tracking-tight sm:text-4xl">{t.heading}</h2>
-        <p className="text-sm text-muted-foreground">{t.intro}</p>
+        <h1 id="catalog-heading" className="text-3xl font-semibold tracking-tight sm:text-4xl">{t.heading}</h1>
+        <p id="catalog-search-help" className="text-sm text-muted-foreground">{t.intro}</p>
       </div>
-      <Button type="button" variant="outline" className="min-h-10" disabled={refreshing} onClick={onRefresh}>
+      <Button type="button" variant="outline" className="h-auto min-h-10 max-w-full whitespace-normal" disabled={refreshing} onClick={onRefresh}>
         <RefreshCw aria-hidden="true" /> {t.refresh}
       </Button>
     </header>
@@ -239,9 +240,9 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
   const data = !offline && !refreshing && !catalogBlocked && query.isSuccess && query.isFetchedAfterMount ? query.data : undefined;
   const catalogRows = query.isSuccess && query.isFetchedAfterMount ? catalogEntries(query.data) : [];
   const entries = data ? catalogRows : [];
-  const terms = search.normalize().toLocaleLowerCase(locale).trim().split(/\s+/).filter(Boolean);
+  const terms = visibleName(search).toLocaleLowerCase(locale).split(/\s+/).filter(Boolean);
   const filteredRows = catalogRows.filter(({ name, spaceName }) => {
-    const text = `${name} ${spaceName}`.normalize().toLocaleLowerCase(locale);
+    const text = visibleName(`${name} ${spaceName}`).toLocaleLowerCase(locale);
     return terms.every((term) => text.includes(term));
   });
   const matches = data ? filteredRows : [];
@@ -435,7 +436,8 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
     try {
       const fresh = await rereadCatalog();
       if (!mountedRef.current || !instructionsActive.current) return;
-      const entry = fresh.kind === 'ready' && Date.parse(request.expiresAt) > Date.now()
+      const receipt = withdrawalReceiptFor(client.getQueryData<readonly ServiceRequestDto[]>(withdrawalReceiptsKey(accountId)), request);
+      const entry = fresh.kind === 'ready' && (receipt || Date.parse(request.expiresAt) > Date.now())
         ? entryForRequest(catalogEntries(fresh.data), request) : undefined;
       if (!entry) {
         setInstructionsFailed(true);
@@ -670,6 +672,7 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
                   type="search"
                   ref={searchRef}
                   aria-label={t.search}
+                  aria-describedby="catalog-search-help"
                   placeholder={t.searchPlaceholder}
                   value={search}
                   onFocus={() => {
@@ -727,7 +730,10 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
               <CatalogSharedInspector mobileOpen={showingMobileDetail || blockedInspector} headingRef={headingRef} onBack={backToResults}
                 data={!checkingListing && listing.isSuccess ? listing.data : undefined} reference={sharedEntry?.reference} failure={listingFailure}
                 onRetry={retryListing} onRefreshResults={blockedInspector ? backToResults : undefined} onGuideAction={handleGuideAction}
-                instructionsTarget={instructionsTarget} onInstructionsReady={focusInstructions} onInstructionsUnavailable={focusInstructionsFailure} />
+                instructionsTarget={instructionsTarget} onInstructionsReady={focusInstructions} onInstructionsUnavailable={focusInstructionsFailure}
+                onInstructionsWithdrawn={request => {
+                  if (latestListingVisit.current === listingVisit && instructionsActive.current && request === instructionsTarget) clearInstructions();
+                }} />
             ) : selectedEntry && selectedEntry.kind !== 'listing' ? (
               <CatalogInspector entry={selectedEntry} mobileOpen={showingMobileDetail}
                 headingRef={headingRef} onBack={backToResults}
@@ -756,6 +762,18 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
       onReviewStart={() => {
         // A late listing would refresh the inbox and dismiss the employee's decision dialog.
         if (instructionsTarget && (verifying || listing.isFetching)) closeInstructions();
+      }}
+      onWithdrawalSucceeded={request => {
+        // The queue has recorded the write. An exact, freshly read withdrawn row
+        // must still confirm the transition before the shortcut can be released.
+        if (mountedRef.current && latestListingVisit.current === listingVisit && instructionsActive.current && instructionsTarget
+          && request.id === instructionsTarget.id && request.version === instructionsTarget.version
+          && request.status === instructionsTarget.status && request.confirmation === instructionsTarget.confirmation
+          && sameRequestDetails(request, instructionsTarget)) {
+          // The publication may have changed while the decision was in flight.
+          startListingVisit();
+          void refreshCatalog();
+        }
       }}
       onRequestsRefreshed={() => { if (instructionsFailed && !catalogBlocked && selected === null) clearInstructions(); }}>
       {content}

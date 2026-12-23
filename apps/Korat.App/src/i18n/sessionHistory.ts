@@ -47,14 +47,20 @@ export const sessionCloseReasons = defineMessages<SessionCloseReason>({
 export const sessionHistoryMessages = defineMessages({
   en: {
     unknownReason: 'Reason unavailable',
+    activeHint: 'The connection is reported as active.',
+    deniedHint: 'This connection was denied.',
     reconnectHint: 'If access is still valid, reconnect in the app with the same account and select the previous Space.',
   },
   ru: {
     unknownReason: 'Причина недоступна',
+    activeHint: 'Соединение отмечено как активное.',
+    deniedHint: 'В этом подключении было отказано.',
     reconnectHint: 'Если доступ сохранился, подключитесь в приложении с тем же аккаунтом и выберите прежнее Пространство.',
   },
   es: {
     unknownReason: 'Motivo no disponible',
+    activeHint: 'La conexión figura como activa.',
+    deniedHint: 'Esta conexión fue denegada.',
     reconnectHint: 'Si conservas el acceso, vuelve a conectarte en la aplicación con la misma cuenta y selecciona el mismo espacio.',
   },
 });

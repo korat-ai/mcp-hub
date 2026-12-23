@@ -90,8 +90,7 @@ interface FormState {
   secret: string;
 }
 
-const DEFAULT_FORM: FormState = {
-  displayName: '',
+const DEFAULT_FORM: Omit<FormState, 'displayName'> = {
   remoteUrl: '',
   authMode: 'none',
   authHeaderName: '',
@@ -127,12 +126,16 @@ function looksLikeAbsoluteHttpsUrl(value: string): boolean {
 }
 
 interface Props {
+  displayName: string;
+  onDisplayNameChange: (value: string) => void;
+  suspended?: boolean;
   onCreated: (serverId: string) => void;
 }
 
-export function McpServerCreateForm({ onCreated }: Props) {
+export function McpServerCreateForm({ displayName, onDisplayNameChange, suspended, onCreated }: Props) {
   const t = useMessages(serversMessages);
-  const [form, setForm] = useState<FormState>(DEFAULT_FORM);
+  const [fields, setForm] = useState(DEFAULT_FORM);
+  const form: FormState = { displayName, ...fields };
   const [submitError, setSubmitError] = useState<ServerMessageKey | null>(null);
   const create = useCreateHttpMcpServer();
 
@@ -156,6 +159,7 @@ export function McpServerCreateForm({ onCreated }: Props) {
   }
 
   async function handleRemoteUrlBlur() {
+    if (suspended) return;
     const url = form.remoteUrl.trim();
     if (!url || !looksLikeAbsoluteHttpsUrl(url) || url === lastDetectedUrl) return;
 
@@ -182,6 +186,7 @@ export function McpServerCreateForm({ onCreated }: Props) {
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (suspended) return;
     setSubmitError(null);
     const err = validate(form);
     if (err) {
@@ -202,6 +207,7 @@ export function McpServerCreateForm({ onCreated }: Props) {
     create.mutate(body, {
       onSuccess: (created) => {
         setForm(DEFAULT_FORM); // write-only secret: drop it from state immediately
+        onDisplayNameChange('');
         if (created.connect?.authorizeUrl) {
           window.location.href = created.connect.authorizeUrl;
           return;
@@ -212,11 +218,15 @@ export function McpServerCreateForm({ onCreated }: Props) {
     });
   }
 
+  // During a healthy revalidation we can retain field state in memory, but no
+  // input is rendered until the same owner and workspace are confirmed again.
+  if (suspended) return null;
+
   return (
-    <Card className="p-5">
+    <Card className="p-3 sm:p-5">
       <form onSubmit={handleSubmit} className="flex flex-col gap-4">
         <div className="flex items-center gap-2">
-          <Globe className="size-4 text-primary" aria-hidden="true" />
+          <Globe className="size-4 shrink-0 text-primary" aria-hidden="true" />
           <h2 className="text-sm font-semibold">{t.createTitle}</h2>
         </div>
         <p className="text-xs text-muted-foreground max-w-xl">
@@ -228,7 +238,7 @@ export function McpServerCreateForm({ onCreated }: Props) {
             id="mcp-http-name"
             type="text"
             value={form.displayName}
-            onChange={(e) => setForm((f) => ({ ...f, displayName: e.target.value }))}
+            onChange={(e) => onDisplayNameChange(e.target.value)}
             placeholder="my-remote-server"
             maxLength={64}
             autoComplete="off"
@@ -259,7 +269,7 @@ export function McpServerCreateForm({ onCreated }: Props) {
             id="mcp-http-auth-mode"
             value={form.authMode}
             onChange={(e) => handleAuthModeChange(e.target.value)}
-            className={INPUT_CLASS}
+            className={`${INPUT_CLASS} max-sm:px-1`}
           >
             <option value="none">{t.authNone}</option>
             <option value="bearer">{t.authBearer}</option>
@@ -312,7 +322,7 @@ export function McpServerCreateForm({ onCreated }: Props) {
         )}
 
         <div className="flex justify-end">
-          <Button type="submit" disabled={!!validationError || create.isPending}>
+          <Button type="submit" className="h-auto min-h-10 w-full whitespace-normal py-1.5 text-center sm:min-h-8 sm:w-auto" disabled={!!validationError || create.isPending}>
             {create.isPending ? t.creating : t.addHttp}
           </Button>
         </div>

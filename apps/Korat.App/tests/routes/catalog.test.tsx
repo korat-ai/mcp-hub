@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ThemeProvider } from '@/components/layout/ThemeProvider';
 import { catalogMessages } from '@/i18n/catalog';
 import { catalogReturnMessages } from '@/i18n/catalogReturn';
+import { runtimesMessages } from '@/i18n/runtimes';
 import { setLanguage } from '@/i18n';
 import { serviceRequestMessages } from '@/i18n/serviceRequests';
 import { queryKeys } from '@/lib/queryKeys';
@@ -121,7 +122,7 @@ function renderCatalog({
   serviceRequests?: () => Response | Promise<Response>;
 } = {}) {
   vi.stubGlobal('matchMedia', (media: string) => ({
-    matches: media === '(min-width: 1024px)' && !mobile,
+    matches: (media === '(min-width: 1024px)' && !mobile) || (media === '(max-width: 719px)' && mobile),
     media, addEventListener: vi.fn(), removeEventListener: vi.fn(),
   }));
   server.use(
@@ -192,6 +193,69 @@ describe('shared catalog request guidance', () => {
     }
   });
 
+  it('distinguishes shared rows with matching visible names and opens the exact publication', async () => {
+    const data = emptyCatalog();
+    const first = { id: sameId, name: 'Café Rollback', spaceName: 'Release Space', mode: 'anonymousHttp' as const };
+    const second = { ...first, id: otherId, name: 'Cafe\u200b\u0301 Roll\u00adback', spaceName: '\ufeffRelease\u2060 Space' };
+    const anotherSpace = { ...first, id: '77110000-1111-4111-a111-111111111111', spaceName: 'Support Space' };
+    const anotherService = { ...first, id: '88110000-1111-4111-a111-111111111111', name: 'Café Recovery' };
+    data.shared.services = [first, second, anotherSpace, anotherService];
+    const readListing = vi.fn((id: string) => {
+      const summary = data.shared.services.find(service => service.id === id)!;
+      return HttpResponse.json({ ...summary, accountId: owner, organizationName, revision, approvedAt });
+    });
+    server.use(http.get(path, () => HttpResponse.json(data)),
+      http.get(listingPath(':id'), ({ params }) => readListing(String(params.id))));
+    const { user } = renderCatalog();
+    const shared = within(await screen.findByRole('region', { name: catalogText.shared }));
+    const firstRef = first.id.replaceAll('-', '');
+    const secondRef = second.id.replaceAll('-', '');
+
+    expect(shared.getByRole('button', { name: new RegExp(firstRef) })).toBeVisible();
+    const secondRow = shared.getByRole('button', { name: new RegExp(secondRef) });
+    expect(secondRow).toBeVisible();
+    expect(secondRow.textContent).toContain(second.name);
+    expect(secondRow.textContent).toContain(second.spaceName);
+    for (const row of [shared.getByRole('button', { name: /Support Space/ }), shared.getByRole('button', { name: /Café Recovery/ })]) {
+      expect(row).not.toHaveTextContent(requestText.publication);
+      expect(row).not.toHaveAccessibleName(new RegExp(requestText.publication));
+    }
+    expect(readListing).not.toHaveBeenCalled();
+    await user.click(secondRow);
+    expect(await details().findByText(secondRef)).toBeVisible();
+    expect(details().getByRole('heading', { name: second.name })).toBeVisible();
+    expect(details().getByText(second.spaceName, { normalizer: text => text })).toBeVisible();
+    expect(details().queryByText(firstRef)).toBeNull();
+    expect(readListing.mock.calls).toEqual([[otherId]]);
+  });
+
+  it('searches visible service and Space names with plain, composed and copied text', async () => {
+    const data = emptyCatalog();
+    data.owned.spaceName = 'Release\u200b Space';
+    data.owned.services = [{ id: offlineId, name: 'Cafe\u200b\u0301 Roll\u00adback', mode: 'local', action: 'offline' }];
+    data.shared.services = [
+      { id: sameId, name: 'Café Rollback', spaceName: 'Release Space', mode: 'anonymousHttp' },
+      { id: otherId, name: 'Cafe\u200b\u0301 Roll\u00adback', spaceName: '\ufeffRelease\u2060 Space', mode: 'localProfile' },
+      { id: '77110000-1111-4111-a111-111111111111', name: 'Café Rollback', spaceName: 'Support Space', mode: 'anonymousHttp' },
+    ];
+    server.use(http.get(path, () => HttpResponse.json(data)));
+    const { user } = renderCatalog();
+    const search = await screen.findByRole('searchbox', { name: catalogText.search });
+    for (const term of ['rollback release', 'CAFÉ rollback release', 'Cafe\u0301 Roll\u00adback \ufeffRelease\u2060']) {
+      await user.clear(search);
+      await user.type(search, term);
+      expect(search).toHaveValue(term);
+      const shared = within(screen.getByRole('region', { name: catalogText.shared }));
+      expect(shared.getAllByRole('button')).toHaveLength(2);
+      expect(screen.queryByRole('button', { name: /Support Space/ })).toBeNull();
+      const owned = within(screen.getByRole('region', { name: catalogText.owned }));
+      expect(owned.getAllByRole('button')).toHaveLength(1);
+    }
+    await user.clear(search);
+    await user.type(search, '\u200b\u2060');
+    expect(within(screen.getByRole('region', { name: catalogText.shared })).getAllByRole('button')).toHaveLength(3);
+  });
+
   it.each(['listing', 'catalog'])('removes the former employee’s requests if the %s read detects a different account', async source => {
     let account = owner;
     server.use(
@@ -212,7 +276,7 @@ describe('shared catalog request guidance', () => {
     expect(screen.queryByText('Former employee app')).toBeNull();
   });
 
-  it.each([{ name: 'Changed service' }, { spaceName: 'Changed Space' }])(
+  it.each([{ name: 'Changed service' }, { spaceName: 'Changed Space' }, { name: 'Release Roll\u200bback' }, { spaceName: 'Release\u2060 Space' }])(
     'rechecks the catalog instead of mixing old and new labels for %o', async changed => {
       server.use(http.get(listingPath(sameId), () => HttpResponse.json(listing(sameId, changed))));
       const { user } = renderCatalog({ serviceRequests: () => serviceQueue([serviceRequest(1, changed)]) });
@@ -586,6 +650,24 @@ describe('shared catalog request guidance', () => {
 });
 
 describe('MCP Catalog', () => {
+  it.each(['en', 'ru', 'es'] as const)('exposes one localized page heading in the Catalog and Runtimes in %s', async locale => {
+    act(() => setLanguage(locale));
+    try {
+      server.use(http.get(path, () => HttpResponse.json(fullCatalog())));
+      const { history } = renderCatalog({ mobile: true });
+      await screen.findByRole('region', { name: catalogMessages[locale].owned });
+      const catalogHeading = screen.getByRole('heading', { level: 1, name: catalogMessages[locale].heading });
+      expect(catalogHeading).toBeVisible();
+      expect(screen.getAllByRole('heading', { level: 1 })).toEqual([catalogHeading]);
+
+      act(() => history.push('/app/nodes'));
+      await screen.findByText(runtimesMessages[locale].empty);
+      const runtimeHeading = screen.getByRole('heading', { level: 1, name: runtimesMessages[locale].runtimes });
+      expect(runtimeHeading).toHaveClass('sr-only');
+      expect(screen.getAllByRole('heading', { level: 1 })).toEqual([runtimeHeading]);
+    } finally { act(() => setLanguage('en')); }
+  });
+
   it('opens from desktop navigation and keeps owned setup separate from a same-name and same-ID shared listing', async () => {
     const requests: string[] = [];
     server.use(http.get(path, ({ request }) => {
@@ -655,6 +737,7 @@ describe('MCP Catalog', () => {
     mockListings();
     const { user, history } = renderCatalog({ initialEntry: '/app/servers', mobile: true });
     const nav = within(await screen.findByRole('navigation', { name: 'Mobile navigation' }));
+    await user.click(nav.getByRole('button', { name: 'More' }));
     await user.click(nav.getByRole('link', { name: 'Catalog' }));
 
     const search = await screen.findByRole('searchbox', { name: 'Search services' });

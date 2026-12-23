@@ -1,4 +1,4 @@
-import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { focusManager, onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRouter, RouterProvider } from '@tanstack/react-router';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -6,6 +6,9 @@ import { http, HttpResponse } from 'msw';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ThemeProvider } from '@/components/layout/ThemeProvider';
 import { setLanguage } from '@/i18n';
+import { serviceRequestsKey, withdrawalReceiptsKey } from '@/account/serviceRequests';
+import { queryKeys } from '@/lib/queryKeys';
+import { api } from '@/lib/api';
 import { routeTree } from '@/routeTree.gen';
 import type { ServiceRequestDto, ServiceRequestsDto } from '@/types/api';
 import { server } from '../setup';
@@ -94,7 +97,7 @@ function renderRequests(role: 'sent' | 'received', entries = [request()], retryA
       <ThemeProvider><RouterProvider router={router} /></ThemeProvider>
     </QueryClientProvider>,
   );
-  return { user, response, calls, reads, decision, router, changeAccount: (id: string) => { accountId = id; } };
+  return { user, response, calls, reads, decision, router, client, changeAccount: (id: string) => { accountId = id; } };
 }
 
 async function summary(heading: string, id: string) {
@@ -111,7 +114,54 @@ async function openDialog(fixture: ReturnType<typeof renderRequests>, id: string
   return screen.findByRole('dialog');
 }
 
+function deferred() {
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  return { pending, release };
+}
+
+async function holdWithdrawal() {
+  const row = request({ status: 'approved', confirmation: 'returnToApp' });
+  const fixture = renderRequests('sent', [row]);
+  const dialog = within(await openDialog(fixture, row.id, sentHeading, 'Withdraw request'));
+  const post = deferred();
+  fixture.decision.mockImplementationOnce(async () => {
+    await post.pending;
+    // Leave the original approval in the first read after the acknowledgement.
+    return new HttpResponse(null, { status: 204 });
+  });
+  await fixture.user.click(dialog.getByRole('button', { name: 'Withdraw request' }));
+  await waitFor(() => expect(fixture.calls).toMatchObject([{ id: row.id, action: 'withdraw',
+    body: { accountId: employee, version: row.version } }]));
+  return { ...fixture, row, post };
+}
+
+async function holdOwnerDecision(status = 204) {
+  const row = request();
+  const fixture = renderRequests('received', [row]);
+  server.use(http.get('/api/grants', () => HttpResponse.json([])));
+  const dialog = within(await openDialog(fixture, row.id, receivedHeading, 'Deny'));
+  const post = deferred();
+  fixture.decision.mockImplementationOnce(async () => {
+    await post.pending;
+    if (status === 204) fixture.response.received = [{ ...row, status: 'denied' }];
+    return new HttpResponse(null, { status });
+  });
+  await fixture.user.click(dialog.getByRole('button', { name: 'Deny' }));
+  await waitFor(() => expect(fixture.calls).toMatchObject([{ id: row.id, action: 'deny', body: { accountId: owner, version: row.version } }]));
+  return { ...fixture, row, post };
+}
+
+async function revisitRequests(user: ReturnType<typeof userEvent.setup>) {
+  const nav = within(screen.getByRole('navigation', { name: 'Main' }));
+  await user.click(nav.getByRole('link', { name: 'Activity' }));
+  await waitFor(() => expect(screen.queryByRole('region', { name: receivedHeading })).toBeNull());
+  await user.click(nav.getByRole('link', { name: 'Access' }));
+  return within(await screen.findByRole('region', { name: receivedHeading }));
+}
+
 afterEach(() => {
+  act(() => focusManager.setFocused(undefined));
   act(() => setLanguage('auto'));
   onlineManager.setOnline(true);
   vi.unstubAllGlobals();
@@ -202,6 +252,112 @@ describe('employee and owner service requests', () => {
     expect(grants).toHaveBeenCalledOnce();
   });
 
+  it('holds a withdrawal across Activity and back to Catalog, then honors its receipt on a stale read', async () => {
+    const { user, row, post, reads, calls, client, response } = await holdWithdrawal();
+    const result = deferred();
+    try {
+      const nav = within(screen.getByRole('navigation', { name: 'Main' }));
+      await user.click(nav.getByRole('link', { name: 'Activity' }));
+      await waitFor(() => expect(screen.queryByRole('region', { name: sentHeading })).toBeNull());
+      await user.click(nav.getByRole('link', { name: 'Catalog' }));
+      const sent = within(await screen.findByRole('region', { name: sentHeading }));
+      expect(sent.queryByText(row.name)).toBeNull();
+      const refresh = sent.getByRole('button', { name: 'Refresh requests' });
+      expect(refresh).toHaveAttribute('aria-disabled', 'true');
+      await user.click(refresh);
+      expect(reads).toHaveBeenCalledTimes(2);
+      reads.mockImplementationOnce(async () => {
+        await result.pending;
+        return HttpResponse.json(response);
+      });
+      await act(async () => post.release());
+      await waitFor(() => expect(reads).toHaveBeenCalledTimes(3));
+      expect(client.getQueryData(withdrawalReceiptsKey(employee))).toEqual([row]);
+      expect(refresh).toHaveAttribute('aria-disabled', 'true');
+      await act(async () => result.release());
+      await user.click(await sent.findByText(row.name));
+      expect(sent.queryByRole('button', { name: 'Withdraw request' })).toBeNull();
+      expect(sent.queryByRole('button', { name: 'How to continue' })).toBeNull();
+      expect(refresh).toHaveAttribute('aria-disabled', 'false');
+      expect(reads).toHaveBeenCalledTimes(3);
+      expect(calls).toHaveLength(1);
+    } finally {
+      post.release();
+      result.release();
+    }
+  });
+
+  it('keeps received decisions independent of the same account’s pending withdrawal', async () => {
+    const fixture = await holdWithdrawal();
+    const { user, calls, post, response } = fixture;
+    const received = request({ id: 'aa000000-1111-4111-a111-111111111111', ownerId: employee, employeeId: otherAccount });
+    response.received = [received];
+    server.use(http.get('/api/grants', () => HttpResponse.json([])));
+    try {
+      const nav = within(screen.getByRole('navigation', { name: 'Main' }));
+      await user.click(nav.getByRole('link', { name: 'Access' }));
+      const dialog = within(await openDialog(fixture, received.id, receivedHeading, 'Deny'));
+      fixture.decision.mockImplementationOnce(() => {
+        response.received = [{ ...received, status: 'denied' }];
+        return new HttpResponse(null, { status: 204 });
+      });
+      await user.click(dialog.getByRole('button', { name: 'Deny' }));
+      expect(await screen.findByText('Denied')).toBeVisible();
+      await user.click(nav.getByRole('link', { name: 'Catalog' }));
+      expect(await screen.findByText('Checking and saving your decision…')).toBeVisible();
+      await act(async () => post.release());
+      expect(await screen.findByText(/this request changed/i)).toBeVisible();
+      expect(calls.map(call => call.action)).toEqual(['withdraw', 'deny']);
+    } finally {
+      post.release();
+    }
+  });
+
+  it('credits a late withdrawal only to the original employee while another account is active', async () => {
+    const { changeAccount, response, client, user, post, row, calls } = await holdWithdrawal();
+    async function switchTo(next: ServiceRequestDto) {
+      changeAccount(next.employeeId);
+      response.accountId = next.employeeId;
+      response.sent = [next];
+      await act(() => client.invalidateQueries({ queryKey: queryKeys.auth.me() }));
+      await user.click(await screen.findByText(next.name));
+    }
+    try {
+      await switchTo({ ...row, employeeId: otherAccount, name: 'Other service' });
+      expect(screen.getByRole('button', { name: 'Withdraw request' })).toBeEnabled();
+      await act(async () => post.release());
+      await waitFor(() => expect(client.getQueryData(withdrawalReceiptsKey(employee))).toEqual([row]));
+      expect(client.getQueryData(withdrawalReceiptsKey(otherAccount))).toEqual([]);
+      expect(screen.getByRole('button', { name: 'Withdraw request' })).toBeEnabled();
+      await switchTo(row);
+      expect(screen.queryByRole('button', { name: 'Withdraw request' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'How to continue' })).toBeNull();
+      expect(calls).toHaveLength(1);
+    } finally {
+      post.release();
+    }
+  });
+
+  it('rejects a withdrawal receipt from before sign-out even when the employee signs in again', async () => {
+    const updates = vi.spyOn(api.organizationSharing.serviceRequests, 'update');
+    const { user, router, client, post, row } = await holdWithdrawal();
+    try {
+      server.use(http.post('/api/auth/signout', () => new HttpResponse(null, { status: 204 })));
+      await user.click(screen.getByRole('button', { name: 'Sign out' }));
+      await waitFor(() => expect(router.state.location.pathname).toBe('/signin'));
+      await act(() => router.navigate({ to: '/catalog' }));
+      await user.click(await screen.findByText(row.name));
+      await act(async () => {
+        post.release();
+        await updates.mock.results[0].value;
+      });
+      expect(client.getQueryData(withdrawalReceiptsKey(employee))).toEqual([]);
+      expect(screen.getByRole('button', { name: 'Withdraw request' })).toBeEnabled();
+    } finally {
+      post.release();
+    }
+  });
+
   it.each(['pending', 'approved'] as const)('withdraws a %s employee request even when ordinary catalog is denied', async (status) => {
     document.cookie = '__Host-XSRF-TOKEN=synthetic-csrf; path=/; Secure';
     const row = request({ status, offlineAccess: true, mode: 'localProfile' });
@@ -233,10 +389,149 @@ describe('employee and owner service requests', () => {
     expect(screen.queryByRole('button', { name: 'Withdraw request' })).toBeNull();
   });
 
+  it('shows different employees for the same service without opening their requests', async () => {
+    const first = request();
+    const second = request({
+      id: '44000000-1111-4111-a111-111111111112',
+      employeeId: otherAccount,
+      employeeName: 'ليلى Laila — ' + 'ДлинноеИмя'.repeat(12),
+    });
+    const fixture = renderRequests('received', [first, second]);
+    for (const row of [first, second]) {
+      const disclosure = await summary(receivedHeading, row.id);
+      expect(disclosure.parentElement).not.toHaveAttribute('open');
+      expect(disclosure).toHaveTextContent('Employee:');
+      const name = within(disclosure).getByText(row.employeeName!);
+      expect(name.tagName).toBe('BDI');
+      expect(name).toHaveClass('wrap-anywhere');
+      expect(name.textContent).toBe(row.employeeName);
+      expect(disclosure).toHaveTextContent(row.id);
+      expect(disclosure).not.toHaveTextContent(row.employeeId);
+    }
+    expect(fixture.calls).toEqual([]);
+    expect(fixture.reads).toHaveBeenCalledOnce();
+  });
+
+  it('shows a single named requester but preserves its more detailed identity in the card', async () => {
+    const row = request();
+    const fixture = renderRequests('received', [row]);
+    const disclosure = await summary(receivedHeading, row.id);
+    expect(disclosure).toHaveTextContent('Employee: Sam Example');
+    expect(disclosure).not.toHaveTextContent(row.employeeId);
+    expect(disclosure).not.toHaveTextContent(row.id);
+    await fixture.user.click(disclosure);
+    const employeeFact = within(disclosure.parentElement!).getByText('Employee', { selector: 'dt' }).nextElementSibling;
+    expect(employeeFact).toHaveTextContent(row.employeeName!);
+    expect(employeeFact).toHaveTextContent(row.employeeId);
+  });
+
+  it.each([null, '\u200b', '\u200d', '\u200e', '\u2067\u2069', '\u034f', '\u{e0100}'])('shows the exact employee ID when the visible name is unavailable (%j)', async (employeeName) => {
+    const row = request({ employeeName });
+    renderRequests('received', [row]);
+    const disclosure = await summary(receivedHeading, row.id);
+    expect(disclosure).toHaveTextContent('Employee:');
+    expect(disclosure.querySelector('bdi:not([dir])')).toBeNull();
+    expect(disclosure.querySelector('bdi[dir="ltr"]')).toHaveTextContent(row.employeeId);
+    expect(disclosure).not.toHaveTextContent(row.id);
+  });
+
+  it.each(['\u200d', '\u200e', '\u2067\u2069', '\u{e0100}'])('preserves names with default-ignorable characters and disambiguates their visible matches (%j)', async (invisible) => {
+    const first = request();
+    const second = request({
+      id: '44000000-1111-4111-a111-111111111112',
+      employeeId: otherAccount, employeeName: `${first.employeeName}${invisible}`,
+    });
+    renderRequests('received', [first, second]);
+    for (const row of [first, second]) {
+      const disclosure = await summary(receivedHeading, row.id);
+      expect(disclosure.querySelector('bdi:not([dir])')?.textContent).toBe(row.employeeName);
+      expect(disclosure.querySelector('bdi[dir="ltr"]')).toHaveTextContent(row.employeeId);
+      expect(disclosure).toHaveTextContent(row.id);
+    }
+  });
+
+  it('distinguishes a visible name that matches another employee’s fallback ID', async () => {
+    const unnamed = request({ employeeName: '\u200e\u200d' });
+    const named = request({
+      id: '44000000-1111-4111-a111-111111111112',
+      employeeId: otherAccount, employeeName: `${unnamed.employeeId}\u200e`,
+    });
+    renderRequests('received', [unnamed, named]);
+    const unnamedDisclosure = await summary(receivedHeading, unnamed.id);
+    expect(unnamedDisclosure.querySelector('bdi:not([dir])')).toBeNull();
+    expect(unnamedDisclosure.querySelector('bdi[dir="ltr"]')).toHaveTextContent(unnamed.employeeId);
+    const namedDisclosure = await summary(receivedHeading, named.id);
+    expect(namedDisclosure.querySelector('bdi:not([dir])')?.textContent).toBe(named.employeeName);
+    expect(namedDisclosure.querySelector('bdi[dir="ltr"]')).toHaveTextContent(named.employeeId);
+    expect(namedDisclosure).toHaveTextContent(named.id);
+  });
+
+  it('distinguishes visually matching names, while repeated requests by one account keep just the name', async () => {
+    const first = request({ employeeName: 'Sam José\u200b' });
+    const second = request({
+      id: '44000000-1111-4111-a111-111111111112', employeeId: otherAccount, employeeName: ' Sam  Jose\u0301 ',
+    });
+    const third = request({
+      id: '44000000-1111-4111-a111-111111111113', employeeName: 'Another Name',
+    });
+    const fourth = request({
+      ...third, id: '44000000-1111-4111-a111-111111111114', employeeId: employee.replaceAll('-', ''),
+    });
+    renderRequests('received', [first, second, third, fourth]);
+
+    for (const row of [first, second]) {
+      const disclosure = await summary(receivedHeading, row.id);
+      expect(disclosure.querySelector('bdi:not([dir])')?.textContent).toBe(row.employeeName);
+      expect(disclosure.querySelector('bdi[dir="ltr"]')).toHaveTextContent(row.employeeId);
+      expect(disclosure).toHaveTextContent(row.id);
+    }
+    for (const row of [third, fourth]) {
+      const disclosure = await summary(receivedHeading, row.id);
+      expect(disclosure).toHaveTextContent('Another Name');
+      expect(disclosure).not.toHaveTextContent(row.employeeId);
+      expect(disclosure).toHaveTextContent(row.id);
+    }
+  });
+
+  it('keeps employee identity out of sent request summaries', async () => {
+    const row = request();
+    const fixture = renderRequests('sent', [row]);
+    const disclosure = await summary(sentHeading, row.id);
+    expect(disclosure).not.toHaveTextContent(row.employeeName!);
+    expect(disclosure).not.toHaveTextContent(row.employeeId);
+    expect(disclosure).not.toHaveTextContent('Employee:');
+    await fixture.user.click(disclosure);
+    expect(within(disclosure.parentElement!).getByText(row.employeeName!)).toBeVisible();
+  });
+
+  it('hides requester names while refreshing the owner account', async () => {
+    const row = request();
+    const fixture = renderRequests('received', [row]);
+    const disclosure = await summary(receivedHeading, row.id);
+    expect(disclosure).toHaveTextContent(row.employeeName!);
+    const accountRead = deferred();
+    server.use(http.get('/api/auth/me', async () => {
+      await accountRead.pending;
+      return HttpResponse.json({ userId: owner, primaryEmail: 'fixture@example.test', displayName: null,
+        providers: [], pendingEmailChange: null });
+    }));
+    try {
+      act(() => { void fixture.client.invalidateQueries({ queryKey: queryKeys.auth.me() }); });
+      await waitFor(() => expect(screen.queryByText(row.employeeName!)).not.toBeInTheDocument());
+      expect(screen.queryByText(row.employeeId)).not.toBeInTheDocument();
+      expect(fixture.calls).toEqual([]);
+    } finally {
+      await act(async () => accountRead.release());
+    }
+    expect(await summary(receivedHeading, row.id)).toHaveTextContent(row.employeeName!);
+  });
+
   it('reviews an exact namesake by keyboard in three languages even when owner grants fail', async () => {
     const first = request({ callbackNumber: 1 });
     const second = request({
       id: '44000000-1111-4111-a111-111111111112',
+      version: '55000000-1111-4111-a111-111111111112',
+      employeeId: otherAccount,
       publicationId: '66000000-1111-4111-a111-111111111112',
       revision: '77000000-1111-4111-a111-111111111112',
       callbackNumber: 2,
@@ -245,7 +540,18 @@ describe('employee and owner service requests', () => {
     const disclosure = await summary(receivedHeading, second.id);
     expect(disclosure).toHaveTextContent(second.id);
     expect(disclosure).toHaveTextContent(second.organizationName);
-    expect(await summary(receivedHeading, first.id)).toHaveTextContent(first.id);
+    const firstDisclosure = await summary(receivedHeading, first.id);
+    expect(firstDisclosure).toHaveTextContent(first.id);
+    for (const [lang, label] of [['en', 'Employee'], ['ru', 'Сотрудник'], ['es', 'Empleado']] as const) {
+      act(() => setLanguage(lang));
+      expect(firstDisclosure).toHaveTextContent(`${label}: ${first.employeeName}`);
+      expect(firstDisclosure).toHaveTextContent(first.employeeId);
+      expect(firstDisclosure).not.toHaveTextContent(second.employeeId);
+      expect(disclosure).toHaveTextContent(`${label}: ${second.employeeName}`);
+      expect(disclosure).toHaveTextContent(second.employeeId);
+      expect(disclosure).not.toHaveTextContent(first.employeeId);
+    }
+    act(() => setLanguage('en'));
     act(() => disclosure.focus());
     await fixture.user.keyboard('{Enter}');
     expect(within(disclosure.parentElement!).getByText('Callback number').nextElementSibling).toHaveTextContent('2');
@@ -257,6 +563,8 @@ describe('employee and owner service requests', () => {
     expect(within(modal).getByText('Request reference').nextElementSibling).toHaveTextContent(second.id);
     expect(within(modal).queryByText(first.id)).not.toBeInTheDocument();
     expect(within(modal).getByText(second.revision)).toBeVisible();
+    expect(within(modal).getByText(second.employeeId)).toBeVisible();
+    expect(within(modal).queryByText(first.employeeId)).toBeNull();
     expect(within(modal).getByText('Callback number').nextElementSibling).toHaveTextContent('2');
     expect(within(modal).queryByText(first.revision)).toBeNull();
     expect(within(modal).queryByText('offline_access')).toBeNull();
@@ -717,6 +1025,160 @@ describe('employee and owner service requests', () => {
     expect(await summary(receivedHeading, row.id)).toHaveTextContent('Pending');
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(fixture.calls).toEqual([]);
+  });
+
+  it('keeps one POST through Activity and back, then reads the result exactly once', async () => {
+    const fixture = await holdOwnerDecision();
+    const { user, row, post, reads, calls, response } = fixture;
+    const result = deferred();
+    try {
+      const inbox = await revisitRequests(user);
+      // Reproduce the original opposite confirmation if a remount exposes the pending request.
+      if (inbox.queryByText('Pending')) {
+        const opposite = within(await openDialog(fixture, row.id, receivedHeading, 'Approve'));
+        await user.click(opposite.getByRole('button', { name: 'Approve' }));
+        await waitFor(() => expect(calls).toHaveLength(2));
+      }
+      expect(calls).toHaveLength(1);
+      expect(inbox.queryByText(row.name)).toBeNull();
+      const refresh = inbox.getByRole('button', { name: 'Refresh requests' });
+      expect(refresh).toHaveAttribute('aria-disabled', 'true');
+      await user.click(refresh);
+      expect(reads).toHaveBeenCalledTimes(2);
+      reads.mockImplementationOnce(async () => {
+        await result.pending;
+        return HttpResponse.json(response);
+      });
+      await act(async () => post.release());
+      await waitFor(() => expect(reads).toHaveBeenCalledTimes(3));
+      expect(refresh).toHaveAttribute('aria-disabled', 'true');
+      await user.click(refresh);
+      expect(inbox.queryByText(row.name)).toBeNull();
+      await act(async () => result.release());
+      expect(await inbox.findByText('Denied')).toBeVisible();
+      expect(refresh).toHaveAttribute('aria-disabled', 'false');
+      expect(reads).toHaveBeenCalledTimes(3);
+      expect(calls).toHaveLength(1);
+    } finally {
+      post.release();
+      result.release();
+    }
+  });
+
+  it('replaces a stale focus read when reconnecting before the owner POST returns', async () => {
+    const { row, post, response, reads, calls } = await holdOwnerDecision();
+    const stale = deferred();
+    try {
+      act(() => onlineManager.setOnline(false));
+      expect(await screen.findByText('Reconnect to check these requests.')).toBeVisible();
+      act(() => onlineManager.setOnline(true));
+      expect(await screen.findByText('Checking and saving your decision…')).toBeVisible();
+      reads.mockImplementationOnce(async () => {
+        await stale.pending;
+        return HttpResponse.json({ ...response, received: [row] });
+      });
+      act(() => { focusManager.setFocused(false); focusManager.setFocused(true); });
+      await waitFor(() => expect(reads).toHaveBeenCalledTimes(3));
+      await act(async () => post.release());
+      expect(await screen.findByText('Denied')).toBeVisible();
+      await act(async () => stale.release());
+      expect(screen.queryByText('Pending')).toBeNull();
+      expect(screen.getByText('Denied')).toBeVisible();
+      expect(reads).toHaveBeenCalledTimes(4);
+      expect(calls).toHaveLength(1);
+    } finally {
+      stale.release();
+      post.release();
+    }
+  });
+
+  it.each([owner, otherAccount])('waits for focus revalidation during the owner precheck (account %s)', async account => {
+    const row = request();
+    const fixture = renderRequests('received', [row]);
+    const { user, reads, client, calls } = fixture;
+    const checking = deferred();
+    const identity = deferred();
+    try {
+      const dialog = within(await openDialog(fixture, row.id, receivedHeading, 'Deny'));
+      reads.mockImplementationOnce(async () => {
+        await checking.pending;
+        return HttpResponse.json({ accountId: owner, received: [row], sent: [] });
+      });
+      await user.click(dialog.getByRole('button', { name: 'Deny' }));
+      await waitFor(() => expect(reads).toHaveBeenCalledTimes(2));
+      server.use(http.get('/api/auth/me', async () => {
+        await identity.pending;
+        return HttpResponse.json({ userId: account, primaryEmail: 'fixture@example.test',
+          displayName: null, providers: [], pendingEmailChange: null });
+      }));
+      act(() => { focusManager.setFocused(false); focusManager.setFocused(true); });
+      await waitFor(() => expect(client.getQueryState(queryKeys.auth.me())?.fetchStatus).toBe('fetching'));
+      await act(async () => checking.release());
+      await waitFor(() => expect(client.getQueryState(serviceRequestsKey(owner))?.fetchStatus).toBe('idle'));
+      expect(calls).toHaveLength(0);
+      await act(async () => identity.release());
+      if (account === owner) {
+        expect(await screen.findByText('Denied')).toBeVisible();
+        expect(calls).toMatchObject([{ id: row.id, action: 'deny', body: { accountId: owner, version: row.version } }]);
+      } else {
+        expect(await screen.findByRole('link', { name: 'Continue with work sign-in' })).toBeVisible();
+        expect(calls).toHaveLength(0);
+      }
+    } finally {
+      checking.release();
+      identity.release();
+    }
+  });
+
+  it('offers manual recovery when a late decision and the account check both fail', async () => {
+    const { user, calls, post, client, row } = await holdOwnerDecision(503);
+    const nav = within(screen.getByRole('navigation', { name: 'Main' }));
+    try {
+      await user.click(nav.getByRole('link', { name: 'Activity' }));
+      await waitFor(() => expect(screen.queryByRole('region', { name: receivedHeading })).toBeNull());
+      await act(async () => post.release());
+      let available = false;
+      server.use(http.get('/api/auth/me', () => available ? HttpResponse.json({
+        userId: owner, primaryEmail: 'fixture@example.test', displayName: null, providers: [], pendingEmailChange: null,
+      }) : new HttpResponse(null, { status: 503 })));
+      act(() => focusManager.setFocused(false));
+      act(() => focusManager.setFocused(true));
+      await waitFor(() => expect(client.getQueryState(queryKeys.auth.me())?.status).toBe('error'));
+      await user.click(nav.getByRole('link', { name: 'Access' }));
+      const inbox = within(await screen.findByRole('region', { name: receivedHeading }));
+      expect(await inbox.findByText(/could not confirm the result/i)).toBeVisible();
+      expect(inbox.queryByText(row.name)).toBeNull();
+      available = true;
+      await user.click(inbox.getByRole('button', { name: 'Refresh requests' }));
+      expect(await inbox.findByText(row.name)).toBeVisible();
+      expect(inbox.queryByText(/could not confirm the result/i)).toBeNull();
+      expect(calls).toHaveLength(1);
+    } finally {
+      post.release();
+    }
+  });
+
+  it('requires a manual inbox refresh and new confirmation after a late 503 across visits', async () => {
+    const fixture = await holdOwnerDecision(503);
+    const { user, row, post, reads, calls } = fixture;
+    try {
+      await revisitRequests(user);
+      await act(async () => post.release());
+      expect(await screen.findByText(/could not confirm the result/i)).toBeVisible();
+      const inbox = await revisitRequests(user);
+      expect(await inbox.findByText(/could not confirm the result/i)).toBeVisible();
+      expect(inbox.queryByText(row.name)).toBeNull();
+      const before = reads.mock.calls.length;
+      await user.click(inbox.getByRole('button', { name: 'Refresh requests' }));
+      const dialog = within(await openDialog(fixture, row.id, receivedHeading, 'Deny'));
+      expect(reads).toHaveBeenCalledTimes(before + 1);
+      expect(calls).toHaveLength(1);
+      await user.click(dialog.getByRole('button', { name: 'Deny' }));
+      expect(await inbox.findByText('Denied')).toBeVisible();
+      expect(calls).toHaveLength(2);
+    } finally {
+      post.release();
+    }
   });
 
   it('requires re-reading an ambiguous write result before retrying manually', async () => {

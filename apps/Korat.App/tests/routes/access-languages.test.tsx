@@ -100,7 +100,7 @@ describe('access administration across languages', () => {
     setLanguage('es');
     const { user, history, client } = open('/app/');
     // Simulate a still-fresh detail read from before the publisher changed.
-    client.setQueryData(queryKeys.accessRequests.byId('req-7'), {
+    client.setQueryData(queryKeys.accessRequests.forViewer('req-7', owner, 'home'), {
       id: 'req-7', consumerId: 'client-key', status: 'Pending', requestedAt,
       agentNodeName: 'Cached agent', mcpServerId: 'source-key', mcpServerName: 'Before the change',
       publisherNodeId: 'local', publisherNodeName: 'Laptop',
@@ -201,12 +201,12 @@ describe('access administration across languages', () => {
     setLanguage(locale);
     const { user } = open('/app/approve/req-7');
     const button = await screen.findByRole('button', { name: action });
-    const heading = screen.getByRole('heading', { level: 2 });
+    const heading = screen.getByRole('heading', { level: 1 });
     expect(heading).toHaveTextContent(agent);
     expect(heading).toHaveTextContent(service);
     await user.click(button);
     await waitFor(() => expect(writes).toEqual(['/api/access-requests/req-7/' + suffix]));
-    expect(await screen.findByRole('heading', { name: result })).toBeVisible();
+    expect(await screen.findByRole('heading', { name: result, level: 1 })).toBeVisible();
     expect(screen.queryByRole('button', { name: action })).toBeNull();
   });
 });

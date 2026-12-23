@@ -1,0 +1,208 @@
+// node tests/browser/catalog-search.mjs [/path/to/published/app [screenshot-dir]]
+// Requires Chrome. All HTTP responses come from the static build or the fixture.
+import assert from 'node:assert/strict';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { chromium } from 'playwright-core';
+
+const root = process.argv[2] ?? fileURLToPath(new URL('../../../Korat.Cloud/wwwroot/app/', import.meta.url));
+const origin = 'http://127.0.0.1';
+const catalogUrl = origin + '/app/catalog';
+const expectedBuild = process.env.VITE_COMMIT_SHA;
+const differentBuild = expectedBuild && /^[a-f0-9]{40}$/i.test(expectedBuild)
+  ? expectedBuild.slice(0, -1) + (expectedBuild.endsWith('1') ? '2' : '1')
+  : 'a'.repeat(40);
+const accountId = 'aa000000-1111-4111-a111-111111111111';
+const shared = [
+  { name: 'Guía Delta', spaceName: 'Operación Mistral', mode: 'anonymousHttp' },
+  { name: 'Checklist Norte', spaceName: 'Operación Mistral', mode: 'localProfile' },
+  { name: 'Guía Sierra', spaceName: 'Training Grove', mode: 'anonymousHttp' },
+].map((entry, index) => ({ id: `aa01000${index}-1111-4111-a111-111111111111`, ...entry }));
+const fixture = {
+  '/api/auth/me': { userId: accountId, displayName: 'Anna', primaryEmail: 'owner@example.test',
+    providers: [], pendingEmailChange: null },
+  '/api/space': { id: { value: 'sample' }, displayName: 'Маяк', nodes: [], mcpServers: [],
+    pendingAccessRequests: [], serverTime: new Date().toISOString(), presenceStaleSeconds: 90 },
+  '/api/catalog': { accountId, owned: { spaceId: 'sample', spaceName: 'Маяк',
+    services: [{ id: 'sample-server', name: 'Field Notes', mode: 'http', action: 'setup' }] },
+    shared: { status: 'ready', services: shared } },
+  '/api/organization-sharing': { accountId, organizations: [], ownedSpaces: [], sent: [], received: [] },
+  '/api/organization-sharing/service-requests': { accountId, sent: [], received: [] },
+  '/api/version': { commit: differentBuild, environment: 'Test', machineId: 'test-node',
+    region: 'test', imageRef: null, serverTimeUtc: '2026-01-02T03:04:05Z' },
+  '/api/grants': [], '/api/sessions': [], '/api/oauth/consents': [],
+};
+const languages = {
+  ru: ['Поиск сервисов', 'Очистить поиск', 'Результаты поиска по каталогу', /по названию сервиса или Пространства/i],
+  en: ['Search services', 'Clear search', 'Catalog results', /by service or Space name/i],
+  es: ['Buscar servicios', 'Borrar búsqueda', 'Resultados del catálogo', /por nombre de servicio o de Espacio/i],
+};
+const names = ['Field Notes', ...shared.map(entry => entry.name)];
+
+// Compare the actual text lines and SVGs of separate header controls. Control
+// boxes alone miss text overflowing a flex item; a wrapped header is valid.
+async function headerOverlaps(header) {
+  return header.evaluate(element => {
+    const controls = 'button, a, label, .takt-header-brand, .takt-space';
+    const parts = [];
+    const add = (node, rects, name) => {
+      if (node.closest('select, option') || !node.checkVisibility({ checkVisibilityCSS: true, checkOpacity: true })) return;
+      if (node.getBoundingClientRect().width <= 1) return; // screen-reader-only text
+      const owner = node.closest(controls);
+      if (!owner) return;
+      for (const rect of rects) if (rect.width > 1 && rect.height > 1) parts.push({ owner, rect, name });
+    };
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+      const value = text.textContent.trim();
+      if (!value) continue;
+      const range = document.createRange();
+      range.setStart(text, text.textContent.indexOf(value));
+      range.setEnd(text, text.textContent.indexOf(value) + value.length);
+      add(text.parentElement, range.getClientRects(), value);
+    }
+    for (const icon of element.querySelectorAll('svg')) add(icon, icon.getClientRects(), icon.closest(controls)?.getAttribute('aria-label') ?? 'icon');
+    const overlaps = [];
+    for (const [index, a] of parts.entries()) for (const b of parts.slice(index + 1)) {
+      if (a.owner === b.owner) continue;
+      if (Math.min(a.rect.right, b.rect.right) - Math.max(a.rect.left, b.rect.left) > 1 &&
+          Math.min(a.rect.bottom, b.rect.bottom) - Math.max(a.rect.top, b.rect.top) > 1)
+        overlaps.push(`${a.name} overlaps ${b.name}`);
+    }
+    return overlaps;
+  });
+}
+
+async function checkVersionDialog(page, field, requests, locale) {
+  assert.ok(!requests.includes('/api/version'), 'An unopened dialog needs no server metadata');
+  await field.fill('Guía Delta');
+  const trigger = page.locator('.takt-header-version button');
+  await trigger.press('Enter');
+  const dialog = page.getByRole('dialog');
+  await dialog.getByText('test-node', { exact: true }).waitFor({ state: 'visible' });
+  assert.equal(requests.filter(path => path === '/api/version').length, 1);
+  const status = dialog.getByRole('status');
+  if (expectedBuild && /^[a-f0-9]{40}$/i.test(expectedBuild)) {
+    assert.equal(await dialog.getByRole('link', { name: expectedBuild, exact: true }).count(), 1);
+    assert.match(await status.innerText(), {
+      en: /different.*save.*refresh/i,
+      ru: /разные.*сохраните.*обновлен/i,
+      es: /diferentes.*guarda.*actualiz/i,
+    }[locale]);
+  }
+  assert.ok(await status.evaluate(node => node.scrollWidth <= node.clientWidth + 1),
+    'The comparison must not overflow its own box at large text sizes');
+  const details = dialog.getByRole('region');
+  assert.ok(await details.evaluate(node => node.clientHeight > 0 && node.scrollWidth <= node.clientWidth + 1));
+  await details.press('End');
+  await page.waitForFunction(() => {
+    const panel = document.querySelector('[role="dialog"] [role="region"]');
+    return panel && panel.scrollHeight - panel.scrollTop <= panel.clientHeight + 1;
+  });
+  const close = dialog.getByRole('button');
+  assert.ok(await close.evaluate(node => {
+    const rect = node.getBoundingClientRect();
+    return rect.top >= 0 && rect.left >= 0 && rect.bottom <= innerHeight && rect.right <= innerWidth;
+  }), 'Close stays in view at the end of the details');
+  await close.press('Escape');
+  await dialog.waitFor({ state: 'detached' });
+  assert.ok(await trigger.evaluate(node => document.activeElement === node));
+  assert.equal(await field.inputValue(), 'Guía Delta');
+}
+
+async function exercise(browser, locale, width, scale) {
+  const mobile = width < 600;
+  const context = await browser.newContext({ locale, viewport: { width, height: 844 }, isMobile: mobile,
+    hasTouch: mobile, reducedMotion: 'reduce', serviceWorkers: 'block' });
+  const failures = [], requests = [];
+  try {
+    await context.route('**/*', async route => {
+      const request = route.request(), url = new URL(request.url()), path = url.pathname;
+      if (url.origin === origin && request.method() === 'GET' && !url.search && !request.postData()) {
+        if (path in fixture) { requests.push(path); return route.fulfill({ json: fixture[path] }); }
+        if (path === '/app/catalog') return route.fulfill({ path: join(root, 'index.html') });
+        if (/^\/app\/(favicon\.svg|assets\/[\w.-]+)$/.test(path)) return route.fulfill({ path: join(root, path.slice(5)) });
+      }
+      failures.push(`Unexpected request: ${request.method()} ${request.url()}`);
+      await route.abort();
+    });
+    await context.routeWebSocket('**/*', socket => { failures.push(`Unexpected WebSocket: ${socket.url()}`); socket.close(); });
+    const page = await context.newPage();
+    page.setDefaultTimeout(6000);
+    page.on('pageerror', error => failures.push(error.message));
+    page.on('framenavigated', frame => {
+      if (frame === page.mainFrame() && frame.url() !== catalogUrl) failures.push(`Unexpected navigation: ${frame.url()}`);
+    });
+    const [search, clearName, results, description] = languages[locale];
+    const field = page.getByRole('searchbox', { name: search, exact: true });
+    const clear = page.getByRole('button', { name: clearName, exact: true });
+    const region = page.getByRole('region', { name: results, exact: true });
+    const intro = page.getByText(description);
+    const checkRows = async expected => {
+      for (const name of names) {
+        const row = region.getByRole('button', { name: new RegExp(`^${name}, `) });
+        await row.waitFor({ state: expected.includes(name) ? 'visible' : 'hidden' });
+      }
+      assert.equal(page.url(), catalogUrl);
+    };
+    await page.goto(catalogUrl);
+    await checkRows(names);
+    assert.equal(await page.locator('html').getAttribute('lang'), locale);
+    const rootScale = await page.evaluate(async value => {
+      const initial = parseFloat(getComputedStyle(document.documentElement).fontSize);
+      document.documentElement.style.fontSize = `${value}%`;
+      await document.fonts.ready;
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      return parseFloat(getComputedStyle(document.documentElement).fontSize) / initial * 100;
+    }, scale);
+    assert.ok(Math.abs(rootScale - scale) < 0.1);
+    assert.deepEqual(await headerOverlaps(page.getByRole('banner')), [], 'Header text or icons collide');
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1), 'Page overflows');
+    assert.ok(await field.getAttribute('placeholder'), 'Search hint is present');
+    const placeholderMargin = await field.evaluate(input => {
+      const css = getComputedStyle(input), placeholder = getComputedStyle(input, '::placeholder');
+      const canvas = document.createElement('canvas').getContext('2d');
+      canvas.font = `${placeholder.fontWeight} ${placeholder.fontSize} ${placeholder.fontFamily}`;
+      canvas.letterSpacing = placeholder.letterSpacing;
+      // Chrome search inputs can report the content box as clientWidth. Start
+      // with the border box to subtract padding and borders exactly once.
+      return input.getBoundingClientRect().width - parseFloat(css.borderLeftWidth) - parseFloat(css.borderRightWidth)
+        - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight) - canvas.measureText(input.placeholder).width;
+    });
+    assert.ok(placeholderMargin >= -1, `Clipped placeholder (${placeholderMargin.toFixed(1)}px margin)`);
+    await intro.waitFor({ state: 'visible' });
+    const helpId = await intro.getAttribute('id');
+    const describedBy = (await field.getAttribute('aria-describedby'))?.split(/\s+/);
+    assert.ok(helpId && describedBy?.includes(helpId), 'Visible search explanation describes the input');
+    if (process.argv[3]) await page.screenshot({ path: join(process.argv[3], `catalog-${locale}-${width}-${scale}.png`) });
+    const requestCount = requests.length;
+    await field.fill('Guía Delta');
+    await checkRows(['Guía Delta']);
+    await intro.waitFor({ state: 'visible' });
+    await page.waitForTimeout(600);
+    await field.fill('Operación Mistral');
+    await checkRows(['Guía Delta', 'Checklist Norte']);
+    await intro.waitFor({ state: 'visible' });
+    await page.waitForTimeout(600);
+    await clear.click();
+    await checkRows(names);
+    assert.equal(await field.inputValue(), '');
+    assert.ok(await field.evaluate(input => document.activeElement === input), 'Clear restores input focus');
+    // The shell can poll its Space independently. Search must not trigger a catalog read.
+    await page.waitForTimeout(600);
+    assert.deepEqual(requests.slice(requestCount).filter(path => path !== '/api/space'), []);
+    if (width === 320 && scale === 200) await checkVersionDialog(page, field, requests, locale);
+    assert.deepEqual(failures, []);
+  } finally { await context.close(); }
+}
+
+const browser = await chromium.launch({ channel: 'chrome', args: ['--disable-background-networking', '--host-resolver-rules=MAP * ~NOTFOUND'] });
+const failed = [];
+try {
+  for (const locale of Object.keys(languages)) for (const [width, scale] of [[320, 100], [320, 125], [320, 200], [390, 200], [1280, 100]]) {
+    console.log(`Catalog search · ${locale} · ${width}px · ${scale}% root font`);
+    try { await exercise(browser, locale, width, scale); }
+    catch (error) { failed.push(`${locale} ${width}px ${scale}%: ${error.message}`); }
+  }
+} finally { await browser.close(); }
+assert.deepEqual(failed, []);

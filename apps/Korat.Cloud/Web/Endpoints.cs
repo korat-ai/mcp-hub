@@ -77,6 +77,7 @@ public static class SpaceOverviewEndpoints
             return Results.Ok(new
             {
                 id = spaceId,
+                viewerId = userId.ToString(),
                 displayName,
                 serverTime = DateTimeOffset.UtcNow,
                 presenceStaleSeconds = (int)NodePresenceRules.StaleThreshold.TotalSeconds,
