@@ -29,6 +29,9 @@ const isOnline = () => onlineManager.isOnline();
 const statusOf = (error: unknown) => error instanceof ApiError ? error.status : undefined;
 const isAuthError = (error: unknown) => statusOf(error) === 401 || statusOf(error) === 403;
 
+/** One explicit refresh of the received queue for the account reviewing grants. */
+export type OwnerInboxRefresh = { accountId: string };
+
 type ServiceRequestsProps = {
   direction: ServiceRequestDirection;
   children?: ReactNode;
@@ -36,6 +39,8 @@ type ServiceRequestsProps = {
   continuing?: boolean;
   onRequestsRefreshed?: () => void;
   onReviewStart?: () => void;
+  ownerRefresh?: OwnerInboxRefresh;
+  onDecisionStart?: (accountId: string) => () => void;
 };
 
 export function ServiceRequestsSection(props: ServiceRequestsProps) {
@@ -60,7 +65,7 @@ export function ServiceRequestsSection(props: ServiceRequestsProps) {
 }
 
 function RequestsForAccount({
-  accountId, direction, me, children, onContinue, continuing, onRequestsRefreshed, onReviewStart,
+  accountId, direction, me, children, onContinue, continuing, onRequestsRefreshed, onReviewStart, ownerRefresh, onDecisionStart,
 }: ServiceRequestsProps & {
   accountId: string;
   me: ReturnType<typeof useMe>;
@@ -82,6 +87,11 @@ function RequestsForAccount({
   const [busy, setBusy] = useState<'refresh' | 'write'>();
   const [confirmation, setConfirmation] = useState<ServiceRequestTarget>();
   const [feedback, setFeedback] = useState<Feedback>();
+  // Mounting already reads the new account; an older signal must not trigger
+  // another account's refresh or survive a round trip through account changes.
+  const [handledOwnerRefresh, setHandledOwnerRefresh] = useState(ownerRefresh);
+  const pendingOwnerRefresh = direction === 'received' && ownerRefresh?.accountId === accountId
+    && ownerRefresh !== handledOwnerRefresh ? ownerRefresh : undefined;
 
   useEffect(() => () => { epoch.current++; }, []);
 
@@ -96,7 +106,7 @@ function RequestsForAccount({
   }), [accountId, queryClient, refetch]);
   const online = useSyncExternalStore(subscribeOnline, isOnline);
   const offline = !online || query.isPaused || me.isPaused;
-  const refreshing = me.isFetching || query.isFetching;
+  const refreshing = me.isFetching || query.isFetching || Boolean(pendingOwnerRefresh && me.isSuccess && online);
   const authRequired = isAuthError(me.error) || isAuthError(query.error) || feedback?.message === 'authRequired';
   const ready = !offline && !refreshing && !busy && !authRequired && feedback?.kind !== 'blocked'
     && me.isSuccess && query.isSuccess && query.isFetchedAfterMount;
@@ -116,16 +126,17 @@ function RequestsForAccount({
   if (confirmation && !active) setConfirmation(undefined);
   const confirmationHint = active?.action === 'withdraw' ? withdrawalConfirmationHint(active.request, now) : undefined;
 
-  function verifiedAccount() {
+  const verifiedAccount = useCallback(() => {
     const account = queryClient.getQueryState<MeDto>(queryKeys.auth.me());
     return account?.status === 'success' && account.fetchStatus === 'idle' && typeof account.data?.userId === 'string'
       && normalizeAccountId(account.data.userId) === accountId;
-  }
+  }, [queryClient, accountId]);
 
   async function recheck(target?: ServiceRequestTarget) {
     if (!isOnline() || running.current) return;
     if (target && (!ready || !verifiedAccount() || !stillReviewable(rows, direction, target, Date.now()))) return;
     running.current = true;
+    const releaseDecision = target && onDecisionStart?.(accountId);
     setBusy(target ? 'write' : 'refresh');
     setConfirmation(undefined);
     setFeedback(undefined);
@@ -146,6 +157,16 @@ function RequestsForAccount({
       if (!target) {
         if (verifiedAccount()) onRequestsRefreshed?.();
         return;
+      }
+      // A focus or visibility change can start another account check while
+      // the request is being re-read. Join that check, then require the same
+      // settled account and the exact, still-current request before posting.
+      while (queryClient.getQueryState(queryKeys.auth.me())?.fetchStatus === 'fetching') {
+        const checked = await me.refetch({ cancelRefetch: false, throwOnError: true });
+        if (!current()) return;
+        if (typeof checked.data?.userId !== 'string' || normalizeAccountId(checked.data.userId) !== accountId) {
+          throw new ApiError(401, 'Account changed');
+        }
       }
       if (!verifiedAccount()) throw new ApiError(401, 'Account changed');
       const cached = queryClient.getQueryState<ServiceRequestsDto>(serviceRequestsKey(accountId));
@@ -176,12 +197,13 @@ function RequestsForAccount({
     } finally {
       running.current = false;
       setBusy(undefined);
+      releaseDecision?.();
     }
   }
 
-  // A read already in flight when the employee selected a listing may
-  // predate its review. Do not interrupt a decision's own recheck or POST.
-  const refreshForListing = useCallback(async () => {
+  // A read already in flight when a listing or grant review was requested may
+  // predate it. Do not interrupt a decision's own recheck or POST.
+  const refreshCurrentRequests = useCallback(async () => {
     if (running.current || !isOnline()) return false;
     const key = serviceRequestsKey(accountId);
     const before = queryClient.getQueryState(key)?.dataUpdateCount ?? 0;
@@ -189,6 +211,21 @@ function RequestsForAccount({
     const result = await refetch();
     return result.isSuccess && (queryClient.getQueryState(key)?.dataUpdateCount ?? 0) > before;
   }, [accountId, queryClient, refetch]);
+
+  useEffect(() => {
+    if (!pendingOwnerRefresh || !online || busy || running.current || !me.isSuccess || me.isFetching || !verifiedAccount()) return;
+    let current = true;
+    function finish(success: boolean) {
+      if (!current) return;
+      setHandledOwnerRefresh(pendingOwnerRefresh);
+      // A new observation can retire old success/change receipts, but it
+      // cannot establish the outcome of an unsuccessful decision POST.
+      setFeedback(previous => previous?.message === 'writeFailed' || (!success && previous?.kind === 'blocked')
+        ? previous : undefined);
+    }
+    void refreshCurrentRequests().then(finish, () => finish(false));
+    return () => { current = false; };
+  }, [pendingOwnerRefresh, online, busy, me.isSuccess, me.isFetching, verifiedAccount, refreshCurrentRequests]);
 
   function isCurrent() {
     const current = queryClient.getQueryState<ServiceRequestsDto>(serviceRequestsKey(accountId));
@@ -227,8 +264,8 @@ function RequestsForAccount({
       {!problem && (busy || refreshing) && (
         <p role="status" className="text-sm text-muted-foreground">{t[busy === 'write' ? 'saving' : 'checking']}</p>
       )}
-      {!offline && !busy && feedback?.kind === 'notice' && <p role="alert" className="text-sm">{t[feedback.message]}</p>}
-      {!offline && !busy && feedback?.kind === 'success' && <p role="status" className="text-sm">{t[feedback.message]}</p>}
+      {!offline && !busy && !pendingOwnerRefresh && feedback?.kind === 'notice' && <p role="alert" className="text-sm">{t[feedback.message]}</p>}
+      {!offline && !busy && !pendingOwnerRefresh && feedback?.kind === 'success' && <p role="status" className="text-sm">{t[feedback.message]}</p>}
       {showSignIn && (
         <Button asChild variant="outline" className="min-h-10 h-auto whitespace-normal">
           <a href={`/signin/korat?returnUrl=${returnUrl}`}>{t.signIn}</a>
@@ -334,7 +371,7 @@ function RequestsForAccount({
       : problem ? { kind: 'unavailable' } : { kind: 'checking' };
   // An inspector opened during a manual refresh must wait for it, then
   // verify the inbox again. The earlier operation cannot cover that visit.
-  const refresh = busy || feedback?.kind === 'blocked' ? undefined : refreshForListing;
+  const refresh = busy || feedback?.kind === 'blocked' ? undefined : refreshCurrentRequests;
   return (
     <>
       <SentRequestsContext.Provider value={{ accountId, now, state, refresh, isCurrent, open: openRequest }}>

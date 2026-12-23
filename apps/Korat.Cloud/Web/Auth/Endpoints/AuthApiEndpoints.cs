@@ -1,6 +1,8 @@
+using System.Text.Json.Serialization;
 using Korat.Cloud.Web.Auth.Options;
 using Korat.Cloud.Web.Auth.Security;
 using Korat.Cloud.Web.Auth.Services;
+using Korat.Cloud.Web.Spaces;
 using Korat.Domain;
 using Korat.GrainInterfaces;
 using Korat.Persistence;
@@ -45,7 +47,7 @@ public static class AuthApiEndpoints
                 .FirstOrDefaultAsync(ct);
 
             var providers = await LoadProvidersAsync(db, identity.UserId, ct);
-            return Results.Ok(MeResponse.From(user, providers, pending is not null
+            return Results.Ok(MeResponse.From(ctx, user, providers, pending is not null
                 ? new PendingEmailChangeDto(pending.NewEmail, pending.ExpiresAt)
                 : null));
         }).RequireRateLimiting(RateLimiterRegistration.AuthMePolicy);
@@ -72,7 +74,7 @@ public static class AuthApiEndpoints
             var updated = await grain.UpdateDisplayNameAsync(trimmed);
 
             var providers = await LoadProvidersAsync(db, userId, ct);
-            return Results.Ok(MeResponse.From(updated, providers));
+            return Results.Ok(MeResponse.From(ctx, updated, providers));
         }).RequireFullScope()
           .RequireRateLimiting(RateLimiterRegistration.AuthDefaultPolicy)
           .RequireAntiforgeryValidation();
@@ -273,13 +275,16 @@ public static class AuthApiEndpoints
         string? DisplayName,
         bool IsAdmin,
         IReadOnlyList<ProviderLinkResponse> Providers,
-        PendingEmailChangeDto? PendingEmailChange = null)
+        PendingEmailChangeDto? PendingEmailChange,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool EmployeeGrantReviewEnabled)
     {
         public static MeResponse From(
+            HttpContext context,
             Korat.Domain.Auth.User u,
             IReadOnlyList<ProviderLinkResponse> providers,
             PendingEmailChangeDto? pending = null) =>
-            new(u.Id.ToString(), u.PrimaryEmail, u.DisplayName, u.IsAdmin, providers, pending);
+            new(u.Id.ToString(), u.PrimaryEmail, u.DisplayName, u.IsAdmin, providers, pending,
+                OrganizationSharingEndpoints.EmployeeGrantReviewEnabled(context.RequestServices));
     }
 
     /// <summary>One OAuth/identity link shown on the account page (read-only).</summary>

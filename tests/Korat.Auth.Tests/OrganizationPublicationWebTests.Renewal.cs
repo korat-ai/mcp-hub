@@ -262,7 +262,7 @@ public sealed partial class OrganizationPublicationWebTests
 
     private static Task WithRenewalHostsAsync(Func<WebApplication, WebApplication, ReviewClock, Task> run,
         Action<OpenIddictServerBuilder>? configure = null, IInterceptor? observer = null,
-        string? initialMigration = null) =>
+        string? initialMigration = null, bool observeMemberTools = false) =>
         WithFreshDatabaseAsync(async connection =>
         {
             using var signing = RSA.Create(2048);
@@ -277,9 +277,11 @@ public sealed partial class OrganizationPublicationWebTests
             }
 
             await using var a = await StartConsentHostAsync(connection, clock: clock, keys: keys,
-                issuance: true, configureServer: Protocol, observer: observer, initialMigration: initialMigration);
+                issuance: true, configureServer: Protocol, observer: observer, initialMigration: initialMigration,
+                observeMemberTools: observeMemberTools);
             await using var b = await StartConsentHostAsync(connection, clock: clock, keys: keys,
-                issuance: true, configureServer: Protocol, observer: observer, initialMigration: initialMigration);
+                issuance: true, configureServer: Protocol, observer: observer, initialMigration: initialMigration,
+                observeMemberTools: observeMemberTools);
             a.Configuration[RequestSwitch] = b.Configuration[RequestSwitch] = "true";
             await RegisterConsentClientAsync(a);
             await run(a, b, clock);

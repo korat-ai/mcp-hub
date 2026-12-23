@@ -92,6 +92,7 @@ public sealed partial class OrganizationPublicationWebTests
                 });
                 services.AddHttpContextAccessor();
                 services.AddSingleton<IAuditLog, AuditLogger>();
+                services.AddScoped<IEmailChangeService, EmailChangeService>();
                 services.AddSingleton(cluster ?? DispatchProxy.Create<IClusterClient, EntryClusterBoundary>());
                 SpaceMcpTelemetry.AddCloudTelemetry(services, builder.Configuration);
                 var entry = multiServiceFixture

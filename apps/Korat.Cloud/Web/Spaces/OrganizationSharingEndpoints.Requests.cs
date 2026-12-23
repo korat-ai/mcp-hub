@@ -38,12 +38,14 @@ internal static partial class OrganizationSharingEndpoints
 
     // Inspect the route before trying SSO so a disabled installation never
     // prompts a signed-in visitor to reauthenticate for an unavailable feature.
+    private static bool MemberRequestsEnabled(IConfiguration config) =>
+        config.GetValue<bool>(MemberConsentWorkflow.EnabledKey) &&
+        config.GetValue<bool>(MemberConsentWorkflow.RequestsEnabledKey) &&
+        OrganizationSsoProof.Configured(config);
+
     private static IResult? CheckMemberRequests(HttpContext ctx)
     {
-        var config = ctx.RequestServices.GetRequiredService<IConfiguration>();
-        if (!config.GetValue<bool>(MemberConsentWorkflow.EnabledKey) ||
-            !config.GetValue<bool>(MemberConsentWorkflow.RequestsEnabledKey) ||
-            !OrganizationSsoProof.Configured(config)) return Results.NotFound();
+        if (!MemberRequestsEnabled(ctx.RequestServices.GetRequiredService<IConfiguration>())) return Results.NotFound();
         if (ctx.Request.Headers.ContainsKey("Authorization")) return Results.StatusCode(StatusCodes.Status403Forbidden);
         return null;
     }

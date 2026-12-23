@@ -27,6 +27,13 @@ PILOT_WEB_CASES = (
 PRODUCT_CASES = {
     PILOT_WEB_CLASS: (
         *PILOT_WEB_CASES,
+        "EmployeeGrantReviewKeepsIndependentAppsWithoutAnOpenSessionAndClosesExactOldCards",
+        "EmployeeGrantReviewRequiresTheExactRegisteredPilotScope",
+        "EmployeeGrantReviewPagesRecheckAccessAndAuditOnlyDisclosedPermissions",
+        "EmployeeGrantReviewWithholdsDetailsUntilAuditCanCommit",
+        "EmployeeGrantReviewDiscardsTheCardWhenWithdrawalCommitsDuringTheRead",
+        "EmployeeGrantReviewRejectsPartialPagesWhenTheRegistrationReadFails",
+        "EmployeeGrantReviewShowsOnlyTheVerifiedLocalExecutionRevision",
         "ToolObservationOnlyLatestAttemptCanPublishAcrossHosts",
         "ToolObservationRejectsOldSessionWhenNewerDiscoveryCannotWriteHistory",
         "ToolObservationRejectsLateCompletionWhenNewerDiscoveryCannotWriteHistory",

@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text.Json;
+using Korat.Cloud.Mcp.Space;
 using Korat.Cloud.Web.Auth.Options;
 using Korat.Cloud.Web.Oauth;
 using Korat.Cloud.Web.Spaces;
@@ -28,7 +29,8 @@ public sealed partial class OrganizationPublicationWebTests
     private static Task<WebApplication> StartConsentHostAsync(string connection, bool enabled = true,
         TimeProvider? clock = null, IDataProtectionProvider? keys = null, bool sharingEnabled = true,
         ICatalogSpaceReader? catalog = null, bool issuance = false, Action<OpenIddictServerBuilder>? configureServer = null,
-        Func<HttpContext, Task>? onStarting = null, IInterceptor? observer = null, string? initialMigration = null) =>
+        Func<HttpContext, Task>? onStarting = null, IInterceptor? observer = null, string? initialMigration = null,
+        bool observeMemberTools = false) =>
         StartAsync(connection, clock, observer, catalog, sharingEnabled, onStarting: onStarting,
             initialMigration: initialMigration, configureConsent: builder =>
         {
@@ -39,6 +41,7 @@ public sealed partial class OrganizationPublicationWebTests
             builder.Services.AddSingleton(DispatchProxy.Create<IClusterClient, NoCluster>());
             builder.Services.AddScoped<SpaceSlugService>();
             builder.Services.AddScoped<MemberConsentWorkflow>();
+            if (observeMemberTools) builder.Services.AddSingleton<MemberToolObserver>();
             builder.Services.AddBrowserAuthorizationProtection();
             builder.Services.AddOpenIddict()
                 .AddCore(options => options.UseEntityFrameworkCore().UseDbContext<KoratDbContext>())

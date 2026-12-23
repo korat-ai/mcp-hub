@@ -6,6 +6,9 @@ import { onlineManager, useQueryClient } from '@tanstack/react-query';
 import { createFileRoute, useRouter } from '@tanstack/react-router';
 import { Ban, Shield } from 'lucide-react';
 import { ServiceRequestsSection } from '@/account/ServiceRequestsSection';
+import type { OwnerInboxRefresh } from '@/account/ServiceRequestsSection';
+import { EmployeeGrantsSection } from '@/account/EmployeeGrantsSection';
+import { useMe } from '@/account/hooks';
 import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from '@/components/ui/table';
@@ -83,11 +86,37 @@ export { GrantsPage };
 function GrantsPage() {
   const t = useMessages(accessMessages);
   const grants = useGrants();
+  const me = useMe();
+  const [ownerInboxRefresh, setOwnerInboxRefresh] = useState<OwnerInboxRefresh>();
+  const [ownerDecision, setOwnerDecision] = useState<{ accountId: string }>();
+  const decisionRef = useRef<{ accountId: string }>(undefined);
+
+  function beginOwnerDecision(accountId: string) {
+    const decision = { accountId };
+    decisionRef.current = decision;
+    setOwnerDecision(decision);
+    return () => {
+      if (decisionRef.current !== decision) return;
+      decisionRef.current = undefined;
+      setOwnerDecision(undefined);
+    };
+  }
+
+  function requestOwnerInboxRefresh(accountId: string) {
+    // Guard even before React has rendered the disabled button, and do not
+    // carry another account's in-flight decision into this account.
+    if (decisionRef.current?.accountId === accountId) return false;
+    setOwnerInboxRefresh({ accountId });
+    return true;
+  }
+
   if (grants.isPaused) return <ErrorState message={t.offline} onRetry={() => void grants.refetch()} />;
 
   return (
     <AccessSection>
-      <ServiceRequestsSection direction="received" />
+      <ServiceRequestsSection direction="received" ownerRefresh={ownerInboxRefresh} onDecisionStart={beginOwnerDecision} />
+      <EmployeeGrantsSection me={me} onRefreshRequests={requestOwnerInboxRefresh} decisionAccountId={ownerDecision?.accountId} />
+      {me.data?.employeeGrantReviewEnabled === true && <h3 className="text-lg font-semibold tracking-tight">{t.personalPermissions}</h3>}
       <GrantsTable grants={grants} />
     </AccessSection>
   );
