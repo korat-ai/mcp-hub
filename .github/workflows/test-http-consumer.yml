@@ -142,6 +142,14 @@ jobs:
         with:
           global-json-file: global.json
 
+      - name: Test release checks with synthetic reports
+        run: |
+          set -eu
+          python3 -m venv "$RUNNER_TEMP/release-checks"
+          python="$RUNNER_TEMP/release-checks/bin/python"
+          "$python" -m pip install --only-binary=:all: --no-deps PyYAML==6.0.3
+          "$python" -B -m unittest discover -v -s tests/release -p test_publish_image.py
+
       - name: Test publisher protocol, gateway and PostgreSQL persistence
         run: |
           set -eu
@@ -153,7 +161,7 @@ jobs:
 
   http_consumer:
     runs-on: ubuntu-24.04
-    # Run the full Auth suite within the same budget as the product release checks.
+    # Use the release selection of Auth tests and its time budget.
     timeout-minutes: 50
     steps:
       - name: Check out pull request
