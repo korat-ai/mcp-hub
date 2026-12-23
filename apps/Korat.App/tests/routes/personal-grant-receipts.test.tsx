@@ -115,6 +115,24 @@ function renderGrants(status: 204 | 409 | 401, legacy = false) {
     changeAccount: (id: string) => { account = id; } };
 }
 
+async function returnWhileSpacePending(fixture: ReturnType<typeof renderGrants>, refresh: ReturnType<typeof deferred>) {
+  await fixture.user.keyboard('{Escape}');
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(screen.getByLabelText(/^Notifications/)).toBeInTheDocument();
+  const readsBefore = fixture.profile.mock.calls.length;
+  server.use(http.get('/api/space', async () => {
+    await refresh.pending;
+    return fixture.spaceRead();
+  }));
+  act(() => document.dispatchEvent(new Event('visibilitychange')));
+  await waitFor(() => expect(fixture.profile.mock.calls.length).toBeGreaterThan(readsBefore));
+  await waitFor(() => expect(fixture.client.getQueryState(queryKeys.auth.me())).toMatchObject({
+    status: 'success', fetchStatus: 'idle', data: { userId: owner },
+  }));
+  expect(fixture.client.getQueryState(queryKeys.space.all)?.fetchStatus).toBe('fetching');
+  await waitFor(() => expect(screen.queryByLabelText(/^Notifications/)).toBeNull());
+}
+
 beforeEach(() => act(() => setLanguage('en')));
 afterEach(() => {
   toast.dismiss();
@@ -126,6 +144,330 @@ afterEach(() => {
 });
 
 describe('Personal permission receipts on Access', () => {
+  it.each([false, true])('waits for the latest Space after two successful revokes and a conflict (owner changed: %s)', async changeOwner => {
+    const fixture = renderGrants(204);
+    const control = { ...first, id: 'grant-control', consumerId: 'agent-control', agentName: 'Control synthetic app' };
+    const third = { ...first, id: 'grant-third', consumerId: 'agent-third', agentName: 'Third synthetic app' };
+    const spaceReplies = [deferred(), deferred(), deferred()];
+    const controlReply = deferred();
+    const thirdReply = deferred();
+    const posts: string[] = [];
+    const prior = toast.getHistory().length;
+    const subjects = [first, control, third].map(grant => `${grant.agentName} → ${grant.serverName}`);
+    let spaceReads = 0;
+    let firstRevoked = false;
+    let controlRevoked = false;
+    let switched = false;
+    fixture.grantsRead.mockImplementation(() => HttpResponse.json(switched ? [second] : [
+      firstRevoked ? { ...first, status: 'Revoked' } : first,
+      controlRevoked ? { ...control, status: 'Revoked' } : control,
+      third,
+    ]));
+    server.use(
+      http.post('/api/grants/grant-control/revoke', async ({ request }) => {
+        posts.push(request.body === null ? control.id : 'unexpected body');
+        await controlReply.pending;
+        controlRevoked = true;
+        return new HttpResponse(null, { status: 204 });
+      }),
+      http.post('/api/grants/grant-third/revoke', async ({ request }) => {
+        posts.push(request.body === null ? third.id : 'unexpected body');
+        await thirdReply.pending;
+        return new HttpResponse(null, { status: 409 });
+      }),
+    );
+    function receiptTitles() {
+      return toast.getHistory().slice(prior).flatMap(entry => {
+        const title = 'title' in entry ? entry.title : undefined;
+        return typeof title === 'string' && subjects.some(name => title.includes(name)) ? [title] : [];
+      });
+    }
+    async function submitGrant(grant: GrantDto, count: number) {
+      const button = await screen.findByRole('button', { name: new RegExp(`Revoke access for ${grant.agentName}`) });
+      button.focus();
+      await fixture.user.keyboard('{Enter}');
+      const dialog = within(await screen.findByRole('dialog'));
+      expect(dialog.getByText(String(grant.id))).toBeVisible();
+      dialog.getByRole('button', { name: 'Revoke' }).focus();
+      await fixture.user.keyboard('{Enter}');
+      await waitFor(() => expect(posts).toHaveLength(count));
+      await fixture.user.keyboard('{Escape}');
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    }
+    try {
+      const finish = await fixture.submit(true);
+      await fixture.user.keyboard('{Escape}');
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      const profileReads = fixture.profile.mock.calls.length;
+      server.use(http.get('/api/space', async () => {
+        const reply = spaceReplies[Math.min(spaceReads++, spaceReplies.length - 1)];
+        await reply.pending;
+        return fixture.spaceRead();
+      }));
+      act(() => document.dispatchEvent(new Event('visibilitychange')));
+      await waitFor(() => expect(spaceReads).toBe(1));
+      await waitFor(() => expect(fixture.profile.mock.calls.length).toBeGreaterThan(profileReads));
+      await waitFor(() => expect(fixture.client.getQueryState(queryKeys.auth.me())).toMatchObject({
+        status: 'success', fetchStatus: 'idle', data: { userId: owner },
+      }));
+
+      firstRevoked = true;
+      await finish();
+      await waitFor(() => expect(spaceReads).toBe(2));
+      await waitFor(() => expect(screen.getAllByText('Revoked')).toHaveLength(1));
+      expect(receiptTitles()).toEqual([]);
+
+      await submitGrant(control, 1);
+      await act(async () => controlReply.release());
+      await waitFor(() => expect(spaceReads).toBe(3));
+      await waitFor(() => expect(fixture.client.isMutating()).toBe(0));
+      await waitFor(() => expect(screen.getAllByText('Revoked')).toHaveLength(2));
+      await act(async () => { spaceReplies[0].release(); spaceReplies[1].release(); });
+      expect(fixture.client.getQueryState(queryKeys.space.all)?.fetchStatus).toBe('fetching');
+      expect(receiptTitles()).toEqual([]);
+
+      await submitGrant(third, 2);
+      await act(async () => thirdReply.release());
+      await waitFor(() => expect(fixture.client.isMutating()).toBe(0));
+      expect(fixture.client.getQueryState(queryKeys.space.all)?.fetchStatus).toBe('fetching');
+      expect(fixture.client.getQueryState(queryKeys.auth.me())).toMatchObject({
+        status: 'success', fetchStatus: 'idle', data: { userId: owner },
+      });
+      expect.soft(receiptTitles()).toEqual([]);
+      expect.soft(screen.queryByLabelText(/^Notifications/)).toBeNull();
+      expect.soft(document.body.textContent).not.toContain(subjects[2]);
+
+      if (changeOwner) {
+        switched = true;
+        fixture.changeAccount(other);
+      }
+      await act(async () => spaceReplies[2].release());
+      expect(posts).toEqual([control.id, third.id]);
+      expect(fixture.calls).toEqual([first.id]);
+      if (changeOwner) {
+        expect(await screen.findByText(second.agentName!)).toBeVisible();
+        await screen.findByLabelText(/^Notifications/);
+        expect(receiptTitles()).toEqual([]);
+        for (const subject of subjects) expect(document.body.textContent).not.toContain(subject);
+      } else {
+        await waitFor(() => expect(receiptTitles()).toHaveLength(3));
+        expect(receiptTitles()).toEqual([
+          expect.stringContaining(`permission revoked · ${subjects[0]}`),
+          expect.stringContaining(`permission revoked · ${subjects[1]}`),
+          expect.stringContaining(`permission revoke failed · ${subjects[2]}`),
+        ]);
+        await waitFor(() => {
+          const notices = Array.from(document.querySelectorAll('[data-sonner-toast]'));
+          expect(notices).toHaveLength(3);
+          for (const subject of subjects) expect(notices.some(notice => notice.textContent?.includes(subject))).toBe(true);
+        });
+        expect(document.querySelector('[data-sonner-toast][data-front="true"]')).toHaveTextContent(subjects[2]);
+      }
+    } finally {
+      spaceReplies.forEach(reply => reply.release());
+      controlReply.release();
+      thirdReply.release();
+      fixture.post.release();
+    }
+  });
+
+  it.each([204, 409] as const)('delivers one localized receipt only after the returning owner has a ready Space (%s)', async status => {
+    const fixture = renderGrants(status);
+    const refresh = deferred();
+    try {
+      const finish = await fixture.submit(true);
+      await returnWhileSpacePending(fixture, refresh);
+      await finish();
+      expect.soft(fixture.receipts()).toEqual([]);
+      expect.soft(document.body.textContent).not.toContain(subject);
+      expect(screen.queryByLabelText(/^Notifications/)).toBeNull();
+      if (status === 204) {
+        expect(await screen.findByText('Revoked')).toBeVisible();
+        expect(screen.queryByRole('button', { name: /Revoke access for First synthetic app/ })).toBeNull();
+      } else {
+        expect(screen.getByRole('button', { name: /Revoke access for First synthetic app/ })).toBeEnabled();
+      }
+
+      // The result belongs to the authenticated area, even if Access unmounts.
+      await act(() => fixture.router.navigate({ to: '/sessions' }));
+      act(() => setLanguage('es'));
+      await act(async () => refresh.release());
+      await waitFor(() => expect(fixture.client.isFetching()).toBe(0));
+      const message = accessMessages.es[status === 204 ? 'grantRevoked' : 'grantFailed'];
+      await waitFor(() => expect(document.querySelector('[data-sonner-toast]')).toHaveTextContent(`${message} · ${subject}`));
+      expect(fixture.receipts()).toHaveLength(1);
+      expect(fixture.router.state.location.pathname).toBe('/sessions');
+      expect(fixture.calls).toEqual([first.id]);
+    } finally { refresh.release(); fixture.post.release(); }
+  });
+
+  it.each([204, 409] as const)('drops a deferred receipt if Space returns another owner (%s)', async status => {
+    const fixture = renderGrants(status);
+    const refresh = deferred();
+    try {
+      const finish = await fixture.submit(true);
+      await returnWhileSpacePending(fixture, refresh);
+      await finish();
+      expect(fixture.receipts()).toEqual([]);
+      fixture.changeAccount(other);
+      await act(async () => refresh.release());
+      await waitFor(() => expect(fixture.client.getQueryState(queryKeys.auth.me())).toMatchObject({
+        status: 'success', fetchStatus: 'idle', data: { userId: other },
+      }));
+      expect(await screen.findByText(second.agentName!)).toBeVisible();
+      expect(fixture.receipts()).toEqual([]);
+      expect(document.body.textContent).not.toContain(subject);
+    } finally { refresh.release(); fixture.post.release(); }
+  });
+
+  it('drops a deferred receipt if the same owner returns to a different Space', async () => {
+    const fixture = renderGrants(409);
+    const refresh = deferred();
+    try {
+      const finish = await fixture.submit(true);
+      await returnWhileSpacePending(fixture, refresh);
+      await finish();
+      expect(fixture.receipts()).toEqual([]);
+      fixture.spaceRead.mockReturnValue(HttpResponse.json({
+        id: { value: 'replacement-space' }, viewerId: owner,
+        displayName: 'Replacement Space', nodes: [], mcpServers: [], pendingAccessRequests: [],
+      }));
+      await act(async () => refresh.release());
+      await waitFor(() => expect(fixture.client.getQueryData(queryKeys.space.all)).toMatchObject({
+        id: { value: 'replacement-space' }, viewerId: owner,
+      }));
+      await screen.findByLabelText(/^Notifications/);
+      expect(fixture.receipts()).toEqual([]);
+      expect(document.body.textContent).not.toContain(subject);
+    } finally { refresh.release(); fixture.post.release(); }
+  });
+
+  it.each([204, 409] as const)('drops a deferred receipt after an unsuccessful Space read and retry (%s)', async status => {
+    const fixture = renderGrants(status);
+    const refresh = deferred();
+    try {
+      const finish = await fixture.submit(true);
+      await returnWhileSpacePending(fixture, refresh);
+      await finish();
+      expect(fixture.receipts()).toEqual([]);
+      const read = fixture.spaceRead.getMockImplementation()!;
+      fixture.spaceRead.mockReturnValue(new HttpResponse(null, { status: 403 }));
+      await act(async () => refresh.release());
+      await waitFor(() => expect(fixture.client.getQueryState(queryKeys.space.all)?.status).toBe('error'));
+      expect(fixture.receipts()).toEqual([]);
+      fixture.spaceRead.mockImplementation(read);
+      await act(async () => { await fixture.client.refetchQueries({ queryKey: queryKeys.space.all }); });
+      await screen.findByLabelText(/^Notifications/);
+      expect(fixture.receipts()).toEqual([]);
+      expect(document.body.textContent).not.toContain(subject);
+    } finally { refresh.release(); fixture.post.release(); }
+  });
+
+  it('drops a deferred receipt if a later profile check fails before Space returns', async () => {
+    const fixture = renderGrants(409);
+    const refresh = deferred();
+    try {
+      const finish = await fixture.submit(true);
+      await returnWhileSpacePending(fixture, refresh);
+      await finish();
+      expect(fixture.receipts()).toEqual([]);
+      fixture.profile.mockReturnValueOnce(new HttpResponse(null, { status: 403 }));
+      await act(async () => { await fixture.client.refetchQueries({ queryKey: queryKeys.auth.me() }); });
+      expect(fixture.client.getQueryState(queryKeys.auth.me())?.status).toBe('error');
+      await act(async () => { await fixture.client.refetchQueries({ queryKey: queryKeys.auth.me() }); });
+      await act(async () => refresh.release());
+      await screen.findByLabelText(/^Notifications/);
+      expect(fixture.receipts()).toEqual([]);
+      expect(document.body.textContent).not.toContain(subject);
+    } finally { refresh.release(); fixture.post.release(); }
+  });
+
+  it('drops a deferred receipt if Space returns 401 and the owner signs in again', async () => {
+    const fixture = renderGrants(409);
+    const refresh = deferred();
+    try {
+      const finish = await fixture.submit(true);
+      await returnWhileSpacePending(fixture, refresh);
+      await finish();
+      expect(fixture.receipts()).toEqual([]);
+      fixture.spaceRead.mockReturnValueOnce(new HttpResponse(null, { status: 401 }));
+      await act(async () => refresh.release());
+      await waitFor(() => expect(document.querySelector('.signin-panel')).toBeVisible());
+      expect(fixture.receipts()).toEqual([]);
+      // A fresh sign-in reloads the workspace with the same account.
+      await act(async () => fixture.client.clear());
+      await act(async () => fixture.router.navigate({ to: '/grants' }));
+      expect(await screen.findByText(first.agentName!)).toBeVisible();
+      await screen.findByLabelText(/^Notifications/);
+      expect(fixture.receipts()).toEqual([]);
+      expect(document.body.textContent).not.toContain(subject);
+    } finally { refresh.release(); fixture.post.release(); }
+  });
+
+  it.each([204, 409] as const)('drops a deferred receipt on leaving and returning to the authenticated area (%s)', async status => {
+    const fixture = renderGrants(status);
+    const refresh = deferred();
+    try {
+      const finish = await fixture.submit(true);
+      await returnWhileSpacePending(fixture, refresh);
+      await finish();
+      expect(fixture.receipts()).toEqual([]);
+      await act(async () => { fixture.router.history.back(); });
+      await waitFor(() => expect(document.querySelector('.signin-panel')).toBeVisible());
+      await act(async () => refresh.release());
+      await act(async () => { fixture.router.history.forward(); });
+      await waitFor(() => expect(fixture.router.state.location.pathname).toBe('/grants'));
+      await screen.findByLabelText(/^Notifications/);
+      expect(fixture.receipts()).toEqual([]);
+      expect(document.body.textContent).not.toContain(subject);
+    } finally { refresh.release(); fixture.post.release(); }
+  });
+
+  it.each([204, 409] as const)('delivers after a quick tab-return refresh completes in one batch (%s)', async status => {
+    const fixture = renderGrants(status);
+    try {
+      const finish = await fixture.submit(true);
+      await fixture.user.keyboard('{Escape}');
+      const readsBefore = fixture.profile.mock.calls.length;
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'));
+        const cache = fixture.client.getQueryCache();
+        await Promise.all([
+          cache.find({ queryKey: queryKeys.auth.me() })?.promise,
+          cache.find({ queryKey: queryKeys.space.all })?.promise,
+        ]);
+      });
+      expect(fixture.profile.mock.calls.length).toBeGreaterThan(readsBefore);
+      await screen.findByLabelText(/^Notifications/);
+      await finish();
+      await waitFor(() => expect(document.querySelector('[data-sonner-toast]')).toHaveTextContent(subject));
+      expect(fixture.receipts()).toHaveLength(1);
+    } finally { fixture.post.release(); }
+  });
+
+  it.each([204, 409] as const)('does not delay a same-owner receipt during ordinary background polling (%s)', async status => {
+    const fixture = renderGrants(status);
+    const refresh = deferred();
+    try {
+      const finish = await fixture.submit(true);
+      await fixture.user.keyboard('{Escape}');
+      server.use(http.get('/api/space', async () => {
+        await refresh.pending;
+        return fixture.spaceRead();
+      }));
+      act(() => { void fixture.client.refetchQueries({ queryKey: queryKeys.space.all }); });
+      await waitFor(() => expect(fixture.client.getQueryState(queryKeys.space.all)?.fetchStatus).toBe('fetching'));
+      expect(screen.getByLabelText(/^Notifications/)).toBeInTheDocument();
+      await finish();
+      expect(fixture.client.getQueryState(queryKeys.space.all)?.fetchStatus).toBe('fetching');
+      await waitFor(() => expect(document.querySelector('[data-sonner-toast]')).toHaveTextContent(subject));
+      expect(fixture.receipts()).toHaveLength(1);
+      await act(async () => refresh.release());
+      await waitFor(() => expect(fixture.client.isFetching()).toBe(0));
+      expect(fixture.receipts()).toHaveLength(1);
+    } finally { refresh.release(); fixture.post.release(); }
+  });
+
   it.each([204, 409] as const)('shows the unchanged owner one localized receipt after %s', async status => {
     const fixture = renderGrants(status);
     try {

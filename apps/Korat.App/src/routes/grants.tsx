@@ -1,6 +1,6 @@
 import { useMessages, useLocale, formatMessage } from '@/i18n';
 import { accessMessages } from '@/i18n/access';
-import { useRef, useState } from 'react';
+import { useContext, useRef, useState } from 'react';
 import type { ComponentProps } from 'react';
 import { onlineManager, useQueryClient } from '@tanstack/react-query';
 import { createFileRoute, useRouter } from '@tanstack/react-router';
@@ -26,6 +26,7 @@ import { AccessSection } from '@/components/domain/AccessNav';
 import { Badge } from '@/components/ui/badge';
 import { useGrants } from '@/hooks/useGrants';
 import { captureRevokeReceiptOwner, useRevokeGrant } from '@/hooks/useRevokeGrant';
+import { PersonalRevokeReceipts } from '@/hooks/personalWorkspace';
 import { formatTimestamp, relativeFromNow } from '@/lib/time';
 import { visibleName } from '@/lib/format';
 import { getIdValue } from '@/lib/api';
@@ -127,6 +128,7 @@ function GrantsTable({ grants }: { grants: ReturnType<typeof useGrants> }) {
   const t = useMessages(accessMessages);
   const locale = useLocale();
   const revoke = useRevokeGrant();
+  const receiptGate = useContext(PersonalRevokeReceipts);
   const queryClient = useQueryClient();
   const router = useRouter();
   const [target, setTarget] = useState<GrantSelection | null>(null);
@@ -190,7 +192,7 @@ function GrantsTable({ grants }: { grants: ReturnType<typeof useGrants> }) {
     revoke.mutate(
       {
         grantId: details.grantId,
-        isReceiptOwnerCurrent: captureRevokeReceiptOwner(queryClient),
+        deliverReceipt: captureRevokeReceiptOwner(queryClient, receiptGate),
         agentName: details.agentName ?? details.agentId,
         serverName: details.serverName ?? details.serverId,
       },

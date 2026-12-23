@@ -6,6 +6,7 @@ import { api, ApiError, getIdValue } from '@/lib/api';
 import { queryKeys } from '@/lib/queryKeys';
 import { toastReceipt } from '@/lib/toast';
 import type { MeDto, SpaceDto } from '@/types/api';
+import type { PersonalRevokeReceiptGate } from '@/hooks/personalWorkspace';
 
 function currentRevokeReceiptOwner(client: QueryClient) {
   const cache = client.getQueryCache();
@@ -20,31 +21,72 @@ function currentRevokeReceiptOwner(client: QueryClient) {
   return { profile, space, accountId: me.data.userId, spaceId: getIdValue(workspace.data.id) };
 }
 
-export function captureRevokeReceiptOwner(client: QueryClient) {
-  const owner = currentRevokeReceiptOwner(client);
-  if (!owner) return () => false;
+export function captureRevokeReceiptOwner(client: QueryClient, gate?: PersonalRevokeReceiptGate | null): RevokeArgs['deliverReceipt'] {
+  const captured = currentRevokeReceiptOwner(client);
+  if (!captured) return () => {};
+  const owner = captured;
 
   // Leaving the authenticated workspace invalidates this receipt, even if a
   // quick return remounts its observers with the still-fresh previous profile.
-  let workspaceActive = true;
-  const stop = client.getQueryCache().subscribe(event => {
+  let active = true;
+  let stopWaiting: (() => void) | undefined;
+  let deferredReceipt: (() => void) | undefined;
+  function stop() {
+    active = false;
+    deferredReceipt = undefined;
+    stopReading();
+    stopWaiting?.();
+  }
+  function sameOwner() {
+    const current = currentRevokeReceiptOwner(client);
+    return active && current?.profile === owner.profile && current.space === owner.space
+      && current.accountId === owner.accountId && current.spaceId === owner.spaceId;
+  }
+  function deliverWhenReady() {
+    if (!deferredReceipt || gate?.availability !== 'ready' || !sameOwner()
+      || owner.space.state.fetchStatus !== 'idle') return;
+    const receipt = deferredReceipt;
+    stop();
+    receipt();
+  }
+  const stopReading = client.getQueryCache().subscribe(event => {
     if (event.query !== owner.profile && event.query !== owner.space) return;
-    if (event.type === 'removed' || (event.type === 'observerRemoved' && !event.query.isActive())) {
-      workspaceActive = false;
+    const me = owner.profile.state;
+    const space = owner.space.state;
+    if (event.type === 'removed' || (event.type === 'observerRemoved' && !event.query.isActive())
+      || me.status === 'error' || space.status === 'error'
+      || me.data?.userId !== owner.accountId || !space.data || getIdValue(space.data.id) !== owner.spaceId
+      || (space.data.viewerId !== undefined && space.data.viewerId !== owner.accountId)) {
       stop();
+    } else {
+      // A refresh may have been replaced by another read before the shell
+      // finished restoring. Never deliver a deferred receipt from stale Space.
+      deliverWhenReady();
     }
   });
-  return () => {
+  return (receipt?: () => void) => {
+    // A pending or failed profile at the time of the write reply continues to
+    // suppress receipts. Only the shell's unfinished Space check may defer one.
+    if (!receipt || !sameOwner() || gate?.availability === 'unavailable') {
+      stop();
+      return;
+    }
+    if (gate?.availability === 'restoring') {
+      deferredReceipt = receipt;
+      stopWaiting = gate.subscribe(availability => {
+        if (availability === 'unavailable') stop();
+        else deliverWhenReady();
+      });
+      return;
+    }
     stop();
-    const current = currentRevokeReceiptOwner(client);
-    return workspaceActive && current?.profile === owner.profile && current.space === owner.space
-      && current.accountId === owner.accountId && current.spaceId === owner.spaceId;
+    receipt();
   };
 }
 
 interface RevokeArgs {
   grantId: string;
-  isReceiptOwnerCurrent: () => boolean;
+  deliverReceipt: (receipt?: () => void) => void;
   /** Human-readable labels for the receipt only (friendly name, falling
    *  back to a shortId — see grants.tsx targetAgentName/targetServerName) —
    *  not sent to the API (the revoke endpoint only needs grantId). */
@@ -60,16 +102,22 @@ export function useRevokeGrant() {
     onSuccess: (_, vars) => {
       qc.invalidateQueries({ queryKey: queryKeys.grants.all });
       qc.invalidateQueries({ queryKey: queryKeys.space.all });
-      if (!vars.isReceiptOwnerCurrent()) return;
-      toastReceipt('bad', accessMessages[getLocale()].grantRevoked, `${vars.agentName} → ${vars.serverName}`);
+      vars.deliverReceipt(() => {
+        toastReceipt('bad', accessMessages[getLocale()].grantRevoked, `${vars.agentName} → ${vars.serverName}`);
+      });
     },
     onError: (error, vars) => {
-      if (!vars.isReceiptOwnerCurrent() || (error instanceof ApiError && error.status === 401)) return;
-      const subject =
-        vars.agentName && vars.serverName
-          ? `${vars.agentName} → ${vars.serverName}`
-          : accessMessages[getLocale()].unknown;
-      toastReceipt('bad', accessMessages[getLocale()][error instanceof WriteOfflineError ? 'offline' : 'grantFailed'], subject);
+      if (error instanceof ApiError && error.status === 401) {
+        vars.deliverReceipt();
+        return;
+      }
+      vars.deliverReceipt(() => {
+        const subject =
+          vars.agentName && vars.serverName
+            ? `${vars.agentName} → ${vars.serverName}`
+            : accessMessages[getLocale()].unknown;
+        toastReceipt('bad', accessMessages[getLocale()][error instanceof WriteOfflineError ? 'offline' : 'grantFailed'], subject);
+      });
     },
   });
 }
