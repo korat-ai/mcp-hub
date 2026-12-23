@@ -462,6 +462,11 @@ esac""")
             "src/Korat.Persistence/MemberToolStream.cs",
             "src/Korat.Persistence/Migrations/20261222033840_AddMemberToolObservations.cs",
             "src/Korat.Persistence/Migrations/20261222033840_AddMemberToolObservations.Designer.cs",
+            "src/Korat.Persistence/Migrations/20261223062304_AddMemberToolObservationCompletionTime.cs",
+            "src/Korat.Persistence/Migrations/20261223062304_AddMemberToolObservationCompletionTime.Designer.cs",
+            "src/Korat.Persistence/Migrations/KoratDbContextModelSnapshot.cs",
+            "tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ToolObservationCompletion.cs",
+            "tests/Korat.Persistence.Tests/MemberToolCompletionMigrationTests.cs",
             "tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ToolObservationEntry.cs",
             "tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ToolObservationAttempts.cs",
             "tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ToolObservationScopes.cs",
@@ -592,6 +597,9 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
             (web, "EmployeeGrantReviewRejectsPartialPagesWhenTheRegistrationReadFails"),
             (web, "EmployeeGrantReviewShowsOnlyTheVerifiedLocalExecutionRevision"),
             (web, "ToolObservationOnlyLatestAttemptCanPublishAcrossHosts"),
+            (web, "ToolObservationCompletionTracksOnlyAcceptedCompleteLists"),
+            (web, "ToolObservationCompletionWaitsForStreamRetryAcceptance"),
+            (web, "ToolObservationCompletionPreservesHistoryAcrossCompetingSessions"),
             (web, "ToolObservationRejectsOldSessionWhenNewerDiscoveryCannotWriteHistory"),
             (web, "ToolObservationRejectsLateCompletionWhenNewerDiscoveryCannotWriteHistory"),
             (web, "ToolObservationRetiresOldSessionWhenReadHeadIsBusy"),
@@ -626,6 +634,9 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
             (storage, "MemberToolObservationMigrationEnforcesStreamMarkerAndKeepsItsReceipt"),
             (storage, "MemberToolObservationMigrationRecordsGapsIndependentlyOfStreamMarker"),
             (storage, "MemberToolObservationMigrationRecordsReadHeadIndependentlyOfObservation"),
+            (storage, "MemberToolCompletionMigrationPreservesLegacyEvidenceAndAcceptsOldWriter"),
+            (storage, "MemberToolCompletionRecordsAcceptedAttemptsAndRollback"),
+            (storage, "MemberToolCompletionPreservesOnlyCompatibleHistory"),
         ]
         ordinary = [(name, "OtherPassingTest", "Passed") for name in sorted(required)]
         cases = [(name, method, "Passed") for name, method in critical]

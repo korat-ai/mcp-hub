@@ -1574,6 +1574,10 @@ namespace Korat.Persistence.Migrations
                         .HasMaxLength(64)
                         .HasColumnType("character varying(64)");
 
+                    b.Property<DateTimeOffset?>("LastCompletedAt")
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<Guid>("ObserverId")
                         .HasColumnType("uuid");
 
