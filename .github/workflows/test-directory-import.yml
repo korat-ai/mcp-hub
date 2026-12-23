@@ -143,6 +143,7 @@ jobs:
               importer + ".ActiveDirectoryRequiresApprovalBeforeReadingAndDisposesShortReads",
               importer + ".ActiveDirectoryProducerErrorsDoNotExposeProviderDetails",
               importer + ".ActiveDirectoryEmptySnapshotNeedsExplicitRemovalOfEveryKnownPerson",
+              importer + ".ActiveDirectoryDisableAloneInvalidatesOnlyTheAffectedOrganizationSession",
               importer + ".ActiveDirectoryStopsAtTheFirstUnapprovedByteOverTheStreamLimit",
               importer + ".ActiveDirectoryRejectsAmbiguousLinksAndIncompleteMemberships",
               importer + ".ActiveDirectoryTwentyThousandPeopleAndLargeDirectGroups",
