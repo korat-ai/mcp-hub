@@ -4,7 +4,7 @@ import { serversMessages } from '@/i18n/servers';
 import { registryMessages } from '@/i18n/registry';
 import { statusMessages } from '@/i18n/status';
 import { useCallback, useContext, useMemo, useState } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQueryClient, type QueryState } from '@tanstack/react-query';
 import { queryKeys } from '@/lib/queryKeys';
 import { PersonalWorkspacePending } from '@/hooks/personalWorkspace';
 import { ServerCreateWorkspace } from '@/hooks/serverCreateWorkspace';
@@ -58,6 +58,15 @@ function ServerAddActions({ locale }: { locale: ReturnType<typeof useLocale> }) 
   );
 }
 
+// A later scheduled poll can still be fetching when the slower half of a
+// retry arrives. Keep the successful read unless another outage intervened.
+// The dialog independently waits for any current poll to finish before use.
+function refreshed(before: QueryState | undefined, after: QueryState | undefined) {
+  return after?.status === 'success' && after.fetchStatus !== 'paused'
+    && after.dataUpdateCount > (before?.dataUpdateCount ?? 0)
+    && after.errorUpdateCount === (before?.errorUpdateCount ?? 0);
+}
+
 export function ServersPage() {
   const space = useSpace();
   const atDetail = useAtChildRoute('/servers/$serverId');
@@ -72,20 +81,16 @@ export function ServersPage() {
   const retryDraftWorkspace = useCallback(() => {
     const spaceKey = queryKeys.space.all;
     const profileKey = queryKeys.auth.me();
-    const previousSpaceReads = client.getQueryState(spaceKey)?.dataUpdateCount ?? 0;
-    const previousProfileReads = client.getQueryState(profileKey)?.dataUpdateCount ?? 0;
+    const previousSpace = client.getQueryState(spaceKey);
+    const previousProfile = client.getQueryState(profileKey);
     const request = Promise.all([
       refetch(),
       client.refetchQueries({ queryKey: profileKey, exact: true }),
     ]);
     setWorkspaceRetry(latest => ({ ...latest, request }));
     void request.then(() => {
-      const freshSpace = client.getQueryState(spaceKey);
-      const freshProfile = client.getQueryState(profileKey);
-      const confirmed = freshSpace?.status === 'success' && freshSpace.fetchStatus === 'idle'
-        && freshSpace.dataUpdateCount > previousSpaceReads
-        && freshProfile?.status === 'success' && freshProfile.fetchStatus === 'idle'
-        && freshProfile.dataUpdateCount > previousProfileReads;
+      const confirmed = refreshed(previousSpace, client.getQueryState(spaceKey))
+        && refreshed(previousProfile, client.getQueryState(profileKey));
       setWorkspaceRetry(latest => latest.request === request
         ? { confirmedReads: latest.confirmedReads + Number(confirmed) }
         : latest);

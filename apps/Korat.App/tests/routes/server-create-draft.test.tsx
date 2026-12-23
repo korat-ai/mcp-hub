@@ -154,6 +154,87 @@ describe('HTTP server draft after workspace revalidation', () => {
     }
   });
 
+  it.each([true, false])('finishes Retry when the next poll overlaps a slow profile (legacy contract: %s)', async legacy => {
+    const { user, client, writes } = await openDraft({ legacy });
+    const freshProfile = holdResponse();
+    const nextPoll = holdResponse();
+    let profileReads = 0;
+    let spaceReads = 0;
+    try {
+      server.use(http.get('/api/space', () => new HttpResponse(null, { status: 403 })));
+      restoreTab();
+      const retry = await screen.findByRole('button', { name: 'Retry' });
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      server.use(
+        http.get('/api/space', async () => {
+          if (++spaceReads === 2) await nextPoll.pending;
+          return HttpResponse.json(space(legacy ? null : ownerA));
+        }),
+        http.get('/api/auth/me', async () => {
+          profileReads++;
+          await freshProfile.pending;
+          return profile();
+        }),
+      );
+      await user.click(retry);
+      await waitFor(() => expect(client.getQueryState(queryKeys.space.all)?.status).toBe('success'));
+      // The next scheduled Space read begins after Retry received a fresh
+      // workspace, but before its profile completes. No timer race is needed.
+      act(() => { void client.refetchQueries({ queryKey: queryKeys.space.all, exact: true }); });
+      await waitFor(() => expect(spaceReads).toBe(2));
+      freshProfile.release();
+      await waitFor(() => expect(client.getQueryState(queryKeys.auth.me())?.fetchStatus).toBe('idle'));
+      expect(screen.queryByLabelText('Name')).toBeNull();
+      nextPoll.release();
+      expect(await screen.findByLabelText('Name')).toHaveValue(draft);
+      expect(profileReads).toBe(1);
+      expect(spaceReads).toBe(2);
+      expect(writes).toEqual([]);
+    } finally {
+      freshProfile.release();
+      nextPoll.release();
+    }
+  });
+
+  it('requires another profile if a later Space poll failed and recovered during Retry', async () => {
+    const { user, client, writes } = await openDraft({ legacy: true });
+    const delayedProfile = holdResponse();
+    const laterProfile = holdResponse();
+    let profileReads = 0;
+    let spaceReads = 0;
+    try {
+      server.use(http.get('/api/space', () => new HttpResponse(null, { status: 403 })));
+      restoreTab();
+      const retry = await screen.findByRole('button', { name: 'Retry' });
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      server.use(
+        http.get('/api/space', () => ++spaceReads === 2
+          ? new HttpResponse(null, { status: 403 })
+          : HttpResponse.json(space(null))),
+        http.get('/api/auth/me', async () => {
+          await (++profileReads === 1 ? delayedProfile : laterProfile).pending;
+          return profile();
+        }),
+      );
+      await user.click(retry);
+      const query = { queryKey: queryKeys.space.all, exact: true };
+      await waitFor(() => expect(client.getQueryState(query.queryKey)?.status).toBe('success'));
+      await act(() => client.refetchQueries(query));
+      expect(await screen.findByText('Could not load servers')).toBeVisible();
+      await act(() => client.refetchQueries(query));
+      expect(client.getQueryState(query.queryKey)?.status).toBe('success');
+      delayedProfile.release();
+      await waitFor(() => expect(profileReads).toBe(2));
+      expect(screen.queryByLabelText('Name')).toBeNull();
+      laterProfile.release();
+      expect(await screen.findByLabelText('Name')).toHaveValue(draft);
+      expect(writes).toEqual([]);
+    } finally {
+      delayedProfile.release();
+      laterProfile.release();
+    }
+  });
+
   it('keeps Retry focused and busy until a repeated profile failure completes', async () => {
     const { user, client, writes } = await openDraft();
     const response = holdResponse();
