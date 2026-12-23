@@ -425,13 +425,45 @@ describe('employee and owner service requests', () => {
     expect(employeeFact).toHaveTextContent(row.employeeId);
   });
 
-  it.each([null, '\u200b'])('shows the exact employee ID when the visible name is unavailable (%j)', async (employeeName) => {
+  it.each([null, '\u200b', '\u200d', '\u200e', '\u2067\u2069', '\u034f', '\u{e0100}'])('shows the exact employee ID when the visible name is unavailable (%j)', async (employeeName) => {
     const row = request({ employeeName });
     renderRequests('received', [row]);
     const disclosure = await summary(receivedHeading, row.id);
     expect(disclosure).toHaveTextContent('Employee:');
+    expect(disclosure.querySelector('bdi:not([dir])')).toBeNull();
     expect(disclosure.querySelector('bdi[dir="ltr"]')).toHaveTextContent(row.employeeId);
     expect(disclosure).not.toHaveTextContent(row.id);
+  });
+
+  it.each(['\u200d', '\u200e', '\u2067\u2069', '\u{e0100}'])('preserves names with default-ignorable characters and disambiguates their visible matches (%j)', async (invisible) => {
+    const first = request();
+    const second = request({
+      id: '44000000-1111-4111-a111-111111111112',
+      employeeId: otherAccount, employeeName: `${first.employeeName}${invisible}`,
+    });
+    renderRequests('received', [first, second]);
+    for (const row of [first, second]) {
+      const disclosure = await summary(receivedHeading, row.id);
+      expect(disclosure.querySelector('bdi:not([dir])')?.textContent).toBe(row.employeeName);
+      expect(disclosure.querySelector('bdi[dir="ltr"]')).toHaveTextContent(row.employeeId);
+      expect(disclosure).toHaveTextContent(row.id);
+    }
+  });
+
+  it('distinguishes a visible name that matches another employee’s fallback ID', async () => {
+    const unnamed = request({ employeeName: '\u200e\u200d' });
+    const named = request({
+      id: '44000000-1111-4111-a111-111111111112',
+      employeeId: otherAccount, employeeName: `${unnamed.employeeId}\u200e`,
+    });
+    renderRequests('received', [unnamed, named]);
+    const unnamedDisclosure = await summary(receivedHeading, unnamed.id);
+    expect(unnamedDisclosure.querySelector('bdi:not([dir])')).toBeNull();
+    expect(unnamedDisclosure.querySelector('bdi[dir="ltr"]')).toHaveTextContent(unnamed.employeeId);
+    const namedDisclosure = await summary(receivedHeading, named.id);
+    expect(namedDisclosure.querySelector('bdi:not([dir])')?.textContent).toBe(named.employeeName);
+    expect(namedDisclosure.querySelector('bdi[dir="ltr"]')).toHaveTextContent(named.employeeId);
+    expect(namedDisclosure).toHaveTextContent(named.id);
   });
 
   it('distinguishes visually matching names, while repeated requests by one account keep just the name', async () => {

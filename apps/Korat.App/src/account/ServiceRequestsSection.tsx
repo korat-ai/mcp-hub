@@ -31,6 +31,11 @@ const isOnline = () => onlineManager.isOnline();
 const statusOf = (error: unknown) => error instanceof ApiError ? error.status : undefined;
 const isAuthError = (error: unknown) => statusOf(error) === 401 || statusOf(error) === 403;
 
+// Compare the visible names only. Preserve the original spelling in the UI and decision.
+function employeeNameKey(row: ServiceRequestDto) {
+  return visibleName(row.employeeName?.replace(/\p{Default_Ignorable_Code_Point}/gu, '')) || row.employeeId;
+}
+
 /** One explicit refresh of the received queue for the account reviewing grants. */
 export type OwnerInboxRefresh = { accountId: string };
 
@@ -127,7 +132,6 @@ function RequestsForAccount({
   const rows = ready ? query.data[direction] : noRequests;
   const summaryKey = (row: ServiceRequestDto) =>
     JSON.stringify([row.name, row.organizationName, row.spaceName, row.clientName]);
-  const employeeNameKey = (row: ServiceRequestDto) => visibleName(row.employeeName ?? undefined) || row.employeeId;
   const nameCounts = new Map<string, number>();
   const employeeIdsByName = new Map<string, Set<string>>();
   for (const row of rows) {
@@ -347,8 +351,9 @@ function RequestsForAccount({
             const status = requestStatus(row, now);
             const receipt = direction === 'sent' ? withdrawalReceiptFor(withdrawalReceipts, row) : undefined;
             const hint = receipt ? undefined : requestHint(row, direction, now);
-            const showEmployeeName = row.employeeName !== row.employeeId && Boolean(visibleName(row.employeeName ?? undefined));
-            const showEmployeeId = !showEmployeeName || (employeeIdsByName.get(employeeNameKey(row))?.size ?? 0) > 1;
+            const nameKey = direction === 'received' ? employeeNameKey(row) : row.employeeId;
+            const showEmployeeName = nameKey !== row.employeeId;
+            const showEmployeeId = !showEmployeeName || (employeeIdsByName.get(nameKey)?.size ?? 0) > 1;
             return (
               <li key={row.id} className="overflow-hidden rounded-xl border border-border bg-card">
                 <details data-request-id={row.id} className="group" ref={element => {
