@@ -89,7 +89,12 @@ public sealed partial class OrganizationPublicationWebTests
                 Assert.Equal(i == 2 ? "member_activation" : "employee_grant_page", row.TargetType);
                 Assert.Equal((i == 2 ? last[0] : space.OrganizationId!.Value).ToString("N"), row.TargetId);
                 using var json = JsonDocument.Parse(row.DetailsJson!);
-                AssertEmployeeGrantProperties(json.RootElement, "organizationId", "activationIds");
+                if (i == 2)
+                {
+                    AssertEmployeeGrantProperties(json.RootElement, "organizationId", "activationIds", "actionListStatus");
+                    Assert.Equal("unconfirmed", json.RootElement.GetProperty("actionListStatus").GetString());
+                }
+                else AssertEmployeeGrantProperties(json.RootElement, "organizationId", "activationIds");
                 Assert.Equal(space.OrganizationId, json.RootElement.GetProperty("organizationId").GetGuid());
                 Assert.Equal(i == 0 ? first : last,
                     json.RootElement.GetProperty("activationIds").EnumerateArray().Select(v => v.GetGuid()));

@@ -7,7 +7,7 @@ import { formatMessage, useLocale, useMessages } from '@/i18n';
 import { employeeGrantMessages } from '@/i18n/employeeGrants';
 import { ApiError } from '@/lib/api';
 import { visibleName } from '@/lib/format';
-import type { EmployeeGrant } from '@/types/api';
+import type { EmployeeGrant, EmployeeGrantActionList } from '@/types/api';
 import { useMe } from './hooks';
 import { normalizeAccountId } from './organizationSharing';
 import { snapshotIsCurrent, useEmployeeGrantSnapshot } from './employeeGrants';
@@ -169,13 +169,13 @@ function ReviewRead({ accountId, target, onOpen, onPage }: {
   return (
     <>
       <div className="rounded-lg border border-border bg-muted/30 px-3 py-2.5 space-y-1">
-        <p className="text-sm">{t.scope}</p>
+        <p className="text-sm">{target.kind === 'details' ? t.detailScope : t.scope}</p>
         <p role="status" className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
           <span>{t.checked} <ReviewTime value={snapshot.checkedAt} /></span>
           <span>{t.recheck} <ReviewTime value={snapshot.recheckAt} /></span>
         </p>
       </div>
-      {target.kind === 'details' ? <GrantDetail grant={snapshot.grants[0]} t={t} />
+      {target.kind === 'details' ? <GrantDetail grant={snapshot.grants[0]} actionList={snapshot.actionList} t={t} />
         : snapshot.grants.length === 0 ? <p className="text-sm text-muted-foreground">{t.empty}</p>
         : <ul className="grid min-w-0 gap-3 xl:grid-cols-2">
           {snapshot.grants.map(grant => (
@@ -272,7 +272,27 @@ function GrantRow({ grant, page, t, onOpen }: { grant: EmployeeGrant; page: Empl
   );
 }
 
-function GrantDetail({ grant, t }: { grant: EmployeeGrant; t: Messages }) {
+function ActionListEvidence({ actionList, t }: { actionList: EmployeeGrantActionList; t: Messages }) {
+  const messages = {
+    verified: t.actionListVerified,
+    observed: t.actionListObserved,
+    unconfirmed: t.actionListUnconfirmed,
+    unsupported: t.actionListUnsupported,
+  };
+  return (
+    <div data-employee-action-status={actionList.status} className="min-w-0 space-y-2 border-t border-border pt-3">
+      <h5 className="text-sm font-medium">{t.actionList}</h5>
+      <p role="status" className="text-sm">{messages[actionList.status]}</p>
+      <dl>
+        <Field label={t.lastCompletedAt}>
+          {actionList.lastCompletedAt === null ? t.completionTimeUnknown : <ReviewTime value={actionList.lastCompletedAt} />}
+        </Field>
+      </dl>
+    </div>
+  );
+}
+
+function GrantDetail({ grant, actionList, t }: { grant: EmployeeGrant; actionList: EmployeeGrantActionList; t: Messages }) {
   return (
     <article data-employee-grant-detail className="min-w-0 space-y-4 rounded-xl border border-border bg-card p-4">
       <h4 className="font-semibold">{t.details}</h4>
@@ -284,6 +304,7 @@ function GrantDetail({ grant, t }: { grant: EmployeeGrant; t: Messages }) {
         <Field label={t.space}><bdi>{nameOf(grant.spaceName, grant.spaceId)}</bdi></Field>
         <Field label={t.expires}><ReviewTime value={grant.expiresAt} /></Field>
       </dl>
+      <ActionListEvidence actionList={actionList} t={t} />
       <div className="space-y-2 rounded-lg bg-muted/30 p-3">
         <dl className="grid min-w-0 gap-3 sm:grid-cols-2">
           <Field label={t.mode}>{t[grant.mode]}</Field>

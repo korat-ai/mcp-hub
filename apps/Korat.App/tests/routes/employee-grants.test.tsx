@@ -720,7 +720,8 @@ describe('employee grant review on /grants', () => {
       act(() => setLanguage(locale));
       const messages = employeeGrantMessages[locale];
       const translated = within(screen.getByRole('region', { name: messages.title }));
-      expect(translated.getByText(messages.scope)).toBeVisible();
+      expect(translated.getByText(messages.detailScope)).toBeVisible();
+      expect(translated.queryByText(messages.scope)).not.toBeInTheDocument();
       expect(translated.getByText(messages.details)).toBeVisible();
       expect(translated.getByText(fixture.second.clientId)).toBeVisible();
       expect(translated.getByText(secondGrant)).toBeVisible();

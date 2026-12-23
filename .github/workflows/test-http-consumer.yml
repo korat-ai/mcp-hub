@@ -66,6 +66,7 @@ on:
       - 'apps/Korat.Cloud/Web/Mcp/Space/**'
       - 'apps/Korat.Cloud/Web/Spaces/OrganizationPublications.AssignmentRetirement.cs'
       - 'apps/Korat.Cloud/Web/Spaces/OrganizationPublications.EmployeeGrants.cs'
+      - 'apps/Korat.Cloud/Web/Spaces/OrganizationPublications.EmployeeLists.cs'
       - 'apps/Korat.Cloud/Web/Spaces/OrganizationPublications.LiveBinding.cs'
       - 'apps/Korat.Cloud/Web/Spaces/OrganizationPublications.Expiry.cs'
       - 'apps/Korat.Cloud/Web/Spaces/OrganizationPublications.InvalidationCompletion.cs'

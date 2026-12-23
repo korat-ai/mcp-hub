@@ -146,7 +146,8 @@ sort order for attempts.
 The contract relies on the [writer](../../apps/Korat.Cloud/Web/Spaces/OrganizationPublications.ToolObservations.cs)
 rotating the snapshot ID whenever it replaces the saved definition bytes.
 The trigger does not read large byte arrays to detect out-of-band edits.
-Keep this time internal until a separate owner read has rechecked access.
+Only the [authorized owner card](employee-grant-review.md#what-the-owner-can-confirm)
+can disclose this time alongside a summary status after rechecking access.
 It cannot establish a live connection, an action's current availability or
 delivery to a client.
 
@@ -178,8 +179,9 @@ Treat snapshots, including descriptions, schemas and extensions, as sensitive,
 untrusted metadata. They require the same restricted operator and backup handling
 as other sensitive member data. The recorder adds no call arguments, results,
 credentials, raw response envelopes or snapshot data to audit/log records. A source
-can embed secrets in its tool metadata. There is no dedicated metadata redaction,
-owner history endpoint or evidence-specific access audit in this increment.
+can embed secrets in its tool metadata. There is no dedicated metadata redaction
+or owner history endpoint. The owner review audit includes the summary status
+on a successful detail read. It omits the time of completion and all definitions.
 
 Replacement rotates the two saved slots. Closing, expiring or revoking an activation
 removes live read authority but retains the evidence, including after session deletion.
@@ -241,5 +243,5 @@ and treat schema downgrade as evidence deletion.
   checks passing results for selected observation and migration scenarios.
 
 These tests use synthetic sources and independent database clients. Live client
-discovery through the complete deployed HTTP path, real process failover and
-owner-facing review and enforcement acceptance remain to be demonstrated.
+discovery through the complete deployed HTTP path, real process failover,
+comparison of named actions and enforcement remain to be demonstrated.

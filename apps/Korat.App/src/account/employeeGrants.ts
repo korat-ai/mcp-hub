@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api, ApiError } from '@/lib/api';
-import type { EmployeeGrant, EmployeeGrantDetails, EmployeeGrantPage } from '@/types/api';
+import type { EmployeeGrant, EmployeeGrantActionList, EmployeeGrantDetails, EmployeeGrantPage } from '@/types/api';
 import { normalizeAccountId } from './organizationSharing';
 
 export type GrantReviewTarget =
@@ -11,6 +11,7 @@ type Snapshot = {
   checkedAt: string;
   recheckAt: string;
   grants: EmployeeGrant[];
+  actionList: EmployeeGrantActionList;
   next: string | null;
   deadline: number;
   monotonicDeadline: number;
@@ -37,6 +38,48 @@ function validGrant(grant: EmployeeGrant): boolean {
     && (grant.mode === 'anonymousHttp' || grant.mode === 'localProfile')
     && Number.isFinite(Date.parse(grant.issuedAt))
     && Date.parse(grant.expiresAt) > Date.parse(grant.issuedAt);
+}
+
+const unconfirmedActionList: EmployeeGrantActionList = { status: 'unconfirmed', lastCompletedAt: null };
+
+// Normalize valid UTC timestamps to sortable strings at .NET's 100 ns precision.
+// Date.parse alone would discard the fractional digits beyond milliseconds.
+function utcTimestamp(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const match = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,7}))?(?:Z|\+00:00)$/.exec(value);
+  if (!match || match[0] !== value || value.startsWith('0000-')) return null;
+  const [, seconds, fraction = ''] = match;
+  const milliseconds = Date.parse(`${seconds}Z`);
+  if (!Number.isFinite(milliseconds) || new Date(milliseconds).toISOString().slice(0, 19) !== seconds) return null;
+  return `${seconds}.${fraction.padEnd(7, '0')}`;
+}
+
+function actionListOf(value: unknown, grant: EmployeeGrant, checkedAt: string): EmployeeGrantActionList {
+  if (!value || typeof value !== 'object' || !('status' in value) || !('lastCompletedAt' in value)) {
+    return unconfirmedActionList;
+  }
+  const { status, lastCompletedAt } = value;
+  if (status !== 'verified' && status !== 'observed' && status !== 'unconfirmed' && status !== 'unsupported') {
+    return unconfirmedActionList;
+  }
+  if ((status === 'unsupported' && grant.mode !== 'localProfile')
+    || ((status === 'verified' || status === 'observed') && grant.mode === 'localProfile')) {
+    return unconfirmedActionList;
+  }
+  if (lastCompletedAt !== null) {
+    if (typeof lastCompletedAt !== 'string') return unconfirmedActionList;
+    const completedAt = utcTimestamp(lastCompletedAt);
+    const issuedAt = utcTimestamp(grant.issuedAt);
+    const checkTime = utcTimestamp(checkedAt);
+    if (!completedAt || !issuedAt || !checkTime || completedAt < issuedAt || completedAt > checkTime
+      || grant.mode === 'localProfile') {
+      return unconfirmedActionList;
+    }
+  }
+  if (status === 'verified' && lastCompletedAt === null) return unconfirmedActionList;
+  // Copy only the known evidence fields. The service permission remains usable
+  // when an earlier server or an invalid response supplies no reliable evidence.
+  return { status, lastCompletedAt };
 }
 
 function snapshotOf(
@@ -74,6 +117,9 @@ function snapshotOf(
   const deadline = grants.reduce((time, grant) => Math.min(time, Date.parse(grant.expiresAt)), recheckAt);
   return {
     checkedAt: response.checkedAt, recheckAt: response.recheckAt, grants, next, deadline,
+    actionList: target.kind === 'details' && 'grant' in response
+      ? actionListOf(response.actionList, response.grant, response.checkedAt)
+      : unconfirmedActionList,
     // Start the lifetime bound before sending the request. Neither a slow reply
     // nor a wall clock set backwards should extend the server's snapshot horizon.
     monotonicDeadline: startedAt + Math.max(0, deadline - checkedAt),
