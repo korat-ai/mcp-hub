@@ -2,6 +2,8 @@ import type { ReactNode } from 'react';
 import { useEffect } from 'react';
 import { useMessages } from '@/i18n';
 import { shell } from '@/i18n/shell';
+import { accessMessages } from '@/i18n/access';
+import { Button } from '@/components/ui/button';
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate, useRouter, useRouterState } from '@tanstack/react-router';
 import { ApiError } from '@/lib/api';
@@ -32,7 +34,8 @@ function signInReturnUrl(pathname: string, searchStr: string): string {
  * — tanstack-query de-duplicates concurrent observers.
  */
 export function AuthGate({ children }: { children: ReactNode }) {
-  const { error, isLoading } = useQuery(spaceQueryOptions());
+  const { data, error, isLoading, isPaused, refetch } = useQuery(spaceQueryOptions());
+  const access = useMessages(accessMessages);
   const text = useMessages(shell);
   const navigate = useNavigate();
   const router = useRouter();
@@ -58,6 +61,18 @@ export function AuthGate({ children }: { children: ReactNode }) {
   // initial identity check. Paused/offline queries still show the retry UI.
   if (isLoading || is401) {
     return <main className="signin-main" role="status">{text.loading}</main>;
+  }
+  // With no prior data, mounting another space observer would restart a
+  // failed read and unmount the workspace again. Keep retry in this view.
+  if (error && data === undefined && !isPaused) {
+    return (
+      <main className="signin-main">
+        <div className="signin-result space-y-5" role="alert">
+          <h1>{access.loadSpace}</h1>
+          <Button type="button" onClick={() => void refetch()}>{access.retry}</Button>
+        </div>
+      </main>
+    );
   }
   return <>{children}</>;
 }

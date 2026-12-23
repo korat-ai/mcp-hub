@@ -5,6 +5,7 @@ import { Link } from '@tanstack/react-router';
 import { ChevronDown, RefreshCw } from 'lucide-react';
 import { useMe } from '@/account/hooks';
 import { normalizeAccountId } from '@/account/organizationSharing';
+import { advanceDecision, decisionPending, requestDecision, useRequestDecision, type DecisionPhase } from '@/account/requestDecision';
 import { availableActions, confirmsWithdrawal, rememberWithdrawalReceipt, requestHint, requestStatus, SentRequestsContext, serviceRequestsKey, stillReviewable, stillReviewableNow, useServiceRequests, useWithdrawalReceipts, withdrawalConfirmationHint, withdrawalReceiptFor, withdrawalReceiptsKey } from '@/account/serviceRequests';
 import type { SentRequestState, ServiceRequestDirection, ServiceRequestTarget } from '@/account/serviceRequests';
 import { ConfirmDialog } from '@/components/domain/ConfirmDialog';
@@ -70,8 +71,12 @@ function RequestsForAccount({
   const catalog = useMessages(catalogMessages);
   const headingId = useId();
   const queryClient = useQueryClient();
-  const query = useServiceRequests(accountId, me.isSuccess);
-  const { refetch } = query;
+  const decision = useRequestDecision(accountId, direction);
+  const [localBusy, setBusy] = useState<'refresh' | 'write'>();
+  const busy = decisionPending(decision) ? 'write' : localBusy;
+  // A returning view must not start a read that predates the POST's outcome.
+  const query = useServiceRequests(accountId, me.isSuccess && (decision.phase !== 'pending' || localBusy === 'write'));
+  const { refetch, isFetchedAfterMount } = query;
   const { data: withdrawalReceipts = noRequests } = useWithdrawalReceipts(accountId);
   const receiptKey = withdrawalReceiptsKey(accountId);
   // A request may already have expired between the previous tick and receipt.
@@ -82,9 +87,10 @@ function RequestsForAccount({
   const epoch = useRef(0);
   const running = useRef(false);
   const [seen, setSeen] = useState(false);
-  const [busy, setBusy] = useState<'refresh' | 'write'>();
   const [confirmation, setConfirmation] = useState<ServiceRequestTarget>();
-  const [feedback, setFeedback] = useState<Feedback>();
+  const [localFeedback, setFeedback] = useState<Feedback>();
+  const feedback: Feedback | undefined = decision.phase === 'writeFailed' || decision.phase === 'authRequired'
+    ? { kind: 'blocked', message: decision.phase } : localFeedback;
 
   useEffect(() => () => { epoch.current++; }, []);
 
@@ -92,11 +98,11 @@ function RequestsForAccount({
     if (!online) {
       epoch.current++;
       void queryClient.cancelQueries({ queryKey: serviceRequestsKey(accountId), exact: true });
-    } else {
+    } else if (requestDecision(queryClient, accountId, direction).phase !== 'pending') {
       void refetch({ cancelRefetch: false });
     }
     notify();
-  }), [accountId, queryClient, refetch]);
+  }), [accountId, direction, queryClient, refetch]);
   const online = useSyncExternalStore(subscribeOnline, isOnline);
   const offline = !online || query.isPaused || me.isPaused;
   const refreshing = me.isFetching || query.isFetching;
@@ -104,7 +110,9 @@ function RequestsForAccount({
   const ready = !offline && !refreshing && !busy && !authRequired && feedback?.kind !== 'blocked'
     && me.isSuccess && query.isSuccess && query.isFetchedAfterMount;
   const availabilityStatus = statusOf(query.error);
-  const visible = query.isFetchedAfterMount && (query.isSuccess || query.isError && availabilityStatus !== 404);
+  // A cached identity can fail to refresh before the first inbox read.
+  // Preserve the generic outcome and its manual retry without showing rows.
+  const visible = decision.phase !== 'idle' || query.isFetchedAfterMount && (query.isSuccess || query.isError && availabilityStatus !== 404);
   const rows = ready ? query.data[direction] : noRequests;
   const summaryKey = (row: ServiceRequestDto) =>
     JSON.stringify([row.name, row.organizationName, row.spaceName, row.clientName]);
@@ -126,14 +134,33 @@ function RequestsForAccount({
       && normalizeAccountId(account.data.userId) === accountId;
   }
 
+  // A focus or account recovery can start an inbox read before the POST
+  // settles. Replace that older snapshot in the original view. On return,
+  // join the mount read: this view stayed disabled while the POST was pending.
+  useEffect(() => {
+    if (decision.phase !== 'checking' || !online || me.isPending) return;
+    let active = true;
+    function finish() {
+      if (active && isOnline()) advanceDecision(queryClient, accountId, direction, decision, 'idle');
+    }
+    if (me.isError) finish();
+    else void refetch({ cancelRefetch: isFetchedAfterMount }).then(finish, finish);
+    return () => { active = false; };
+  }, [decision, direction, online, me.isPending, me.isError, refetch, isFetchedAfterMount, queryClient, accountId]);
+
   function hasWithdrawalReceipt(row: ServiceRequestDto) {
     return direction === 'sent' && Boolean(withdrawalReceiptFor(queryClient.getQueryData<readonly ServiceRequestDto[]>(receiptKey), row));
   }
 
   async function recheck(target?: ServiceRequestTarget) {
     if (!isOnline() || running.current) return;
+    const previous = requestDecision(queryClient, accountId, direction);
+    if (decisionPending(previous) || (target && previous.phase !== 'idle')) return;
     if (target && (!ready || !verifiedAccount() || hasWithdrawalReceipt(target.request) || !stillReviewableNow(rows, direction, target))) return;
+    const operation = target ? advanceDecision(queryClient, accountId, direction, previous, 'pending') : undefined;
+    if (target && !operation) return;
     running.current = true;
+    let outcome: DecisionPhase = 'idle';
     setBusy(target ? 'write' : 'refresh');
     setConfirmation(undefined);
     setFeedback(undefined);
@@ -152,8 +179,21 @@ function RequestsForAccount({
       const latest = await refetch({ throwOnError: true });
       if (!current()) return;
       if (!target) {
-        if (verifiedAccount()) onRequestsRefreshed?.();
+        if (verifiedAccount()) {
+          if (previous.phase !== 'idle') advanceDecision(queryClient, accountId, direction, previous, 'idle');
+          onRequestsRefreshed?.();
+        }
         return;
+      }
+      // A focus or visibility change can start another account check while
+      // the request is being re-read. Join that check, then require the same
+      // settled account and the exact, still-current request before posting.
+      while (queryClient.getQueryState(queryKeys.auth.me())?.fetchStatus === 'fetching') {
+        const checked = await me.refetch({ cancelRefetch: false, throwOnError: true });
+        if (!current()) return;
+        if (typeof checked.data?.userId !== 'string' || normalizeAccountId(checked.data.userId) !== accountId) {
+          throw new ApiError(401, 'Account changed');
+        }
       }
       if (!verifiedAccount()) throw new ApiError(401, 'Account changed');
       const cached = queryClient.getQueryState<ServiceRequestsDto>(serviceRequestsKey(accountId));
@@ -166,33 +206,39 @@ function RequestsForAccount({
       const { request, action } = target;
       // The server checks the original pending version if approval won a withdrawal race.
       posting = true;
+      outcome = 'writeFailed';
       await api.organizationSharing.serviceRequests.update(request.id, action, { accountId, version: request.version });
-      if (direction === 'sent' && action === 'withdraw') {
-        const cachedAccount = queryClient.getQueryData<MeDto>(queryKeys.auth.me());
-        if (typeof cachedAccount?.userId === 'string' && normalizeAccountId(cachedAccount.userId) === accountId) {
-          // Keep the acknowledgement across selection and route changes, even
-          // when this particular inbox has gone away while the write finished.
-          rememberWithdrawalReceipt(queryClient, accountId, request);
-        }
+      outcome = 'checking';
+      if (direction === 'sent' && action === 'withdraw' && requestDecision(queryClient, accountId, direction) === operation) {
+        // The operation belongs to the initiating account, even if another
+        // account is now visible. Sign-out clears the operation and receipts.
+        rememberWithdrawalReceipt(queryClient, accountId, request);
       }
       if (!current()) return;
       setFeedback({ kind: 'success', message: done[action] });
       if (direction === 'sent' && action === 'withdraw') onWithdrawalSucceeded?.(request);
       await refetch();
+      if (current()) outcome = 'idle';
     } catch (error) {
-      if (!current()) return;
       const status = statusOf(error);
+      if (isAuthError(error)) outcome = 'authRequired';
+      else if (posting && (status === 404 || status === 409)) outcome = 'checking';
+      if (!current()) return;
       if (isAuthError(error)) {
         setFeedback({ kind: 'blocked', message: 'authRequired' });
       } else if (status === 404 || status === 409) {
         setFeedback({ kind: 'notice', message: 'changed' });
-        if (posting) await refetch();
+        if (posting) {
+          await refetch();
+          if (current()) outcome = 'idle';
+        }
       } else {
         setFeedback({ kind: 'blocked', message: posting ? 'writeFailed' : 'loadFailed' });
       }
     } finally {
       running.current = false;
       setBusy(undefined);
+      if (operation) advanceDecision(queryClient, accountId, direction, operation, outcome);
     }
   }
 
@@ -234,7 +280,7 @@ function RequestsForAccount({
     <section aria-labelledby={headingId} className="min-w-0 space-y-3" data-service-requests={direction}>
       <header className="flex flex-wrap items-center justify-between gap-2">
         <h3 ref={heading} id={headingId} tabIndex={-1} className="text-lg font-semibold tracking-tight">{t[direction]}</h3>
-        <Button type="button" variant="outline" className="h-auto min-h-10 max-w-full whitespace-normal"
+        <Button type="button" variant="outline" className="h-auto min-h-10 max-w-full whitespace-normal aria-disabled:opacity-50"
           aria-disabled={offline || refreshing || Boolean(busy)} onClick={() => {
             if (!refreshing) void recheck();
           }}>
