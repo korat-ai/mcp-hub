@@ -22,6 +22,7 @@ export function usePersonalDecision(accountId: string | undefined, spaceId: stri
     const me = client.getQueryState<MeDto>(queryKeys.auth.me());
     return !!accountId && !!spaceId && space?.status === 'success' && !!space.data
       && getIdValue(space.data.id) === spaceId
+      && (space.data.viewerId === undefined || space.data.viewerId === accountId)
       && me?.status === 'success' && me.data?.userId === accountId
       && client.getQueryCache().find({ queryKey: key }) === entry;
   }
@@ -31,7 +32,8 @@ export function usePersonalDecision(accountId: string | undefined, spaceId: stri
 
   async function decide(action: Action, labels: Labels) {
     const current = client.getQueryData<Decision>(key);
-    if (!isCurrent() || current?.status === 'pending' || current?.status === 'success') return;
+    if (!isCurrent() || client.getQueryState(queryKeys.auth.me())?.fetchStatus !== 'idle'
+      || current?.status === 'pending' || current?.status === 'success') return;
     // Pin only the submitted row while its POST can outlive every mounted view.
     const release = new QueryObserver<Decision>(client, options).subscribe(() => {});
     const attempt = client.setQueryData<Decision>(key, { action, status: 'pending' });

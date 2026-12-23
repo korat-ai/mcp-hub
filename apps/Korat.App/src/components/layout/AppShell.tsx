@@ -37,6 +37,7 @@ interface AppShellProps {
 
 export function AppShell({ children, headerActions, mobileHeaderActions, banner }: AppShellProps) {
   const t = useMessages(shell);
+  const identity = useMe();
   return (
     <SignOutProvider>
       <div className="takt-shell">
@@ -57,7 +58,7 @@ export function AppShell({ children, headerActions, mobileHeaderActions, banner 
             </div>
           </div>
           <div className="takt-shell-wrap">
-            <ConsoleNavigation />
+            <ConsoleNavigation showPending={identity.isSuccess && !identity.isPaused} />
           </div>
         </header>
         {banner}

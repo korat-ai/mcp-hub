@@ -97,6 +97,11 @@ LOGIN_CASES = {
         "Confirm_AfterUserIsSuspended_DoesNotLinkOrCreateAnotherSession": 1,
         "Cancel_RemovesThePendingLink_WithoutLinking": 1,
     },
+    f"{INTEGRATION_PROJECT}.SpaceOverviewTests": {
+        "Get_ReturnsOnlyTheCallersOwnSpaceContents": 1,
+        "Get_CarriesThePresenceContract_TheConsoleComputesFrom": 1,
+        "Get_Unauthenticated_Returns401": 1,
+    },
 }
 SUITES = {
     AUTH_PROJECT: (
@@ -121,6 +126,7 @@ SUITES = {
     ),
     INTEGRATION_PROJECT: (
         "SpaceMcpOAuth.KoratAuthorizeConsentPageTests", "Auth.GitHubSigninFlowTests", "Auth.PendingLinkConfirmTests",
+        "SpaceOverviewTests",
     ),
     PERSISTENCE_PROJECT: (
         "DbEnforcedInvariantsTests", "OrganizationDirectoryTests", "McpServerHttpCloudPostgresTests",

@@ -14,7 +14,8 @@ PROVISION = "Korat.Auth.Tests.UserProvisioningTests"
 CONSENT = "Korat.Cloud.IntegrationTests.SpaceMcpOAuth.KoratAuthorizeConsentPageTests"
 GITHUB_SIGNIN = "Korat.Cloud.IntegrationTests.Auth.GitHubSigninFlowTests"
 PENDING_LINK = "Korat.Cloud.IntegrationTests.Auth.PendingLinkConfirmTests"
-# These facts are enumerated from the three reviewed integration suites, independently of LOGIN_CASES.
+OVERVIEW = "Korat.Cloud.IntegrationTests.SpaceOverviewTests"
+# These facts are enumerated from the reviewed integration suites, independently of LOGIN_CASES.
 INTEGRATION_LOGIN_EXPECTED = {
     CONSENT: (
         "Unauthenticated_RedirectsToSignin_WithReturnUrl",
@@ -39,6 +40,11 @@ INTEGRATION_LOGIN_EXPECTED = {
         "Confirm_WithForgedPendingCookie_LinksNothing",
         "Confirm_AfterUserIsSuspended_DoesNotLinkOrCreateAnotherSession",
         "Cancel_RemovesThePendingLink_WithoutLinking",
+    ),
+    OVERVIEW: (
+        "Get_ReturnsOnlyTheCallersOwnSpaceContents",
+        "Get_CarriesThePresenceContract_TheConsoleComputesFrom",
+        "Get_Unauthenticated_Returns401",
     ),
 }
 PUBLICATION = "Korat.Auth.Tests.OrganizationPublicationWebTests"
