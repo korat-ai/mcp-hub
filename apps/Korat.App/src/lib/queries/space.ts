@@ -21,10 +21,9 @@ export const spaceQueryOptions = () =>
       const previous = client.getQueryData<SpaceDto>(queryKeys.space.all);
       if (!signal.aborted && space.viewerId === undefined && previous && previous.id.value !== space.id.value) {
         // A legacy poll cannot identify the viewer of a different personal Space.
-        // Clear the previous profile before the new Space reaches any observer.
-        if (client.getQueryData(queryKeys.auth.me())) {
-          void client.resetQueries({ queryKey: queryKeys.auth.me(), exact: true });
-        }
+        // Cancel even a first read with no cached profile. Its late response
+        // must not supply the viewer of this replacement Space.
+        void client.resetQueries({ queryKey: queryKeys.auth.me(), exact: true });
         resetViewerLists(client);
       }
       return space;
