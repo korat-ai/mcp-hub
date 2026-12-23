@@ -13,6 +13,7 @@ namespace Korat.Cloud.IntegrationTests.Downloads;
 public sealed class VerifiedSdkDownloadTests : IDisposable
 {
     private const string SdkPrefix = "/downloads/sdk/v1";
+    private const string SignatureHashHeader = "Korat-SDK-Signature-SHA256";
     private const string CliPrefix = "/downloads/v1";
     private const string SdkArtifactPath = SdkPrefix + "/artifacts/dotnet/1.2.3";
     private const string CliArtifactPath = CliPrefix + "/artifacts/v1.2.3/linux-x64";
@@ -62,6 +63,11 @@ public sealed class VerifiedSdkDownloadTests : IDisposable
         AssertDownloadHeaders(signatureResponse, "application/octet-stream");
         var downloadedSignature = await signatureResponse.Content.ReadAsByteArrayAsync();
         Assert.Equal(signature, downloadedSignature);
+        Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(downloadedSignature)),
+            Assert.Single(manifestResponse.Headers.GetValues(SignatureHashHeader)));
+        Assert.False(signatureResponse.Headers.Contains(SignatureHashHeader));
+        using var cliManifest = await client.GetAsync(CliPrefix + "/manifest.json");
+        Assert.False(cliManifest.Headers.Contains(SignatureHashHeader));
 
         using var verifier = RSA.Create();
         verifier.ImportSubjectPublicKeyInfo(_sdkSigner.ExportSubjectPublicKeyInfo(), out _);
@@ -137,7 +143,10 @@ public sealed class VerifiedSdkDownloadTests : IDisposable
         WriteSdkManifest([replacement]);
 
         Assert.Equal(package, await client.GetByteArrayAsync(SdkArtifactPath));
-        Assert.Equal(manifest, await client.GetByteArrayAsync(SdkPrefix + "/manifest.json"));
+        using var original = await client.GetAsync(SdkPrefix + "/manifest.json");
+        Assert.Equal(manifest, await original.Content.ReadAsByteArrayAsync());
+        Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(signature)),
+            Assert.Single(original.Headers.GetValues(SignatureHashHeader)));
         Assert.Equal(signature, await client.GetByteArrayAsync(SdkPrefix + "/manifest.sig"));
         await AssertMissingAsync(client, SdkPrefix + "/artifacts/dotnet/1.2.4");
         await AssertMissingAsync(client, SdkPrefix + "/artifacts/python/1.2.3");
@@ -470,6 +479,7 @@ public sealed class VerifiedSdkDownloadTests : IDisposable
     {
         using var response = await client.GetAsync(path);
         Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        Assert.False(response.Headers.Contains(SignatureHashHeader));
         Assert.Null(response.Headers.Location);
     }
 
