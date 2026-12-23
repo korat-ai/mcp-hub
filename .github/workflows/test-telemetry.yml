@@ -38,7 +38,7 @@ jobs:
         with:
           global-json-file: global.json
 
-      - name: Check the metrics pipeline
+      - name: Check log delivery and metrics pipelines
         run: |
           set -eu
           python3 -IB tests/operations/telemetry/download.py "$RUNNER_TEMP/monitor-tools"

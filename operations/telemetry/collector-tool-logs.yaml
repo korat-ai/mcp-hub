@@ -1,0 +1,31 @@
+# Optional overlay for collector.yaml. One dedicated installation and log destination.
+processors:
+  filter/tool_logs:
+    error_mode: propagate
+    log_conditions:
+      - 'resource.attributes["service.name"] != "korat-cloud"'
+      - 'scope.name != "Korat.Cloud.SpaceMcp"'
+      - 'log.event_name != "korat.space_mcp.tool.call"'
+      - 'log.body != "korat.space_mcp.tool.call"'
+  transform/tool_logs:
+    error_mode: propagate
+    log_statements:
+      - 'keep_keys(resource.attributes, ["service.name"])'
+      - 'keep_keys(scope.attributes, [])'
+      - >-
+        keep_keys(log.attributes, ["korat.outcome", "korat.reason", "korat.space.id",
+        "korat.caller.user.id", "korat.caller.consumer.id", "korat.application.id",
+        "korat.upstream.identity", "mcp.server.id", "mcp.tool.id"])
+
+exporters:
+  otlp_http/tool_logs:
+    logs_endpoint: http://127.0.0.1:4318/v1/logs
+    encoding: json
+    compression: none
+
+service:
+  pipelines:
+    logs/tool_logs:
+      receivers: [otlp]
+      processors: [filter/tool_logs, transform/tool_logs]
+      exporters: [otlp_http/tool_logs]
