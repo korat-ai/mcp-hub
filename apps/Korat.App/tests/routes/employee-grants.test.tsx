@@ -418,7 +418,7 @@ describe('employee grant review on /grants', () => {
     expect(await view.findByText('changed-action')).toBeVisible();
     expect(view.getByText(t.actionScope)).toBeVisible();
     expect(view.getByText(t.actionListVerified)).toBeVisible();
-    expect(view.getByText('Showing 1–20 of 21 actions')).toBeVisible();
+    expect(view.getByText('Comparison rows 1–20 of 21')).toBeVisible();
     expect(view.getByText(t.actionBaseline)).toBeVisible();
     await fixture.user.click(view.getByText(t.identifiers));
     for (const id of [fixture.second.clientId, fixture.second.serverId, fixture.second.spaceId, fixture.second.executionBinding]) {
@@ -446,6 +446,40 @@ describe('employee grant review on /grants', () => {
     expect(added.queryByText(t.noPreviousSource)).toBeNull();
   });
 
+  it.each([
+    ['en', 'Comparison rows 1–1 of 1', 'There are 0 comparison rows.'],
+    ['ru', 'Строки сравнения 1–1 из 1', 'В сравнении 0 строк.'],
+    ['es', 'Filas de comparación 1–1 de 1', 'Hay 0 filas de comparación.'],
+  ] as const)('counts a removed action as a comparison row (%s)', async (locale, range, empty) => {
+    act(() => setLanguage(locale));
+    const messages = employeeGrantMessages[locale];
+    const fixture = renderReview();
+    fixture.details.mockImplementation(() => HttpResponse.json(verifiedDetail(fixture.second)));
+    fixture.actions.mockImplementationOnce(() => HttpResponse.json({ ...verifiedDetail(fixture.second), comparison: {
+      offset: 0, totalCount: 1, hasBaseline: true, next: null,
+      rows: [actionRow('removed-action', { status: 'removed', current: null })],
+    }}));
+    const view = within(await screen.findByRole('region', { name: messages.title }));
+    await fixture.user.click(await openButton(view, secondGrant));
+    await fixture.user.click(await view.findByRole('button', { name: messages.viewActions }));
+    const row = within((await view.findByText('removed-action')).closest('li')!);
+    expect(view.getByText(range)).toHaveAttribute('role', 'status');
+    expect(row.getByText(messages.removed)).toBeVisible();
+    expect(view.queryByRole('button', { name: messages.next })).toBeNull();
+    await fixture.user.click(row.getByText(messages.actionMetadata));
+    expect(row.getByText(messages.currentSource)).toBeVisible();
+    expect(row.getByText(messages.absentSource)).toBeVisible();
+
+    fixture.actions.mockImplementationOnce(() => HttpResponse.json({ ...verifiedDetail(fixture.second), comparison: {
+      offset: 0, totalCount: 0, hasBaseline: true, next: null, rows: [],
+    }}));
+    await fixture.user.click(view.getByRole('button', { name: messages.refresh }));
+    expect(await view.findByText(empty)).toBeVisible();
+    expect(view.queryByText('removed-action')).toBeNull();
+    await fixture.user.click(view.getByRole('button', { name: messages.backToDetail }));
+    expect(await view.findByRole('button', { name: messages.viewActions })).toBeVisible();
+  });
+
   it('encodes cursor, clears the old page immediately and restarts page one on refresh and focus', async () => {
     const fixture = renderReview();
     fixture.details.mockImplementation(() => HttpResponse.json(verifiedDetail(fixture.second)));
@@ -467,7 +501,7 @@ describe('employee grant review on /grants', () => {
     pending.release();
     expect(await view.findByText('last-page-action')).toBeVisible();
     expect(view.queryByRole('button', { name: t.next })).toBeNull();
-    expect(view.getByText('Showing 21–21 of 21 actions')).toBeVisible();
+    expect(view.getByText('Comparison rows 21–21 of 21')).toBeVisible();
     await fixture.user.click(view.getByRole('button', { name: t.refresh }));
     expect(await view.findByText('changed-action')).toBeVisible();
     expect(fixture.actions).toHaveBeenLastCalledWith(owner, fixture.second.activationId, secondGrant, null);
