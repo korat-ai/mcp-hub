@@ -11,11 +11,13 @@ import subprocess
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
+import xml.etree.ElementTree as ET
 
 import yaml
 
 from check_product_tests import (
-    AUTH_PROJECT, PERSISTENCE_PROJECT, PILOT_WEB_CASES, PILOT_WEB_CLASS, PRODUCT_CASES, SUITES, check_trx, main,
+    AUTH_PROJECT, INTEGRATION_PROJECT, PERSISTENCE_PROJECT, PILOT_WEB_CASES, PILOT_WEB_CLASS,
+    PRODUCT_CASES, SUITES, check_trx, main,
 )
 
 
@@ -122,6 +124,7 @@ class ProductSuiteTests(unittest.TestCase):
             "Korat.Cli.Tests", "check Korat.Cli.Tests",
             "Korat.Protocol.Tests", "check Korat.Protocol.Tests",
             "Korat.Cloud.ContractTests", "check Korat.Cloud.ContractTests",
+            INTEGRATION_PROJECT, f"check {INTEGRATION_PROJECT}",
             "Korat.Persistence.Tests", "check Korat.Persistence.Tests",
         ])
         self.assertEqual(self.auth_env, {
@@ -243,6 +246,21 @@ class ProductSuiteTests(unittest.TestCase):
         run.assert_called_once_with([
             "dotnet", "test", f"tests/{project}/{project}.csproj", "--filter",
             "|".join(f"FullyQualifiedName~{name}." for name in sorted(required)),
+            "--logger", f"trx;LogFileName={project}.trx", "--results-directory", str(self.results),
+        ], check=True, env=None)
+        self.check_report.assert_called_once_with(
+            self.results / f"{project}.trx", required, required_cases=PRODUCT_CASES,
+        )
+
+    def test_selecting_integration_requires_space_overview(self):
+        project = INTEGRATION_PROJECT
+        required = {f"{project}.SpaceOverviewTests"}
+        with patch("check_product_tests.subprocess.run") as run:
+            main(self.results, project=project)
+        self.spawn.assert_not_called()
+        run.assert_called_once_with([
+            "dotnet", "test", f"tests/{project}/{project}.csproj", "--filter",
+            f"FullyQualifiedName~{project}.SpaceOverviewTests.",
             "--logger", f"trx;LogFileName={project}.trx", "--results-directory", str(self.results),
         ], check=True, env=None)
         self.check_report.assert_called_once_with(
@@ -503,6 +521,68 @@ esac""")
             with self.subTest(changed=changed):
                 self.assertTrue(any(fnmatchcase(changed, pattern) for pattern in paths))
 
+    def test_space_response_and_contract_changes_run_the_integration_check(self):
+        workflow = yaml.safe_load(WORKFLOW.with_name("test-http-consumer.yml").read_text())
+        paths = workflow[True]["pull_request"]["paths"]
+        for change in ["apps/Korat.Cloud/Web/Endpoints.cs", "tests/Korat.Cloud.IntegrationTests/SpaceOverviewTests.cs"]:
+            self.assertTrue(any(fnmatchcase(change, pattern) for pattern in paths))
+        job = workflow["jobs"]["http_consumer"]
+        step, = [s for s in job["steps"] if f"--project {INTEGRATION_PROJECT}" in s.get("run", "")]
+        self.assertFalse(job.get("continue-on-error") or step.get("continue-on-error"))
+        self.fake("dotnet", 'test "$*" = "--version"\necho 10.0.100')
+        (self.root / "global.json").write_text('{"sdk":{"version":"10.0.100"}}')
+        self.fake("python3", 'echo "$*" > "$RUNNER_TEMP/calls"\nexit 9')
+        result = subprocess.run(["bash", "-c", step["run"]], env=self.env, cwd=self.root)
+        self.assertEqual(result.returncode, 9)
+        self.assertEqual((self.root / "calls").read_text().split(),
+                         ["tests/release/check_product_tests.py", str(self.root / "space-overview-results"),
+                          "--project", INTEGRATION_PROJECT])
+
+    def test_pr_runs_release_validation_and_propagates_setup_and_test_failures(self):
+        workflow = yaml.safe_load(WORKFLOW.with_name("test-http-consumer.yml").read_text())
+        steps = workflow["jobs"]["http_consumer"]["steps"]
+        prepare = next(s for s in steps if s.get("name") == "Prepare release test environment")
+        validation = next(s for s in steps if s.get("name") == "Test release report validation")
+        integration = next(s for s in steps if f"--project {INTEGRATION_PROJECT}" in s.get("run", ""))
+        self.assertLess(steps.index(prepare), steps.index(validation))
+        self.assertLess(steps.index(validation), steps.index(integration))
+        for step in (prepare, validation):
+            self.assertNotIn("if", step)
+            self.assertFalse(step.get("continue-on-error"))
+
+        venv = self.root / "release-tests-venv"
+        python = venv / "bin/python"
+        python.parent.mkdir(parents=True)
+        self.fake("python3", 'printf "%s\\n" "$@" > "$RUNNER_TEMP/venv-call"\nexit "$VENV_EXIT"')
+        python.write_text('''#!/bin/sh
+printf "%s\\n" "$@" > "$RUNNER_TEMP/python-call"
+exit "$PYTHON_EXIT"
+''')
+        python.chmod(0o700)
+        python_call = self.root / "python-call"
+        for venv_exit, pip_exit in ((0, 0), (7, 0), (0, 8)):
+            with self.subTest(venv_exit=venv_exit, pip_exit=pip_exit):
+                python_call.unlink(missing_ok=True)
+                result = subprocess.run(["bash", "-c", prepare["run"]], cwd=self.root, env={
+                    **self.env, "VENV_EXIT": str(venv_exit), "PYTHON_EXIT": str(pip_exit),
+                })
+                self.assertEqual(result.returncode, venv_exit or pip_exit)
+                self.assertEqual((self.root / "venv-call").read_text().splitlines(), ["-m", "venv", str(venv)])
+                if venv_exit:
+                    self.assertFalse(python_call.exists())
+                else:
+                    self.assertEqual(python_call.read_text().splitlines(), [
+                        "-m", "pip", "install", "--disable-pip-version-check", "--only-binary=:all:",
+                        "--no-deps", "PyYAML==6.0.3",
+                    ])
+        for exit_code in (0, 9):
+            with self.subTest(exit_code=exit_code):
+                result = subprocess.run(["bash", "-c", validation["run"]], cwd=self.root, env={
+                    **self.env, "PYTHON_EXIT": str(exit_code),
+                })
+                self.assertEqual(result.returncode, exit_code)
+                self.assertEqual(python_call.read_text().splitlines(), ["-B", "-m", "unittest", "discover", "-s", "tests/release"])
+
     def test_linux_jobs_require_a_private_storage_cluster_and_propagate_failures(self):
         pull_request = yaml.safe_load(WORKFLOW.with_name("test-http-consumer.yml").read_text())
         checks = pull_request["jobs"]["publisher_contracts"]
@@ -612,8 +692,12 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
         witness = f"{AUTH_PROJECT}.SpaceMcp.MemberToolWitnessTests"
         comparison = f"{AUTH_PROJECT}.SpaceMcp.MemberToolComparisonTests"
         display = f"{AUTH_PROJECT}.SpaceMcp.EmployeeActionComparisonTests"
-        required = {web, snapshot, storage, worker, witness, comparison, display}
+        overview = f"{INTEGRATION_PROJECT}.SpaceOverviewTests"
+        required = {web, snapshot, storage, worker, witness, comparison, display, overview}
         critical = [
+            (overview, "Get_ReturnsOnlyTheCallersOwnSpaceContents"),
+            (overview, "Get_CarriesThePresenceContract_TheConsoleComputesFrom"),
+            (overview, "Get_Unauthenticated_Returns401"),
             (web, "PilotWebAnOpenConfirmationSurvivesHostReplacementWithoutReissuingPeerAccess"),
             (web, "PilotWebOwnerSeesOneCompletionAfterMissedStopAndInterruptedConfirmation"),
             (web, "EmployeeGrantReviewKeepsIndependentAppsWithoutAnOpenSessionAndClosesExactOldCards"),
@@ -717,7 +801,7 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
             (storage, "MemberToolCompletionRecordsAcceptedAttemptsAndRollback"),
             (storage, "MemberToolCompletionPreservesOnlyCompatibleHistory"),
         ]
-        ordinary = [(name, "OtherPassingTest", "Passed") for name in sorted(required)]
+        ordinary = [(name, "OtherPassingTest", "Passed") for name in sorted(required - {overview})]
         cases = [(name, method, "Passed") for name, method in critical]
 
         def verify(rows):
@@ -726,11 +810,13 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
                 for i, (name, method, _) in enumerate(rows)
             )
             results = "".join(
-                f'<UnitTestResult testId="{i}" outcome="{outcome}" />'
-                for i, (_, _, outcome) in enumerate(rows)
+                f'<UnitTestResult testId="{i}" testName="{name}.{method}" outcome="{outcome}" />'
+                for i, (name, method, outcome) in enumerate(rows)
             )
             report.write_text(f'<TestRun><TestDefinitions>{definitions}</TestDefinitions>'
-                              f'<Results>{results}</Results></TestRun>')
+                              f'<Results>{results}</Results><ResultSummary outcome="Completed">'
+                              f'<Counters total="{len(rows)}" executed="{len(rows)}" passed="{len(rows)}" />'
+                              f'</ResultSummary></TestRun>')
             check_trx(report, required, required_cases=PRODUCT_CASES)
 
         verify(ordinary + cases)
@@ -748,6 +834,76 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
                     verify(rows)
             with self.subTest(method=method, outcome="NotExecuted"), self.assertRaisesRegex(ValueError, "NotExecuted"):
                 verify(remaining + [(name, method, "NotExecuted")])
+
+    def test_space_overview_checks_result_identity_and_run_summary(self):
+        report = self.root / "overview.trx"
+        name = f"{INTEGRATION_PROJECT}.SpaceOverviewTests"
+        methods = (
+            "Get_ReturnsOnlyTheCallersOwnSpaceContents",
+            "Get_CarriesThePresenceContract_TheConsoleComputesFrom",
+            "Get_Unauthenticated_Returns401",
+        )
+
+        def fixture():
+            root = ET.Element("TestRun", xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010")
+            definitions = ET.SubElement(root, "TestDefinitions")
+            results = ET.SubElement(root, "Results")
+            for index, method in enumerate(methods):
+                test = ET.SubElement(definitions, "UnitTest", id=str(index))
+                ET.SubElement(test, "TestMethod", className=f"{name}, Example", name=method)
+                ET.SubElement(results, "UnitTestResult", testId=str(index), testName=f"{name}.{method}", outcome="Passed")
+            summary = ET.SubElement(root, "ResultSummary", outcome="Completed")
+            ET.SubElement(summary, "Counters", total="3", executed="3", passed="3", failed="0", notExecuted="0")
+            return root, definitions, results, summary
+
+        def verify(root):
+            ET.ElementTree(root).write(report, encoding="utf-8")
+            check_trx(report, {name})
+
+        verify(fixture()[0])
+        for index, method in enumerate(methods):
+            other = methods[(index + 1) % len(methods)]
+            for display in (None, f"{name}.{other}", f"{name}.{method}(unexpected: True)"):
+                with self.subTest(method=method, display=display):
+                    root, _, results, _ = fixture()
+                    if display is None:
+                        del results[index].attrib["testName"]
+                    else:
+                        results[index].set("testName", display)
+                    with self.assertRaisesRegex(ValueError, "inconsistent test identity"):
+                        verify(root)
+            with self.subTest(method=method, definition="without result"):
+                root, definitions, _, _ = fixture()
+                orphan = ET.SubElement(definitions, "UnitTest", id="orphan")
+                ET.SubElement(orphan, "TestMethod", className=name, name=method)
+                with self.assertRaisesRegex(ValueError, "has no result"):
+                    verify(root)
+            with self.subTest(method=method, definition="duplicate"):
+                root, definitions, _, _ = fixture()
+                definitions.append(definitions[index])
+                with self.assertRaisesRegex(ValueError, "duplicate test definition"):
+                    verify(root)
+            with self.subTest(method=method, definition="unknown method"):
+                root, definitions, results, _ = fixture()
+                definitions[index][0].set("name", "Unreviewed")
+                results[index].set("testName", f"{name}.Unreviewed")
+                with self.assertRaisesRegex(ValueError, "inconsistent test identity"):
+                    verify(root)
+        for attribute, value in (("outcome", "Failed"), ("outcome", "Aborted"),
+                                 ("total", "4"), ("executed", "2"), ("passed", "2"),
+                                 ("failed", "1"), ("notExecuted", "1")):
+            with self.subTest(attribute=attribute, value=value):
+                root, _, _, summary = fixture()
+                if attribute == "outcome":
+                    summary.set(attribute, value)
+                else:
+                    summary[0].set(attribute, value)
+                with self.assertRaisesRegex(ValueError, "incomplete or inconsistent run summary"):
+                    verify(root)
+        root, _, _, summary = fixture()
+        root.remove(summary)
+        with self.assertRaisesRegex(ValueError, "incomplete or inconsistent run summary"):
+            verify(root)
 
     def test_transfer(self):
         self.assert_passes(self.step("publish", "Validate transfer"))

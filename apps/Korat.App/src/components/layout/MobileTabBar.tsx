@@ -50,7 +50,7 @@ function resolveActiveSection(path: string) {
 }
 
 /** Shared responsive console navigation. Every available section is a normal link. */
-export function ConsoleNavigation() {
+export function ConsoleNavigation({ showPending = true }: { showPending?: boolean }) {
   const t = useMessages(shell);
   const pathname = useRouterState({ select: state => state.location.pathname });
   const { data: space } = useSpace();
@@ -60,7 +60,7 @@ export function ConsoleNavigation() {
   const panelId = useId();
   const active = resolveActiveSection(pathname);
   const activeExtra = EXTRA_MOBILE_ITEMS.find(item => item.to === active);
-  const pending = space?.pendingAccessRequests?.length ?? 0;
+  const pending = showPending ? space?.pendingAccessRequests?.length ?? 0 : 0;
 
   function closeMenu() {
     if (!expanded) return;

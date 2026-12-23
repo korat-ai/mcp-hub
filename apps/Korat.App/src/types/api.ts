@@ -131,6 +131,8 @@ export interface AccessRequestSummaryDto {
 
 export interface SpaceDto {
   id: IdValue;
+  /** Same signed-in user as /api/auth/me. Absent on older servers. */
+  viewerId?: string;
   displayName: string;
   nodes: NodeDto[];
   mcpServers: McpServerDto[];

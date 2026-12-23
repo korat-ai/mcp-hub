@@ -14,8 +14,10 @@ import xml.etree.ElementTree as ET
 
 
 AUTH_PROJECT = "Korat.Auth.Tests"
+INTEGRATION_PROJECT = "Korat.Cloud.IntegrationTests"
 PERSISTENCE_PROJECT = "Korat.Persistence.Tests"
 PILOT_WEB_CLASS = f"{AUTH_PROJECT}.OrganizationPublicationWebTests"
+SPACE_OVERVIEW_CLASS = f"{INTEGRATION_PROJECT}.SpaceOverviewTests"
 # Other tests in this large class can still pass when a pilot scenario isn't discovered.
 PILOT_WEB_CASES = (
     "PilotWebAnOpenConfirmationSurvivesHostReplacementWithoutReissuingPeerAccess",
@@ -128,6 +130,11 @@ PRODUCT_CASES = {
         "InvalidatedOrOverlappingReadsCannotRestoreTheirEvidence",
         "OptionalReadHasItsOwnDeadline",
     ),
+    SPACE_OVERVIEW_CLASS: (
+        "Get_ReturnsOnlyTheCallersOwnSpaceContents",
+        "Get_CarriesThePresenceContract_TheConsoleComputesFrom",
+        "Get_Unauthenticated_Returns401",
+    ),
     f"{PERSISTENCE_PROJECT}.MemberActivationStorageTests": (
         "MemberToolObservationMigrationDropsOnlyReviewEvidenceAndCanBeReapplied",
         "MemberToolObservationMigrationEnforcesEvidenceShapeScopeAndRevision",
@@ -162,6 +169,7 @@ SUITES = {
     "Korat.Cloud.ContractTests": (
         "AccessRequestDefinitionChangeContractTests", "MemberPublisherContractTests", "PublisherRegistrationTests",
     ),
+    INTEGRATION_PROJECT: ("SpaceOverviewTests",),
     PERSISTENCE_PROJECT: (
         "DbEnforcedInvariantsTests", "OrganizationDirectoryTests", "McpServerHttpCloudPostgresTests",
         "SpaceMcpSentinelReaperPostgresTests", "GrantRepositoryTests", "MemberActivationStorageTests",
@@ -174,25 +182,50 @@ def check_trx(
 ) -> None:
     if required_cases is None:
         required_cases = {PILOT_WEB_CLASS: PILOT_WEB_CASES}
+    overview_required = SPACE_OVERVIEW_CLASS in required
+    if overview_required:
+        required_cases = {**required_cases, SPACE_OVERVIEW_CLASS: PRODUCT_CASES[SPACE_OVERVIEW_CLASS]}
     root = ET.parse(path).getroot()
     definitions = {}
     for test in root.findall("./{*}TestDefinitions/{*}UnitTest"):
         method = test.find("{*}TestMethod")
         if method is not None:
-            definitions[test.attrib["id"]] = (method.attrib["className"].split(",")[0], method.get("name"))
+            test_id = test.attrib["id"]
+            if overview_required and test_id in definitions:
+                raise ValueError(f"{path.name} has a duplicate test definition")
+            definitions[test_id] = (method.attrib["className"].split(",")[0], method.get("name"))
 
     passed = Counter()
     passed_cases = Counter()
+    overview_ids = set()
     for result in root.findall("./{*}Results/{*}UnitTestResult"):
-        name, method = definitions.get(result.attrib["testId"], (None, None))
+        test_id = result.attrib["testId"]
+        name, method = definitions.get(test_id, (None, None))
         if name not in required or result.get("outcome") != "Passed":
             raise ValueError(f"{path.name} has an unexpected result for {name}: {result.get('outcome')}")
+        if overview_required and name == SPACE_OVERVIEW_CLASS:
+            if (not test_id or method not in required_cases[name]
+                    or result.get("testName") != f"{name}.{method}"):
+                raise ValueError(f"{path.name} has an inconsistent test identity for {name}.{method}")
+            overview_ids.add(test_id)
         passed[name] += 1
         if name in required_cases:
             passed_cases[name, method] += 1
     missing = required.difference(passed)
     if missing:
         raise ValueError(f"{path.name} lacks passing results for {', '.join(sorted(missing))}")
+    if overview_required:
+        summary = root.find("./{*}ResultSummary")
+        counts = root.find("./{*}ResultSummary/{*}Counters")
+        total = str(sum(passed.values()))
+        expected_counts = {"total", "executed", "passed"}
+        if (summary is None or summary.get("outcome") not in {"Completed", "Passed"} or counts is None
+                or any(counts.get(key) != total for key in expected_counts)
+                or any(value != "0" for key, value in counts.attrib.items() if key not in expected_counts)):
+            raise ValueError(f"{path.name} has an incomplete or inconsistent run summary")
+        for test_id, (name, method) in definitions.items():
+            if name == SPACE_OVERVIEW_CLASS and test_id not in overview_ids:
+                raise ValueError(f"{path.name} has no result for {name}.{method}")
     for name in sorted(required.intersection(required_cases)):
         for case in required_cases[name]:
             count = passed_cases[name, case]

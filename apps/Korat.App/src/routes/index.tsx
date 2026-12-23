@@ -326,8 +326,10 @@ export function Overview() {
         <SummaryRow label={t.active} value={statValue(grants, data => data.filter(g => g.status === 'Active').length)} sub={grants.isError ? t.loadPermissions : t.across} to="/grants" />
         <SummaryRow label={t.open} value={statValue(sessions, data => data.filter(session => isOpenSession(session.effectiveStatus)).length)}
           sub={sessions.isError ? t.loadSessions : statValue(sessions, data => formatMessage(t.total, { count: data.length.toLocaleString(locale) }))} to="/sessions" />
-        <SummaryRow label={t.requests} value={pending.length} sub={t.awaiting}
-          onClick={() => document.getElementById('pending-requests')?.scrollIntoView({ behavior: 'smooth', block: 'start' })} />
+        {accountId && (
+          <SummaryRow label={t.requests} value={pending.length} sub={t.awaiting}
+            onClick={() => document.getElementById('pending-requests')?.scrollIntoView({ behavior: 'smooth', block: 'start' })} />
+        )}
       </div>
     </section>
   );
