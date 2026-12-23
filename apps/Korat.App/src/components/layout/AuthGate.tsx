@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { useMessages } from '@/i18n';
 import { shell } from '@/i18n/shell';
 import { accessMessages } from '@/i18n/access';
@@ -11,6 +11,7 @@ import { resetViewerLists, spaceQueryOptions } from '@/lib/queries/space';
 import { useMe } from '@/account/hooks';
 import { queryKeys } from '@/lib/queryKeys';
 import { Toaster } from '@/components/ui/sonner';
+import { PersonalWorkspacePending } from '@/hooks/personalWorkspace';
 
 const PRIVATE_RETURN_PARAMS = new Set([
   'token', 'code', 'invite', 'state', 'access_token', 'refresh_token', 'id_token',
@@ -49,6 +50,8 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const navigate = useNavigate();
   const router = useRouter();
   const location = useRouterState({ select: (s) => s.location });
+  const decisionPage = location.pathname === '/' || location.pathname.startsWith('/approve/');
+  const [restoring, setRestoring] = useState<Promise<unknown>>();
 
   const is401 = error instanceof ApiError && error.status === 401;
   const atSignIn =
@@ -62,15 +65,26 @@ export function AuthGate({ children }: { children: ReactNode }) {
     }
   }, [mismatch, viewerId, userId, readProfile]);
 
-  // A restored personal decision page can belong to a different account.
-  // Reset synchronously, so even a click before React repaints sees no pair.
+  // Personal request summaries are also visible on Servers and in navigation.
   useEffect(() => {
-    if (location.pathname !== '/' && !location.pathname.startsWith('/approve/')) return;
     function recheck() {
       const space = { queryKey: queryKeys.space.all, exact: true };
       const current = client.getQueryState(space.queryKey);
       if (!current || (current.data === undefined && current.fetchStatus === 'idle')) return;
-      void client.resetQueries({ queryKey: queryKeys.auth.me(), exact: true });
+      const me = { queryKey: queryKeys.auth.me(), exact: true };
+      const identity = client.getQueryState(me.queryKey);
+      const retryingProfile = !identity?.data && !!identity?.errorUpdateCount;
+      if (current.data !== undefined && (!decisionPage || retryingProfile)) {
+        // Keep same-owner form drafts and the profile Retry button mounted.
+        // A fast return to Overview must still wait for both fresh reads.
+        void client.cancelQueries(me);
+        const pending = Promise.all([client.refetchQueries(space), client.refetchQueries(me)]);
+        setRestoring(pending);
+        void pending.then(() => setRestoring(latest => latest === pending ? undefined : latest));
+        return;
+      }
+      // Clear an actionable pair synchronously, before React repaints.
+      void client.resetQueries(me);
       if (current.data === undefined) {
         // A first read or retry can predate the tab switch. Cancel it explicitly
         // before refetching, preserving the focused Retry button after an error.
@@ -93,7 +107,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('pageshow', onRestore);
     };
-  }, [client, location.pathname]);
+  }, [client, decisionPage]);
 
   useEffect(() => {
     if (is401 && !atSignIn) {
@@ -110,7 +124,8 @@ export function AuthGate({ children }: { children: ReactNode }) {
   // On a cold offline visit, wait for the first read before mounting any
   // dependent queries. An already loaded workspace handles its own outages.
   const offline = isPaused || (mismatch && profile.isPaused);
-  if (is401 || (!isFetched && data === undefined) || (mismatch && !profile.isFetched)) {
+  if (is401 || (!isFetched && data === undefined) || (mismatch && !profile.isFetched)
+    || (restoring && decisionPage && userId !== undefined)) {
     return <main className="signin-main" role="status">{offline ? access.offline : text.loading}</main>;
   }
   // A poll clears the previous error while loading. Keep the same button
@@ -138,10 +153,11 @@ export function AuthGate({ children }: { children: ReactNode }) {
       </main>
     );
   }
+  const pending = !!restoring || !!error || isPaused || !profile.isSuccess || profile.isPaused;
   return (
-    <>
+    <PersonalWorkspacePending.Provider key={viewerId ?? data.id?.value} value={pending}>
       {children}
-      <Toaster key={userId} position="bottom-right" />
-    </>
+      {!restoring && <Toaster key={userId} position="bottom-right" />}
+    </PersonalWorkspacePending.Provider>
   );
 }
