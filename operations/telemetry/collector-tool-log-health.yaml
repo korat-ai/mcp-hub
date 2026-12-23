@@ -1,0 +1,14 @@
+# Optional third overlay after collector.yaml and collector-tool-logs.yaml.
+# Collector 0.167.0 internal telemetry; the scrape endpoint is host-local.
+service:
+  telemetry:
+    metrics:
+      level: normal
+      readers:
+        - pull:
+            exporter:
+              prometheus:
+                host: 127.0.0.1
+                port: 8888
+                without_type_suffix: true
+                without_units: true

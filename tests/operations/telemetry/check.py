@@ -106,6 +106,34 @@ def finish_reporter(tmp, name, child, test):
     assert [(r.get("testName"), r.get("outcome")) for r in results] == [(test, "Passed")], name
 
 
+def start_monitor(start, tmp, binaries, profile, web, targets, port=9464):
+    settings = {f"127.0.0.1:{port}": targets[0], "scrape_interval: 15s": "scrape_interval: 1s",
+                "scrape_timeout: 10s": "scrape_timeout: 800ms"}
+    if len(targets) == 2:
+        settings["korat_deployment: primary"] = (
+            f"korat_deployment: primary\n      - targets: ['{targets[1]}']\n"
+            "        labels:\n          korat_deployment: secondary"
+        )
+    prometheus = render(tmp, profile, settings)
+    subprocess.run([binaries / "promtool", "check", "config", prometheus], check=True, env=child_env())
+    start("prometheus", [binaries / "prometheus", f"--config.file={prometheus}",
+                         f"--web.listen-address=127.0.0.1:{web}", f"--storage.tsdb.path={tmp / 'data'}"])
+    client = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def query(expr, at=None):
+        params = {"query": expr}
+        if at is not None:
+            params["time"] = at
+        url = f"http://127.0.0.1:{web}/api/v1/query?" + urllib.parse.urlencode(params)
+        with client.open(url, timeout=5) as response:
+            result = json.load(response)
+        assert result["status"] == "success" and result["data"]["resultType"] == "vector", expr
+        assert not result.get("warnings"), f"Prometheus warning for {expr}"
+        return result["data"]["result"]
+
+    return query
+
+
 def run(tmp, binaries, *, latency=False):
     # A second collector shares the scrape job only in the isolation test.
     deployments = ("primary", "secondary") if latency else ("primary",)
@@ -120,27 +148,6 @@ def run(tmp, binaries, *, latency=False):
             "127.0.0.1:4317": f"127.0.0.1:{grpc}", "127.0.0.1:9464": f"127.0.0.1:{scrape}",
         }))
         targets.append(f"127.0.0.1:{scrape}")
-    settings = {"127.0.0.1:9464": targets[0], "scrape_interval: 15s": "scrape_interval: 1s",
-                "scrape_timeout: 10s": "scrape_timeout: 800ms"}
-    if latency:
-        settings["korat_deployment: primary"] = (
-            f"korat_deployment: primary\n      - targets: ['{targets[1]}']\n"
-            "        labels:\n          korat_deployment: secondary"
-        )
-    prometheus = render(tmp, "prometheus-latency.yml" if latency else "prometheus.yml", settings)
-    subprocess.run([binaries / "promtool", "check", "config", prometheus], check=True, env=child_env())
-    client = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-
-    def query(expr, at=None):
-        params = {"query": expr}
-        if at is not None:
-            params["time"] = at
-        url = f"http://127.0.0.1:{web}/api/v1/query?" + urllib.parse.urlencode(params)
-        with client.open(url, timeout=5) as response:
-            result = json.load(response)
-        assert result["status"] == "success" and result["data"]["resultType"] == "vector", expr
-        assert not result.get("warnings"), f"Prometheus warning for {expr}"
-        return result["data"]["result"]
 
     with contextlib.ExitStack() as stack:
         children = {}
@@ -150,8 +157,8 @@ def run(tmp, binaries, *, latency=False):
 
         for deployment, (_, config) in collectors.items():
             start("collector-" + deployment, [binaries / "otelcol", "--config", config])
-        start("prometheus", [binaries / "prometheus", f"--config.file={prometheus}",
-                             f"--web.listen-address=127.0.0.1:{web}", f"--storage.tsdb.path={tmp / 'data'}"])
+        profile = "prometheus-latency.yml" if latency else "prometheus.yml"
+        query = start_monitor(start, tmp, binaries, profile, web, targets)
         up = 'up{job="korat-hub"}'
         wait_until("first successful scrape", children,
                    lambda: [row["value"][1] for row in query(up)] == ["1"] * len(deployments))
@@ -304,6 +311,107 @@ def run_logs(tmp, binaries):
         print("OTLP filter: four unrelated events dropped and extra resource, scope and log fields removed.")
 
 
+def check_delivery_profile(binaries):
+    # Check the actual operator files before adding temporary ports or changing queue sizing.
+    cmd = [binaries / "otelcol", "print-config", "--format=json", "--config", CONFIG / "collector.yaml",
+           "--config", CONFIG / "collector-tool-logs.yaml"]
+    before = json.loads(subprocess.check_output(cmd, env=child_env()))
+    after = json.loads(subprocess.check_output(
+        [*cmd, "--config", CONFIG / "collector-tool-log-health.yaml"], env=child_env()))
+    assert before["service"]["telemetry"].pop("metrics")["level"] == "None"
+    metrics = after["service"]["telemetry"].pop("metrics")
+    assert before == after, "Delivery monitoring must leave the log pipeline and queue settings intact"
+    reader, = metrics["readers"]
+    exporter = reader["pull"]["exporter"]["prometheus"]
+    assert metrics["level"] == "Normal" and (exporter["host"], exporter["port"]) == ("127.0.0.1", 8888)
+    subprocess.run([binaries / "promtool", "check", "config", CONFIG / "prometheus-tool-log-health.yml"],
+                   check=True, env=child_env())
+
+
+def run_log_delivery(tmp, binaries):
+    from log_delivery import check_records, pressure_config, send, snapshot
+    from tool_logs import receiver
+
+    check_delivery_profile(binaries)
+    with contextlib.ExitStack() as receivers:
+        sinks = {role: receivers.enter_context(receiver()) for role in ("a", "b")}
+        web, *ports = local_ports(9)
+        children, reporters, inputs, targets = {}, {}, {}, []
+        with contextlib.ExitStack() as stack:
+            def start(name, command, **env):
+                children[name] = stack.enter_context(process(tmp, name, command, **env))
+
+            for role, sink in sinks.items():
+                folder = tmp / ("collector-" + role)
+                folder.mkdir()
+                grpc, scrape, http, health = (ports.pop() for _ in range(4))
+                reporters[role], inputs[role] = grpc, http
+                targets.append(f"127.0.0.1:{health}")
+                base = render(folder, "collector.yaml", {
+                    "127.0.0.1:4317": f"127.0.0.1:{grpc}", "127.0.0.1:9464": f"127.0.0.1:{scrape}",
+                })
+                logs = render(folder, "collector-tool-logs.yaml", {"127.0.0.1:4318": sink.address})
+                metrics = render(folder, "collector-tool-log-health.yaml", {"port: 8888": f"port: {health}"})
+                start("collector-" + role, [binaries / "otelcol", "--config", base, "--config", logs,
+                                            "--config", metrics, "--config", pressure_config(folder, http)])
+
+            query = start_monitor(start, tmp, binaries, "prometheus-tool-log-health.yml", web, targets, port=8888)
+
+            def expect(reason, primary, secondary):
+                last = None
+
+                def matches():
+                    nonlocal last
+                    last = snapshot(query, targets)
+                    return last == (primary, secondary)
+
+                try:
+                    wait_until(reason, children, matches)
+                except TimeoutError as exc:
+                    raise TimeoutError(f"{reason}: expected {(primary, secondary)}, observed {last}") from exc
+
+            idle = {"up": 1, "capacity": 4, "size": 0}
+            expect("two delivery scrapes", idle, idle)
+            sinks["a"].failure = 503
+            stack.callback(setattr, sinks["a"], "failure", None)
+            send(inputs["a"], "a", 1)
+            wait_until("retry on temporary refusal", children, lambda: len(sinks["a"].rejected[503]) >= 2)
+            flags = {"Korat__Cloud__SpaceMcp__ExportToolOutcomes": "true",
+                     "Korat__Cloud__SpaceMcp__ExportToolLogs": "true"}
+            for role, grpc in reporters.items():
+                start_reporter(start, tmp, role, role, LOG_TEST, grpc, flags)
+            for role in reporters:
+                finish_reporter(tmp, role, children[role], LOG_TEST)
+            full = {**idle, "size": 4, "grpc": 3, "http": 1}
+            expect("full primary queue", full, {**idle, "grpc": 3, "sent": 3})
+            send(inputs["a"], "a", 2, refused=True)
+            send(inputs["b"], "b", 1)
+            healthy = {**idle, "grpc": 3, "http": 1, "sent": 4}
+            failures = {"refused": 1, "enqueue_failed": 1}
+            expect("visible overflow and separate delivery", {**full, **failures}, healthy)
+            ratios = query('100 * otelcol_exporter_queue_size{job="korat-log-delivery"} '
+                           '/ otelcol_exporter_queue_capacity{job="korat-log-delivery"}')
+            assert sorted((r["metric"]["korat_deployment"], float(r["value"][1])) for r in ratios) == [
+                ("primary", 100), ("secondary", 0)]
+            assert not sinks["a"].batches["/v1/logs"]
+            check_records("b", sinks["b"])
+            print("Log delivery: primary 4/4 queued, extra input refused (503), secondary 4/4 received.", flush=True)
+
+            sinks["a"].failure = None
+            expect("recovery without replay", {**healthy, **failures}, healthy)
+            check_records("a", sinks["a"])
+            # A permanent downstream refusal is different from a full input queue.
+            sinks["a"].failure = 400
+            send(inputs["a"], "a", 3)
+            expect("terminal export failure", {**healthy, **failures, "http": 2, "send_failed": 1}, healthy)
+
+        for role, sink in sinks.items():
+            assert children["collector-" + role].returncode == 0
+            check_records(role, sink, final=True)
+        print("Log delivery: both queues drained, 4 unique records each, no duplicates or cross-delivery. "
+              "One additional primary record accepted then lost to a permanent 400.", flush=True)
+
+
 def main():
     if not __debug__:
         raise SystemExit("Run without -O. Assertions are required.")
@@ -319,6 +427,8 @@ def main():
         check_telemetry_tests(Path(tmp))
     with tempfile.TemporaryDirectory(prefix="tool-logs-") as tmp:
         run_logs(Path(tmp), args.bin_dir.resolve())
+    with tempfile.TemporaryDirectory(prefix="log-delivery-") as tmp:
+        run_log_delivery(Path(tmp), args.bin_dir.resolve())
     with tempfile.TemporaryDirectory(prefix="delivery-") as tmp:
         run(Path(tmp), args.bin_dir.resolve())
     with tempfile.TemporaryDirectory(prefix="latency-") as tmp:

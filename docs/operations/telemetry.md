@@ -81,6 +81,38 @@ Log shipping uses a bounded in-memory batch queue. If you override the [batch se
 
 Process termination, congestion or an unavailable destination can cause loss. Retries can produce duplicates. Use the external system to monitor delivery and alert on gaps. These are operational observations. They provide neither a durable audit history nor confirmation of delivery to the caller. See [coverage](#coverage) and [buffered employee responses](#buffered-employee-responses).
 
+### Monitor delivery to the log store
+
+For a dedicated installation, enable [Collector internal metrics](https://opentelemetry.io/docs/collector/internal-telemetry/) separately from the application's metrics on port 9464. The base profile leaves them off. With Collector 0.167.0, add the [third file](../../operations/telemetry/collector-tool-log-health.yaml) to the log setup above. Allow the existing queue to drain before restarting the Collector.
+
+```sh
+otelcol --config operations/telemetry/collector.yaml \
+        --config operations/telemetry/collector-tool-logs.yaml \
+        --config operations/telemetry/collector-tool-log-health.yaml
+```
+
+Merge the job under `scrape_configs` from [the Prometheus example](../../operations/telemetry/prometheus-tool-log-health.yml) into the operator's configuration. Set `korat_deployment` to a stable installation label and validate the combined file with `promtool check config` before reloading Prometheus. The scraper must share the Collector's network namespace to reach `127.0.0.1:8888/metrics`. Keep that endpoint local. It includes internal details beyond the series and labels retained by this job. Keep each customer's monitoring and log destination separate. Labels alone cannot isolate tenants in a shared service.
+
+1. Check `up{job="korat-log-delivery"}` for every expected instance. A missing target, a zero or missing queue gauges leave a gap in monitoring. Check the scraper before interpreting the counters.
+2. Graph the percentage of the export queue in use per installation and instance. The shipped exporter uses the [default queue and retry settings](https://github.com/open-telemetry/opentelemetry-collector/blob/v0.167.0/exporter/exporterhelper/README.md). Capacity is 1,000 export requests. One request can include many records. A sustained rise during traffic can indicate a slow or unavailable destination. Check the destination and Collector logs while retries are in progress.
+
+   ```promql
+   100 * otelcol_exporter_queue_size{job="korat-log-delivery"}
+     / otelcol_exporter_queue_capacity{job="korat-log-delivery"}
+   ```
+
+3. Use the following counters in the same job, split by deployment and instance. Compare changes within a time window, accounting for process restarts. Some series first appear on activity. A new nonzero failure counter can matter even before a rate is available.
+
+| Record counter | Meaning |
+| --- | --- |
+| `otelcol_receiver_accepted_log_records` | Received at the OTLP input, before filtering. Includes unrelated input. |
+| `otelcol_receiver_refused_log_records` | Refused at the input. The sender may retry. |
+| `otelcol_exporter_enqueue_failed_log_records` | Could not enter the tool log queue. The same record can count as refused. |
+| `otelcol_exporter_sent_log_records` | Export reported success. Check searchability in the receiving system separately. |
+| `otelcol_exporter_send_failed_log_records` | Export failed permanently or exhausted retries. A temporary retry can fill the queue without incrementing this counter. |
+
+Avoid summing failures or subtracting sends from accepts to count lost calls. The [OTLP response](https://opentelemetry.io/docs/specs/otlp/) and retry behavior matter. The sample uses memory, with a five-minute retry budget per export. Restarts, overflow and permanent refusals can lose records. A successful retry may duplicate one. Check the receiving system against known events. These metrics cannot detect losses before the Collector or prove a durable, complete audit history. To stop monitoring, remove the scrape job and reload Prometheus, then drain and restart the Collector with the original two files. The application and tool log settings stay unchanged.
+
 ### Look up an employee and application
 
 If your destination exports OTLP/HTTP JSON batches, try this `jq` example on a bounded export from one installation. Each row in `events.jsonl` holds one unmodified OTLP request. These IDs are synthetic. The example matches the employee's denied request, excluding the owner using the same client and the same employee using a second client. The sample Collector sends HTTP requests and does not create this file.
@@ -210,6 +242,17 @@ denial, two registrations, overlapping IDs and both single-switch controls.
 The extra unfiltered pipeline exists only in this synthetic test. A separate
 Collector run checks that other services, scopes, events and extra fields
 stay out of the destination.
+
+A second pair of independent Collectors runs the [delivery check](#monitor-delivery-to-the-log-store).
+Only this test adds a loopback HTTP input, shorter retries and a four-record
+queue with one consumer. Each side receives three synthetic .NET outcomes
+over gRPC and one generated HTTP record. One destination returns 503 until
+Prometheus observes a full queue and a further input is refused. The other
+side keeps delivering. After recovery the check compares every test ID,
+then verifies a separate permanent 400 rejection at the destination.
+The two test targets share a temporary Prometheus to exercise the labels.
+This bounded test measures delivery behavior under those settings, without
+estimating production capacity or testing tenant separation in one process.
 
 It then runs the delivery reporter in three processes, on temporary loopback ports, with
 one-second scrapes. Two processes set the environment flag shown above.
