@@ -20,7 +20,7 @@ internal sealed record EmployeeGrantDto(Guid ActivationId, string GrantId, Guid 
 }
 
 internal sealed record EmployeeGrantPage(DateTimeOffset CheckedAt, DateTimeOffset RecheckAt,
-    List<EmployeeGrantDto> Grants, Guid? After);
+    List<EmployeeGrantDto> Grants, Guid? After, EmployeeActionListDto? ActionList);
 
 internal sealed partial class OrganizationPublications
 {
@@ -29,21 +29,31 @@ internal sealed partial class OrganizationPublications
     private const int EmployeeGrantPageSize = 4;
 
     internal async Task<EmployeeGrantPage> ReviewEmployeeGrantsAsync(SharingActor caller, Guid? after,
-        Guid? activationId, string? grantId, CancellationToken ct)
+        Guid? activationId, string? grantId, CancellationToken ct, IClusterClient? cluster = null)
     {
         if (activationId.HasValue != (grantId is not null) || activationId.HasValue && after.HasValue)
             throw new SharingRejected(Invalid);
+        EmployeeListCheck? check = null;
         for (var attempt = 0; ; attempt++)
         {
             try
             {
-                return await ReadEmployeeGrantPageAsync(caller, after, activationId, grantId, ct);
+                var read = await ReadEmployeeGrantPageAsync(caller, after, activationId, grantId, ct,
+                    canCheck: cluster is not null && check is null, check);
+                if (read.Pending is not { } pending) return read.Page;
+
+                // The preflight context and transaction have both been disposed.
+                // Never ask a different session to stand in for this one.
+                check = await CheckEmployeeListAsync(cluster!, pending, read.Page, ct);
+                return (await ReadEmployeeGrantPageAsync(caller, after, activationId, grantId, ct,
+                    canCheck: false, check)).Page;
             }
             catch (Exception ex) when (ex is DbUpdateConcurrencyException || ex.GetBaseException() is PostgresException
                 { SqlState: PostgresErrorCodes.SerializationFailure or PostgresErrorCodes.DeadlockDetected })
             {
-                // A simultaneous audit writer may have advanced the chain.
-                // Discard the entire read, including the candidate list.
+                // Discard every database row after a concurrent sign-out, session
+                // refresh or audit write. A completed remote check can only attest
+                // to its original instant and deadline for the exact same candidate.
                 if (attempt >= 2) throw new SharingRejected(Busy);
                 await Task.Delay(Random.Shared.Next(5, 30) * (attempt + 1), ct);
             }
@@ -58,8 +68,9 @@ internal sealed partial class OrganizationPublications
         }
     }
 
-    private async Task<EmployeeGrantPage> ReadEmployeeGrantPageAsync(SharingActor caller, Guid? after,
-        Guid? activationId, string? grantId, CancellationToken ct)
+    private async Task<(EmployeeGrantPage Page, EmployeeListCandidate? Pending)> ReadEmployeeGrantPageAsync(
+        SharingActor caller, Guid? after, Guid? activationId, string? grantId, CancellationToken ct,
+        bool canCheck, EmployeeListCheck? check)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
@@ -94,6 +105,8 @@ internal sealed partial class OrganizationPublications
             candidates = candidates.Where(c => c.Id.CompareTo(position) > 0);
         var slice = await candidates.OrderBy(c => c.Id).Take(EmployeeGrantPageSize + 1).ToListAsync(ct);
         var grants = new List<EmployeeGrantDto>();
+        EmployeeActionListDto? list = null;
+        EmployeeListCandidate? candidate = null;
         foreach (var row in slice.Take(EmployeeGrantPageSize))
         {
             var key = new MemberBindingKey(row.Id, row.AuthorizationId, row.AccountId,
@@ -112,18 +125,41 @@ internal sealed partial class OrganizationPublications
                 row.ClientId, EfOrganizationSharing.DisplayLabel(verified.ClientName, row.ClientId) ?? row.ClientId,
                 recipient.Review.Service.Organization.Value, listing.OrganizationName, row.SpaceId, listing.SpaceName,
                 row.ServerId, listing.Name, binding.PublicationId, binding.ExecutionBinding, binding.Mode, row.IssuedAt, expires));
+            if (activationId.HasValue)
+                (list, candidate) = await ReadEmployeeListEvidenceAsync(db, verified.Service, row.IssuedAt, started, ct);
         }
 
         // Also detect an aborted snapshot (e.g. a malformed registration).
         // Never deliver a partial page in that case.
         await sharing.ValidatePublicationCallerAsync(db, caller, false, ct);
         if (activationId.HasValue && grants.Count != 1) throw new SharingRejected(Unavailable);
-        var mirrors = await StageEmployeeGrantReviewAsync(db, caller, activationId, grants, ct);
+        var checkedAt = started;
+        if (check is not null)
+        {
+            if (started < check.StartedAt) throw new SharingRejected(Busy);
+            if (check.VerifiedAt is { } verifiedAt && verifiedAt <= started && check.Candidate == candidate)
+            {
+                checkedAt = verifiedAt;
+                until = new[] { until, check.RecheckAt, verifiedAt.AddMinutes(1) }.Min();
+                list = new("verified", check.Candidate.LastCompletedAt);
+            }
+            else list = new("unconfirmed", list?.LastCompletedAt);
+        }
+        var page = new EmployeeGrantPage(checkedAt, until, grants,
+            slice.Count > EmployeeGrantPageSize ? slice[EmployeeGrantPageSize - 1].Id : null, list);
+        if (canCheck && candidate is not null)
+        {
+            CheckTime();
+            await tx.CommitAsync(ct);
+            CheckTime();
+            return (page, candidate);
+        }
+        var mirrors = await StageEmployeeGrantReviewAsync(db, caller, activationId, grants, list, ct);
         CheckTime();
         await tx.CommitAsync(ct);
         foreach (var mirror in mirrors) mirror();
         CheckTime();
-        return new(started, until, grants, slice.Count > EmployeeGrantPageSize ? slice[EmployeeGrantPageSize - 1].Id : null);
+        return (page, null);
 
         void CheckTime()
         {
@@ -135,7 +171,7 @@ internal sealed partial class OrganizationPublications
     }
 
     private async Task<List<Action>> StageEmployeeGrantReviewAsync(KoratDbContext db, SharingActor caller,
-        Guid? activationId, List<EmployeeGrantDto> grants, CancellationToken ct)
+        Guid? activationId, List<EmployeeGrantDto> grants, EmployeeActionListDto? list, CancellationToken ct)
     {
         if (audit is not ITransactionalAuditLog chain) throw new SharingRejected(Busy);
         var mirrors = new List<Action>();
@@ -143,18 +179,32 @@ internal sealed partial class OrganizationPublications
         // identifiers, a browser-supplied cursor or display text in its audit.
         foreach (var scope in grants.GroupBy(g => (g.OrganizationId, g.SpaceId)))
         {
+            var organizationId = scope.Key.OrganizationId;
+            var activationIds = scope.Select(g => g.ActivationId).ToArray();
             mirrors.Add(await chain.StageAsync(db, new AuditEvent(
                 Action: AuditActions.EmployeeGrantReview,
                 TargetType: activationId.HasValue ? "member_activation" : "employee_grant_page",
                 TargetId: (activationId ?? scope.Key.OrganizationId).ToString("N"),
                 SpaceId: scope.Key.SpaceId, ActorType: AuditActorTypes.User,
                 ActorId: caller.Identity.User.ToString(), AuthKind: "sso",
-                DetailsJson: AuditDetails.Json(new
-                {
-                    organizationId = scope.Key.OrganizationId, activationIds = scope.Select(g => g.ActivationId).ToArray()
-                })), ct));
+                DetailsJson: list is null ? AuditDetails.Json(new { organizationId, activationIds })
+                    : AuditDetails.Json(new { organizationId, activationIds, actionListStatus = list.Status })), ct));
         }
-        if (mirrors.Count > 0) await db.SaveChangesAsync(ct);
+        if (mirrors.Count > 0)
+        {
+            // Session revocation need not advance the audit chain. Fence the
+            // already validated caller only AFTER waiting for the audit head.
+            // In REPEATABLE READ a committed change forces a fresh read. Never
+            // queue behind a writer while holding the head.
+            await db.Database.ExecuteSqlAsync($"""
+                SELECT s."Id" FROM "AuthSession" AS s
+                JOIN "User" AS u ON u."Id" = s."UserId"
+                JOIN "ExternalLogin" AS l ON l."UserId" = u."Id"
+                WHERE s."Id" = {caller.SessionId} AND l."Id" = {caller.LoginId}
+                FOR SHARE OF s, u, l NOWAIT
+                """, ct);
+            await db.SaveChangesAsync(ct);
+        }
         return mirrors;
     }
 }

@@ -34,6 +34,7 @@ import {
   Outlet,
 } from '@tanstack/react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import type { EmployeeGrant, EmployeeGrantDetails, EmployeeGrantPage } from '@/types/api';
 
 // ---------------------------------------------------------------------------
 // Mock api module — must be declared before importing the route
@@ -41,7 +42,11 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
 const mockGrantsList = vi.fn();
 const mockGrantsRevoke = vi.fn();
+const mockEmployeeGrantList = vi.fn();
+const mockEmployeeGrantDetail = vi.fn();
+const mockMe = vi.fn();
 const ownerId = 'aa000000-1111-4111-a111-111111111111';
+const owner = { userId: ownerId, displayName: 'Anna', primaryEmail: 'anna@example.test', pendingEmailChange: null };
 
 vi.mock('@/lib/api', () => ({
   api: {
@@ -49,11 +54,13 @@ vi.mock('@/lib/api', () => ({
       list: (...args: unknown[]) => mockGrantsList(...args),
       revoke: (...args: unknown[]) => mockGrantsRevoke(...args),
     },
-    auth: { me: async () => ({
-      userId: ownerId, displayName: 'Anna', primaryEmail: 'anna@example.test', pendingEmailChange: null,
-    }) },
+    auth: { me: () => mockMe() },
     organizationSharing: {
       serviceRequests: { list: async () => ({ accountId: ownerId, sent: [], received: [] }) },
+      employeeGrants: {
+        list: (...args: unknown[]) => mockEmployeeGrantList(...args),
+        details: (...args: unknown[]) => mockEmployeeGrantDetail(...args),
+      },
     },
     cli: { tokens: { list: vi.fn() } },
   },
@@ -120,6 +127,7 @@ const GRANT_NO_NAMES = {
 // ---------------------------------------------------------------------------
 
 import { Route as GrantsFileRoute } from './grants';
+import { ApiError } from '@/lib/api';
 
 function makeQC() {
   return new QueryClient({
@@ -174,6 +182,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mockGrantsList.mockResolvedValue([GRANT_1, GRANT_2]);
   mockGrantsRevoke.mockResolvedValue(undefined);
+  mockMe.mockResolvedValue(owner);
 });
 
 afterEach(() => {
@@ -615,5 +624,321 @@ describe('GrantsPage — error state', () => {
     mockGrantsList.mockRejectedValue(new Error('Network error'));
     renderPage();
     expect(await screen.findByText(/could not load permissions/i)).toBeInTheDocument();
+  });
+});
+
+describe('GrantsPage — employee action list evidence', () => {
+  const verifiedMessage = 'Verified at the time of this check.';
+  const observedMessage = 'Observed previously. No live stream was available at the check.';
+  const unconfirmedMessage = 'Action list could not be confirmed.';
+  const unsupportedMessage = 'Action list verification is unavailable for local profiles.';
+  const timestamp = (offset = 0) => new Date(Date.now() + offset).toISOString();
+  const grantOf = (changes: Partial<EmployeeGrant> = {}): EmployeeGrant => ({
+    activationId: 'aa000000-2222-4222-a222-222222222222',
+    grantId: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+    employeeId: 'employee-1',
+    employeeName: 'Irina',
+    clientId: 'employee-app',
+    clientName: 'Employee App',
+    organizationId: 'organization-1',
+    organizationName: 'Organization',
+    spaceId: 'space-1',
+    spaceName: 'Space',
+    serverId: 'service-1',
+    serviceName: 'Runbooks',
+    publicationId: 'publication-1',
+    executionBinding: 'profile-1',
+    mode: 'anonymousHttp',
+    issuedAt: timestamp(-60_000),
+    expiresAt: timestamp(60_000),
+    ...changes,
+  });
+
+  function detailOf(grant: EmployeeGrant, actionList?: EmployeeGrantDetails['actionList'], ttl = 15_000): EmployeeGrantDetails {
+    return { accountId: ownerId, grant, checkedAt: timestamp(), recheckAt: timestamp(ttl), actionList };
+  }
+
+  function pageOf(...grants: EmployeeGrant[]): EmployeeGrantPage {
+    return { accountId: ownerId, grants, checkedAt: timestamp(), recheckAt: timestamp(15_000), next: null };
+  }
+
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>(resolvePromise => { resolve = resolvePromise; });
+    return { resolve, promise };
+  }
+
+  async function openCard() {
+    fireEvent.click(await screen.findByRole('button', { name: /View permission: Employee App/ }));
+  }
+
+  async function openWith(detail: EmployeeGrantDetails) {
+    mockEmployeeGrantList.mockResolvedValue(pageOf(detail.grant));
+    mockEmployeeGrantDetail.mockResolvedValue(detail);
+    renderPage();
+    await openCard();
+  }
+
+  beforeEach(() => {
+    setLanguage('en');
+    mockMe.mockResolvedValue({ ...owner, employeeGrantReviewEnabled: true });
+    mockEmployeeGrantList.mockReset();
+    mockEmployeeGrantDetail.mockReset();
+  });
+
+  it('shows verification only in the exact card and labels both times separately', async () => {
+    const grant = grantOf();
+    const lastCompletedAt = timestamp(-10_000);
+    const detail = detailOf(grant, { status: 'verified', lastCompletedAt });
+    mockEmployeeGrantList.mockResolvedValue({ ...pageOf(grant), actionList: detail.actionList });
+    mockEmployeeGrantDetail.mockResolvedValue(detail);
+    renderPage();
+    const open = await screen.findByRole('button', { name: /View permission: Employee App/ });
+    expect(screen.queryByText(verifiedMessage)).toBeNull();
+    expect(screen.queryByText('Action list')).toBeNull();
+    open.focus();
+    await userEvent.keyboard('{Enter}');
+    expect(await screen.findByText(verifiedMessage)).toBeInTheDocument();
+    expect(screen.getByText('The permission covers the entire service. This check cannot establish that any action was called.')).toBeInTheDocument();
+    const completedField = screen.getByText('Last complete list').parentElement!;
+    expect(within(completedField).getByText(/UTC/)).toHaveAttribute('datetime', lastCompletedAt);
+    const checked = screen.getByText('Checked');
+    expect(within(checked).getByText(/UTC/)).toHaveAttribute('datetime', detail.checkedAt);
+    expect(mockEmployeeGrantDetail).toHaveBeenCalledExactlyOnceWith(ownerId, grant.activationId, grant.grantId, expect.any(AbortSignal));
+  });
+
+  it.each([
+    ['observed', observedMessage, true],
+    ['unconfirmed', unconfirmedMessage, true],
+    ['unsupported', unsupportedMessage, false],
+  ] as const)('shows a distinct %s status and only the supplied historical time', async (status, message, hasTime) => {
+    const grant = grantOf(status === 'unsupported' ? { mode: 'localProfile' } : {});
+    const lastCompletedAt = hasTime ? timestamp(-1_000) : null;
+    await openWith(detailOf(grant, { status, lastCompletedAt }));
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(screen.queryByText(verifiedMessage)).toBeNull();
+    const completedField = screen.getByText('Last complete list').parentElement!;
+    if (lastCompletedAt) {
+      expect(within(completedField).getByText(/UTC/)).toHaveAttribute('datetime', lastCompletedAt);
+    } else {
+      expect(within(completedField).getByText('Time unknown')).toBeInTheDocument();
+    }
+  });
+
+  it('shows an older complete observation with no captured time', async () => {
+    await openWith(detailOf(grantOf(), { status: 'observed', lastCompletedAt: null }));
+    expect(await screen.findByText(observedMessage)).toBeInTheDocument();
+    expect(screen.getByText('Time unknown')).toBeInTheDocument();
+  });
+
+  it.each([
+    ['old response', undefined],
+    ['missing status', { lastCompletedAt: timestamp(-10_000) }],
+    ['missing time', { status: 'verified' }],
+    ['unknown status', { status: 'secret-server-message', lastCompletedAt: null }],
+    ['null verification time', { status: 'verified', lastCompletedAt: null }],
+    ['future time', { status: 'verified', lastCompletedAt: timestamp(60_000) }],
+    ['non-UTC time', { status: 'observed', lastCompletedAt: timestamp(3_599_000).replace('Z', '+01:00') }],
+    ['unsupported for HTTP', { status: 'unsupported', lastCompletedAt: null }],
+  ])('keeps the card usable with %s', async (_name, actionList) => {
+    await openWith(detailOf(grantOf(), actionList as EmployeeGrantDetails['actionList']));
+    expect(await screen.findByText(unconfirmedMessage)).toBeInTheDocument();
+    expect(screen.getByText('Permission details')).toBeInTheDocument();
+    expect(screen.getByText('Time unknown')).toBeInTheDocument();
+    expect(screen.queryByText(verifiedMessage)).toBeNull();
+    expect(screen.queryByText('secret-server-message')).toBeNull();
+  });
+
+  it('does not show raw action list fields even on a successful check', async () => {
+    const actionList = { status: 'verified', lastCompletedAt: timestamp(-1_000), name: 'secret-action-definition' } as const;
+    await openWith(detailOf(grantOf(), actionList));
+    expect(await screen.findByText(verifiedMessage)).toBeInTheDocument();
+    expect(screen.queryByText('secret-action-definition')).toBeNull();
+  });
+
+  it('does not show an affirmative local-profile status', async () => {
+    await openWith(detailOf(grantOf({ mode: 'localProfile' }), { status: 'verified', lastCompletedAt: timestamp(-1_000) }));
+    expect(await screen.findByText(unconfirmedMessage)).toBeInTheDocument();
+    expect(screen.queryByText(verifiedMessage)).toBeNull();
+  });
+
+  it('discards invalid calendar dates even inside the otherwise valid grant period', async () => {
+    const grant = grantOf({ issuedAt: '2000-01-01T00:00:00Z' });
+    await openWith(detailOf(grant, { status: 'verified', lastCompletedAt: '2000-02-30T12:00:00Z' }));
+    expect(await screen.findByText(unconfirmedMessage)).toBeInTheDocument();
+    expect(screen.getByText('Time unknown')).toBeInTheDocument();
+    expect(screen.queryByText(verifiedMessage)).toBeNull();
+  });
+
+  it('accepts a UTC time with server sub-millisecond precision', async () => {
+    const lastCompletedAt = timestamp(-1_000).replace('Z', '1234+00:00');
+    await openWith(detailOf(grantOf(), { status: 'verified', lastCompletedAt }));
+    expect(await screen.findByText(verifiedMessage)).toBeInTheDocument();
+    expect(within(screen.getByText('Last complete list').parentElement!).getByText(/UTC/)).toHaveAttribute('datetime', lastCompletedAt);
+  });
+
+  it('discards completion one microsecond after the check', async () => {
+    const checkedAt = timestamp(-1_000).replace('Z', '1000+00:00');
+    const lastCompletedAt = checkedAt.replace('1000+00:00', '1010Z');
+    await openWith({ ...detailOf(grantOf(), { status: 'verified', lastCompletedAt }), checkedAt });
+    expect(await screen.findByText(unconfirmedMessage)).toBeInTheDocument();
+    expect(screen.getByText('Time unknown')).toBeInTheDocument();
+    expect(screen.queryByText(verifiedMessage)).toBeNull();
+  });
+
+  it('discards completion one microsecond before issuance', async () => {
+    const issuedAt = timestamp(-1_000).replace('Z', '1010Z');
+    const lastCompletedAt = issuedAt.replace('1010Z', '1000+00:00');
+    await openWith(detailOf(grantOf({ issuedAt }), { status: 'verified', lastCompletedAt }));
+    expect(await screen.findByText(unconfirmedMessage)).toBeInTheDocument();
+    expect(screen.getByText('Time unknown')).toBeInTheDocument();
+    expect(screen.queryByText(verifiedMessage)).toBeNull();
+  });
+
+  it('accepts equal instants with different UTC spellings and fractional precision at both bounds', async () => {
+    const lastCompletedAt = timestamp(-1_000).replace('Z', '1Z');
+    const issuedAt = lastCompletedAt.replace('1Z', '1000+00:00');
+    const checkedAt = lastCompletedAt.replace('Z', '00+00:00');
+    await openWith({ ...detailOf(grantOf({ issuedAt }), { status: 'verified', lastCompletedAt }), checkedAt });
+    expect(await screen.findByText(verifiedMessage)).toBeInTheDocument();
+    expect(within(screen.getByText('Last complete list').parentElement!).getByText(/UTC/)).toHaveAttribute('datetime', lastCompletedAt);
+  });
+
+  it('accepts a whole second with an explicit zero fraction at both bounds', async () => {
+    const lastCompletedAt = timestamp(-1_000).replace(/\.\d{3}Z$/, 'Z');
+    const issuedAt = lastCompletedAt.replace('Z', '.0000000+00:00');
+    const checkedAt = lastCompletedAt.replace('Z', '.0Z');
+    await openWith({ ...detailOf(grantOf({ issuedAt }), { status: 'verified', lastCompletedAt }), checkedAt });
+    expect(await screen.findByText(verifiedMessage)).toBeInTheDocument();
+  });
+
+  it('discards completion when issuance was an invalid calendar date', async () => {
+    const grant = grantOf({ issuedAt: '2000-02-30T12:00:00Z' });
+    await openWith(detailOf(grant, { status: 'verified', lastCompletedAt: timestamp(-1_000) }));
+    expect(await screen.findByText(unconfirmedMessage)).toBeInTheDocument();
+    expect(screen.queryByText(verifiedMessage)).toBeNull();
+  });
+
+  it('discards completion when the check was an invalid calendar date', async () => {
+    const grant = grantOf({ issuedAt: '1999-01-01T00:00:00Z' });
+    const lastCompletedAt = '2000-02-29T12:00:00Z';
+    await openWith({ ...detailOf(grant, { status: 'verified', lastCompletedAt }), checkedAt: '2000-02-30T12:00:00Z' });
+    expect(await screen.findByText(unconfirmedMessage)).toBeInTheDocument();
+    expect(screen.queryByText(verifiedMessage)).toBeNull();
+  });
+
+  it.each([
+    ['eight fraction digits', '2000-01-01T00:00:00.12345678Z'],
+    ['oversized fraction', `2000-01-01T00:00:00.${'1'.repeat(1_000)}Z`],
+    ['rolled-over midnight', '2000-01-01T24:00:00Z'],
+    ['trailing newline', '2000-01-01T00:00:00Z\n'],
+  ])('discards completion outside the server UTC timestamp format (%s)', async (_name, lastCompletedAt) => {
+    await openWith(detailOf(grantOf({ issuedAt: '1999-01-01T00:00:00Z' }), { status: 'verified', lastCompletedAt }));
+    expect(await screen.findByText(unconfirmedMessage)).toBeInTheDocument();
+    expect(screen.queryByText(verifiedMessage)).toBeNull();
+  });
+
+  it('removes the previous account card before a late check can expose its evidence', async () => {
+    const grant = grantOf();
+    const pending = deferred<EmployeeGrantDetails>();
+    mockEmployeeGrantList.mockResolvedValue(pageOf(grant));
+    mockEmployeeGrantDetail.mockReturnValueOnce(pending.promise);
+    renderPage();
+    await openCard();
+    await waitFor(() => expect(mockEmployeeGrantDetail).toHaveBeenCalledTimes(1));
+    mockMe.mockResolvedValue({ ...owner, userId: 'aa000000-3333-4333-a333-333333333333' });
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(screen.queryByText('Employee permissions')).toBeNull());
+    expect((mockEmployeeGrantDetail.mock.calls[0][3] as AbortSignal).aborted).toBe(true);
+    await act(async () => pending.resolve(detailOf(grant, { status: 'verified', lastCompletedAt: timestamp(-1_000) })));
+    expect(screen.queryByText(verifiedMessage)).toBeNull();
+    expect(screen.queryByText('Last complete list')).toBeNull();
+  });
+
+  it('removes old evidence on refresh and accepts a replacement check', async () => {
+    const grant = grantOf();
+    await openWith(detailOf(grant, { status: 'verified', lastCompletedAt: timestamp(-1_000) }));
+    expect(await screen.findByText(verifiedMessage)).toBeInTheDocument();
+    const pending = deferred<EmployeeGrantDetails>();
+    mockEmployeeGrantDetail.mockReturnValueOnce(pending.promise);
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    expect(screen.queryByText(verifiedMessage)).toBeNull();
+    await waitFor(() => expect(mockEmployeeGrantDetail).toHaveBeenCalledTimes(2));
+    await act(async () => pending.resolve(detailOf(grant, { status: 'unconfirmed', lastCompletedAt: null })));
+    expect(await screen.findByText(unconfirmedMessage)).toBeInTheDocument();
+    mockEmployeeGrantDetail.mockRejectedValueOnce(new ApiError(404, 'gone'));
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    expect(await screen.findByText(/This permission is no longer available/)).toBeInTheDocument();
+    expect(screen.queryByText(unconfirmedMessage)).toBeNull();
+    expect(screen.queryByText('Last complete list')).toBeNull();
+  });
+
+  it('discards the late response for a closed card when the permission is reissued', async () => {
+    const oldGrant = grantOf();
+    const newGrant = grantOf({ grantId: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' });
+    const pending = deferred<EmployeeGrantDetails>();
+    mockEmployeeGrantList.mockResolvedValueOnce(pageOf(oldGrant)).mockResolvedValue(pageOf(newGrant));
+    mockEmployeeGrantDetail.mockReturnValueOnce(pending.promise).mockResolvedValue(detailOf(newGrant, { status: 'unconfirmed', lastCompletedAt: null }));
+    renderPage();
+    await openCard();
+    await waitFor(() => expect(mockEmployeeGrantDetail).toHaveBeenCalledTimes(1));
+    const oldSignal = mockEmployeeGrantDetail.mock.calls[0][3] as AbortSignal;
+    fireEvent.click(screen.getByRole('button', { name: 'Back to permissions' }));
+    expect(oldSignal.aborted).toBe(true);
+    await openCard();
+    expect(await screen.findByText(unconfirmedMessage)).toBeInTheDocument();
+    expect(mockEmployeeGrantDetail).toHaveBeenLastCalledWith(ownerId, newGrant.activationId, newGrant.grantId, expect.any(AbortSignal));
+    await act(async () => pending.resolve(detailOf(oldGrant, { status: 'verified', lastCompletedAt: timestamp(-1_000) })));
+    expect(screen.getByText(unconfirmedMessage)).toBeInTheDocument();
+    expect(screen.queryByText(verifiedMessage)).toBeNull();
+  });
+
+  it('rejects a detail response for a different grant', async () => {
+    const oldGrant = grantOf();
+    mockEmployeeGrantList.mockResolvedValue(pageOf(oldGrant));
+    mockEmployeeGrantDetail.mockResolvedValue(detailOf(grantOf({ grantId: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' }), { status: 'verified', lastCompletedAt: timestamp(-1_000) }));
+    renderPage();
+    await openCard();
+    expect(await screen.findByText('Could not check permissions. Try again.')).toBeInTheDocument();
+    expect(screen.queryByText(verifiedMessage)).toBeNull();
+  });
+
+  it('hides verification in the background and rechecks on returning', async () => {
+    const grant = grantOf();
+    await openWith(detailOf(grant, { status: 'verified', lastCompletedAt: timestamp(-1_000) }));
+    expect(await screen.findByText(verifiedMessage)).toBeInTheDocument();
+    const visibility = vi.spyOn(document, 'visibilityState', 'get');
+    try {
+      visibility.mockReturnValue('hidden');
+      act(() => document.dispatchEvent(new Event('visibilitychange')));
+      expect(screen.queryByText(verifiedMessage)).toBeNull();
+      mockEmployeeGrantDetail.mockResolvedValue(detailOf(grant, { status: 'observed', lastCompletedAt: null }));
+      visibility.mockReturnValue('visible');
+      act(() => document.dispatchEvent(new Event('visibilitychange')));
+      expect(await screen.findByText(observedMessage)).toBeInTheDocument();
+      expect(screen.queryByText(verifiedMessage)).toBeNull();
+    } finally {
+      visibility.mockRestore();
+    }
+  });
+
+  it('expires the evidence along with the card check', async () => {
+    await openWith(detailOf(grantOf(), { status: 'verified', lastCompletedAt: timestamp(-1_000) }, 1_000));
+    expect(await screen.findByText(verifiedMessage)).toBeInTheDocument();
+    expect(await screen.findByText(/This check has expired/, undefined, { timeout: 2_000 })).toBeInTheDocument();
+    expect(screen.queryByText(verifiedMessage)).toBeNull();
+    expect(screen.queryByText('Last complete list')).toBeNull();
+  });
+
+  it.each([
+    ['ru', 'Список действий', 'Подтверждён на момент проверки.', 'Последний полный список'],
+    ['es', 'Lista de acciones', 'Verificada en el momento de esta comprobación.', 'Última lista completa'],
+  ] as const)('localizes the exact card in %s', async (locale, heading, status, completionLabel) => {
+    await openWith(detailOf(grantOf(), { status: 'verified', lastCompletedAt: timestamp(-1_000) }));
+    expect(await screen.findByText(verifiedMessage)).toBeInTheDocument();
+    act(() => setLanguage(locale));
+    expect(screen.getByRole('heading', { name: heading })).toBeInTheDocument();
+    expect(screen.getByText(status)).toBeInTheDocument();
+    expect(screen.getByText(completionLabel)).toBeInTheDocument();
   });
 });
