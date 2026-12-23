@@ -47,7 +47,7 @@ function space(pending: AccessRequestSummaryDto[], servers: McpServerDto[] = [so
   };
 }
 
-function open(initialSpace: SpaceDto) {
+function open(initialSpace: SpaceDto | (() => Response)) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const router = createRouter({ routeTree, history: createMemoryHistory({ initialEntries: ['/app/'] }), basepath: '/app' });
   server.use(
@@ -56,7 +56,7 @@ function open(initialSpace: SpaceDto) {
       pendingEmailChange: null,
     })),
     http.get('/api/version', () => HttpResponse.json({})),
-    http.get('/api/space', () => HttpResponse.json(initialSpace)),
+    http.get('/api/space', () => typeof initialSpace === 'function' ? initialSpace() : HttpResponse.json(initialSpace)),
     http.get('/downloads/v1/manifest.json', () => new HttpResponse(null, { status: 404 })),
   );
   const result = render(<ThemeProvider><QueryClientProvider client={client}>
@@ -68,6 +68,24 @@ function open(initialSpace: SpaceDto) {
 afterEach(() => act(() => setLanguage('auto')));
 
 describe('Takt decision overview', () => {
+  it('recovers from a failed initial workspace read without starting repeated requests on mount', async () => {
+    setLanguage('en');
+    let reads = 0;
+    let available = false;
+    const workspace = space([request('r1', 'Synthetic client')]);
+    const { user } = open(() => {
+      reads++;
+      return available ? HttpResponse.json(workspace) : new HttpResponse(null, { status: 403 });
+    });
+    expect(await screen.findByRole('heading', { level: 1, name: 'Could not load space' })).toBeVisible();
+    expect(screen.queryByRole('navigation')).not.toBeInTheDocument();
+    expect(reads).toBe(1);
+    available = true;
+    await user.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByRole('link', { name: 'Synthetic client' })).toBeInTheDocument();
+    expect(reads).toBe(2);
+  });
+
   it.each([
     ['en', 'Allow access?', 'Entire server', 'Approve', 'Deny', 'Open request details', 'A separate provider sign-in is required for Synthetic notes.'],
     ['ru', 'Дать доступ?', 'Весь сервер', 'Разрешить', 'Отклонить', 'Открыть заявку', 'Для Synthetic notes отдельно требуется вход у провайдера.'],
