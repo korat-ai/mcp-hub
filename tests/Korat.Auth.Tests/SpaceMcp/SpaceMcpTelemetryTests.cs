@@ -11,6 +11,7 @@ using Korat.Domain;
 using Korat.Domain.Auth;
 using Korat.Domain.Entities;
 using Korat.Domain.Persistence;
+using Korat.GrainInterfaces;
 using Korat.Mcp;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
@@ -1474,6 +1475,9 @@ public sealed class SpaceMcpTelemetryTests
         public int ObservedCalls { get; private set; }
 
         public Action? OnBinding { get; set; }
+        public Task<MemberToolWorkerStamp?> ReadMemberToolWitnessAsync(MemberToolWitnessKey key,
+            CancellationToken cancellationToken) => throw new NotSupportedException();
+
         public Task<SpaceMcpBinding?> GetBindingAsync()
         {
             OnBinding?.Invoke();

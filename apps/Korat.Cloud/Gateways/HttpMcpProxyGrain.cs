@@ -250,32 +250,27 @@ public sealed partial class HttpMcpProxyGrain(
             new HttpMcpClient(httpClientFactory.CreateClient("mcp-http-cloud"), server?.RemoteUrl ?? string.Empty,
                 async (notification, source, ct) =>
                 {
-                    ct.ThrowIfCancellationRequested();
                     var watch = toolStreams is not null && consumer!.Employee &&
                         notification.Method == "notifications/tools/list_changed";
-                    var stream = consumer!.ToolStream;
+                    var change = watch ? consumer!.Tools.ReceiveChange(source) : default;
                     var delivered = false;
                     try
                     {
-                        delivered = await PushResponseWithGrainOwnedCapAsync(consumerSessionId, consumer,
+                        ct.ThrowIfCancellationRequested();
+                        delivered = await PushResponseWithGrainOwnedCapAsync(consumerSessionId, consumer!,
                             notification.ToUtf8Bytes()) == PushOutcome.Delivered;
                     }
                     finally
                     {
                         if (watch && !delivered)
                         {
-                            // A POST response is independent of the standalone GET.
-                            // The GET reader awaits this callback before it can close.
-                            var origin = source == HttpMethod.Post ? ToolChangeOrigin.PostResponse
-                                : stream is { Recorded: false } ? ToolChangeOrigin.UnrecordedGet
-                                : ToolChangeOrigin.RecordedGet;
                             await toolStreams!.LostChangeAsync(consumerSessionId, consumerConnectionId,
-                                stream?.Id, origin);
+                                change.Stream, change.Origin);
                         }
                     }
                 },
                 ct => CheckRequestAsync(consumer!, ct)),
-            consumerConnectionId, consumerSessionId, ReadPermission);
+            consumerConnectionId, consumerSessionId, ReadPermission, _toolWorkers);
         // Detached — runs independently of this grain's Orleans turn (Crux Finding 13); NOT
         // awaited here. Exactly one such task exists per consumer session for its whole lifetime.
         consumer.Execution = new(consumerSessionId, consumerConnectionId,
@@ -314,7 +309,12 @@ public sealed partial class HttpMcpProxyGrain(
                 {
                     reservation = await RegisterExecutionAsync(store, consumer, target);
                     if (reservation is null || consumer.Stopping) break;
-                    if (reservation.Binding is not null && !await CheckOpeningAsync(consumer)) break;
+                    if (reservation.Binding is { } pin)
+                    {
+                        if (!await CheckOpeningAsync(consumer)) break;
+                        if (toolStreams is not null)
+                            consumer.Tools.Bind(pin, consumer.Execution, target?.ServerId.Value);
+                    }
                 }
                 byte[]? responseBytes;
                 try
@@ -406,19 +406,28 @@ public sealed partial class HttpMcpProxyGrain(
                     var observedToken = _oauthToken;
                     async Task ConnectedAsync(CancellationToken token)
                     {
-                        var stream = new ToolStreamMarker(Guid.NewGuid());
-                        consumer.ToolStream = stream;
-                        stream.Recorded = await toolStreams!.OpenAsync(consumer.SessionId, consumer.ConnectionId, stream.Id, token);
+                        var stream = consumer.Tools.BeginStream();
+                        if (await toolStreams!.OpenAsync(consumer.SessionId, consumer.ConnectionId, stream, token))
+                            consumer.Tools.RecordStream(stream);
                     }
                     try
                     {
                         // No replay cursor: these are fresh streams for the same upstream
                         // session, not a claim of lossless event resumption.
-                        if (!await consumer.Client.ListenForNotificationsAsync(injectAuth,
-                            PayloadLimitPolicy.DefaultPerMessageBytes, PayloadLimitPolicy.DefaultSessionHardLimitBytes,
-                            ct, consumer.Employee && consumer.Client.SupportsToolChanges && toolStreams is not null
-                                ? ConnectedAsync : null))
-                            return; // 405: POST-only is a normal negotiated transport option.
+                        try
+                        {
+                            if (!await consumer.Client.ListenForNotificationsAsync(injectAuth,
+                                PayloadLimitPolicy.DefaultPerMessageBytes, PayloadLimitPolicy.DefaultSessionHardLimitBytes,
+                                ct, consumer.Employee && consumer.Client.SupportsToolChanges && toolStreams is not null
+                                    ? ConnectedAsync : null))
+                                return; // 405: POST-only is a normal negotiated transport option.
+                        }
+                        finally
+                        {
+                            // Withdraw proof before any storage wait, refresh or retry.
+                            if (consumer.Tools.CloseStream() is { } stream)
+                                await toolStreams!.CloseAsync(consumer.SessionId, consumer.ConnectionId, stream);
+                        }
                     }
                     catch (HttpMcpUnauthorizedException) when (_server is not null
                         && McpServerAuthModes.IsOAuth(_server.AuthMode) && !refreshed)
@@ -430,14 +439,6 @@ public sealed partial class HttpMcpProxyGrain(
                     catch (Exception ex) when (ex is not HttpMcpDispatchDeniedException)
                     {
                         // Bounded retry only, without logging possibly secret-bearing exceptions.
-                    }
-                    finally
-                    {
-                        if (consumer.ToolStream is { } stream)
-                        {
-                            await toolStreams!.CloseAsync(consumer.SessionId, consumer.ConnectionId, stream.Id);
-                            consumer.ToolStream = null;
-                        }
                     }
                 }
             }
@@ -1051,20 +1052,15 @@ public sealed partial class HttpMcpProxyGrain(
     /// via a Channel + exactly one worker task (replaces the SemaphoreSlim gate). Finding 16, M3:
     /// BytesPushed is the grain-owned, placement-independent cumulative response-byte counter.
     /// </summary>
-    private sealed record ToolStreamMarker(Guid Id)
-    {
-        public bool Recorded { get; set; }
-    }
-
     private sealed class ConsumerUpstream(HttpMcpClient client, ConnectionId connectionId, SessionId sessionId,
-        Func<bool, CancellationToken, Task<HttpDispatchPermission?>> readPermission)
+        Func<bool, CancellationToken, Task<HttpDispatchPermission?>> readPermission, MemberToolWorkers toolWorkers)
     {
         public HttpMcpClient Client { get; } = client;
         public ConnectionId ConnectionId { get; } = connectionId;
         public SessionId SessionId { get; } = sessionId;
         public Func<bool, CancellationToken, Task<HttpDispatchPermission?>> ReadPermission { get; } = readPermission;
         public volatile NotificationWindow? Window;
-        public volatile ToolStreamMarker? ToolStream;
+        public MemberToolWorkers.Worker Tools { get; } = new(toolWorkers);
         private int _kind;
         public bool Employee => Volatile.Read(ref _kind) == 2;
         public bool PinKind(bool employee)
@@ -1161,6 +1157,7 @@ public sealed partial class HttpMcpProxyGrain(
         {
             if (_disposed) return;
             _stopping = true;
+            Tools.Stop();
             Inbox.Writer.TryComplete();
             _cancelStream ??= NotificationLifetime.CancelAsync();
             // Eviction may be caused by THIS request's OAuth refresh failure. Preserve

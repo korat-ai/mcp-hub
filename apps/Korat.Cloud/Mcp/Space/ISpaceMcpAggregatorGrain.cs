@@ -1,5 +1,6 @@
 using Korat.Domain;
 using Korat.Domain.Auth;
+using Korat.GrainInterfaces;
 
 namespace Korat.Cloud.Mcp.Space;
 
@@ -150,6 +151,11 @@ public interface ISpaceMcpAggregatorGrain : IGrainWithStringKey
     /// </summary>
     Task<SpaceMcpBinding?> GetBindingAsync();
 
+    /// <summary>Read only the witness retained for the exact published employee listing.</summary>
+    [global::Orleans.Concurrency.AlwaysInterleave]
+    Task<MemberToolWorkerStamp?> ReadMemberToolWitnessAsync(MemberToolWitnessKey key,
+        CancellationToken cancellationToken);
+
     /// <summary>
     /// Delivers one publisher→consumer event belonging to a backend relay session this grain
     /// opened (Task 4, via <c>ISessionAdmission.AdmitAsync</c> with
@@ -193,6 +199,22 @@ public interface ISpaceMcpAggregatorGrain : IGrainWithStringKey
     /// which backend faulted; <paramref name="payload"/> is empty in that case.
     /// </param>
     Task OnDeliveryAsync(string backendSessionId, byte[] payload, uint enc, string? closeReason);
+}
+
+[GenerateSerializer]
+public sealed record MemberToolWitnessKey(
+    [property: Id(0)] MemberServicePin Pin,
+    [property: Id(1)] string ConsumerId,
+    [property: Id(2)] string Handle,
+    [property: Id(3)] Guid ReceiverId,
+    [property: Id(4)] string SessionId,
+    [property: Id(5)] string ConnectionId,
+    [property: Id(6)] Guid ObserverId,
+    [property: Id(7)] Guid Revision,
+    [property: Id(8)] Guid SnapshotId,
+    [property: Id(9)] Guid StreamId)
+{
+    public override string ToString() => nameof(MemberToolWitnessKey);
 }
 
 public sealed record SpaceMcpNotifications(long Cursor, string[] Messages);

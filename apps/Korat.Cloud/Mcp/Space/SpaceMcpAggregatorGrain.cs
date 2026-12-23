@@ -563,7 +563,10 @@ public sealed partial class SpaceMcpAggregatorGrain(
             {
                 Approval = server.Approval,
                 ToolWatch = ctx.Member is { } observed && memberPolicy is MemberServicePolicy { ToolObserver: { } observer }
-                    ? new MemberToolWatch(observer, new(observed, _consumerIdentity, sessionId, Guid.NewGuid()))
+                    ? new MemberToolWatch(observer, new(observed, _consumerIdentity, sessionId, Guid.NewGuid()),
+                        token => grainFactory.GetGrain<IHttpMcpProxyGrain>(observed.ServerId)
+                            .ReadMemberToolStampAsync(sessionId, principal.AgentConnectionId.Value,
+                                observed.ActivationId, observed.GrantId, token))
                     : null,
                 AuthorizePersonal = Member is null ? token => AuthorizePersonalFrameAsync(backend!, token) : null,
             };

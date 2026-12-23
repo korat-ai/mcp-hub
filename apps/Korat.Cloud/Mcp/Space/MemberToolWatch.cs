@@ -1,9 +1,12 @@
+using Korat.GrainInterfaces;
+
 namespace Korat.Cloud.Mcp.Space;
 
 // One backend incarnation. Order the short database operations, never the
 // network requests. Inbound notifications must not wait for discovery or
 // for a database round trip. Coalesce a burst and record the observation gap.
-internal sealed class MemberToolWatch(MemberToolObserver observer, MemberToolScope scope)
+internal sealed class MemberToolWatch(MemberToolObserver observer, MemberToolScope scope,
+    Func<CancellationToken, Task<MemberToolWorkerStamp?>>? readStamp = null)
 {
     private readonly object _gate = new();
     private Task<MemberToolReading> _state = Task.FromResult(MemberToolReading.Unavailable);
@@ -52,6 +55,29 @@ internal sealed class MemberToolWatch(MemberToolObserver observer, MemberToolSco
     internal bool IsPending(MemberToolReading attempt)
     {
         lock (_gate) return Owns(attempt);
+    }
+
+    internal async Task<MemberToolReadStamp?> ReadStampAsync(MemberToolReading attempt, CancellationToken ct)
+    {
+        if (!IsPending(attempt)) return null;
+        var stamp = await MemberToolWitness.ReadStampAsync(readStamp, ct);
+        return stamp is not null && IsPending(attempt) ? new(scope, attempt.Revision, stamp) : null;
+    }
+
+    internal MemberToolWitness? CreateWitness(MemberToolReading completed, MemberToolReadStamp? before,
+        MemberToolReadStamp? after)
+    {
+        lock (_gate)
+            return !_closed && !_changed && !_gap && _state.IsCompletedSuccessfully &&
+                ReferenceEquals(_state.Result, completed)
+                    ? MemberToolWitness.Create(scope, completed, before, after) : null;
+    }
+
+    internal MemberToolWorkerStamp? ReadWitness(MemberToolWitness witness, MemberToolWitnessKey expected)
+    {
+        lock (_gate)
+            return !_closed && !_changed && !_gap && _state.IsCompletedSuccessfully
+                ? witness.Confirm(scope, _state.Result, expected) : null;
     }
 
     internal Task FailAsync(MemberToolReading attempt)

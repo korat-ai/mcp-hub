@@ -386,7 +386,7 @@ internal sealed class SpaceBackendSession
         return tools;
     }
 
-    internal async Task<(IReadOnlyList<ToolInfo> Tools, MemberToolDefinitions? Definitions)> ReadToolListingAsync(
+    internal async Task<MemberToolListing> ReadToolListingAsync(
         bool forMember, CancellationToken ct, TimeSpan? handshakeTimeout = null)
     {
         if (!forMember || ToolWatch is null)
@@ -395,9 +395,11 @@ internal sealed class SpaceBackendSession
         var attempt = await ToolWatch.BeginAsync(ct);
         try
         {
+            var before = Supports("tools") ? await ToolWatch.ReadStampAsync(attempt, ct) : null;
             var listing = await ReadListingCoreAsync(true, ct, handshakeTimeout);
             if (Supports("tools"))
             {
+                var after = before is not null ? await ToolWatch.ReadStampAsync(attempt, ct) : null;
                 var next = await ToolWatch.CompleteAsync(attempt, listing.Definitions!, ct, allowStreamRetry: true);
                 if (next.Status == MemberToolStatus.Pending && ToolWatch.IsPending(next))
                 {
@@ -408,9 +410,12 @@ internal sealed class SpaceBackendSession
                     limit.CancelAfter(TimeSpan.FromSeconds(5));
                     try
                     {
+                        var retryBefore = await ToolWatch.ReadStampAsync(next, limit.Token);
                         var fresh = await ReadListingCoreAsync(true, limit.Token, handshakeTimeout);
+                        var retryAfter = retryBefore is not null ? await ToolWatch.ReadStampAsync(next, limit.Token) : null;
                         var result = await ToolWatch.CompleteAsync(next, fresh.Definitions!, limit.Token);
-                        if (result.Status == MemberToolStatus.Current) return fresh;
+                        if (result.Status == MemberToolStatus.Current)
+                            return fresh with { Witness = ToolWatch.CreateWitness(result, retryBefore, retryAfter) };
                     }
                     catch
                     {
@@ -418,6 +423,8 @@ internal sealed class SpaceBackendSession
                         ct.ThrowIfCancellationRequested();
                     }
                 }
+                else
+                    return listing with { Witness = ToolWatch.CreateWitness(next, before, after) };
             }
             else
                 await ToolWatch.FailAsync(attempt);
@@ -430,7 +437,7 @@ internal sealed class SpaceBackendSession
         }
     }
 
-    private async Task<(IReadOnlyList<ToolInfo> Tools, MemberToolDefinitions? Definitions)> ReadListingCoreAsync(
+    private async Task<MemberToolListing> ReadListingCoreAsync(
         bool forMember, CancellationToken ct, TimeSpan? handshakeTimeout)
     {
         var timeout = handshakeTimeout ?? HandshakeTimeout;
@@ -454,7 +461,7 @@ internal sealed class SpaceBackendSession
         // The grain owns installation of member catalogs and versions, after
         // validating the authority, current backend and refresh ordering.
         if (!forMember) _tools = list;
-        return (list, definitions);
+        return new(list, definitions);
     }
 
     public async Task ListContentAsync(CancellationToken ct)

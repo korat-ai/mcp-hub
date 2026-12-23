@@ -488,6 +488,11 @@ public interface IMcpServerGrain : IGrainWithStringKey
 /// </summary>
 public interface IHttpMcpProxyGrain : IGrainWithStringKey
 {
+    /// <summary>Inspect an existing employee worker without dispatching a frame or opening a session.</summary>
+    [global::Orleans.Concurrency.AlwaysInterleave]
+    Task<MemberToolWorkerStamp?> ReadMemberToolStampAsync(string sessionId, string connectionId,
+        Guid activationId, string grantId, CancellationToken cancellationToken);
+
     /// <summary>
     /// One-way dispatch: hands one MCP JSON-RPC request (raw UTF-8 bytes, as received from the
     /// consumer) to this grain and returns as soon as the frame is ACCEPTED for processing — NOT
@@ -516,6 +521,17 @@ public interface IHttpMcpProxyGrain : IGrainWithStringKey
     /// removed → the proxy grain closes the upstream session(s) and evicts cached state").
     /// </summary>
     Task EvictAsync();
+}
+
+/// <summary>Evidence for the lifetime of a single recorded notification stream. Never a permission.</summary>
+[GenerateSerializer]
+public sealed record MemberToolWorkerStamp(
+    [property: Id(0)] Guid ExecutionId,
+    [property: Id(1)] Guid StreamId,
+    [property: Id(2)] Guid ActivationVersion,
+    [property: Id(3)] Guid ChangeVersion)
+{
+    public override string ToString() => nameof(MemberToolWorkerStamp);
 }
 
 /// <summary>Клиент агента на узле. Ключ grain = ConsumerId.</summary>

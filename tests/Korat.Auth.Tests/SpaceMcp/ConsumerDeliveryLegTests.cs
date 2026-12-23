@@ -78,6 +78,8 @@ public class ConsumerDeliveryLegTests
         public Task<bool> TerminateMemberAsync(MemberServicePin expected) => throw new NotSupportedException();
         public Task TerminateAsync() => throw new NotSupportedException();
         public Task<SpaceMcpBinding?> GetBindingAsync() => throw new NotSupportedException();
+        public Task<MemberToolWorkerStamp?> ReadMemberToolWitnessAsync(MemberToolWitnessKey key,
+            CancellationToken cancellationToken) => throw new NotSupportedException();
     }
 
     /// <summary>Minimal IGrainFactory — dispatches GetGrain&lt;ISpaceMcpAggregatorGrain&gt;(string)

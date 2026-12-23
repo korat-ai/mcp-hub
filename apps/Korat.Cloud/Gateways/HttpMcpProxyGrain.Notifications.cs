@@ -7,7 +7,7 @@ public sealed partial class HttpMcpProxyGrain
 {
     // Measure from the beginning of the read, never from its (possibly late)
     // result. Do not grant extra time on suspend or a backwards clock step.
-    private sealed class NotificationWindow(TimeProvider clock)
+    internal sealed class NotificationWindow(TimeProvider clock)
     {
         private readonly long _timestamp = clock.GetTimestamp();
         private readonly DateTimeOffset _utc = clock.GetUtcNow();
