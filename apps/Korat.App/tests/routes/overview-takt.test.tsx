@@ -1063,7 +1063,7 @@ describe('personal request decisions across views', () => {
     }
   });
 
-  it.each(['profile failure', 'restored tab', 'reconnect', 'legacy reconnect'])('hides personal request summaries on Servers during %s', async mode => {
+  it.each(['profile failure', 'restored tab', 'reconnect', 'legacy reconnect', 'paused poll'])('hides personal request summaries on Servers during %s', async mode => {
     setLanguage('en');
     const format = (data: SpaceDto) => mode === 'legacy reconnect' ? { ...data, viewerId: undefined } : data;
     const a = format(viewerSpace(viewerA, [request('r1', 'First owner client')]));
@@ -1099,8 +1099,13 @@ describe('personal request decisions across views', () => {
         restoreTab();
       } else {
         act(() => onlineManager.setOnline(false));
-        restoreTab('visibilitychange');
-        await waitFor(() => expect(client.getQueryState(queryKeys.auth.me())?.fetchStatus).toBe('paused'));
+        if (mode === 'paused poll') {
+          await act(() => client.refetchQueries({ queryKey: queryKeys.space.all }));
+          expect(client.getQueryState(queryKeys.space.all)?.fetchStatus).toBe('paused');
+        } else {
+          restoreTab('visibilitychange');
+          await waitFor(() => expect(client.getQueryState(queryKeys.auth.me())?.fetchStatus).toBe('paused'));
+        }
         await waitFor(expectNoRequest);
         act(() => onlineManager.setOnline(true));
         // The server list has returned, but neither fresh response has arrived.
@@ -1146,11 +1151,12 @@ describe('personal request decisions across views', () => {
     }
   });
 
-  it.each(['initial', 'cached', 'legacy cached'])('preserves keyboard Retry through a restored %s profile failure', async mode => {
+  it.each(['initial', 'cached', 'legacy cached', 'offline', 'legacy initial offline'])('preserves keyboard Retry through a restored %s profile failure', async mode => {
     setLanguage('en');
     const workspace = viewerSpace(viewerA, [request('r1', 'First owner client')]);
-    const a = mode === 'legacy cached' ? { ...workspace, viewerId: undefined } : workspace;
-    const firstFailure = mode === 'initial' ? 1 : 2;
+    const a = mode.includes('legacy') ? { ...workspace, viewerId: undefined } : workspace;
+    const firstFailure = mode.includes('initial') ? 1 : 2;
+    const offline = mode.includes('offline');
     const held = holdResponse();
     let profileReads = 0;
     const { user, client } = open(a, async () => {
@@ -1159,7 +1165,7 @@ describe('personal request decisions across views', () => {
       return new HttpResponse(null, { status: 403 });
     });
     try {
-      if (mode !== 'initial') {
+      if (firstFailure > 1) {
         await waitFor(() => expect(button('Approve')).toBeEnabled());
         await act(() => client.refetchQueries({ queryKey: queryKeys.auth.me() }));
       }
@@ -1170,7 +1176,16 @@ describe('personal request decisions across views', () => {
       await user.keyboard('{Enter}');
       await waitFor(() => expect(profileReads).toBe(firstFailure + 1));
       await waitFor(() => expect(retry).toHaveAttribute('aria-busy', 'true'));
+      if (offline) act(() => onlineManager.setOnline(false));
       restoreTab();
+      if (offline) {
+        await waitFor(() => expect(retry).toHaveAttribute('aria-busy', 'false'));
+        expect(retry).toHaveAttribute('aria-disabled', 'true');
+        expect(retry).toHaveFocus();
+        expectHiddenWorkspace(1);
+        expect(screen.queryByRole('link', { name: /Runtimes online/ })).toBeNull();
+        act(() => onlineManager.setOnline(true));
+      }
       await waitFor(() => expect(profileReads).toBeGreaterThan(firstFailure + 1));
       await waitFor(() => expect(client.getQueryData<SpaceDto>(queryKeys.space.all)?.id).toEqual(a.id));
       expect(screen.getByRole('button', { name: 'Retry' })).toBe(retry);
@@ -1183,6 +1198,53 @@ describe('personal request decisions across views', () => {
       server.use(http.get('/api/auth/me', () => profile(viewerA)));
       await user.keyboard('{Enter}');
       await waitFor(() => expect(button('Approve')).toBeEnabled());
+    } finally {
+      act(() => onlineManager.setOnline(true));
+      held.release();
+    }
+  });
+
+  it.each([
+    ['overview', 'viewer', 'pageshow'],
+    ['detail', 'viewer', 'visibilitychange'],
+    ['overview', 'legacy', 'visibilitychange'],
+    ['detail', 'legacy', 'pageshow'],
+  ] as const)('retains keyboard retry after a cached Space error on %s (%s, %s)', async (view, mode, event) => {
+    setLanguage('en');
+    const workspace = viewerSpace(viewerA, [request('r1', 'First owner client')]);
+    const a = mode === 'legacy' ? { ...workspace, viewerId: undefined } : workspace;
+    const { user, client } = open(a, () => profile(viewerA));
+    await screen.findByRole('link', { name: 'First owner client' });
+    if (view === 'detail') {
+      server.use(http.get('/api/access-requests/r1', () => HttpResponse.json({
+        id: 'r1', agentClientId: 'client', agentNodeName: 'First owner client', mcpServerId: 'notes',
+        mcpServerName: 'Synthetic notes', publisherNodeId: null, publisherNodeName: null,
+        consumerId: 'client', status: 'Pending', requestedAt: now,
+      })));
+      await user.click(screen.getByRole('link', { name: 'Open request details' }));
+      await screen.findByRole('button', { name: 'Allow access' });
+    }
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    const held = holdResponse();
+    let reads = 0;
+    try {
+      server.use(http.get('/api/space', async () => {
+        if (++reads > 1) await held.pending;
+        return new HttpResponse(null, { status: 403 });
+      }));
+      await act(() => client.refetchQueries({ queryKey: queryKeys.space.all }));
+      const retry = await screen.findByRole('button', { name: 'Retry' });
+      act(() => retry.focus());
+      await user.keyboard('{Enter}');
+      await waitFor(() => expect(reads).toBe(2));
+      restoreTab(event);
+      await waitFor(() => expect(reads).toBeGreaterThan(2));
+      await act(async () => held.release());
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      expect(retry).toHaveFocus();
+      server.use(http.get('/api/space', () => HttpResponse.json(a)));
+      await user.keyboard('{Enter}');
+      await waitFor(() => expect(button(view === 'detail' ? 'Allow access' : 'Approve')).toBeEnabled());
     } finally {
       held.release();
     }

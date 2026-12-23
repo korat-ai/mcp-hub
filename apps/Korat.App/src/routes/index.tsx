@@ -138,7 +138,10 @@ export function Overview() {
   // Skew is stable between fetches — derive once per serverTime change.
   const skewMs = useMemo(() => computeSkew(space.data?.serverTime), [space.data?.serverTime]);
 
-  if (space.isPaused) return <ErrorState message={t.offline} onRetry={() => void space.refetch()} />;
+  // If Retry already belongs to the profile, keep that control mounted while
+  // both reads pause. Do not reveal any cached Space summaries while offline.
+  const retryingProfile = !me.isSuccess && me.isFetched && space.isSuccess && space.data.pendingAccessRequests.length > 0;
+  if (space.isPaused && !retryingProfile) return <ErrorState message={t.offline} onRetry={() => void space.refetch()} />;
 
   if (space.isPending) {
     return (
@@ -263,7 +266,8 @@ export function Overview() {
   // Space polling cannot recover a failed profile read. Keep the retry mounted
   // through a second attempt and keep the rest of the overview available.
   const accountId = me.isSuccess && !me.isPaused ? me.data.userId : undefined;
-  const canRetryAccount = !me.isFetching && !me.isPaused;
+  const profileOffline = me.isPaused || space.isPaused;
+  const canRetryAccount = !me.isFetching && !profileOffline;
   const pendingSection = pending.length > 0 && !accountId ? (
     <section id="pending-requests" className="overview-pending" aria-label={t.pending}>
       <h1>{t.pending}</h1>
@@ -271,7 +275,7 @@ export function Overview() {
         <Skeleton className="h-32" aria-busy="true" />
       ) : (
         <div role="alert" className="space-y-3">
-          <p>{me.isPaused ? t.offline : requests.accountLoadFailed}</p>
+          <p>{profileOffline ? t.offline : requests.accountLoadFailed}</p>
           <Button type="button" variant="outline" aria-busy={me.isFetching} aria-disabled={!canRetryAccount}
             onClick={() => { if (canRetryAccount) void me.refetch({ cancelRefetch: false }); }}>
             {t.retry}
@@ -349,7 +353,7 @@ export function Overview() {
   return (
     <div className="overview-layout">
       {pending.length ? (
-        <>{pendingSection}<aside className="overview-aside">{tasks}{summary}</aside></>
+        <>{pendingSection}{!space.isPaused && <aside className="overview-aside">{tasks}{summary}</aside>}</>
       ) : (
         <>{tasks}<aside className="overview-aside">{pendingSection}{summary}</aside></>
       )}
