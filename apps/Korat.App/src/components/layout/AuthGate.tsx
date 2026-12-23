@@ -73,12 +73,14 @@ export function AuthGate({ children }: { children: ReactNode }) {
       if (!current || (current.data === undefined && current.fetchStatus === 'idle')) return;
       const me = { queryKey: queryKeys.auth.me(), exact: true };
       const identity = client.getQueryState(me.queryKey);
-      const retryingProfile = !identity?.data && !!identity?.errorUpdateCount;
+      const retryingProfile = identity?.status === 'error' || (!identity?.data && !!identity?.errorUpdateCount);
       if (current.data !== undefined && (!decisionPage || retryingProfile)) {
         // Keep same-owner form drafts and the profile Retry button mounted.
         // A fast return to Overview must still wait for both fresh reads.
         void client.cancelQueries(me);
-        const pending = Promise.all([client.refetchQueries(space), client.refetchQueries(me)]);
+        // Observer refetches wait for a paused read to resume. Bulk refetch
+        // resolves as soon as a read is paused, before either reply arrives.
+        const pending = Promise.all([refetch(), readProfile()]);
         setRestoring(pending);
         void pending.then(() => setRestoring(latest => latest === pending ? undefined : latest));
         return;
@@ -107,7 +109,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('pageshow', onRestore);
     };
-  }, [client, decisionPage]);
+  }, [client, decisionPage, readProfile, refetch]);
 
   useEffect(() => {
     if (is401 && !atSignIn) {
@@ -125,7 +127,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
   // dependent queries. An already loaded workspace handles its own outages.
   const offline = isPaused || (mismatch && profile.isPaused);
   if (is401 || (!isFetched && data === undefined) || (mismatch && !profile.isFetched)
-    || (restoring && decisionPage && userId !== undefined)) {
+    || (restoring && decisionPage && profile.isSuccess)) {
     return <main className="signin-main" role="status">{offline ? access.offline : text.loading}</main>;
   }
   // A poll clears the previous error while loading. Keep the same button
@@ -157,7 +159,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
   return (
     <PersonalWorkspacePending.Provider key={viewerId ?? data.id?.value} value={pending}>
       {children}
-      {!restoring && <Toaster key={userId} position="bottom-right" />}
+      {!pending && <Toaster key={userId} position="bottom-right" />}
     </PersonalWorkspacePending.Provider>
   );
 }

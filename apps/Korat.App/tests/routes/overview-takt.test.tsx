@@ -559,7 +559,12 @@ describe('personal request decisions across views', () => {
       expect(profileReads).toBe(2);
       expectHiddenWorkspace(2);
       await act(async () => heldSpace.release());
-      expect(await screen.findByRole('link', { name: 'Second owner client' })).toBeVisible();
+      // A new Space remounts the shell. Inspect the settled link, not a node
+      // captured just before that remount.
+      await waitFor(() => {
+        expect(client.isFetching()).toBe(0);
+        expect(screen.getByRole('link', { name: 'Second owner client' })).toBeVisible();
+      });
       expect(client.getQueryData<MeDto>(queryKeys.auth.me())?.userId).toBe(viewerB);
       expect(screen.queryByRole('link', { name: 'First owner client' })).toBeNull();
       expect(screen.getByTitle('Second workspace')).toBeVisible();
@@ -1058,10 +1063,11 @@ describe('personal request decisions across views', () => {
     }
   });
 
-  it.each(['profile failure', 'restored tab'])('hides personal request summaries on Servers during %s', async mode => {
+  it.each(['profile failure', 'restored tab', 'reconnect', 'legacy reconnect'])('hides personal request summaries on Servers during %s', async mode => {
     setLanguage('en');
-    const a = viewerSpace(viewerA, [request('r1', 'First owner client')]);
-    const b = viewerSpace(viewerB, [request('r2', 'Second owner client')]);
+    const format = (data: SpaceDto) => mode === 'legacy reconnect' ? { ...data, viewerId: undefined } : data;
+    const a = format(viewerSpace(viewerA, [request('r1', 'First owner client')]));
+    const b = format(viewerSpace(viewerB, [request('r2', 'Second owner client')]));
     const heldProfile = holdResponse();
     const heldSpace = holdResponse();
     const { user, client } = open(a, () => profile(viewerA));
@@ -1087,8 +1093,21 @@ describe('personal request decisions across views', () => {
         http.get('/api/auth/me', async () => { await heldProfile.pending; return profile(viewerB); }),
         http.get('/api/space', async () => { await heldSpace.pending; return HttpResponse.json(b); }),
       );
-      if (mode === 'restored tab') restoreTab();
-      else await act(async () => { void client.refetchQueries({ queryKey: queryKeys.auth.me() }); });
+      if (mode === 'profile failure') {
+        await act(async () => { void client.refetchQueries({ queryKey: queryKeys.auth.me() }); });
+      } else if (mode === 'restored tab') {
+        restoreTab();
+      } else {
+        act(() => onlineManager.setOnline(false));
+        restoreTab('visibilitychange');
+        await waitFor(() => expect(client.getQueryState(queryKeys.auth.me())?.fetchStatus).toBe('paused'));
+        await waitFor(expectNoRequest);
+        act(() => onlineManager.setOnline(true));
+        // The server list has returned, but neither fresh response has arrived.
+        await waitFor(() => expect(client.getQueryState(queryKeys.auth.me())?.fetchStatus).toBe('fetching'));
+        await screen.findByRole('table');
+        expectNoRequest();
+      }
       await waitFor(expectNoRequest);
       await act(async () => heldProfile.release());
       await waitFor(() => expect(client.getQueryData<MeDto>(queryKeys.auth.me())?.userId).toBe(viewerB));
@@ -1101,6 +1120,7 @@ describe('personal request decisions across views', () => {
     } finally {
       heldProfile.release();
       heldSpace.release();
+      act(() => onlineManager.setOnline(true));
     }
   });
 
@@ -1126,25 +1146,33 @@ describe('personal request decisions across views', () => {
     }
   });
 
-  it('preserves keyboard Retry through an in-flight profile failure when the tab is restored', async () => {
+  it.each(['initial', 'cached', 'legacy cached'])('preserves keyboard Retry through a restored %s profile failure', async mode => {
     setLanguage('en');
-    const a = viewerSpace(viewerA, [request('r1', 'First owner client')]);
+    const workspace = viewerSpace(viewerA, [request('r1', 'First owner client')]);
+    const a = mode === 'legacy cached' ? { ...workspace, viewerId: undefined } : workspace;
+    const firstFailure = mode === 'initial' ? 1 : 2;
     const held = holdResponse();
     let profileReads = 0;
     const { user, client } = open(a, async () => {
-      if (++profileReads > 1) await held.pending;
+      if (++profileReads < firstFailure) return profile(viewerA);
+      if (profileReads > firstFailure) await held.pending;
       return new HttpResponse(null, { status: 403 });
     });
     try {
+      if (mode !== 'initial') {
+        await waitFor(() => expect(button('Approve')).toBeEnabled());
+        await act(() => client.refetchQueries({ queryKey: queryKeys.auth.me() }));
+      }
       const retry = await screen.findByRole('button', { name: 'Retry' });
-      await user.tab();
+      if (mode === 'initial') await user.tab();
+      else act(() => retry.focus());
       expect(retry).toHaveFocus();
       await user.keyboard('{Enter}');
-      await waitFor(() => expect(profileReads).toBe(2));
+      await waitFor(() => expect(profileReads).toBe(firstFailure + 1));
       await waitFor(() => expect(retry).toHaveAttribute('aria-busy', 'true'));
       restoreTab();
-      await waitFor(() => expect(profileReads).toBeGreaterThan(2));
-      await waitFor(() => expect(client.getQueryData<SpaceDto>(queryKeys.space.all)?.viewerId).toBe(viewerA));
+      await waitFor(() => expect(profileReads).toBeGreaterThan(firstFailure + 1));
+      await waitFor(() => expect(client.getQueryData<SpaceDto>(queryKeys.space.all)?.id).toEqual(a.id));
       expect(screen.getByRole('button', { name: 'Retry' })).toBe(retry);
       expect(retry).toHaveFocus();
       expect(retry).toHaveAttribute('aria-busy', 'true');
@@ -1158,6 +1186,22 @@ describe('personal request decisions across views', () => {
     } finally {
       held.release();
     }
+  });
+
+  it.each(['profile', 'space'])('removes a visible receipt when the %s refresh fails', async failure => {
+    setLanguage('en');
+    const a = viewerSpace(viewerA, [request('r1', 'First owner client')]);
+    const { user, client } = open(a, () => profile(viewerA));
+    server.use(http.post('/api/access-requests/r1/approve', () => HttpResponse.json({ id: 'g', status: 'Active' })));
+    const receipt = /access approved · First owner client → Synthetic notes · /;
+    await user.click(await screen.findByRole('button', { name: 'Approve' }));
+    expect(await screen.findByText(receipt)).toBeVisible();
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    const isProfile = failure === 'profile';
+    server.use(http.get(isProfile ? '/api/auth/me' : '/api/space', () => new HttpResponse(null, { status: 403 })));
+    await act(() => client.refetchQueries({ queryKey: isProfile ? queryKeys.auth.me() : queryKeys.space.all }));
+    await waitFor(() => expect(screen.queryByRole('article')).toBeNull());
+    expect(screen.queryByText(receipt)).toBeNull();
   });
 
   it.each(['account', 'space'])('ignores a late request detail read after changing %s', async change => {
