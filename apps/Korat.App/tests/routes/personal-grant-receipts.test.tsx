@@ -115,6 +115,24 @@ function renderGrants(status: 204 | 409 | 401, legacy = false) {
     changeAccount: (id: string) => { account = id; } };
 }
 
+async function returnWhileSpacePending(fixture: ReturnType<typeof renderGrants>, refresh: ReturnType<typeof deferred>) {
+  await fixture.user.keyboard('{Escape}');
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(screen.getByLabelText(/^Notifications/)).toBeInTheDocument();
+  const readsBefore = fixture.profile.mock.calls.length;
+  server.use(http.get('/api/space', async () => {
+    await refresh.pending;
+    return fixture.spaceRead();
+  }));
+  act(() => document.dispatchEvent(new Event('visibilitychange')));
+  await waitFor(() => expect(fixture.profile.mock.calls.length).toBeGreaterThan(readsBefore));
+  await waitFor(() => expect(fixture.client.getQueryState(queryKeys.auth.me())).toMatchObject({
+    status: 'success', fetchStatus: 'idle', data: { userId: owner },
+  }));
+  expect(fixture.client.getQueryState(queryKeys.space.all)?.fetchStatus).toBe('fetching');
+  await waitFor(() => expect(screen.queryByLabelText(/^Notifications/)).toBeNull());
+}
+
 beforeEach(() => act(() => setLanguage('en')));
 afterEach(() => {
   toast.dismiss();
@@ -126,6 +144,203 @@ afterEach(() => {
 });
 
 describe('Personal permission receipts on Access', () => {
+  it.each([204, 409] as const)('delivers one localized receipt only after the returning owner has a ready Space (%s)', async status => {
+    const fixture = renderGrants(status);
+    const refresh = deferred();
+    try {
+      const finish = await fixture.submit(true);
+      await returnWhileSpacePending(fixture, refresh);
+      await finish();
+      expect.soft(fixture.receipts()).toEqual([]);
+      expect.soft(document.body.textContent).not.toContain(subject);
+      expect(screen.queryByLabelText(/^Notifications/)).toBeNull();
+      if (status === 204) {
+        expect(await screen.findByText('Revoked')).toBeVisible();
+        expect(screen.queryByRole('button', { name: /Revoke access for First synthetic app/ })).toBeNull();
+      } else {
+        expect(screen.getByRole('button', { name: /Revoke access for First synthetic app/ })).toBeEnabled();
+      }
+
+      // The result belongs to the authenticated area, even if Access unmounts.
+      await act(() => fixture.router.navigate({ to: '/sessions' }));
+      act(() => setLanguage('es'));
+      await act(async () => refresh.release());
+      await waitFor(() => expect(fixture.client.isFetching()).toBe(0));
+      const message = accessMessages.es[status === 204 ? 'grantRevoked' : 'grantFailed'];
+      await waitFor(() => expect(document.querySelector('[data-sonner-toast]')).toHaveTextContent(`${message} · ${subject}`));
+      expect(fixture.receipts()).toHaveLength(1);
+      expect(fixture.router.state.location.pathname).toBe('/sessions');
+      expect(fixture.calls).toEqual([first.id]);
+    } finally { refresh.release(); fixture.post.release(); }
+  });
+
+  it.each([204, 409] as const)('drops a deferred receipt if Space returns another owner (%s)', async status => {
+    const fixture = renderGrants(status);
+    const refresh = deferred();
+    try {
+      const finish = await fixture.submit(true);
+      await returnWhileSpacePending(fixture, refresh);
+      await finish();
+      expect(fixture.receipts()).toEqual([]);
+      fixture.changeAccount(other);
+      await act(async () => refresh.release());
+      await waitFor(() => expect(fixture.client.getQueryState(queryKeys.auth.me())).toMatchObject({
+        status: 'success', fetchStatus: 'idle', data: { userId: other },
+      }));
+      expect(await screen.findByText(second.agentName!)).toBeVisible();
+      expect(fixture.receipts()).toEqual([]);
+      expect(document.body.textContent).not.toContain(subject);
+    } finally { refresh.release(); fixture.post.release(); }
+  });
+
+  it('drops a deferred receipt if the same owner returns to a different Space', async () => {
+    const fixture = renderGrants(409);
+    const refresh = deferred();
+    try {
+      const finish = await fixture.submit(true);
+      await returnWhileSpacePending(fixture, refresh);
+      await finish();
+      expect(fixture.receipts()).toEqual([]);
+      fixture.spaceRead.mockReturnValue(HttpResponse.json({
+        id: { value: 'replacement-space' }, viewerId: owner,
+        displayName: 'Replacement Space', nodes: [], mcpServers: [], pendingAccessRequests: [],
+      }));
+      await act(async () => refresh.release());
+      await waitFor(() => expect(fixture.client.getQueryData(queryKeys.space.all)).toMatchObject({
+        id: { value: 'replacement-space' }, viewerId: owner,
+      }));
+      await screen.findByLabelText(/^Notifications/);
+      expect(fixture.receipts()).toEqual([]);
+      expect(document.body.textContent).not.toContain(subject);
+    } finally { refresh.release(); fixture.post.release(); }
+  });
+
+  it.each([204, 409] as const)('drops a deferred receipt after an unsuccessful Space read and retry (%s)', async status => {
+    const fixture = renderGrants(status);
+    const refresh = deferred();
+    try {
+      const finish = await fixture.submit(true);
+      await returnWhileSpacePending(fixture, refresh);
+      await finish();
+      expect(fixture.receipts()).toEqual([]);
+      const read = fixture.spaceRead.getMockImplementation()!;
+      fixture.spaceRead.mockReturnValue(new HttpResponse(null, { status: 403 }));
+      await act(async () => refresh.release());
+      await waitFor(() => expect(fixture.client.getQueryState(queryKeys.space.all)?.status).toBe('error'));
+      expect(fixture.receipts()).toEqual([]);
+      fixture.spaceRead.mockImplementation(read);
+      await act(async () => { await fixture.client.refetchQueries({ queryKey: queryKeys.space.all }); });
+      await screen.findByLabelText(/^Notifications/);
+      expect(fixture.receipts()).toEqual([]);
+      expect(document.body.textContent).not.toContain(subject);
+    } finally { refresh.release(); fixture.post.release(); }
+  });
+
+  it('drops a deferred receipt if a later profile check fails before Space returns', async () => {
+    const fixture = renderGrants(409);
+    const refresh = deferred();
+    try {
+      const finish = await fixture.submit(true);
+      await returnWhileSpacePending(fixture, refresh);
+      await finish();
+      expect(fixture.receipts()).toEqual([]);
+      fixture.profile.mockReturnValueOnce(new HttpResponse(null, { status: 403 }));
+      await act(async () => { await fixture.client.refetchQueries({ queryKey: queryKeys.auth.me() }); });
+      expect(fixture.client.getQueryState(queryKeys.auth.me())?.status).toBe('error');
+      await act(async () => { await fixture.client.refetchQueries({ queryKey: queryKeys.auth.me() }); });
+      await act(async () => refresh.release());
+      await screen.findByLabelText(/^Notifications/);
+      expect(fixture.receipts()).toEqual([]);
+      expect(document.body.textContent).not.toContain(subject);
+    } finally { refresh.release(); fixture.post.release(); }
+  });
+
+  it('drops a deferred receipt if Space returns 401 and the owner signs in again', async () => {
+    const fixture = renderGrants(409);
+    const refresh = deferred();
+    try {
+      const finish = await fixture.submit(true);
+      await returnWhileSpacePending(fixture, refresh);
+      await finish();
+      expect(fixture.receipts()).toEqual([]);
+      fixture.spaceRead.mockReturnValueOnce(new HttpResponse(null, { status: 401 }));
+      await act(async () => refresh.release());
+      await waitFor(() => expect(document.querySelector('.signin-panel')).toBeVisible());
+      expect(fixture.receipts()).toEqual([]);
+      // A fresh sign-in reloads the workspace with the same account.
+      await act(async () => fixture.client.clear());
+      await act(async () => fixture.router.navigate({ to: '/grants' }));
+      expect(await screen.findByText(first.agentName!)).toBeVisible();
+      await screen.findByLabelText(/^Notifications/);
+      expect(fixture.receipts()).toEqual([]);
+      expect(document.body.textContent).not.toContain(subject);
+    } finally { refresh.release(); fixture.post.release(); }
+  });
+
+  it.each([204, 409] as const)('drops a deferred receipt on leaving and returning to the authenticated area (%s)', async status => {
+    const fixture = renderGrants(status);
+    const refresh = deferred();
+    try {
+      const finish = await fixture.submit(true);
+      await returnWhileSpacePending(fixture, refresh);
+      await finish();
+      expect(fixture.receipts()).toEqual([]);
+      await act(async () => { fixture.router.history.back(); });
+      await waitFor(() => expect(document.querySelector('.signin-panel')).toBeVisible());
+      await act(async () => refresh.release());
+      await act(async () => { fixture.router.history.forward(); });
+      await waitFor(() => expect(fixture.router.state.location.pathname).toBe('/grants'));
+      await screen.findByLabelText(/^Notifications/);
+      expect(fixture.receipts()).toEqual([]);
+      expect(document.body.textContent).not.toContain(subject);
+    } finally { refresh.release(); fixture.post.release(); }
+  });
+
+  it.each([204, 409] as const)('delivers after a quick tab-return refresh completes in one batch (%s)', async status => {
+    const fixture = renderGrants(status);
+    try {
+      const finish = await fixture.submit(true);
+      await fixture.user.keyboard('{Escape}');
+      const readsBefore = fixture.profile.mock.calls.length;
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'));
+        const cache = fixture.client.getQueryCache();
+        await Promise.all([
+          cache.find({ queryKey: queryKeys.auth.me() })?.promise,
+          cache.find({ queryKey: queryKeys.space.all })?.promise,
+        ]);
+      });
+      expect(fixture.profile.mock.calls.length).toBeGreaterThan(readsBefore);
+      await screen.findByLabelText(/^Notifications/);
+      await finish();
+      await waitFor(() => expect(document.querySelector('[data-sonner-toast]')).toHaveTextContent(subject));
+      expect(fixture.receipts()).toHaveLength(1);
+    } finally { fixture.post.release(); }
+  });
+
+  it.each([204, 409] as const)('does not delay a same-owner receipt during ordinary background polling (%s)', async status => {
+    const fixture = renderGrants(status);
+    const refresh = deferred();
+    try {
+      const finish = await fixture.submit(true);
+      await fixture.user.keyboard('{Escape}');
+      server.use(http.get('/api/space', async () => {
+        await refresh.pending;
+        return fixture.spaceRead();
+      }));
+      act(() => { void fixture.client.refetchQueries({ queryKey: queryKeys.space.all }); });
+      await waitFor(() => expect(fixture.client.getQueryState(queryKeys.space.all)?.fetchStatus).toBe('fetching'));
+      expect(screen.getByLabelText(/^Notifications/)).toBeInTheDocument();
+      await finish();
+      expect(fixture.client.getQueryState(queryKeys.space.all)?.fetchStatus).toBe('fetching');
+      await waitFor(() => expect(document.querySelector('[data-sonner-toast]')).toHaveTextContent(subject));
+      expect(fixture.receipts()).toHaveLength(1);
+      await act(async () => refresh.release());
+      await waitFor(() => expect(fixture.client.isFetching()).toBe(0));
+      expect(fixture.receipts()).toHaveLength(1);
+    } finally { refresh.release(); fixture.post.release(); }
+  });
+
   it.each([204, 409] as const)('shows the unchanged owner one localized receipt after %s', async status => {
     const fixture = renderGrants(status);
     try {

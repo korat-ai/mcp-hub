@@ -43,7 +43,7 @@ function Harness() {
         onConfirm={() =>
           revoke.mutate({
             grantId: 'g1', agentName: '@anya', serverName: 'slack',
-            isReceiptOwnerCurrent: captureRevokeReceiptOwner(client),
+            deliverReceipt: captureRevokeReceiptOwner(client),
           })
         }
       />
