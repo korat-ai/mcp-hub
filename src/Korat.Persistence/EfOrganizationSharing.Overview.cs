@@ -21,16 +21,13 @@ public sealed partial class EfOrganizationSharing
             .Where(i => i.RecipientId == actor && i.RecipientLoginId == caller.LoginId && i.ClosedAt == null);
         var scopes = await db.Set<SharingBinding>().AsNoTracking().Where(b => b.DetachedAt == null
             && (b.OwnerId == actor || incoming.Any(i => i.BindingId == b.Id))).ToListAsync(ct);
-        var bound = scopes.Select(b => b.OrganizationId).Distinct().ToArray();
-        var directories = await db.Set<OrganizationRecord>().AsNoTracking().Include(o => o.Members).AsSingleQuery()
-            .Where(o => o.DisplayName != null && (bound.Contains(o.Id) || o.Members.Any(m => m.UserId == account)))
-            .ToDictionaryAsync(o => o.Id, ct);
-        var policies = directories.ToDictionary(x => x.Key, x => EfOrganizationDirectory.Restore(x.Value));
         var ids = scopes.Select(b => b.Id).ToArray();
         var invitations = await db.Set<SharingInvitation>().AsNoTracking()
             .Where(i => ids.Contains(i.BindingId) && i.ClosedAt == null &&
                 (i.RecipientId == actor || db.Set<SharingBinding>().Any(b => b.Id == i.BindingId && b.OwnerId == actor)))
             .OrderBy(i => i.ExpiresAt).ThenBy(i => i.Id).ToListAsync(ct);
+        var directories = await OverviewDirectoriesAsync(db, caller, scopes, invitations, ct);
+        var policies = directories.ToDictionary(x => x.Key, x => EfOrganizationDirectory.Restore(x.Value));
         var spaceIds = scopes.Select(b => b.SpaceId).ToArray();
         var spaces = await db.Spaces.AsNoTracking().Where(s => spaceIds.Contains(s.Id)
             && db.SpaceMembers.Any(m => m.SpaceId == s.Id && m.UserId == s.OwnerUserId && m.Role == SpaceMemberRole.Owner)
@@ -126,6 +123,38 @@ public sealed partial class EfOrganizationSharing
         await tx.CommitAsync(ct);
         if (caller.ProofExpiresAt <= clock.GetUtcNow()) throw new SharingRejected(SharingFailure.Unauthenticated);
         return new(actor, organizations, mine, sent, received);
+    }
+
+    // This is a read projection. Never use the partial directory to apply a change.
+    private static Task<Dictionary<Guid, OrganizationRecord>> OverviewDirectoriesAsync(KoratDbContext db,
+        SharingActor caller, List<SharingBinding> scopes, List<SharingInvitation> invitations, CancellationToken ct)
+    {
+        var account = caller.Identity.User;
+        var organizations = scopes.ToDictionary(b => b.Id, b => b.OrganizationId);
+        var bound = organizations.Values.Distinct().ToArray();
+        var ids = organizations.Keys.ToArray();
+        // Eligible also rejects a first local admission if another account already
+        // owns this subject. That record can have a different user ID.
+        var firstAdmissions = invitations.Where(i => i.RecipientId == account.Value &&
+                i.RecipientLoginId == caller.LoginId && i.MemberGeneration == null)
+            .Select(i => organizations[i.BindingId]).Distinct().ToArray();
+        var bindings = db.Set<SharingBinding>().Where(b => ids.Contains(b.Id));
+        var owners = from b in bindings
+                     join login in db.ExternalLogins on b.OwnerLoginId equals login.Id
+                     select new { b.OrganizationId, login.UserId };
+        var recipients = from b in bindings
+                         join i in db.Set<SharingInvitation>() on b.Id equals i.BindingId
+                         join login in db.ExternalLogins on i.RecipientLoginId equals login.Id
+                         where b.OwnerId == account.Value && b.OwnerLoginId == caller.LoginId
+                             && i.ClosedAt == null && i.AcceptedAt != null
+                         select new { b.OrganizationId, login.UserId };
+        return db.Set<OrganizationRecord>().AsNoTracking().AsSingleQuery()
+            .Where(o => o.DisplayName != null && (bound.Contains(o.Id) || o.Members.Any(m => m.UserId == account)))
+            .Include(o => o.Members.Where(m => m.UserId == account ||
+                (firstAdmissions.Contains(m.OrganizationId) && m.Subject == caller.Identity.Subject) ||
+                owners.Any(p => p.OrganizationId == m.OrganizationId && p.UserId == m.UserId) ||
+                recipients.Any(p => p.OrganizationId == m.OrganizationId && p.UserId == m.UserId)))
+            .ToDictionaryAsync(o => o.Id, ct);
     }
 
     private static SharingInvite ToInvite(SharingInvitation invitation, SharingBinding binding,

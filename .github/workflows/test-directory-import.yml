@@ -158,6 +158,8 @@ jobs:
               importer + ".ActiveDirectoryEmptySnapshotNeedsExplicitRemovalOfEveryKnownPerson",
               importer + ".ActiveDirectoryDisableAloneInvalidatesOnlyTheAffectedOrganizationSession",
               importer + ".ActiveDirectorySpaceAssignmentChecksFollowFreshnessAndOriginalMembership",
+              importer + ".OwnerOverviewMaterializesOnlyRelevantOrganizationMembers",
+              importer + ".FirstLocalInvitationRequiresAnUnclaimedSubjectInThatOrganization",
               sharing + ".SentNamesFollowTheAcceptedInvitationAndItsExactRecipientLogin",
               sharing + ".SentProfilesRequireARecordedAdministrationEpoch",
               sharing + ".RelinkedOwnerMayRetireButCannotReviveOldAssignment",

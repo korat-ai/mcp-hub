@@ -158,6 +158,15 @@ no check. A matched profile may have no displayable name.
 This observation uses the same database snapshot and clock as the overview.
 It reports no live connection, notification delivery or client authorization.
 Only a fresh server check can establish the assignment for a subsequent action.
+
+Opening the page reads a subset of directory members. It keeps the caller's
+own memberships, the relevant Space owners and accepted recipients for each
+organization. For a first local invitation it also checks any existing
+membership with the caller's sign-in subject in that organization. This
+prevents offering an invitation that cannot be accepted. The overview can
+omit unrelated records entirely. Directory validation and all writes still
+use their own server checks.
+
 See the [approved AD export profile](../architecture/directory-ldif.md) for the
 synthetic directory path used in the [acceptance test](../../tests/Korat.Persistence.Tests/ScimDirectoryImportTests.SpaceAssignment.cs).
 
