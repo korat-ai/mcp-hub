@@ -1,4 +1,5 @@
 using Korat.Cloud.Security.Audit;
+using Korat.Persistence;
 using Microsoft.EntityFrameworkCore;
 using static System.Net.HttpStatusCode;
 
@@ -8,15 +9,23 @@ public sealed partial class OrganizationPublicationWebTests
 {
     [Fact]
     public Task EmployeeListStatusSignOutBeforeAuditWithholdsVerifiedDetails() =>
-        ReviewWhileSessionChangesAsync(stream: true, signOut: true);
+        ReviewWhileSessionChangesAsync(SessionChange.SignOut);
 
     [Fact]
     public Task EmployeeListStatusSignOutBeforeAuditWithholdsHistoricalDetails() =>
-        ReviewWhileSessionChangesAsync(stream: false, signOut: true);
+        ReviewWhileSessionChangesAsync(SessionChange.SignOut, stream: false);
 
     [Fact]
     public Task EmployeeListStatusConcurrentSessionRefreshDoesNotRepeatRemoteWork() =>
-        ReviewWhileSessionChangesAsync(stream: true, signOut: false);
+        ReviewWhileSessionChangesAsync(SessionChange.Refresh);
+
+    [Fact]
+    public Task EmployeeListStatusRetryCannotExtendTheOriginalDeadline() =>
+        ReviewWhileSessionChangesAsync(SessionChange.RefreshAfterDeadline);
+
+    [Fact]
+    public Task EmployeeListStatusRetryCannotReuseProofAcrossAStreamGap() =>
+        ReviewWhileSessionChangesAsync(SessionChange.RefreshWithGap);
 
     [Fact]
     public Task EmployeeListStatusCannotCommitWithAnUnresolvedSignOut()
@@ -53,7 +62,9 @@ public sealed partial class OrganizationPublicationWebTests
         }, pause: pause);
     }
 
-    private static Task ReviewWhileSessionChangesAsync(bool stream, bool signOut)
+    private enum SessionChange { SignOut, Refresh, RefreshAfterDeadline, RefreshWithGap }
+
+    private static Task ReviewWhileSessionChangesAsync(SessionChange change, bool stream = true)
     {
         var pause = new PauseBeforeReviewAppend();
         return WithEmployeeListStatusAsync(async card =>
@@ -67,21 +78,29 @@ public sealed partial class OrganizationPublicationWebTests
                     .WaitAsync(TimeSpan.FromSeconds(10)));
                 Assert.Equal(stream ? 4 : 0, card.Reads.Calls.Count);
                 var login = card.Db.AuthSessions.Where(s => s.Id == card.ViewerSession);
-                var write = signOut
+                var write = change == SessionChange.SignOut
                     ? login.ExecuteUpdateAsync(x => x.SetProperty(s => s.RevokedAt, card.Clock.Now))
                     : login.ExecuteUpdateAsync(x => x.SetProperty(s => s.LastUsedAt, card.Clock.Now));
                 Assert.Equal(1, await write.WaitAsync(TimeSpan.FromSeconds(5)));
+                if (change == SessionChange.RefreshAfterDeadline)
+                    card.Clock.Now = card.Clock.Now.AddSeconds(61);
+                if (change == SessionChange.RefreshWithGap)
+                {
+                    var key = card.Reads.Key;
+                    card.Db.Add(new MemberToolStreamGap { SessionId = key.SessionId, StreamId = key.StreamId });
+                    await card.Db.SaveChangesAsync();
+                }
             }
             finally { pause.Resume.TrySetResult(); }
 
             using var response = await pending;
             Assert.Equal(stream ? 4 : 0, card.Reads.Calls.Count);
-            if (!signOut)
+            if (change is SessionChange.Refresh or SessionChange.RefreshWithGap)
             {
-                await card.AssertStatusAsync(response, "verified");
+                await card.AssertStatusAsync(response, change == SessionChange.Refresh ? "verified" : "unconfirmed");
                 return;
             }
-            Assert.Equal(Forbidden, response.StatusCode);
+            Assert.Equal(change == SessionChange.SignOut ? Forbidden : ServiceUnavailable, response.StatusCode);
             AssertPrivateEmployeeGrantResponse(response);
             Assert.Empty(await response.Content.ReadAsByteArrayAsync());
             Assert.False(await card.Db.AuditEvents.AnyAsync(e => e.Action == AuditActions.EmployeeGrantReview));

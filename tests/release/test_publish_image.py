@@ -622,6 +622,8 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
             (web, "EmployeeListStatusSignOutBeforeAuditWithholdsHistoricalDetails"),
             (web, "EmployeeListStatusConcurrentSessionRefreshDoesNotRepeatRemoteWork"),
             (web, "EmployeeListStatusCannotCommitWithAnUnresolvedSignOut"),
+            (web, "EmployeeListStatusRetryCannotExtendTheOriginalDeadline"),
+            (web, "EmployeeListStatusRetryCannotReuseProofAcrossAStreamGap"),
             (web, "ToolWitnessContractsPreserveEachIdentityThroughOrleansSerialization"),
             (web, "ToolWitnessColdActivationsOnSeparateSilosCannotRestoreProofOrOpenAConnection"),
             (web, "ToolWitnessRequiresAFreshPairAfterStreamStartupAndBeforeSiblingDelivery"),

@@ -43,6 +43,8 @@ PRODUCT_CASES = {
         "EmployeeListStatusSignOutBeforeAuditWithholdsHistoricalDetails",
         "EmployeeListStatusConcurrentSessionRefreshDoesNotRepeatRemoteWork",
         "EmployeeListStatusCannotCommitWithAnUnresolvedSignOut",
+        "EmployeeListStatusRetryCannotExtendTheOriginalDeadline",
+        "EmployeeListStatusRetryCannotReuseProofAcrossAStreamGap",
         "ToolWitnessContractsPreserveEachIdentityThroughOrleansSerialization",
         "ToolWitnessColdActivationsOnSeparateSilosCannotRestoreProofOrOpenAConnection",
         "ToolWitnessRequiresAFreshPairAfterStreamStartupAndBeforeSiblingDelivery",
