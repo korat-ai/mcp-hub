@@ -627,6 +627,7 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
             (comparison, "FullDefinitionComparisonSeparatesAndCombinesChangeCategories"),
             (comparison, "SourceHintsRemainUnknownForMissingAndMalformedValues"),
             (comparison, "UnreadableOrIncompleteEvidenceCannotBecomeAnEmptySnapshot"),
+            (comparison, "UnsupportedComparisonNeverExposesAnEarlierPage"),
             (comparison, "PagesEnumerateEntireOrdinalUnionAtBothSnapshotLimits"),
             (comparison, "ContinuationIsBoundToOneComparisonAndPagesRemainReproducible"),
             (comparison, "LongNamesWithIdenticalPrefixesRemainDistinctWhileDisplayIsBounded"),

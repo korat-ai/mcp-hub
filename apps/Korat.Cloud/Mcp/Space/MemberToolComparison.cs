@@ -64,20 +64,27 @@ internal sealed class MemberToolComparison
     internal const int MaxPageSize = 200;
     internal const int MaxNameLength = 256;
 
-    private readonly MemberToolSnapshot _current;
-    private readonly MemberToolSnapshot? _baseline;
-    private readonly string[] _names;
+    private readonly MemberToolComparisonRow[] _rows;
+    private readonly bool _hasBaseline;
     private readonly object _identity = new();
 
     internal MemberToolComparison(MemberToolSnapshot current, MemberToolSnapshot? baseline)
     {
         ArgumentNullException.ThrowIfNull(current);
-        _current = current;
-        _baseline = baseline;
-        // Two validated snapshots contribute at most 20,000 names. Order and match
-        // by full ordinal name before suppressing any overlong names in the result.
-        _names = current.Names.Union(baseline?.Names ?? [], StringComparer.Ordinal)
-            .Order(StringComparer.Ordinal).ToArray();
+        _hasBaseline = baseline is not null;
+        // Validate the entire bounded union before serving page one. Some JSON
+        // numbers can be parsed but cannot be compared by JsonElement.DeepEquals.
+        // Retain only the derived rows, never the source snapshots or a partial diff.
+        try
+        {
+            _rows = current.Names.Union(baseline?.Names ?? [], StringComparer.Ordinal)
+                .Order(StringComparer.Ordinal)
+                .Select(name => CompareName(name, current, baseline)).ToArray();
+        }
+        catch (Exception e) when (e is JsonException or ArgumentException or InvalidOperationException or FormatException or OverflowException)
+        {
+            throw MemberToolDefinitions.InvalidListing();
+        }
     }
 
     internal MemberToolComparisonPage GetPage(int pageSize, Continuation? continuation = null)
@@ -86,14 +93,9 @@ internal sealed class MemberToolComparison
             throw new ArgumentOutOfRangeException(nameof(pageSize));
 
         var start = continuation?.OffsetFor(_identity) ?? 0;
-        var count = Math.Min(pageSize, _names.Length - start);
-        var rows = new MemberToolComparisonRow[count];
-        for (var index = 0; index < count; index++)
-            rows[index] = CompareName(_names[start + index]);
-
-        var end = start + count;
-        var next = end < _names.Length ? new Continuation(_identity, end) : null;
-        return new(Array.AsReadOnly(rows), _names.Length, _baseline is not null, next);
+        var end = Math.Min(start + pageSize, _rows.Length);
+        var next = end < _rows.Length ? new Continuation(_identity, end) : null;
+        return new(Array.AsReadOnly(_rows[start..end]), _rows.Length, _hasBaseline, next);
     }
 
     /// <summary>
@@ -113,20 +115,20 @@ internal sealed class MemberToolComparison
         }
     }
 
-    private MemberToolComparisonRow CompareName(string name)
+    private static MemberToolComparisonRow CompareName(string name, MemberToolSnapshot latest, MemberToolSnapshot? previous)
     {
-        var current = _current.DefinitionOf(name);
-        var baseline = _baseline?.DefinitionOf(name);
+        var current = latest.DefinitionOf(name);
+        var baseline = previous?.DefinitionOf(name);
         var changes = MemberToolDefinitionChanges.None;
         MemberToolComparisonStatus status;
-        if (_baseline is null)
+        if (previous is null)
             status = MemberToolComparisonStatus.NoBaseline;
         else if (current is null)
             status = MemberToolComparisonStatus.Removed;
         else if (baseline is null)
             status = MemberToolComparisonStatus.Added;
         else if (JsonElement.DeepEquals(current.Value, baseline.Value))
-            status = _current.GenerationOf(name) == _baseline.GenerationOf(name)
+            status = latest.GenerationOf(name) == previous.GenerationOf(name)
                 ? MemberToolComparisonStatus.EqualDefinition
                 : MemberToolComparisonStatus.EqualDefinitionAfterGenerationChange;
         else

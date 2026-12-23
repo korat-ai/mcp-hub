@@ -208,6 +208,27 @@ public sealed class MemberToolComparisonTests
     }
 
     [Fact]
+    public void UnsupportedComparisonNeverExposesAnEarlierPage()
+    {
+        // Both persisted versions can decode successfully even when a JSON
+        // number is outside the range supported by numeric equality.
+        const string original = """
+            [{"name":"a"},{"name":"z","title":"first","extra":{"n":1e100000000000}}]
+            """;
+        var prior = MemberToolSnapshot.Decode(Snapshot(original).Encode());
+        var independent = MemberToolSnapshot.Decode(Snapshot(original).Encode());
+        var revised = MemberToolSnapshot.Decode(Snapshot(original.Replace("first", "second"), prior).Encode());
+        foreach (var current in new[] { independent, revised })
+        {
+            // Exercise both the full-definition and per-property comparisons.
+            // Construction must fail before even a one-row page can escape.
+            var error = Assert.Throws<InvalidOperationException>(() => new MemberToolComparison(current, prior));
+            Assert.Equal("Backend tool catalog is invalid.", error.Message);
+            Assert.Null(error.InnerException);
+        }
+    }
+
+    [Fact]
     public void PagesEnumerateEntireOrdinalUnionAtBothSnapshotLimits()
     {
         const int limitPerSnapshot = 10_000;

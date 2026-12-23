@@ -53,6 +53,10 @@ Permission still covers the service.
 ## Limits and integration boundary
 
 Two snapshots of up to 10,000 entries yield at most 20,000 distinct names.
+Build the entire comparison before page one. Validly encoded JSON can still
+contain a number that the runtime cannot compare. If any comparison fails,
+discard every row and report unavailable evidence with no definition details.
+Only the derived rows are retained after construction.
 Each page contains 1–200 requested positions, capped by the remaining rows.
 An empty union yields an empty page. A name longer than 256 UTF-16 code units
 is suppressed after matching. Its row remains in the total, including when

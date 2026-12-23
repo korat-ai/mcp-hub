@@ -85,6 +85,7 @@ PRODUCT_CASES = {
         "FullDefinitionComparisonSeparatesAndCombinesChangeCategories",
         "SourceHintsRemainUnknownForMissingAndMalformedValues",
         "UnreadableOrIncompleteEvidenceCannotBecomeAnEmptySnapshot",
+        "UnsupportedComparisonNeverExposesAnEarlierPage",
         "PagesEnumerateEntireOrdinalUnionAtBothSnapshotLimits",
         "ContinuationIsBoundToOneComparisonAndPagesRemainReproducible",
         "LongNamesWithIdenticalPrefixesRemainDistinctWhileDisplayIsBounded",
