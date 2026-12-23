@@ -67,9 +67,18 @@ export function AuthGate({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (location.pathname !== '/' && !location.pathname.startsWith('/approve/')) return;
     function recheck() {
-      if (!client.getQueryData(queryKeys.space.all)) return;
+      const space = { queryKey: queryKeys.space.all, exact: true };
+      const current = client.getQueryState(space.queryKey);
+      if (!current || (current.data === undefined && current.fetchStatus === 'idle')) return;
       void client.resetQueries({ queryKey: queryKeys.auth.me(), exact: true });
-      void client.resetQueries({ queryKey: queryKeys.space.all, exact: true });
+      if (current.data === undefined) {
+        // A first read or retry can predate the tab switch. Cancel it explicitly
+        // before refetching, preserving the focused Retry button after an error.
+        void client.cancelQueries(space);
+        void client.refetchQueries(space);
+      } else {
+        void client.resetQueries(space);
+      }
       resetViewerLists(client);
     }
     function onVisibility() {
