@@ -16,7 +16,8 @@ public sealed partial class OrganizationPublicationWebTests
 {
     private const string EmployeeListDefinition = """[{"name":"synthetic_private_definition"}]""";
 
-    private static Task WithEmployeeListStatusAsync(Func<EmployeeListCard, Task> run, bool stream = true) =>
+    private static Task WithEmployeeListStatusAsync(Func<EmployeeListCard, Task> run, bool stream = true,
+        PauseBeforeReviewAppend? pause = null) =>
         WithRegisteredDeploymentAsync(async (start, clock) =>
         {
             await using var writer = await start(true);
@@ -70,7 +71,7 @@ public sealed partial class OrganizationPublicationWebTests
                 sessionId.Value, session.AgentConnectionId.Value, scope.ObserverId, current.Revision,
                 current.SnapshotId!.Value, streamId);
             var reads = new EmployeeListReads(key, new(execution, streamId, reservation.Binding.ActivationVersion, Guid.NewGuid()));
-            await using var reader = await start(true, reads.Cluster());
+            await using var reader = await start(true, reads.Cluster(), pause);
             var before = await db.AuthSessions.Select(s => s.Id).ToListAsync();
             using var viewer = await SignInAsync(reader, "owner");
             var viewerSession = Assert.Single((await db.AuthSessions.Select(s => s.Id).ToListAsync()).Except(before));

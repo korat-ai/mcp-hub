@@ -42,7 +42,19 @@ function validGrant(grant: EmployeeGrant): boolean {
 
 const unconfirmedActionList: EmployeeGrantActionList = { status: 'unconfirmed', lastCompletedAt: null };
 
-function actionListOf(value: unknown, grant: EmployeeGrant, checkedAt: number): EmployeeGrantActionList {
+// Normalize valid UTC timestamps to sortable strings at .NET's 100 ns precision.
+// Date.parse alone would discard the fractional digits beyond milliseconds.
+function utcTimestamp(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const match = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,7}))?(?:Z|\+00:00)$/.exec(value);
+  if (!match || match[0] !== value || value.startsWith('0000-')) return null;
+  const [, seconds, fraction = ''] = match;
+  const milliseconds = Date.parse(`${seconds}Z`);
+  if (!Number.isFinite(milliseconds) || new Date(milliseconds).toISOString().slice(0, 19) !== seconds) return null;
+  return `${seconds}.${fraction.padEnd(7, '0')}`;
+}
+
+function actionListOf(value: unknown, grant: EmployeeGrant, checkedAt: string): EmployeeGrantActionList {
   if (!value || typeof value !== 'object' || !('status' in value) || !('lastCompletedAt' in value)) {
     return unconfirmedActionList;
   }
@@ -55,13 +67,11 @@ function actionListOf(value: unknown, grant: EmployeeGrant, checkedAt: number): 
     return unconfirmedActionList;
   }
   if (lastCompletedAt !== null) {
-    if (typeof lastCompletedAt !== 'string'
-      || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|\+00:00)$/.test(lastCompletedAt)) {
-      return unconfirmedActionList;
-    }
-    const completedAt = Date.parse(lastCompletedAt);
-    if (!Number.isFinite(completedAt) || completedAt < Date.parse(grant.issuedAt) || completedAt > checkedAt
-      || new Date(completedAt).toISOString().slice(0, 19) !== lastCompletedAt.slice(0, 19)
+    if (typeof lastCompletedAt !== 'string') return unconfirmedActionList;
+    const completedAt = utcTimestamp(lastCompletedAt);
+    const issuedAt = utcTimestamp(grant.issuedAt);
+    const checkTime = utcTimestamp(checkedAt);
+    if (!completedAt || !issuedAt || !checkTime || completedAt < issuedAt || completedAt > checkTime
       || grant.mode === 'localProfile') {
       return unconfirmedActionList;
     }
@@ -108,7 +118,7 @@ function snapshotOf(
   return {
     checkedAt: response.checkedAt, recheckAt: response.recheckAt, grants, next, deadline,
     actionList: target.kind === 'details' && 'grant' in response
-      ? actionListOf(response.actionList, response.grant, checkedAt)
+      ? actionListOf(response.actionList, response.grant, response.checkedAt)
       : unconfirmedActionList,
     // Start the lifetime bound before sending the request. Neither a slow reply
     // nor a wall clock set backwards should extend the server's snapshot horizon.

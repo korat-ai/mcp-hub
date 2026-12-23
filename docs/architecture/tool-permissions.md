@@ -137,6 +137,8 @@ separate work.
 
 The first [employee permission view](employee-grant-review.md) verifies the
 service-wide grant and execution context, even when the app is disconnected.
+The detail card also shows the [list verification status and last complete
+read time](employee-grant-review.md#what-the-owner-can-confirm).
 The following action comparison and decisions remain proposed.
 
 The Space owner opens **Access → Permissions**, selects the exact grant and

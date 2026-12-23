@@ -777,6 +777,67 @@ describe('GrantsPage — employee action list evidence', () => {
     expect(within(screen.getByText('Last complete list').parentElement!).getByText(/UTC/)).toHaveAttribute('datetime', lastCompletedAt);
   });
 
+  it('discards completion one microsecond after the check', async () => {
+    const checkedAt = timestamp(-1_000).replace('Z', '1000+00:00');
+    const lastCompletedAt = checkedAt.replace('1000+00:00', '1010Z');
+    await openWith({ ...detailOf(grantOf(), { status: 'verified', lastCompletedAt }), checkedAt });
+    expect(await screen.findByText(unconfirmedMessage)).toBeInTheDocument();
+    expect(screen.getByText('Time unknown')).toBeInTheDocument();
+    expect(screen.queryByText(verifiedMessage)).toBeNull();
+  });
+
+  it('discards completion one microsecond before issuance', async () => {
+    const issuedAt = timestamp(-1_000).replace('Z', '1010Z');
+    const lastCompletedAt = issuedAt.replace('1010Z', '1000+00:00');
+    await openWith(detailOf(grantOf({ issuedAt }), { status: 'verified', lastCompletedAt }));
+    expect(await screen.findByText(unconfirmedMessage)).toBeInTheDocument();
+    expect(screen.getByText('Time unknown')).toBeInTheDocument();
+    expect(screen.queryByText(verifiedMessage)).toBeNull();
+  });
+
+  it('accepts equal instants with different UTC spellings and fractional precision at both bounds', async () => {
+    const lastCompletedAt = timestamp(-1_000).replace('Z', '1Z');
+    const issuedAt = lastCompletedAt.replace('1Z', '1000+00:00');
+    const checkedAt = lastCompletedAt.replace('Z', '00+00:00');
+    await openWith({ ...detailOf(grantOf({ issuedAt }), { status: 'verified', lastCompletedAt }), checkedAt });
+    expect(await screen.findByText(verifiedMessage)).toBeInTheDocument();
+    expect(within(screen.getByText('Last complete list').parentElement!).getByText(/UTC/)).toHaveAttribute('datetime', lastCompletedAt);
+  });
+
+  it('accepts a whole second with an explicit zero fraction at both bounds', async () => {
+    const lastCompletedAt = timestamp(-1_000).replace(/\.\d{3}Z$/, 'Z');
+    const issuedAt = lastCompletedAt.replace('Z', '.0000000+00:00');
+    const checkedAt = lastCompletedAt.replace('Z', '.0Z');
+    await openWith({ ...detailOf(grantOf({ issuedAt }), { status: 'verified', lastCompletedAt }), checkedAt });
+    expect(await screen.findByText(verifiedMessage)).toBeInTheDocument();
+  });
+
+  it('discards completion when issuance was an invalid calendar date', async () => {
+    const grant = grantOf({ issuedAt: '2000-02-30T12:00:00Z' });
+    await openWith(detailOf(grant, { status: 'verified', lastCompletedAt: timestamp(-1_000) }));
+    expect(await screen.findByText(unconfirmedMessage)).toBeInTheDocument();
+    expect(screen.queryByText(verifiedMessage)).toBeNull();
+  });
+
+  it('discards completion when the check was an invalid calendar date', async () => {
+    const grant = grantOf({ issuedAt: '1999-01-01T00:00:00Z' });
+    const lastCompletedAt = '2000-02-29T12:00:00Z';
+    await openWith({ ...detailOf(grant, { status: 'verified', lastCompletedAt }), checkedAt: '2000-02-30T12:00:00Z' });
+    expect(await screen.findByText(unconfirmedMessage)).toBeInTheDocument();
+    expect(screen.queryByText(verifiedMessage)).toBeNull();
+  });
+
+  it.each([
+    ['eight fraction digits', '2000-01-01T00:00:00.12345678Z'],
+    ['oversized fraction', `2000-01-01T00:00:00.${'1'.repeat(1_000)}Z`],
+    ['rolled-over midnight', '2000-01-01T24:00:00Z'],
+    ['trailing newline', '2000-01-01T00:00:00Z\n'],
+  ])('discards completion outside the server UTC timestamp format (%s)', async (_name, lastCompletedAt) => {
+    await openWith(detailOf(grantOf({ issuedAt: '1999-01-01T00:00:00Z' }), { status: 'verified', lastCompletedAt }));
+    expect(await screen.findByText(unconfirmedMessage)).toBeInTheDocument();
+    expect(screen.queryByText(verifiedMessage)).toBeNull();
+  });
+
   it('removes the previous account card before a late check can expose its evidence', async () => {
     const grant = grantOf();
     const pending = deferred<EmployeeGrantDetails>();

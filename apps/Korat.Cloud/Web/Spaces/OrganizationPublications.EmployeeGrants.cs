@@ -38,22 +38,23 @@ internal sealed partial class OrganizationPublications
         {
             try
             {
-                var first = await ReadEmployeeGrantPageAsync(caller, after, activationId, grantId, ct,
-                    canCheck: cluster is not null, check: null);
-                if (first.Pending is not { } pending) return first.Page;
+                var read = await ReadEmployeeGrantPageAsync(caller, after, activationId, grantId, ct,
+                    canCheck: cluster is not null && check is null, check);
+                if (read.Pending is not { } pending) return read.Page;
 
                 // The preflight context and transaction have both been disposed.
                 // Never ask a different session to stand in for this one.
-                check = await CheckEmployeeListAsync(cluster!, pending, first.Page, ct);
+                check = await CheckEmployeeListAsync(cluster!, pending, read.Page, ct);
                 return (await ReadEmployeeGrantPageAsync(caller, after, activationId, grantId, ct,
                     canCheck: false, check)).Page;
             }
             catch (Exception ex) when (ex is DbUpdateConcurrencyException || ex.GetBaseException() is PostgresException
                 { SqlState: PostgresErrorCodes.SerializationFailure or PostgresErrorCodes.DeadlockDetected })
             {
-                // A simultaneous audit writer may have advanced the chain.
-                // Discard the entire read, including the candidate list.
-                if (check is not null || attempt >= 2) throw new SharingRejected(Busy);
+                // Discard every database row after a concurrent sign-out, session
+                // refresh or audit write. A completed remote check can only attest
+                // to its original instant and deadline for the exact same candidate.
+                if (attempt >= 2) throw new SharingRejected(Busy);
                 await Task.Delay(Random.Shared.Next(5, 30) * (attempt + 1), ct);
             }
             // EF can wrap a PostgreSQL lock timeout in InvalidOperationException.
@@ -189,7 +190,21 @@ internal sealed partial class OrganizationPublications
                 DetailsJson: list is null ? AuditDetails.Json(new { organizationId, activationIds })
                     : AuditDetails.Json(new { organizationId, activationIds, actionListStatus = list.Status })), ct));
         }
-        if (mirrors.Count > 0) await db.SaveChangesAsync(ct);
+        if (mirrors.Count > 0)
+        {
+            // Session revocation need not advance the audit chain. Fence the
+            // already validated caller only AFTER waiting for the audit head.
+            // In REPEATABLE READ a committed change forces a fresh read. Never
+            // queue behind a writer while holding the head.
+            await db.Database.ExecuteSqlAsync($"""
+                SELECT s."Id" FROM "AuthSession" AS s
+                JOIN "User" AS u ON u."Id" = s."UserId"
+                JOIN "ExternalLogin" AS l ON l."UserId" = u."Id"
+                WHERE s."Id" = {caller.SessionId} AND l."Id" = {caller.LoginId}
+                FOR SHARE OF s, u, l NOWAIT
+                """, ct);
+            await db.SaveChangesAsync(ct);
+        }
         return mirrors;
     }
 }
