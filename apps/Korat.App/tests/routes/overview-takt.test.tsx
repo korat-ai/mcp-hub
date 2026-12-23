@@ -54,7 +54,7 @@ function open(
   account?: () => Response | Promise<Response>,
   autoRetry = false,
 ) {
-  const queries = autoRetry ? { retry: 1, retryDelay: 0 } : { retry: false };
+  const queries = { staleTime: 4000, ...(autoRetry ? { retry: 1, retryDelay: 0 } : { retry: false }) };
   const client = new QueryClient({ defaultOptions: { queries } });
   const router = createRouter({ routeTree, history: createMemoryHistory({ initialEntries: ['/app/'] }), basepath: '/app' });
   server.use(
@@ -550,6 +550,101 @@ describe('personal request decisions across views', () => {
       expect(button('Approve')).toBeEnabled();
     } finally {
       heldSpace.release();
+    }
+  });
+
+  it.each(['viewer', 'legacy'])('reconciles a cold profile when the workspace changes during its first read (%s)', async mode => {
+    setLanguage('en');
+    const a = viewerSpace(viewerA, [request('r1', 'First owner client')]);
+    const b = viewerSpace(viewerB, [request('r2', 'Second owner client')]);
+    const workspaceA = mode === 'legacy' ? { ...a, viewerId: undefined } : a;
+    const workspaceB = mode === 'legacy' ? { ...b, viewerId: undefined } : b;
+    const first = holdResponse();
+    const second = holdResponse();
+    let profileReads = 0;
+    const { client } = open(workspaceA, async () => {
+      if (++profileReads === 1) {
+        await first.pending;
+        return profile(viewerA);
+      }
+      await second.pending;
+      return profile(viewerB);
+    });
+    try {
+      await waitFor(() => expect(profileReads).toBe(1));
+      expect(client.getQueryData(queryKeys.auth.me())).toBeUndefined();
+      server.use(http.get('/api/space', () => HttpResponse.json(workspaceB)));
+      await act(() => client.refetchQueries({ queryKey: queryKeys.space.all }));
+      expect(client.getQueryData<SpaceDto>(queryKeys.space.all)?.id).toEqual(workspaceB.id);
+      expect(screen.queryByRole('link', { name: 'Second owner client' })).toBeNull();
+      await act(async () => first.release());
+      await waitFor(() => expect(profileReads).toBe(2));
+      expectHiddenWorkspace(1);
+      await act(async () => second.release());
+      expect(await screen.findByRole('link', { name: 'Second owner client' })).toBeVisible();
+      expect(client.getQueryData<MeDto>(queryKeys.auth.me())?.userId).toBe(viewerB);
+      expect(screen.getByTitle('Second workspace')).toBeVisible();
+      expect(screen.queryByRole('link', { name: 'First owner client' })).toBeNull();
+      expect(button('Approve')).toBeEnabled();
+    } finally {
+      first.release();
+      second.release();
+    }
+  });
+
+  it.each(['overview', 'detail'])('disables both actions during a same-viewer profile refresh in %s', async view => {
+    setLanguage('en');
+    const workspace = viewerSpace(viewerA, [request('r1', 'First owner client')]);
+    const heldProfile = holdResponse();
+    const { user, client } = open(workspace, () => profile(viewerA));
+    const writes: string[] = [];
+    let profileRead = false;
+    try {
+      await waitFor(() => expect(button('Approve')).toBeEnabled());
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      server.use(
+        http.get('/api/auth/me', async () => {
+          profileRead = true;
+          await heldProfile.pending;
+          return profile(viewerA);
+        }),
+        http.get('/api/access-requests/r1', () => HttpResponse.json({
+          id: 'r1', agentClientId: 'client', agentNodeName: 'First owner client', mcpServerId: 'notes',
+          mcpServerName: 'Synthetic notes', publisherNodeId: null, publisherNodeName: null,
+          consumerId: 'client', status: 'Pending', requestedAt: now,
+        })),
+        http.post('/api/access-requests/r1/:action', ({ params }) => {
+          writes.push(String(params.action));
+          return HttpResponse.json({ id: 'g', status: 'Active' });
+        }),
+      );
+      if (view === 'detail') {
+        // Mark the profile stale without fetching until a new detail consumer mounts.
+        await act(() => client.invalidateQueries({ queryKey: queryKeys.auth.me(), refetchType: 'none' }));
+        await user.click(screen.getByRole('link', { name: 'Open request details' }));
+      } else {
+        await act(async () => { void client.refetchQueries({ queryKey: queryKeys.auth.me() }); });
+      }
+      const allow = await screen.findByRole('button', { name: view === 'detail' ? 'Allow access' : 'Approve' });
+      await waitFor(() => expect(profileRead).toBe(true));
+      expect(client.getQueryState(queryKeys.auth.me())?.fetchStatus).toBe('fetching');
+      expect(client.getQueryData<MeDto>(queryKeys.auth.me())?.userId).toBe(viewerA);
+      await waitFor(() => expect(allow).toBeDisabled());
+      expect(button('Deny')).toBeDisabled();
+      await user.click(allow);
+      await user.click(button('Deny'));
+      expect(writes).toEqual([]);
+      expect(client.getMutationCache().getAll()).toHaveLength(0);
+
+      await act(async () => heldProfile.release());
+      await waitFor(() => expect(allow).toBeEnabled());
+      expect(button('Deny')).toBeEnabled();
+      await user.click(allow);
+      await waitFor(() => expect(writes).toEqual(['approve']));
+      await waitFor(() => expect(client.isMutating()).toBe(0));
+      expect(writes).toEqual(['approve']);
+    } finally {
+      heldProfile.release();
     }
   });
 

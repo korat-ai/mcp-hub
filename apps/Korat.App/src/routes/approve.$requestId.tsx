@@ -140,7 +140,7 @@ export function ApprovePage() {
 
   // Note: deliberately excludes req.isFetching — the 5s background poll on a
   // Pending request would otherwise briefly disable Deny/Allow on every tick.
-  const busy = unavailable || decision?.status === 'pending';
+  const busy = unavailable || me.isFetching || decision?.status === 'pending';
   const labels = { agentLabel: shortId(r.consumerId), serverLabel: r.mcpServerName };
 
   const relTime = relativeFromNow(r.requestedAt, nowMs);

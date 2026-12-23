@@ -86,8 +86,9 @@ function repeatedLabels(entries: { label: string; id: string }[], normalize: (te
   };
 }
 
-function PendingRequest({ accountId, spaceId, request, nowMs, focused, spaceName, availability, showClientId, showServerId, showRequestId }: {
+function PendingRequest({ accountId, profileRefreshing, spaceId, request, nowMs, focused, spaceName, availability, showClientId, showServerId, showRequestId }: {
   accountId?: string;
+  profileRefreshing: boolean;
   spaceId: string;
   request: AccessRequestSummaryDto;
   nowMs: number;
@@ -115,7 +116,7 @@ function PendingRequest({ accountId, spaceId, request, nowMs, focused, spaceName
       showClientId={showClientId} showServerId={showServerId} showRequestId={showRequestId}
       onApprove={() => void decide('approve', labels)}
       onDeny={() => void decide('deny', labels)}
-      disabled={unavailable}
+      disabled={unavailable || profileRefreshing}
       approvePending={decision?.status === 'pending' && decision.action === 'approve'}
       denyPending={decision?.status === 'pending' && decision.action === 'deny'}
       outcome={decision?.status === 'success' ? (decision.action === 'approve' ? 'approved' : 'denied') : undefined}
@@ -295,6 +296,7 @@ export function Overview() {
             <PendingRequest
               key={`${getIdValue(s.id)}:${getIdValue(request.id)}`}
               accountId={accountId}
+              profileRefreshing={me.isFetching}
               spaceId={getIdValue(s.id)}
               request={request}
               nowMs={nowMs}
