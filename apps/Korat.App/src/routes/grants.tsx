@@ -25,7 +25,7 @@ import { ActiveFilterChip } from '@/components/domain/ActiveFilterChip';
 import { AccessSection } from '@/components/domain/AccessNav';
 import { Badge } from '@/components/ui/badge';
 import { useGrants } from '@/hooks/useGrants';
-import { useRevokeGrant } from '@/hooks/useRevokeGrant';
+import { captureRevokeReceiptOwner, useRevokeGrant } from '@/hooks/useRevokeGrant';
 import { formatTimestamp, relativeFromNow } from '@/lib/time';
 import { visibleName } from '@/lib/format';
 import { getIdValue } from '@/lib/api';
@@ -190,6 +190,7 @@ function GrantsTable({ grants }: { grants: ReturnType<typeof useGrants> }) {
     revoke.mutate(
       {
         grantId: details.grantId,
+        isReceiptOwnerCurrent: captureRevokeReceiptOwner(queryClient),
         agentName: details.agentName ?? details.agentId,
         serverName: details.serverName ?? details.serverId,
       },

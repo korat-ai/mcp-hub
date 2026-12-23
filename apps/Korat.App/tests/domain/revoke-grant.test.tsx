@@ -1,12 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
 import { useState } from 'react';
 import { render, screen, waitFor } from '@testing-library/react';
+import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { server } from '../setup';
-import { withQueryClient } from '../test-utils';
 import { ConfirmDialog } from '@/components/domain/ConfirmDialog';
-import { useRevokeGrant } from '@/hooks/useRevokeGrant';
+import { captureRevokeReceiptOwner, useRevokeGrant } from '@/hooks/useRevokeGrant';
+import { queryKeys } from '@/lib/queryKeys';
+import type { MeDto, SpaceDto } from '@/types/api';
 
 // Stub next-themes for Toaster's useTheme dependency.
 vi.mock('next-themes', () => ({ useTheme: () => ({ theme: 'light' }) }));
@@ -16,6 +18,7 @@ const { Toaster } = await import('@/components/ui/sonner');
 function Harness() {
   const [open, setOpen] = useState(true);
   const revoke = useRevokeGrant();
+  const client = useQueryClient();
   return (
     <>
       <ConfirmDialog
@@ -27,12 +30,28 @@ function Harness() {
         destructive
         isPending={revoke.isPending}
         onConfirm={() =>
-          revoke.mutate({ grantId: 'g1', agentName: '@anya', serverName: 'slack' })
+          revoke.mutate({
+            grantId: 'g1', agentName: '@anya', serverName: 'slack',
+            isReceiptOwnerCurrent: captureRevokeReceiptOwner(client),
+          })
         }
       />
       <Toaster />
     </>
   );
+}
+
+function renderHarness() {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const userId = '22000000-1111-4111-a111-111111111111';
+  client.setQueryData<MeDto>(queryKeys.auth.me(), {
+    userId, primaryEmail: 'fixture@example.test', displayName: null, pendingEmailChange: null,
+  });
+  client.setQueryData<SpaceDto>(queryKeys.space.all, {
+    id: { value: 'fixture-space' }, viewerId: userId, displayName: 'Fixture',
+    nodes: [], mcpServers: [], pendingAccessRequests: [],
+  });
+  render(<QueryClientProvider client={client}><Harness /></QueryClientProvider>);
 }
 
 describe('ConfirmDialog + useRevokeGrant', () => {
@@ -41,7 +60,7 @@ describe('ConfirmDialog + useRevokeGrant', () => {
       http.post('/api/grants/g1/revoke', () => new HttpResponse(null, { status: 204 })),
     );
     const user = userEvent.setup();
-    render(withQueryClient(<Harness />));
+    renderHarness();
     const revokeBtn = await screen.findByRole('button', { name: /^revoke$/i });
     await user.click(revokeBtn);
     await waitFor(() =>
@@ -64,7 +83,7 @@ describe('ConfirmDialog + useRevokeGrant', () => {
     );
 
     const user = userEvent.setup();
-    render(withQueryClient(<Harness />));
+    renderHarness();
 
     // Click Revoke to start the mutation.
     const revokeBtn = await screen.findByRole('button', { name: /^revoke$/i });
