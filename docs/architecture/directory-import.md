@@ -8,6 +8,9 @@ UTF-8 pages it describes. A successful change updates organization membership.
 Space assignments, publication review, consent and MCP grants have their
 [own lifecycle](access-lifecycle.md).
 
+For a frozen Active Directory projection, use the [LDIF adapter](directory-ldif.md).
+It supplies the same manifest and pages after validating the approved file.
+
 The importer runs on demand. A host can opt into
 [recurring imports](directory-automation.md). Neither path supplies provider
 credentials, a network client, an Entra provisioning endpoint or setup UI.

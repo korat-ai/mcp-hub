@@ -1,0 +1,29 @@
+dn: CN=Anna,OU=People,DC=example,DC=test
+objectClass: top
+objectClass: person
+objectClass: organizationalPerson
+objectClass: user
+cn: Anna
+objectGUID:: MyIRAFVEd2aImaq7zN3u/w==
+userAccountControl: 512
+department:: T3BlcmFjacOzbg==
+
+dn: CN=BeatrizCustomerOperationsSpecialist,OU=People,DC=
+ example,DC=test
+objectClass: top
+objectClass: person
+objectClass: organizationalPerson
+objectClass: user
+cn: BeatrizCustomerOperationsSpecialist
+objectGUID:: QzIhEGVUh3aYqbrL3O3+Dw==
+userAccountControl: 514
+
+dn: CN=ReleaseReaders,OU=Groups,DC=example,DC=test
+objectClass: top
+objectClass: group
+cn: ReleaseReaders
+objectGUID:: mLrc/lR2EDKrze8BI0VniQ==
+member: CN=Anna,OU=People,DC=example,DC=test
+member: CN=BeatrizCustomerOperationsSpecialist,OU=People
+ ,DC=example,DC=test
+
