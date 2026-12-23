@@ -30,6 +30,7 @@ PRODUCT_CASES = {
         "EmployeeGrantReviewKeepsIndependentAppsWithoutAnOpenSessionAndClosesExactOldCards",
         "EmployeeGrantReviewRequiresTheExactRegisteredPilotScope",
         "EmployeeGrantReviewPagesRecheckAccessAndAuditOnlyDisclosedPermissions",
+        "EmployeeGrantReviewWithholdsDetailsUntilAuditCanCommit",
         "EmployeeGrantReviewDiscardsTheCardWhenWithdrawalCommitsDuringTheRead",
         "EmployeeGrantReviewRejectsPartialPagesWhenTheRegistrationReadFails",
         "EmployeeGrantReviewShowsOnlyTheVerifiedLocalExecutionRevision",

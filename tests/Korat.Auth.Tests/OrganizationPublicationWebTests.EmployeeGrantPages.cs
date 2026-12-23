@@ -2,6 +2,8 @@ using System.Text.Json;
 using Korat.Cloud.Security.Audit;
 using Korat.Cloud.Web.Spaces;
 using Microsoft.EntityFrameworkCore;
+using OpenIddict.EntityFrameworkCore.Models;
+using static OpenIddict.Abstractions.OpenIddictConstants;
 using static System.Net.HttpStatusCode;
 
 namespace Korat.Auth.Tests;
@@ -56,6 +58,20 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Equal(issued.Keys.Order(), first.Concat(last).Order());
             await using var db = Database(reader);
             await AssertEmployeeGrantDetailAsync(ownerReader, final, space, db, clock);
+
+            // A non-null cursor can follow a page with no eligible rows.
+            // The remaining permission must be reachable from the other host.
+            var retired = first.Select(id => issued[id].Binding.Key.AuthorizationId).ToArray();
+            Assert.Equal(4, await db.Set<OpenIddictEntityFrameworkCoreAuthorization>()
+                .Where(a => retired.Contains(a.Id))
+                .ExecuteUpdateAsync(set => set.SetProperty(a => a.Status, Statuses.Revoked)));
+            var empty = await Page(owner, null);
+            Assert.Empty(empty.Ids);
+            Assert.False(string.IsNullOrEmpty(empty.Next));
+            var remaining = await Page(ownerReader, empty.Next);
+            Assert.Equal(last, remaining.Ids);
+            Assert.Null(remaining.Next);
+
             Assert.Equal(NoContent, await ActOnRequestAsync(employee, final.Request, "withdraw"));
             await AssertEmployeeGrantStatusAsync(owner.Client, EmployeeGrantDetailPath(owner, final.Binding), NotFound);
             var repeated = await Page(owner, cursor);
@@ -64,7 +80,7 @@ public sealed partial class OrganizationPublicationWebTests
 
             var events = await db.AuditEvents.AsNoTracking().Where(e => e.Action == AuditActions.EmployeeGrantReview)
                 .OrderBy(e => e.Seq).ToArrayAsync();
-            Assert.Equal(3, events.Length);
+            Assert.Equal(4, events.Length);
             for (int i = 0; i < events.Length; i++)
             {
                 var row = events[i];

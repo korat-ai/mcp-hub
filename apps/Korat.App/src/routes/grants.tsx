@@ -6,6 +6,7 @@ import { onlineManager, useQueryClient } from '@tanstack/react-query';
 import { createFileRoute, useRouter } from '@tanstack/react-router';
 import { Ban, Shield } from 'lucide-react';
 import { ServiceRequestsSection } from '@/account/ServiceRequestsSection';
+import type { OwnerInboxRefresh } from '@/account/ServiceRequestsSection';
 import { EmployeeGrantsSection } from '@/account/EmployeeGrantsSection';
 import { useMe } from '@/account/hooks';
 import {
@@ -86,12 +87,13 @@ function GrantsPage() {
   const t = useMessages(accessMessages);
   const grants = useGrants();
   const me = useMe();
+  const [ownerInboxRefresh, setOwnerInboxRefresh] = useState<OwnerInboxRefresh>();
   if (grants.isPaused) return <ErrorState message={t.offline} onRetry={() => void grants.refetch()} />;
 
   return (
     <AccessSection>
-      <ServiceRequestsSection direction="received" />
-      <EmployeeGrantsSection me={me} />
+      <ServiceRequestsSection direction="received" ownerRefresh={ownerInboxRefresh} />
+      <EmployeeGrantsSection me={me} onRefreshRequests={accountId => setOwnerInboxRefresh({ accountId })} />
       {me.data?.employeeGrantReviewEnabled === true && <h3 className="text-lg font-semibold tracking-tight">{t.personalPermissions}</h3>}
       <GrantsTable grants={grants} />
     </AccessSection>

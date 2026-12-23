@@ -72,13 +72,20 @@ shared audit head can still serialize unrelated writers. Independent organizatio
 storage and throughput testing remain separate work.
 
 A concurrent audit write can invalidate the transaction. Retry the complete
-read up to twice. Failures leave no partial page. The check belongs to the
+read up to twice after a serialization conflict. A lock wait of three seconds
+instead returns an empty 503. The owner can retry after the writer finishes.
+Failures leave no partial page. The check belongs to the
 snapshot time. A change committed later can require a fresh request.
 The [browser](../../apps/Korat.App/src/account/employeeGrants.ts) keeps only
 the mounted view and bounds it by the earliest grant, directory, session or SSO
 deadline and one minute from the check. A slow response consumes that budget.
 The card clears on expiry, failed verification or changed account. Returning
 to the foreground revalidates it. There is no polling or push guarantee.
+
+When the owner explicitly refreshes permissions, the browser also checks
+the received requests for that same account. It hides stale request hints
+while checking and waits for any pending decision to finish. Each section
+handles its own errors. The inbox never decides whether a grant is current.
 
 ## Remaining work
 

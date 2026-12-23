@@ -587,6 +587,7 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
             (web, "EmployeeGrantReviewKeepsIndependentAppsWithoutAnOpenSessionAndClosesExactOldCards"),
             (web, "EmployeeGrantReviewRequiresTheExactRegisteredPilotScope"),
             (web, "EmployeeGrantReviewPagesRecheckAccessAndAuditOnlyDisclosedPermissions"),
+            (web, "EmployeeGrantReviewWithholdsDetailsUntilAuditCanCommit"),
             (web, "EmployeeGrantReviewDiscardsTheCardWhenWithdrawalCommitsDuringTheRead"),
             (web, "EmployeeGrantReviewRejectsPartialPagesWhenTheRegistrationReadFails"),
             (web, "EmployeeGrantReviewShowsOnlyTheVerifiedLocalExecutionRevision"),

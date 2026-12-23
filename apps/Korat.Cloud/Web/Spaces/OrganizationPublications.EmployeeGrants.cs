@@ -47,7 +47,10 @@ internal sealed partial class OrganizationPublications
                 if (attempt >= 2) throw new SharingRejected(Busy);
                 await Task.Delay(Random.Shared.Next(5, 30) * (attempt + 1), ct);
             }
-            catch (Exception ex) when (ex is InvalidDataException or JsonException or NpgsqlException or DbUpdateException)
+            // EF can wrap a PostgreSQL lock timeout in InvalidOperationException.
+            // Keep the response empty and retryable without waiting on the head again.
+            catch (Exception ex) when (ex is InvalidDataException or JsonException or NpgsqlException or DbUpdateException ||
+                ex.GetBaseException() is PostgresException { SqlState: PostgresErrorCodes.LockNotAvailable })
             {
                 ct.ThrowIfCancellationRequested();
                 throw new SharingRejected(Busy);

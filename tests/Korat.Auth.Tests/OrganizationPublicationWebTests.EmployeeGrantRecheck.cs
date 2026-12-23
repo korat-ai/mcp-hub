@@ -12,6 +12,40 @@ namespace Korat.Auth.Tests;
 public sealed partial class OrganizationPublicationWebTests
 {
     [Fact]
+    public Task EmployeeGrantReviewWithholdsDetailsUntilAuditCanCommit() =>
+        WithRenewalHostsAsync(async (writer, reader, clock) =>
+        {
+            using var owner = await SignInAsync(writer, "owner");
+            using var viewer = await SignInAsync(reader, "owner");
+            using var reviewer = await SignInAsync(writer, "reviewer");
+            using var employee = await SignInAsync(writer, "employee");
+            using var browser = ConsentBrowser(writer, employee);
+            using var tokenClient = CreateRenewalClient(reader);
+            var space = await EnableAsync(owner);
+            var publication = await PrepareEmployeeGrantPublicationAsync(writer, owner, reviewer, employee, space);
+            var issued = await IssueEmployeeGrantAsync(reader, browser, tokenClient, owner, employee, publication);
+            await using var db = Database(writer);
+            var before = await db.AuditChainHead.AsNoTracking().SingleAsync();
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            await using (var competingWriter = await db.Database.BeginTransactionAsync(timeout.Token))
+            {
+                await db.Database.ExecuteSqlRawAsync("""SELECT "Id" FROM "AuditChainHead" WHERE "Id" = 1 FOR UPDATE""", timeout.Token);
+                foreach (var path in new[] { EmployeeGrantInventoryPath(viewer), EmployeeGrantDetailPath(viewer, issued.Binding) })
+                {
+                    using var response = await viewer.Client.GetAsync(path, timeout.Token);
+                    Assert.Equal(ServiceUnavailable, response.StatusCode);
+                    AssertPrivateEmployeeGrantResponse(response);
+                    Assert.Empty(await response.Content.ReadAsByteArrayAsync(timeout.Token));
+                }
+                await competingWriter.RollbackAsync(timeout.Token);
+            }
+            Assert.Equivalent(before, await db.AuditChainHead.AsNoTracking().SingleAsync(), strict: true);
+            Assert.False(await db.AuditEvents.AnyAsync(e => e.Action == AuditActions.EmployeeGrantReview));
+            await AssertEmployeeGrantDetailAsync(viewer, issued, space, db, clock);
+            Assert.Equal(before.LastSeq + 1, await db.AuditChainHead.AsNoTracking().Select(h => h.LastSeq).SingleAsync());
+        }, observeMemberTools: true);
+
+    [Fact]
     public async Task EmployeeGrantReviewDiscardsTheCardWhenWithdrawalCommitsDuringTheRead()
     {
         var pause = new PauseBeforeReviewAppend();
