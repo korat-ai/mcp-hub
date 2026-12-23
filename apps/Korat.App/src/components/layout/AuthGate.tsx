@@ -34,7 +34,7 @@ function signInReturnUrl(pathname: string, searchStr: string): string {
  * — tanstack-query de-duplicates concurrent observers.
  */
 export function AuthGate({ children }: { children: ReactNode }) {
-  const { data, error, isLoading, isPaused, refetch } = useQuery(spaceQueryOptions());
+  const { data, error, isFetched, isLoading, isPaused, refetch } = useQuery(spaceQueryOptions());
   const access = useMessages(accessMessages);
   const text = useMessages(shell);
   const navigate = useNavigate();
@@ -59,17 +59,24 @@ export function AuthGate({ children }: { children: ReactNode }) {
 
   // Avoid mounting the workspace and starting all of its queries during the
   // initial identity check. Paused/offline queries still show the retry UI.
-  if (isLoading || is401) {
+  if (is401 || (isLoading && !isFetched)) {
     return <main className="signin-main" role="status">{text.loading}</main>;
   }
-  // With no prior data, mounting another space observer would restart a
-  // failed read and unmount the workspace again. Keep retry in this view.
-  if (error && data === undefined && !isPaused) {
+  // A poll clears the previous error while loading. Keep the same button
+  // mounted and focusable until we have a workspace or must sign in.
+  if (isFetched && data === undefined && !isPaused) {
     return (
       <main className="signin-main">
         <div className="signin-result space-y-5" role="alert">
           <h1>{access.loadSpace}</h1>
-          <Button type="button" onClick={() => void refetch()}>{access.retry}</Button>
+          <Button
+            type="button"
+            aria-busy={isLoading}
+            aria-disabled={isLoading}
+            onClick={() => { if (!isLoading) void refetch(); }}
+          >
+            {access.retry}
+          </Button>
         </div>
       </main>
     );
