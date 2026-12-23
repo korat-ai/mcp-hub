@@ -39,7 +39,7 @@ function signInReturnUrl(pathname: string, searchStr: string): string {
  */
 export function AuthGate({ children }: { children: ReactNode }) {
   const client = useQueryClient();
-  const { data, error, isFetched, isLoading, isPaused, refetch } = useQuery(spaceQueryOptions());
+  const { data, error, isFetched, isLoading, isPaused, fetchStatus, refetch } = useQuery(spaceQueryOptions());
   const viewerId = data?.viewerId;
   const profile = useMe(data !== undefined);
   const { refetch: readProfile } = profile;
@@ -51,9 +51,15 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const router = useRouter();
   const location = useRouterState({ select: (s) => s.location });
   const decisionPage = location.pathname === '/' || location.pathname.startsWith('/approve/');
-  const [restoration, setRestoration] = useState<{ pending?: Promise<unknown> }>({});
+  const [restoration, setRestoration] = useState<{ pending?: Promise<unknown>; settled?: boolean }>({});
   const restoring = restoration.pending;
   const [receiptGate] = useState(() => new PersonalRevokeReceiptGate());
+
+  // Multiple invalidations can replace a refresh and settle its original
+  // promise before the newest reads finish. Keep the mark until both are idle.
+  if (restoration.settled && fetchStatus === 'idle' && profile.fetchStatus === 'idle') {
+    setRestoration(latest => latest === restoration ? {} : latest);
+  }
 
   const is401 = error instanceof ApiError && error.status === 401;
   const atSignIn =
@@ -85,7 +91,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
         // resolves as soon as a read is paused, before either reply arrives.
         const pending = Promise.all([refetch(), readProfile()]);
         setRestoration({ pending });
-        void pending.then(() => setRestoration(latest => latest.pending === pending ? {} : latest));
+        void pending.then(() => setRestoration(latest => latest.pending === pending ? { pending, settled: true } : latest));
         return;
       }
       // Clear an actionable pair synchronously, before React repaints.

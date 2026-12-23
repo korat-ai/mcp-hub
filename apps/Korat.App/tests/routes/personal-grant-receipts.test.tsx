@@ -144,6 +144,133 @@ afterEach(() => {
 });
 
 describe('Personal permission receipts on Access', () => {
+  it.each([false, true])('waits for the latest Space after two successful revokes and a conflict (owner changed: %s)', async changeOwner => {
+    const fixture = renderGrants(204);
+    const control = { ...first, id: 'grant-control', consumerId: 'agent-control', agentName: 'Control synthetic app' };
+    const third = { ...first, id: 'grant-third', consumerId: 'agent-third', agentName: 'Third synthetic app' };
+    const spaceReplies = [deferred(), deferred(), deferred()];
+    const controlReply = deferred();
+    const thirdReply = deferred();
+    const posts: string[] = [];
+    const prior = toast.getHistory().length;
+    const subjects = [first, control, third].map(grant => `${grant.agentName} → ${grant.serverName}`);
+    let spaceReads = 0;
+    let firstRevoked = false;
+    let controlRevoked = false;
+    let switched = false;
+    fixture.grantsRead.mockImplementation(() => HttpResponse.json(switched ? [second] : [
+      firstRevoked ? { ...first, status: 'Revoked' } : first,
+      controlRevoked ? { ...control, status: 'Revoked' } : control,
+      third,
+    ]));
+    server.use(
+      http.post('/api/grants/grant-control/revoke', async ({ request }) => {
+        posts.push(request.body === null ? control.id : 'unexpected body');
+        await controlReply.pending;
+        controlRevoked = true;
+        return new HttpResponse(null, { status: 204 });
+      }),
+      http.post('/api/grants/grant-third/revoke', async ({ request }) => {
+        posts.push(request.body === null ? third.id : 'unexpected body');
+        await thirdReply.pending;
+        return new HttpResponse(null, { status: 409 });
+      }),
+    );
+    function receiptTitles() {
+      return toast.getHistory().slice(prior).flatMap(entry => {
+        const title = 'title' in entry ? entry.title : undefined;
+        return typeof title === 'string' && subjects.some(name => title.includes(name)) ? [title] : [];
+      });
+    }
+    async function submitGrant(grant: GrantDto, count: number) {
+      const button = await screen.findByRole('button', { name: new RegExp(`Revoke access for ${grant.agentName}`) });
+      button.focus();
+      await fixture.user.keyboard('{Enter}');
+      const dialog = within(await screen.findByRole('dialog'));
+      expect(dialog.getByText(String(grant.id))).toBeVisible();
+      dialog.getByRole('button', { name: 'Revoke' }).focus();
+      await fixture.user.keyboard('{Enter}');
+      await waitFor(() => expect(posts).toHaveLength(count));
+      await fixture.user.keyboard('{Escape}');
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    }
+    try {
+      const finish = await fixture.submit(true);
+      await fixture.user.keyboard('{Escape}');
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      const profileReads = fixture.profile.mock.calls.length;
+      server.use(http.get('/api/space', async () => {
+        const reply = spaceReplies[Math.min(spaceReads++, spaceReplies.length - 1)];
+        await reply.pending;
+        return fixture.spaceRead();
+      }));
+      act(() => document.dispatchEvent(new Event('visibilitychange')));
+      await waitFor(() => expect(spaceReads).toBe(1));
+      await waitFor(() => expect(fixture.profile.mock.calls.length).toBeGreaterThan(profileReads));
+      await waitFor(() => expect(fixture.client.getQueryState(queryKeys.auth.me())).toMatchObject({
+        status: 'success', fetchStatus: 'idle', data: { userId: owner },
+      }));
+
+      firstRevoked = true;
+      await finish();
+      await waitFor(() => expect(spaceReads).toBe(2));
+      await waitFor(() => expect(screen.getAllByText('Revoked')).toHaveLength(1));
+      expect(receiptTitles()).toEqual([]);
+
+      await submitGrant(control, 1);
+      await act(async () => controlReply.release());
+      await waitFor(() => expect(spaceReads).toBe(3));
+      await waitFor(() => expect(fixture.client.isMutating()).toBe(0));
+      await waitFor(() => expect(screen.getAllByText('Revoked')).toHaveLength(2));
+      await act(async () => { spaceReplies[0].release(); spaceReplies[1].release(); });
+      expect(fixture.client.getQueryState(queryKeys.space.all)?.fetchStatus).toBe('fetching');
+      expect(receiptTitles()).toEqual([]);
+
+      await submitGrant(third, 2);
+      await act(async () => thirdReply.release());
+      await waitFor(() => expect(fixture.client.isMutating()).toBe(0));
+      expect(fixture.client.getQueryState(queryKeys.space.all)?.fetchStatus).toBe('fetching');
+      expect(fixture.client.getQueryState(queryKeys.auth.me())).toMatchObject({
+        status: 'success', fetchStatus: 'idle', data: { userId: owner },
+      });
+      expect.soft(receiptTitles()).toEqual([]);
+      expect.soft(screen.queryByLabelText(/^Notifications/)).toBeNull();
+      expect.soft(document.body.textContent).not.toContain(subjects[2]);
+
+      if (changeOwner) {
+        switched = true;
+        fixture.changeAccount(other);
+      }
+      await act(async () => spaceReplies[2].release());
+      expect(posts).toEqual([control.id, third.id]);
+      expect(fixture.calls).toEqual([first.id]);
+      if (changeOwner) {
+        expect(await screen.findByText(second.agentName!)).toBeVisible();
+        await screen.findByLabelText(/^Notifications/);
+        expect(receiptTitles()).toEqual([]);
+        for (const subject of subjects) expect(document.body.textContent).not.toContain(subject);
+      } else {
+        await waitFor(() => expect(receiptTitles()).toHaveLength(3));
+        expect(receiptTitles()).toEqual([
+          expect.stringContaining(`permission revoked · ${subjects[0]}`),
+          expect.stringContaining(`permission revoked · ${subjects[1]}`),
+          expect.stringContaining(`permission revoke failed · ${subjects[2]}`),
+        ]);
+        await waitFor(() => {
+          const notices = Array.from(document.querySelectorAll('[data-sonner-toast]'));
+          expect(notices).toHaveLength(3);
+          for (const subject of subjects) expect(notices.some(notice => notice.textContent?.includes(subject))).toBe(true);
+        });
+        expect(document.querySelector('[data-sonner-toast][data-front="true"]')).toHaveTextContent(subjects[2]);
+      }
+    } finally {
+      spaceReplies.forEach(reply => reply.release());
+      controlReply.release();
+      thirdReply.release();
+      fixture.post.release();
+    }
+  });
+
   it.each([204, 409] as const)('delivers one localized receipt only after the returning owner has a ready Space (%s)', async status => {
     const fixture = renderGrants(status);
     const refresh = deferred();
