@@ -32,6 +32,7 @@ import { createFileRoute, useSearch } from '@tanstack/react-router';
 import { useEffect, useState } from 'react';
 import { useNavigate } from '@tanstack/react-router';
 import { useConfirmEmailChange } from '@/account/hooks';
+import { VerificationAddress } from '@/account/EmailVerificationEntry';
 import { ApiError } from '@/lib/api';
 import { WriteOfflineError } from '@/lib/immediateWrite';
 import { formatMessage, useMessages } from '@/i18n';
@@ -77,16 +78,6 @@ export function VerifyEmailRoute({ token }: { token?: string }) {
   const [initialToken] = useState(token);
   const { mutate } = confirm;
 
-  // Strip the token from the URL immediately — before any subresource fires —
-  // so the raw secret is never sent in a Referer header to analytics / fonts /
-  // error reporters. This runs on the first effect cycle, before the confirm POST.
-  useEffect(() => {
-    if (typeof window !== 'undefined' && window.location.search.includes('token=')) {
-      const cleanUrl = window.location.pathname + (window.location.hash ?? '');
-      window.history.replaceState(window.history.state, '', cleanUrl);
-    }
-  }, []);
-
   // Wait for StrictMode's synchronous effect replay before starting the single-use request.
   // The mutation observer must stay subscribed to receive the result.
   useEffect(() => {
@@ -111,7 +102,7 @@ export function VerifyEmailRoute({ token }: { token?: string }) {
   // ── Referrer-Policy guard injected on every render branch ─────────────────
   // Rendered inline via <meta> so the policy applies regardless of which branch
   // is shown, including the brief window before replaceState strips the token.
-  const referrerMeta = <meta name="referrer" content="no-referrer" />;
+  const referrerMeta = <VerificationAddress />;
 
   // ── Missing token ──────────────────────────────────────────────────────────
   if (!initialToken) {
