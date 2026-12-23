@@ -139,10 +139,7 @@ describe('AccessRequestCard + useApproveRequest', () => {
     const user = userEvent.setup();
     const router = makeRouter();
     render(withQueryClient(<RouterProvider router={router} />));
-    // Each card renders two Approve buttons (mobile + desktop copies).
-    // Click the first one — both are wired to the same handler.
-    const approveBtns = await screen.findAllByRole('button', { name: /approve/i });
-    await user.click(approveBtns[0]);
+    await user.click(await screen.findByRole('button', { name: /approve/i }));
     await waitFor(() =>
       expect(screen.getByText(/access approved/i)).toBeInTheDocument(),
     );
@@ -166,19 +163,16 @@ describe('AccessRequestCard + useApproveRequest', () => {
     const router = makeMultiCardRouter();
     render(withQueryClient(<RouterProvider router={router} />));
 
-    // Each card renders two Approve buttons (mobile full-width + desktop inline).
-    // Two cards → 4 Approve buttons total. Indices 0,1 belong to card A; 2,3 to card B.
+    // Each request has one responsive action, shared by mobile and desktop.
     const approveButtons = await screen.findAllByRole('button', { name: /approve/i });
-    expect(approveButtons).toHaveLength(4);
+    expect(approveButtons).toHaveLength(2);
 
-    // Click the FIRST card's first (mobile) Approve.
+    // Click the first card's Approve.
     await user.click(approveButtons[0]);
 
-    // Both of card A's Approve buttons become disabled; both of card B's stay enabled.
+    // Card A is busy, and card B remains actionable.
     await waitFor(() => expect(approveButtons[0]).toBeDisabled());
-    expect(approveButtons[1]).toBeDisabled();
-    expect(approveButtons[2]).toBeEnabled();
-    expect(approveButtons[3]).toBeEnabled();
+    expect(approveButtons[1]).toBeEnabled();
 
     // Release the stuck mutation so the test cleans up cleanly.
     releasePost();
@@ -188,7 +182,7 @@ describe('AccessRequestCard + useApproveRequest', () => {
     const router = makeRouter();
     render(withQueryClient(<RouterProvider router={router} />));
     // sampleReq has consumerDisplayName='claude-code' and mcpServerDisplayName='korat-repo-fs'.
-    // The heading div renders "<agent> → <server>"; both names must appear.
+    // The compact request row renders the client and server together.
     expect(await screen.findByText(/claude-code/)).toBeInTheDocument();
     expect(screen.getByText(/korat-repo-fs/)).toBeInTheDocument();
     // The raw ids (@planner, postgres) must not appear as standalone text in the card header.

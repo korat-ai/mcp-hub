@@ -3,7 +3,7 @@ import { createMemoryHistory, createRouter, RouterProvider } from '@tanstack/rea
 import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ThemeProvider } from '@/components/layout/ThemeProvider';
 import { setLanguage } from '@/i18n';
 import { routeTree } from '@/routeTree.gen';
@@ -26,10 +26,6 @@ function renderSignIn(initialEntry: string = signInPath) {
   });
   const history = createMemoryHistory({ initialEntries: [initialEntry] });
   const router = createRouter({ routeTree, basepath: '/app', history });
-  server.use(
-    http.get('/api/auth/me', () => new HttpResponse(null, { status: 401 })),
-    http.get('/api/version', () => HttpResponse.json({ version: 'test' })),
-  );
   render(
     <ThemeProvider>
       <QueryClientProvider client={query}>
@@ -40,6 +36,12 @@ function renderSignIn(initialEntry: string = signInPath) {
   return { user: userEvent.setup(), history, defaultMutationError, query };
 }
 
+beforeEach(() => {
+  server.use(
+    http.get('/api/auth/me', () => new HttpResponse(null, { status: 401 })),
+    http.get('/api/version', () => HttpResponse.json({ version: 'test' })),
+  );
+});
 afterEach(() => act(() => setLanguage('auto')));
 
 it.each([404, 503, 'paused'] as const)('hides a previously loaded identity after a %s link check', async status => {
@@ -137,14 +139,14 @@ const labels = [
 ] as const;
 
 describe('Sign-in in English, Russian and Spanish', () => {
-  it.each(labels)('$locale offers work sign-in and preserves the nested authorization URL', async ({ locale, workSignIn }) => {
+  it.each(labels)('$locale offers work sign-in and preserves the nested authorization URL', async ({ locale, provider, workSignIn }) => {
     setLanguage(locale);
     const optionsRequest = vi.fn<(request: Request) => void>();
     server.use(http.get(signinOptionsPath, ({ request }) => {
       optionsRequest(request);
       return HttpResponse.json({ workSignIn: true });
     }));
-    const { history } = renderSignIn(workSignInPath);
+    const { history, user } = renderSignIn(workSignInPath);
 
     const link = await screen.findByRole('link', { name: workSignIn });
     const target = new URL(link.getAttribute('href')!, window.location.origin);
@@ -158,6 +160,16 @@ describe('Sign-in in English, Russian and Spanish', () => {
     expect(request.cache).toBe('no-store');
     expect(request.redirect).toBe('error');
     expect(request.referrerPolicy).toBe('no-referrer');
+
+    screen.getByRole('link', { name: provider }).focus();
+    await user.tab();
+    await user.tab();
+    expect(link).toHaveFocus();
+    const activate = vi.fn((event: Event) => event.preventDefault());
+    link.addEventListener('click', activate, { once: true });
+    await user.keyboard('{Enter}');
+    expect(activate).toHaveBeenCalledTimes(1);
+    expect(history.location.href).toBe(workSignInPath);
   });
 
   it.each(labels)('$locale preserves callback and email payload and localizes validity and errors', async ({
@@ -302,5 +314,32 @@ describe('Work sign-in availability', () => {
     expect(screen.getByRole('link', { name: 'Continue with Google' })).toBeVisible();
     expect(screen.getByRole('textbox', { name: 'Email address' })).toBeEnabled();
     expect(screen.getByRole('button', { name: 'Send sign-in link' })).toBeEnabled();
+  });
+});
+
+describe('public entry from the console', () => {
+  it.each(['/app/', '/app/signin?returnUrl=%2Fapp%2F'])('offers sign-in without mounting private queries at %s', async entry => {
+    setLanguage('en');
+    const requests: string[] = [];
+    server.use(http.get('/api/*', ({ request }) => {
+      const path = new URL(request.url).pathname;
+      requests.push(path);
+      if (path === signinOptionsPath) return HttpResponse.json({ workSignIn: true });
+      return new HttpResponse(null, { status: 401 });
+    }));
+    const { user, history } = renderSignIn(entry);
+    expect(await screen.findByRole('heading', { name: 'Sign in to Korat' })).toBeVisible();
+    expect(history.location.pathname).toBe('/app/signin');
+    expect(screen.queryByRole('navigation')).toBeNull();
+    expect(await screen.findByRole('link', { name: labels[0].workSignIn })).toHaveClass('signin-provider');
+    const field = screen.getByRole('textbox', { name: 'Email address' });
+    await user.type(field, email);
+    await user.click(screen.getByRole('button', { name: /Switch to .* theme/ }));
+    await user.selectOptions(screen.getByRole('combobox'), 'ru');
+    expect(screen.getByRole('textbox', { name: 'Адрес электронной почты' })).toHaveValue(email);
+    expect(screen.getByRole('link', { name: 'Продолжить через GitHub' })).toHaveAttribute('href', '/signin/github?returnUrl=%2Fapp%2F');
+    expect(screen.getByRole('link', { name: 'Продолжить через Google' })).toHaveAttribute('href', '/signin/google?returnUrl=%2Fapp%2F');
+    expect(screen.getByRole('link', { name: labels[1].workSignIn })).toHaveAttribute('href', '/signin/korat?returnUrl=%2Fapp%2F');
+    expect(requests).toEqual(entry === '/app/' ? ['/api/space', signinOptionsPath] : [signinOptionsPath]);
   });
 });

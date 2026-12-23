@@ -3,7 +3,7 @@ import { defineMessages } from './index';
 export const signinMessages = defineMessages({
   en: {
     signInTitle: "Sign in to Korat",
-    intro: "Use a provider or a magic link below.",
+    intro: "Connect MCP servers and manage which apps can use them in your workspace.",
     unverifiedEmail: "We couldn't find a verified email on your account. Verify your email with your sign-in provider, then sign in again. For a work account, ask your administrator for help.",
     githubFailed: "GitHub sign-in didn't complete. Please try again.",
     googleFailed: "Google sign-in didn't complete. Please try again.",
@@ -11,7 +11,7 @@ export const signinMessages = defineMessages({
     github: "Continue with GitHub",
     google: "Continue with Google",
     workSignIn: "Sign in with a work account",
-    orEmail: "Or continue with email",
+    orEmail: "Or use email",
     emailAddress: "Email address",
     emailRequired: "Enter your email address.",
     emailInvalid: "Enter a valid email address.",
@@ -59,7 +59,7 @@ export const signinMessages = defineMessages({
   },
   ru: {
     signInTitle: "Вход в Korat",
-    intro: "Войдите через один из сервисов или по ссылке из письма.",
+    intro: "Подключайте MCP-серверы и управляйте доступом приложений в своём пространстве.",
     unverifiedEmail: "Не удалось получить подтверждённый адрес электронной почты. Подтвердите адрес в сервисе, через который входите, и попробуйте снова. Если это рабочая почта, за помощью можно обратиться к администратору.",
     githubFailed: "Не удалось войти через GitHub. Попробуйте ещё раз.",
     googleFailed: "Не удалось войти через Google. Попробуйте ещё раз.",
@@ -67,7 +67,7 @@ export const signinMessages = defineMessages({
     github: "Продолжить через GitHub",
     google: "Продолжить через Google",
     workSignIn: "Войти с рабочей учётной записью",
-    orEmail: "Или войдите по электронной почте",
+    orEmail: "Или по почте",
     emailAddress: "Адрес электронной почты",
     emailRequired: "Введите адрес электронной почты.",
     emailInvalid: "Введите адрес электронной почты в правильном формате.",
@@ -115,7 +115,7 @@ export const signinMessages = defineMessages({
   },
   es: {
     signInTitle: "Inicia sesión en Korat",
-    intro: "Usa un proveedor o solicita un enlace de acceso por correo.",
+    intro: "Conecta servidores MCP y gestiona qué aplicaciones pueden usarlos en tu espacio.",
     unverifiedEmail: "No encontramos un correo verificado en tu cuenta. Verifica tu correo con tu proveedor y vuelve a iniciar sesión. Si usas una cuenta de trabajo, pide ayuda a tu administrador.",
     githubFailed: "No se completó el inicio de sesión con GitHub. Inténtalo de nuevo.",
     googleFailed: "No se completó el inicio de sesión con Google. Inténtalo de nuevo.",
@@ -123,7 +123,7 @@ export const signinMessages = defineMessages({
     github: "Continuar con GitHub",
     google: "Continuar con Google",
     workSignIn: "Iniciar sesión con una cuenta de trabajo",
-    orEmail: "O continúa con tu correo electrónico",
+    orEmail: "O usa el correo",
     emailAddress: "Dirección de correo electrónico",
     emailRequired: "Escribe tu dirección de correo electrónico.",
     emailInvalid: "Escribe una dirección de correo electrónico válida.",

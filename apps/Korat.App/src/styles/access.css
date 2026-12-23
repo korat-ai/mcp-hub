@@ -1,0 +1,100 @@
+.takt-access > h1 {
+  margin: 0;
+  font-size: 30px;
+  line-height: 34px;
+  font-weight: 650;
+  letter-spacing: -.045em;
+  overflow-wrap: anywhere;
+}
+
+.access-records {
+  border-block: 1px solid var(--takt-stroke);
+}
+
+.access-records :is(th, td) {
+  padding: 12px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.access-records td:last-child button {
+  height: auto;
+  min-height: 44px;
+  padding: 8px 12px;
+  white-space: normal;
+}
+
+.access-label { display: none; }
+
+/* One set of controls at all widths. Retain the column headings for
+   screen readers while each record gets its own visible labels. */
+@media (max-width: 799px) {
+  .access-records,
+  .access-records tbody,
+  .access-records tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .access-records thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .access-records tbody tr {
+    gap: 10px;
+    padding: 16px 12px;
+    background: var(--card);
+  }
+
+  .access-records td {
+    min-width: 0;
+    padding: 0;
+    text-align: start;
+  }
+
+  .access-records td[data-label] {
+    display: grid;
+    grid-template-columns: 36% minmax(0, 1fr);
+    justify-items: start;
+    align-items: center;
+    column-gap: 12px;
+  }
+
+  .access-records .access-label {
+    display: block;
+    color: var(--takt-muted);
+    font: 500 13px/1.4 var(--font-sans);
+  }
+
+  .access-records td[data-label] > * {
+    min-width: 0;
+    max-width: 100%;
+    height: auto;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .access-records td:last-child button { width: 100%; }
+}
+
+.access-summary > div,
+.access-summary > div [data-slot="badge"] {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.access-summary > div [data-slot="badge"] {
+  height: auto;
+  flex-wrap: wrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.access-summary button {
+  height: auto;
+  min-height: 44px;
+}

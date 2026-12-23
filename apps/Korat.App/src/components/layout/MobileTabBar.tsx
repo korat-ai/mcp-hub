@@ -1,80 +1,125 @@
-import { formatMessage, useLocale, useMessages } from '@/i18n';
+import { useId, useRef, useState, useSyncExternalStore } from 'react';
+import { Activity, Bot, BrainCircuit, ChevronDown, Cpu, LayoutGrid, LibraryBig, MessageCircle, Server, Shield, Users } from 'lucide-react';
+import { useRouterState } from '@tanstack/react-router';
+import { formatMessage, useMessages } from '@/i18n';
 import { shell } from '@/i18n/shell';
-/**
- * MobileTabBar — fixed bottom tab bar, visible only at <720px.
- *
- * Overview, catalog and the relay management sections.
- * Overview carries an amber count badge when there are pending access requests.
- */
-import { LayoutGrid, LibraryBig, Cpu, Server, Shield, Activity } from 'lucide-react';
-import { Link, useRouterState } from '@tanstack/react-router';
-import { cn } from '@/lib/utils';
 import { useSpace } from '@/hooks/useSpace';
-import { Badge } from '@/components/ui/badge';
+import { SignOutButton } from '@/components/UserMenu';
+import { agentPlatformEnabled } from '@/lib/features';
 import { accessNavigationCurrent } from './navigationCurrent';
+import { NavLink } from './NavLink';
 
-const TAB_ITEMS = [
-  { to: '/',         label: 'overview', icon: LayoutGrid },
-  { to: '/catalog',  label: 'catalog',  icon: LibraryBig },
-  { to: '/servers',  label: 'shortServers',  icon: Server },
-  { to: '/grants',   label: 'access',   icon: Shield },
+const CORE_NAV_ITEMS = [
+  { to: '/', label: 'overview', icon: LayoutGrid },
+  { to: '/servers', label: 'shortServers', icon: Server },
+  { to: '/catalog', label: 'catalog', icon: LibraryBig },
+  { to: '/grants', label: 'access', icon: Shield },
   { to: '/sessions', label: 'activity', icon: Activity },
-  { to: '/nodes',    label: 'runtimes', icon: Cpu },
+  { to: '/nodes', label: 'runtimes', icon: Cpu },
 ] as const;
 
-function PendingBadge() {
-  const t = useMessages(shell);
-  const locale = useLocale();
-  const { data } = useSpace();
-  const count = data?.pendingAccessRequests?.length ?? 0;
-  if (count === 0) return null;
-  return (
-    <Badge
-      className="absolute -top-1 -right-1 h-4 min-w-4 px-1 text-[10px] font-bold leading-none"
-      aria-label={formatMessage(t.requests, { number: count.toLocaleString(locale) })}
-    >
-      {count.toLocaleString(locale)}
-    </Badge>
-  );
+const AGENT_PLATFORM_NAV_ITEMS = [
+  { to: '/inference', label: 'inference', icon: BrainCircuit },
+  { to: '/agents', label: 'agents', icon: Bot },
+  { to: '/channels', label: 'channels', icon: MessageCircle },
+  { to: '/rooms', label: 'rooms', icon: Users },
+] as const;
+
+const NAV_ITEMS = agentPlatformEnabled ? [...CORE_NAV_ITEMS, ...AGENT_PLATFORM_NAV_ITEMS] : CORE_NAV_ITEMS;
+const PRIMARY_MOBILE_ITEMS = NAV_ITEMS.slice(0, 2);
+const EXTRA_MOBILE_ITEMS = NAV_ITEMS.slice(2);
+const COMPACT_NAV = '(max-width: 719px)';
+
+function subscribeToCompact(callback: () => void) {
+  const query = window.matchMedia?.(COMPACT_NAV);
+  query?.addEventListener('change', callback);
+  return () => query?.removeEventListener('change', callback);
 }
 
-export function MobileTabBar() {
+const compactMatches = () => window.matchMedia?.(COMPACT_NAV).matches ?? false;
+
+function matchesPath(pathname: string, route: string) {
+  return pathname === route || (route !== '/' && pathname.startsWith(`${route}/`));
+}
+
+function resolveActiveSection(path: string) {
+  const pathname = path.toLowerCase();
+  if (accessNavigationCurrent(pathname)) return '/grants';
+  if (matchesPath(pathname, '/approve')) return '/';
+  return NAV_ITEMS.find(item => item.to !== '/grants' && matchesPath(pathname, item.to))?.to;
+}
+
+/** Shared responsive console navigation. Every available section is a normal link. */
+export function ConsoleNavigation() {
   const t = useMessages(shell);
-  const pathname = useRouterState({ select: (s) => s.location.pathname });
+  const pathname = useRouterState({ select: state => state.location.pathname });
+  const { data: space } = useSpace();
+  const compact = useSyncExternalStore(subscribeToCompact, compactMatches, () => false);
+  const [expanded, setExpanded] = useState(false);
+  const moreRef = useRef<HTMLButtonElement>(null);
+  const panelId = useId();
+  const active = resolveActiveSection(pathname);
+  const activeExtra = EXTRA_MOBILE_ITEMS.find(item => item.to === active);
+  const pending = space?.pendingAccessRequests?.length ?? 0;
+
+  function closeMenu() {
+    if (!expanded) return;
+    setExpanded(false);
+    if (compact) moreRef.current?.focus();
+  }
+
+  function renderLink(item: (typeof NAV_ITEMS)[number]) {
+    return (
+      <NavLink
+        key={item.to}
+        to={item.to}
+        icon={item.icon}
+        label={t[item.label]}
+        current={item.to === '/grants' ? accessNavigationCurrent(pathname)
+          : item.to === active ? 'page' : undefined}
+        badge={item.to === '/' ? pending : undefined}
+        onClick={closeMenu}
+      />
+    );
+  }
 
   return (
     <nav
-      aria-label={t.mobileNav}
-      // Visible only below 720px. Matches the spec breakpoint exactly.
-      className="fixed bottom-0 inset-x-0 z-50 min-[720px]:hidden bg-card border-t border-border/40"
+      aria-label={compact ? t.mobileNav : t.main}
+      className={compact ? 'takt-nav takt-nav-compact' : 'takt-nav'}
+      onKeyDown={event => {
+        if (compact && expanded && event.key === 'Escape') {
+          event.preventDefault();
+          closeMenu();
+        }
+      }}
     >
-      <div className="flex items-stretch h-16 pb-[env(safe-area-inset-bottom)]">
-        {TAB_ITEMS.map(({ to, label, icon: Icon }) => {
-          const current = to === '/grants'
-            ? accessNavigationCurrent(pathname)
-            : pathname === to || (to !== '/' && pathname.startsWith(`${to}/`))
-              ? 'page'
-              : undefined;
-          return (
-            <Link
-              key={to}
-              to={to}
-              className={cn(
-                'relative flex min-w-0 flex-1 flex-col items-center justify-center gap-0.5 text-[9px] min-[380px]:text-[10px] font-medium transition-colors no-underline hover:no-underline',
-                current ? 'text-primary' : 'text-muted-foreground hover:text-foreground',
-              )}
-              aria-current={current}
-              activeOptions={to === '/grants' ? { exact: true } : undefined}
-            >
-              <span className="relative">
-                <Icon className="size-5" aria-hidden="true" />
-                {to === '/' && <PendingBadge />}
-              </span>
-              <span className="max-w-full text-center leading-tight wrap-anywhere">{t[label]}</span>
-            </Link>
-          );
-        })}
-      </div>
+      {compact ? (
+        <>
+          {PRIMARY_MOBILE_ITEMS.map(renderLink)}
+          <button
+            type="button"
+            ref={moreRef}
+            className="takt-nav-link takt-nav-more"
+            aria-expanded={expanded}
+            aria-controls={panelId}
+            aria-label={activeExtra ? formatMessage(t.moreCurrent, { section: t[activeExtra.label] }) : t.more}
+            aria-current={activeExtra && !expanded ? 'location' : undefined}
+            data-active={activeExtra ? 'true' : undefined}
+            onClick={() => setExpanded(value => !value)}
+          >
+            <span className="takt-nav-more-label">
+              {t.more}
+              {activeExtra && <small>{t[activeExtra.label]}</small>}
+            </span>
+            <ChevronDown size={16} aria-hidden="true" />
+          </button>
+          <div className="takt-nav-extra" id={panelId} hidden={!expanded}>
+            {EXTRA_MOBILE_ITEMS.map(renderLink)}
+            <SignOutButton compact />
+          </div>
+        </>
+      ) : NAV_ITEMS.map(renderLink)}
     </nav>
   );
 }

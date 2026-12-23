@@ -197,6 +197,13 @@ describe('GrantsPage — unfiltered list', () => {
   it('renders all grants when no filter param', async () => {
     renderPage();
     expect(await screen.findByText('Claude Agent')).toBeInTheDocument();
+    const table = screen.getByRole('table', { name: 'Permissions' });
+    const headers = Array.from(table.querySelectorAll('th'), head => head.textContent);
+    expect(headers.slice(0, -1)).toEqual(['Consumer', 'Server', 'Status', 'Granted']);
+    for (const row of table.querySelectorAll('tbody tr')) {
+      expect(Array.from(row.querySelectorAll('td[data-label]'), cell => cell.getAttribute('data-label')))
+        .toEqual(headers.slice(0, -1));
+    }
     expect(screen.getByText('GPT Bridge')).toBeInTheDocument();
   });
 
@@ -546,14 +553,14 @@ describe('GrantsPage — revoke flow', () => {
 
     const table = screen.getByRole('table');
     const row = within(table).getByRole('row', { name: new RegExp(longServer) });
-    expect(row).toHaveClass('max-md:grid');
+    expect(table).toHaveClass('access-records');
     expect(within(table).getByRole('columnheader', { name: 'Server' })).toBeInTheDocument();
     for (const label of ['Consumer', 'Server', 'Status', 'Granted']) {
       expect(within(row).getByText(label)).toHaveAttribute('aria-hidden', 'true');
     }
     const actionName = `Revoke access for Claude Agent to ${longServer}`;
     expect(within(table).getAllByRole('button', { name: actionName })).toHaveLength(1);
-    expect(within(table).getByRole('button', { name: actionName })).toHaveClass('max-md:min-h-11');
+    expect(within(table).getByRole('button', { name: actionName })).toBe(within(row).getByRole('button'));
 
     fireEvent.click(within(row).getByRole('button', { name: actionName }));
     const dialog = await screen.findByRole('dialog', { name: `Revoke Claude Agent's access to ${longServer}?` });

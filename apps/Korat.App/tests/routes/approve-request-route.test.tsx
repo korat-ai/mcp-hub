@@ -11,7 +11,8 @@
  * and loads the component identically to production.
  */
 import { describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { onlineManager } from '@tanstack/react-query';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import {
   createMemoryHistory,
@@ -24,6 +25,9 @@ import { http, HttpResponse } from 'msw';
 import { server } from '../setup';
 import { withQueryClient } from '../test-utils';
 import type { AccessRequestDto } from '@/types/api';
+import { setLanguage } from '@/i18n';
+import { accessMessages } from '@/i18n/access';
+import { shell } from '@/i18n/shell';
 
 // Stub next-themes for Toaster dependency.
 vi.mock('next-themes', () => ({ useTheme: () => ({ theme: 'light' }) }));
@@ -112,6 +116,52 @@ function renderApproveRoute(requestId = 'r1') {
 // ---------------------------------------------------------------------------
 
 describe('approve.$requestId route', () => {
+  it.each(['en', 'ru', 'es'] as const)('keeps one main heading while loading, reviewing and approving in %s', async locale => {
+    act(() => setLanguage(locale));
+    const t = accessMessages[locale];
+    let release!: () => void;
+    const firstRead = new Promise<void>(resolve => { release = resolve; });
+    let approved = false;
+    server.use(
+      http.get('/api/access-requests/r1', async () => {
+        await firstRead;
+        return HttpResponse.json(approved ? APPROVED_REQUEST : PENDING_REQUEST);
+      }),
+      http.post('/api/access-requests/r1/approve', () => {
+        approved = true;
+        return HttpResponse.json({ id: 'g1', status: 'Active' });
+      }),
+    );
+    const user = userEvent.setup();
+    try {
+      renderApproveRoute('r1');
+      const loadingHeading = await screen.findByRole('heading', { level: 1, name: shell[locale].approve });
+      expect(loadingHeading).toHaveClass('sr-only');
+      expect(screen.getAllByRole('heading', { level: 1 })).toEqual([loadingHeading]);
+      release();
+      const pendingHeading = await screen.findByRole('heading', { level: 1, name: 'planner-node → postgres' });
+      expect(pendingHeading).toBeVisible();
+      expect(screen.getAllByRole('heading', { level: 1 })).toEqual([pendingHeading]);
+      await user.click(screen.getByRole('button', { name: t.allow }));
+      const approvedHeading = await screen.findByRole('heading', { level: 1, name: t.approved });
+      expect(approvedHeading).toBeVisible();
+      expect(screen.getAllByRole('heading', { level: 1 })).toEqual([approvedHeading]);
+    } finally {
+      release();
+      act(() => setLanguage('en'));
+    }
+  });
+
+  it('exposes the page heading while offline', async () => {
+    server.use(http.get('/api/access-requests/r1', () => HttpResponse.json(PENDING_REQUEST)));
+    act(() => onlineManager.setOnline(false));
+    try {
+      renderApproveRoute('r1');
+      expect(await screen.findByRole('alert')).toHaveTextContent(accessMessages.en.offline);
+      expect(screen.getAllByRole('heading', { level: 1 })).toEqual([screen.getByRole('heading', { level: 1, name: 'Approve' })]);
+    } finally { act(() => onlineManager.setOnline(true)); }
+  });
+
   it('Pending request → renders Allow and Deny buttons', async () => {
     server.use(
       http.get('/api/access-requests/r1', () =>
@@ -174,6 +224,7 @@ describe('approve.$requestId route', () => {
     await waitFor(() =>
       expect(screen.getByText(/request was denied/i)).toBeInTheDocument(),
     );
+    expect(screen.getAllByRole('heading', { level: 1 })).toEqual([screen.getByRole('heading', { level: 1, name: 'Request was denied' })]);
   });
 
   it('load error (5xx/4xx other than 404) → renders ErrorState', async () => {
@@ -188,6 +239,7 @@ describe('approve.$requestId route', () => {
     await waitFor(() =>
       expect(screen.getByText(/could not load request/i)).toBeInTheDocument(),
     );
+    expect(screen.getAllByRole('heading', { level: 1 })).toEqual([screen.getByRole('heading', { level: 1, name: 'Approve' })]);
   });
 
   it('404 → renders the distinct "Request not found" state, not the generic ErrorState', async () => {
@@ -203,5 +255,6 @@ describe('approve.$requestId route', () => {
       expect(screen.getByText(/request not found/i)).toBeInTheDocument(),
     );
     expect(screen.queryByText(/could not load request/i)).not.toBeInTheDocument();
+    expect(screen.getAllByRole('heading', { level: 1 })).toEqual([screen.getByRole('heading', { level: 1, name: 'Approve' })]);
   });
 });

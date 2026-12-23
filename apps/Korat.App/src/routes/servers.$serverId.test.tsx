@@ -303,6 +303,7 @@ describe('ServerDetailPage — not found', () => {
   it('shows a not-found empty state for an unknown serverId', async () => {
     renderPage('/servers/does-not-exist');
     expect(await screen.findByText('Server not found')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1 })).toHaveAccessibleName('MCP servers');
   });
 });
 
@@ -346,5 +347,6 @@ describe('ServerDetailPage — error state', () => {
     mockSpaceGet.mockRejectedValue(new Error('Network error'));
     renderPage();
     expect(await screen.findByText(/could not load server/i)).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1 })).toHaveAccessibleName('MCP servers');
   });
 });

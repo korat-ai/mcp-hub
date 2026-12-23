@@ -6,6 +6,8 @@ import { http, HttpResponse } from 'msw';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ThemeProvider } from '@/components/layout/ThemeProvider';
 import { setLanguage } from '@/i18n';
+import { accountNavMessages } from '@/i18n/accountNav';
+import { sharingMessages } from '@/i18n/sharing';
 import { queryKeys } from '@/lib/queryKeys';
 import { routeTree } from '@/routeTree.gen';
 import type { DirectoryAttemptOutcome, OrganizationDirectoryStatusDto, OrganizationSharingDto, SharingInvitationDto, SharingRemovalEntry, SharingRemovalSummary } from '@/types/api';
@@ -134,6 +136,35 @@ afterEach(() => {
 });
 
 describe('Account → Team sharing', () => {
+  it.each(['en', 'ru', 'es'] as const)('keeps one localized Account heading across its tabs in %s', async locale => {
+    setLanguage(locale);
+    signedInAs(owner);
+    server.use(
+      http.get(path, () => HttpResponse.json(overview(owner))),
+      http.get(`${path}/services`, () => HttpResponse.json({ accountId: owner, managed: [], work: [], catalog: [] })),
+      http.get('/api/auth/sessions', () => HttpResponse.json([])),
+      http.get('/api/cli/tokens', () => HttpResponse.json([])),
+    );
+    const t = accountNavMessages[locale];
+    const user = userEvent.setup();
+    const { router } = renderRoute('/app/account/profile');
+    const expectHeading = () => {
+      const heading = screen.getByRole('heading', { level: 1, name: t.account });
+      expect(heading).toBeVisible();
+      expect(screen.getAllByRole('heading', { level: 1 })).toEqual([heading]);
+    };
+    await screen.findByText('Synthetic Account');
+    expectHeading();
+    for (const label of [t.security, t.cliTokens, sharingMessages[locale].title]) {
+      await user.click(await screen.findByRole('link', { name: label }));
+      await waitFor(() => expect(screen.getByRole('link', { name: label })).toHaveAttribute('aria-current', 'page'));
+      expectHeading();
+    }
+    await act(() => router.navigate({ to: '/account/services' }));
+    await screen.findByRole('heading', { name: sharingMessages[locale].services });
+    expectHeading();
+  });
+
   it('enables sharing, invites one account, revokes its assignment and turns sharing off', async () => {
     const user = userEvent.setup();
     document.cookie = csrfCookie;

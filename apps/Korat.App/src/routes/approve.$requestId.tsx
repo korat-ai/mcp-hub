@@ -1,5 +1,6 @@
 import { useMessages, formatMessage } from '@/i18n';
 import { accessMessages } from '@/i18n/access';
+import { shell } from '@/i18n/shell';
 import { createFileRoute, Link } from '@tanstack/react-router';
 import { ArrowLeft, CheckCircle2, Search, XCircle } from 'lucide-react';
 import { Card } from '@/components/ui/card';
@@ -27,6 +28,7 @@ export const Route = createFileRoute('/approve/$requestId')({
 
 export function ApprovePage() {
   const t = useMessages(accessMessages);
+  const shellText = useMessages(shell);
   const { requestId } = Route.useParams();
 
   const req = useAccessRequest(requestId);
@@ -48,11 +50,14 @@ export function ApprovePage() {
     </Link>
   );
 
-  if (req.isPaused) return <ErrorState message={t.offline} onRetry={() => void req.refetch()} />;
+  const title = <h1 className="sr-only">{shellText.approve}</h1>;
+
+  if (req.isPaused) return <>{title}<ErrorState message={t.offline} onRetry={() => void req.refetch()} /></>;
 
   if (req.isPending || (!req.isFetchedAfterMount && req.isFetching)) {
     return (
       <div className="max-w-2xl mx-auto space-y-4">
+        {title}
         {backLink}
         <Card className="p-8 space-y-4">
           <Skeleton className="h-8 w-2/3" />
@@ -69,6 +74,7 @@ export function ApprovePage() {
     if (req.error instanceof ApiError && req.error.status === 404) {
       return (
         <div className="max-w-2xl mx-auto space-y-4">
+          {title}
           {backLink}
           <Card className="p-8">
             <EmptyState
@@ -82,6 +88,7 @@ export function ApprovePage() {
     }
     return (
       <div className="max-w-2xl mx-auto space-y-4">
+        {title}
         {backLink}
         <ErrorState
           message={t.requestError}
@@ -110,7 +117,7 @@ export function ApprovePage() {
               ? <CheckCircle2 className="size-6" aria-hidden="true" />
               : <XCircle className="size-6" aria-hidden="true" />}
           </span>
-          <h3 className="text-base font-semibold">{outcome[r.status] ?? t.resolved}</h3>
+          <h1 className="text-base font-semibold">{outcome[r.status] ?? t.resolved}</h1>
           <p className="font-mono text-xs text-muted-foreground">
             {r.agentNodeName} → {r.mcpServerName} · {r.id}
           </p>
@@ -138,11 +145,11 @@ export function ApprovePage() {
       <Card className="p-4 sm:p-8 space-y-6 [overflow-wrap:anywhere]">
         <header className="space-y-2">
           {/* Primary heading uses friendly consumer/server names; raw client id is secondary. */}
-          <h2 className="text-lg font-semibold">
+          <h1 className="text-lg font-semibold">
             <span>{r.agentNodeName}</span>
             {' → '}
             <span>{r.mcpServerName}</span>
-          </h2>
+          </h1>
           <div className="flex items-center gap-3">
             <AccessRequestStatusBadge status={r.status} />
             {/* #113: live "N ago" hint so the approver sees urgency */}

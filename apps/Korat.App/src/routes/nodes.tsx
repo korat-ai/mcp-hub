@@ -78,16 +78,16 @@ function NodesPage() {
 
   if (atDetail) return <Outlet />;
 
-  if (space.isPaused) return <ErrorState message={common.offlineNotice} onRetry={() => void space.refetch()} />;
+  const title = <h1 className="sr-only">{t.runtimes}</h1>;
 
-  if (space.isPending) return <TableSkeleton headers={[common.name, t.host, common.status, t.servers, common.sessions, common.lastSeen, '']} />;
-
-  if (space.isError) {
+  if (space.isPaused || space.isPending || space.isError) {
     return (
-      <ErrorState
-        message={t.loadListFailed}
-        onRetry={() => space.refetch()}
-      />
+      <>
+        {title}
+        {space.isPaused ? <ErrorState message={common.offlineNotice} onRetry={() => void space.refetch()} />
+          : space.isPending ? <TableSkeleton headers={[common.name, t.host, common.status, t.servers, common.sessions, common.lastSeen, '']} />
+          : <ErrorState message={t.loadListFailed} onRetry={() => space.refetch()} />}
+      </>
     );
   }
 
@@ -98,6 +98,7 @@ function NodesPage() {
   if (runtimes.length === 0) {
     return (
       <>
+        {title}
         <AddRuntimeLink label={t.add} />
         <EmptyState
           icon={Cpu}
@@ -135,6 +136,7 @@ function NodesPage() {
 
   return (
     <div className="flex flex-col gap-4">
+      {title}
       <AddRuntimeLink label={t.add} />
 
       {nameFilter && chipLabel !== undefined && (

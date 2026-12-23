@@ -1,4 +1,4 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRouter, RouterProvider } from '@tanstack/react-router';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -6,8 +6,11 @@ import { http, HttpResponse } from 'msw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ThemeProvider } from '@/components/layout/ThemeProvider';
 import { setLanguage } from '@/i18n';
+import { shell } from '@/i18n/shell';
+import { accessMessages } from '@/i18n/access';
 import { employeeGrantMessages } from '@/i18n/employeeGrants';
 import { queryKeys } from '@/lib/queryKeys';
+import { api } from '@/lib/api';
 import { serviceRequestsKey } from '@/account/serviceRequests';
 import { serviceRequestMessages } from '@/i18n/serviceRequests';
 import { routeTree } from '@/routeTree.gen';
@@ -148,7 +151,7 @@ function renderReview(enabled: unknown = true) {
   const user = userEvent.setup();
   vi.stubGlobal('matchMedia', (media: string) => ({ matches: false, media, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
   render(<QueryClientProvider client={client}><ThemeProvider><RouterProvider router={router} /></ThemeProvider></QueryClientProvider>);
-  return { first, second, account, rows, lists, details, actions, reads, requests, inbox, inboxReads, decide, client, user };
+  return { router, first, second, account, rows, lists, details, actions, reads, requests, inbox, inboxReads, decide, client, user };
 }
 
 async function region() {
@@ -157,6 +160,44 @@ async function region() {
 
 async function openButton(view: ReturnType<typeof within>, id: string) {
   return view.findByRole('button', { name: new RegExp(id) });
+}
+
+async function openOwnerDecision() {
+  const fixture = renderReview();
+  const request = serviceRequest(fixture.first, { status: 'pending', confirmation: null });
+  fixture.requests.push(request);
+  await openButton(await region(), firstGrant);
+  const inbox = within(await screen.findByRole('region', { name: inboxText.received }));
+  await fixture.user.click(await inbox.findByText(request.name));
+  await fixture.user.click(inbox.getByRole('button', { name: inboxText.deny }));
+  const confirm = within(await screen.findByRole('dialog')).getByRole('button', { name: inboxText.deny });
+  return { ...fixture, request, confirm };
+}
+
+async function startOwnerDecision(status = 204) {
+  const fixture = await openOwnerDecision();
+  const { request, confirm } = fixture;
+  const delay = deferred();
+  fixture.decide.mockImplementationOnce(async () => {
+    await delay.pending;
+    if (status === 204) {
+      fixture.requests[0] = { ...request, status: 'denied', version: 'ee000000-1111-4111-a111-111111111111' };
+    }
+    return new HttpResponse(null, { status });
+  });
+  await fixture.user.click(confirm);
+  await waitFor(() => expect(fixture.decide).toHaveBeenCalledExactlyOnceWith(request.id, 'deny', { accountId: owner, version: request.version }));
+  return { ...fixture, delay };
+}
+
+async function revisitAccess(user: ReturnType<typeof userEvent.setup>, waitForGrants = true) {
+  const nav = within(screen.getByRole('navigation', { name: shell.en.main }));
+  await user.click(nav.getByRole('link', { name: shell.en.activity }));
+  await waitFor(() => expect(screen.queryByRole('region', { name: t.title })).toBeNull());
+  await user.click(nav.getByRole('link', { name: shell.en.access }));
+  const view = await region();
+  if (waitForGrants) await openButton(view, firstGrant);
+  return view;
 }
 
 beforeEach(() => setLanguage('en'));
@@ -682,6 +723,324 @@ describe('employee grant review on /grants', () => {
     expect(screen.getByText(inboxText.confirmationRecorded)).toBeVisible();
   });
 
+  it('abandons a preflight on leaving and waits for the identity check before showing requests again', async () => {
+    const { user, confirm, decide, inbox } = await openOwnerDecision();
+    const identity = deferred();
+    const checking = vi.fn();
+    server.use(http.get('/api/auth/me', async () => {
+      checking();
+      await identity.pending;
+      return HttpResponse.json({ userId: owner, employeeGrantReviewEnabled: true,
+        displayName: 'Marina', primaryEmail: 'fixture@example.test', providers: [], pendingEmailChange: null });
+    }));
+    try {
+      await user.click(confirm);
+      await waitFor(() => expect(checking).toHaveBeenCalledTimes(1));
+      const view = await revisitAccess(user, false);
+      expect(view.getByRole('button', { name: t.refresh })).toBeDisabled();
+      expect(screen.getByText(inboxText.saving)).toBeVisible();
+      expect(inbox).toHaveBeenCalledTimes(1);
+      await act(async () => identity.release());
+      expect(await screen.findByText(inboxText.pending)).toBeVisible();
+      expect(view.getByRole('button', { name: t.refresh })).toBeEnabled();
+      expect(decide).not.toHaveBeenCalled();
+    } finally {
+      identity.release();
+    }
+  });
+
+  it('keeps one owner decision through Activity and back, including the read after the POST', async () => {
+    const { user, request, delay, decide, inbox, lists, requests } = await startOwnerDecision();
+    const result = deferred();
+    try {
+      const view = await revisitAccess(user);
+      const queue = within(await screen.findByRole('region', { name: inboxText.received }));
+      expect(queue.queryByText(request.name)).toBeNull();
+      expect(queue.queryByRole('button', { name: inboxText.approve, hidden: true })).toBeNull();
+      expect(decide).toHaveBeenCalledTimes(1);
+      expect(queue.getByText(inboxText.saving)).toBeVisible();
+      const refresh = view.getByRole('button', { name: t.refresh });
+      const listReads = lists.mock.calls.length;
+      expect(refresh).toBeDisabled();
+      await user.click(refresh);
+      await user.click(queue.getByRole('button', { name: inboxText.refresh }));
+      expect(lists).toHaveBeenCalledTimes(listReads);
+      expect(inbox).toHaveBeenCalledTimes(2);
+      inbox.mockImplementationOnce(async accountId => {
+        await result.pending;
+        return HttpResponse.json({ accountId, received: requests, sent: [] });
+      });
+      await act(async () => delay.release());
+      await waitFor(() => expect(inbox).toHaveBeenCalledTimes(3));
+      expect(refresh).toBeDisabled();
+      expect(queue.queryByText(request.name)).toBeNull();
+      await user.click(refresh);
+      expect(lists).toHaveBeenCalledTimes(listReads);
+      expect(inbox).toHaveBeenCalledTimes(3);
+      await act(async () => result.release());
+      expect(await queue.findByText(inboxText.denied)).toBeVisible();
+      expect(refresh).toBeEnabled();
+      await user.click(refresh);
+      await waitFor(() => expect(inbox).toHaveBeenCalledTimes(4));
+      expect(await openButton(view, firstGrant)).toBeVisible();
+      expect(decide).toHaveBeenCalledTimes(1);
+    } finally {
+      delay.release();
+      result.release();
+    }
+  });
+
+  it('requires an explicit fresh inbox after a late uncertain result, even across a second visit', async () => {
+    const { user, delay, decide, inbox, request, requests } = await startOwnerDecision(503);
+    try {
+      await revisitAccess(user);
+      await act(async () => delay.release());
+      expect(await screen.findByText(inboxText.writeFailed)).toBeVisible();
+      const view = await revisitAccess(user);
+      const queue = within(await screen.findByRole('region', { name: inboxText.received }));
+      expect(await queue.findByText(inboxText.writeFailed)).toBeVisible();
+      expect(queue.queryByText(request.name)).toBeNull();
+      expect(view.getByRole('button', { name: t.refresh })).toBeEnabled();
+      const before = inbox.mock.calls.length;
+      requests[0] = { ...request, status: 'denied' };
+      await user.click(queue.getByRole('button', { name: inboxText.refresh }));
+      expect(await queue.findByText(inboxText.denied)).toBeVisible();
+      expect(inbox).toHaveBeenCalledTimes(before + 1);
+      expect(queue.queryByText(inboxText.writeFailed)).toBeNull();
+      expect(decide).toHaveBeenCalledTimes(1);
+    } finally {
+      delay.release();
+    }
+  });
+
+  it('allows another owner to act without releasing the first owner’s pending decision', async () => {
+    const { user, delay, decide, account, client, request, requests } = await startOwnerDecision();
+    const second = { ...request, id: 'dd000000-1111-4111-a111-111111111111', ownerId: otherOwner, name: 'Other inbox' };
+    try {
+      account.id = otherOwner;
+      requests[0] = second;
+      await act(() => client.invalidateQueries({ queryKey: queryKeys.auth.me() }));
+      await user.click(await screen.findByText(second.name));
+      expect((await region()).getByRole('button', { name: t.refresh })).toBeEnabled();
+      await user.click(screen.getByRole('button', { name: inboxText.approve }));
+      decide.mockImplementationOnce(() => {
+        requests[0] = { ...second, status: 'approved' };
+        return new HttpResponse(null, { status: 204 });
+      });
+      await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: inboxText.approve }));
+      expect(await screen.findByText(inboxText.requestApproved)).toBeVisible();
+      expect(decide).toHaveBeenLastCalledWith(second.id, 'approve', { accountId: otherOwner, version: second.version });
+
+      account.id = owner;
+      requests[0] = request;
+      await act(() => client.invalidateQueries({ queryKey: queryKeys.auth.me() }));
+      expect(await screen.findByText(inboxText.saving)).toBeVisible();
+      expect((await region()).getByRole('button', { name: t.refresh })).toBeDisabled();
+      expect(screen.queryByText(second.name)).toBeNull();
+      await act(async () => delay.release());
+      expect(await screen.findByText(inboxText.denied)).toBeVisible();
+      expect(decide).toHaveBeenCalledTimes(2);
+    } finally {
+      delay.release();
+    }
+  });
+
+  it('keeps the Access heading and tabs when grants are paused offline', async () => {
+    const { client } = renderReview();
+    await openButton(await region(), firstGrant);
+    try {
+      act(() => onlineManager.setOnline(false));
+      await act(() => client.refetchQueries({ queryKey: queryKeys.grants.all }));
+      expect(await screen.findByText(accessMessages.en.offline)).toBeVisible();
+      expect(screen.getByRole('heading', { level: 1, name: accessMessages.en.access })).toBeVisible();
+      expect(screen.getByRole('navigation', { name: accessMessages.en.access })).toBeVisible();
+      expect(screen.queryByRole('region', { name: t.title })).toBeNull();
+    } finally {
+      act(() => onlineManager.setOnline(true));
+    }
+    expect(await openButton(await region(), firstGrant)).toBeVisible();
+  });
+
+  it('never restores a pre-write row when the result read fails after returning', async () => {
+    const { user, request, delay, decide, inbox } = await startOwnerDecision();
+    try {
+      const view = await revisitAccess(user);
+      inbox.mockImplementationOnce(() => new HttpResponse(null, { status: 503 }));
+      await act(async () => delay.release());
+      const queue = within(await screen.findByRole('region', { name: inboxText.received }));
+      expect(await queue.findByText(inboxText.loadFailed)).toBeVisible();
+      expect(queue.queryByText(request.name)).toBeNull();
+      expect(queue.queryByRole('button', { name: inboxText.approve, hidden: true })).toBeNull();
+      expect(view.getByRole('button', { name: t.refresh })).toBeEnabled();
+      await user.click(queue.getByRole('button', { name: inboxText.refresh }));
+      expect(await queue.findByText(inboxText.denied)).toBeVisible();
+      expect(decide).toHaveBeenCalledTimes(1);
+    } finally {
+      delay.release();
+    }
+  });
+
+  it('checks the result after reconnecting before a delayed POST returns', async () => {
+    const { delay, decide } = await startOwnerDecision();
+    try {
+      act(() => onlineManager.setOnline(false));
+      expect(await screen.findByText(inboxText.offline)).toBeVisible();
+      act(() => onlineManager.setOnline(true));
+      expect(await screen.findByText(inboxText.saving)).toBeVisible();
+      await act(async () => delay.release());
+      expect(await screen.findByText(inboxText.denied)).toBeVisible();
+      expect(decide).toHaveBeenCalledTimes(1);
+    } finally {
+      act(() => onlineManager.setOnline(true));
+      delay.release();
+    }
+  });
+
+  it.each(['visibility', 'account recovery'])('requires a new inbox read after a delayed decision and %s', async trigger => {
+    const { delay, decide, inbox, requests, client } = await startOwnerDecision();
+    const stale = deferred();
+    try {
+      act(() => onlineManager.setOnline(false));
+      expect(await screen.findByText(inboxText.offline)).toBeVisible();
+      act(() => onlineManager.setOnline(true));
+      expect(await screen.findByText(inboxText.saving)).toBeVisible();
+      if (trigger === 'account recovery') {
+        server.use(http.get('/api/auth/me', () => new HttpResponse(null, { status: 503 }), { once: true }));
+        act(() => window.dispatchEvent(new Event('focus')));
+        await waitFor(() => expect(client.getQueryState(queryKeys.auth.me())?.status).toBe('error'));
+      }
+
+      // Hold any read that captured Pending. A later decision must be
+      // visible without waiting for that older snapshot to return.
+      inbox.mockImplementation(async accountId => {
+        const snapshot = requests[0];
+        if (snapshot.status === 'pending') await stale.pending;
+        return HttpResponse.json({ accountId, received: [snapshot], sent: [] });
+      });
+      const previous = client.getQueryState(queryKeys.auth.me())!.dataUpdateCount;
+      act(() => {
+        if (trigger === 'visibility') document.dispatchEvent(new Event('visibilitychange', { bubbles: true }));
+        window.dispatchEvent(new Event('focus'));
+      });
+      await waitFor(() => expect(client.getQueryState(queryKeys.auth.me())?.dataUpdateCount).toBeGreaterThan(previous));
+      await act(async () => delay.release());
+      expect(await screen.findByText(inboxText.denied)).toBeVisible();
+      await act(async () => stale.release());
+      expect(screen.queryByText(inboxText.pending)).toBeNull();
+      expect(screen.getByText(inboxText.denied)).toBeVisible();
+      expect(decide).toHaveBeenCalledTimes(1);
+    } finally {
+      act(() => onlineManager.setOnline(true));
+      stale.release();
+      delay.release();
+    }
+  });
+
+  it('uses one fresh result read when returning from the catalog with cached requests', async () => {
+    const { user, inbox, request, delay, decide } = await startOwnerDecision();
+    const result = deferred();
+    try {
+      server.use(http.get('/api/catalog', () => HttpResponse.json({
+        accountId: owner,
+        owned: { spaceId: 'dd000000-1111-4111-a111-111111111111', spaceName: request.spaceName, services: [] },
+        shared: { status: 'ready', services: [] },
+      })));
+      const sent = { ...request, id: 'dd000000-1111-4111-a111-111111111111',
+        employeeId: owner, ownerId: otherOwner, name: 'Catalog request' };
+      inbox.mockImplementationOnce(accountId => HttpResponse.json({ accountId, received: [request], sent: [sent] }));
+      const nav = within(screen.getByRole('navigation', { name: shell.en.main }));
+      await user.click(nav.getByRole('link', { name: shell.en.catalog }));
+      expect(await screen.findByText(sent.name)).toBeVisible();
+      await user.click(nav.getByRole('link', { name: shell.en.access }));
+      await openButton(await region(), firstGrant);
+      expect(inbox).toHaveBeenCalledTimes(3);
+      expect(screen.queryByText(inboxText.pending)).toBeNull();
+
+      const read = vi.fn(async (accountId: string) => {
+        await result.pending;
+        return HttpResponse.json({ accountId, received: [{ ...request, status: 'denied' }], sent: [] });
+      });
+      inbox.mockImplementation(read);
+      await act(async () => delay.release());
+      await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+      expect((await region()).getByRole('button', { name: t.refresh })).toBeDisabled();
+      await act(async () => result.release());
+      expect(await screen.findByText(inboxText.denied)).toBeVisible();
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(decide).toHaveBeenCalledTimes(1);
+    } finally {
+      result.release();
+      delay.release();
+    }
+  });
+
+  it('does not let a reply from before sign-out release a new decision in the same account', async () => {
+    const posts = vi.spyOn(api.organizationSharing.serviceRequests, 'update');
+    const { router, user, request, delay, decide, requests } = await startOwnerDecision(503);
+    const next = deferred();
+    try {
+      server.use(http.post('/api/auth/signout', () => new HttpResponse(null, { status: 204 })));
+      await user.click(screen.getByRole('button', { name: shell.en.signOut }));
+      await waitFor(() => expect(router.state.location.pathname).toBe('/signin'));
+      // Simulate the authenticated return with the same QueryClient after sign-out cleared its cache.
+      const second = { ...request, id: 'dd000000-1111-4111-a111-111111111111', name: 'New session' };
+      requests[0] = second;
+      await act(() => router.navigate({ to: '/grants' }));
+      await user.click(await screen.findByText(second.name));
+      await user.click(screen.getByRole('button', { name: inboxText.approve }));
+      decide.mockImplementationOnce(async () => {
+        await next.pending;
+        requests[0] = { ...second, status: 'approved' };
+        return new HttpResponse(null, { status: 204 });
+      });
+      await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: inboxText.approve }));
+      await waitFor(() => expect(decide).toHaveBeenCalledTimes(2));
+      await act(async () => {
+        delay.release();
+        await expect(posts.mock.results[0].value).rejects.toMatchObject({ status: 503 });
+      });
+      const view = await revisitAccess(user);
+      expect(view.getByRole('button', { name: t.refresh })).toBeDisabled();
+      expect(screen.queryByText(inboxText.writeFailed)).toBeNull();
+      await act(async () => next.release());
+      expect(await screen.findByText(inboxText.approved)).toBeVisible();
+      expect(view.getByRole('button', { name: t.refresh })).toBeEnabled();
+    } finally {
+      delay.release();
+      next.release();
+    }
+  });
+
+  it('replaces a result read interrupted by navigation before allowing another refresh', async () => {
+    const { user, delay, decide, inbox, inboxReads, requests } = await startOwnerDecision();
+    const previous = deferred();
+    const replacement = deferred();
+    try {
+      for (const read of [previous, replacement]) {
+        inbox.mockImplementationOnce(async accountId => {
+          await read.pending;
+          return HttpResponse.json({ accountId, received: requests, sent: [] });
+        });
+      }
+      await act(async () => delay.release());
+      await waitFor(() => expect(inbox).toHaveBeenCalledTimes(3));
+      const view = await revisitAccess(user);
+      await waitFor(() => expect(inbox).toHaveBeenCalledTimes(4));
+      expect(inboxReads[2].signal.aborted).toBe(true);
+      await act(async () => previous.release());
+      expect(view.getByRole('button', { name: t.refresh })).toBeDisabled();
+      expect(screen.getByText(inboxText.saving)).toBeVisible();
+      await act(async () => replacement.release());
+      expect(await screen.findByText(inboxText.denied)).toBeVisible();
+      expect(view.getByRole('button', { name: t.refresh })).toBeEnabled();
+      expect(decide).toHaveBeenCalledTimes(1);
+    } finally {
+      previous.release();
+      replacement.release();
+      delay.release();
+    }
+  });
+
   it('disables permissions refresh through the pre-write check, POST and its result check', async () => {
     const fixture = renderReview();
     const request = serviceRequest(fixture.first, { status: 'pending', confirmation: null });
@@ -945,6 +1304,43 @@ describe('employee grant review on /grants', () => {
     expect(screen.queryByText(inboxText.ownerReturnToApp)).toBeNull();
     expect(screen.getByText('New inbox service')).toBeVisible();
     expect(fixture.inbox.mock.calls).toEqual([[owner], [owner], [otherOwner]]);
+  });
+
+  it('keeps the exact permission via the Takt language picker and clears it on withdrawal during paging', async () => {
+    const fixture = renderReview();
+    const { second, user, actions } = fixture;
+    fixture.details.mockImplementation(() => HttpResponse.json(verifiedDetail(second)));
+    const next = deferred();
+    actions.mockImplementationOnce(() => HttpResponse.json({ ...verifiedDetail(second), comparison: firstActionPage() }))
+      .mockImplementationOnce(async () => {
+        await next.pending;
+        return new HttpResponse(null, { status: 404 });
+      });
+    const view = await region();
+    await user.click(await openButton(view, secondGrant));
+    await user.click(await view.findByRole('button', { name: t.viewActions }));
+    expect(await view.findByText('changed-action')).toBeVisible();
+
+    await user.selectOptions(screen.getByRole('combobox', { name: shell.en.language }), 'ru');
+    expect(within(screen.getByRole('navigation', { name: shell.ru.main })).getByRole('link', { name: shell.ru.access })).toHaveAttribute('aria-current', 'page');
+    const ru = within(screen.getByRole('region', { name: employeeGrantMessages.ru.title }));
+    expect(ru.getByText(employeeGrantMessages.ru.actionScope)).toBeVisible();
+    expect(ru.getByText('changed-action')).toBeVisible();
+    expect(actions).toHaveBeenCalledExactlyOnceWith(owner, second.activationId, secondGrant, null);
+
+    try {
+      await user.click(ru.getByRole('button', { name: employeeGrantMessages.ru.next }));
+      await waitFor(() => expect(actions).toHaveBeenLastCalledWith(owner, second.activationId, secondGrant, actionCursor));
+      await user.selectOptions(screen.getByRole('combobox', { name: shell.ru.language }), 'es');
+      expect(within(screen.getByRole('navigation', { name: shell.es.main })).getByRole('link', { name: shell.es.access })).toHaveAttribute('aria-current', 'page');
+      expect(screen.queryByText('changed-action')).not.toBeInTheDocument();
+    } finally {
+      next.release();
+    }
+    expect(await screen.findByText(employeeGrantMessages.es.actionUnavailable)).toBeVisible();
+    expect(screen.queryByText('changed-action')).not.toBeInTheDocument();
+    expect(actions).toHaveBeenCalledTimes(2);
+    expect(fixture.decide).not.toHaveBeenCalled();
   });
 
   it('preserves the reviewed identity on RU/ES switches with translated scope and controls', async () => {

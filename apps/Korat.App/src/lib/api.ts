@@ -133,7 +133,9 @@ function pendingLinkHeaders(attempt: string | null): HeadersInit | undefined {
 
 export const api = {
   meta: {
-    version: () => request<VersionDto>('/api/version'),
+    version: (signal?: AbortSignal) => request<VersionDto>('/api/version', {
+      cache: 'no-store', redirect: 'error', expectedStatus: 200, signal,
+    }),
   },
   space: {
     get: () => request<SpaceDto>('/api/space'),

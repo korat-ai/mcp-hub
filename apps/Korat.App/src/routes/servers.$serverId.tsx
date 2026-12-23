@@ -114,11 +114,13 @@ function ServerDetailPage() {
     [space.data?.serverTime],
   );
 
-  if (space.isPaused) return <ErrorState message={t.offlineNotice} onRetry={() => void space.refetch()} />;
+  const sectionTitle = <h1 className="sr-only">{t.servers}</h1>;
+  if (space.isPaused) return <>{sectionTitle}<ErrorState message={t.offlineNotice} onRetry={() => void space.refetch()} /></>;
 
   if (space.isPending) {
     return (
       <div className="flex flex-col gap-4">
+        {sectionTitle}
         <Skeleton className="h-4 w-20" />
         <Skeleton className="h-8 w-48" />
         <Skeleton className="h-36 w-full" />
@@ -128,10 +130,10 @@ function ServerDetailPage() {
 
   if (space.isError) {
     return (
-      <ErrorState
-        message={t.loadDetailFailed}
-        onRetry={() => space.refetch()}
-      />
+      <>
+        {sectionTitle}
+        <ErrorState message={t.loadDetailFailed} onRetry={() => space.refetch()} />
+      </>
     );
   }
 
@@ -140,6 +142,7 @@ function ServerDetailPage() {
   if (!server) {
     return (
       <div className="flex flex-col gap-4">
+        {sectionTitle}
         <DetailBack to="/servers" label={t.servers} />
         <EmptyState
           icon={Server}
