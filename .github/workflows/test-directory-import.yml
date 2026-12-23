@@ -35,8 +35,10 @@ on:
       - 'tests/Korat.Persistence.Tests/Scim*.cs'
       - 'tests/Korat.Persistence.Tests/OrganizationDirectoryTests*.cs'
       - 'tests/Korat.Persistence.Tests/Korat.Persistence.Tests.csproj'
+      - 'tests/directory-fixtures/**'
       - 'tests/release/check_product_tests.py'
       - 'docs/architecture/directory-import.md'
+      - 'docs/architecture/directory-ldif.md'
       - 'docs/architecture/directory-automation.md'
       - 'docs/architecture/directory-status.md'
 
@@ -85,6 +87,13 @@ jobs:
         with:
           global-json-file: global.json
 
+      - name: Compare the approved AD fixture with an independent LDAP writer
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="$JAVA_HOME_21_X64/bin:$PATH"
+          bash tests/directory-fixtures/check-export.sh
+
       - name: Test directory changes against a disposable local database
         shell: bash
         run: |
@@ -127,6 +136,16 @@ jobs:
               importer + ".CompleteEmptyExportRequiresExactExplicitRemovalOfAllKnownPeople",
               importer + ".FailedAccountForeignKeyRollsBackMembersWatermarkReceiptAndInvalidation",
               importer + ".Postgres_TwentyThousandEmployeesMoveWithoutDuplicatingAccounts",
+              importer + ".LdifReaderPreservesExactDnsAndDecodesFoldedBase64AndAdGuid",
+              importer + ".ActiveDirectoryLdifMoveAndRejoinPreserveTenantAndStickyLocalState",
+              importer + ".ActiveDirectoryLdifRejectedReadsPreserveSnapshotAndFreshness",
+              importer + ".ActiveDirectoryWriterFixturePreservesObjectIdentityAndDisabledState",
+              importer + ".ActiveDirectoryRequiresApprovalBeforeReadingAndDisposesShortReads",
+              importer + ".ActiveDirectoryProducerErrorsDoNotExposeProviderDetails",
+              importer + ".ActiveDirectoryEmptySnapshotNeedsExplicitRemovalOfEveryKnownPerson",
+              importer + ".ActiveDirectoryStopsAtTheFirstUnapprovedByteOverTheStreamLimit",
+              importer + ".ActiveDirectoryRejectsAmbiguousLinksAndIncompleteMemberships",
+              importer + ".ActiveDirectoryTwentyThousandPeopleAndLargeDirectGroups",
               importer + ".AutomationExpiryAndUnavailablePreserveFreshnessAndTenantState",
               importer + ".AutomationRenewalPreservesManualSuspensionAndReconciliation",
               importer + ".AutomationConflictRechecksAgreementBeforeRetry",
@@ -150,6 +169,8 @@ jobs:
                   required.discard(result.attrib["testName"])
                   for line in result.findtext("./{*}Output/{*}StdOut", "").splitlines():
                       if re.fullmatch(r"Import [12] users=20000 userPages=40 groups=100 bytes=\d+ elapsedMs=\d+", line):
+                          print(line)
+                      if re.fullmatch(r"AD users=20000 groups=3 bytes=\d+ convertMs=\d+ importMs=\d+", line):
                           print(line)
           if required:
               raise SystemExit(f"Missing directory checks: {sorted(required)}")
