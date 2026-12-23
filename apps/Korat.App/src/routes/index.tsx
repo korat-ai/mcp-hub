@@ -14,8 +14,8 @@ import { useSpace } from '@/hooks/useSpace';
 import { useNow } from '@/hooks/useNow';
 import { useGrants } from '@/hooks/useGrants';
 import { useSessions } from '@/hooks/useSessions';
-import { useApproveRequest } from '@/hooks/useApproveRequest';
-import { useDenyRequest } from '@/hooks/useDenyRequest';
+import { usePersonalDecision } from '@/hooks/usePersonalDecision';
+import { useMe } from '@/account/hooks';
 import { getIdValue } from '@/lib/api';
 import { isOpenSession, shortId, visibleName } from '@/lib/format';
 import { computeSkew, deriveServerAvailability, isNodeOnline, type ServerAvailability } from '@/lib/presence';
@@ -85,9 +85,9 @@ function repeatedLabels(entries: { label: string; id: string }[], normalize: (te
   };
 }
 
-/** A mutation observer for each request keeps independent rows actionable even when responses
- * arrive out of order. Until the Space query refreshes, a successful row shows its receipt. */
-function PendingRequest({ request, nowMs, focused, spaceName, availability, showClientId, showServerId, showRequestId }: {
+function PendingRequest({ accountId, spaceId, request, nowMs, focused, spaceName, availability, showClientId, showServerId, showRequestId }: {
+  accountId?: string;
+  spaceId: string;
   request: AccessRequestSummaryDto;
   nowMs: number;
   focused: boolean;
@@ -97,16 +97,14 @@ function PendingRequest({ request, nowMs, focused, spaceName, availability, show
   showServerId: boolean;
   showRequestId: boolean;
 }) {
-  const approve = useApproveRequest();
-  const deny = useDenyRequest();
   const requestId = getIdValue(request.id);
+  const { decision, decide, unavailable } = usePersonalDecision(accountId, spaceId, requestId);
   const agentId = getIdValue(request.consumerId);
   const serverId = getIdValue(request.mcpServerId);
   const agentLabel = request.consumerDisplayName ?? shortId(agentId);
   const serverLabel = request.mcpServerDisplayName || serverId;
   // Keep the toast receipt as distinguishable as the row that triggered it.
-  const args = {
-    requestId,
+  const labels = {
     agentLabel: showClientId ? `${agentLabel} (${agentId})` : agentLabel,
     serverLabel: showServerId ? `${serverLabel} (${serverId})` : serverLabel,
   };
@@ -114,12 +112,13 @@ function PendingRequest({ request, nowMs, focused, spaceName, availability, show
     <AccessRequestCard request={request} nowMs={nowMs} focused={focused}
       spaceName={spaceName} serverAvailability={availability}
       showClientId={showClientId} showServerId={showServerId} showRequestId={showRequestId}
-      onApprove={() => { deny.reset(); approve.mutate(args); }}
-      onDeny={() => { approve.reset(); deny.mutate(args); }}
-      approvePending={approve.isPending}
-      denyPending={deny.isPending}
-      outcome={approve.isSuccess ? 'approved' : deny.isSuccess ? 'denied' : undefined}
-      failure={approve.isError ? 'approve' : deny.isError ? 'deny' : undefined}
+      onApprove={() => void decide('approve', labels)}
+      onDeny={() => void decide('deny', labels)}
+      disabled={unavailable}
+      approvePending={decision?.status === 'pending' && decision.action === 'approve'}
+      denyPending={decision?.status === 'pending' && decision.action === 'deny'}
+      outcome={decision?.status === 'success' ? (decision.action === 'approve' ? 'approved' : 'denied') : undefined}
+      failure={decision?.status === 'error' ? decision.action : undefined}
     />
   );
 }
@@ -130,6 +129,7 @@ export function Overview() {
   const title = <h1 className="sr-only">{useMessages(shell).overview}</h1>;
   const locale = useLocale();
   const space = useSpace();
+  const me = useMe();
   const nowMs = useNow(8_000);
   const grants = useGrants();
   const sessions = useSessions();
@@ -273,6 +273,8 @@ export function Overview() {
           {pending.map((request) => (
             <PendingRequest
               key={`${getIdValue(s.id)}:${getIdValue(request.id)}`}
+              accountId={me.isSuccess ? me.data.userId : undefined}
+              spaceId={getIdValue(s.id)}
               request={request}
               nowMs={nowMs}
               focused={pending.length === 1}

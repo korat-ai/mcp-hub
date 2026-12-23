@@ -100,6 +100,9 @@ function makeApproveRouter(requestId: string) {
 }
 
 function renderApproveRoute(requestId = 'r1') {
+  server.use(http.get('/api/auth/me', () => HttpResponse.json({
+    userId: 'test-owner', displayName: 'Owner', email: 'owner@example.test', providers: [], pendingEmailChange: null,
+  })));
   const router = makeApproveRouter(requestId);
   return render(
     withQueryClient(
@@ -189,6 +192,7 @@ describe('approve.$requestId route', () => {
     renderApproveRoute('r1');
 
     const allowBtn = await screen.findByRole('button', { name: /allow access/i });
+    await waitFor(() => expect(allowBtn).toBeEnabled());
     await user.click(allowBtn);
 
     // Toast should appear with success message.
