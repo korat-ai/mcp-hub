@@ -12,6 +12,35 @@ from check_product_tests import AUTH_PROJECT, LOGIN_CASES, PILOT_WEB_CASES, SUIT
 PROFILE = "Korat.Auth.Tests.OrganizationWorkProfileTests"
 PROVISION = "Korat.Auth.Tests.UserProvisioningTests"
 CONSENT = "Korat.Cloud.IntegrationTests.SpaceMcpOAuth.KoratAuthorizeConsentPageTests"
+GITHUB_SIGNIN = "Korat.Cloud.IntegrationTests.Auth.GitHubSigninFlowTests"
+PENDING_LINK = "Korat.Cloud.IntegrationTests.Auth.PendingLinkConfirmTests"
+# These facts are enumerated from the three reviewed integration suites, independently of LOGIN_CASES.
+INTEGRATION_LOGIN_EXPECTED = {
+    CONSENT: (
+        "Unauthenticated_RedirectsToSignin_WithReturnUrl",
+        "Unauthenticated_SigninReturnUrl_RoundTrips_BackToAuthorize",
+        "IdentityScopeRequested_IsRejected_NeverRendersConsent",
+        "NonOwner_IsRejected_AccessDenied",
+        "ForeignOriginResource_IsRejected_InvalidTarget",
+        "OwnerWithValidRequest_GetsConsentPage",
+        "SharedResource_ShowsOnlyOwnedSpaces_AndRequiresChoiceForMultiple",
+        "SharedResource_DenyAndInvalidSelectionsDoNotIssueCode",
+        "OwnerWithOfflineAccessScope_GetsConsentPage",
+        "ConsentPost_AntiforgeryFailure_SelfHealsOnce_ThenOneShot400",
+    ),
+    GITHUB_SIGNIN: (
+        "GitHubSignin_AdminEmail_ProvisionesAdminUserAndDefaultSpace",
+        "GitHubSignin_NonAdminEmail_IsProvisioned_AndLandsInApp",
+    ),
+    PENDING_LINK: (
+        "Confirm_WithValidPendingCookie_AddsTheExternalLogin",
+        "Confirm_Twice_DoesNotCreateASecondIdentityRow",
+        "Confirm_WithoutPendingCookie_LinksNothing",
+        "Confirm_WithForgedPendingCookie_LinksNothing",
+        "Confirm_AfterUserIsSuspended_DoesNotLinkOrCreateAnotherSession",
+        "Cancel_RemovesThePendingLink_WithoutLinking",
+    ),
+}
 PUBLICATION = "Korat.Auth.Tests.OrganizationPublicationWebTests"
 QUEUED_WORKER = "QueuedRemovalWorkerStopsTheOriginalReceiverAndKeepsFreshApproval"
 QUEUED_SCHEDULED = "QueuedRemovalScheduledRecoveryKeepsPeerAndFreshApproval"
@@ -51,7 +80,10 @@ class EmployeeReportTests(unittest.TestCase):
         self.definitions = ET.SubElement(self.run, "TestDefinitions")
         self.results = ET.SubElement(self.run, "Results")
         for name in classes:
-            if name in LOGIN_CASES:
+            if name in INTEGRATION_LOGIN_EXPECTED:
+                for method in INTEGRATION_LOGIN_EXPECTED[name]:
+                    self.add_result(name, method)
+            elif name in LOGIN_CASES:
                 for method, count in LOGIN_CASES[name].items():
                     for index in range(count):
                         self.add_result(name, method, f"(row: {index})" if count > 1 else "")
@@ -92,12 +124,69 @@ class EmployeeReportTests(unittest.TestCase):
 
     def test_registered_classes_have_the_reviewed_coverage(self):
         selected = {f"{project}.{suite}" for project, suites in SUITES.items() for suite in suites}
-        self.assertLessEqual({PROFILE, PROVISION, CONSENT, PUBLICATION}, selected)
-        for name, methods, cases in [(PROFILE, 9, 56), (PROVISION, 5, 21), (CONSENT, 10, 10)]:
+        self.assertLessEqual({PROFILE, PROVISION, PUBLICATION, *INTEGRATION_LOGIN_EXPECTED}, selected)
+        for name, methods, cases in [(PROFILE, 9, 56), (PROVISION, 5, 21)]:
             self.assertEqual(len(LOGIN_CASES[name]), methods)
             self.report(name)
             self.assertEqual(len(self.results), cases)
             self.verify()
+        for name, methods in INTEGRATION_LOGIN_EXPECTED.items():
+            self.assertEqual(LOGIN_CASES[name], dict.fromkeys(methods, 1))
+        self.report(*INTEGRATION_LOGIN_EXPECTED)
+        report = self.verify()
+        for name, methods in INTEGRATION_LOGIN_EXPECTED.items():
+            self.assertIn(f"{name} passed {len(methods)} cases", report)
+
+    def test_each_integration_login_case_is_required(self):
+        for name, methods in INTEGRATION_LOGIN_EXPECTED.items():
+            for index, method in enumerate(methods):
+                sibling = methods[(index + 1) % len(methods)]
+                for replacement, diagnostic in (
+                    ("missing", "expected .* results"),
+                    ("different method", "expected .* results"),
+                    ("duplicate row", "duplicate result"),
+                    ("repeated ID", "duplicate result"),
+                    ("wrong method", "inconsistent test identity"),
+                    ("wrong class", "inconsistent test identity"),
+                    ("unknown arguments", "inconsistent test identity"),
+                    ("skipped", "unexpected result"),
+                    ("failed", "unexpected result"),
+                    ("definition without result", "has no result"),
+                ):
+                    with self.subTest(suite=name, method=method, replacement=replacement):
+                        self.report(*INTEGRATION_LOGIN_EXPECTED)
+                        row = next(result for result in self.results if result.get("testName") == f"{name}.{method}")
+                        test = next(test for test in self.definitions if test.get("id") == row.get("testId"))
+                        other = next(result for result in self.results if result.get("testName") == f"{name}.{sibling}")
+                        if replacement == "missing":
+                            self.results.remove(row)
+                            self.definitions.remove(test)
+                            self.recount()
+                        elif replacement == "different method":
+                            test[0].set("name", "OrdinaryPassingTest")
+                            row.set("testName", f"{name}.OrdinaryPassingTest")
+                        elif replacement == "duplicate row":
+                            test[0].set("name", sibling)
+                            row.set("testName", other.get("testName"))
+                        elif replacement == "repeated ID":
+                            row.set("testId", other.get("testId"))
+                            row.set("testName", other.get("testName"))
+                        elif replacement == "wrong method":
+                            test[0].set("name", sibling)
+                        elif replacement == "wrong class":
+                            test[0].set("className", next(suite for suite in INTEGRATION_LOGIN_EXPECTED if suite != name))
+                        elif replacement == "unknown arguments":
+                            row.set("testName", f"{name}.{method}(unknown: True)")
+                        elif replacement == "skipped":
+                            row.set("outcome", "NotExecuted")
+                        elif replacement == "failed":
+                            row.set("outcome", "Failed")
+                        elif replacement == "definition without result":
+                            orphan = ET.SubElement(self.definitions, "UnitTest", id="orphan")
+                            ET.SubElement(orphan, "TestMethod", className=name, name=method)
+                        self.assertEqual(self.counts.get("total"), str(len(self.results)))
+                        with self.assertRaisesRegex(ValueError, diagnostic):
+                            self.verify()
 
     def test_complete_auth_report_includes_all_queued_removal_scenarios(self):
         self.full_auth_report()
@@ -275,7 +364,7 @@ class EmployeeReportTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "inconsistent test identity"):
             self.verify()
         self.results[1].set("testName", self.results[0].get("testName") + "(new row)")
-        with self.assertRaisesRegex(ValueError, "expected .* results"):
+        with self.assertRaisesRegex(ValueError, "inconsistent test identity"):
             self.verify()
 
     def test_a_missing_or_skipped_suite_blocks_publication(self):

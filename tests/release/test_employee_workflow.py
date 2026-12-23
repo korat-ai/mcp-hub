@@ -8,10 +8,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import yaml
 
-from check_product_tests import AUTH_PROJECT, SUITES
+from check_product_tests import AUTH_PROJECT, SUITES, main
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -19,12 +20,30 @@ WORKFLOWS = ROOT / ".github/workflows"
 PR = yaml.safe_load((WORKFLOWS / "test-http-consumer.yml").read_text())
 RELEASE = yaml.safe_load((WORKFLOWS / "publish-image.yml").read_text())
 INTEGRATION_PROJECT = "Korat.Cloud.IntegrationTests"
+INTEGRATION_SUITES = {
+    "SpaceMcpOAuth.KoratAuthorizeConsentPageTests",
+    "Auth.GitHubSigninFlowTests",
+    "Auth.PendingLinkConfirmTests",
+}
 
 
 class EmployeeWorkflowTests(unittest.TestCase):
     def test_employee_suites_are_part_of_the_product_checks(self):
         self.assertTrue({"OrganizationWorkProfileTests", "UserProvisioningTests"} <= set(SUITES[AUTH_PROJECT]))
-        self.assertIn("SpaceMcpOAuth.KoratAuthorizeConsentPageTests", SUITES[INTEGRATION_PROJECT])
+        self.assertLessEqual(INTEGRATION_SUITES, set(SUITES[INTEGRATION_PROJECT]))
+
+    def test_pr_and_release_checker_select_and_require_all_integration_login_suites(self):
+        required = {f"{INTEGRATION_PROJECT}.{suite}" for suite in INTEGRATION_SUITES}
+        for project in (INTEGRATION_PROJECT, None):
+            with self.subTest(project=project), tempfile.TemporaryDirectory() as temporary:
+                directory = Path(temporary) / "results"
+                with patch("check_product_tests.subprocess.run") as run, patch("check_product_tests.check_trx") as check:
+                    main(directory, project=project)
+                commands = [call.args[0] for call in run.call_args_list
+                            if call.args[0][2] == f"tests/{INTEGRATION_PROJECT}/{INTEGRATION_PROJECT}.csproj"]
+                self.assertEqual(len(commands), 1)
+                self.assertEqual(set(commands[0][4].split("|")), {f"FullyQualifiedName~{suite}." for suite in required})
+                check.assert_any_call(directory / f"{INTEGRATION_PROJECT}.trx", required)
 
     def test_employee_inputs_trigger_the_pr_workflow(self):
         # PyYAML interprets YAML 1.1's `on` as a boolean.
@@ -55,6 +74,8 @@ class EmployeeWorkflowTests(unittest.TestCase):
             "tests/Korat.Auth.Tests/UserProvisioningTests.cs",
             "tests/Korat.Cloud.IntegrationTests/Infrastructure/KoratTestHost.cs",
             "tests/Korat.Cloud.IntegrationTests/SpaceMcpOAuth/KoratAuthorizeConsentPageTests.cs",
+            "tests/Korat.Cloud.IntegrationTests/Auth/GitHubSigninFlowTests.cs",
+            "tests/Korat.Cloud.IntegrationTests/Auth/PendingLinkConfirmTests.cs",
             "tests/Korat.Cloud.IntegrationTests/Korat.Cloud.IntegrationTests.csproj",
             "tests/release/check_product_tests.py",
             "tests/release/test_employee_reports.py",
@@ -189,7 +210,7 @@ if __name__ == "__main__":
             (pr_job, "Test HTTP consumer and Auth", "http-consumer-results", [
                 "--project", AUTH_PROJECT, "--auth-postgres-bin", "/usr/lib/postgresql/16/bin",
             ]),
-            (pr_job, "Test owner authorization consent", "authorization-consent-results", [
+            (pr_job, "Test sign-in, account linking and owner consent", "authorization-consent-results", [
                 "--project", INTEGRATION_PROJECT,
             ]),
             (release_job, "Test sharing, catalog and persistence", "product-results", [
