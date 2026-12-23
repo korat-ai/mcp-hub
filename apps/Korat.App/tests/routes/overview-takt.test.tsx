@@ -53,8 +53,10 @@ function open(
   initialSpace: SpaceDto | (() => Response | Promise<Response>),
   account?: () => Response | Promise<Response>,
   autoRetry = false,
+  strict = false,
 ) {
-  const queries = { staleTime: 4000, ...(autoRetry ? { retry: 1, retryDelay: 0 } : { retry: false }) };
+  const queries = strict ? { staleTime: 4000, retry: 1, refetchOnWindowFocus: true }
+    : { staleTime: 4000, ...(autoRetry ? { retry: 1, retryDelay: 0 } : { retry: false }) };
   const client = new QueryClient({ defaultOptions: { queries } });
   const router = createRouter({ routeTree, history: createMemoryHistory({ initialEntries: ['/app/'] }), basepath: '/app' });
   server.use(
@@ -68,7 +70,7 @@ function open(
   );
   const result = render(<ThemeProvider><QueryClientProvider client={client}>
     <RouterProvider router={router} />
-  </QueryClientProvider></ThemeProvider>);
+  </QueryClientProvider></ThemeProvider>, { reactStrictMode: strict });
   return { ...result, user: userEvent.setup(), client, router };
 }
 
@@ -500,6 +502,79 @@ describe('personal request decisions across views', () => {
       visibility.mockRestore();
     }
   }
+
+  it.each(['replacement owner', 'replacement Space', 'same Space with updated requests'].flatMap(scope =>
+    ['space first', 'profile first'].flatMap(order =>
+      (['pageshow', 'visibilitychange'] as const).map(event => ({ scope, order, event })),
+    ),
+  ))('never reinstates old request links on Servers after $event ($order, $scope)', async ({ scope, order, event }) => {
+    setLanguage('en');
+    const previous = viewerSpace(viewerA, [request('r1', 'Earlier client')]);
+    const nextOwner = scope === 'replacement owner' ? viewerB : viewerA;
+    const next = viewerSpace(nextOwner, [request('r2', 'Updated client'), request('r3', 'Third client')],
+      scope === 'same Space with updated requests' ? previous.id.value : 'replacement-space');
+    const { user, client } = open(previous, () => profile(viewerA), true, true);
+    const freshProfile = holdResponse();
+    const freshSpace = holdResponse();
+    const writes: string[] = [];
+    const oldLink = 'a[href="/app/approve/r1"]';
+    const oldBadge = '[title="1 pending access requests"]';
+    const staleNodes: string[] = [];
+    const isStale = () => !!document.querySelector(`${oldLink}, ${oldBadge}`)
+      || document.body.textContent?.includes('Earlier client');
+    const observeRequests = new MutationObserver(records => {
+      if (isStale()) staleNodes.push('old request or badge in document');
+      for (const record of records) {
+        for (const node of record.addedNodes) {
+          if (node.textContent?.includes('Earlier client')) staleNodes.push('old client label added');
+          if (node instanceof Element && (node.matches(`${oldLink}, ${oldBadge}`)
+            || node.querySelector(`${oldLink}, ${oldBadge}`))) staleNodes.push('old request link or badge added');
+        }
+      }
+    });
+    try {
+      await waitFor(() => expect(button('Approve')).toBeEnabled());
+      await user.click(within(screen.getByRole('navigation')).getByRole('link', { name: 'Servers' }));
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      expect(document.querySelector(oldLink)).toBeInTheDocument();
+      server.use(
+        http.get('/api/space', async () => { await freshSpace.pending; return HttpResponse.json(next); }),
+        http.get('/api/auth/me', async () => { await freshProfile.pending; return profile(nextOwner); }),
+        http.post('/api/access-requests/:id/:action', ({ params }) => {
+          writes.push(String(params.action));
+          return HttpResponse.json({});
+        }),
+      );
+      restoreTab(event);
+      await waitFor(() => {
+        expect(client.getQueryState(queryKeys.space.all)?.fetchStatus).toBe('fetching');
+        expect(client.getQueryState(queryKeys.auth.me())?.fetchStatus).toBe('fetching');
+        expect(isStale()).toBe(false);
+      });
+      observeRequests.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['title', 'href'] });
+      const profileFirst = order === 'profile first';
+      const [first, second] = profileFirst ? [freshProfile, freshSpace] : [freshSpace, freshProfile];
+      const firstKey = profileFirst ? queryKeys.auth.me() : queryKeys.space.all;
+      first.release();
+      await waitFor(() => expect(client.getQueryState(firstKey)?.fetchStatus).toBe('idle'));
+      expect(isStale()).toBe(false);
+
+      second.release();
+      await waitFor(() => {
+        expect(client.isFetching()).toBe(0);
+        expect(document.body.textContent).toContain('Updated client');
+        expect(document.querySelector('a[href="/app/approve/r2"]')).toBeInTheDocument();
+        expect(screen.getByTitle('2 pending access requests')).toBeVisible();
+      });
+      expect(isStale()).toBe(false);
+      expect(staleNodes).toEqual([]);
+      expect(writes).toEqual([]);
+    } finally {
+      observeRequests.disconnect();
+      freshProfile.release();
+      freshSpace.release();
+    }
+  });
 
   it('removes an already displayed personal receipt when another viewer opens the workspace', async () => {
     setLanguage('en');

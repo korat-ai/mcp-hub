@@ -6,6 +6,7 @@ import { http, HttpResponse } from 'msw';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ThemeProvider } from '@/components/layout/ThemeProvider';
 import { setLanguage } from '@/i18n';
+import { serversMessages } from '@/i18n/servers';
 import { queryKeys } from '@/lib/queryKeys';
 import { routeTree } from '@/routeTree.gen';
 import type { SpaceDto } from '@/types/api';
@@ -36,7 +37,7 @@ function restoreTab() {
   act(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
 }
 
-function renderDraft({ legacy = false, profileFailed = false } = {}) {
+function renderDraft({ legacy = false, profileFailed = false, strict = false } = {}) {
   const writes: string[] = [];
   server.use(
     http.get('/api/space', () => HttpResponse.json(space(legacy ? null : ownerA))),
@@ -53,7 +54,8 @@ function renderDraft({ legacy = false, profileFailed = false } = {}) {
     }),
   );
   setLanguage('en');
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queries = strict ? { refetchOnWindowFocus: true, retry: 1, staleTime: 4000 } : { retry: false };
+  const client = new QueryClient({ defaultOptions: { queries } });
   const history = createMemoryHistory({ initialEntries: ['/app/servers/new'] });
   const router = createRouter({ routeTree, basepath: '/app', history });
   render(
@@ -61,7 +63,7 @@ function renderDraft({ legacy = false, profileFailed = false } = {}) {
       <QueryClientProvider client={client}>
         <RouterProvider router={router} />
       </QueryClientProvider>
-    </ThemeProvider>,
+    </ThemeProvider>, { reactStrictMode: strict },
   );
   return { user: userEvent.setup(), client, history, writes };
 }
@@ -81,6 +83,17 @@ afterEach(() => {
 });
 
 describe('HTTP server draft after workspace revalidation', () => {
+  it('describes the direct connection in the active language before the user submits', async () => {
+    const { writes } = await openDraft();
+    const dialog = screen.getByRole('dialog');
+    for (const locale of ['en', 'ru', 'es'] as const) {
+      act(() => setLanguage(locale));
+      expect(dialog).toHaveAccessibleName(serversMessages[locale].addHttp);
+      expect(dialog).toHaveAccessibleDescription(serversMessages[locale].cloudTerminatedHint);
+    }
+    expect(writes).toEqual([]);
+  });
+
   it.each([true, false])('allows a cold profile error to be retried (legacy contract: %s)', async legacy => {
     const { user, client, writes } = renderDraft({ legacy, profileFailed: true });
     await waitFor(() => expect(client.getQueryState(queryKeys.auth.me())?.status).toBe('error'));
@@ -419,6 +432,67 @@ describe('HTTP server draft after workspace revalidation', () => {
       expect(writes).toEqual([]);
     } finally {
       fresh.release();
+    }
+  });
+
+  it.each(['same scope', 'replacement owner', 'replacement Space'].flatMap(scope =>
+    ['space first', 'profile first'].flatMap(order =>
+      ['pageshow', 'visibilitychange'].map(event => ({ scope, order, event })),
+    ),
+  ))('never reinstates a stale input on $event ($order, $scope)', async ({ scope, order, event }) => {
+    const { user, client, writes } = await openDraft({ strict: true });
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    const nextOwner = scope === 'replacement owner' ? ownerB : ownerA;
+    const nextSpace = scope === 'same scope' ? `${ownerA}-space` : 'replacement-space';
+    const freshSpace = holdResponse();
+    const freshProfile = holdResponse();
+    const expectedName = scope === 'same scope' ? draft : '';
+    const mountedNames: string[] = [];
+    // Capture additions even when a later commit has removed the input by the
+    // time the assertion runs. Checking only the settled value misses a flash.
+    const observeInputs = new MutationObserver(records => {
+      for (const record of records) {
+        for (const node of record.addedNodes) {
+          if (!(node instanceof Element)) continue;
+          const input = node.matches('#mcp-http-name') ? node : node.querySelector('#mcp-http-name');
+          if (input instanceof HTMLInputElement) mountedNames.push(input.value);
+        }
+      }
+    });
+    try {
+      server.use(
+        http.get('/api/space', async () => { await freshSpace.pending; return HttpResponse.json(space(nextOwner, nextSpace)); }),
+        http.get('/api/auth/me', async () => { await freshProfile.pending; return profile(nextOwner); }),
+      );
+      if (event === 'pageshow') restoreTab();
+      else act(() => document.dispatchEvent(new Event('visibilitychange')));
+      await waitFor(() => {
+        expect(client.getQueryState(queryKeys.space.all)?.fetchStatus).toBe('fetching');
+        expect(client.getQueryState(queryKeys.auth.me())?.fetchStatus).toBe('fetching');
+        expect(screen.queryByLabelText('Name')).toBeNull();
+      });
+      observeInputs.observe(document.body, { childList: true, subtree: true });
+      const profileFirst = order === 'profile first';
+      const [first, second] = profileFirst ? [freshProfile, freshSpace] : [freshSpace, freshProfile];
+      const firstKey = profileFirst ? queryKeys.auth.me() : queryKeys.space.all;
+      first.release();
+      await waitFor(() => expect(client.getQueryState(firstKey)?.fetchStatus).toBe('idle'));
+      expect(screen.queryByLabelText('Name')).toBeNull();
+
+      second.release();
+      await waitFor(() => {
+        expect(client.isFetching()).toBe(0);
+        expect(screen.getByLabelText('Name')).toHaveValue(expectedName);
+      });
+      expect(mountedNames.length).toBeGreaterThan(0);
+      expect(mountedNames.filter(name => name !== expectedName)).toEqual([]);
+      await user.type(screen.getByLabelText('Name'), ' updated');
+      expect(screen.getByLabelText('Name')).toHaveValue(`${expectedName} updated`);
+      expect(writes).toEqual([]);
+    } finally {
+      observeInputs.disconnect();
+      freshSpace.release();
+      freshProfile.release();
     }
   });
 

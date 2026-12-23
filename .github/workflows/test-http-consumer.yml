@@ -155,7 +155,7 @@ jobs:
 
   http_consumer:
     runs-on: ubuntu-24.04
-    # Run the full Auth suite within the same budget as the product release checks.
+    # Use the release selection of Auth tests and its time budget.
     timeout-minutes: 50
     steps:
       - name: Check out pull request

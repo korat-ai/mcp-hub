@@ -17,6 +17,7 @@ const dotnet = { sdk: 'dotnet', version: '1.2.3', size: packageText.length, sha2
 const dotnetOlder = { ...dotnet, version: '1.2.2' };
 const python = { ...dotnet, sdk: 'python', version: '2.3.4' };
 const signature = new Uint8Array(256).fill(7);
+const signatureDigest = createHash('sha256').update(signature).digest('hex');
 const syntheticOrigin = 'https://hub.customer.test';
 const packagePath = `${basePath}/artifacts/dotnet/1.2.3`;
 
@@ -33,14 +34,20 @@ function manifest(payload: Record<string, unknown> = {}) {
   return JSON.stringify({ schemaVersion: 1, expiresAt: timestamp(), artifacts: [dotnet, dotnetOlder, python], ...payload }, null, 2) + '\n';
 }
 
-function respond(manifestText = manifest(), packageResponse = packageText) {
+function respond(manifestText = manifest(), packageResponse = packageText, signatureSha256?: string) {
   mockFetch.mockImplementation(async (path) => {
     if (path === cliPath) return new Response(null, { status: 404 });
-    if (path === manifestPath) return new Response(manifestText);
+    if (path === manifestPath) return new Response(manifestText, signatureSha256 === undefined ? undefined : {
+      headers: { 'Korat-SDK-Signature-SHA256': signatureSha256 },
+    });
     if (path === signaturePath) return new Response(signature);
     if (typeof path === 'string' && path.startsWith(`${basePath}/artifacts/`)) return new Response(packageResponse);
     throw new Error('Unexpected request');
   });
+}
+
+function respondWithBundle(manifestText = manifest(), packageResponse = packageText, signatureSha256 = signatureDigest) {
+  respond(manifestText, packageResponse, signatureSha256);
 }
 
 function deferredResponse() {
@@ -105,6 +112,7 @@ describe('publisher SDK setup', () => {
     const language = await within(section).findByRole('combobox', { name: 'Language' });
     const version = within(section).getByRole('combobox', { name: 'Version' });
     const download = within(section).getByRole('button', { name: 'Download SDK package' });
+    expect(within(section).queryByRole('button', { name: 'Download transfer ZIP' })).not.toBeInTheDocument();
     expect(within(language).getAllByRole('option').map((option) => option.textContent)).toEqual([
       'Choose a language', '.NET', 'Python',
     ]);
@@ -138,6 +146,91 @@ describe('publisher SDK setup', () => {
     for (const [, options] of mockFetch.mock.calls) {
       expect(options).toMatchObject({ mode: 'same-origin', redirect: 'error', cache: 'no-store', credentials: 'omit' });
     }
+  });
+
+  it('downloads a transfer ZIP using the explicit selection and keeps separate SDK downloads available', async () => {
+    respondWithBundle();
+    render(<NodeSetupSteps cloudOrigin={syntheticOrigin} />);
+    await openSdk();
+    const button = await screen.findByRole('button', { name: 'Download transfer ZIP' });
+    expect(button).toBeDisabled();
+    expect(button).toHaveAccessibleDescription('Includes the selected SDK package, manifest and signature. Obtain third-party dependencies separately.');
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Language' }), 'dotnet');
+    expect(button).toBeDisabled();
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Version' }), '1.2.2');
+    expect(button).toBeEnabled();
+    const user = userEvent.setup();
+    screen.getByRole('button', { name: 'Download SDK package' }).focus();
+    await user.tab();
+    expect(button).toHaveFocus();
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(downloadClick).toHaveBeenCalledExactlyOnceWith('korat-publisher-dotnet-1.2.2-transfer.zip'));
+    const archive = createObjectURL.mock.calls[0][0];
+    expect(archive.type).toBe('application/zip');
+    expect(Array.from((await blobBytes(archive)).slice(0, 4))).toEqual([0x50, 0x4b, 3, 4]);
+    await userEvent.click(screen.getByRole('button', { name: 'Download SDK package' }));
+    await waitFor(() => expect(downloadClick).toHaveBeenCalledWith('Korat.Publisher.1.2.2.nupkg'));
+    await userEvent.click(screen.getByRole('button', { name: 'Download SDK manifest' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Download SDK signature' }));
+    expect(downloadClick.mock.calls).toEqual([
+      ['korat-publisher-dotnet-1.2.2-transfer.zip'], ['Korat.Publisher.1.2.2.nupkg'], ['manifest.json'], ['manifest.sig'],
+    ]);
+    expect(mockFetch.mock.calls.map(([path]) => path)).toEqual([
+      cliPath, manifestPath, signaturePath, `${basePath}/artifacts/dotnet/1.2.2`, `${basePath}/artifacts/dotnet/1.2.2`,
+    ]);
+  });
+
+  it.each(['not-a-digest', signatureDigest.toUpperCase()])('retains separate downloads with an invalid signature digest header', async (header) => {
+    respondWithBundle(manifest(), packageText, header);
+    render(<NodeSetupSteps cloudOrigin={syntheticOrigin} />);
+    await openSdk();
+    await selectSdk();
+    expect(screen.queryByRole('button', { name: 'Download transfer ZIP' })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Download SDK package' }));
+    await waitFor(() => expect(downloadClick).toHaveBeenCalledExactlyOnceWith('Korat.Publisher.1.2.3.nupkg'));
+  });
+
+  it('refuses a ZIP when the signature does not match the catalog digest and recovers on refresh', async () => {
+    respondWithBundle(manifest(), packageText, '0'.repeat(64));
+    render(<NodeSetupSteps cloudOrigin={syntheticOrigin} />);
+    await openSdk();
+    await selectSdk();
+    await userEvent.click(screen.getByRole('button', { name: 'Download transfer ZIP' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('The transfer ZIP is unavailable or failed verification.');
+    expect(createObjectURL).not.toHaveBeenCalled();
+    expect(downloadClick).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Refresh SDK catalog' })).toBeEnabled();
+    await userEvent.click(screen.getByRole('button', { name: 'Download SDK package' }));
+    await waitFor(() => expect(downloadClick).toHaveBeenCalledExactlyOnceWith('Korat.Publisher.1.2.3.nupkg'));
+    await userEvent.click(screen.getByRole('button', { name: 'Download SDK manifest' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Download SDK signature' }));
+    expect(downloadClick.mock.calls).toEqual([['Korat.Publisher.1.2.3.nupkg'], ['manifest.json'], ['manifest.sig']]);
+
+    await userEvent.click(screen.getByRole('button', { name: 'Download transfer ZIP' }));
+    await screen.findByRole('alert');
+    respondWithBundle(manifest({ artifacts: [python] }));
+    await userEvent.click(screen.getByRole('button', { name: 'Refresh SDK catalog' }));
+    expect(await screen.findByRole('combobox', { name: 'Language' })).toHaveValue('');
+    expect(screen.getByRole('combobox', { name: 'Version' })).toHaveValue('');
+    await selectSdk('python', '2.3.4');
+    await userEvent.click(screen.getByRole('button', { name: 'Download transfer ZIP' }));
+    await waitFor(() => expect(downloadClick).toHaveBeenLastCalledWith('korat-publisher-python-2.3.4-transfer.zip'));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('retries a corrupt transfer package with the same explicit selection', async () => {
+    respondWithBundle(manifest(), 'x'.repeat(packageText.length));
+    render(<NodeSetupSteps cloudOrigin={syntheticOrigin} />);
+    await openSdk();
+    await selectSdk();
+    await userEvent.click(screen.getByRole('button', { name: 'Download transfer ZIP' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('The transfer ZIP is unavailable or failed verification.');
+    expect(downloadClick).not.toHaveBeenCalled();
+    expect(screen.getByRole('combobox', { name: 'Version' })).toHaveValue('1.2.3');
+    respondWithBundle();
+    await userEvent.click(screen.getByRole('button', { name: 'Download transfer ZIP' }));
+    await waitFor(() => expect(downloadClick).toHaveBeenCalledExactlyOnceWith('korat-publisher-dotnet-1.2.3-transfer.zip'));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
   it.each([
@@ -245,18 +338,26 @@ describe('publisher SDK setup', () => {
     expect(screen.queryByRole('region', { name: 'Publisher SDK packages' })).not.toBeInTheDocument();
   });
 
-  it.each(['switched', 'unmounted', 'expired'])('never saves a late package after the SDK context is %s', async (mode) => {
+  it.each([
+    ['package', 'switched'], ['package', 'unmounted'], ['package', 'expired'],
+    ['bundle', 'switched'], ['bundle', 'unmounted'], ['bundle', 'expired'],
+  ])('never saves a late %s after the SDK context is %s', async (kind, mode) => {
     const pending = deferredResponse();
-    respond();
+    respondWithBundle();
     const original = mockFetch.getMockImplementation()!;
     mockFetch.mockImplementation((path, options) => path === packagePath ? pending.promise : original(path, options));
     const view = render(<NodeSetupSteps cloudOrigin={syntheticOrigin} />);
     await openSdk();
     await selectSdk();
-    await userEvent.click(screen.getByRole('button', { name: 'Download SDK package' }));
-    expect(screen.getByRole('button', { name: 'Checking package…' })).toBeDisabled();
+    const buttonName = kind === 'package' ? 'Download SDK package' : 'Download transfer ZIP';
+    const pendingName = kind === 'package' ? 'Checking package…' : 'Preparing transfer ZIP…';
+    const otherName = kind === 'package' ? 'Download transfer ZIP' : 'Download SDK package';
+    await userEvent.click(screen.getByRole('button', { name: buttonName }));
+    expect(screen.getByRole('button', { name: pendingName })).toBeDisabled();
+    expect(screen.getByRole('button', { name: otherName })).toBeDisabled();
     expect(screen.getByRole('combobox', { name: 'Language' })).toBeDisabled();
     expect(screen.getByRole('combobox', { name: 'Version' })).toBeDisabled();
+    await waitFor(() => expect(mockFetch.mock.calls.some(([path]) => path === packagePath)).toBe(true));
     const signal = mockFetch.mock.calls.find(([path]) => path === packagePath)?.[1]?.signal;
     if (mode === 'switched') await userEvent.click(screen.getByRole('button', { name: 'CLI' }));
     if (mode === 'unmounted') view.unmount();
@@ -271,14 +372,16 @@ describe('publisher SDK setup', () => {
   it('removes available metadata controls as the catalog expires', async () => {
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
     vi.setSystemTime(new Date('2030-01-01T00:00:00Z'));
-    respond(manifest({ expiresAt: timestamp(1_000) }));
+    respondWithBundle(manifest({ expiresAt: timestamp(1_000) }));
     render(<NodeSetupSteps cloudOrigin={syntheticOrigin} />);
     fireEvent.click(screen.getByRole('button', { name: 'Publisher SDK (for developers)' }));
     await act(async () => {});
     expect(screen.getByRole('button', { name: 'Download SDK manifest' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Download transfer ZIP' })).toBeInTheDocument();
     await act(async () => vi.advanceTimersByTimeAsync(1_000));
     expect(screen.queryByRole('button', { name: 'Download SDK manifest' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Download SDK signature' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Download transfer ZIP' })).not.toBeInTheDocument();
     expect(screen.getByText('No verified SDK packages are available from this Hub.')).toBeInTheDocument();
   });
 
@@ -317,13 +420,14 @@ describe('publisher SDK setup', () => {
     await waitFor(() => expect(downloadClick).toHaveBeenCalledExactlyOnceWith('Korat.Publisher.1.2.3.nupkg'));
   });
 
-  it('requires browser digest support before offering package saving', async () => {
+  it('requires browser digest support before offering package or ZIP saving', async () => {
     vi.stubGlobal('crypto', {});
-    respond();
+    respondWithBundle();
     render(<NodeSetupSteps cloudOrigin={syntheticOrigin} />);
     await openSdk();
     await selectSdk();
     expect(screen.getByRole('button', { name: 'Download SDK package' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Download transfer ZIP' })).toBeDisabled();
     expect(screen.getByText(/Open this Hub over HTTPS/)).toBeInTheDocument();
     expect(mockFetch.mock.calls.map(([path]) => path)).toEqual([cliPath, manifestPath, signaturePath]);
   });
@@ -340,16 +444,18 @@ describe('publisher SDK setup', () => {
   });
 
   it.each([
-    ['ru', 'Publisher SDK (для разработчиков)', 'Язык', 'Версия', 'Скачать пакет SDK', 'Скачать манифест SDK', 'Скачать подпись SDK'],
-    ['es', 'Publisher SDK (para desarrolladores)', 'Lenguaje', 'Versión', 'Descargar paquete del SDK', 'Descargar manifiesto del SDK', 'Descargar firma del SDK'],
-  ] as const)('localizes the SDK workflow in %s', async (locale, toggle, language, version, download, metadata, sig) => {
+    ['ru', 'Publisher SDK (для разработчиков)', 'Язык', 'Версия', 'Скачать пакет SDK', 'Скачать ZIP для переноса', 'Сторонние зависимости нужно получить отдельно.', 'Скачать манифест SDK', 'Скачать подпись SDK'],
+    ['es', 'Publisher SDK (para desarrolladores)', 'Lenguaje', 'Versión', 'Descargar paquete del SDK', 'Descargar ZIP para transferir', 'Obtén las dependencias de terceros por separado.', 'Descargar manifiesto del SDK', 'Descargar firma del SDK'],
+  ] as const)('localizes the SDK workflow in %s', async (locale, toggle, language, version, download, bundle, bundleDescription, metadata, sig) => {
     setLanguage(locale);
-    respond();
+    respondWithBundle();
     render(<NodeSetupSteps cloudOrigin={syntheticOrigin} />);
     await userEvent.click(screen.getByRole('button', { name: toggle }));
     await userEvent.selectOptions(await screen.findByRole('combobox', { name: language }), 'dotnet');
     await userEvent.selectOptions(screen.getByRole('combobox', { name: version }), '1.2.3');
     expect(screen.getByRole('button', { name: download })).toBeEnabled();
+    expect(screen.getByRole('button', { name: bundle })).toBeEnabled();
+    expect(screen.getByRole('button', { name: bundle })).toHaveAccessibleDescription(expect.stringContaining(bundleDescription));
     expect(screen.getByRole('button', { name: metadata })).toBeEnabled();
     expect(screen.getByRole('button', { name: sig })).toBeEnabled();
   });

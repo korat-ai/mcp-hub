@@ -1,4 +1,4 @@
-"""Send synthetic observations from isolated .NET processes through real OTLP and Prometheus."""
+"""Check synthetic .NET observations through real OTLP log and Prometheus pipelines."""
 
 import argparse
 import contextlib
@@ -21,6 +21,7 @@ CONFIG = ROOT / "operations/telemetry"
 PROJECT = ROOT / "tests/Korat.Auth.Tests/Korat.Auth.Tests.csproj"
 TEST = "Korat.Auth.Tests.Telemetry.DeliveryReporter.ExportToLocalCollector"
 LATENCY_TEST = "Korat.Auth.Tests.Telemetry.LatencyReporter.ExportToLocalCollector"
+LOG_TEST = "Korat.Auth.Tests.Telemetry.LogReporter.ExportToLocalCollector"
 sys.path.insert(0, str(HERE))
 from samples import verify
 
@@ -88,6 +89,23 @@ def wait_until(reason, children, check, timeout=45):
     raise TimeoutError(reason) from error
 
 
+def start_reporter(start, tmp, name, role, test, grpc, flags):
+    folder = tmp / name
+    folder.mkdir()
+    start(name, ["dotnet", "test", PROJECT, "--no-build", "--no-restore",
+                 "--filter", "FullyQualifiedName=" + test, "--logger", "trx;LogFileName=report.trx",
+                 "--results-directory", tmp / ("results-" + name)],
+          OTEL_EXPORTER_OTLP_ENDPOINT=f"http://127.0.0.1:{grpc}", OTEL_EXPORTER_OTLP_PROTOCOL="grpc",
+          OTEL_METRIC_EXPORT_INTERVAL="600000", REPORTER_ROLE=role, REPORTER_DIR=str(folder), **flags)
+
+
+def finish_reporter(tmp, name, child, test):
+    assert child.wait(timeout=60) == 0, name
+    trx = ET.parse(tmp / ("results-" + name) / "report.trx")
+    results = trx.findall(".//{*}UnitTestResult")
+    assert [(r.get("testName"), r.get("outcome")) for r in results] == [(test, "Passed")], name
+
+
 def run(tmp, binaries, *, latency=False):
     # A second collector shares the scrape job only in the isolation test.
     deployments = ("primary", "secondary") if latency else ("primary",)
@@ -144,18 +162,12 @@ def run(tmp, binaries, *, latency=False):
             for name in roles:
                 role = "a" if name == "other" else name
                 grpc = collectors["secondary" if name == "other" else "primary"][0]
-                folder = tmp / name
-                folder.mkdir()
                 flags = {}
                 if role != "off":
                     flags["Korat__Cloud__SpaceMcp__ExportToolOutcomes"] = "true"
                 if latency and role != "legacy":
                     flags["Korat__Cloud__SpaceMcp__ExportToolLatency"] = "true"
-                start(name, ["dotnet", "test", PROJECT, "--no-build", "--no-restore",
-                             "--filter", "FullyQualifiedName=" + test, "--logger", "trx;LogFileName=report.trx",
-                             "--results-directory", tmp / ("results-" + name)],
-                      OTEL_EXPORTER_OTLP_ENDPOINT=f"http://127.0.0.1:{grpc}", OTEL_EXPORTER_OTLP_PROTOCOL="grpc",
-                      OTEL_METRIC_EXPORT_INTERVAL="600000", REPORTER_ROLE=role, REPORTER_DIR=str(folder), **flags)
+                start_reporter(start, tmp, name, role, test, grpc, flags)
 
         def sample(roles, phase):
             if phase != "baseline":
@@ -176,10 +188,7 @@ def run(tmp, binaries, *, latency=False):
 
         def finish(roles):
             for role in roles:
-                assert children[role].wait(timeout=60) == 0, role
-                trx = ET.parse(tmp / ("results-" + role) / "report.trx")
-                results = trx.findall(".//{*}UnitTestResult")
-                assert [(r.get("testName"), r.get("outcome")) for r in results] == [(test, "Passed")], role
+                finish_reporter(tmp, role, children[role], test)
 
         if latency:
             from latency import verify_latency
@@ -197,6 +206,104 @@ def run(tmp, binaries, *, latency=False):
         print("All three .NET reporters passed. Cumulative re-export kept counts unchanged.")
 
 
+def check_telemetry_tests(tmp):
+    # The product workflow selects a different set of suites. Run the provider
+    # and dispatch contracts here too, including on instrumentation-only changes.
+    suites = ("Korat.Auth.Tests.SpaceMcp.SpaceMcpTelemetryTests.",
+              "Korat.Auth.Tests.SpaceMcp.SpaceMcpToolLogTelemetryTests.")
+    selected = "|".join("FullyQualifiedName~" + suite for suite in suites)
+    subprocess.run(["dotnet", "test", PROJECT, "--no-build", "--no-restore", "--filter", selected,
+                    "--logger", "trx;LogFileName=contracts.trx", "--results-directory", tmp],
+                   cwd=ROOT, check=True, env=child_env())
+    results = ET.parse(tmp / "contracts.trx").findall(".//{*}UnitTestResult")
+    assert all(result.get("outcome") == "Passed" for result in results), "Skipped or failed telemetry test"
+    for suite in suites:
+        count = sum(result.get("testName", "").startswith(suite) for result in results)
+        assert count, f"No tests ran for {suite}"
+        print(f"{suite} {count} passed", flush=True)
+
+
+def run_logs(tmp, binaries):
+    from tool_logs import attributes, filter_examples, receiver, records, source_config, verify_logs
+
+    roles = ("a", "b", "off", "logs-only")
+    with contextlib.ExitStack() as receivers:
+        sinks = {role: receivers.enter_context(receiver()) for role in ("a", "b")}
+        ports = local_ports(4)
+        children = {}
+        collectors = {}
+        with contextlib.ExitStack() as stack:
+            def start(name, command, **env):
+                children[name] = stack.enter_context(process(tmp, name, command, **env))
+
+            for role, sink in sinks.items():
+                folder = tmp / ("collector-" + role)
+                folder.mkdir()
+                grpc, scrape = ports.pop(), ports.pop()
+                collectors[role] = (grpc, scrape)
+                base = render(folder, "collector.yaml", {
+                    "127.0.0.1:4317": f"127.0.0.1:{grpc}", "127.0.0.1:9464": f"127.0.0.1:{scrape}",
+                })
+                logs = render(folder, "collector-tool-logs.yaml", {"127.0.0.1:4318": sink.address})
+                start("collector-" + role, [binaries / "otelcol", "--config", base, "--config", logs,
+                                            "--config", source_config(folder, sink)])
+
+            client = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+            def metrics(role):
+                with client.open(f"http://127.0.0.1:{collectors[role][1]}/metrics", timeout=5) as response:
+                    return response.read().decode()
+
+            for role in sinks:
+                wait_until("log collector startup", children, lambda: metrics(role) is not None)
+            for role in roles:
+                flags = {}
+                if role != "logs-only":
+                    flags["Korat__Cloud__SpaceMcp__ExportToolOutcomes"] = "true"
+                if role != "off":
+                    flags["Korat__Cloud__SpaceMcp__ExportToolLogs"] = "true"
+                grpc = collectors["b" if role == "b" else "a"][0]
+                start_reporter(start, tmp, role, role, LOG_TEST, grpc, flags)
+            wait_until("log reporters", children, lambda: all(children[r].poll() == 0 for r in roles), timeout=180)
+            for role in roles:
+                finish_reporter(tmp, role, children[role], LOG_TEST)
+                assert (tmp / role / "shutdown.ready").is_file()
+            for role in sinks:
+                samples = metrics(role)
+                assert "korat_space_mcp_tool_calls_total" in samples
+                assert all(value not in samples for value in ("PRIVATE_INPUT", "sp_log_overlap", "oauth-"))
+        # A graceful shutdown drains pending exports before checking for duplicates or late records.
+        for role, sink in sinks.items():
+            assert children["collector-" + role].returncode == 0
+            verify_logs(role, sink)
+        print("OTLP logs: two isolated receivers, three outcomes each, unsampled denial and both off controls passed.")
+
+    # A separate HTTP input lets us exercise the overlay with unrelated records
+    # that the isolated .NET provider must never emit.
+    with receiver() as sink:
+        web, scrape = local_ports(2)
+        base = render(tmp, "collector.yaml", {
+            "grpc:": "http:", "127.0.0.1:4317": f"127.0.0.1:{web}", "127.0.0.1:9464": f"127.0.0.1:{scrape}",
+        })
+        logs = render(tmp, "collector-tool-logs.yaml", {"127.0.0.1:4318": sink.address})
+        with process(tmp, "collector-filter", [binaries / "otelcol", "--config", base, "--config", logs]) as child:
+            def ready():
+                with client.open(f"http://127.0.0.1:{scrape}/metrics", timeout=5) as response:
+                    return response.status == 200
+
+            wait_until("filter startup", {"collector-filter": child}, ready)
+            request = urllib.request.Request(f"http://127.0.0.1:{web}/v1/logs", data=filter_examples(),
+                                             headers={"Content-Type": "application/json"})
+            with client.open(request, timeout=5) as response:
+                assert response.status == 200 and not json.load(response).get("partialSuccess")
+        assert child.returncode == 0 and not sink.invalid
+        event, = records(sink.batches["/v1/logs"])
+        assert event["eventName"] == "korat.space_mcp.tool.call"
+        assert event["body"] == {"stringValue": "korat.space_mcp.tool.call"}
+        assert attributes(event) == {"korat.outcome": "failed"}
+        print("OTLP filter: four unrelated events dropped and extra resource, scope and log fields removed.")
+
+
 def main():
     if not __debug__:
         raise SystemExit("Run without -O. Assertions are required.")
@@ -208,6 +315,10 @@ def main():
     if args.no_restore:
         build.append("--no-restore")
     subprocess.run(build, cwd=ROOT, check=True)
+    with tempfile.TemporaryDirectory(prefix="telemetry-contracts-") as tmp:
+        check_telemetry_tests(Path(tmp))
+    with tempfile.TemporaryDirectory(prefix="tool-logs-") as tmp:
+        run_logs(Path(tmp), args.bin_dir.resolve())
     with tempfile.TemporaryDirectory(prefix="delivery-") as tmp:
         run(Path(tmp), args.bin_dir.resolve())
     with tempfile.TemporaryDirectory(prefix="latency-") as tmp:

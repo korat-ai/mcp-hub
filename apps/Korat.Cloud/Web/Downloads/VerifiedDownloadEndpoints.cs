@@ -81,7 +81,16 @@ internal static class VerifiedDownloadEndpoints
                 return Results.NotFound();
             return await next(context);
         });
-        routes.MapGet("/manifest.json", () => Results.Bytes(catalog.Manifest, "application/json"));
+        // A browser may read the detached signature from another replica during an SDK rollout.
+        var signatureHash = routePrefix == SdkRoutePrefix
+            ? Convert.ToHexStringLower(SHA256.HashData(catalog.Signature.Span))
+            : null;
+        routes.MapGet("/manifest.json", (HttpResponse response) =>
+        {
+            if (signatureHash is not null)
+                response.Headers["Korat-SDK-Signature-SHA256"] = signatureHash;
+            return Results.Bytes(catalog.Manifest, "application/json");
+        });
         routes.MapGet("/manifest.sig", () => Results.Bytes(catalog.Signature, BinaryContentType));
         return routes;
     }

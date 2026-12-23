@@ -18,14 +18,17 @@ INTEGRATION_PROJECT = "Korat.Cloud.IntegrationTests"
 PERSISTENCE_PROJECT = "Korat.Persistence.Tests"
 PILOT_WEB_CLASS = f"{AUTH_PROJECT}.OrganizationPublicationWebTests"
 SPACE_OVERVIEW_CLASS = f"{INTEGRATION_PROJECT}.SpaceOverviewTests"
+TOOL_LOG_CLASS = f"{AUTH_PROJECT}.SpaceMcp.SpaceMcpToolLogTelemetryTests"
 # Other tests in this large class can still pass when a pilot scenario isn't discovered.
 PILOT_WEB_CASES = (
     "PilotWebAnOpenConfirmationSurvivesHostReplacementWithoutReissuingPeerAccess",
     "PilotWebOwnerSeesOneCompletionAfterMissedStopAndInterruptedConfirmation",
 )
-# The full product gate must require these individual Facts even when the other
-# tests in their partial classes still pass. The publication review workflow
-# selects only a subset of the web class and retains its narrower pilot gate.
+# The full product gate must require these individual scenarios even when the
+# other tests in their partial classes still pass. Theory entries pair the
+# method name with the exact VSTest argument display. The publication review
+# workflow selects only a subset of the web class and retains its narrower
+# pilot gate.
 PRODUCT_CASES = {
     PILOT_WEB_CLASS: (
         *PILOT_WEB_CASES,
@@ -111,6 +114,34 @@ PRODUCT_CASES = {
         "DiagnosticsOmitAllSourceTextAndContinuation",
         "ComparisonFailureAfterFirstPageDoesNotProducePartialResultOrCursor",
     ),
+    TOOL_LOG_CLASS: (
+        "DefaultTelemetryAndMemberResponseCounterDoNotEmitToolLogs",
+        "CompletedAndDeniedAndFailedRecordsUseExactlyTheSafeAttributesWhenSpansAreSampledOut",
+        "LoggerCreationFailureDisposesThePrivateFactory",
+        ("DedicatedProviderRequiresBothOptInsAndCollector",
+         'collector: null, outcomes: "true", logs: "true", expected: False'),
+        ("DedicatedProviderRequiresBothOptInsAndCollector",
+         'collector: " ", outcomes: "true", logs: "true", expected: False'),
+        ("DedicatedProviderRequiresBothOptInsAndCollector",
+         'collector: "http://127.0.0.1:1", outcomes: null, logs: "true", expected: False'),
+        ("DedicatedProviderRequiresBothOptInsAndCollector",
+         'collector: "http://127.0.0.1:1", outcomes: "false", logs: "true", expected: False'),
+        ("DedicatedProviderRequiresBothOptInsAndCollector",
+         'collector: "http://127.0.0.1:1", outcomes: "invalid", logs: "true", expected: False'),
+        ("DedicatedProviderRequiresBothOptInsAndCollector",
+         'collector: "http://127.0.0.1:1", outcomes: "true", logs: null, expected: False'),
+        ("DedicatedProviderRequiresBothOptInsAndCollector",
+         'collector: "http://127.0.0.1:1", outcomes: "true", logs: "false", expected: False'),
+        ("DedicatedProviderRequiresBothOptInsAndCollector",
+         'collector: "http://127.0.0.1:1", outcomes: "true", logs: "invalid", expected: False'),
+        ("DedicatedProviderRequiresBothOptInsAndCollector",
+         'collector: "http://127.0.0.1:1", outcomes: "true", logs: "true", expected: True'),
+        ("InvalidLogBatchSettingsLeaveToolOutcomesEnabled", "withLogger: False, throwOnWarning: False"),
+        ("InvalidLogBatchSettingsLeaveToolOutcomesEnabled", "withLogger: True, throwOnWarning: False"),
+        ("InvalidLogBatchSettingsLeaveToolOutcomesEnabled", "withLogger: True, throwOnWarning: True"),
+        ("FailureInOneObservationPathDoesNotPreventTheOther", "failLog: True, failMeter: False"),
+        ("FailureInOneObservationPathDoesNotPreventTheOther", "failLog: False, failMeter: True"),
+    ),
     f"{AUTH_PROJECT}.SpaceMcp.MemberToolComparisonTests": (
         "MissingBaselineAndCompleteEmptySnapshotsHaveDifferentMeaning",
         "OrdinalNamesDetermineIdentityIndependentlyOfSharedTitles",
@@ -153,7 +184,7 @@ SUITES = {
         "MemberConsentPageTests", "SentryScrubTests", "AuditChainTests", "AuditDetailsTests",
         "WebLanguageTests", "ResendEmailSenderTests", "ResendEmailChangeEmailSenderTests",
         "PublicationSourceRevisionTests", "SpaceMcp.SharedServiceAccessTests", "SpaceMcp.PublicationReviewTests",
-        "SpaceMcp.SpaceMcpTelemetryTests", "SpaceMcp.ConsumerDeliveryLegTests",
+        "SpaceMcp.SpaceMcpTelemetryTests", "SpaceMcp.SpaceMcpToolLogTelemetryTests", "SpaceMcp.ConsumerDeliveryLegTests",
         "SpaceMcp.SessionAdmissionCharacterizationTests", "SpaceMcp.MemberCatalogTests",
         "SpaceMcp.ToolMetadataTests", "SpaceMcp.MemberToolDefinitionTests",
         "SpaceMcp.MemberToolSnapshotTests", "SpaceMcp.MemberToolComparisonTests",
@@ -178,7 +209,7 @@ SUITES = {
 
 
 def check_trx(
-    path: Path, required: set[str], *, required_cases: dict[str, tuple[str, ...]] | None = None,
+    path: Path, required: set[str], *, required_cases: dict[str, tuple[str | tuple[str, str], ...]] | None = None,
 ) -> None:
     if required_cases is None:
         required_cases = {PILOT_WEB_CLASS: PILOT_WEB_CASES}
@@ -193,14 +224,15 @@ def check_trx(
             test_id = test.attrib["id"]
             if overview_required and test_id in definitions:
                 raise ValueError(f"{path.name} has a duplicate test definition")
-            definitions[test_id] = (method.attrib["className"].split(",")[0], method.get("name"))
+            definitions[test_id] = (method.attrib["className"].split(",")[0], method.get("name"), test.get("name"))
 
     passed = Counter()
     passed_cases = Counter()
+    passed_theory_cases = Counter()
     overview_ids = set()
     for result in root.findall("./{*}Results/{*}UnitTestResult"):
         test_id = result.attrib["testId"]
-        name, method = definitions.get(test_id, (None, None))
+        name, method, display = definitions.get(test_id, (None, None, None))
         if name not in required or result.get("outcome") != "Passed":
             raise ValueError(f"{path.name} has an unexpected result for {name}: {result.get('outcome')}")
         if overview_required and name == SPACE_OVERVIEW_CLASS:
@@ -210,7 +242,11 @@ def check_trx(
             overview_ids.add(test_id)
         passed[name] += 1
         if name in required_cases:
+            # Different theory rows share one method. The result must point to its own definition.
+            if name == TOOL_LOG_CLASS and (not display or display != result.get("testName")):
+                raise ValueError(f"{path.name} has a mismatched test definition for {name}.{method}")
             passed_cases[name, method] += 1
+            passed_theory_cases[name, method, result.get("testName")] += 1
     missing = required.difference(passed)
     if missing:
         raise ValueError(f"{path.name} lacks passing results for {', '.join(sorted(missing))}")
@@ -223,15 +259,23 @@ def check_trx(
                 or any(counts.get(key) != total for key in expected_counts)
                 or any(value != "0" for key, value in counts.attrib.items() if key not in expected_counts)):
             raise ValueError(f"{path.name} has an incomplete or inconsistent run summary")
-        for test_id, (name, method) in definitions.items():
+        for test_id, (name, method, _) in definitions.items():
             if name == SPACE_OVERVIEW_CLASS and test_id not in overview_ids:
                 raise ValueError(f"{path.name} has no result for {name}.{method}")
     for name in sorted(required.intersection(required_cases)):
+        verified = []
         for case in required_cases[name]:
-            count = passed_cases[name, case]
+            if isinstance(case, tuple):
+                method, arguments = case
+                label = f"{method}({arguments})"
+                count = passed_theory_cases[name, method, f"{name}.{label}"]
+            else:
+                label = case
+                count = passed_cases[name, case]
             if count != 1:
-                raise ValueError(f"{path.name} expected one passing result for {name}.{case}, found {count}")
-        print(f"Verified scenarios in {name}: {', '.join(required_cases[name])}")
+                raise ValueError(f"{path.name} expected one passing result for {name}.{label}, found {count}")
+            verified.append(label)
+        print(f"Verified scenarios in {name}: {', '.join(verified)}")
     for name, count in sorted(passed.items()):
         print(f"{name} passed {count} cases")
 

@@ -69,6 +69,10 @@ function refreshed(before: QueryState | undefined, after: QueryState | undefined
 
 export function ServersPage() {
   const space = useSpace();
+  // Read the shell's revalidation state in the component that observes Space.
+  // When the shell releases its gate, both the list and the draft receive the
+  // latest Space result from the same render, even if its notification lags.
+  const pending = useContext(PersonalWorkspacePending);
   const atDetail = useAtChildRoute('/servers/$serverId');
   const atNew = useAtChildRoute('/servers/new');
   const unavailable = space.isPaused || space.isError || space.isPending;
@@ -104,7 +108,7 @@ export function ServersPage() {
   // button must remain available while the workspace is unavailable.
   return (
     <div className="registry-page">
-      <ServersList space={space} onRetry={atNew ? retryDraftWorkspace : () => void refetch()} />
+      <ServersList space={space} hideRequests={pending} onRetry={atNew ? retryDraftWorkspace : () => void refetch()} />
       <ServerCreateWorkspace.Provider value={{
         available: !unavailable,
         fetching: space.fetchStatus !== 'idle',
@@ -120,12 +124,15 @@ export function ServersPage() {
   );
 }
 
-function ServersList({ space, onRetry }: { space: ReturnType<typeof useSpace>; onRetry: () => void }) {
+function ServersList({ space, hideRequests, onRetry }: {
+  space: ReturnType<typeof useSpace>;
+  hideRequests: boolean;
+  onRetry: () => void;
+}) {
   const locale = useLocale();
   const t = serversMessages[locale];
   const copy = registryMessages[locale];
   const statuses = statusMessages[locale];
-  const hideRequests = useContext(PersonalWorkspacePending);
   const disable = useDisableServer();
   const enable = useEnableServer();
   const deleteSrv = useDeleteServer();

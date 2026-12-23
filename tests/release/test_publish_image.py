@@ -93,6 +93,7 @@ class ProductSuiteTests(unittest.TestCase):
                 for name in (
                     "NatsUrlTests", "HttpDispatchTests", "OrganizationPublicationWebTests",
                     "SpaceMcp.MemberToolSnapshotTests", "HttpMcpClientNotificationTests",
+                    "SpaceMcp.SpaceMcpTelemetryTests", "SpaceMcp.SpaceMcpToolLogTelemetryTests",
                 ):
                     self.assertIn(f"FullyQualifiedName~{AUTH_PROJECT}.{name}.", command[4].split("|"))
             elif project == PERSISTENCE_PROJECT and self.use_persistence_cluster:
@@ -682,6 +683,89 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
         for keys in [("close", "other"), ("open", "other"), ("open", "open", "close", "other")]:
             with self.subTest(keys=keys), self.assertRaisesRegex(ValueError, "expected one passing result"):
                 verify(*keys)
+
+    def test_full_product_gate_requires_every_tool_log_result(self):
+        report = self.root / "tool-logs.trx"
+        logs = f"{AUTH_PROJECT}.SpaceMcp.SpaceMcpToolLogTelemetryTests"
+        metrics = f"{AUTH_PROJECT}.SpaceMcp.SpaceMcpTelemetryTests"
+        required = {logs, metrics}
+        # Exact argument display strings from the xUnit VSTest report on the combined source.
+        gate = "DedicatedProviderRequiresBothOptInsAndCollector"
+        setup = "InvalidLogBatchSettingsLeaveToolOutcomesEnabled"
+        listeners = "FailureInOneObservationPathDoesNotPreventTheOther"
+        cases = [
+            (gate, '(collector: null, outcomes: "true", logs: "true", expected: False)'),
+            (gate, '(collector: " ", outcomes: "true", logs: "true", expected: False)'),
+            (gate, '(collector: "http://127.0.0.1:1", outcomes: null, logs: "true", expected: False)'),
+            (gate, '(collector: "http://127.0.0.1:1", outcomes: "false", logs: "true", expected: False)'),
+            (gate, '(collector: "http://127.0.0.1:1", outcomes: "invalid", logs: "true", expected: False)'),
+            (gate, '(collector: "http://127.0.0.1:1", outcomes: "true", logs: null, expected: False)'),
+            (gate, '(collector: "http://127.0.0.1:1", outcomes: "true", logs: "false", expected: False)'),
+            (gate, '(collector: "http://127.0.0.1:1", outcomes: "true", logs: "invalid", expected: False)'),
+            (gate, '(collector: "http://127.0.0.1:1", outcomes: "true", logs: "true", expected: True)'),
+            (setup, "(withLogger: False, throwOnWarning: False)"),
+            (setup, "(withLogger: True, throwOnWarning: False)"),
+            (setup, "(withLogger: True, throwOnWarning: True)"),
+            (listeners, "(failLog: True, failMeter: False)"),
+            (listeners, "(failLog: False, failMeter: True)"),
+            ("LoggerCreationFailureDisposesThePrivateFactory", ""),
+            ("CompletedAndDeniedAndFailedRecordsUseExactlyTheSafeAttributesWhenSpansAreSampledOut", ""),
+            ("DefaultTelemetryAndMemberResponseCounterDoNotEmitToolLogs", ""),
+        ]
+
+        def row(index, owner, method, arguments=""):
+            name = f"{owner}.{method}{arguments}"
+            return dict(id=str(index), owner=owner, method=method, name=name, test_name=name, outcome="Passed")
+
+        log_rows = [row(i, logs, method, arguments) for i, (method, arguments) in enumerate(cases)]
+        metric_row = row(len(cases), metrics, "LegacyRelayHasNoMetricDimensionsOrRawToolAndDirectionFields")
+        rows = log_rows + [metric_row]
+
+        def verify(entries):
+            root = ET.Element("TestRun", xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010")
+            definitions = ET.SubElement(root, "TestDefinitions")
+            results = ET.SubElement(root, "Results")
+            defined = set()
+            for entry in entries:
+                key = entry["id"]
+                if key not in defined:
+                    definition = ET.SubElement(definitions, "UnitTest", id=key, name=entry["name"])
+                    ET.SubElement(definition, "TestMethod", className=entry["owner"], name=entry["method"])
+                    defined.add(key)
+                result = ET.SubElement(results, "UnitTestResult", testId=key, outcome=entry["outcome"])
+                if entry["test_name"] is not None:
+                    result.set("testName", entry["test_name"])
+            ET.ElementTree(root).write(report)
+            check_trx(report, required, required_cases=PRODUCT_CASES)
+
+        with redirect_stdout(io.StringIO()):
+            verify(rows)
+            with self.assertRaisesRegex(ValueError, "lacks passing results.*SpaceMcpToolLogTelemetryTests"):
+                verify([metric_row])
+            for index, entry in enumerate(log_rows):
+                remaining = rows[:index] + rows[index + 1:]
+                # For theory rows the replacement retains the exact same class and method counts.
+                sibling = next((other for other in log_rows if other != entry and other["method"] == entry["method"]),
+                               log_rows[0])
+                invalid = [
+                    ("missing", remaining),
+                    ("repeated", rows + [entry]),
+                    ("replacement with duplicate", remaining + [sibling]),
+                    ("different test ID with repeated case", rows + [{**entry, "id": "duplicate"}]),
+                    ("wrong class", remaining + [{**entry, "owner": metrics}]),
+                    ("wrong method", remaining + [{**entry, "method": "UnrelatedPassingTest"}]),
+                    ("another case's test ID", remaining + [{**entry, "id": sibling["id"]}]),
+                    ("skipped", remaining + [{**entry, "outcome": "NotExecuted"}]),
+                ]
+                if cases[index][1]:
+                    invalid.extend([
+                        ("wrong result name", remaining + [{**entry, "test_name": entry["name"] + " changed"}]),
+                        ("sibling result name", remaining + [{**entry, "test_name": sibling["test_name"]}]),
+                        ("missing result name", remaining + [{**entry, "test_name": None}]),
+                    ])
+                for change, changed_rows in invalid:
+                    with self.subTest(case=entry["test_name"], change=change), self.assertRaises(ValueError):
+                        verify(changed_rows)
 
     def test_full_product_gate_requires_observation_scenarios_in_their_own_classes(self):
         report = self.root / "observations.trx"

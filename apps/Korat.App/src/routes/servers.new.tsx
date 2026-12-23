@@ -28,6 +28,7 @@ import { Button } from '@/components/ui/button';
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
@@ -123,6 +124,7 @@ function ServerCreateDraft({ verified, pending, profile }: {
       <DialogContent className="max-h-[calc(100dvh-2rem)] grid-cols-1 overflow-y-auto sm:max-w-lg">
         <DialogHeader className="pr-8">
           <DialogTitle>{t.addHttp}</DialogTitle>
+          <DialogDescription hidden>{t.cloudTerminatedHint}</DialogDescription>
         </DialogHeader>
         <div className="mt-1">
           {showProfileError
