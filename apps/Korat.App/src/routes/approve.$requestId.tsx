@@ -32,12 +32,12 @@ export function ApprovePage() {
   const shellText = useMessages(shell);
   const { requestId } = Route.useParams();
 
-  const req = useAccessRequest(requestId);
   const me = useMe();
   const space = useSpace();
-  const { decision, decide, unavailable } = usePersonalDecision(
-    me.isSuccess ? me.data.userId : undefined, space.isSuccess ? getIdValue(space.data.id) : undefined, requestId,
-  );
+  const accountId = me.isSuccess ? me.data.userId : undefined;
+  const spaceId = space.isSuccess ? getIdValue(space.data.id) : undefined;
+  const req = useAccessRequest(requestId, accountId, spaceId);
+  const { decision, decide, unavailable } = usePersonalDecision(accountId, spaceId, requestId);
   const nowMs = useNow(8_000);
 
   // "← Overview" affordance shown above the request card in every state
@@ -55,8 +55,11 @@ export function ApprovePage() {
   );
 
   const title = <h1 className="sr-only">{shellText.approve}</h1>;
-
-  if (req.isPaused) return <>{title}<ErrorState message={t.offline} onRetry={() => void req.refetch()} /></>;
+  const prerequisite = me.isPaused || me.isError ? me : space.isPaused || space.isError ? space : null;
+  if (prerequisite || req.isPaused) {
+    const failed = prerequisite ?? req;
+    return <>{title}<ErrorState message={failed.isPaused ? t.offline : t.requestError} onRetry={() => void failed.refetch()} /></>;
+  }
 
   if (req.isPending || (!req.isFetchedAfterMount && req.isFetching)) {
     return (

@@ -100,7 +100,7 @@ describe('access administration across languages', () => {
     setLanguage('es');
     const { user, history, client } = open('/app/');
     // Simulate a still-fresh detail read from before the publisher changed.
-    client.setQueryData(queryKeys.accessRequests.byId('req-7'), {
+    client.setQueryData(queryKeys.accessRequests.forViewer('req-7', owner, 'home'), {
       id: 'req-7', consumerId: 'client-key', status: 'Pending', requestedAt,
       agentNodeName: 'Cached agent', mcpServerId: 'source-key', mcpServerName: 'Before the change',
       publisherNodeId: 'local', publisherNodeName: 'Laptop',
