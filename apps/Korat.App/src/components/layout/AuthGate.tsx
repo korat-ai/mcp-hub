@@ -4,7 +4,7 @@ import { useMessages } from '@/i18n';
 import { shell } from '@/i18n/shell';
 import { accessMessages } from '@/i18n/access';
 import { Button } from '@/components/ui/button';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { onlineManager, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useRouter, useRouterState } from '@tanstack/react-router';
 import { ApiError } from '@/lib/api';
 import { resetViewerLists, spaceQueryOptions } from '@/lib/queries/space';
@@ -73,9 +73,9 @@ export function AuthGate({ children }: { children: ReactNode }) {
       if (!current || (current.data === undefined && current.fetchStatus === 'idle')) return;
       const me = { queryKey: queryKeys.auth.me(), exact: true };
       const identity = client.getQueryState(me.queryKey);
-      const retryingProfile = identity?.status === 'error' || (!identity?.data && !!identity?.errorUpdateCount);
-      if (current.data !== undefined && (!decisionPage || retryingProfile)) {
-        // Keep same-owner form drafts and the profile Retry button mounted.
+      const actionable = decisionPage && current.status === 'success' && identity?.status === 'success';
+      if (current.data !== undefined && !actionable) {
+        // Keep same-owner form drafts and either read's Retry button mounted.
         // A fast return to Overview must still wait for both fresh reads.
         void client.cancelQueries(me);
         // Observer refetches wait for a paused read to resume. Bulk refetch
@@ -103,9 +103,15 @@ export function AuthGate({ children }: { children: ReactNode }) {
     function onRestore(event: PageTransitionEvent) {
       if (event.persisted) recheck();
     }
+    const unsubscribe = onlineManager.subscribe(online => {
+      // A paused Space poll can resume without any tab visibility event.
+      // A first read with no cached workspace resumes on its own.
+      if (online && client.getQueryData(queryKeys.space.all)) recheck();
+    });
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('pageshow', onRestore);
     return () => {
+      unsubscribe();
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('pageshow', onRestore);
     };
@@ -127,7 +133,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
   // dependent queries. An already loaded workspace handles its own outages.
   const offline = isPaused || (mismatch && profile.isPaused);
   if (is401 || (!isFetched && data === undefined) || (mismatch && !profile.isFetched)
-    || (restoring && decisionPage && profile.isSuccess)) {
+    || (restoring && decisionPage && profile.isSuccess && !error)) {
     return <main className="signin-main" role="status">{offline ? access.offline : text.loading}</main>;
   }
   // A poll clears the previous error while loading. Keep the same button
