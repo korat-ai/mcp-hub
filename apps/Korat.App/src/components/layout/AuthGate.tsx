@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useState } from 'react';
 import { useMessages } from '@/i18n';
 import { shell } from '@/i18n/shell';
 import { accessMessages } from '@/i18n/access';
@@ -73,18 +73,21 @@ export function AuthGate({ children }: { children: ReactNode }) {
     }
   }, [mismatch, viewerId, userId, readProfile]);
 
-  // Personal request summaries are also visible on Servers and in navigation.
-  useEffect(() => {
+  // Rebind before paint so a tab event uses the committed decision page and
+  // restoration state. Personal summaries are also visible in navigation.
+  useLayoutEffect(() => {
     function recheck() {
       const space = { queryKey: queryKeys.space.all, exact: true };
       const current = client.getQueryState(space.queryKey);
       if (!current || (current.data === undefined && current.fetchStatus === 'idle')) return;
       const me = { queryKey: queryKeys.auth.me(), exact: true };
       const identity = client.getQueryState(me.queryKey);
-      const actionable = decisionPage && current.status === 'success' && identity?.status === 'success';
-      if (current.data !== undefined && !actionable) {
+      const decisionPair = decisionPage && current.status === 'success' && identity?.status === 'success';
+      if (current.data !== undefined && (!decisionPair || restoring)) {
         // Keep same-owner form drafts and either read's Retry button mounted.
         // A fast return to Overview must still wait for both fresh reads.
+        // During restoration decision pages are already hidden. Replacing
+        // their reads can retain the pair for owner-scoped receipts.
         receiptGate.setAvailability('restoring');
         void client.cancelQueries(me);
         // Observer refetches wait for a paused read to resume. Bulk refetch
@@ -92,6 +95,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
         const pending = Promise.all([refetch(), readProfile()]);
         setRestoration({ pending });
         void pending.then(() => setRestoration(latest => latest.pending === pending ? { pending, settled: true } : latest));
+        if (decisionPair) resetViewerLists(client);
         return;
       }
       // Clear an actionable pair synchronously, before React repaints.
@@ -124,7 +128,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('pageshow', onRestore);
     };
-  }, [client, decisionPage, readProfile, refetch, receiptGate]);
+  }, [client, decisionPage, readProfile, refetch, receiptGate, restoring]);
 
   useEffect(() => {
     if (is401 && !atSignIn) {
