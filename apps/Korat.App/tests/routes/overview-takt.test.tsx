@@ -49,14 +49,14 @@ function space(pending: AccessRequestSummaryDto[], servers: McpServerDto[] = [so
   };
 }
 
-function open(initialSpace: SpaceDto | (() => Response | Promise<Response>)) {
+function open(initialSpace: SpaceDto | (() => Response | Promise<Response>), account?: () => Response) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const router = createRouter({ routeTree, history: createMemoryHistory({ initialEntries: ['/app/'] }), basepath: '/app' });
   server.use(
-    http.get('/api/auth/me', () => HttpResponse.json({
+    http.get('/api/auth/me', account ?? (() => HttpResponse.json({
       userId: 'test-owner', displayName: 'Test owner', email: 'owner@example.test', providers: [],
       pendingEmailChange: null,
-    })),
+    }))),
     http.get('/api/version', () => HttpResponse.json({})),
     http.get('/api/space', () => typeof initialSpace === 'function' ? initialSpace() : HttpResponse.json(initialSpace)),
     http.get('/downloads/v1/manifest.json', () => new HttpResponse(null, { status: 404 })),
@@ -86,6 +86,76 @@ describe('Takt decision overview', () => {
     await user.click(screen.getByRole('button', { name: 'Retry' }));
     expect(await screen.findByRole('link', { name: 'Synthetic client' })).toBeInTheDocument();
     expect(reads).toBe(2);
+  });
+
+  it('recovers a missing account without resubmitting or relying on the workspace poll', async () => {
+    setLanguage('en');
+    const workspace = space([request('r1', 'Personal client')]);
+    const writes: string[] = [];
+    server.use(http.post('/api/access-requests/:id/:action', ({ params }) => {
+      writes.push(String(params.action));
+      return HttpResponse.json({});
+    }));
+    let attempts = 0;
+    const { user, client } = open(workspace, () => {
+      attempts++;
+      return new HttpResponse(null, { status: 503 });
+    });
+    const message = 'Could not check your account for service requests.';
+    expect(await screen.findByText(message)).toBeVisible();
+    expect(screen.getByRole('link', { name: /Connect MCP/ })).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Personal client' })).toBeNull();
+    await act(() => client.refetchQueries({ queryKey: queryKeys.space.all }));
+    expect(screen.getByText(message)).toBeVisible();
+
+    const retry = screen.getByRole('button', { name: 'Retry' });
+    const before = attempts;
+    await user.click(retry);
+    await waitFor(() => expect(attempts).toBe(before + 1));
+    await waitFor(() => expect(retry).toHaveAttribute('aria-busy', 'false'));
+    expect(retry).toHaveFocus();
+    expect(screen.queryByRole('button', { name: 'Deny' })).toBeNull();
+
+    server.use(http.get('/api/auth/me', () => HttpResponse.json({
+      userId: 'owner', email: 'owner@example.test', displayName: 'Owner', providers: [],
+    })));
+    await user.keyboard('{Enter}');
+    expect(await screen.findByRole('button', { name: 'Approve' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Deny' })).toBeEnabled();
+    expect(screen.queryByText(message)).toBeNull();
+    expect(writes).toEqual([]);
+  });
+
+  it('hides a cached decision after a failed account refresh and keeps the original write pending on retry', async () => {
+    setLanguage('en');
+    const { user, client } = open(space([request('r1', 'Personal client')]));
+    const writes: string[] = [];
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    server.use(http.post('/api/access-requests/:id/:action', async ({ params }) => {
+      writes.push(String(params.action));
+      await held;
+      return HttpResponse.json({});
+    }));
+    try {
+      const deny = await screen.findByRole('button', { name: 'Deny' });
+      await waitFor(() => expect(deny).toBeEnabled());
+      await user.click(deny);
+      await waitFor(() => expect(writes).toEqual(['deny']));
+      server.use(http.get('/api/auth/me', () => new HttpResponse(null, { status: 503 }), { once: true }));
+      await act(() => client.refetchQueries({ queryKey: queryKeys.auth.me() }));
+      const retry = await screen.findByRole('button', { name: 'Retry' });
+      expect(screen.queryByRole('link', { name: 'Personal client' })).toBeNull();
+      await user.click(retry);
+      expect(await screen.findByRole('button', { name: 'Approve' })).toBeDisabled();
+      expect(screen.getByRole('button', { name: 'Deny' })).toBeDisabled();
+      expect(screen.getByText('Denying…')).toBeVisible();
+      expect(writes).toEqual(['deny']);
+    } finally {
+      release();
+    }
+    expect(await screen.findByRole('heading', { name: 'Request denied' })).toBeVisible();
   });
 
   it('waits for the first workspace read before starting other queries on reconnect', async () => {
