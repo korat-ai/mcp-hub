@@ -7,6 +7,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ThemeProvider } from '@/components/layout/ThemeProvider';
 import { routeTree } from '@/routeTree.gen';
 import { setLanguage } from '@/i18n';
+import { queryKeys } from '@/lib/queryKeys';
 import type { AccessRequestSummaryDto, McpServerDto, SpaceDto } from '@/types/api';
 import { server } from '../setup';
 
@@ -47,7 +48,7 @@ function space(pending: AccessRequestSummaryDto[], servers: McpServerDto[] = [so
   };
 }
 
-function open(initialSpace: SpaceDto | (() => Response)) {
+function open(initialSpace: SpaceDto | (() => Response | Promise<Response>)) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const router = createRouter({ routeTree, history: createMemoryHistory({ initialEntries: ['/app/'] }), basepath: '/app' });
   server.use(
@@ -84,6 +85,42 @@ describe('Takt decision overview', () => {
     await user.click(screen.getByRole('button', { name: 'Retry' }));
     expect(await screen.findByRole('link', { name: 'Synthetic client' })).toBeInTheDocument();
     expect(reads).toBe(2);
+  });
+
+  it('keeps Retry focused through a failed background read so Enter can recover the workspace', async () => {
+    setLanguage('en');
+    let reads = 0;
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const { user, client } = open(async () => {
+      const attempt = ++reads;
+      if (attempt === 2) await pending;
+      if (attempt <= 2) return new HttpResponse(null, { status: 403 });
+      return HttpResponse.json(space([request('r1', 'Synthetic client')]));
+    });
+    const retry = await screen.findByRole('button', { name: 'Retry' });
+    await user.tab();
+    expect(retry).toHaveFocus();
+
+    // Exercise the same query as the five-second poll without a timer in the test.
+    const refresh = client.refetchQueries({ queryKey: queryKeys.space.all });
+    try {
+      await waitFor(() => expect(reads).toBe(2));
+      await waitFor(() => expect(retry).toHaveAttribute('aria-busy', 'true'));
+      expect(retry).toHaveFocus();
+      expect(retry).toHaveAttribute('aria-disabled', 'true');
+      await user.keyboard('{Enter}');
+      expect(reads).toBe(2);
+      expect(screen.queryByRole('navigation')).not.toBeInTheDocument();
+    } finally {
+      release();
+      await refresh;
+    }
+    await waitFor(() => expect(retry).not.toHaveAttribute('aria-disabled', 'true'));
+    expect(retry).toHaveFocus();
+    await user.keyboard('{Enter}');
+    expect(await screen.findByRole('link', { name: 'Synthetic client' })).toBeVisible();
+    expect(reads).toBe(3);
   });
 
   it.each([
