@@ -10,7 +10,7 @@ import { setLanguage } from '@/i18n';
 import { accessMessages } from '@/i18n/access';
 import { queryKeys } from '@/lib/queryKeys';
 import { routeTree } from '@/routeTree.gen';
-import type { GrantDto, MeDto } from '@/types/api';
+import type { AccessRequestDto, AccessRequestSummaryDto, GrantDto, MeDto, SpaceDto } from '@/types/api';
 import { server } from '../setup';
 
 const owner = '22000000-1111-4111-a111-111111111111';
@@ -44,7 +44,7 @@ function renderGrants(status: 204 | 409 | 401, legacy = false) {
   const grantsRead = vi.fn(() => HttpResponse.json(account === owner ? [
     revoked ? { ...first, status: 'Revoked' } : first,
   ] : [second]));
-  const spaceRead = vi.fn(() => HttpResponse.json({
+  const spaceRead = vi.fn((): Response => HttpResponse.json({
     id: { value: `space-${account}` }, viewerId: legacy ? undefined : account,
     displayName: 'Synthetic Space', nodes: [], mcpServers: [], pendingAccessRequests: [],
   }));
@@ -144,6 +144,114 @@ afterEach(() => {
 });
 
 describe('Personal permission receipts on Access', () => {
+  it.each([
+    [204, 'overview'],
+    [409, 'overview'],
+    [204, 'detail'],
+    [409, 'detail'],
+  ] as const)('keeps a deferred %s receipt through another tab return on %s', async (status, route) => {
+    const fixture = renderGrants(status);
+    const earlier = deferred();
+    const latestSpace = deferred();
+    const latestProfile = deferred();
+    const request = {
+      id: { value: 'request-1' }, consumerId: { value: 'client-1' },
+      consumerDisplayName: 'Earlier pending client', mcpServerId: { value: 'service-1' },
+      mcpServerDisplayName: 'Synthetic service', publisherNodeName: null,
+      status: 'Pending', requestedAt: new Date().toISOString(),
+    } satisfies AccessRequestSummaryDto;
+    const updated = { ...request, consumerDisplayName: 'Updated pending client' };
+    function workspace(pending: AccessRequestSummaryDto): SpaceDto {
+      return {
+        id: { value: `space-${owner}` }, viewerId: owner, displayName: 'Synthetic Space',
+        nodes: [], mcpServers: [], pendingAccessRequests: [pending],
+      };
+    }
+    fixture.spaceRead.mockImplementation(() => HttpResponse.json(workspace(request)));
+    const detail: AccessRequestDto = {
+      id: request.id.value, consumerId: request.consumerId.value, agentNodeId: 'agent-1',
+      agentNodeName: updated.consumerDisplayName, mcpServerId: request.mcpServerId.value,
+      mcpServerName: request.mcpServerDisplayName, publisherNodeId: null, publisherNodeName: null,
+      status: 'Pending', requestedAt: request.requestedAt,
+    };
+    const detailRead = vi.fn(() => HttpResponse.json(detail));
+    server.use(
+      http.get('/api/access-requests/request-1', () => detailRead()),
+      http.get('/downloads/v1/manifest.json', () => new HttpResponse(null, { status: 404 })),
+    );
+    function expectHiddenDecision() {
+      expect(screen.queryAllByRole('button', { name: /^(Approve|Deny|Allow access|Deny access)$/ })).toHaveLength(0);
+      expect(document.body.textContent).not.toContain(request.consumerDisplayName);
+      expect(document.body.textContent).not.toContain(updated.consumerDisplayName);
+      expect(screen.queryByLabelText(/^Notifications/)).toBeNull();
+      expect(detailRead).not.toHaveBeenCalled();
+      expect(fixture.receipts()).toEqual([]);
+    }
+    try {
+      const finish = await fixture.submit(true);
+      expect(fixture.client.getQueryData<SpaceDto>(queryKeys.space.all)?.pendingAccessRequests).toEqual([request]);
+      await returnWhileSpacePending(fixture, earlier);
+      await finish();
+      expect(fixture.receipts()).toEqual([]);
+      if (route === 'overview') {
+        const link = screen.getByRole('link', { name: 'Overview' });
+        link.focus();
+        await fixture.user.keyboard('{Enter}');
+        await waitFor(() => expect(fixture.router.state.location.pathname).toBe('/'));
+      } else {
+        await act(() => fixture.router.navigate({ to: '/approve/$requestId', params: { requestId: request.id.value } }));
+      }
+      await waitFor(expectHiddenDecision);
+
+      const readSpace = vi.fn(async () => {
+        await latestSpace.pending;
+        return HttpResponse.json(workspace(updated));
+      });
+      const readProfile = vi.fn(async () => {
+        await latestProfile.pending;
+        return fixture.profile();
+      });
+      server.use(http.get('/api/space', readSpace), http.get('/api/auth/me', readProfile));
+      const visibility = vi.spyOn(document, 'visibilityState', 'get');
+      visibility.mockReturnValue('hidden');
+      act(() => document.dispatchEvent(new Event('visibilitychange')));
+      visibility.mockReturnValue('visible');
+      act(() => document.dispatchEvent(new Event('visibilitychange')));
+      await waitFor(() => expect(readSpace).toHaveBeenCalled());
+      await waitFor(() => expect(readProfile).toHaveBeenCalled());
+      expect(fixture.client.getQueryData(queryKeys.grants.all)).toBeUndefined();
+      await act(async () => earlier.release());
+      expect(fixture.client.getQueryState(queryKeys.space.all)?.fetchStatus).toBe('fetching');
+      expectHiddenDecision();
+      if (status === 204) {
+        await act(async () => latestProfile.release());
+        await waitFor(() => expect(fixture.client.getQueryState(queryKeys.auth.me())).toMatchObject({
+          status: 'success', fetchStatus: 'idle', data: { userId: owner },
+        }));
+      } else {
+        await act(async () => latestSpace.release());
+        await waitFor(() => expect(fixture.client.getQueryState(queryKeys.space.all)?.fetchStatus).toBe('idle'));
+      }
+      expectHiddenDecision();
+      await act(async () => { latestSpace.release(); latestProfile.release(); });
+      await waitFor(() => expect(fixture.client.getQueryData<SpaceDto>(queryKeys.space.all)?.pendingAccessRequests).toEqual([updated]));
+      const approve = route === 'overview' ? 'Approve' : 'Allow access';
+      await waitFor(() => expect(screen.getByRole('button', { name: approve })).toBeEnabled());
+      if (route === 'overview') {
+        expect(await screen.findByRole('link', { name: updated.consumerDisplayName })).toBeVisible();
+      } else {
+        expect(await screen.findByRole('heading', { name: `${updated.consumerDisplayName} → ${request.mcpServerDisplayName}` })).toBeVisible();
+      }
+      expect(document.body.textContent).not.toContain(request.consumerDisplayName);
+      const message = accessMessages.en[status === 204 ? 'grantRevoked' : 'grantFailed'];
+      await waitFor(() => expect(document.querySelector('[data-sonner-toast]')).toHaveTextContent(`${message} · ${subject}`));
+      expect(fixture.receipts()).toHaveLength(1);
+      expect(fixture.calls).toEqual([first.id]);
+    } finally {
+      earlier.release(); latestSpace.release(); latestProfile.release(); fixture.post.release();
+    }
+  });
+
   it.each([false, true])('waits for the latest Space after two successful revokes and a conflict (owner changed: %s)', async changeOwner => {
     const fixture = renderGrants(204);
     const control = { ...first, id: 'grant-control', consumerId: 'agent-control', agentName: 'Control synthetic app' };
