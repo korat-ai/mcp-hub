@@ -8,6 +8,10 @@ import { chromium } from 'playwright-core';
 const root = process.argv[2] ?? fileURLToPath(new URL('../../../Korat.Cloud/wwwroot/app/', import.meta.url));
 const origin = 'http://127.0.0.1';
 const catalogUrl = origin + '/app/catalog';
+const expectedBuild = process.env.VITE_COMMIT_SHA;
+const differentBuild = expectedBuild && /^[a-f0-9]{40}$/i.test(expectedBuild)
+  ? expectedBuild.slice(0, -1) + (expectedBuild.endsWith('1') ? '2' : '1')
+  : 'a'.repeat(40);
 const accountId = 'aa000000-1111-4111-a111-111111111111';
 const shared = [
   { name: 'Guía Delta', spaceName: 'Operación Mistral', mode: 'anonymousHttp' },
@@ -24,7 +28,7 @@ const fixture = {
     shared: { status: 'ready', services: shared } },
   '/api/organization-sharing': { accountId, organizations: [], ownedSpaces: [], sent: [], received: [] },
   '/api/organization-sharing/service-requests': { accountId, sent: [], received: [] },
-  '/api/version': { commit: 'a'.repeat(40), environment: 'Test', machineId: 'test-node',
+  '/api/version': { commit: differentBuild, environment: 'Test', machineId: 'test-node',
     region: 'test', imageRef: null, serverTimeUtc: '2026-01-02T03:04:05Z' },
   '/api/grants': [], '/api/sessions': [], '/api/oauth/consents': [],
 };
@@ -69,7 +73,7 @@ async function headerOverlaps(header) {
   });
 }
 
-async function checkVersionDialog(page, field, requests) {
+async function checkVersionDialog(page, field, requests, locale) {
   assert.ok(!requests.includes('/api/version'), 'An unopened dialog needs no server metadata');
   await field.fill('Guía Delta');
   const trigger = page.locator('.takt-header-version button');
@@ -78,6 +82,14 @@ async function checkVersionDialog(page, field, requests) {
   await dialog.getByText('test-node', { exact: true }).waitFor({ state: 'visible' });
   assert.equal(requests.filter(path => path === '/api/version').length, 1);
   const status = dialog.getByRole('status');
+  if (expectedBuild && /^[a-f0-9]{40}$/i.test(expectedBuild)) {
+    assert.equal(await dialog.getByRole('link', { name: expectedBuild, exact: true }).count(), 1);
+    assert.match(await status.innerText(), {
+      en: /different.*save.*refresh/i,
+      ru: /разные.*сохраните.*обновлен/i,
+      es: /diferentes.*guarda.*actualiz/i,
+    }[locale]);
+  }
   assert.ok(await status.evaluate(node => node.scrollWidth <= node.clientWidth + 1),
     'The comparison must not overflow its own box at large text sizes');
   const details = dialog.getByRole('region');
@@ -179,7 +191,7 @@ async function exercise(browser, locale, width, scale) {
     // The shell can poll its Space independently. Search must not trigger a catalog read.
     await page.waitForTimeout(600);
     assert.deepEqual(requests.slice(requestCount).filter(path => path !== '/api/space'), []);
-    if (width === 320 && scale === 200) await checkVersionDialog(page, field, requests);
+    if (width === 320 && scale === 200) await checkVersionDialog(page, field, requests, locale);
     assert.deepEqual(failures, []);
   } finally { await context.close(); }
 }

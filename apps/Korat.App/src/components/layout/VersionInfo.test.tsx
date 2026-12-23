@@ -1,7 +1,7 @@
 import { afterAll, beforeEach, expect, it, vi } from 'vitest';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { http, HttpResponse } from 'msw';
 import { setLanguage } from '@/i18n';
 import { shell } from '@/i18n/shell';
@@ -124,6 +124,7 @@ it.each([
   { label: 'an empty SHA', commit: '' },
   { label: 'dev', commit: 'dev' },
   { label: 'unknown', commit: 'unknown' },
+  { label: 'the null object ID', commit: '0'.repeat(40) },
   { label: 'a non-hex 40-character identifier', commit: 'z'.repeat(40) },
   { label: 'a full-looking SHA with a trailing newline', commit: `${fullCommit}\n` },
 ])('reports an inconclusive comparison for $label', async ({ commit }) => {
@@ -146,20 +147,45 @@ it.each([
   expectNoServerDetails(dialog);
 });
 
-it('cannot compare a console built without a full source revision', async () => {
+it.each(['dev', '0'.repeat(40)])('cannot compare a console built with a placeholder %s', async revision => {
   vi.resetModules();
-  vi.stubEnv('VITE_COMMIT_SHA', 'dev');
+  vi.stubEnv('VITE_COMMIT_SHA', revision);
   try {
     const { VersionInfo: DevVersionInfo } = await import('./VersionInfo');
-    server.use(http.get('/api/version', () => versionResponse(fullCommit)));
+    server.use(http.get('/api/version', () => versionResponse(revision === 'dev' ? fullCommit : revision)));
     const user = renderVersion(DevVersionInfo);
-    await user.click(screen.getByRole('button', { name: 'build dev' }));
+    await user.click(screen.getByRole('button', { name: 'build ' + revision.slice(0, 8) }));
     const dialog = await screen.findByRole('dialog', { name: 'Version' });
     expect(await within(dialog).findByText(t.versionUnknown)).toBeVisible();
     expect(dialog).not.toHaveTextContent(t.versionMatch);
     expect(dialog).not.toHaveTextContent(t.versionMismatch);
   } finally {
     vi.stubEnv('VITE_COMMIT_SHA', fullCommit);
+  }
+});
+
+it('checks immediately even if offline and never queues a later check for reconnect', async () => {
+  const requests: Request[] = [];
+  server.use(http.get('/api/version', ({ request }) => {
+    requests.push(request);
+    return requests.length === 1 ? HttpResponse.error() : versionResponse(fullCommit);
+  }));
+  const user = renderVersion();
+  const wasOnline = onlineManager.isOnline();
+  try {
+    act(() => onlineManager.setOnline(false));
+    const dialog = await openVersion(user);
+    expect(await within(dialog).findByText(t.versionUnknown)).toBeVisible();
+    expect(requests).toHaveLength(1);
+    await act(async () => onlineManager.setOnline(true));
+    await user.tab();
+    expect(requests).toHaveLength(1);
+    expect(within(dialog).getByRole('status')).toHaveTextContent(t.versionUnknown);
+    await user.keyboard('{Escape}');
+    expect(await within(await openVersion(user)).findByText(t.versionMatch)).toBeVisible();
+    expect(requests).toHaveLength(2);
+  } finally {
+    act(() => onlineManager.setOnline(wasOnline));
   }
 });
 

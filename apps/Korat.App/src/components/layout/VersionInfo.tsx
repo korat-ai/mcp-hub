@@ -32,7 +32,7 @@ function shortRelease(imageRef: string): string {
 }
 
 function isFullCommit(value: unknown): value is string {
-  return typeof value === 'string' && /^[a-f0-9]{40}$/i.test(value);
+  return typeof value === 'string' && /^[a-f0-9]{40}$/i.test(value) && value !== '0'.repeat(40);
 }
 
 function compareRevisions(consoleCommit: unknown, serverCommit: unknown) {
@@ -63,6 +63,8 @@ function VersionDetails() {
     queryKey: ['meta', 'version', instance],
     queryFn: ({ signal }) => api.meta.version(signal),
     gcTime: 0,
+    // Attempt the check now. An offline opening must not queue a later request.
+    networkMode: 'always',
     retry: false,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
