@@ -873,6 +873,62 @@ describe('personal request decisions across views', () => {
     }
   });
 
+  it.each([
+    ['visibilitychange', 'legacy', false],
+    ['pageshow', 'viewer', false],
+    ['pageshow', 'legacy', true],
+    ['visibilitychange', 'viewer', true],
+  ] as const)('restarts a pending Space read on %s (%s, retry=%s)', async (event, mode, retry) => {
+    setLanguage('en');
+    const a = viewerSpace(viewerA, [request('r1', 'First owner client')]);
+    const b = viewerSpace(viewerB, [request('r2', 'Second owner client')]);
+    const format = (data: SpaceDto) => mode === 'legacy' ? { ...data, viewerId: undefined } : data;
+    const before = holdResponse();
+    const after = holdResponse();
+    const visibility = vi.spyOn(document, 'visibilityState', 'get');
+    const initialRead = retry ? 2 : 1;
+    let reads = 0;
+    const { user, client } = open(async () => {
+      const attempt = ++reads;
+      if (attempt < initialRead) return new HttpResponse(null, { status: 403 });
+      if (attempt === initialRead) {
+        await before.pending;
+        return HttpResponse.json(format(a));
+      }
+      await after.pending;
+      return HttpResponse.json(format(b));
+    }, () => profile(viewerB));
+    try {
+      const retryButton = retry ? await screen.findByRole('button', { name: 'Retry' }) : null;
+      if (retryButton) await user.click(retryButton);
+      await waitFor(() => expect(reads).toBe(initialRead));
+      expect(client.getQueryData(queryKeys.space.all)).toBeUndefined();
+      if (event === 'visibilitychange') {
+        visibility.mockReturnValue('hidden');
+        act(() => document.dispatchEvent(new Event('visibilitychange')));
+        visibility.mockReturnValue('visible');
+        act(() => document.dispatchEvent(new Event('visibilitychange')));
+      } else {
+        act(() => { window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })); });
+      }
+
+      await act(async () => before.release());
+      await waitFor(() => expect(reads).toBe(initialRead + 1));
+      expect(client.getQueryData(queryKeys.space.all)).toBeUndefined();
+      expectHiddenWorkspace(1);
+      if (retryButton) expect(retryButton).toHaveFocus();
+      await act(async () => after.release());
+      expect(await screen.findByRole('link', { name: 'Second owner client' })).toBeVisible();
+      expect(client.getQueryData<MeDto>(queryKeys.auth.me())?.userId).toBe(viewerB);
+      expect(screen.queryByRole('link', { name: 'First owner client' })).toBeNull();
+      expect(button('Approve')).toBeEnabled();
+    } finally {
+      visibility.mockRestore();
+      before.release();
+      after.release();
+    }
+  });
+
   it.each(['visibilitychange', 'pageshow'])('rechecks both reads on return to the overview (%s)', async event => {
     setLanguage('en');
     const a = viewerSpace(viewerA, [request('r1', 'First owner client'), request('r2', 'First owner other client')]);
