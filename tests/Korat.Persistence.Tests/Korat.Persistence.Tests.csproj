@@ -2,6 +2,7 @@
 
   <ItemGroup>
     <Using Include="Xunit" />
+    <EmbeddedResource Include="../directory-fixtures/approved-ad.ldif" LogicalName="DirectoryFixture.approved-ad.ldif" />
   </ItemGroup>
 
   <ItemGroup>
