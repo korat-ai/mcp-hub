@@ -1,5 +1,6 @@
 import { useMessages, useLocale, formatMessage } from '@/i18n';
 import { accessMessages } from '@/i18n/access';
+import { serviceRequestMessages } from '@/i18n/serviceRequests';
 import { overviewMessages } from '@/i18n/overview';
 import { createFileRoute, Link } from '@tanstack/react-router';
 import { useMemo, type ReactNode } from 'react';
@@ -125,6 +126,7 @@ function PendingRequest({ accountId, spaceId, request, nowMs, focused, spaceName
 export function Overview() {
   const t = useMessages(accessMessages);
   const v = useMessages(overviewMessages);
+  const requests = useMessages(serviceRequestMessages);
   const locale = useLocale();
   const space = useSpace();
   const me = useMe();
@@ -257,7 +259,26 @@ export function Overview() {
       : formatMessage(t.waitingReview, { time: relativeFromNow(new Date(oldestPendingMs).toISOString(), nowMs) })
     : undefined;
 
-  const pendingSection = (
+  // Space polling cannot recover a failed profile read. Keep the retry mounted
+  // through a second attempt and keep the rest of the overview available.
+  const accountId = me.isSuccess && !me.isPaused ? me.data.userId : undefined;
+  const canRetryAccount = !me.isFetching && !me.isPaused;
+  const pendingSection = pending.length > 0 && !accountId ? (
+    <section id="pending-requests" className="overview-pending" aria-label={t.pending}>
+      <h1>{t.pending}</h1>
+      {!me.isFetched && !me.isPaused ? (
+        <Skeleton className="h-32" aria-busy="true" />
+      ) : (
+        <div role="alert" className="space-y-3">
+          <p>{me.isPaused ? t.offline : requests.accountLoadFailed}</p>
+          <Button type="button" variant="outline" aria-busy={me.isFetching} aria-disabled={!canRetryAccount}
+            onClick={() => { if (canRetryAccount) void me.refetch({ cancelRefetch: false }); }}>
+            {t.retry}
+          </Button>
+        </div>
+      )}
+    </section>
+  ) : (
     <section id="pending-requests" className="overview-pending" aria-label={t.pending}>
       {pending.length > 1 && (
         <header className="overview-queue-header">
@@ -270,7 +291,7 @@ export function Overview() {
           {pending.map((request) => (
             <PendingRequest
               key={`${getIdValue(s.id)}:${getIdValue(request.id)}`}
-              accountId={me.isSuccess ? me.data.userId : undefined}
+              accountId={accountId}
               spaceId={getIdValue(s.id)}
               request={request}
               nowMs={nowMs}
