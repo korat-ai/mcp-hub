@@ -19,6 +19,8 @@ export const queryKeys = {
   accessRequests: {
     all: ['access-requests'] as const,
     byId: (id: string) => [...queryKeys.accessRequests.all, 'detail', id] as const,
+    forViewer: (id: string, accountId?: string, spaceId?: string) =>
+      [...queryKeys.accessRequests.byId(id), accountId, spaceId] as const,
   },
   pendingLink: {
     all: ['pendingLink'] as const,

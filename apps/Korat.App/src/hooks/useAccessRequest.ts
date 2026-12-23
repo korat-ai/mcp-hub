@@ -8,9 +8,12 @@ import { POLL_INTERVAL_MS, POLL_STALE_TIME_MS } from '@/lib/polling';
  * is Pending; stops once it reaches a terminal state (Approved/Denied/Expired/
  * Canceled) so the page doesn't keep hammering /api after the user has acted.
  */
-export function useAccessRequest(requestId: string) {
+export function useAccessRequest(requestId: string, accountId: string | undefined, spaceId: string | undefined) {
   return useQuery({
-    queryKey: queryKeys.accessRequests.byId(requestId),
+    // An earlier viewer's delayed terminal response must not stop the
+    // current viewer's poll. Keep the request prefix for invalidation.
+    queryKey: queryKeys.accessRequests.forViewer(requestId, accountId, spaceId),
+    enabled: Boolean(accountId && spaceId),
     queryFn: () => api.accessRequests.get(requestId),
     refetchInterval: (q) => {
       const data = q.state.data;

@@ -9,7 +9,7 @@ import { ThemeProvider } from '@/components/layout/ThemeProvider';
 import { routeTree } from '@/routeTree.gen';
 import { setLanguage } from '@/i18n';
 import { queryKeys } from '@/lib/queryKeys';
-import type { AccessRequestSummaryDto, McpServerDto, SpaceDto } from '@/types/api';
+import type { AccessRequestSummaryDto, McpServerDto, SpaceDto, MeDto } from '@/types/api';
 import { server } from '../setup';
 
 const now = new Date().toISOString();
@@ -364,6 +364,97 @@ describe('Takt decision overview', () => {
 });
 
 describe('personal request decisions across views', () => {
+  function holdResponse() {
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    return { pending, release };
+  }
+
+  it.each(['account', 'space'])('ignores a late request detail read after changing %s', async change => {
+    setLanguage('en');
+    const held = holdResponse();
+    const workspace = space([request('r1', 'Original')]);
+    let reads = 0;
+    const details = (status: string, owner = 'Original') => HttpResponse.json({
+      id: 'r1', agentClientId: 'client', agentNodeName: owner, mcpServerId: 'notes',
+      mcpServerName: 'Synthetic notes', publisherNodeId: null, publisherNodeName: null,
+      status, requestedAt: now,
+    });
+    server.use(
+      http.get('/api/access-requests/r1', async () => {
+        const read = ++reads;
+        if (read === 1) return details('Pending');
+        if (read === 2) {
+          await held.pending;
+          return details('Approved');
+        }
+        return details('Pending', 'Second owner');
+      }),
+      http.post('/api/access-requests/r1/approve', () => HttpResponse.json({ id: 'g', status: 'Active' })),
+    );
+    const { user, client } = open(workspace);
+    try {
+      await user.click(await screen.findByRole('link', { name: 'Open request details' }));
+      const allow = await screen.findByRole('button', { name: 'Allow access' });
+      await waitFor(() => expect(allow).toBeEnabled());
+      await user.click(allow);
+      await waitFor(() => expect(reads).toBe(2));
+      if (change === 'account') {
+        server.use(http.get('/api/auth/me', () => HttpResponse.json({
+          userId: 'second', displayName: 'Second owner', primaryEmail: 'second@example.test', providers: [],
+          pendingEmailChange: null,
+        })));
+        await act(() => client.refetchQueries({ queryKey: queryKeys.auth.me() }));
+        expect(client.getQueryData<MeDto>(queryKeys.auth.me())?.userId).toBe('second');
+      } else {
+        server.use(http.get('/api/space', () => HttpResponse.json({ ...workspace, id: { value: 'second-space' } })));
+        await act(() => client.refetchQueries({ queryKey: queryKeys.space.all }));
+        expect(client.getQueryData<SpaceDto>(queryKeys.space.all)?.id.value).toBe('second-space');
+      }
+      // The next viewer can load the same request ID before the previous reply arrives.
+      expect(await screen.findByRole('heading', { name: /Second owner/i })).toBeVisible();
+      await act(async () => held.release());
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      expect(screen.queryByRole('heading', { name: /Request was approved/i })).toBeNull();
+      expect(await screen.findByRole('heading', { name: /Second owner/i })).toBeVisible();
+    } finally {
+      held.release();
+    }
+  });
+
+  it('keeps a late personal approval out of the public sign-in screen after a 401', async () => {
+    setLanguage('en');
+    const held = holdResponse();
+    let submitted = false;
+    const { user, client } = open(space([request('r1', 'Original owner')]));
+    const { Toaster } = await import('@/components/ui/sonner');
+    render(<Toaster theme="light" position="bottom-right" />);
+    const receipt = vi.spyOn(toast, 'success');
+    server.use(http.post('/api/access-requests/r1/approve', async () => {
+      submitted = true;
+      await held.pending;
+      return HttpResponse.json({ id: 'g', status: 'Active' });
+    }));
+    try {
+      const approve = await screen.findByRole('button', { name: 'Approve' });
+      await waitFor(() => expect(approve).toBeEnabled());
+      await user.click(approve);
+      await waitFor(() => expect(submitted).toBe(true));
+      server.use(http.get('/api/space', () => new HttpResponse(null, { status: 401 })));
+      await act(() => client.refetchQueries({ queryKey: queryKeys.space.all }));
+      const title = await screen.findByRole('heading', { name: 'Sign in to Korat' });
+      expect(title).toBeVisible();
+      await act(async () => held.release());
+      await waitFor(() => expect(client.isMutating()).toBe(0));
+      expect(title).toBeVisible();
+      expect(screen.queryAllByText(/Original owner/)).toHaveLength(0);
+      expect(receipt).not.toHaveBeenCalled();
+    } finally {
+      held.release();
+      receipt.mockRestore();
+    }
+  });
+
   function heldPost() {
     let release!: () => void;
     const held = new Promise<void>(resolve => { release = resolve; });

@@ -17,9 +17,12 @@ export function usePersonalDecision(accountId: string | undefined, spaceId: stri
   const { data: decision } = useQuery<Decision>(options);
   const entry = client.getQueryCache().find({ queryKey: key });
   function isCurrent() {
-    const space = client.getQueryData<SpaceDto>(queryKeys.space.all);
-    return !!accountId && !!spaceId && !!space && getIdValue(space.id) === spaceId
-      && client.getQueryData<MeDto>(queryKeys.auth.me())?.userId === accountId
+    // A failed refresh can retain the old data after the sign-in screen appears.
+    const space = client.getQueryState<SpaceDto>(queryKeys.space.all);
+    const me = client.getQueryState<MeDto>(queryKeys.auth.me());
+    return !!accountId && !!spaceId && space?.status === 'success' && !!space.data
+      && getIdValue(space.data.id) === spaceId
+      && me?.status === 'success' && me.data?.userId === accountId
       && client.getQueryCache().find({ queryKey: key }) === entry;
   }
   const effects = { mutationKey: key, isCurrent };
