@@ -10,7 +10,7 @@ import type { OwnerInboxRefresh } from '@/account/ServiceRequestsSection';
 import { EmployeeGrantsSection } from '@/account/EmployeeGrantsSection';
 import { useMe } from '@/account/hooks';
 import { normalizeAccountId } from '@/account/organizationSharing';
-import { decisionPending, ownerDecision, useOwnerDecision } from '@/account/ownerDecision';
+import { decisionPending, requestDecision, useRequestDecision } from '@/account/requestDecision';
 import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from '@/components/ui/table';
@@ -91,11 +91,11 @@ function GrantsPage() {
   const [ownerInboxRefresh, setOwnerInboxRefresh] = useState<OwnerInboxRefresh>();
   const client = useQueryClient();
   const accountId = typeof me.data?.userId === 'string' ? normalizeAccountId(me.data.userId) : undefined;
-  const decision = useOwnerDecision(accountId);
+  const decision = useRequestDecision(accountId);
 
   function requestOwnerInboxRefresh(accountId: string) {
     // Check the cache synchronously even before the disabled button renders.
-    if (decisionPending(ownerDecision(client, accountId))) return false;
+    if (decisionPending(requestDecision(client, accountId))) return false;
     setOwnerInboxRefresh({ accountId });
     return true;
   }

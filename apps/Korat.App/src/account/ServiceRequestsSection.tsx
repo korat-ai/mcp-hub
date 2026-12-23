@@ -5,7 +5,7 @@ import { Link } from '@tanstack/react-router';
 import { ChevronDown, RefreshCw } from 'lucide-react';
 import { useMe } from '@/account/hooks';
 import { normalizeAccountId } from '@/account/organizationSharing';
-import { advanceDecision, decisionPending, ownerDecision, useOwnerDecision, type DecisionPhase } from '@/account/ownerDecision';
+import { advanceDecision, decisionPending, requestDecision, useRequestDecision, type DecisionPhase } from '@/account/requestDecision';
 import { availableActions, confirmsWithdrawal, rememberWithdrawalReceipt, requestHint, requestStatus, SentRequestsContext, serviceRequestsKey, stillReviewable, stillReviewableNow, useServiceRequests, useWithdrawalReceipts, withdrawalConfirmationHint, withdrawalReceiptFor, withdrawalReceiptsKey } from '@/account/serviceRequests';
 import type { SentRequestState, ServiceRequestDirection, ServiceRequestTarget } from '@/account/serviceRequests';
 import { ConfirmDialog } from '@/components/domain/ConfirmDialog';
@@ -76,8 +76,7 @@ function RequestsForAccount({
   const catalog = useMessages(catalogMessages);
   const headingId = useId();
   const queryClient = useQueryClient();
-  const owner = direction === 'received';
-  const decision = useOwnerDecision(owner ? accountId : undefined);
+  const decision = useRequestDecision(accountId, direction);
   const [localBusy, setBusy] = useState<'refresh' | 'write'>();
   const busy = decisionPending(decision) ? 'write' : localBusy;
   // A returning view must not start a read that predates the POST's outcome.
@@ -109,11 +108,11 @@ function RequestsForAccount({
     if (!online) {
       epoch.current++;
       void queryClient.cancelQueries({ queryKey: serviceRequestsKey(accountId), exact: true });
-    } else if (!owner || ownerDecision(queryClient, accountId).phase !== 'pending') {
+    } else if (requestDecision(queryClient, accountId, direction).phase !== 'pending') {
       void refetch({ cancelRefetch: false });
     }
     notify();
-  }), [accountId, owner, queryClient, refetch]);
+  }), [accountId, direction, queryClient, refetch]);
   const online = useSyncExternalStore(subscribeOnline, isOnline);
   const offline = !online || query.isPaused || me.isPaused;
   const refreshing = me.isFetching || query.isFetching || Boolean(pendingOwnerRefresh && me.isSuccess && online);
@@ -121,7 +120,9 @@ function RequestsForAccount({
   const ready = !offline && !refreshing && !busy && !authRequired && feedback?.kind !== 'blocked'
     && me.isSuccess && query.isSuccess && query.isFetchedAfterMount;
   const availabilityStatus = statusOf(query.error);
-  const visible = decisionPending(decision) || query.isFetchedAfterMount && (query.isSuccess || query.isError && availabilityStatus !== 404);
+  // A cached identity can fail to refresh before the first inbox read.
+  // Preserve the generic outcome and its manual retry without showing rows.
+  const visible = decision.phase !== 'idle' || query.isFetchedAfterMount && (query.isSuccess || query.isError && availabilityStatus !== 404);
   const rows = ready ? query.data[direction] : noRequests;
   const summaryKey = (row: ServiceRequestDto) =>
     JSON.stringify([row.name, row.organizationName, row.spaceName, row.clientName]);
@@ -150,12 +151,12 @@ function RequestsForAccount({
     if (decision.phase !== 'checking' || !online || me.isPending) return;
     let active = true;
     function finish() {
-      if (active && isOnline()) advanceDecision(queryClient, accountId, decision, 'idle');
+      if (active && isOnline()) advanceDecision(queryClient, accountId, direction, decision, 'idle');
     }
     if (me.isError) finish();
     else void refetch({ cancelRefetch: isFetchedAfterMount }).then(finish, finish);
     return () => { active = false; };
-  }, [decision, online, me.isPending, me.isError, refetch, isFetchedAfterMount, queryClient, accountId]);
+  }, [decision, direction, online, me.isPending, me.isError, refetch, isFetchedAfterMount, queryClient, accountId]);
 
   function hasWithdrawalReceipt(row: ServiceRequestDto) {
     return direction === 'sent' && Boolean(withdrawalReceiptFor(queryClient.getQueryData<readonly ServiceRequestDto[]>(receiptKey), row));
@@ -163,11 +164,11 @@ function RequestsForAccount({
 
   async function recheck(target?: ServiceRequestTarget) {
     if (!isOnline() || running.current) return;
-    const previous = ownerDecision(queryClient, accountId);
-    if (owner && (decisionPending(previous) || (target && previous.phase !== 'idle'))) return;
+    const previous = requestDecision(queryClient, accountId, direction);
+    if (decisionPending(previous) || (target && previous.phase !== 'idle')) return;
     if (target && (!ready || !verifiedAccount() || hasWithdrawalReceipt(target.request) || !stillReviewableNow(rows, direction, target))) return;
-    const operation = owner && target ? advanceDecision(queryClient, accountId, previous, 'pending') : undefined;
-    if (owner && target && !operation) return;
+    const operation = target ? advanceDecision(queryClient, accountId, direction, previous, 'pending') : undefined;
+    if (target && !operation) return;
     running.current = true;
     let outcome: DecisionPhase = 'idle';
     setBusy(target ? 'write' : 'refresh');
@@ -189,7 +190,7 @@ function RequestsForAccount({
       if (!current()) return;
       if (!target) {
         if (verifiedAccount()) {
-          if (owner && previous.phase !== 'idle') advanceDecision(queryClient, accountId, previous, 'idle');
+          if (previous.phase !== 'idle') advanceDecision(queryClient, accountId, direction, previous, 'idle');
           onRequestsRefreshed?.();
         }
         return;
@@ -218,13 +219,10 @@ function RequestsForAccount({
       outcome = 'writeFailed';
       await api.organizationSharing.serviceRequests.update(request.id, action, { accountId, version: request.version });
       outcome = 'checking';
-      if (direction === 'sent' && action === 'withdraw') {
-        const cachedAccount = queryClient.getQueryData<MeDto>(queryKeys.auth.me());
-        if (typeof cachedAccount?.userId === 'string' && normalizeAccountId(cachedAccount.userId) === accountId) {
-          // Keep the acknowledgement across selection and route changes, even
-          // when this particular inbox has gone away while the write finished.
-          rememberWithdrawalReceipt(queryClient, accountId, request);
-        }
+      if (direction === 'sent' && action === 'withdraw' && requestDecision(queryClient, accountId, direction) === operation) {
+        // The operation belongs to the initiating account, even if another
+        // account is now visible. Sign-out clears the operation and receipts.
+        rememberWithdrawalReceipt(queryClient, accountId, request);
       }
       if (!current()) return;
       setFeedback({ kind: 'success', message: done[action] });
@@ -250,7 +248,7 @@ function RequestsForAccount({
     } finally {
       running.current = false;
       setBusy(undefined);
-      if (operation) advanceDecision(queryClient, accountId, operation, outcome);
+      if (operation) advanceDecision(queryClient, accountId, direction, operation, outcome);
     }
   }
 
