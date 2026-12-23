@@ -1,0 +1,48 @@
+import { QueryObserver, skipToken, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useApproveRequest } from './useApproveRequest';
+import { useDenyRequest } from './useDenyRequest';
+import { getIdValue } from '@/lib/api';
+import { queryKeys } from '@/lib/queryKeys';
+import type { MeDto, SpaceDto } from '@/types/api';
+
+type Action = 'approve' | 'deny';
+type Decision = { action: Action; status: 'pending' | 'success' | 'error' };
+type Labels = { agentLabel: string; serverLabel: string };
+
+export function usePersonalDecision(accountId: string | undefined, spaceId: string | undefined, requestId: string) {
+  const client = useQueryClient();
+  const key = ['personal-request-decision', accountId, spaceId, requestId] as const;
+  // Only the current decision phase survives route changes. Sign-out clears the client.
+  const options = { queryKey: key, queryFn: skipToken } as const;
+  const { data: decision } = useQuery<Decision>(options);
+  const entry = client.getQueryCache().find({ queryKey: key });
+  function isCurrent() {
+    const space = client.getQueryData<SpaceDto>(queryKeys.space.all);
+    return !!accountId && !!spaceId && !!space && getIdValue(space.id) === spaceId
+      && client.getQueryData<MeDto>(queryKeys.auth.me())?.userId === accountId
+      && client.getQueryCache().find({ queryKey: key }) === entry;
+  }
+  const effects = { mutationKey: key, isCurrent };
+  const approve = useApproveRequest(effects);
+  const deny = useDenyRequest(effects);
+
+  async function decide(action: Action, labels: Labels) {
+    const current = client.getQueryData<Decision>(key);
+    if (!isCurrent() || current?.status === 'pending' || current?.status === 'success') return;
+    // Pin only the submitted row while its POST can outlive every mounted view.
+    const release = new QueryObserver<Decision>(client, options).subscribe(() => {});
+    const attempt = client.setQueryData<Decision>(key, { action, status: 'pending' });
+    let status: Decision['status'];
+    try {
+      await (action === 'approve' ? approve : deny).mutateAsync({ requestId, ...labels });
+      status = 'success';
+    } catch {
+      status = 'error';
+    }
+    // A completion after sign-out must not recreate a cleared entry.
+    client.setQueryData<Decision>(key, latest => latest === attempt ? { action, status } : undefined);
+    release();
+  }
+
+  return { decide, decision, unavailable: !accountId || !spaceId };
+}

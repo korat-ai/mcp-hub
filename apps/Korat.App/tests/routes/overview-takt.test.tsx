@@ -1,9 +1,10 @@
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { toast } from 'sonner';
 import { http, HttpResponse } from 'msw';
 import { createMemoryHistory, createRouter, RouterProvider } from '@tanstack/react-router';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ThemeProvider } from '@/components/layout/ThemeProvider';
 import { routeTree } from '@/routeTree.gen';
 import { setLanguage } from '@/i18n';
@@ -87,7 +88,34 @@ describe('Takt decision overview', () => {
     expect(reads).toBe(2);
   });
 
-  it('keeps Retry focused through a failed background read so Enter can recover the workspace', async () => {
+  it('waits for the first workspace read before starting other queries on reconnect', async () => {
+    setLanguage('en');
+    const requests: string[] = [];
+    const track = ({ request }: { request: Request }) => { requests.push(new URL(request.url).pathname); };
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    server.events.on('request:start', track);
+    act(() => onlineManager.setOnline(false));
+    try {
+      open(async () => {
+        await pending;
+        return new HttpResponse(null, { status: 401 });
+      });
+      expect(await screen.findByText('Offline. Reconnect to check access.')).toBeVisible();
+      expect(screen.queryByRole('navigation')).not.toBeInTheDocument();
+      expect(requests).toEqual([]);
+      act(() => onlineManager.setOnline(true));
+      await waitFor(() => expect(requests).toEqual(['/api/space']));
+      expect(screen.queryByRole('navigation')).not.toBeInTheDocument();
+    } finally {
+      server.events.removeListener('request:start', track);
+      act(() => onlineManager.setOnline(true));
+      release();
+    }
+    expect(await screen.findByRole('heading', { name: 'Sign in to Korat' })).toBeVisible();
+  });
+
+  it.each(['online', 'reconnecting'])('keeps Retry focused through a failed background read while %s', async mode => {
     setLanguage('en');
     let reads = 0;
     let release!: () => void;
@@ -102,9 +130,19 @@ describe('Takt decision overview', () => {
     await user.tab();
     expect(retry).toHaveFocus();
 
-    // Exercise the same query as the five-second poll without a timer in the test.
-    const refresh = client.refetchQueries({ queryKey: queryKeys.space.all });
     try {
+      if (mode === 'reconnecting') act(() => onlineManager.setOnline(false));
+      // Exercise the same query as the five-second poll without a timer in the test.
+      void client.refetchQueries({ queryKey: queryKeys.space.all });
+      if (mode === 'reconnecting') {
+        expect(await screen.findByText('Offline. Reconnect to check access.')).toBeVisible();
+        expect(retry).toHaveFocus();
+        expect(retry).toHaveAttribute('aria-disabled', 'true');
+        expect(screen.queryByRole('navigation')).not.toBeInTheDocument();
+        await user.keyboard('{Enter}');
+        expect(reads).toBe(1);
+        act(() => onlineManager.setOnline(true));
+      }
       await waitFor(() => expect(reads).toBe(2));
       await waitFor(() => expect(retry).toHaveAttribute('aria-busy', 'true'));
       expect(retry).toHaveFocus();
@@ -114,7 +152,7 @@ describe('Takt decision overview', () => {
       expect(screen.queryByRole('navigation')).not.toBeInTheDocument();
     } finally {
       release();
-      await refresh;
+      act(() => onlineManager.setOnline(true));
     }
     await waitFor(() => expect(retry).not.toHaveAttribute('aria-disabled', 'true'));
     expect(retry).toHaveFocus();
@@ -136,7 +174,7 @@ describe('Takt decision overview', () => {
     expect(decision.getByRole('link', { name: source.displayName })).toBeInTheDocument();
     expect(decision.getByText('Test Space')).toBeInTheDocument();
     expect(decision.getByText(scope)).toBeInTheDocument();
-    expect(decision.getByRole('button', { name: approve })).toBeEnabled();
+    await waitFor(() => expect(decision.getByRole('button', { name: approve })).toBeEnabled());
     expect(decision.getByRole('button', { name: deny })).toBeEnabled();
     expect(decision.getByRole('link', { name: detail })).toHaveAttribute('href', '/app/approve/r1');
     expect(decision.getByText(warning)).toBeInTheDocument();
@@ -322,5 +360,172 @@ describe('Takt decision overview', () => {
     expect(screen.getByRole('link', { name: /Open sessions/ })).toHaveAttribute('href', '/app/sessions');
     expect(screen.getByRole('link', { name: /Runtimes online/ })).toHaveAttribute('href', '/app/nodes');
     expect(screen.getByRole('button', { name: /Pending requests/ })).toBeInTheDocument();
+  });
+});
+
+describe('personal request decisions across views', () => {
+  function heldPost() {
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const writes: string[] = [];
+    server.use(http.post('/api/access-requests/r1/:action', async ({ params }) => {
+      writes.push(String(params.action));
+      if (writes.length === 1) {
+        await held;
+        return new HttpResponse(null, { status: 409 });
+      }
+      return HttpResponse.json({});
+    }));
+    return { writes, release };
+  }
+
+  const button = (action: string) => screen.getByRole('button', { name: action });
+  const overview = () => within(screen.getByRole('navigation')).getByRole('link', { name: /^Overview/ });
+
+  it.each(['403', 'paused', 'Activity'])('keeps both buttons locked through %s and shows only the latest result', async interruption => {
+    setLanguage('en');
+    const { writes, release } = heldPost();
+    const { user, client } = open(space([request('r1', 'Synthetic client')]));
+    const action = interruption === 'Activity' ? 'Approve' : 'Deny';
+    const other = action === 'Deny' ? 'Approve' : 'Deny';
+    try {
+      await waitFor(() => expect(button(action)).toBeEnabled());
+      await user.click(button(action));
+      await waitFor(() => expect(writes).toEqual([action.toLowerCase()]));
+      if (interruption === 'Activity') {
+        await user.click(screen.getByRole('link', { name: 'Activity' }));
+        await waitFor(() => expect(screen.queryByRole('article')).toBeNull());
+        await user.click(overview());
+      } else {
+        if (interruption === '403') {
+          server.use(http.get('/api/space', () => new HttpResponse(null, { status: 403 }), { once: true }));
+        } else {
+          act(() => onlineManager.setOnline(false));
+        }
+        await act(() => client.refetchQueries({ queryKey: queryKeys.space.all }));
+        await waitFor(() => expect(screen.queryByRole('article')).toBeNull());
+        if (interruption === '403') await act(() => client.refetchQueries({ queryKey: queryKeys.space.all }));
+        else act(() => onlineManager.setOnline(true));
+      }
+      expect(await screen.findByRole('button', { name: action })).toBeDisabled();
+      expect(button(other)).toBeDisabled();
+      await user.click(button(other));
+      expect(client.isMutating()).toBe(1);
+      expect(writes).toEqual([action.toLowerCase()]);
+      await act(async () => release());
+      const row = within(screen.getByRole('article'));
+      expect(await row.findByRole('alert')).toBeVisible();
+      expect(button(other)).toBeEnabled();
+      await user.click(button(other));
+      await waitFor(() => expect(row.queryByRole('button', { name: action })).toBeNull());
+      expect(writes).toEqual([action.toLowerCase(), other.toLowerCase()]);
+      expect(row.queryByRole('alert')).toBeNull();
+      // The fixture deliberately still returns the same Pending row after the successful retry.
+      await user.click(screen.getByRole('link', { name: 'Activity' }));
+      await waitFor(() => expect(screen.queryByRole('article')).toBeNull());
+      await user.click(overview());
+      expect(await screen.findByRole('article')).toBeVisible();
+      expect(screen.queryByRole('button', { name: action })).toBeNull();
+    } finally {
+      act(() => onlineManager.setOnline(true));
+      await act(async () => release());
+      await waitFor(() => expect(client.isMutating()).toBe(0));
+    }
+  });
+
+  it.each([true, false])('shares the pending decision with the detail page (started on detail: %s)', async startOnDetail => {
+    setLanguage('en');
+    const { writes, release } = heldPost();
+    server.use(http.get('/api/access-requests/r1', () => HttpResponse.json({
+      id: 'r1', agentClientId: 'client', agentNodeName: 'Synthetic client', mcpServerId: 'notes',
+      mcpServerName: 'Synthetic notes', publisherNodeId: null, publisherNodeName: null,
+      status: 'Pending', requestedAt: now,
+    })));
+    const { user, client } = open(space([request('r1', 'Synthetic client')]));
+    const detail = () => screen.getByRole('link', { name: 'Open request details' });
+    try {
+      await screen.findByRole('article');
+      if (startOnDetail) await user.click(detail());
+      const approve = startOnDetail ? 'Allow access' : 'Approve';
+      await waitFor(() => expect(button(approve)).toBeEnabled());
+      await user.click(button(approve));
+      await waitFor(() => expect(writes).toEqual(['approve']));
+      if (startOnDetail) await user.click(overview());
+      else await user.click(detail());
+      expect(await screen.findByRole('button', { name: startOnDetail ? 'Approve' : 'Allow access' })).toBeDisabled();
+      expect(button('Deny')).toBeDisabled();
+      await user.click(button('Deny'));
+      expect(client.isMutating()).toBe(1);
+      expect(writes).toEqual(['approve']);
+      await act(async () => release());
+      await waitFor(() => expect(button('Deny')).toBeEnabled());
+    } finally {
+      await act(async () => release());
+      await waitFor(() => expect(client.isMutating()).toBe(0));
+    }
+  });
+
+  it.each(['account', 'space'])('isolates the same request ID after switching %s while the first decision is pending', async change => {
+    setLanguage('en');
+    const { writes, release } = heldPost();
+    const workspace = space([request('r1', 'Synthetic client')]);
+    const { user, client } = open(workspace);
+    const errorToast = vi.spyOn(toast, 'error');
+    try {
+      await waitFor(() => expect(button('Deny')).toBeEnabled());
+      await user.click(button('Deny'));
+      await waitFor(() => expect(writes).toEqual(['deny']));
+      if (change === 'account') {
+        server.use(http.get('/api/auth/me', () => HttpResponse.json({
+          userId: 'second-owner', displayName: 'Second owner', email: 'other@example.test', providers: [],
+        })));
+        await act(() => client.refetchQueries({ queryKey: queryKeys.auth.me() }));
+      } else {
+        server.use(http.get('/api/space', () => HttpResponse.json({ ...workspace, id: { value: 'second-space' } })));
+        await act(() => client.refetchQueries({ queryKey: queryKeys.space.all }));
+      }
+      await waitFor(() => expect(button('Approve')).toBeEnabled());
+      await user.click(button('Approve'));
+      expect(await screen.findByRole('heading', { name: 'Access granted' })).toBeVisible();
+      await act(async () => release());
+      await waitFor(() => expect(client.isMutating()).toBe(0));
+      expect(writes).toEqual(['deny', 'approve']);
+      expect(screen.getByRole('heading', { name: 'Access granted' })).toBeVisible();
+      expect(within(screen.getByRole('article')).queryByRole('alert')).toBeNull();
+      expect(errorToast).not.toHaveBeenCalled();
+    } finally {
+      errorToast.mockRestore();
+      await act(async () => release());
+      await waitFor(() => expect(client.isMutating()).toBe(0));
+    }
+  });
+
+  it('keeps only the pending decision alive when unused rows are garbage-collected', async () => {
+    setLanguage('en');
+    const { writes, release } = heldPost();
+    const { user, client } = open(space([request('r1', 'Synthetic client'), request('r2', 'Other client')]));
+    const prefix = ['personal-request-decision'];
+    client.setQueryDefaults(prefix, { gcTime: 0 });
+    const records = () => client.getQueryCache().findAll({ queryKey: prefix });
+    try {
+      const [first, second] = (await screen.findAllByRole('article')).map(row => within(row));
+      await waitFor(() => expect(first.getByRole('button', { name: 'Deny' })).toBeEnabled());
+      expect(second.getByRole('button', { name: 'Deny' })).toBeEnabled();
+      await user.click(first.getByRole('button', { name: 'Deny' }));
+      await waitFor(() => expect(writes).toEqual(['deny']));
+      await user.click(screen.getByRole('link', { name: 'Activity' }));
+      await waitFor(() => expect(records().map(query => query.queryKey.at(-1))).toEqual(['r1']));
+      await user.click(overview());
+      const [restored, other] = (await screen.findAllByRole('article')).map(row => within(row));
+      expect(restored.getByRole('button', { name: 'Approve' })).toBeDisabled();
+      expect(other.getByRole('button', { name: 'Approve' })).toBeEnabled();
+      await user.click(screen.getByRole('link', { name: 'Activity' }));
+      await waitFor(() => expect(screen.queryByRole('article')).toBeNull());
+      await act(async () => release());
+      await waitFor(() => expect(records()).toHaveLength(0));
+    } finally {
+      await act(async () => release());
+      await waitFor(() => expect(client.isMutating()).toBe(0));
+    }
   });
 });

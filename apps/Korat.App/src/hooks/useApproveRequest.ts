@@ -1,5 +1,5 @@
 import { immediateWrite, WriteOfflineError } from '@/lib/immediateWrite';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQueryClient, type MutationKey } from '@tanstack/react-query';
 import { accessMessages } from '@/i18n/access';
 import { getLocale } from '@/i18n';
 import { api } from '@/lib/api';
@@ -15,18 +15,21 @@ interface ApproveArgs {
   serverLabel: string;
 }
 
-export function useApproveRequest() {
+export function useApproveRequest(effects?: { mutationKey: MutationKey; isCurrent: () => boolean }) {
   const qc = useQueryClient();
   return useMutation({
     ...immediateWrite,
+    mutationKey: effects?.mutationKey,
     mutationFn: ({ requestId }: ApproveArgs) => api.accessRequests.approve(requestId),
     onSuccess: (_, vars) => {
+      if (effects && !effects.isCurrent()) return;
       qc.invalidateQueries({ queryKey: queryKeys.space.all });
       qc.invalidateQueries({ queryKey: queryKeys.grants.all });
       qc.invalidateQueries({ queryKey: queryKeys.accessRequests.byId(vars.requestId) });
       toastReceipt('good', accessMessages[getLocale()].approvalSuccess, `${vars.agentLabel} → ${vars.serverLabel}`);
     },
     onError: (error, vars) => {
+      if (effects && !effects.isCurrent()) return;
       const subject =
         vars.agentLabel && vars.serverLabel
           ? `${vars.agentLabel} → ${vars.serverLabel}`
