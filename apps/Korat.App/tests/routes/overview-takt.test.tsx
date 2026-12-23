@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it } from 'vitest';
 import { http, HttpResponse } from 'msw';
 import { createMemoryHistory, createRouter, RouterProvider } from '@tanstack/react-router';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ThemeProvider } from '@/components/layout/ThemeProvider';
 import { routeTree } from '@/routeTree.gen';
 import { setLanguage } from '@/i18n';
@@ -87,7 +87,34 @@ describe('Takt decision overview', () => {
     expect(reads).toBe(2);
   });
 
-  it('keeps Retry focused through a failed background read so Enter can recover the workspace', async () => {
+  it('waits for the first workspace read before starting other queries on reconnect', async () => {
+    setLanguage('en');
+    const requests: string[] = [];
+    const track = ({ request }: { request: Request }) => { requests.push(new URL(request.url).pathname); };
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    server.events.on('request:start', track);
+    act(() => onlineManager.setOnline(false));
+    try {
+      open(async () => {
+        await pending;
+        return new HttpResponse(null, { status: 401 });
+      });
+      expect(await screen.findByText('Offline. Reconnect to check access.')).toBeVisible();
+      expect(screen.queryByRole('navigation')).not.toBeInTheDocument();
+      expect(requests).toEqual([]);
+      act(() => onlineManager.setOnline(true));
+      await waitFor(() => expect(requests).toEqual(['/api/space']));
+      expect(screen.queryByRole('navigation')).not.toBeInTheDocument();
+    } finally {
+      server.events.removeListener('request:start', track);
+      act(() => onlineManager.setOnline(true));
+      release();
+    }
+    expect(await screen.findByRole('heading', { name: 'Sign in to Korat' })).toBeVisible();
+  });
+
+  it.each(['online', 'reconnecting'])('keeps Retry focused through a failed background read while %s', async mode => {
     setLanguage('en');
     let reads = 0;
     let release!: () => void;
@@ -102,9 +129,19 @@ describe('Takt decision overview', () => {
     await user.tab();
     expect(retry).toHaveFocus();
 
-    // Exercise the same query as the five-second poll without a timer in the test.
-    const refresh = client.refetchQueries({ queryKey: queryKeys.space.all });
     try {
+      if (mode === 'reconnecting') act(() => onlineManager.setOnline(false));
+      // Exercise the same query as the five-second poll without a timer in the test.
+      void client.refetchQueries({ queryKey: queryKeys.space.all });
+      if (mode === 'reconnecting') {
+        expect(await screen.findByText('Offline. Reconnect to check access.')).toBeVisible();
+        expect(retry).toHaveFocus();
+        expect(retry).toHaveAttribute('aria-disabled', 'true');
+        expect(screen.queryByRole('navigation')).not.toBeInTheDocument();
+        await user.keyboard('{Enter}');
+        expect(reads).toBe(1);
+        act(() => onlineManager.setOnline(true));
+      }
       await waitFor(() => expect(reads).toBe(2));
       await waitFor(() => expect(retry).toHaveAttribute('aria-busy', 'true'));
       expect(retry).toHaveFocus();
@@ -114,7 +151,7 @@ describe('Takt decision overview', () => {
       expect(screen.queryByRole('navigation')).not.toBeInTheDocument();
     } finally {
       release();
-      await refresh;
+      act(() => onlineManager.setOnline(true));
     }
     await waitFor(() => expect(retry).not.toHaveAttribute('aria-disabled', 'true'));
     expect(retry).toHaveFocus();

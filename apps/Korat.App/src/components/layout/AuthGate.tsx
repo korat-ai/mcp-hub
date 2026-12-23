@@ -57,23 +57,24 @@ export function AuthGate({ children }: { children: ReactNode }) {
     }
   }, [is401, atSignIn, navigate, router, location.pathname, location.searchStr]);
 
-  // Avoid mounting the workspace and starting all of its queries during the
-  // initial identity check. Paused/offline queries still show the retry UI.
-  if (is401 || (isLoading && !isFetched)) {
-    return <main className="signin-main" role="status">{text.loading}</main>;
+  // On a cold offline visit, wait for the first read before mounting any
+  // dependent queries. An already loaded workspace handles its own outages.
+  if (is401 || (!isFetched && data === undefined)) {
+    return <main className="signin-main" role="status">{isPaused ? access.offline : text.loading}</main>;
   }
   // A poll clears the previous error while loading. Keep the same button
   // mounted and focusable until we have a workspace or must sign in.
-  if (isFetched && data === undefined && !isPaused) {
+  if (isFetched && data === undefined) {
+    const canRetry = !isLoading && !isPaused;
     return (
       <main className="signin-main">
         <div className="signin-result space-y-5" role="alert">
-          <h1>{access.loadSpace}</h1>
+          <h1>{isPaused ? access.offline : access.loadSpace}</h1>
           <Button
             type="button"
             aria-busy={isLoading}
-            aria-disabled={isLoading}
-            onClick={() => { if (!isLoading) void refetch(); }}
+            aria-disabled={!canRetry}
+            onClick={() => { if (canRetry) void refetch(); }}
           >
             {access.retry}
           </Button>

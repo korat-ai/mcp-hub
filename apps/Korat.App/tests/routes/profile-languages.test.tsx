@@ -592,12 +592,13 @@ describe('localized account routes', () => {
     expect(screen.queryByText(token)).not.toBeInTheDocument();
   });
 
-  it('does not send email confirmation on reconnect after leaving an offline callback', async () => {
+  it.each(['stay', 'leave'])('never queues an offline email confirmation on reconnect (%s)', async action => {
     setLanguage('es');
     mockAccount();
     const token = 'synthetic-offline-link';
     const entry = '/app/account/verify-email?token=' + token;
-    window.history.replaceState({}, '', entry);
+    const historyState = { position: 4 };
+    window.history.replaceState(historyState, '', entry);
     let posts = 0;
     server.use(http.post('/api/auth/email/change/confirm', () => {
       posts++;
@@ -606,23 +607,26 @@ describe('localized account routes', () => {
     act(() => onlineManager.setOnline(false));
     try {
       const { client, router } = renderAccount(entry);
-      await waitFor(() => expect(client.getMutationCache().getAll()).toHaveLength(1));
-      const attempt = client.getMutationCache().getAll()[0];
-      await waitFor(() => expect(attempt.state.isPaused || attempt.state.status === 'error').toBe(true));
-      await screen.findByText('Cuando vuelvas a tener conexión, abre de nuevo el enlace del correo original.');
-      const screenCopy = document.body.textContent;
-      const cleanUrl = window.location.search;
-      await act(async () => { await router.navigate({ to: '/account/profile' }); });
+      const instruction = 'Cuando vuelvas a tener conexión, abre de nuevo el enlace del correo original.';
+      expect(await screen.findByText(instruction)).toBeVisible();
+      expect(window.location.search).toBe('');
+      expect(window.history.state).toEqual(historyState);
+      expect(document.body.textContent).not.toContain(token);
+      expect(document.querySelector('meta[name="referrer"]')).toHaveAttribute('content', 'no-referrer');
+      expect(client.getMutationCache().getAll()).toHaveLength(0);
+      if (action === 'leave') await act(async () => { await router.navigate({ to: '/account/profile' }); });
       await act(async () => {
         onlineManager.setOnline(true);
         await client.resumePausedMutations();
       });
-      await waitFor(() => expect(attempt.state.status).not.toBe('pending'));
+      if (action === 'leave') {
+        expect(await screen.findByRole('textbox', { name: 'Nombre para mostrar' })).toHaveValue(initialName);
+      } else {
+        expect(screen.getByText(instruction)).toBeVisible();
+        expect(screen.queryByRole('navigation')).not.toBeInTheDocument();
+      }
+      expect(client.getMutationCache().getAll()).toHaveLength(0);
       expect(posts).toBe(0);
-      expect(attempt.state.status).toBe('error');
-      expect(cleanUrl).toBe('');
-      expect(screenCopy).not.toContain(token);
-      expect(await screen.findByRole('textbox', { name: 'Nombre para mostrar' })).toHaveValue(initialName);
     } finally {
       act(() => onlineManager.setOnline(true));
     }
