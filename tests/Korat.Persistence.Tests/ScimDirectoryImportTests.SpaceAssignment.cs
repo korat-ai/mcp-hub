@@ -126,6 +126,32 @@ public sealed partial class ScimDirectoryImportTests
         Assert.Equal(SharingFailure.Conflict, conflict.Reason);
         await OthersContinue();
 
+        // An existing assignment is pinned to its login, but a new invitation
+        // needs one unambiguous SSO link. Other providers do not participate.
+        var secondLogin = new ExternalLogin
+        {
+            Id = Guid.NewGuid(), UserId = _employee.User, Provider = LoginProvider.KoratSso,
+            ProviderUserId = "anna-other", EmailAtLink = "anna-other@example.invalid",
+            EmailVerified = true, LinkedAt = clock.GetUtcNow()
+        };
+        await using (var db = factory.CreateDbContext())
+        {
+            db.ExternalLogins.Add(secondLogin);
+            db.ExternalLogins.Add(secondLogin with { Id = Guid.NewGuid(), Provider = LoginProvider.GitHub });
+            await db.SaveChangesAsync();
+        }
+        var ambiguous = await Assert.ThrowsAsync<SharingRejected>(() => Invite(ownerA, spaceA, employee));
+        Assert.Equal(SharingFailure.Unavailable, ambiguous.Reason);
+        await CheckOutgoing(ownerA, oldId, "unconfirmed", null);
+        await CheckReceived(employee, otherId);
+        await OthersContinue();
+        await using (var db = factory.CreateDbContext())
+        {
+            db.ExternalLogins.Remove(secondLogin);
+            await db.SaveChangesAsync();
+        }
+        await CheckOutgoing(ownerA, oldId, "reinvite", null);
+
         await sharing.ApplyAsync(ownerA, new RevokeInvitation(Guid.NewGuid(), oldId));
         Assert.DoesNotContain((await sharing.OverviewAsync(ownerA)).Sent, invite => invite.Id == oldId);
         Assert.Null(await sharing.ResolveAsync(employee, spaceA.SpaceId));

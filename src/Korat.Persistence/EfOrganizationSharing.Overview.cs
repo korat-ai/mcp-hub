@@ -45,7 +45,14 @@ public sealed partial class EfOrganizationSharing
                             join u in db.Users on l.UserId equals u.Id
                             where loginIds.Contains(l.Id) && l.Provider == LoginProvider.KoratSso &&
                                 u.Status == UserStatus.Active
-                            select new { l.Id, l.UserId, l.ProviderUserId, u.DisplayName }).ToDictionaryAsync(l => l.Id, ct);
+                            select new
+                            {
+                                l.Id, l.UserId, l.ProviderUserId, u.DisplayName,
+                                // A new invitation resolves by account, unlike an existing
+                                // assignment pinned to a specific login (see GetLoginAsync).
+                                SoleSsoLink = !db.ExternalLogins.Any(other => other.UserId == l.UserId
+                                    && other.Provider == LoginProvider.KoratSso && other.Id != l.Id)
+                            }).ToDictionaryAsync(l => l.Id, ct);
         var now = clock.GetUtcNow();
         var organizations = directories.Values
             .Where(row => Administrator(policies[row.Id], caller.Identity, now) != null)
@@ -100,7 +107,7 @@ public sealed partial class EfOrganizationSharing
                             state = "matched";
                             dto = dto with { RecipientName = DisplayLabel(link.DisplayName, link.ProviderUserId) };
                         }
-                        else if (session.Generation > invitation.MemberGeneration)
+                        else if (session.Generation > invitation.MemberGeneration && link.SoleSsoLink)
                         {
                             state = "reinvite";
                         }

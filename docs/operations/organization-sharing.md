@@ -148,10 +148,12 @@ no check. A matched profile may have no displayable name.
 
 - `matched` requires the original account link and a current membership with
   the generation that accepted the invitation.
-- `unconfirmed` includes unavailable, suspended and stale memberships.
-  The private reason is omitted.
+- `unconfirmed` includes unavailable, suspended and stale memberships, and
+  returning accounts with ambiguous sign-in links. The private reason is omitted.
 - `reinvite` requires the original linked account to have an active, newer
-  membership. A changed account link cannot trigger this advice.
+  membership and the original login to be its only SSO link. A new invitation
+  needs an unambiguous account. An existing membership with its original
+  login remains valid if a second link is added.
 
 This observation uses the same database snapshot and clock as the overview.
 It reports no live connection, notification delivery or client authorization.
