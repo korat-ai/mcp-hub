@@ -94,7 +94,8 @@ inbox directly. The inbox never decides whether a grant is current.
 ## Remaining work
 
 The [action review](tool-permissions.md) still needs live evidence from the
-original observer and HTTP worker, a separate timestamp for complete readings,
-a bounded change summary and verification on separate hosts. Persisted
+original observer and HTTP worker, a bounded change summary and verification
+on separate hosts. The [last complete listing time](member-tool-observations.md#last-complete-listing)
+stays in storage until the owner can inspect the relevant actions. Persisted
 observation status alone cannot establish freshness. Per-action decisions and
 call enforcement are outside this read contract.

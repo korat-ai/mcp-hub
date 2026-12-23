@@ -9,6 +9,7 @@ public sealed partial class MemberActivationStorageTests
 {
     private const string ObservationBaseline = "20261216115400_AddMemberRemovalHistory";
     private const string ObservationMigration = "20261222033840_AddMemberToolObservations";
+    private const string CompletionMigration = "20261223062304_AddMemberToolObservationCompletionTime";
 
     [SkippableFact]
     public Task MemberToolObservationMigrationDropsOnlyReviewEvidenceAndCanBeReapplied() =>
@@ -25,7 +26,7 @@ public sealed partial class MemberActivationStorageTests
                 new MemberSessionReceipt { SessionId = sessionId });
             await db.SaveChangesAsync();
 
-            await migrator.MigrateAsync(ObservationMigration);
+            await migrator.MigrateAsync(CompletionMigration);
             Assert.Empty(await db.Set<MemberToolObservation>().ToListAsync());
             Assert.Empty(await db.Set<MemberToolReadHead>().ToListAsync());
             Assert.Empty(await db.Set<MemberToolStream>().ToListAsync());
@@ -72,8 +73,8 @@ public sealed partial class MemberActivationStorageTests
             }
             await AssertGrantsPreservedAsync();
 
-            await migrator.MigrateAsync(ObservationMigration);
-            Assert.Equal(ObservationMigration, (await db.Database.GetAppliedMigrationsAsync()).Last());
+            await migrator.MigrateAsync(CompletionMigration);
+            Assert.Equal(CompletionMigration, (await db.Database.GetAppliedMigrationsAsync()).Last());
             Assert.False(db.Database.HasPendingModelChanges());
             await using var check = factory.CreateDbContext();
             Assert.Empty(await check.Set<MemberToolObservation>().ToListAsync());
@@ -109,7 +110,7 @@ public sealed partial class MemberActivationStorageTests
         WithPostgresAsync(async factory =>
         {
             await using var db = factory.CreateDbContext();
-            await db.Database.MigrateAsync(ObservationMigration);
+            await db.Database.MigrateAsync(CompletionMigration);
             var first = AddActivation(db, "release-runbooks");
             var second = AddActivation(db, "another-runbook");
             var observation = ToolObservation(first);
@@ -191,7 +192,7 @@ public sealed partial class MemberActivationStorageTests
         WithPostgresAsync(async factory =>
         {
             await using var db = factory.CreateDbContext();
-            await db.Database.MigrateAsync(ObservationMigration);
+            await db.Database.MigrateAsync(CompletionMigration);
             var admitted = AddActivation(db, "release-runbooks");
             var handle = HandleIntent(admitted.Activation, 'A');
             var firstSession = SessionId.New().Value;
@@ -257,7 +258,7 @@ public sealed partial class MemberActivationStorageTests
         WithPostgresAsync(async factory =>
         {
             await using var db = factory.CreateDbContext();
-            await db.Database.MigrateAsync(ObservationMigration);
+            await db.Database.MigrateAsync(CompletionMigration);
             var first = AddActivation(db, "release-runbooks");
             var second = AddActivation(db, "another-runbook");
             await db.SaveChangesAsync();
@@ -373,7 +374,7 @@ public sealed partial class MemberActivationStorageTests
         WithPostgresAsync(async factory =>
         {
             await using var db = factory.CreateDbContext();
-            await db.Database.MigrateAsync(ObservationMigration);
+            await db.Database.MigrateAsync(CompletionMigration);
             var admitted = AddActivation(db, "release-runbooks");
             var handle = HandleIntent(admitted.Activation, 'A');
             var sessionId = SessionId.New().Value;

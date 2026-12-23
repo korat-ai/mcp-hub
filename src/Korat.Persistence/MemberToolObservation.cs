@@ -22,6 +22,8 @@ public sealed class MemberToolObservation
     public required string Status { get; set; }
     public bool CanCompare { get; set; }
     public DateTimeOffset UpdatedAt { get; set; }
+    // PostgreSQL acceptance time of the last complete list for this binding, if known.
+    public DateTimeOffset? LastCompletedAt { get; private set; }
     public Guid? SnapshotId { get; set; }
     public byte[]? Snapshot { get; set; }
     public Guid? PreviousId { get; set; }
@@ -67,6 +69,7 @@ public sealed class MemberToolObservation
             b.HasKey(x => x.ActivationId);
             b.Property(x => x.ActivationId).ValueGeneratedNever();
             b.Property(x => x.Revision).IsConcurrencyToken();
+            b.Property(x => x.LastCompletedAt).ValueGeneratedOnAddOrUpdate();
             b.Property(x => x.GrantId).HasMaxLength(64);
             b.Property(x => x.SpaceId).HasMaxLength(64);
             b.Property(x => x.ServerId).HasMaxLength(64);

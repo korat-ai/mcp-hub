@@ -35,6 +35,9 @@ PRODUCT_CASES = {
         "EmployeeGrantReviewRejectsPartialPagesWhenTheRegistrationReadFails",
         "EmployeeGrantReviewShowsOnlyTheVerifiedLocalExecutionRevision",
         "ToolObservationOnlyLatestAttemptCanPublishAcrossHosts",
+        "ToolObservationCompletionTracksOnlyAcceptedCompleteLists",
+        "ToolObservationCompletionWaitsForStreamRetryAcceptance",
+        "ToolObservationCompletionPreservesHistoryAcrossCompetingSessions",
         "ToolObservationRejectsOldSessionWhenNewerDiscoveryCannotWriteHistory",
         "ToolObservationRejectsLateCompletionWhenNewerDiscoveryCannotWriteHistory",
         "ToolObservationRetiresOldSessionWhenReadHeadIsBusy",
@@ -71,6 +74,9 @@ PRODUCT_CASES = {
         "MemberToolObservationMigrationEnforcesStreamMarkerAndKeepsItsReceipt",
         "MemberToolObservationMigrationRecordsGapsIndependentlyOfStreamMarker",
         "MemberToolObservationMigrationRecordsReadHeadIndependentlyOfObservation",
+        "MemberToolCompletionMigrationPreservesLegacyEvidenceAndAcceptsOldWriter",
+        "MemberToolCompletionRecordsAcceptedAttemptsAndRollback",
+        "MemberToolCompletionPreservesOnlyCompatibleHistory",
     ),
 }
 SUITES = {

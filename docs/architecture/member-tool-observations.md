@@ -118,6 +118,37 @@ or the store cannot record either a transition or its gap, storage alone
 cannot detect the interruption.
 Owner actions and enforcement will need a live transport check before using evidence.
 
+## Last complete listing
+
+[`LastCompletedAt`](../../src/Korat.Persistence/Migrations/20261223062304_AddMemberToolObservationCompletionTime.cs)
+records when PostgreSQL accepted the last complete listing for this activation
+and grant. An unchanged listing and a complete empty listing both count. A
+cached read has no effect. `UpdatedAt` also changes on failures and attempts.
+Keep both times separate from the time an owner checks the permission.
+
+The [row trigger](https://www.postgresql.org/docs/16/plpgsql-trigger.html)
+uses the [database clock](https://www.postgresql.org/docs/16/functions-datetime.html#FUNCTIONS-DATETIME-CURRENT)
+when the pending attempt becomes current. The binding, revision, session,
+observer and stream must still match. This covers both the preceding writer
+and the new model. It measures row acceptance inside the transaction. The time
+becomes visible to other readers only on commit. A rollback preserves the
+prior record. Use the revision for ordering even if two timestamps match or
+the wall clock moves backwards.
+
+| Event | Stored completion time |
+| --- | --- |
+| Existing row at upgrade, new activation or insert | Unknown |
+| Matching complete write | Current database time |
+| Retry reservation, new attempt or invalidation retaining the snapshot | Previous completion time, if known |
+| Different binding, incompatible completion or snapshot replacement outside completion | Unknown |
+
+The contract relies on the [writer](../../apps/Korat.Cloud/Web/Spaces/OrganizationPublications.ToolObservations.cs)
+rotating the snapshot ID whenever it replaces the saved definition bytes.
+The trigger does not read large byte arrays to detect out-of-band edits.
+Keep this time internal until a separate owner read has rechecked access.
+It cannot establish a live connection, an action's current availability or
+delivery to a client.
+
 ## Storage and operations
 
 [MemberToolObservation](../../src/Korat.Persistence/MemberToolObservation.cs) has
@@ -166,8 +197,13 @@ no durable signal of this read. The optional recorder adds waits
 to discovery and service access continues independently of its success. Disable the
 startup flag on all serving replicas to stop collection and keep existing evidence for recovery.
 Re-enable with compatible code and migration history, fresh observers and fresh discovery.
-The [additive migration](../../src/Korat.Persistence/Migrations/20261222033840_AddMemberToolObservations.cs)
-can be reversed in isolation. Its down migration drops the four new tables and
+Apply the completion migration before deploying a reader that selects the
+new column. If reverting only the application, the preceding writer can keep
+using the new schema. Reverting the completion migration after returning to
+compatible code removes its trigger, function and timestamps. Reapplying it
+leaves saved listings with unknown completion times until a new full write.
+The earlier [observation migration](../../src/Korat.Persistence/Migrations/20261222033840_AddMemberToolObservations.cs)
+has a wider effect. Its down migration drops the four tables and
 their evidence. Reapplying starts with empty tables. Keep authorized grants intact
 and treat schema downgrade as evidence deletion.
 
@@ -195,6 +231,10 @@ and treat schema downgrade as evidence deletion.
   service, including grant replacement and publication withdrawal by the owner.
   [Entry tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ToolObservationEntry.cs)
   verify startup gating and the unsupported local profile outcome.
+- [Completion tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ToolObservationCompletion.cs)
+  cover identical and empty lists, a retry and overlapping sessions.
+  [Completion migration tests](../../tests/Korat.Persistence.Tests/MemberToolCompletionMigrationTests.cs)
+  exercise upgrade, earlier writer behavior, rollback and incompatible updates.
 - [Migration tests](../../tests/Korat.Persistence.Tests/MemberToolObservationMigrationTests.cs)
   cover constraints, preserved grants and reapplication. The [product gate](../../tests/release/check_product_tests.py)
   checks passing results for selected observation and migration scenarios.
