@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { useState } from 'react';
 import { render, screen, waitFor } from '@testing-library/react';
-import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { server } from '../setup';
@@ -15,8 +15,19 @@ vi.mock('next-themes', () => ({ useTheme: () => ({ theme: 'light' }) }));
 
 const { Toaster } = await import('@/components/ui/sonner');
 
+const userId = '22000000-1111-4111-a111-111111111111';
+const me: MeDto = {
+  userId, primaryEmail: 'fixture@example.test', displayName: null, pendingEmailChange: null,
+};
+const space: SpaceDto = {
+  id: { value: 'fixture-space' }, viewerId: userId, displayName: 'Fixture',
+  nodes: [], mcpServers: [], pendingAccessRequests: [],
+};
+
 function Harness() {
   const [open, setOpen] = useState(true);
+  useQuery({ queryKey: queryKeys.auth.me(), queryFn: async () => me, initialData: me, staleTime: Infinity });
+  useQuery({ queryKey: queryKeys.space.all, queryFn: async () => space, initialData: space, staleTime: Infinity });
   const revoke = useRevokeGrant();
   const client = useQueryClient();
   return (
@@ -43,14 +54,6 @@ function Harness() {
 
 function renderHarness() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const userId = '22000000-1111-4111-a111-111111111111';
-  client.setQueryData<MeDto>(queryKeys.auth.me(), {
-    userId, primaryEmail: 'fixture@example.test', displayName: null, pendingEmailChange: null,
-  });
-  client.setQueryData<SpaceDto>(queryKeys.space.all, {
-    id: { value: 'fixture-space' }, viewerId: userId, displayName: 'Fixture',
-    nodes: [], mcpServers: [], pendingAccessRequests: [],
-  });
   render(<QueryClientProvider client={client}><Harness /></QueryClientProvider>);
 }
 

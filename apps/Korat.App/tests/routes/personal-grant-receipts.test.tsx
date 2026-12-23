@@ -32,7 +32,7 @@ function deferred() {
   return { pending, release };
 }
 
-function renderGrants(status: 204 | 409, legacy = false) {
+function renderGrants(status: 204 | 409 | 401, legacy = false) {
   let account = owner;
   let revoked = false;
   const post = deferred();
@@ -68,7 +68,7 @@ function renderGrants(status: 204 | 409, legacy = false) {
     queries: { retry: false, staleTime: 4000, refetchOnWindowFocus: true },
   } });
   const router = createRouter({
-    routeTree, history: createMemoryHistory({ initialEntries: ['/app/grants'] }), basepath: '/app',
+    routeTree, history: createMemoryHistory({ initialEntries: ['/app/signin', '/app/grants'] }), basepath: '/app',
   });
   const user = userEvent.setup();
   const previousToasts = toast.getHistory().length;
@@ -252,8 +252,8 @@ describe('Personal permission receipts on Access', () => {
     } finally { refresh.release(); fixture.post.release(); }
   });
 
-  it('still shows a single receipt for the original owner after leaving Access', async () => {
-    const fixture = renderGrants(204);
+  it.each([204, 409] as const)('still shows a single receipt for the original owner after leaving Access (%s)', async status => {
+    const fixture = renderGrants(status);
     try {
       const finish = await fixture.submit();
       await fixture.user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }));
@@ -261,6 +261,57 @@ describe('Personal permission receipts on Access', () => {
       await finish();
       expect(fixture.receipts()).toHaveLength(1);
       await waitFor(() => expect(document.querySelector('[data-sonner-toast]')).toHaveTextContent(subject));
+    } finally { fixture.post.release(); }
+  });
+
+  it.each([204, 409] as const)('withholds a pending receipt on the public sign-in page even with a cached profile (%s)', async status => {
+    const fixture = renderGrants(status);
+    try {
+      const finish = await fixture.submit(true);
+      await fixture.user.keyboard('{Escape}');
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      await act(async () => { fixture.router.history.back(); });
+      await waitFor(() => expect(document.querySelector('.signin-panel')).toBeVisible());
+      fixture.changeAccount(other);
+      const profile = fixture.client.getQueryCache().find({ queryKey: queryKeys.auth.me() });
+      expect(profile?.isActive()).toBe(false);
+      expect(profile?.state).toMatchObject({ status: 'success', data: { userId: owner } });
+      await finish();
+      expect(fixture.receipts()).toEqual([]);
+      expect(document.body.textContent).not.toContain(subject);
+    } finally { fixture.post.release(); }
+  });
+
+  it('withholds an earlier receipt after leaving and reopening the workspace before the cached profile is refreshed', async () => {
+    const fixture = renderGrants(409);
+    try {
+      const finish = await fixture.submit(true);
+      await fixture.user.keyboard('{Escape}');
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      await act(async () => { fixture.router.history.back(); });
+      await waitFor(() => expect(document.querySelector('.signin-panel')).toBeVisible());
+      fixture.changeAccount(other);
+      const profileReads = fixture.profile.mock.calls.length;
+      await act(async () => { fixture.router.history.forward(); });
+      await waitFor(() => expect(fixture.router.state.location.pathname).toBe('/grants'));
+      await waitFor(() => expect(fixture.client.getQueryCache().find({ queryKey: queryKeys.auth.me() })?.isActive()).toBe(true));
+      expect(fixture.profile.mock.calls.length).toBe(profileReads);
+      expect(fixture.client.getQueryState(queryKeys.auth.me())).toMatchObject({ status: 'success', data: { userId: owner } });
+      await finish();
+      expect(fixture.receipts()).toEqual([]);
+      expect(document.body.textContent).not.toContain(subject);
+    } finally { fixture.post.release(); }
+  });
+
+  it('withholds the labels when the revoke endpoint itself rejects the session (401)', async () => {
+    const fixture = renderGrants(401);
+    try {
+      const finish = await fixture.submit(true);
+      await fixture.user.keyboard('{Escape}');
+      expect(fixture.client.getQueryState(queryKeys.auth.me())).toMatchObject({ status: 'success', data: { userId: owner } });
+      await finish();
+      expect(fixture.receipts()).toEqual([]);
+      expect(document.body.textContent).not.toContain(subject);
     } finally { fixture.post.release(); }
   });
 
