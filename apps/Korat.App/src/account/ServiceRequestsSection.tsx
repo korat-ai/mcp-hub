@@ -16,6 +16,7 @@ import { formatMessage, useMessages } from '@/i18n';
 import { catalogMessages } from '@/i18n/catalog';
 import { serviceRequestMessages } from '@/i18n/serviceRequests';
 import { api, ApiError } from '@/lib/api';
+import { visibleName } from '@/lib/format';
 import { queryKeys } from '@/lib/queryKeys';
 import { formatTimestamp } from '@/lib/time';
 import type { MeDto, ServiceRequestDto, ServiceRequestsDto } from '@/types/api';
@@ -126,10 +127,18 @@ function RequestsForAccount({
   const rows = ready ? query.data[direction] : noRequests;
   const summaryKey = (row: ServiceRequestDto) =>
     JSON.stringify([row.name, row.organizationName, row.spaceName, row.clientName]);
+  const employeeNameKey = (row: ServiceRequestDto) => visibleName(row.employeeName ?? undefined) || row.employeeId;
   const nameCounts = new Map<string, number>();
+  const employeeIdsByName = new Map<string, Set<string>>();
   for (const row of rows) {
     const key = summaryKey(row);
     nameCounts.set(key, (nameCounts.get(key) ?? 0) + 1);
+    if (direction === 'received') {
+      const name = employeeNameKey(row);
+      const ids = employeeIdsByName.get(name) ?? new Set<string>();
+      ids.add(normalizeAccountId(row.employeeId) ?? row.employeeId);
+      employeeIdsByName.set(name, ids);
+    }
   }
   if (!seen && visible) setSeen(true);
 
@@ -338,6 +347,8 @@ function RequestsForAccount({
             const status = requestStatus(row, now);
             const receipt = direction === 'sent' ? withdrawalReceiptFor(withdrawalReceipts, row) : undefined;
             const hint = receipt ? undefined : requestHint(row, direction, now);
+            const showEmployeeName = row.employeeName !== row.employeeId && Boolean(visibleName(row.employeeName ?? undefined));
+            const showEmployeeId = !showEmployeeName || (employeeIdsByName.get(employeeNameKey(row))?.size ?? 0) > 1;
             return (
               <li key={row.id} className="overflow-hidden rounded-xl border border-border bg-card">
                 <details data-request-id={row.id} className="group" ref={element => {
@@ -348,6 +359,12 @@ function RequestsForAccount({
                     <span className="min-w-0 flex-1 basis-32">
                       <span className="block text-sm font-semibold wrap-anywhere">{row.name}</span>
                       <span className="block text-xs text-muted-foreground wrap-anywhere">{row.organizationName} · {row.spaceName} · {row.clientName}</span>
+                      {direction === 'received' && (
+                        <span className="block text-xs text-muted-foreground wrap-anywhere">
+                          {t.employee}: {showEmployeeName && <bdi className="wrap-anywhere">{row.employeeName}</bdi>}
+                          {showEmployeeId && <>{showEmployeeName && ' '}<bdi dir="ltr" className="font-mono wrap-anywhere">{row.employeeId}</bdi></>}
+                        </span>
+                      )}
                       {(nameCounts.get(summaryKey(row)) ?? 0) > 1 && (
                         <span className="block text-xs text-muted-foreground">{t.requestReference} <Reference id={row.id} /></span>
                       )}
