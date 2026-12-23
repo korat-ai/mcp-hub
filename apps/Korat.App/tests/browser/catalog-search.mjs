@@ -8,6 +8,10 @@ import { chromium } from 'playwright-core';
 const root = process.argv[2] ?? fileURLToPath(new URL('../../../Korat.Cloud/wwwroot/app/', import.meta.url));
 const origin = 'http://127.0.0.1';
 const catalogUrl = origin + '/app/catalog';
+const expectedBuild = process.env.VITE_COMMIT_SHA;
+const differentBuild = expectedBuild && /^[a-f0-9]{40}$/i.test(expectedBuild)
+  ? expectedBuild.slice(0, -1) + (expectedBuild.endsWith('1') ? '2' : '1')
+  : 'a'.repeat(40);
 const accountId = 'aa000000-1111-4111-a111-111111111111';
 const shared = [
   { name: 'Guía Delta', spaceName: 'Operación Mistral', mode: 'anonymousHttp' },
@@ -24,7 +28,8 @@ const fixture = {
     shared: { status: 'ready', services: shared } },
   '/api/organization-sharing': { accountId, organizations: [], ownedSpaces: [], sent: [], received: [] },
   '/api/organization-sharing/service-requests': { accountId, sent: [], received: [] },
-  '/api/version': { version: 'preview', environment: 'Test' },
+  '/api/version': { commit: differentBuild, environment: 'Test', machineId: 'test-node',
+    region: 'test', imageRef: null, serverTimeUtc: '2026-01-02T03:04:05Z' },
   '/api/grants': [], '/api/sessions': [], '/api/oauth/consents': [],
 };
 const languages = {
@@ -66,6 +71,43 @@ async function headerOverlaps(header) {
     }
     return overlaps;
   });
+}
+
+async function checkVersionDialog(page, field, requests, locale) {
+  assert.ok(!requests.includes('/api/version'), 'An unopened dialog needs no server metadata');
+  await field.fill('Guía Delta');
+  const trigger = page.locator('.takt-header-version button');
+  await trigger.press('Enter');
+  const dialog = page.getByRole('dialog');
+  await dialog.getByText('test-node', { exact: true }).waitFor({ state: 'visible' });
+  assert.equal(requests.filter(path => path === '/api/version').length, 1);
+  const status = dialog.getByRole('status');
+  if (expectedBuild && /^[a-f0-9]{40}$/i.test(expectedBuild)) {
+    assert.equal(await dialog.getByRole('link', { name: expectedBuild, exact: true }).count(), 1);
+    assert.match(await status.innerText(), {
+      en: /different.*save.*refresh/i,
+      ru: /разные.*сохраните.*обновлен/i,
+      es: /diferentes.*guarda.*actualiz/i,
+    }[locale]);
+  }
+  assert.ok(await status.evaluate(node => node.scrollWidth <= node.clientWidth + 1),
+    'The comparison must not overflow its own box at large text sizes');
+  const details = dialog.getByRole('region');
+  assert.ok(await details.evaluate(node => node.clientHeight > 0 && node.scrollWidth <= node.clientWidth + 1));
+  await details.press('End');
+  await page.waitForFunction(() => {
+    const panel = document.querySelector('[role="dialog"] [role="region"]');
+    return panel && panel.scrollHeight - panel.scrollTop <= panel.clientHeight + 1;
+  });
+  const close = dialog.getByRole('button');
+  assert.ok(await close.evaluate(node => {
+    const rect = node.getBoundingClientRect();
+    return rect.top >= 0 && rect.left >= 0 && rect.bottom <= innerHeight && rect.right <= innerWidth;
+  }), 'Close stays in view at the end of the details');
+  await close.press('Escape');
+  await dialog.waitFor({ state: 'detached' });
+  assert.ok(await trigger.evaluate(node => document.activeElement === node));
+  assert.equal(await field.inputValue(), 'Guía Delta');
 }
 
 async function exercise(browser, locale, width, scale) {
@@ -149,6 +191,7 @@ async function exercise(browser, locale, width, scale) {
     // The shell can poll its Space independently. Search must not trigger a catalog read.
     await page.waitForTimeout(600);
     assert.deepEqual(requests.slice(requestCount).filter(path => path !== '/api/space'), []);
+    if (width === 320 && scale === 200) await checkVersionDialog(page, field, requests, locale);
     assert.deepEqual(failures, []);
   } finally { await context.close(); }
 }
