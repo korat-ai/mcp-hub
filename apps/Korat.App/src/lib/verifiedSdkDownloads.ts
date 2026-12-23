@@ -1,4 +1,4 @@
-import { fetchDownloadBytes } from './verifiedDownloads';
+import { fetchDownload, fetchDownloadBytes } from './verifiedDownloads';
 
 const DOWNLOADS_PATH = '/downloads/sdk/v1';
 const MAX_PACKAGE_BYTES = 64 * 1024 * 1024;
@@ -27,6 +27,7 @@ export type SdkCatalog = {
   artifacts: SdkArtifact[];
   manifest: Uint8Array<ArrayBuffer>;
   signature: Uint8Array<ArrayBuffer>;
+  signatureSha256: string | null;
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -72,11 +73,13 @@ function readCatalogMetadata(manifest: Uint8Array<ArrayBuffer>) {
 }
 
 export async function fetchSdkCatalog(signal: AbortSignal): Promise<SdkCatalog> {
-  const manifest = await fetchDownloadBytes(`${DOWNLOADS_PATH}/manifest.json`, 64 * 1024, signal);
+  const { bytes: manifest, headers } = await fetchDownload(`${DOWNLOADS_PATH}/manifest.json`, 64 * 1024, signal);
   const metadata = readCatalogMetadata(manifest);
+  const hash = headers.get('Korat-SDK-Signature-SHA256');
+  const signatureSha256 = hash && /^[a-f0-9]{64}$/.test(hash) ? hash : null;
   const signature = await fetchDownloadBytes(`${DOWNLOADS_PATH}/manifest.sig`, 512, signal);
   if (signature.length < 256 || metadata.expiresAt <= Date.now()) return invalidCatalog();
-  return { ...metadata, manifest, signature };
+  return { ...metadata, manifest, signature, signatureSha256 };
 }
 
 export function getSdkLabel(sdk: Sdk) {
@@ -87,14 +90,66 @@ export function getSdkArtifactName(artifact: SdkArtifact) {
   return SDK_NAMES[artifact.sdk].fileName(artifact.version);
 }
 
+async function sha256(bytes: Uint8Array<ArrayBuffer>, signal: AbortSignal) {
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  signal.throwIfAborted();
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 export async function fetchSdkPackage(artifact: SdkArtifact, signal: AbortSignal) {
   const path = `${DOWNLOADS_PATH}/artifacts/${artifact.sdk}/${artifact.version}`;
   const bytes = await fetchDownloadBytes(path, artifact.size, signal);
-  const digest = await crypto.subtle.digest('SHA-256', bytes);
-  signal.throwIfAborted();
-  const sha256 = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
-  if (bytes.length !== artifact.size || sha256 !== artifact.sha256) {
+  if (bytes.length !== artifact.size || await sha256(bytes, signal) !== artifact.sha256) {
     throw new Error('SDK package does not match the manifest');
   }
   return bytes;
+}
+
+export function getSdkBundleName(artifact: SdkArtifact) {
+  return `korat-publisher-${artifact.sdk}-${artifact.version}-transfer.zip`;
+}
+
+export async function fetchSdkBundle(catalog: SdkCatalog, artifact: SdkArtifact, signal: AbortSignal) {
+  function checkActive() {
+    signal.throwIfAborted();
+    if (Date.now() >= catalog.expiresAt) invalidCatalog();
+  }
+
+  checkActive();
+  // The manifest and detached signature may come from different replicas during a rollout.
+  if (!catalog.artifacts.includes(artifact) || !catalog.signatureSha256
+    || await sha256(catalog.signature, signal) !== catalog.signatureSha256) return invalidCatalog();
+  checkActive();
+  const bytes = await fetchSdkPackage(artifact, signal);
+  checkActive();
+  const { Zip, ZipPassThrough } = await import('fflate');
+  checkActive();
+
+  // Store the already packed SDK in chunks. Avoid a second contiguous copy of a 64 MiB package.
+  const parts: BlobPart[] = [];
+  const zip = new Zip((error, chunk) => {
+    if (error) throw error;
+    parts.push(chunk);
+  });
+  const chunkSize = 4 * 1024 * 1024;
+  for (const [name, content] of [
+    ['manifest.json', catalog.manifest],
+    ['manifest.sig', catalog.signature],
+    [getSdkArtifactName(artifact), bytes],
+  ] as const) {
+    const file = new ZipPassThrough(name);
+    // ZIP stores local time. A fixed value keeps repeat transfers byte-for-byte identical.
+    file.mtime = new Date(2000, 0, 1);
+    zip.add(file);
+    for (let i = 0; i < content.length; i += chunkSize) {
+      if (i > 0) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        checkActive();
+      }
+      file.push(content.subarray(i, i + chunkSize), i + chunkSize >= content.length);
+    }
+  }
+  zip.end();
+  checkActive();
+  return new Blob(parts, { type: 'application/zip' });
 }

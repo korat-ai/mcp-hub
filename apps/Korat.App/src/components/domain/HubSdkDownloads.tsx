@@ -4,12 +4,15 @@ import { Button } from '@/components/ui/button';
 import { useMessages } from '@/i18n';
 import { sdkDownloadMessages } from '@/i18n/sdkDownloads';
 import { saveDownload } from '@/lib/verifiedDownloads';
-import { fetchSdkCatalog, fetchSdkPackage, getSdkArtifactName, getSdkLabel, type SdkCatalog } from '@/lib/verifiedSdkDownloads';
+import { fetchSdkBundle, fetchSdkCatalog, fetchSdkPackage, getSdkArtifactName, getSdkBundleName, getSdkLabel, type SdkCatalog } from '@/lib/verifiedSdkDownloads';
 
 type CatalogState =
   | { status: 'loading' }
   | { status: 'unavailable' }
   | { status: 'available'; catalog: SdkCatalog; signal: AbortSignal; catalogIsFresh: () => boolean };
+
+type DownloadKind = 'package' | 'bundle';
+type DownloadState = { status: 'idle' } | { status: 'pending' | 'error'; kind: DownloadKind };
 
 const selectClass = 'h-9 min-w-0 w-full rounded-md border border-input bg-background px-2 text-sm text-foreground focus-visible:outline-2 focus-visible:outline-ring';
 
@@ -33,7 +36,7 @@ function SdkCatalogContent({ onRetry }: { onRetry: () => void }) {
   const [state, setState] = useState<CatalogState>({ status: 'loading' });
   const [sdk, setSdk] = useState('');
   const [version, setVersion] = useState('');
-  const [download, setDownload] = useState<'idle' | 'pending' | 'error'>('idle');
+  const [download, setDownload] = useState<DownloadState>({ status: 'idle' });
 
   // Abort synchronously on removal (including a closed setup dialog or changed method).
   // The abort flag also guards asynchronous work that cannot itself be canceled.
@@ -82,7 +85,8 @@ function SdkCatalogContent({ onRetry }: { onRetry: () => void }) {
   const versions = catalog.artifacts.filter((entry) => entry.sdk === sdk);
   const artifact = versions.find((entry) => entry.version === version);
   const canVerify = Boolean(globalThis.crypto?.subtle);
-  const pending = download === 'pending';
+  const hasBundle = catalog.signatureSha256 !== null;
+  const pending = download.status === 'pending';
 
   function downloadManifest() {
     if (catalogIsFresh()) saveDownload(catalog.manifest, 'manifest.json');
@@ -92,16 +96,18 @@ function SdkCatalogContent({ onRetry }: { onRetry: () => void }) {
     if (catalogIsFresh()) saveDownload(catalog.signature, 'manifest.sig');
   }
 
-  async function downloadPackage() {
-    if (!artifact || !canVerify || pending || !catalogIsFresh()) return;
-    setDownload('pending');
+  async function downloadArtifact(kind: DownloadKind) {
+    if (!artifact || !canVerify || pending || (kind === 'bundle' && !hasBundle) || !catalogIsFresh()) return;
+    setDownload({ status: 'pending', kind });
     try {
-      const bytes = await fetchSdkPackage(artifact, signal);
+      const data = kind === 'bundle'
+        ? await fetchSdkBundle(catalog, artifact, signal)
+        : await fetchSdkPackage(artifact, signal);
       if (!catalogIsFresh()) return;
-      saveDownload(bytes, getSdkArtifactName(artifact));
-      setDownload('idle');
+      saveDownload(data, kind === 'bundle' ? getSdkBundleName(artifact) : getSdkArtifactName(artifact));
+      setDownload({ status: 'idle' });
     } catch {
-      if (catalogIsFresh()) setDownload('error');
+      if (catalogIsFresh()) setDownload({ status: 'error', kind });
     }
   }
 
@@ -118,7 +124,7 @@ function SdkCatalogContent({ onRetry }: { onRetry: () => void }) {
             onChange={(event) => {
               setSdk(event.target.value);
               setVersion('');
-              setDownload('idle');
+              setDownload({ status: 'idle' });
             }}
           >
             <option value="">{t.chooseLanguage}</option>
@@ -134,7 +140,7 @@ function SdkCatalogContent({ onRetry }: { onRetry: () => void }) {
             disabled={!sdk || pending}
             onChange={(event) => {
               setVersion(event.target.value);
-              setDownload('idle');
+              setDownload({ status: 'idle' });
             }}
           >
             <option value="">{t.chooseVersion}</option>
@@ -142,14 +148,23 @@ function SdkCatalogContent({ onRetry }: { onRetry: () => void }) {
           </select>
         </div>
       </div>
-      <Button type="button" size="lg" className="w-full sm:w-fit" disabled={!artifact || pending || !canVerify} onClick={downloadPackage}>
-        <Download aria-hidden />
-        {pending ? t.checking : t.download}
-      </Button>
+      <div className="flex flex-wrap gap-2">
+        <Button type="button" size="lg" className="h-auto min-h-10 w-full max-w-full whitespace-normal sm:w-fit" disabled={!artifact || pending || !canVerify} onClick={() => void downloadArtifact('package')}>
+          <Download aria-hidden />
+          {download.status === 'pending' && download.kind === 'package' ? t.checking : t.download}
+        </Button>
+        {hasBundle && (
+          <Button type="button" size="lg" variant="outline" className="h-auto min-h-10 w-full max-w-full whitespace-normal sm:w-fit" aria-describedby={`${id}-bundle`} disabled={!artifact || pending || !canVerify} onClick={() => void downloadArtifact('bundle')}>
+            <Download aria-hidden />
+            {download.status === 'pending' && download.kind === 'bundle' ? t.preparingBundle : t.bundle}
+          </Button>
+        )}
+      </div>
+      {hasBundle && <p id={`${id}-bundle`} className="text-xs text-muted-foreground">{t.bundleDescription}</p>}
       {!canVerify && <p role="status" className="text-xs text-muted-foreground">{t.httpsRequired}</p>}
-      {download === 'error' && (
+      {download.status === 'error' && (
         <div className="space-y-2">
-          <p role="alert" className="text-xs text-destructive">{t.failed}</p>
+          <p role="alert" className="text-xs text-destructive">{download.kind === 'bundle' ? t.bundleFailed : t.failed}</p>
           <Button type="button" className="max-w-full h-auto min-h-9 whitespace-normal" variant="outline" onClick={onRetry}>{t.refresh}</Button>
         </div>
       )}

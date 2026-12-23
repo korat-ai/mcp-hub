@@ -27,5 +27,16 @@ jobs:
           DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
         with:
           global-json-file: global.json
-      - name: Test and consume the local package
-        run: python3 -IB sdks/dotnet/conformance/check.py
+      - name: Check out the previous .NET SDK source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 6bb860da34d2bbee5a1df1e2a4cc00fcf3c69ec5
+          sparse-checkout: sdks/dotnet
+          path: previous-sdk
+          persist-credentials: false
+      - name: Build the 0.1.0 package from its original sources
+        run: dotnet pack previous-sdk/sdks/dotnet/Korat.Publisher -c Release --output "$RUNNER_TEMP/previous"
+      - name: Test the local package, then install, upgrade and roll back with fresh caches
+        run: |
+          python3 -IB sdks/dotnet/conformance/check.py \
+            --previous "$RUNNER_TEMP/previous/Korat.Publisher.0.1.0.nupkg"

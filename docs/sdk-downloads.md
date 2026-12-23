@@ -9,7 +9,17 @@ the other fails validation. Neither changes an installed SDK.
 
 In node setup (`/app/nodes/how_to_add`), select **Publisher SDK (for developers)**
 to load the catalog. Choose the language and exact version approved for your app.
-Save the package, manifest and detached signature together in a fresh directory.
+Choose **Download transfer ZIP** to save the package, manifest and detached
+signature together. The browser builds `korat-publisher-{sdk}-{version}-transfer.zip`
+without repacking the SDK. For Go and Swift the actual package inside is also
+a ZIP. Keep the outer archive intact for verification.
+
+The individual files remain available. Save them in a fresh directory if the
+transfer button is missing. The button needs the `Korat-SDK-Signature-SHA256`
+response header on `manifest.json`. It identifies the signature for that
+catalog snapshot. During a rolling update, a mismatched signature, different
+package bytes or an expired catalog stops the transfer. Refresh the catalog
+and choose the approved version again.
 Only staged entries appear. Ask the operator for platform and dependency compatibility.
 
 You can also use these anonymous HTTPS GET routes on the installation's
@@ -46,6 +56,30 @@ Hub for authenticity. Use HTTPS and a browser with Web Crypto support.
 The signature covers metadata and package digests. It has no origin field.
 Use a reliable UTC clock. Expiry limits replay but cannot identify the latest
 release or revoke a previously downloaded copy.
+
+### One transfer ZIP
+
+Bring a trusted copy of [verify.py](../sdks/distribution/verify.py) and its
+sibling [stage.py](../sdks/distribution/stage.py) to the destination separately.
+Use Python 3.11+ and OpenSSL 3 with a public key supplied independently by
+the release operator. For example, run this from the trusted source tree
+with the approved .NET version and an output directory that does not exist.
+
+```sh
+python3 -IB sdks/distribution/verify.py \
+  --bundle /media/korat-publisher-dotnet-0.2.0-transfer.zip \
+  --sdk dotnet --version 0.2.0 \
+  --public-key /trusted/sdk-public.pem --output ./verified-dotnet-0.2.0
+```
+
+Require a successful exit and the expected `Verified` filename. The signature
+covers the unchanged manifest inside the ZIP. The verifier checks the catalog
+expiry and the selected package's exact name, length and digest before saving
+the three files. It does not install software. Keep the approved dependency
+mirror separate. Run [the .NET maintenance check](../sdks/dotnet/conformance/offline/README.md)
+with both verified versions to rehearse the upgrade and rollback.
+
+### Three individual files
 
 From the directory with the three saved files, run this example as a shell
 script with the absolute path to the trusted RSA public PEM as its first
