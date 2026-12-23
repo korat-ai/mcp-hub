@@ -29,6 +29,7 @@ on:
       - 'apps/Korat.Cloud/Mcp/Space/SpaceBackendSession.cs'
       - 'apps/Korat.Cloud/Mcp/Space/SpaceServerDiscovery.cs'
       - 'apps/Korat.Cloud/Mcp/Space/MemberToolDefinitions.cs'
+      - 'apps/Korat.Cloud/Mcp/Space/MemberToolComparison.cs'
       - 'apps/Korat.Cloud/Mcp/Space/MemberToolObserver.cs'
       - 'apps/Korat.Cloud/Mcp/Space/MemberToolSnapshot.cs'
       - 'apps/Korat.Cloud/Mcp/Space/MemberToolStreams.cs'

@@ -125,6 +125,8 @@ internal sealed class MemberToolSnapshot
 
     internal int Count => _entries.Count;
 
+    internal IEnumerable<string> Names => _entries.Keys;
+
     internal Guid? GenerationOf(string name) => _entries.TryGetValue(name, out var entry) ? entry.Generation : null;
 
     internal JsonElement? DefinitionOf(string name) => _entries.TryGetValue(name, out var entry) ? entry.Definition : null;

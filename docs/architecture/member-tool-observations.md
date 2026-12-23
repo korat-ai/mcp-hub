@@ -150,6 +150,10 @@ Keep this time internal until a separate owner read has rechecked access.
 It cannot establish a live connection, an action's current availability or
 delivery to a client.
 
+See [comparing two saved versions](member-tool-comparison.md) for the
+distinction between a repeated reading, a changed definition and a change
+of generation after an interruption.
+
 ## Storage and operations
 
 [MemberToolObservation](../../src/Korat.Persistence/MemberToolObservation.cs) has

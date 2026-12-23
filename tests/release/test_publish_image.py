@@ -440,6 +440,7 @@ esac""")
         self.assertIn("SpaceMcp.ToolMetadataTests", SUITES[AUTH_PROJECT])
         self.assertIn("SpaceMcp.MemberToolDefinitionTests", SUITES[AUTH_PROJECT])
         self.assertIn("SpaceMcp.MemberToolSnapshotTests", SUITES[AUTH_PROJECT])
+        self.assertIn("SpaceMcp.MemberToolComparisonTests", SUITES[AUTH_PROJECT])
         self.assertIn("SpaceMcp.MemberToolWitnessTests", SUITES[AUTH_PROJECT])
         self.assertIn("MemberToolWorkerTests", SUITES[AUTH_PROJECT])
         self.assertIn("SpaceMcp.MemberCatalogTests", SUITES[AUTH_PROJECT])
@@ -451,6 +452,8 @@ esac""")
         for changed in [
             "apps/Korat.Cloud/Mcp/Space/MemberToolObserver.cs",
             "apps/Korat.Cloud/Mcp/Space/MemberToolSnapshot.cs",
+            "apps/Korat.Cloud/Mcp/Space/MemberToolComparison.cs",
+            "tests/Korat.Auth.Tests/SpaceMcp/MemberToolComparisonTests.cs",
             "apps/Korat.Cloud/Mcp/Space/MemberToolStreams.cs",
             "apps/Korat.Cloud/Mcp/Http/HttpMcpClient.cs",
             "apps/Korat.Cloud/Gateways/HttpMcpProxyGrain.cs",
@@ -598,7 +601,8 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
         storage = f"{PERSISTENCE_PROJECT}.MemberActivationStorageTests"
         worker = f"{AUTH_PROJECT}.MemberToolWorkerTests"
         witness = f"{AUTH_PROJECT}.SpaceMcp.MemberToolWitnessTests"
-        required = {web, snapshot, storage, worker, witness}
+        comparison = f"{AUTH_PROJECT}.SpaceMcp.MemberToolComparisonTests"
+        required = {web, snapshot, storage, worker, witness, comparison}
         critical = [
             (web, "PilotWebAnOpenConfirmationSurvivesHostReplacementWithoutReissuingPeerAccess"),
             (web, "PilotWebOwnerSeesOneCompletionAfterMissedStopAndInterruptedConfirmation"),
@@ -617,6 +621,16 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
             (worker, "Cancelled_post_still_reports_a_recognized_change_before_delivery"),
             (worker, "Close_is_immediate_and_a_late_record_cannot_certify_a_retry"),
             (worker, "Post_only_and_unrecorded_get_invalidate_exact_grant_without_proving_their_own_stream"),
+            (comparison, "MissingBaselineAndCompleteEmptySnapshotsHaveDifferentMeaning"),
+            (comparison, "OrdinalNamesDetermineIdentityIndependentlyOfSharedTitles"),
+            (comparison, "IdenticalJsonAfterLostContinuityDoesNotImplyAChangedOrRestoredDefinition"),
+            (comparison, "FullDefinitionComparisonSeparatesAndCombinesChangeCategories"),
+            (comparison, "SourceHintsRemainUnknownForMissingAndMalformedValues"),
+            (comparison, "UnreadableOrIncompleteEvidenceCannotBecomeAnEmptySnapshot"),
+            (comparison, "PagesEnumerateEntireOrdinalUnionAtBothSnapshotLimits"),
+            (comparison, "ContinuationIsBoundToOneComparisonAndPagesRemainReproducible"),
+            (comparison, "LongNamesWithIdenticalPrefixesRemainDistinctWhileDisplayIsBounded"),
+            (comparison, "ComparisonResultsAndDiagnosticsExposeNoStoredDefinitionMaterial"),
             (witness, "CompleteReadConfirmsOnlyTheExactLiveObservation"),
             (witness, "RetryCannotReuseStampsFromTheRetiredRead"),
             (witness, "InvalidatedOrOverlappingReadsCannotRestoreTheirEvidence"),
