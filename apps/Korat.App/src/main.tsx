@@ -9,7 +9,6 @@ import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { RouterProvider } from '@tanstack/react-router';
 import { toast } from 'sonner';
-import { Toaster } from '@/components/ui/sonner';
 import { ThemeProvider } from '@/components/layout/ThemeProvider';
 import { getLocale } from '@/i18n';
 import { shell } from '@/i18n/shell';
@@ -42,7 +41,6 @@ createRoot(rootElement).render(
     <ThemeProvider>
       <QueryClientProvider client={queryClient}>
         <RouterProvider router={router} />
-        <Toaster position="bottom-right" />
       </QueryClientProvider>
     </ThemeProvider>
   </StrictMode>,

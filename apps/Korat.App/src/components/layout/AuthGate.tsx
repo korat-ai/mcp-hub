@@ -1,13 +1,17 @@
 import type { ReactNode } from 'react';
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { useMessages } from '@/i18n';
 import { shell } from '@/i18n/shell';
 import { accessMessages } from '@/i18n/access';
 import { Button } from '@/components/ui/button';
-import { useQuery } from '@tanstack/react-query';
+import { onlineManager, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useRouter, useRouterState } from '@tanstack/react-router';
 import { ApiError } from '@/lib/api';
-import { spaceQueryOptions } from '@/lib/queries/space';
+import { resetViewerLists, spaceQueryOptions } from '@/lib/queries/space';
+import { useMe } from '@/account/hooks';
+import { queryKeys } from '@/lib/queryKeys';
+import { Toaster } from '@/components/ui/sonner';
+import { PersonalWorkspacePending } from '@/hooks/personalWorkspace';
 
 const PRIVATE_RETURN_PARAMS = new Set([
   'token', 'code', 'invite', 'state', 'access_token', 'refresh_token', 'id_token',
@@ -34,16 +38,84 @@ function signInReturnUrl(pathname: string, searchStr: string): string {
  * — tanstack-query de-duplicates concurrent observers.
  */
 export function AuthGate({ children }: { children: ReactNode }) {
+  const client = useQueryClient();
   const { data, error, isFetched, isLoading, isPaused, refetch } = useQuery(spaceQueryOptions());
+  const viewerId = data?.viewerId;
+  const profile = useMe(data !== undefined);
+  const { refetch: readProfile } = profile;
+  const userId = profile.data?.userId;
+  const mismatch = viewerId !== undefined && viewerId !== userId;
   const access = useMessages(accessMessages);
   const text = useMessages(shell);
   const navigate = useNavigate();
   const router = useRouter();
   const location = useRouterState({ select: (s) => s.location });
+  const decisionPage = location.pathname === '/' || location.pathname.startsWith('/approve/');
+  const [restoring, setRestoring] = useState<Promise<unknown>>();
 
   const is401 = error instanceof ApiError && error.status === 401;
   const atSignIn =
     location.pathname === '/signin' || location.pathname.startsWith('/signin/');
+
+  // A poll can observe the next account before the profile refresh. Hide the
+  // entire shell (including navigation counts) and reconcile once per pair.
+  useEffect(() => {
+    if (mismatch && userId !== undefined) {
+      void readProfile({ cancelRefetch: false });
+    }
+  }, [mismatch, viewerId, userId, readProfile]);
+
+  // Personal request summaries are also visible on Servers and in navigation.
+  useEffect(() => {
+    function recheck() {
+      const space = { queryKey: queryKeys.space.all, exact: true };
+      const current = client.getQueryState(space.queryKey);
+      if (!current || (current.data === undefined && current.fetchStatus === 'idle')) return;
+      const me = { queryKey: queryKeys.auth.me(), exact: true };
+      const identity = client.getQueryState(me.queryKey);
+      const actionable = decisionPage && current.status === 'success' && identity?.status === 'success';
+      if (current.data !== undefined && !actionable) {
+        // Keep same-owner form drafts and either read's Retry button mounted.
+        // A fast return to Overview must still wait for both fresh reads.
+        void client.cancelQueries(me);
+        // Observer refetches wait for a paused read to resume. Bulk refetch
+        // resolves as soon as a read is paused, before either reply arrives.
+        const pending = Promise.all([refetch(), readProfile()]);
+        setRestoring(pending);
+        void pending.then(() => setRestoring(latest => latest === pending ? undefined : latest));
+        return;
+      }
+      // Clear an actionable pair synchronously, before React repaints.
+      void client.resetQueries(me);
+      if (current.data === undefined) {
+        // A first read or retry can predate the tab switch. Cancel it explicitly
+        // before refetching, preserving the focused Retry button after an error.
+        void client.cancelQueries(space);
+        void client.refetchQueries(space);
+      } else {
+        void client.resetQueries(space);
+      }
+      resetViewerLists(client);
+    }
+    function onVisibility() {
+      if (document.visibilityState === 'visible') recheck();
+    }
+    function onRestore(event: PageTransitionEvent) {
+      if (event.persisted) recheck();
+    }
+    const unsubscribe = onlineManager.subscribe(online => {
+      // A paused Space poll can resume without any tab visibility event.
+      // A first read with no cached workspace resumes on its own.
+      if (online && client.getQueryData(queryKeys.space.all)) recheck();
+    });
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pageshow', onRestore);
+    return () => {
+      unsubscribe();
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pageshow', onRestore);
+    };
+  }, [client, decisionPage, readProfile, refetch]);
 
   useEffect(() => {
     if (is401 && !atSignIn) {
@@ -59,22 +131,29 @@ export function AuthGate({ children }: { children: ReactNode }) {
 
   // On a cold offline visit, wait for the first read before mounting any
   // dependent queries. An already loaded workspace handles its own outages.
-  if (is401 || (!isFetched && data === undefined)) {
-    return <main className="signin-main" role="status">{isPaused ? access.offline : text.loading}</main>;
+  const offline = isPaused || (mismatch && profile.isPaused);
+  if (is401 || (!isFetched && data === undefined) || (mismatch && !profile.isFetched)
+    || (restoring && decisionPage && profile.isSuccess && !error)) {
+    return <main className="signin-main" role="status">{offline ? access.offline : text.loading}</main>;
   }
   // A poll clears the previous error while loading. Keep the same button
   // mounted and focusable until we have a workspace or must sign in.
-  if (isFetched && data === undefined) {
-    const canRetry = !isLoading && !isPaused;
+  if (data === undefined || mismatch) {
+    const busy = isLoading || (mismatch && profile.isFetching);
+    const canRetry = !busy && !offline;
     return (
       <main className="signin-main">
         <div className="signin-result space-y-5" role="alert">
-          <h1>{isPaused ? access.offline : access.loadSpace}</h1>
+          <h1>{offline ? access.offline : busy ? text.loading : access.loadSpace}</h1>
           <Button
             type="button"
-            aria-busy={isLoading}
+            aria-busy={busy}
             aria-disabled={!canRetry}
-            onClick={() => { if (canRetry) void refetch(); }}
+            onClick={() => {
+              if (!canRetry) return;
+              if (mismatch) void readProfile();
+              void refetch();
+            }}
           >
             {access.retry}
           </Button>
@@ -82,5 +161,11 @@ export function AuthGate({ children }: { children: ReactNode }) {
       </main>
     );
   }
-  return <>{children}</>;
+  const pending = !!restoring || !!error || isPaused || !profile.isSuccess || profile.isPaused;
+  return (
+    <PersonalWorkspacePending.Provider key={viewerId ?? data.id?.value} value={pending}>
+      {children}
+      {!pending && <Toaster key={userId} position="bottom-right" />}
+    </PersonalWorkspacePending.Provider>
+  );
 }

@@ -49,8 +49,13 @@ function space(pending: AccessRequestSummaryDto[], servers: McpServerDto[] = [so
   };
 }
 
-function open(initialSpace: SpaceDto | (() => Response | Promise<Response>), account?: () => Response) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+function open(
+  initialSpace: SpaceDto | (() => Response | Promise<Response>),
+  account?: () => Response | Promise<Response>,
+  autoRetry = false,
+) {
+  const queries = { staleTime: 4000, ...(autoRetry ? { retry: 1, retryDelay: 0 } : { retry: false }) };
+  const client = new QueryClient({ defaultOptions: { queries } });
   const router = createRouter({ routeTree, history: createMemoryHistory({ initialEntries: ['/app/'] }), basepath: '/app' });
   server.use(
     http.get('/api/auth/me', account ?? (() => HttpResponse.json({
@@ -64,7 +69,35 @@ function open(initialSpace: SpaceDto | (() => Response | Promise<Response>), acc
   const result = render(<ThemeProvider><QueryClientProvider client={client}>
     <RouterProvider router={router} />
   </QueryClientProvider></ThemeProvider>);
-  return { ...result, user: userEvent.setup(), client };
+  return { ...result, user: userEvent.setup(), client, router };
+}
+
+const viewerA = '1100000011114111a111111111111111';
+const viewerB = '2200000011114111a111111111111111';
+
+function profile(userId: string) {
+  return HttpResponse.json<MeDto>({
+    userId, displayName: userId === viewerA ? 'First owner' : 'Second owner',
+    primaryEmail: 'owner@example.test', providers: [], pendingEmailChange: null,
+  });
+}
+
+function viewerSpace(viewerId: string, pending: AccessRequestSummaryDto[], id?: string): SpaceDto & { viewerId: string } {
+  return {
+    ...space(pending), viewerId,
+    id: { value: id ?? (viewerId === viewerA ? 'first-space' : 'second-space') },
+    displayName: viewerId === viewerA ? 'First workspace' : 'Second workspace',
+  };
+}
+
+function expectHiddenWorkspace(count: number) {
+  expect(screen.queryByTitle('First workspace')).toBeNull();
+  expect(screen.queryByTitle('Second workspace')).toBeNull();
+  expect(screen.queryAllByRole('article')).toHaveLength(0);
+  expect(screen.queryAllByRole('button', { name: 'Approve' })).toHaveLength(0);
+  expect(screen.queryAllByRole('button', { name: 'Deny' })).toHaveLength(0);
+  expect(screen.queryByTitle(`${count} pending access requests`)).toBeNull();
+  expect(screen.queryByRole('button', { name: new RegExp(`Pending requests.*\\b${count}\\b`) })).toBeNull();
 }
 
 afterEach(() => act(() => setLanguage('auto')));
@@ -127,9 +160,15 @@ describe('Takt decision overview', () => {
     expect(writes).toEqual([]);
   });
 
-  it('hides a cached decision after a failed account refresh and keeps the original write pending on retry', async () => {
+  it.each(['viewer', 'legacy'])('hides a cached decision after a failed account refresh and keeps the original write pending on retry (%s)', async mode => {
     setLanguage('en');
-    const { user, client } = open(space([request('r1', 'Personal client')]));
+    const compact = mode === 'viewer';
+    vi.stubGlobal('matchMedia', (media: string) => ({
+      matches: compact && media === '(max-width: 719px)', addEventListener: vi.fn(), removeEventListener: vi.fn(),
+    }));
+    const workspace = viewerSpace(viewerA, [request('r1', 'Personal client')]);
+    const mock = mode === 'legacy' ? { ...workspace, viewerId: undefined } : workspace;
+    const { user, client } = open(mock, () => profile(viewerA));
     const writes: string[] = [];
     let release!: () => void;
     const held = new Promise<void>(resolve => { release = resolve; });
@@ -141,12 +180,17 @@ describe('Takt decision overview', () => {
     try {
       const deny = await screen.findByRole('button', { name: 'Deny' });
       await waitFor(() => expect(deny).toBeEnabled());
+      const nav = screen.getByRole('navigation', { name: compact ? 'Mobile navigation' : 'Main' });
+      expect(within(nav).getByTitle('1 pending access requests')).toBeVisible();
+      expect(screen.getByRole('button', { name: /Pending requests.*1/ })).toBeVisible();
       await user.click(deny);
       await waitFor(() => expect(writes).toEqual(['deny']));
       server.use(http.get('/api/auth/me', () => new HttpResponse(null, { status: 503 }), { once: true }));
       await act(() => client.refetchQueries({ queryKey: queryKeys.auth.me() }));
-      const retry = await screen.findByRole('button', { name: 'Retry' });
+      await screen.findByText('Could not check your account for service requests.');
+      const retry = screen.getByRole('button', { name: 'Retry' });
       expect(screen.queryByRole('link', { name: 'Personal client' })).toBeNull();
+      expectHiddenWorkspace(1);
       await user.click(retry);
       expect(await screen.findByRole('button', { name: 'Approve' })).toBeDisabled();
       expect(screen.getByRole('button', { name: 'Deny' })).toBeDisabled();
@@ -154,6 +198,7 @@ describe('Takt decision overview', () => {
       expect(writes).toEqual(['deny']);
     } finally {
       release();
+      vi.unstubAllGlobals();
     }
     expect(await screen.findByRole('heading', { name: 'Request denied' })).toBeVisible();
   });
@@ -429,7 +474,7 @@ describe('Takt decision overview', () => {
     expect(screen.getByRole('link', { name: /Active permissions/ })).toHaveAttribute('href', '/app/grants');
     expect(screen.getByRole('link', { name: /Open sessions/ })).toHaveAttribute('href', '/app/sessions');
     expect(screen.getByRole('link', { name: /Runtimes online/ })).toHaveAttribute('href', '/app/nodes');
-    expect(screen.getByRole('button', { name: /Pending requests/ })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: /Pending requests/ })).toBeInTheDocument();
   });
 });
 
@@ -440,11 +485,795 @@ describe('personal request decisions across views', () => {
     return { pending, release };
   }
 
+  function restoreTab(event: 'pageshow' | 'visibilitychange' = 'pageshow') {
+    if (event === 'pageshow') {
+      act(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+      return;
+    }
+    const visibility = vi.spyOn(document, 'visibilityState', 'get');
+    try {
+      visibility.mockReturnValue('hidden');
+      act(() => document.dispatchEvent(new Event('visibilitychange')));
+      visibility.mockReturnValue('visible');
+      act(() => document.dispatchEvent(new Event('visibilitychange')));
+    } finally {
+      visibility.mockRestore();
+    }
+  }
+
+  it('removes an already displayed personal receipt when another viewer opens the workspace', async () => {
+    setLanguage('en');
+    const a = viewerSpace(viewerA, [request('r1', 'First owner client')]);
+    const b = viewerSpace(viewerB, [request('r1', 'Second owner client')]);
+    const heldProfile = holdResponse();
+    const { user, client } = open(a, () => profile(viewerA));
+    server.use(http.post('/api/access-requests/r1/approve', () => HttpResponse.json({ id: 'g', status: 'Active' })));
+    const receipt = /access approved · First owner client → Synthetic notes · /;
+    try {
+      const approve = await screen.findByRole('button', { name: 'Approve' });
+      await waitFor(() => expect(approve).toBeEnabled());
+      await user.click(approve);
+      expect(await screen.findByText(receipt)).toBeVisible();
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      server.use(
+        http.get('/api/space', () => HttpResponse.json(b)),
+        http.get('/api/auth/me', async () => {
+          await heldProfile.pending;
+          return profile(viewerB);
+        }),
+      );
+      await act(() => client.refetchQueries({ queryKey: queryKeys.space.all }));
+      await waitFor(() => expectHiddenWorkspace(1));
+      expect(screen.queryByText(receipt)).toBeNull();
+
+      await act(async () => heldProfile.release());
+      expect(await screen.findByRole('link', { name: 'Second owner client' })).toBeVisible();
+      // A newly mounted toaster must not bring the previous account's receipt back.
+      expect(screen.queryByText(receipt)).toBeNull();
+      expect(button('Approve')).toBeEnabled();
+    } finally {
+      heldProfile.release();
+    }
+  });
+
+  it.each(['manual', 'automatic'])('re-reads a cold legacy workspace on %s profile retry', async mode => {
+    setLanguage('en');
+    const a = { ...viewerSpace(viewerA, [request('r1', 'First owner client'), request('r2', 'First owner other client')]), viewerId: undefined };
+    const b = { ...viewerSpace(viewerB, [request('r1', 'Second owner client')]), viewerId: undefined };
+    const heldSpace = holdResponse();
+    let profileReads = 0;
+    let replacementRead = false;
+    const { user, client } = open(async () => {
+      if (profileReads === 0) return HttpResponse.json(a);
+      replacementRead = true;
+      await heldSpace.pending;
+      return HttpResponse.json(b);
+    }, () => ++profileReads === 1 ? new HttpResponse(null, { status: 503 }) : profile(viewerB), mode === 'automatic');
+    try {
+      if (mode === 'manual') {
+        const retry = await screen.findByRole('button', { name: 'Retry' });
+        expectHiddenWorkspace(2);
+        await user.click(retry);
+      }
+      await waitFor(() => expect(replacementRead).toBe(true));
+      expect(profileReads).toBe(2);
+      expectHiddenWorkspace(2);
+      await act(async () => heldSpace.release());
+      // A new Space remounts the shell. Inspect the settled link, not a node
+      // captured just before that remount.
+      await waitFor(() => {
+        expect(client.isFetching()).toBe(0);
+        expect(screen.getByRole('link', { name: 'Second owner client' })).toBeVisible();
+      });
+      expect(client.getQueryData<MeDto>(queryKeys.auth.me())?.userId).toBe(viewerB);
+      expect(screen.queryByRole('link', { name: 'First owner client' })).toBeNull();
+      expect(screen.getByTitle('Second workspace')).toBeVisible();
+      expect(button('Approve')).toBeEnabled();
+    } finally {
+      heldSpace.release();
+    }
+  });
+
+  it.each(['viewer', 'legacy'])('reconciles a cold profile when the workspace changes during its first read (%s)', async mode => {
+    setLanguage('en');
+    const a = viewerSpace(viewerA, [request('r1', 'First owner client')]);
+    const b = viewerSpace(viewerB, [request('r2', 'Second owner client')]);
+    const workspaceA = mode === 'legacy' ? { ...a, viewerId: undefined } : a;
+    const workspaceB = mode === 'legacy' ? { ...b, viewerId: undefined } : b;
+    const first = holdResponse();
+    const second = holdResponse();
+    let profileReads = 0;
+    const { client } = open(workspaceA, async () => {
+      if (++profileReads === 1) {
+        await first.pending;
+        return profile(viewerA);
+      }
+      await second.pending;
+      return profile(viewerB);
+    });
+    try {
+      await waitFor(() => expect(profileReads).toBe(1));
+      expect(client.getQueryData(queryKeys.auth.me())).toBeUndefined();
+      server.use(http.get('/api/space', () => HttpResponse.json(workspaceB)));
+      await act(() => client.refetchQueries({ queryKey: queryKeys.space.all }));
+      expect(client.getQueryData<SpaceDto>(queryKeys.space.all)?.id).toEqual(workspaceB.id);
+      expect(screen.queryByRole('link', { name: 'Second owner client' })).toBeNull();
+      await act(async () => first.release());
+      await waitFor(() => expect(profileReads).toBe(2));
+      expectHiddenWorkspace(1);
+      await act(async () => second.release());
+      expect(await screen.findByRole('link', { name: 'Second owner client' })).toBeVisible();
+      expect(client.getQueryData<MeDto>(queryKeys.auth.me())?.userId).toBe(viewerB);
+      expect(screen.getByTitle('Second workspace')).toBeVisible();
+      expect(screen.queryByRole('link', { name: 'First owner client' })).toBeNull();
+      expect(button('Approve')).toBeEnabled();
+    } finally {
+      first.release();
+      second.release();
+    }
+  });
+
+  it.each(['overview', 'detail'])('disables both actions during a same-viewer profile refresh in %s', async view => {
+    setLanguage('en');
+    const workspace = viewerSpace(viewerA, [request('r1', 'First owner client')]);
+    const heldProfile = holdResponse();
+    const { user, client } = open(workspace, () => profile(viewerA));
+    const writes: string[] = [];
+    let profileRead = false;
+    try {
+      await waitFor(() => expect(button('Approve')).toBeEnabled());
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      server.use(
+        http.get('/api/auth/me', async () => {
+          profileRead = true;
+          await heldProfile.pending;
+          return profile(viewerA);
+        }),
+        http.get('/api/access-requests/r1', () => HttpResponse.json({
+          id: 'r1', agentClientId: 'client', agentNodeName: 'First owner client', mcpServerId: 'notes',
+          mcpServerName: 'Synthetic notes', publisherNodeId: null, publisherNodeName: null,
+          consumerId: 'client', status: 'Pending', requestedAt: now,
+        })),
+        http.post('/api/access-requests/r1/:action', ({ params }) => {
+          writes.push(String(params.action));
+          return HttpResponse.json({ id: 'g', status: 'Active' });
+        }),
+      );
+      if (view === 'detail') {
+        // Mark the profile stale without fetching until a new detail consumer mounts.
+        await act(() => client.invalidateQueries({ queryKey: queryKeys.auth.me(), refetchType: 'none' }));
+        await user.click(screen.getByRole('link', { name: 'Open request details' }));
+      } else {
+        await act(async () => { void client.refetchQueries({ queryKey: queryKeys.auth.me() }); });
+      }
+      const allow = await screen.findByRole('button', { name: view === 'detail' ? 'Allow access' : 'Approve' });
+      await waitFor(() => expect(profileRead).toBe(true));
+      expect(client.getQueryState(queryKeys.auth.me())?.fetchStatus).toBe('fetching');
+      expect(client.getQueryData<MeDto>(queryKeys.auth.me())?.userId).toBe(viewerA);
+      await waitFor(() => expect(allow).toBeDisabled());
+      expect(button('Deny')).toBeDisabled();
+      await user.click(allow);
+      await user.click(button('Deny'));
+      expect(writes).toEqual([]);
+      expect(client.getMutationCache().getAll()).toHaveLength(0);
+
+      await act(async () => heldProfile.release());
+      await waitFor(() => expect(allow).toBeEnabled());
+      expect(button('Deny')).toBeEnabled();
+      await user.click(allow);
+      await waitFor(() => expect(writes).toEqual(['approve']));
+      await waitFor(() => expect(client.isMutating()).toBe(0));
+      expect(writes).toEqual(['approve']);
+    } finally {
+      heldProfile.release();
+    }
+  });
+
+  it('rechecks the viewer on a click before the new workspace has rendered', async () => {
+    setLanguage('en');
+    const writes: string[] = [];
+    server.use(http.post('/api/access-requests/:id/:action', ({ params }) => {
+      writes.push(String(params.action));
+      return HttpResponse.json({});
+    }));
+    const workspace = viewerSpace(viewerA, [request('r1', 'First owner client')]);
+    const { client } = open(workspace, () => profile(viewerA));
+    const approve = await screen.findByRole('button', { name: 'Approve' });
+    await waitFor(() => expect(approve).toBeEnabled());
+    // Even with the same Space and request IDs the viewer must still match.
+    await act(async () => {
+      client.setQueryData(queryKeys.space.all, { ...workspace, viewerId: viewerB });
+      approve.click();
+    });
+    await waitFor(() => expectHiddenWorkspace(1));
+    expect(client.getMutationCache().getAll()).toHaveLength(0);
+    expect(writes).toEqual([]);
+  });
+
+  it('keeps the shell closed if the replacement workspace fails and supports keyboard retry', async () => {
+    setLanguage('en');
+    const a = viewerSpace(viewerA, [request('r1', 'First owner client')]);
+    const b = viewerSpace(viewerB, [request('r1', 'Second owner client')]);
+    const { client, user } = open(a, () => profile(viewerA));
+    expect(await screen.findByRole('link', { name: 'First owner client' })).toBeVisible();
+    let attempts = 0;
+    server.use(
+      http.get('/api/auth/me', () => profile(viewerB)),
+      http.get('/api/space', () => ++attempts < 3
+        ? new HttpResponse(null, { status: 403 }) : HttpResponse.json(b)),
+    );
+    await act(() => client.refetchQueries({ queryKey: queryKeys.auth.me() }));
+    await screen.findByRole('heading', { name: 'Could not load space', level: 1 });
+    const retry = screen.getByRole('button', { name: 'Retry' });
+    expectHiddenWorkspace(1);
+    await user.click(retry);
+    await waitFor(() => expect(attempts).toBe(2));
+    await waitFor(() => expect(retry).toHaveAttribute('aria-busy', 'false'));
+    expectHiddenWorkspace(1);
+    expect(retry).toHaveFocus();
+    await user.keyboard('{Enter}');
+    expect(await screen.findByRole('link', { name: 'Second owner client' })).toBeVisible();
+    expect(attempts).toBe(3);
+  });
+
+  it('hides the old workspace through a manual account Retry and unlocks a fresh request of the same ID', async () => {
+    setLanguage('en');
+    const workspaceA = viewerSpace(viewerA, [request('r1', 'First owner client'), request('r2', 'First owner other client')]);
+    const workspaceB = viewerSpace(viewerB, [request('r1', 'Second owner client')]);
+    const heldSpace = holdResponse();
+    const { writes, release } = heldPost();
+    const { user, client } = open(workspaceA, () => profile(viewerA));
+    let replacementRead = false;
+    try {
+      const first = await screen.findByRole('link', { name: 'First owner client' });
+      const row = within(first.closest('article')!);
+      await waitFor(() => expect(row.getByRole('button', { name: 'Deny' })).toBeEnabled());
+      expect(screen.getByTitle('First workspace')).toBeVisible();
+      expect(screen.getByTitle('2 pending access requests')).toBeVisible();
+      await user.click(row.getByRole('button', { name: 'Deny' }));
+      await waitFor(() => expect(writes).toEqual(['deny']));
+      expect(row.getByRole('button', { name: 'Approve' })).toBeDisabled();
+
+      server.use(http.get('/api/auth/me', () => new HttpResponse(null, { status: 503 }), { once: true }));
+      await act(() => client.refetchQueries({ queryKey: queryKeys.auth.me() }));
+      await screen.findByText('Could not check your account for service requests.');
+      const retry = screen.getByRole('button', { name: 'Retry' });
+      expect(screen.queryByRole('link', { name: 'First owner client' })).toBeNull();
+
+      server.use(
+        http.get('/api/auth/me', () => profile(viewerB)),
+        http.get('/api/space', async () => {
+          replacementRead = true;
+          await heldSpace.pending;
+          return HttpResponse.json(workspaceB);
+        }),
+      );
+      await user.click(retry);
+      await waitFor(() => expect(client.getQueryData<MeDto>(queryKeys.auth.me())?.userId).toBe(viewerB));
+      await waitFor(() => expectHiddenWorkspace(2));
+      expect(writes).toEqual(['deny']);
+      // The ordinary Retry must recover without waiting for the periodic space poll.
+      await waitFor(() => expect(replacementRead).toBe(true));
+      expectHiddenWorkspace(2);
+
+      await act(async () => heldSpace.release());
+      expect(await screen.findByRole('link', { name: 'Second owner client' })).toBeVisible();
+      expect(screen.getByTitle('Second workspace')).toBeVisible();
+      expect(screen.queryByRole('link', { name: 'First owner client' })).toBeNull();
+      expect(button('Approve')).toBeEnabled();
+      await user.click(button('Approve'));
+      expect(await screen.findByRole('heading', { name: 'Access granted' })).toBeVisible();
+      await act(async () => release());
+      await waitFor(() => expect(client.isMutating()).toBe(0));
+      expect(writes).toEqual(['deny', 'approve']);
+      expect(screen.getByRole('heading', { name: 'Access granted' })).toBeVisible();
+      expect(screen.queryByRole('alert')).toBeNull();
+    } finally {
+      heldSpace.release();
+      release();
+      await waitFor(() => expect(client.isMutating()).toBe(0));
+    }
+  });
+
+  it.each(['viewer', 'legacy'])('waits for a fresh workspace when profile changes first (%s)', async mode => {
+    setLanguage('en');
+    const a = viewerSpace(viewerA, [request('r1', 'First owner client'), request('r2', 'First owner other client')]);
+    const b = viewerSpace(viewerB, [request('r1', 'Second owner client')]);
+    // Older servers omit viewerId. Their previous data still cannot be reused
+    // once a different account has been observed.
+    const workspaceA = mode === 'legacy' ? { ...a, viewerId: undefined } : a;
+    const workspaceB = mode === 'legacy' ? { ...b, viewerId: undefined } : b;
+    const heldSpace = holdResponse();
+    const { client } = open(workspaceA, () => profile(viewerA));
+    let replacementRead = false;
+    try {
+      expect(await screen.findByRole('link', { name: 'First owner client' })).toBeVisible();
+      expect(screen.getByTitle('2 pending access requests')).toBeVisible();
+      expect(screen.getByRole('button', { name: /Pending requests.*2/ })).toBeVisible();
+      server.use(
+        http.get('/api/auth/me', () => profile(viewerB)),
+        http.get('/api/space', async () => {
+          replacementRead = true;
+          await heldSpace.pending;
+          return HttpResponse.json(workspaceB);
+        }),
+      );
+      await act(() => client.refetchQueries({ queryKey: queryKeys.auth.me() }));
+      await waitFor(() => expectHiddenWorkspace(2));
+      await waitFor(() => expect(replacementRead).toBe(true));
+      expectHiddenWorkspace(2);
+      await act(async () => heldSpace.release());
+      expect(await screen.findByRole('link', { name: 'Second owner client' })).toBeVisible();
+      expect(screen.getByTitle('Second workspace')).toBeVisible();
+      expect(button('Approve')).toBeEnabled();
+      expect(screen.queryByRole('link', { name: 'First owner client' })).toBeNull();
+      expect(screen.getByTitle('1 pending access requests')).toBeVisible();
+    } finally {
+      heldSpace.release();
+    }
+  });
+
+  it('does not accept an earlier workspace response that finishes after the new profile is known', async () => {
+    setLanguage('en');
+    const workspaceA = viewerSpace(viewerA, [request('r1', 'First owner client'), request('r2', 'First owner other client')]);
+    const workspaceB = viewerSpace(viewerB, [request('r1', 'Second owner client')]);
+    const heldOldSpace = holdResponse();
+    const heldNewSpace = holdResponse();
+    const { client } = open(workspaceA, () => profile(viewerA));
+    let oldRead = false;
+    let newRead = false;
+    try {
+      expect(await screen.findByRole('link', { name: 'First owner client' })).toBeVisible();
+      server.use(http.get('/api/space', async () => {
+        newRead = true;
+        await heldNewSpace.pending;
+        return HttpResponse.json(workspaceB);
+      }));
+      server.use(http.get('/api/space', async () => {
+        oldRead = true;
+        await heldOldSpace.pending;
+        return HttpResponse.json(workspaceA);
+      }, { once: true }));
+      let previousRead!: Promise<void>;
+      await act(async () => {
+        previousRead = client.refetchQueries({ queryKey: queryKeys.space.all });
+      });
+      await waitFor(() => expect(oldRead).toBe(true));
+
+      server.use(http.get('/api/auth/me', () => profile(viewerB)));
+      await act(() => client.refetchQueries({ queryKey: queryKeys.auth.me() }));
+      await waitFor(() => expectHiddenWorkspace(2));
+      await act(async () => heldOldSpace.release());
+      await waitFor(() => expect(newRead).toBe(true));
+      expectHiddenWorkspace(2);
+      await act(async () => { heldNewSpace.release(); await previousRead; });
+      expect(await screen.findByRole('link', { name: 'Second owner client' })).toBeVisible();
+      expect(screen.getByTitle('Second workspace')).toBeVisible();
+      expect(button('Approve')).toBeEnabled();
+      expect(screen.queryByRole('link', { name: 'First owner client' })).toBeNull();
+    } finally {
+      heldOldSpace.release();
+      heldNewSpace.release();
+    }
+  });
+
+  it.each(['viewer', 'legacy'])('waits for a matching profile when the new workspace arrives first (%s)', async mode => {
+    setLanguage('en');
+    const a = viewerSpace(viewerA, [request('r1', 'First owner client'), request('r2', 'First owner other client')]);
+    const b = viewerSpace(viewerB, [request('r1', 'Second owner client')]);
+    const workspaceA = mode === 'legacy' ? { ...a, viewerId: undefined } : a;
+    const workspaceB = mode === 'legacy' ? { ...b, viewerId: undefined } : b;
+    const heldProfile = holdResponse();
+    const { client } = open(workspaceA, () => profile(viewerA));
+    let profileRead = false;
+    try {
+      expect(await screen.findByRole('link', { name: 'First owner client' })).toBeVisible();
+      expect(screen.getByTitle('2 pending access requests')).toBeVisible();
+      server.use(
+        http.get('/api/space', () => HttpResponse.json(workspaceB)),
+        http.get('/api/auth/me', async () => {
+          profileRead = true;
+          await heldProfile.pending;
+          return profile(viewerB);
+        }),
+      );
+      await act(() => client.refetchQueries({ queryKey: queryKeys.space.all }));
+      expect(client.getQueryData<SpaceDto>(queryKeys.space.all)?.id).toEqual(workspaceB.id);
+      expect(client.getQueryData<MeDto>(queryKeys.auth.me())?.userId).not.toBe(viewerB);
+      await waitFor(() => expect(profileRead).toBe(true));
+      await waitFor(() => expectHiddenWorkspace(2));
+      expect(screen.queryByTitle('1 pending access requests')).toBeNull();
+      expect(screen.queryByRole('button', { name: /Pending requests.*1/ })).toBeNull();
+      await act(async () => heldProfile.release());
+      expect(await screen.findByRole('link', { name: 'Second owner client' })).toBeVisible();
+      expect(screen.getByTitle('Second workspace')).toBeVisible();
+      expect(button('Approve')).toBeEnabled();
+      expect(screen.queryByRole('link', { name: 'First owner client' })).toBeNull();
+    } finally {
+      heldProfile.release();
+    }
+  });
+
+  it.each([
+    ['visibilitychange', 'legacy', false],
+    ['pageshow', 'viewer', false],
+    ['pageshow', 'legacy', true],
+    ['visibilitychange', 'viewer', true],
+  ] as const)('restarts a pending Space read on %s (%s, retry=%s)', async (event, mode, retry) => {
+    setLanguage('en');
+    const a = viewerSpace(viewerA, [request('r1', 'First owner client')]);
+    const b = viewerSpace(viewerB, [request('r2', 'Second owner client')]);
+    const format = (data: SpaceDto) => mode === 'legacy' ? { ...data, viewerId: undefined } : data;
+    const before = holdResponse();
+    const after = holdResponse();
+    const initialRead = retry ? 2 : 1;
+    let reads = 0;
+    const { user, client } = open(async () => {
+      const attempt = ++reads;
+      if (attempt < initialRead) return new HttpResponse(null, { status: 403 });
+      if (attempt === initialRead) {
+        await before.pending;
+        return HttpResponse.json(format(a));
+      }
+      await after.pending;
+      return HttpResponse.json(format(b));
+    }, () => profile(viewerB));
+    try {
+      const retryButton = retry ? await screen.findByRole('button', { name: 'Retry' }) : null;
+      if (retryButton) await user.click(retryButton);
+      await waitFor(() => expect(reads).toBe(initialRead));
+      expect(client.getQueryData(queryKeys.space.all)).toBeUndefined();
+      restoreTab(event);
+
+      await act(async () => before.release());
+      await waitFor(() => expect(reads).toBe(initialRead + 1));
+      expect(client.getQueryData(queryKeys.space.all)).toBeUndefined();
+      expectHiddenWorkspace(1);
+      if (retryButton) expect(retryButton).toHaveFocus();
+      await act(async () => after.release());
+      expect(await screen.findByRole('link', { name: 'Second owner client' })).toBeVisible();
+      expect(client.getQueryData<MeDto>(queryKeys.auth.me())?.userId).toBe(viewerB);
+      expect(screen.queryByRole('link', { name: 'First owner client' })).toBeNull();
+      expect(button('Approve')).toBeEnabled();
+    } finally {
+      before.release();
+      after.release();
+    }
+  });
+
+  it.each(['visibilitychange', 'pageshow'])('rechecks both reads on return to the overview (%s)', async event => {
+    setLanguage('en');
+    const a = viewerSpace(viewerA, [request('r1', 'First owner client'), request('r2', 'First owner other client')]);
+    const b = viewerSpace(viewerB, [request('r1', 'Second owner client')]);
+    const heldProfile = holdResponse();
+    const heldSpace = holdResponse();
+    const visibility = vi.spyOn(document, 'visibilityState', 'get');
+    const { user, client } = open(a, () => profile(viewerA));
+    const writes: string[] = [];
+    let profileRead = false;
+    let spaceRead = false;
+    try {
+      const first = await screen.findByRole('link', { name: 'First owner client' });
+      const firstRow = within(first.closest('article')!);
+      const staleApprove = firstRow.getByRole('button', { name: 'Approve' });
+      await waitFor(() => expect(staleApprove).toBeEnabled());
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      server.use(
+        http.get('/api/auth/me', async () => {
+          profileRead = true;
+          await heldProfile.pending;
+          return profile(viewerB);
+        }),
+        http.get('/api/space', async () => {
+          spaceRead = true;
+          await heldSpace.pending;
+          return HttpResponse.json(b);
+        }),
+        http.post('/api/access-requests/r1/:action', ({ params }) => {
+          writes.push(String(params.action));
+          return HttpResponse.json({});
+        }),
+      );
+      if (event === 'visibilitychange') {
+        visibility.mockReturnValue('hidden');
+        act(() => document.dispatchEvent(new Event('visibilitychange')));
+        visibility.mockReturnValue('visible');
+        act(() => {
+          document.dispatchEvent(new Event('visibilitychange'));
+          staleApprove.click();
+        });
+      } else {
+        act(() => {
+          window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+          staleApprove.click();
+        });
+      }
+      await waitFor(() => expect(profileRead && spaceRead).toBe(true));
+      expectHiddenWorkspace(2);
+      expect(client.getMutationCache().getAll()).toHaveLength(0);
+      expect(writes).toEqual([]);
+      // Exercise both possible response orders after the browser returns.
+      if (event === 'visibilitychange') {
+        await act(async () => heldProfile.release());
+        await waitFor(() => expect(client.getQueryData<MeDto>(queryKeys.auth.me())?.userId).toBe(viewerB));
+        expectHiddenWorkspace(2);
+        await act(async () => heldSpace.release());
+      } else {
+        await act(async () => heldSpace.release());
+        await waitFor(() => expect(client.getQueryData<SpaceDto>(queryKeys.space.all)?.id).toEqual(b.id));
+        expectHiddenWorkspace(2);
+        expect(screen.queryByTitle('1 pending access requests')).toBeNull();
+        await act(async () => heldProfile.release());
+      }
+      expect(await screen.findByRole('link', { name: 'Second owner client' })).toBeVisible();
+      expect(screen.queryByRole('link', { name: 'First owner client' })).toBeNull();
+      expect(button('Deny')).toBeEnabled();
+      await user.click(button('Deny'));
+      await waitFor(() => expect(writes).toEqual(['deny']));
+      expect(await screen.findByRole('heading', { name: 'Request denied' })).toBeVisible();
+    } finally {
+      visibility.mockRestore();
+      heldProfile.release();
+      heldSpace.release();
+      await waitFor(() => expect(client.isMutating()).toBe(0));
+    }
+  });
+
+  it.each(['pageshow', 'visibilitychange'] as const)('rechecks a fresh workspace when returning from Activity to Overview (%s)', async event => {
+    setLanguage('en');
+    const a = viewerSpace(viewerA, [request('r1', 'First owner client'), request('r2', 'First owner other client')]);
+    const b = viewerSpace(viewerB, [request('r1', 'Second owner client')]);
+    const heldProfile = holdResponse();
+    const heldSpace = holdResponse();
+    const { user, client, router } = open(a, () => profile(viewerA));
+    let profileRead = false;
+    let spaceRead = false;
+    try {
+      await waitFor(() => expect(screen.getByTitle('2 pending access requests')).toBeVisible());
+      await user.click(screen.getByRole('link', { name: 'Activity' }));
+      await waitFor(() => expect(screen.queryByRole('article')).toBeNull());
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      expect(screen.getByTitle('2 pending access requests')).toBeVisible();
+      expect(client.getQueryCache().find({ queryKey: queryKeys.auth.me() })?.isStale()).toBe(false);
+      server.use(
+        http.get('/api/auth/me', async () => { profileRead = true; await heldProfile.pending; return profile(viewerB); }),
+        http.get('/api/space', async () => { spaceRead = true; await heldSpace.pending; return HttpResponse.json(b); }),
+      );
+      restoreTab(event);
+      await waitFor(() => expect(screen.queryByTitle('2 pending access requests')).toBeNull());
+      await waitFor(() => expect(profileRead && spaceRead).toBe(true));
+      // Browser Back remains available even while the shell is checking the account.
+      act(() => router.history.back());
+      await waitFor(() => expect(router.history.location.pathname).toBe('/app/'));
+      expectHiddenWorkspace(2);
+      await act(async () => heldSpace.release());
+      await waitFor(() => expect(client.getQueryData<SpaceDto>(queryKeys.space.all)?.id).toEqual(b.id));
+      expectHiddenWorkspace(2);
+      expect(screen.queryByTitle('1 pending access requests')).toBeNull();
+      await act(async () => heldProfile.release());
+      expect(await screen.findByRole('link', { name: 'Second owner client' })).toBeVisible();
+      expect(screen.queryByRole('link', { name: 'First owner client' })).toBeNull();
+      expect(screen.queryByRole('link', { name: 'First owner other client' })).toBeNull();
+      expect(screen.getByTitle('1 pending access requests')).toBeVisible();
+      expect(screen.queryByTitle('2 pending access requests')).toBeNull();
+      expect(button('Approve')).toBeEnabled();
+    } finally {
+      heldProfile.release();
+      heldSpace.release();
+    }
+  });
+
+  it.each(['profile failure', 'restored tab', 'reconnect', 'legacy reconnect', 'paused poll'])('hides personal request summaries on Servers during %s', async mode => {
+    setLanguage('en');
+    const format = (data: SpaceDto) => mode === 'legacy reconnect' ? { ...data, viewerId: undefined } : data;
+    const a = format(viewerSpace(viewerA, [request('r1', 'First owner client')]));
+    const b = format(viewerSpace(viewerB, [request('r2', 'Second owner client')]));
+    const heldProfile = holdResponse();
+    const heldSpace = holdResponse();
+    const { user, client } = open(a, () => profile(viewerA));
+    const expectNoRequest = () => {
+      expect(screen.queryByText('Access request from First owner client')).toBeNull();
+      expect(screen.queryByText('Access request from Second owner client')).toBeNull();
+      expect(screen.queryByRole('link', { name: 'Review request' })).toBeNull();
+      expect(screen.queryByTitle('1 pending access requests')).toBeNull();
+    };
+    try {
+      await waitFor(() => expect(button('Approve')).toBeEnabled());
+      await user.click(within(screen.getByRole('navigation')).getByRole('link', { name: 'Servers' }));
+      expect(await screen.findByText('Access request from First owner client')).toBeVisible();
+      expect(screen.getByRole('link', { name: 'Review request' })).toHaveAttribute('href', '/app/approve/r1');
+      expect(screen.getByTitle('1 pending access requests')).toBeVisible();
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      if (mode === 'profile failure') {
+        server.use(http.get('/api/auth/me', () => new HttpResponse(null, { status: 403 }), { once: true }));
+        await act(() => client.refetchQueries({ queryKey: queryKeys.auth.me() }));
+        await waitFor(expectNoRequest);
+      }
+      server.use(
+        http.get('/api/auth/me', async () => { await heldProfile.pending; return profile(viewerB); }),
+        http.get('/api/space', async () => { await heldSpace.pending; return HttpResponse.json(b); }),
+      );
+      if (mode === 'profile failure') {
+        await act(async () => { void client.refetchQueries({ queryKey: queryKeys.auth.me() }); });
+      } else if (mode === 'restored tab') {
+        restoreTab();
+      } else {
+        act(() => onlineManager.setOnline(false));
+        if (mode === 'paused poll') {
+          await act(() => client.refetchQueries({ queryKey: queryKeys.space.all }));
+          expect(client.getQueryState(queryKeys.space.all)?.fetchStatus).toBe('paused');
+        } else {
+          restoreTab('visibilitychange');
+          await waitFor(() => expect(client.getQueryState(queryKeys.auth.me())?.fetchStatus).toBe('paused'));
+        }
+        await waitFor(expectNoRequest);
+        act(() => onlineManager.setOnline(true));
+        // The server list has returned, but neither fresh response has arrived.
+        await waitFor(() => expect(client.getQueryState(queryKeys.auth.me())?.fetchStatus).toBe('fetching'));
+        await screen.findByRole('table');
+        expectNoRequest();
+      }
+      await waitFor(expectNoRequest);
+      await act(async () => heldProfile.release());
+      await waitFor(() => expect(client.getQueryData<MeDto>(queryKeys.auth.me())?.userId).toBe(viewerB));
+      expectNoRequest();
+      await act(async () => heldSpace.release());
+      expect(await screen.findByText('Access request from Second owner client')).toBeVisible();
+      expect(screen.queryByText('Access request from First owner client')).toBeNull();
+      expect(screen.getByRole('link', { name: 'Review request' })).toHaveAttribute('href', '/app/approve/r2');
+      expect(screen.getByTitle('1 pending access requests')).toBeVisible();
+    } finally {
+      heldProfile.release();
+      heldSpace.release();
+      act(() => onlineManager.setOnline(true));
+    }
+  });
+
+  it.each(['403', 'offline'])('hides pending badges while the workspace is unavailable (%s)', async mode => {
+    setLanguage('en');
+    const a = viewerSpace(viewerA, [request('r1', 'First owner client')]);
+    const { client } = open(a, () => profile(viewerA));
+    try {
+      await waitFor(() => expect(button('Approve')).toBeEnabled());
+      expect(screen.getByTitle('1 pending access requests')).toBeVisible();
+      if (mode === '403') server.use(http.get('/api/space', () => new HttpResponse(null, { status: 403 }), { once: true }));
+      else act(() => onlineManager.setOnline(false));
+      await act(() => client.refetchQueries({ queryKey: queryKeys.space.all }));
+      await waitFor(() => expect(screen.queryByRole('article')).toBeNull());
+      expect(screen.queryByTitle('1 pending access requests')).toBeNull();
+      expect(screen.queryByRole('button', { name: /Pending requests.*1/ })).toBeNull();
+      if (mode === '403') await act(() => client.refetchQueries({ queryKey: queryKeys.space.all }));
+      else act(() => onlineManager.setOnline(true));
+      expect(await screen.findByRole('link', { name: 'First owner client' })).toBeVisible();
+      expect(screen.getByTitle('1 pending access requests')).toBeVisible();
+    } finally {
+      act(() => onlineManager.setOnline(true));
+    }
+  });
+
+  it.each(['initial', 'cached', 'legacy cached', 'offline', 'legacy initial offline'])('preserves keyboard Retry through a restored %s profile failure', async mode => {
+    setLanguage('en');
+    const workspace = viewerSpace(viewerA, [request('r1', 'First owner client')]);
+    const a = mode.includes('legacy') ? { ...workspace, viewerId: undefined } : workspace;
+    const firstFailure = mode.includes('initial') ? 1 : 2;
+    const offline = mode.includes('offline');
+    const held = holdResponse();
+    let profileReads = 0;
+    const { user, client } = open(a, async () => {
+      if (++profileReads < firstFailure) return profile(viewerA);
+      if (profileReads > firstFailure) await held.pending;
+      return new HttpResponse(null, { status: 403 });
+    });
+    try {
+      if (firstFailure > 1) {
+        await waitFor(() => expect(button('Approve')).toBeEnabled());
+        await act(() => client.refetchQueries({ queryKey: queryKeys.auth.me() }));
+      }
+      const retry = await screen.findByRole('button', { name: 'Retry' });
+      if (mode === 'initial') await user.tab();
+      else act(() => retry.focus());
+      expect(retry).toHaveFocus();
+      await user.keyboard('{Enter}');
+      await waitFor(() => expect(profileReads).toBe(firstFailure + 1));
+      await waitFor(() => expect(retry).toHaveAttribute('aria-busy', 'true'));
+      if (offline) act(() => onlineManager.setOnline(false));
+      restoreTab();
+      if (offline) {
+        await waitFor(() => expect(retry).toHaveAttribute('aria-busy', 'false'));
+        expect(retry).toHaveAttribute('aria-disabled', 'true');
+        expect(retry).toHaveFocus();
+        expectHiddenWorkspace(1);
+        expect(screen.queryByRole('link', { name: /Runtimes online/ })).toBeNull();
+        act(() => onlineManager.setOnline(true));
+      }
+      await waitFor(() => expect(profileReads).toBeGreaterThan(firstFailure + 1));
+      await waitFor(() => expect(client.getQueryData<SpaceDto>(queryKeys.space.all)?.id).toEqual(a.id));
+      expect(screen.getByRole('button', { name: 'Retry' })).toBe(retry);
+      expect(retry).toHaveFocus();
+      expect(retry).toHaveAttribute('aria-busy', 'true');
+      await act(async () => held.release());
+      await waitFor(() => expect(retry).toHaveAttribute('aria-busy', 'false'));
+      expect(screen.getByRole('button', { name: 'Retry' })).toBe(retry);
+      expect(retry).toHaveFocus();
+      server.use(http.get('/api/auth/me', () => profile(viewerA)));
+      await user.keyboard('{Enter}');
+      await waitFor(() => expect(button('Approve')).toBeEnabled());
+    } finally {
+      act(() => onlineManager.setOnline(true));
+      held.release();
+    }
+  });
+
+  it.each([
+    ['overview', 'viewer', 'pageshow'],
+    ['detail', 'viewer', 'visibilitychange'],
+    ['overview', 'legacy', 'visibilitychange'],
+    ['detail', 'legacy', 'pageshow'],
+  ] as const)('retains keyboard retry after a cached Space error on %s (%s, %s)', async (view, mode, event) => {
+    setLanguage('en');
+    const workspace = viewerSpace(viewerA, [request('r1', 'First owner client')]);
+    const a = mode === 'legacy' ? { ...workspace, viewerId: undefined } : workspace;
+    const { user, client } = open(a, () => profile(viewerA));
+    await screen.findByRole('link', { name: 'First owner client' });
+    if (view === 'detail') {
+      server.use(http.get('/api/access-requests/r1', () => HttpResponse.json({
+        id: 'r1', agentClientId: 'client', agentNodeName: 'First owner client', mcpServerId: 'notes',
+        mcpServerName: 'Synthetic notes', publisherNodeId: null, publisherNodeName: null,
+        consumerId: 'client', status: 'Pending', requestedAt: now,
+      })));
+      await user.click(screen.getByRole('link', { name: 'Open request details' }));
+      await screen.findByRole('button', { name: 'Allow access' });
+    }
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    const held = holdResponse();
+    let reads = 0;
+    try {
+      server.use(http.get('/api/space', async () => {
+        if (++reads > 1) await held.pending;
+        return new HttpResponse(null, { status: 403 });
+      }));
+      await act(() => client.refetchQueries({ queryKey: queryKeys.space.all }));
+      const retry = await screen.findByRole('button', { name: 'Retry' });
+      act(() => retry.focus());
+      await user.keyboard('{Enter}');
+      await waitFor(() => expect(reads).toBe(2));
+      restoreTab(event);
+      await waitFor(() => expect(reads).toBeGreaterThan(2));
+      await act(async () => held.release());
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      expect(retry).toHaveFocus();
+      server.use(http.get('/api/space', () => HttpResponse.json(a)));
+      await user.keyboard('{Enter}');
+      await waitFor(() => expect(button(view === 'detail' ? 'Allow access' : 'Approve')).toBeEnabled());
+    } finally {
+      held.release();
+    }
+  });
+
+  it.each(['profile', 'space'])('removes a visible receipt when the %s refresh fails', async failure => {
+    setLanguage('en');
+    const a = viewerSpace(viewerA, [request('r1', 'First owner client')]);
+    const { user, client } = open(a, () => profile(viewerA));
+    server.use(http.post('/api/access-requests/r1/approve', () => HttpResponse.json({ id: 'g', status: 'Active' })));
+    const receipt = /access approved · First owner client → Synthetic notes · /;
+    await user.click(await screen.findByRole('button', { name: 'Approve' }));
+    expect(await screen.findByText(receipt)).toBeVisible();
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    const isProfile = failure === 'profile';
+    server.use(http.get(isProfile ? '/api/auth/me' : '/api/space', () => new HttpResponse(null, { status: 403 })));
+    await act(() => client.refetchQueries({ queryKey: isProfile ? queryKeys.auth.me() : queryKeys.space.all }));
+    await waitFor(() => expect(screen.queryByRole('article')).toBeNull());
+    expect(screen.queryByText(receipt)).toBeNull();
+  });
+
   it.each(['account', 'space'])('ignores a late request detail read after changing %s', async change => {
     setLanguage('en');
     const held = holdResponse();
-    const workspace = space([request('r1', 'Original')]);
+    const heldSpace = holdResponse();
+    const workspace = viewerSpace(viewerA, [request('r1', 'Original')]);
+    const replacement = viewerSpace(change === 'account' ? viewerB : viewerA, [request('r1', 'Second owner client')], 'replacement-space');
     let reads = 0;
+    let replacementRead = false;
     const details = (status: string, owner = 'Original') => HttpResponse.json({
       id: 'r1', agentClientId: 'client', agentNodeName: owner, mcpServerId: 'notes',
       mcpServerName: 'Synthetic notes', publisherNodeId: null, publisherNodeName: null,
@@ -462,7 +1291,7 @@ describe('personal request decisions across views', () => {
       }),
       http.post('/api/access-requests/r1/approve', () => HttpResponse.json({ id: 'g', status: 'Active' })),
     );
-    const { user, client } = open(workspace);
+    const { user, client } = open(workspace, () => profile(viewerA));
     try {
       await user.click(await screen.findByRole('link', { name: 'Open request details' }));
       const allow = await screen.findByRole('button', { name: 'Allow access' });
@@ -470,16 +1299,28 @@ describe('personal request decisions across views', () => {
       await user.click(allow);
       await waitFor(() => expect(reads).toBe(2));
       if (change === 'account') {
-        server.use(http.get('/api/auth/me', () => HttpResponse.json({
-          userId: 'second', displayName: 'Second owner', primaryEmail: 'second@example.test', providers: [],
-          pendingEmailChange: null,
-        })));
+        server.use(
+          http.get('/api/auth/me', () => profile(viewerB)),
+          http.get('/api/space', async () => {
+            replacementRead = true;
+            await heldSpace.pending;
+            return HttpResponse.json(replacement);
+          }),
+        );
         await act(() => client.refetchQueries({ queryKey: queryKeys.auth.me() }));
-        expect(client.getQueryData<MeDto>(queryKeys.auth.me())?.userId).toBe('second');
+        expect(client.getQueryData<MeDto>(queryKeys.auth.me())?.userId).toBe(viewerB);
+        await waitFor(() => expect(screen.queryByRole('heading', { name: /Original/i })).toBeNull());
+        // A detail request cannot establish ownership independently of /api/space.
+        expect(screen.queryByRole('button', { name: 'Allow access' })).toBeNull();
+        expect(screen.queryByRole('heading', { name: /Second owner/i })).toBeNull();
+        expect(reads).toBe(2);
+        await waitFor(() => expect(replacementRead).toBe(true));
+        expect(reads).toBe(2);
+        await act(async () => heldSpace.release());
       } else {
-        server.use(http.get('/api/space', () => HttpResponse.json({ ...workspace, id: { value: 'second-space' } })));
+        server.use(http.get('/api/space', () => HttpResponse.json(replacement)));
         await act(() => client.refetchQueries({ queryKey: queryKeys.space.all }));
-        expect(client.getQueryData<SpaceDto>(queryKeys.space.all)?.id.value).toBe('second-space');
+        expect(client.getQueryData<SpaceDto>(queryKeys.space.all)?.id.value).toBe('replacement-space');
       }
       // The next viewer can load the same request ID before the previous reply arrives.
       expect(await screen.findByRole('heading', { name: /Second owner/i })).toBeVisible();
@@ -487,8 +1328,13 @@ describe('personal request decisions across views', () => {
       await waitFor(() => expect(client.isFetching()).toBe(0));
       expect(screen.queryByRole('heading', { name: /Request was approved/i })).toBeNull();
       expect(await screen.findByRole('heading', { name: /Second owner/i })).toBeVisible();
+      await user.click(overview());
+      expect(await screen.findByRole('link', { name: 'Second owner client' })).toBeVisible();
+      expect(screen.queryByRole('link', { name: 'Original' })).toBeNull();
+      expect(button('Approve')).toBeEnabled();
     } finally {
       held.release();
+      heldSpace.release();
     }
   });
 
@@ -497,8 +1343,6 @@ describe('personal request decisions across views', () => {
     const held = holdResponse();
     let submitted = false;
     const { user, client } = open(space([request('r1', 'Original owner')]));
-    const { Toaster } = await import('@/components/ui/sonner');
-    render(<Toaster theme="light" position="bottom-right" />);
     const receipt = vi.spyOn(toast, 'success');
     server.use(http.post('/api/access-requests/r1/approve', async () => {
       submitted = true;
@@ -629,22 +1473,23 @@ describe('personal request decisions across views', () => {
   it.each(['account', 'space'])('isolates the same request ID after switching %s while the first decision is pending', async change => {
     setLanguage('en');
     const { writes, release } = heldPost();
-    const workspace = space([request('r1', 'Synthetic client')]);
-    const { user, client } = open(workspace);
+    const workspace = viewerSpace(viewerA, [request('r1', 'First owner client')]);
+    const replacement = viewerSpace(change === 'account' ? viewerB : viewerA, [request('r1', 'Second owner client')], 'replacement-space');
+    const { user, client } = open(workspace, () => profile(viewerA));
     const errorToast = vi.spyOn(toast, 'error');
     try {
       await waitFor(() => expect(button('Deny')).toBeEnabled());
       await user.click(button('Deny'));
       await waitFor(() => expect(writes).toEqual(['deny']));
+      server.use(http.get('/api/space', () => HttpResponse.json(replacement)));
       if (change === 'account') {
-        server.use(http.get('/api/auth/me', () => HttpResponse.json({
-          userId: 'second-owner', displayName: 'Second owner', email: 'other@example.test', providers: [],
-        })));
+        server.use(http.get('/api/auth/me', () => profile(viewerB)));
         await act(() => client.refetchQueries({ queryKey: queryKeys.auth.me() }));
       } else {
-        server.use(http.get('/api/space', () => HttpResponse.json({ ...workspace, id: { value: 'second-space' } })));
         await act(() => client.refetchQueries({ queryKey: queryKeys.space.all }));
       }
+      expect(await screen.findByRole('link', { name: 'Second owner client' })).toBeVisible();
+      expect(screen.queryByRole('link', { name: 'First owner client' })).toBeNull();
       await waitFor(() => expect(button('Approve')).toBeEnabled());
       await user.click(button('Approve'));
       expect(await screen.findByRole('heading', { name: 'Access granted' })).toBeVisible();

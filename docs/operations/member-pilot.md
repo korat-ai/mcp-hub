@@ -9,13 +9,45 @@ owner, reviewer and employee, and one pre-registered public test app. Follow the
 [reviewed listing exercise](reviewed-services.md#trial-with-three-separate-accounts)
 to obtain a current publication for that employee.
 
+## Before the first start
+
+**Check the database before starting this build, even with the pilot off.**
+A standalone server using PostgreSQL [applies pending migrations during
+startup](../../apps/Korat.Cloud/Program.cs). A clustered installation uses one
+designated migration job. Wait for that job to succeed before starting any
+web writers. Enabling the pilot on an up-to-date database adds no further
+migration.
+
+If the last applied migration is
+[`AddMemberHttpExecutions`](../../src/Korat.Persistence/Migrations/20261215175826_AddMemberHttpExecutions.cs)
+(51), this upgrade adds six migrations. Check their identifiers in order in
+`__EFMigrationsHistory` against the [migration sources](../../src/Korat.Persistence/Migrations).
+Check the earlier history too. A row count alone cannot identify the schema.
+
+| Migration | Records preserved across an application rollback |
+| --- | --- |
+| `20261215231604_AddMemberResponseWrites` | Responses approved for delivery |
+| `20261216001154_AddMemberReceiverStops` | Stops recorded by the receiver |
+| `20261216011859_AddMemberConsumerRegistrations` | Consumer registrations |
+| `20261216083716_AddMemberTransferAttempts` | Transfer attempts and their coverage |
+| `20261216092700_AddMemberOpeningCoverage` | Coverage of connection openings |
+| `20261216115400_AddMemberRemovalHistory` | Observations used in the owner's removal history |
+
+Plan a return build that understands the same schema through
+`AddMemberRemovalHistory` (57). On a disposable installation, write a new
+decision and a withdrawal, switch back to that build, then upgrade again.
+Check both records after each switch. Restoring a snapshot from before the
+upgrade would lose the new decisions. Keep the history when rolling back
+the application and [verify access separately](#stop-or-roll-back).
+
 ## Prepare and enable
 
-1. Back up the database and drain web writers. Apply the existing migrations
-   through the build's latest migration in one migration job. Follow the
+1. Drain web writers, back up the database and retain the installation's
+   signing and Data Protection keys separately. Apply the migrations through
+   the build's latest migration in one job. Follow the
    [reviewed service upgrade notes](reviewed-services.md#upgrade-before-testing-this-build)
    and [HTTP worker history checks](reviewed-services.md#http-worker-stop-records).
-   The pilot adds no migration. Upgrade all web writers and receiving peers
+   Upgrade all web writers and receiving peers
    before starting the pilot. Use a host environment other than `Development`
    or `Testing`.
 2. Use persistent PostgreSQL via `ConnectionStrings:Korat` and a verified work

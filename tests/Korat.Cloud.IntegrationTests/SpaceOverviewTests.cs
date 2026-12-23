@@ -26,21 +26,33 @@ public sealed class SpaceOverviewTests(KoratIntegrationFixture fixture) : IClass
     {
         var (mine, myServerName) = await SeedSpaceWithServerAsync("mine");
         var (theirs, theirServerName) = await SeedSpaceWithServerAsync("theirs");
+        Assert.NotEqual(mine.UserId, theirs.UserId);
 
-        using var client = await fixture.CreateAuthenticatedClientAsync(mine.UserId);
-        var body = await client.GetFromJsonAsync<JsonElement>("/api/space");
+        foreach (var (owner, other, ownServerName, otherServerName) in new[]
+        {
+            (mine, theirs, myServerName, theirServerName),
+            (theirs, mine, theirServerName, myServerName)
+        })
+        {
+            using var client = await fixture.CreateAuthenticatedClientAsync(owner.UserId);
+            var me = await client.GetFromJsonAsync<JsonElement>("/api/auth/me");
+            var body = await client.GetFromJsonAsync<JsonElement>("/api/space");
 
-        Assert.Equal(mine.SpaceId, body.GetProperty("id").GetProperty("value").GetString());
+            var accountId = me.GetProperty("userId").GetString();
+            Assert.Equal(owner.UserId.ToString(), accountId);
+            Assert.Equal(accountId, body.GetProperty("viewerId").GetString());
+            Assert.Equal(owner.SpaceId, body.GetProperty("id").GetProperty("value").GetString());
 
-        var serverNames = body.GetProperty("mcpServers").EnumerateArray()
-            .Select(s => s.GetProperty("displayName").GetString())
-            .ToList();
-        Assert.Contains(myServerName, serverNames);
-        Assert.DoesNotContain(theirServerName, serverNames);
+            var serverNames = body.GetProperty("mcpServers").EnumerateArray()
+                .Select(s => s.GetProperty("displayName").GetString())
+                .ToList();
+            Assert.Contains(ownServerName, serverNames);
+            Assert.DoesNotContain(otherServerName, serverNames);
 
-        // Belt and braces: the other owner's Space id must not appear anywhere in the payload.
-        // A leak through some field other than mcpServers would otherwise pass the check above.
-        Assert.DoesNotContain(theirs.SpaceId, body.GetRawText(), StringComparison.Ordinal);
+            // The other owner's Space and user ids must not appear anywhere in the payload.
+            Assert.DoesNotContain(other.SpaceId, body.GetRawText(), StringComparison.Ordinal);
+            Assert.DoesNotContain(other.UserId.ToString(), body.GetRawText(), StringComparison.Ordinal);
+        }
     }
 
     [Fact]

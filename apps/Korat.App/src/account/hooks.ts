@@ -16,6 +16,8 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
 import { api } from '@/lib/api';
 import { queryKeys } from '@/lib/queryKeys';
+import { resetViewerLists } from '@/lib/queries/space';
+import type { MeDto, SpaceDto } from '@/types/api';
 import { immediateWrite, WriteOfflineError } from '@/lib/immediateWrite';
 import { getLocale } from '@/i18n';
 import { shell } from '@/i18n/shell';
@@ -26,10 +28,32 @@ import { toastReceipt } from '@/lib/toast';
 // useMe — GET /api/auth/me
 // ---------------------------------------------------------------------------
 
-export function useMe() {
+export function useMe(enabled = true) {
   return useQuery({
     queryKey: queryKeys.auth.me(),
-    queryFn: () => api.auth.me(),
+    enabled,
+    queryFn: async ({ client, signal }) => {
+      const me = await api.auth.me();
+      const previous = client.getQueryState<MeDto>(queryKeys.auth.me());
+      const space = client.getQueryData<SpaceDto>(queryKeys.space.all);
+      // Automatic retries run before the first error is published to the UI.
+      const retrying = previous?.errorUpdateCount || previous?.fetchFailureCount;
+      if (!signal.aborted && !previous?.data && retrying && space && space.viewerId === undefined) {
+        // On a legacy server the first profile can fail before we know who
+        // owned the cached Space. Recheck it before revealing any requests.
+        await client.refetchQueries({ queryKey: queryKeys.space.all, exact: true }, { throwOnError: true });
+      }
+      if (!signal.aborted && previous?.data && previous.data.userId !== me.userId) {
+        // Drop unscoped results before publishing the new profile. Reset also
+        // cancels earlier reads, including a poll on a server without viewerId.
+        // Keep per-account decisions alive while their requests are in flight.
+        if (space && space.viewerId !== me.userId) {
+          void client.resetQueries({ queryKey: queryKeys.space.all, exact: true });
+        }
+        resetViewerLists(client);
+      }
+      return me;
+    },
   });
 }
 
