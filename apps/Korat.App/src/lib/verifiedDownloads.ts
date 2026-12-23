@@ -75,7 +75,7 @@ function readCatalogMetadata(manifest: Uint8Array<ArrayBuffer>) {
 
 // The Hub supplies signed bytes on fixed routes. Reject redirects before making any request
 // to a different location, and limit buffering before consuming an arbitrary response body.
-export async function fetchDownloadBytes(path: string, limit: number, signal: AbortSignal) {
+export async function fetchDownload(path: string, limit: number, signal: AbortSignal) {
   signal.throwIfAborted();
   const response = await fetch(path, {
     mode: 'same-origin',
@@ -96,7 +96,7 @@ export async function fetchDownloadBytes(path: string, limit: number, signal: Ab
     for (;;) {
       const chunk = await reader.read();
       signal.throwIfAborted();
-      if (chunk.done) return bytes.subarray(0, size);
+      if (chunk.done) return { bytes: bytes.subarray(0, size), headers: response.headers };
       if (chunk.value.length > limit - size) {
         await reader.cancel();
         throw new Error('Download exceeded its declared size');
@@ -107,6 +107,10 @@ export async function fetchDownloadBytes(path: string, limit: number, signal: Ab
   } finally {
     reader.releaseLock();
   }
+}
+
+export async function fetchDownloadBytes(path: string, limit: number, signal: AbortSignal) {
+  return (await fetchDownload(path, limit, signal)).bytes;
 }
 
 export async function fetchCliCatalog(signal: AbortSignal): Promise<CliCatalog> {
@@ -136,8 +140,8 @@ export async function fetchCliArchive(artifact: CliArtifact, signal: AbortSignal
   return bytes;
 }
 
-export function saveDownload(bytes: Uint8Array<ArrayBuffer>, fileName: string) {
-  const url = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
+export function saveDownload(bytes: Uint8Array<ArrayBuffer> | Blob, fileName: string) {
+  const url = URL.createObjectURL(bytes instanceof Blob ? bytes : new Blob([bytes], { type: 'application/octet-stream' }));
   const link = document.createElement('a');
   link.href = url;
   link.download = fileName;

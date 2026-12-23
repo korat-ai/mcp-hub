@@ -1,9 +1,11 @@
 """Exercise the .NET publisher package from an isolated, offline consumer."""
 
+import argparse
 import json
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import xml.etree.ElementTree as ET
 
@@ -35,7 +37,7 @@ def test(work):
         raise RuntimeError(f"Unexpected test results or missing publisher checks: {sorted(required - passed)}")
 
 
-def consume(work, feed):
+def copy_dependencies(feed):
     # Copy only the dependencies resolved for the library. Never let a cached
     # copy of the publisher package satisfy the consumer's package reference.
     assets = json.loads((library / "obj/project.assets.json").read_text())
@@ -47,6 +49,9 @@ def consume(work, feed):
         source = next(Path(d) / archive for d in assets["packageFolders"] if (Path(d) / archive).is_file())
         shutil.copyfile(source, feed / archive.name)
 
+
+def consume(work, feed):
+    copy_dependencies(feed)
     for source in (root / "global.json", sdk.parent / "conformance/runbooks-v1.json",
                    tests / "InMemoryMcp.cs", sdk / "Runbooks.Example/RunbooksPublisher.cs", here / "Program.cs"):
         shutil.copyfile(source, work / source.name)
@@ -58,6 +63,9 @@ def consume(work, feed):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--previous", type=Path, help="Also exercise an upgrade and rollback from this 0.1.0 package")
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="publisher-dotnet-") as temp:
         work = Path(temp)
         test(work)
@@ -67,3 +75,11 @@ if __name__ == "__main__":
         consumer = work / "consumer"
         consumer.mkdir()
         consume(consumer, feed)
+        if args.previous:
+            mirror = work / "mirror"
+            mirror.mkdir()
+            copy_dependencies(mirror)
+            subprocess.run([sys.executable, "-IB", str(here / "offline/check.py"),
+                            "--previous", str(args.previous.resolve()),
+                            "--current", str(feed / "Korat.Publisher.0.2.0.nupkg"),
+                            "--mirror", str(mirror)], cwd=root, check=True)
