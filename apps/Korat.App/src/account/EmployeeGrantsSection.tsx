@@ -36,16 +36,17 @@ function keepFocusVisible(event: FocusEvent<HTMLElement>) {
 
 type ReviewProps = {
   me: ReturnType<typeof useMe>;
-  onRefreshRequests: (accountId: string) => void;
+  onRefreshRequests: (accountId: string) => boolean;
+  decisionAccountId?: string;
 };
 
-export function EmployeeGrantsSection({ me, onRefreshRequests }: ReviewProps) {
+export function EmployeeGrantsSection({ me, onRefreshRequests, decisionAccountId }: ReviewProps) {
   const accountId = typeof me.data?.userId === 'string' ? normalizeAccountId(me.data.userId) : undefined;
   if (!accountId || me.data?.employeeGrantReviewEnabled !== true) return null;
-  return <ReviewForAccount key={accountId} accountId={accountId} me={me} onRefreshRequests={onRefreshRequests} />;
+  return <ReviewForAccount key={accountId} accountId={accountId} me={me} onRefreshRequests={onRefreshRequests} decisionAccountId={decisionAccountId} />;
 }
 
-function ReviewForAccount({ accountId, me, onRefreshRequests }: ReviewProps & { accountId: string }) {
+function ReviewForAccount({ accountId, me, onRefreshRequests, decisionAccountId }: ReviewProps & { accountId: string }) {
   const t = useMessages(employeeGrantMessages);
   const headingId = useId();
   const heading = useRef<HTMLHeadingElement>(null);
@@ -117,9 +118,8 @@ function ReviewForAccount({ accountId, me, onRefreshRequests }: ReviewProps & { 
           <h3 id={headingId} ref={heading} tabIndex={-1} className={`text-lg font-semibold tracking-tight ${mobileFocusMargin}`}>{t.title}</h3>
           <p className="text-sm text-muted-foreground">{t.description}</p>
         </div>
-        <Button type="button" variant="outline" className={buttonClass} disabled={offline || accountChecking} onClick={() => {
-          onRefreshRequests(accountId);
-          refresh();
+        <Button type="button" variant="outline" className={buttonClass} disabled={offline || accountChecking || decisionAccountId === accountId} onClick={() => {
+          if (onRefreshRequests(accountId)) refresh();
         }}>
           <RefreshCw aria-hidden="true" /> {t.refresh}
         </Button>

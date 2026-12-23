@@ -83,9 +83,13 @@ The card clears on expiry, failed verification or changed account. Returning
 to the foreground revalidates it. There is no polling or push guarantee.
 
 When the owner explicitly refreshes permissions, the browser also checks
-the received requests for that same account. It hides stale request hints
-while checking and waits for any pending decision to finish. Each section
-handles its own errors. The inbox never decides whether a grant is current.
+the received requests for that same account. It hides stale hints during
+the check. Manual permission refresh is unavailable while a decision is
+being verified or saved. If returning to the tab starts an account check
+before the decision is sent, wait for that check and verify the account,
+request version and expiry again. Never retry the decision automatically.
+An uncertain decision keeps its warning until the owner checks the request
+inbox directly. The inbox never decides whether a grant is current.
 
 ## Remaining work
 

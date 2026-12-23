@@ -40,6 +40,7 @@ type ServiceRequestsProps = {
   onRequestsRefreshed?: () => void;
   onReviewStart?: () => void;
   ownerRefresh?: OwnerInboxRefresh;
+  onDecisionStart?: (accountId: string) => () => void;
 };
 
 export function ServiceRequestsSection(props: ServiceRequestsProps) {
@@ -64,7 +65,7 @@ export function ServiceRequestsSection(props: ServiceRequestsProps) {
 }
 
 function RequestsForAccount({
-  accountId, direction, me, children, onContinue, continuing, onRequestsRefreshed, onReviewStart, ownerRefresh,
+  accountId, direction, me, children, onContinue, continuing, onRequestsRefreshed, onReviewStart, ownerRefresh, onDecisionStart,
 }: ServiceRequestsProps & {
   accountId: string;
   me: ReturnType<typeof useMe>;
@@ -135,6 +136,7 @@ function RequestsForAccount({
     if (!isOnline() || running.current) return;
     if (target && (!ready || !verifiedAccount() || !stillReviewable(rows, direction, target, Date.now()))) return;
     running.current = true;
+    const releaseDecision = target && onDecisionStart?.(accountId);
     setBusy(target ? 'write' : 'refresh');
     setConfirmation(undefined);
     setFeedback(undefined);
@@ -155,6 +157,16 @@ function RequestsForAccount({
       if (!target) {
         if (verifiedAccount()) onRequestsRefreshed?.();
         return;
+      }
+      // A focus or visibility change can start another account check while
+      // the request is being re-read. Join that check, then require the same
+      // settled account and the exact, still-current request before posting.
+      while (queryClient.getQueryState(queryKeys.auth.me())?.fetchStatus === 'fetching') {
+        const checked = await me.refetch({ cancelRefetch: false, throwOnError: true });
+        if (!current()) return;
+        if (typeof checked.data?.userId !== 'string' || normalizeAccountId(checked.data.userId) !== accountId) {
+          throw new ApiError(401, 'Account changed');
+        }
       }
       if (!verifiedAccount()) throw new ApiError(401, 'Account changed');
       const cached = queryClient.getQueryState<ServiceRequestsDto>(serviceRequestsKey(accountId));
@@ -185,6 +197,7 @@ function RequestsForAccount({
     } finally {
       running.current = false;
       setBusy(undefined);
+      releaseDecision?.();
     }
   }
 
@@ -205,7 +218,10 @@ function RequestsForAccount({
     function finish(success: boolean) {
       if (!current) return;
       setHandledOwnerRefresh(pendingOwnerRefresh);
-      if (success) setFeedback(previous => previous?.kind === 'blocked' ? undefined : previous);
+      // A new observation can retire old success/change receipts, but it
+      // cannot establish the outcome of an unsuccessful decision POST.
+      setFeedback(previous => previous?.message === 'writeFailed' || (!success && previous?.kind === 'blocked')
+        ? previous : undefined);
     }
     void refreshCurrentRequests().then(finish, () => finish(false));
     return () => { current = false; };
@@ -248,8 +264,8 @@ function RequestsForAccount({
       {!problem && (busy || refreshing) && (
         <p role="status" className="text-sm text-muted-foreground">{t[busy === 'write' ? 'saving' : 'checking']}</p>
       )}
-      {!offline && !busy && feedback?.kind === 'notice' && <p role="alert" className="text-sm">{t[feedback.message]}</p>}
-      {!offline && !busy && feedback?.kind === 'success' && <p role="status" className="text-sm">{t[feedback.message]}</p>}
+      {!offline && !busy && !pendingOwnerRefresh && feedback?.kind === 'notice' && <p role="alert" className="text-sm">{t[feedback.message]}</p>}
+      {!offline && !busy && !pendingOwnerRefresh && feedback?.kind === 'success' && <p role="status" className="text-sm">{t[feedback.message]}</p>}
       {showSignIn && (
         <Button asChild variant="outline" className="min-h-10 h-auto whitespace-normal">
           <a href={`/signin/korat?returnUrl=${returnUrl}`}>{t.signIn}</a>
