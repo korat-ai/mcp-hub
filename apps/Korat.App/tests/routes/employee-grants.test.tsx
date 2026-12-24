@@ -1052,8 +1052,11 @@ describe('employee grant review on /grants', () => {
     await fixture.user.type(view.getByRole('textbox', { name: t.actionSearchLabel }), 'matching');
     vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
     try {
-      fireEvent.click(view.getByRole('button', { name: t.actionSearch }));
-      await vi.waitFor(() => expect(view.getByText('Matched 21 of 31 · Showing 1–20')).toBeVisible());
+      await act(async () => {
+        fireEvent.click(view.getByRole('button', { name: t.actionSearch }));
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(view.getByText('Matched 21 of 31 · Showing 1–20')).toBeVisible();
       expect(view.getByText('matching-0')).toBeVisible();
       expect(view.getByRole('button', { name: t.next })).toBeVisible();
       expect(view.getByRole('button', { name: t.actionGoToResults })).toBeVisible();
@@ -1297,8 +1300,11 @@ describe('employee grant review on /grants', () => {
     const openActions = await view.findByRole('button', { name: t.viewActions });
     vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
     try {
-      fireEvent.click(openActions);
-      await vi.waitFor(() => expect(view.getByText('changed-action')).toBeVisible());
+      await act(async () => {
+        fireEvent.click(openActions);
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(view.getByText('changed-action')).toBeVisible();
       const row = within(view.getByText('changed-action').closest('li')!);
       fireEvent.click(row.getByText(t.actionMetadata));
       expect(row.getByText('Previous title')).toBeVisible();

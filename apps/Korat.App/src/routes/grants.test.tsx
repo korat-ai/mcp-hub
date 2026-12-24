@@ -21,7 +21,7 @@
  * Network is mocked at the api module boundary.
  */
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
-import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { act, cleanup, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { setLanguage } from '@/i18n';
 import { queryKeys } from '@/lib/queryKeys';
@@ -186,6 +186,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  cleanup();
   setLanguage('auto');
 });
 
@@ -676,7 +677,8 @@ describe('GrantsPage — employee action list evidence', () => {
   }
 
   async function openCard() {
-    fireEvent.click(await screen.findByRole('button', { name: /View permission: Employee App/ }));
+    const button = await screen.findByRole('button', { name: /View permission: Employee App/ });
+    await act(async () => { fireEvent.click(button); });
   }
 
   async function openWith(detail: EmployeeGrantDetails) {
