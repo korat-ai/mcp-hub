@@ -6,6 +6,7 @@ import { AgentConnectSteps } from '@/components/domain/AgentConnectSteps';
 import { normalizeAccountId } from '@/account/organizationSharing';
 import { SentRequestsContext } from '@/account/serviceRequests';
 import type { SentRequestState } from '@/account/serviceRequests';
+import { AccessReviewTime } from '@/components/domain/AccessReviewTime';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -13,7 +14,6 @@ import { formatMessage, useMessages } from '@/i18n';
 import { catalogMessages } from '@/i18n/catalog';
 import { serviceRequestMessages } from '@/i18n/serviceRequests';
 import { spaceMcpEndpoint } from '@/lib/spaceMcpEndpoint';
-import { formatTimestamp } from '@/lib/time';
 import { cn } from '@/lib/utils';
 import type { ServiceRequestDto, SharedServiceListing } from '@/types/api';
 import type { CatalogEntry, GuideAction } from './catalog';
@@ -188,7 +188,7 @@ export function CatalogSharedInspector({ mobileOpen, headingRef, onBack, data, r
               <dt className="min-w-0 text-muted-foreground wrap-anywhere">{t.space}</dt>
               <dd className="min-w-0 font-medium wrap-anywhere">{data.spaceName}</dd>
               <dt className="min-w-0 text-muted-foreground wrap-anywhere">{t.listingApprovedAt}</dt>
-              <dd className="min-w-0 font-medium wrap-anywhere"><time dateTime={data.approvedAt}>{formatTimestamp(data.approvedAt)}</time></dd>
+              <dd className="min-w-0 font-medium wrap-anywhere"><AccessReviewTime value={data.approvedAt} /></dd>
               {reference && <>
                 <dt className="min-w-0 text-muted-foreground wrap-anywhere">{requests.publication}</dt>
                 <dd className="min-w-0 text-xs wrap-anywhere"><code>{reference}</code></dd>

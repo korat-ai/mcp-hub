@@ -5,12 +5,14 @@ import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ThemeProvider } from '@/components/layout/ThemeProvider';
-import { setLanguage } from '@/i18n';
+import { setLanguage, type Locale } from '@/i18n';
+import { serviceRequestMessages } from '@/i18n/serviceRequests';
 import { serviceRequestsKey, withdrawalReceiptsKey } from '@/account/serviceRequests';
 import { queryKeys } from '@/lib/queryKeys';
 import { api } from '@/lib/api';
 import { routeTree } from '@/routeTree.gen';
 import type { ServiceRequestDto, ServiceRequestsDto } from '@/types/api';
+import { expectAccessReviewTime } from '../expectAccessReviewTime';
 import { server } from '../setup';
 
 const employee = '11000000-1111-4111-a111-111111111111';
@@ -112,6 +114,14 @@ async function openDialog(fixture: ReturnType<typeof renderRequests>, id: string
   await fixture.user.click(disclosure);
   await fixture.user.click(within(disclosure.parentElement!).getByRole('button', { name: action }));
   return screen.findByRole('dialog');
+}
+
+function expectRequestTimes(view: ReturnType<typeof within>, row: ServiceRequestDto, locale: Locale) {
+  for (const key of ['approvedAt', 'submittedAt', 'expiresAt'] as const) {
+    const label = key === 'approvedAt' ? 'reviewedAt' : key;
+    const time = view.getByText(serviceRequestMessages[locale][label]).nextElementSibling?.querySelector('time');
+    expectAccessReviewTime(time, row[key], locale);
+  }
 }
 
 function deferred() {
@@ -362,7 +372,12 @@ describe('employee and owner service requests', () => {
     document.cookie = '__Host-XSRF-TOKEN=synthetic-csrf; path=/; Secure';
     const row = request({ status, offlineAccess: true, mode: 'localProfile' });
     const fixture = renderRequests('sent', [row]);
-    const dialog = within(await openDialog(fixture, row.id, sentHeading, 'Withdraw request'));
+    const disclosure = await summary(sentHeading, row.id);
+    await fixture.user.click(disclosure);
+    const card = within(disclosure.parentElement!);
+    expectRequestTimes(card, row, 'en');
+    await fixture.user.click(card.getByRole('button', { name: 'Withdraw request' }));
+    const dialog = within(await screen.findByRole('dialog'));
 
     expect(dialog.getByText(row.employeeName!)).toBeVisible();
     expect(dialog.getByText(row.ownerName!)).toBeVisible();
@@ -375,8 +390,7 @@ describe('employee and owner service requests', () => {
     expect(dialog.getByText('Local execution through the publisher')).toBeVisible();
     expect(dialog.getByText('korat:mcp')).toBeVisible();
     expect(dialog.getByText('offline_access')).toBeVisible();
-    expect(dialog.getByText(new Date(row.approvedAt).toLocaleString('en'))).toHaveAttribute('datetime', row.approvedAt);
-    expect(dialog.getByText(new Date(row.expiresAt).toLocaleString('en'))).toHaveAttribute('datetime', row.expiresAt);
+    expectRequestTimes(dialog, row, 'en');
     expect(fixture.calls).toEqual([]);
 
     await fixture.user.click(dialog.getByRole('button', { name: 'Withdraw request' }));
@@ -568,6 +582,7 @@ describe('employee and owner service requests', () => {
     expect(within(modal).getByText('Callback number').nextElementSibling).toHaveTextContent('2');
     expect(within(modal).queryByText(first.revision)).toBeNull();
     expect(within(modal).queryByText('offline_access')).toBeNull();
+    expectRequestTimes(within(modal), second, 'en');
     const confirm = within(modal).getByRole('button', { name: 'Approve' });
     act(() => confirm.focus());
 
@@ -577,6 +592,7 @@ describe('employee and owner service requests', () => {
     expect(within(modal).getByText('Идентификатор запроса').nextElementSibling).toHaveTextContent(second.id);
     expect(within(modal).getByRole('button', { name: 'Одобрить' })).toBe(confirm);
     expect(within(modal).getByText('Номер адреса возврата').nextElementSibling).toHaveTextContent('2');
+    expectRequestTimes(within(modal), second, 'ru');
     expect(confirm).toHaveFocus();
     act(() => setLanguage('es'));
     expect(screen.getByRole('dialog', { name: '¿Aprobar la solicitud para Runbooks?' })).toBe(modal);
@@ -584,6 +600,7 @@ describe('employee and owner service requests', () => {
     expect(within(modal).getByText('Referencia de la solicitud').nextElementSibling).toHaveTextContent(second.id);
     expect(within(modal).getByRole('button', { name: 'Aprobar' })).toHaveFocus();
     expect(within(modal).getByText('Número de URL de retorno').nextElementSibling).toHaveTextContent('2');
+    expectRequestTimes(within(modal), second, 'es');
     expect(within(modal).getByText(second.revision)).toBeVisible();
 
     fixture.decision.mockImplementationOnce(() => {
