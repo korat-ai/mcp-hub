@@ -81,8 +81,18 @@ use the catalog.
 The employee connection pilot is off by default and applies to one reviewed
 service and app on a separate installation. For a request in that pilot,
 both accounts see that the employee needs to return to the app after approval.
-As the employee, start a fresh connection from the same app, check the
-approved service under **Your active requests**, then choose **Connect**.
+
+1. In the catalog, open the approved service and select **View request**.
+   Find the full **Request reference** and **Deadline** in UTC in the
+   expanded details. The same publication can have several requests.
+2. Start a fresh connection from the same app. Under **Your active requests**,
+   match the full request reference and deadline. Check the permissions and
+   callback number, if shown. Choose **Connect** only if the details match.
+3. If confirmation is unavailable or the reference differs, stop. Ask your
+   administrator to check the app registration, exact callback address
+   including port and path, service address and permissions. Keep a working
+   connection intact. Do not forward the sign-in link.
+
 Both accounts can see that confirmation was recorded. A second request with
 different permissions cannot automatically replace an existing confirmation
 for the same app and service. In the app, check that the expected tool

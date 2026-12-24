@@ -29,6 +29,7 @@ const confirmationRecorded = 'Confirmation for this service was recorded.';
 const confirmedAppCheck = 'Check whether the service works in that app. If it does, you don’t need a new request.';
 const otherRequestConfirmed = 'Another request for this service is already confirmed in this app. It won’t be replaced automatically.';
 const confirmationUnavailable = 'This request can’t be confirmed in the app yet.';
+const employeeConfirmationUnavailable = `${confirmationUnavailable} Ask your administrator to check the app registration and exact return address.`;
 
 function request(overrides: Partial<ServiceRequestDto> = {}): ServiceRequestDto {
   const now = Date.now();
@@ -180,6 +181,52 @@ afterEach(() => {
 });
 
 describe('employee and owner service requests', () => {
+  it.each([
+    ['sent', sentHeading, false],
+    ['sent', sentHeading, true],
+    ['received', receivedHeading, false],
+    ['received', receivedHeading, true],
+  ] as const)('reveals the complete %s request reference in expanded facts (%s, same-name entries: %s)', async (role, heading, repeated) => {
+    const first = request({ callbackNumber: 1 });
+    const second = request({
+      id: '44000000-1111-4111-a111-111111111112',
+      publicationId: '66000000-1111-4111-a111-111111111112',
+      callbackNumber: 2,
+    });
+    const rows = repeated ? [second, first] : [first];
+    const fixture = renderRequests(role, rows);
+    const pane = await screen.findByRole('region', { name: heading });
+    expect(Array.from(pane.querySelectorAll('[data-request-id]'), element => element.getAttribute('data-request-id')))
+      .toEqual(rows.map(row => row.id));
+    for (const row of rows) {
+      const disclosure = await summary(heading, row.id);
+      const details = disclosure.parentElement!;
+      expect(details).not.toHaveAttribute('open');
+      if (repeated) expect(disclosure).toHaveTextContent(row.id);
+      else expect(disclosure).not.toHaveTextContent(row.id);
+      await fixture.user.click(disclosure);
+      expect(details).toHaveAttribute('open');
+      const facts = within(details.querySelector('dl')!);
+      for (const locale of ['en', 'ru', 'es'] as const) {
+        act(() => setLanguage(locale));
+        const labels = serviceRequestMessages[locale];
+        const reference = facts.getByText(labels.requestReference, { selector: 'dt' }).nextElementSibling;
+        expect(reference).toBeVisible();
+        expect(reference?.querySelector('code')?.textContent).toBe(row.id);
+        expect(reference?.querySelector('code')).toHaveClass('wrap-anywhere');
+        expect(facts.getByText(labels.publication, { selector: 'dt' }).nextElementSibling).toHaveTextContent(row.publicationId);
+        expect(facts.getByText(labels.callbackNumber, { selector: 'dt' }).nextElementSibling).toHaveTextContent(String(row.callbackNumber));
+        expect(facts.getByText(labels.client, { selector: 'dt' }).nextElementSibling).toHaveTextContent(row.clientId);
+        expectRequestTimes(facts, row, locale);
+      }
+      expect(screen.queryByRole('dialog')).toBeNull();
+      await fixture.user.click(disclosure);
+      expect(details).not.toHaveAttribute('open');
+      act(() => setLanguage('en'));
+    }
+    expect(fixture.calls).toEqual([]);
+  });
+
   it('scopes empty personal grants next to a confirmed employee request and links to sharing', async () => {
     const row = request({ status: 'approved', confirmation: 'confirmed' });
     const fixture = renderRequests('received', [row]);
@@ -744,7 +791,7 @@ describe('employee and owner service requests', () => {
   it.each([
     ['sent', sentHeading],
     ['received', receivedHeading],
-  ] as const)('explains why confirmation is unavailable and drops the explanation on expiry for %s requests', async (role, heading) => {
+  ] as const)('gives unavailable-confirmation guidance and drops it on expiry for %s requests', async (role, heading) => {
     const expiresAt = new Date(Date.now() + 3_600_000).toISOString();
     const confirmed = request({ status: 'approved', confirmation: 'confirmed', offlineAccess: true });
     const other = request({
@@ -762,7 +809,8 @@ describe('employee and owner service requests', () => {
 
     expect(within(confirmedSummary).getByText(confirmationRecorded)).toBeVisible();
     expect(within(otherSummary).getByText(otherRequestConfirmed)).toBeVisible();
-    expect(within(unavailableSummary).getByText(confirmationUnavailable)).toBeVisible();
+    const unavailableMessage = role === 'sent' ? employeeConfirmationUnavailable : confirmationUnavailable;
+    expect(within(unavailableSummary).getByText(unavailableMessage)).toBeVisible();
     for (const card of [otherSummary, unavailableSummary]) {
       expect(card).toHaveTextContent('Approved');
       expect(within(card).queryByText(confirmationRecorded)).not.toBeInTheDocument();
@@ -772,10 +820,14 @@ describe('employee and owner service requests', () => {
 
     act(() => setLanguage('ru'));
     expect(within(otherSummary).getByText('В этом приложении уже подтверждён другой запрос к тому же сервису. Автоматической замены не будет.')).toBeVisible();
-    expect(within(unavailableSummary).getByText('Этот запрос пока нельзя подтвердить в приложении.')).toBeVisible();
+    expect(within(unavailableSummary).getByText(role === 'sent'
+      ? 'Этот запрос пока нельзя подтвердить в приложении. Уточните у администратора регистрацию приложения и точный адрес возврата.'
+      : 'Этот запрос пока нельзя подтвердить в приложении.')).toBeVisible();
     act(() => setLanguage('es'));
     expect(within(otherSummary).getByText('En esta aplicación ya se confirmó otra solicitud para el mismo servicio. No se sustituirá automáticamente.')).toBeVisible();
-    expect(within(unavailableSummary).getByText('Esta solicitud aún no se puede confirmar en la aplicación.')).toBeVisible();
+    expect(within(unavailableSummary).getByText(role === 'sent'
+      ? 'Esta solicitud aún no se puede confirmar en la aplicación. Pide al administrador que compruebe el registro de la aplicación y la dirección de retorno exacta.'
+      : 'Esta solicitud aún no se puede confirmar en la aplicación.')).toBeVisible();
     act(() => setLanguage('en'));
 
     vi.spyOn(Date, 'now').mockReturnValue(Date.parse(expiresAt));
@@ -784,7 +836,7 @@ describe('employee and owner service requests', () => {
       expect(unavailableSummary).toHaveTextContent('Expired');
     }, { timeout: 2_000 });
     expect(within(otherSummary).queryByText(otherRequestConfirmed)).not.toBeInTheDocument();
-    expect(within(unavailableSummary).queryByText(confirmationUnavailable)).not.toBeInTheDocument();
+    expect(within(unavailableSummary).queryByText(unavailableMessage)).not.toBeInTheDocument();
     expect(within(confirmedSummary).getByText(confirmationRecorded)).toBeVisible();
     expect(fixture.calls).toEqual([]);
   });
@@ -802,6 +854,7 @@ describe('employee and owner service requests', () => {
     expect(card.getByRole('button', { name: 'Withdraw request' })).toBeVisible();
     expect(card.queryByText(/start the connection again|confirmation for this service|application cannot connect/i)).not.toBeInTheDocument();
     expect(card.queryByText(otherRequestConfirmed)).not.toBeInTheDocument();
+    expect(card.queryByText(employeeConfirmationUnavailable)).not.toBeInTheDocument();
     expect(card.queryByText(confirmationUnavailable)).not.toBeInTheDocument();
     expect(card.queryByRole('link')).not.toBeInTheDocument();
   });

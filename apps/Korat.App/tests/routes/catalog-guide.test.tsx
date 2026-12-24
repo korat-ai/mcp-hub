@@ -300,6 +300,66 @@ describe('Starting a request for a shared service', () => {
 
 
 describe('Returning to the registered app after approval', () => {
+  it.each([
+    ['en', 'Use ‘View request’ to compare the full request reference and deadline (UTC) with the app’s confirmation form before connecting. Check the permissions and, if shown, the callback number.'],
+    ['ru', 'Нажмите «К заявке», чтобы перед подключением сравнить полный идентификатор запроса и срок действия (UTC) с данными в форме подтверждения приложения. Сверьте разрешения и, если указан, номер адреса возврата.'],
+    ['es', 'En «Ver solicitud», compara la referencia completa de la solicitud y el plazo (UTC) con los del formulario de confirmación de la aplicación antes de conectar. Comprueba los permisos y, si aparece, el número de la URL de retorno.'],
+  ] as const)('makes the full reference and UTC deadline available through View request in %s', async (locale, review) => {
+    const approved = request('approved', { callbackNumber: 2, offlineAccess: true });
+    server.use(http.get(requestsPath, () => inbox([approved])));
+    const network = vi.fn();
+    server.events.on('request:start', ({ request }) => network(request.method));
+    const { user, history } = renderCatalog(true);
+    const hints = await selectListing(user);
+    await hints.findByRole('button', { name: t.resumeGuideTitle });
+    act(() => setLanguage(locale));
+    const messages = catalogMessages[locale];
+    const labels = serviceRequestMessages[locale];
+    const guide = hints.getByRole('button', { name: messages.resumeGuideTitle });
+    guide.focus();
+    await user.keyboard('{Enter}');
+    const row = within(guide.closest('li')!);
+    expect(row.getByText(review)).toBeVisible();
+    const view = row.getByRole('button', { name: messages.viewListingRequest });
+    view.focus();
+    await user.keyboard('{Enter}');
+    const expanded = document.querySelector<HTMLDetailsElement>(`details[data-request-id="${approved.id}"]`)!;
+    expect(expanded.open).toBe(true);
+    expect(expanded.querySelector('summary')).toHaveFocus();
+    expect(expanded.querySelector('summary')).not.toHaveTextContent(approved.id);
+    const facts = within(expanded.querySelector('dl')!);
+    const reference = facts.getByText(labels.requestReference, { selector: 'dt' }).nextElementSibling;
+    expect(reference).toBeVisible();
+    expect(reference?.querySelector('code')?.textContent).toBe(approved.id);
+    expect(facts.getByText(labels.publication).nextElementSibling).toHaveTextContent(approved.publicationId);
+    expect(facts.getByText(labels.callbackNumber).nextElementSibling).toHaveTextContent('2');
+    expect(facts.getByText(labels.scopes).nextElementSibling).toHaveTextContent('offline_access');
+    expectAccessReviewTime(facts.getByText(labels.expiresAt).nextElementSibling?.querySelector('time'), approved.expiresAt, locale);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(network.mock.calls.every(([method]) => method === 'GET')).toBe(true);
+    expect(history.location.href).toBe('/app/catalog');
+  });
+
+  it.each([
+    ['en', 'This request can’t be confirmed in the app yet. Ask your administrator to check the app registration and exact return address.'],
+    ['ru', 'Этот запрос пока нельзя подтвердить в приложении. Уточните у администратора регистрацию приложения и точный адрес возврата.'],
+    ['es', 'Esta solicitud aún no se puede confirmar en la aplicación. Pide al administrador que compruebe el registro de la aplicación y la dirección de retorno exacta.'],
+  ] as const)('offers an administrator check when app confirmation is unavailable in %s', async (locale, guidance) => {
+    const approved = request('approved', { confirmation: 'unavailable' });
+    server.use(http.get(requestsPath, () => inbox([approved])));
+    const { user } = renderCatalog(true);
+    const hints = await selectListing(user);
+    await hints.findByText(requests.approved);
+    act(() => setLanguage(locale));
+    const messages = catalogMessages[locale];
+    expect(hints.getByText(guidance)).toBeVisible();
+    expect(hints.getByRole('button', { name: messages.viewListingRequest })).toBeVisible();
+    expect(hints.queryByRole('button', { name: messages.resumeGuideTitle })).toBeNull();
+    expect(hints.queryByRole('button', { name: messages.requestGuideTitle })).toBeNull();
+    expect(hints.queryByRole('button', { name: messages.newRequestGuideTitle })).toBeNull();
+    expect(hints.queryByText(endpoint)).toBeNull();
+  });
+
   it('discloses the shared address only within the approved request among same-named apps', async () => {
     const approved = request('approved', { expiresAt: '2099-05-01T21:15:29Z' });
     const pending = request('pending', {

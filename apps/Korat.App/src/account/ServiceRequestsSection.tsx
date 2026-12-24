@@ -384,6 +384,8 @@ function RequestsForAccount({
             const status = requestStatus(row, now);
             const receipt = direction === 'sent' ? withdrawalReceiptFor(withdrawalReceipts, row) : undefined;
             const hint = receipt ? undefined : requestHint(row, direction, now);
+            const hintMessage = direction === 'received' && hint === 'confirmationUnavailable'
+              ? t.ownerConfirmationUnavailable : hint && t[hint];
             const nameKey = direction === 'received' ? employeeNameKey(row) : row.employeeId;
             const showEmployeeName = nameKey !== row.employeeId;
             const showEmployeeId = !showEmployeeName || (employeeIdsByName.get(nameKey)?.size ?? 0) > 1;
@@ -414,8 +416,8 @@ function RequestsForAccount({
                     {receipt && !confirmsWithdrawal(row, receipt) && (
                       <span className="min-w-0 basis-full text-sm text-muted-foreground wrap-anywhere">{t.changed}</span>
                     )}
-                    {hint && (
-                      <span className="min-w-0 basis-full text-sm text-muted-foreground wrap-anywhere">{t[hint]}</span>
+                    {hintMessage && (
+                      <span className="min-w-0 basis-full text-sm text-muted-foreground wrap-anywhere">{hintMessage}</span>
                     )}
                     {direction === 'sent' && hint === 'confirmationRecorded' && (
                       <span className="min-w-0 basis-full text-sm text-muted-foreground wrap-anywhere">{catalog.confirmedAppCheck}</span>
@@ -514,7 +516,7 @@ function RequestFacts({ request, review }: {
   const t = useMessages(serviceRequestMessages);
   return (
     <dl className="grid min-w-0 gap-x-5 gap-y-2.5 text-sm min-[480px]:grid-cols-2">
-      {review && <Fact label={t.requestReference}><Reference id={request.id} /></Fact>}
+      <Fact label={t.requestReference}><Reference id={request.id} /></Fact>
       {review?.confirmation && <Fact label={t.appConfirmation}>{review.confirmation}</Fact>}
       <Fact label={t.employee}><Reference id={request.employeeId} label={request.employeeName} /></Fact>
       <Fact label={t.owner}><Reference id={request.ownerId} label={request.ownerName} /></Fact>

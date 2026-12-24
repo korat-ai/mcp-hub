@@ -94,9 +94,21 @@ El piloto de conexión para empleados está desactivado de forma predeterminada.
 Se aplica a un único servicio revisado y a una única aplicación en una
 instalación separada. Tras la aprobación de una solicitud del piloto, tanto
 el empleado como el propietario ven un aviso para que el empleado vuelva
-a la aplicación. Como empleado, vuelve a iniciar la conexión desde la misma
-aplicación, comprueba el servicio aprobado en **Tus solicitudes activas** y
-elige **Conectar**. Ambas cuentas ven que se registró la confirmación.
+a la aplicación.
+
+1. Abre el servicio aprobado en el catálogo y elige **Ver solicitud**.
+   En los detalles, busca la **Referencia de la solicitud** completa y la
+   **Fecha límite** en UTC. Una publicación puede tener varias solicitudes.
+2. Vuelve a iniciar la conexión desde la misma aplicación. En **Tus
+   solicitudes activas**, compara la referencia completa y la fecha límite.
+   Comprueba los permisos y el número de la URL de retorno, si aparece.
+   Elige **Conectar** solo si los datos coinciden.
+3. Si no puedes confirmar la solicitud o la referencia es distinta, detente.
+   Pide al administrador que compruebe el registro de la aplicación, la URL
+   de retorno exacta con el puerto y la ruta, la dirección del servicio y los
+   permisos. Conserva la conexión que funciona. No reenvíes el enlace de acceso.
+
+Ambas cuentas ven que se registró la confirmación.
 Otra solicitud con permisos distintos para la misma aplicación y servicio
 no sustituye automáticamente a la que ya se confirmó.
 En la aplicación, busca la herramienta prevista, realiza una consulta de

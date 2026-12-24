@@ -19,6 +19,10 @@ public sealed class MemberConsentPageTests
     private static readonly MemberConsentOption Publication = new(
         "fixture-key-a", "Release rollback runbooks", "Payments org", "Operations",
         "anonymousHttp", new(2026, 12, 9, 15, 20, 0, TimeSpan.FromHours(4)), "ab12cd34");
+    private static readonly Guid FirstRequestId = Guid.Parse("abcde123-4f56-7890-ab12-cdef34567890");
+    private static readonly Guid SecondRequestId = Guid.Parse("bcdef234-5a67-8901-bc23-defa45678901");
+    private static readonly Guid ThirdRequestId = Guid.Parse("cdefa345-6b78-9012-cd34-efab56789012");
+    private static readonly Guid FourthRequestId = Guid.Parse("defab456-7c89-0123-de45-fabc67890123");
     private static readonly DateTimeOffset RequestDeadline = new DateTimeOffset(2026, 12, 10, 1, 20, 0, TimeSpan.FromHours(4))
         .AddTicks(1234567);
     private static readonly MemberConsentOption ReviewablePublication = Publication with
@@ -104,6 +108,7 @@ public sealed class MemberConsentPageTests
         Assert.Contains("<code>korat:mcp</code>, <code>offline_access</code>", html);
         Assert.Contains($"<code><bdi>{item.Reference}</bdi></code>", html);
         Assert.Contains($"<code><bdi>{item.Revision}</bdi></code>", html);
+        Assert.DoesNotMatch("publication-[0-9]+-request-ref", html);
         var radio = Assert.Single(Regex.Matches(html, """<input type="radio"[^>]+>""")).Value;
         Assert.Contains(" required", radio);
         Assert.DoesNotContain(" checked", radio);
@@ -142,16 +147,16 @@ public sealed class MemberConsentPageTests
 
     [Theory]
     [InlineData("en", "Waiting for the owner", "Approved. Connection is still unavailable.", "Dec", "Publication approved on", "Request expires on",
-        "Cancel this attempt", "leaves your existing requests in place", "The app may time out", "withdraw a request")]
+        "Cancel this attempt", "leaves your existing requests in place", "The app may time out", "withdraw a request", "Request reference")]
     [InlineData("ru", "Ожидает решения владельца", "Одобрено. Подключение пока недоступно.", "дек", "Публикация одобрена", "Заявка действует до",
-        "Отменить эту попытку", "не отзывает отправленные заявки", "может истечь время ожидания", "отозвать заявку")]
+        "Отменить эту попытку", "не отзывает отправленные заявки", "может истечь время ожидания", "отозвать заявку", "Идентификатор запроса")]
     [InlineData("es", "Pendiente de la decisión del propietario", "Aprobada. La conexión aún no está disponible.", "dic", "Publicación aprobada el", "La solicitud vence el",
-        "Cancelar este intento", "no retira las solicitudes ya enviadas", "agotar su tiempo de espera", "retirar la solicitud")]
+        "Cancelar este intento", "no retira las solicitudes ya enviadas", "agotar su tiempo de espera", "retirar la solicitud", "Referencia de la solicitud")]
     public void AllExistingRequestsShowOriginalDeadlinesAndOnlyAllowCancelingTheAttempt(
         string language, string pending, string approved, string month, string publicationApprovalLabel, string deadlineLabel,
-        string cancel, string cancelNote, string timeout, string withdraw)
+        string cancel, string cancelNote, string timeout, string withdraw, string requestReference)
     {
-        var first = ReviewablePublication with { Key = null, Existing = new(false, RequestDeadline) };
+        var first = ReviewablePublication with { Key = null, Existing = new(FirstRequestId, false, RequestDeadline) };
         var second = first with
         {
             OrganizationName = "Namesake org",
@@ -160,7 +165,7 @@ public sealed class MemberConsentPageTests
             Reference = "fe98bc76",
             Revision = "459987bc",
             Mode = "localProfile",
-            Existing = new(true, RequestDeadline.AddSeconds(1)),
+            Existing = new(SecondRequestId, true, RequestDeadline.AddSeconds(1)),
         };
         var offer = new MemberConsentOffer("return-attempt", "Employee", [first, second], MemberRequestMode.Available, 2);
         var consent = Consent() with { RequestsOfflineAccess = true };
@@ -169,8 +174,12 @@ public sealed class MemberConsentPageTests
         Assert.Contains($"""<html lang="{language}">""", html);
         var rows = Regex.Matches(html, """<li [^>]*data-request-status="([^"]+)">(.*?)</li>""", RegexOptions.Singleline);
         Assert.Collection(rows,
-            row => AssertRequestRow(row, first, "pending", pending, "2026-12-09T21:20:00.1234567Z", "21:20:00"),
-            row => AssertRequestRow(row, second, "approved", approved, "2026-12-09T21:20:01.1234567Z", "21:20:01"));
+            row => AssertRequestRow(row, first, 0, "pending", pending, "2026-12-09T21:20:00.1234567Z", "21:20:00"),
+            row => AssertRequestRow(row, second, 1, "approved", approved, "2026-12-09T21:20:01.1234567Z", "21:20:01"));
+        Assert.DoesNotContain(SecondRequestId.ToString("D"), rows[0].Value, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(FirstRequestId.ToString("D"), rows[1].Value, StringComparison.OrdinalIgnoreCase);
+        Assert.Single(Regex.Matches(html, FirstRequestId.ToString("D"), RegexOptions.IgnoreCase));
+        Assert.Single(Regex.Matches(html, SecondRequestId.ToString("D"), RegexOptions.IgnoreCase));
 
         Assert.Contains("""id="callback-number">""", html);
         Assert.Contains($"<code><bdi>{Resource}</bdi></code>", html);
@@ -190,7 +199,7 @@ public sealed class MemberConsentPageTests
         Assert.Equal("""<a href="/app/catalog">""", Assert.Single(Regex.Matches(html, """<a href="[^"]*">""")).Value);
         Assert.DoesNotContain("<script", html);
 
-        void AssertRequestRow(Match row, MemberConsentOption item, string state, string text, string datetime, string time)
+        void AssertRequestRow(Match row, MemberConsentOption item, int index, string state, string text, string datetime, string time)
         {
             Assert.Equal(state, row.Groups[1].Value);
             var body = row.Groups[2].Value;
@@ -201,6 +210,7 @@ public sealed class MemberConsentPageTests
             Assert.Contains($"<bdi>{WebUtility.HtmlEncode(item.Owner)}</bdi>", body);
             Assert.Contains($"<code><bdi>{item.Revision}</bdi></code>", body);
             Assert.Contains($"<code><bdi>{item.Reference}</bdi></code>", body);
+            AssertRequestReference(body, index, item.Existing!.RequestId, requestReference);
             Assert.Contains($"""{publicationApprovalLabel} <time datetime="2026-12-09T11:20:00.0000000Z">""", body);
             Assert.Contains($"""{deadlineLabel} <time datetime="{datetime}" data-request-expiry>""", body);
             Assert.Matches($"""data-request-expiry>09 {month}\.? 2026, {time} UTC</time>""", body);
@@ -216,7 +226,7 @@ public sealed class MemberConsentPageTests
     [InlineData("es", "Elige otra publicación")]
     public void MixedOffersSeparateNamesakesAndRequireAnExplicitNewChoice(string language, string legend)
     {
-        var matched = ReviewablePublication with { Key = null, Existing = new(false, RequestDeadline) };
+        var matched = ReviewablePublication with { Key = null, Existing = new(FirstRequestId, false, RequestDeadline) };
         var selectable = ReviewablePublication with { Key = "fresh-key", Reference = "fresh-ref" };
         var consent = Consent(owned: [new("personal-space", "Personal Space")]);
         var offer = new MemberConsentOffer("return-attempt", "Employee", [selectable, matched], MemberRequestMode.Available);
@@ -224,6 +234,10 @@ public sealed class MemberConsentPageTests
 
         var existing = Assert.Single(Regex.Matches(html, """<li [^>]*data-request-status="pending">.*?</li>""", RegexOptions.Singleline));
         Assert.Contains(matched.Reference, existing.Value);
+        Assert.Contains($"<code><bdi>{FirstRequestId:D}</bdi></code>", existing.Value);
+        Assert.Contains("publication-1-request-ref", existing.Value);
+        Assert.DoesNotContain("publication-0-request-ref", html);
+        Assert.Single(Regex.Matches(html, FirstRequestId.ToString("D"), RegexOptions.IgnoreCase));
         Assert.DoesNotContain(selectable.Reference, existing.Value);
         Assert.DoesNotContain(selectable.Key!, existing.Value);
         Assert.True(existing.Index < html.IndexOf("<form", StringComparison.Ordinal));
@@ -261,7 +275,7 @@ public sealed class MemberConsentPageTests
         var ready = first with
         {
             ActivationAttempt = "activate",
-            Options = [ReviewablePublication with { Key = null, Existing = new(true, RequestDeadline, "key") }]
+            Options = [ReviewablePublication with { Key = null, Existing = new(FirstRequestId, true, RequestDeadline, "key") }]
         };
         var html = MemberConsentPage.Render(ctx, Consent(), ready, OAuthFields, Antiforgery);
         Assert.Contains("member_activate", html);
@@ -274,17 +288,17 @@ public sealed class MemberConsentPageTests
     }
 
     [Theory]
-    [InlineData("en", "Connect", "Approved. Ready to connect.", "The app can renew access without you", "Callback number")]
-    [InlineData("ru", "Подключить", "Одобрено. Можно подключить.", "Приложение может продлевать доступ без вашего участия", "Номер адреса возврата")]
-    [InlineData("es", "Conectar", "Aprobada. Ya puedes conectar el servicio.", "La aplicación puede renovar el acceso hasta esa fecha y hora", "Número de URL de retorno")]
+    [InlineData("en", "Connect", "Approved. Ready to connect.", "The app can renew access without you", "Callback number", "Request reference")]
+    [InlineData("ru", "Подключить", "Одобрено. Можно подключить.", "Приложение может продлевать доступ без вашего участия", "Номер адреса возврата", "Идентификатор запроса")]
+    [InlineData("es", "Conectar", "Aprobada. Ya puedes conectar el servicio.", "La aplicación puede renovar el acceso hasta esa fecha y hora", "Número de URL de retorno", "Referencia de la solicitud")]
     public void OneApprovalOffersLocalizedConfirmationWithTheValidatedPermissionsAndDeadline(
-        string language, string connect, string ready, string offlineWarning, string callback)
+        string language, string connect, string ready, string offlineWarning, string callback, string requestReference)
     {
         const string account = """Employee <fixture>""";
         var app = new string('A', 290) + " & \"fixture\"";
         const string activationAttempt = "activation & \"attempt\"";
         const string activationKey = """activation <key>""";
-        var approved = ReviewablePublication with { Key = null, Existing = new(true, RequestDeadline, activationKey) };
+        var approved = ReviewablePublication with { Key = null, Existing = new(FirstRequestId, true, RequestDeadline, activationKey) };
         var offer = new MemberConsentOffer("normal-attempt", account, [approved], MemberRequestMode.Available,
             ActivationAttempt: activationAttempt);
 
@@ -301,6 +315,9 @@ public sealed class MemberConsentPageTests
             var cancel = forms[1].Groups[2].Value;
             Assert.Contains("""method="post" action="/connect/authorize" autocomplete="off">""", forms[0].Value);
             Assert.Contains($"<strong>{ready}</strong>", html);
+            var row = Assert.Single(Regex.Matches(html, """<li [^>]*data-request-status="approved">.*?</li>""",
+                RegexOptions.Singleline));
+            AssertRequestReference(row.Value, 0, FirstRequestId, requestReference);
             Assert.Contains($"<dd><bdi>{WebUtility.HtmlEncode(account)}</bdi></dd>", activation);
             Assert.Contains($"<dd><bdi>{WebUtility.HtmlEncode(app)}</bdi></dd>", activation);
             Assert.DoesNotContain(account, html);
@@ -323,6 +340,7 @@ public sealed class MemberConsentPageTests
             var references = Regex.Matches(button, """aria-(?:labelledby|describedby)="([^"]+)"(?=\s|>)""")
                 .SelectMany(match => match.Groups[1].Value.Split(' '));
             Assert.Contains("publication-0-expiry", references);
+            Assert.Contains("publication-0-request-ref", references);
             Assert.All(references, id => Assert.Single(Regex.Matches(html, $""" id="{Regex.Escape(id)}"(?=[ >])""")));
             Assert.Contains("""name="korat_member_attempt" value="normal-attempt" """, cancel);
             Assert.Contains("""name="submit" value="member_deny" """, cancel);
@@ -339,10 +357,10 @@ public sealed class MemberConsentPageTests
     [Fact]
     public void ActivationsPostOnlyTheirOwnNamesakeAndKeepOtherDecisionsSeparate()
     {
-        var first = ReviewablePublication with { Key = null, Existing = new(true, RequestDeadline, "activation-a") };
-        var second = first with { Reference = "second-ref", Existing = new(true, RequestDeadline.AddHours(1), "activation-b") };
-        var pending = first with { Reference = "pending-ref", Existing = new(false, RequestDeadline, "pending-key") };
-        var consumed = first with { Reference = "consumed-ref", Existing = new(true, RequestDeadline, "consumed-key", Consumed: true) };
+        var first = ReviewablePublication with { Key = null, Existing = new(FirstRequestId, true, RequestDeadline, "activation-a") };
+        var second = first with { Reference = "second-ref", Existing = new(SecondRequestId, true, RequestDeadline.AddHours(1), "activation-b") };
+        var pending = first with { Reference = "pending-ref", Existing = new(ThirdRequestId, false, RequestDeadline, "pending-key") };
+        var consumed = first with { Reference = "consumed-ref", Existing = new(FourthRequestId, true, RequestDeadline, "consumed-key", Consumed: true) };
         var fresh = ReviewablePublication with { Reference = "fresh-ref" };
         var offer = new MemberConsentOffer("normal-attempt", "Employee", [first, second, pending, consumed, fresh],
             MemberRequestMode.Available, CallbackNumber: 3, ActivationAttempt: "activation-attempt");
@@ -352,6 +370,14 @@ public sealed class MemberConsentPageTests
 
         var rows = Regex.Matches(html, """<li [^>]*data-request-status="([^"]+)">.*?</li>""", RegexOptions.Singleline);
         Assert.Equal(new[] { "approved", "approved", "pending", "consumed" }, rows.Select(row => row.Groups[1].Value));
+        Guid[] expectedIds = [FirstRequestId, SecondRequestId, ThirdRequestId, FourthRequestId];
+        for (var index = 0; index < expectedIds.Length; index++)
+        {
+            var requestId = expectedIds[index];
+            AssertRequestReference(rows[index].Value, index, requestId, "Request reference");
+            Assert.Single(Regex.Matches(html, requestId.ToString("D"), RegexOptions.IgnoreCase));
+        }
+        Assert.DoesNotContain("publication-4-request-ref", html);
         Assert.Contains(first.Reference, rows[0].Value);
         Assert.Contains("""name="korat_activation" value="activation-a" />""", rows[0].Value);
         Assert.DoesNotContain("activation-b", rows[0].Value);
@@ -398,7 +424,7 @@ public sealed class MemberConsentPageTests
     public void IncompleteOrIneligibleActivationLeavesTheExistingFlowIntact(string? attempt, string? key, bool approved,
         int mode, bool dcr)
     {
-        var baseline = ReviewablePublication with { Key = null, Existing = new(approved, RequestDeadline) };
+        var baseline = ReviewablePublication with { Key = null, Existing = new(FirstRequestId, approved, RequestDeadline) };
         var option = baseline with { Existing = baseline.Existing! with { ActivationKey = key } };
         var offer = new MemberConsentOffer("normal-attempt", "Employee", [baseline], (MemberRequestMode)mode);
         var consent = Consent(dcr: dcr);
@@ -411,10 +437,10 @@ public sealed class MemberConsentPageTests
     [Fact]
     public void DuplicateActivationKeysDoNotOfferAnAmbiguousConfirmation()
     {
-        var normal = ReviewablePublication with { Key = null, Existing = new(true, RequestDeadline) };
-        var approved = normal with { Existing = new(true, RequestDeadline, "same-key") };
-        var normalOther = normal with { Reference = "other-ref" };
-        var approvedOther = approved with { Reference = "other-ref" };
+        var normal = ReviewablePublication with { Key = null, Existing = new(FirstRequestId, true, RequestDeadline) };
+        var approved = normal with { Existing = new(FirstRequestId, true, RequestDeadline, "same-key") };
+        var normalOther = normal with { Reference = "other-ref", Existing = normal.Existing! with { RequestId = SecondRequestId } };
+        var approvedOther = approved with { Reference = "other-ref", Existing = approved.Existing! with { RequestId = SecondRequestId } };
         var offer = new MemberConsentOffer("normal-attempt", "Employee", [normal, normalOther], MemberRequestMode.Available);
 
         Assert.Equal(MemberConsentPage.Render(Context("en"), Consent(), offer, OAuthFields, Antiforgery),
@@ -423,23 +449,63 @@ public sealed class MemberConsentPageTests
     }
 
     [Theory]
-    [InlineData("en", "This approval has already been used.", "Check the connection in your app.")]
-    [InlineData("ru", "Это одобрение уже использовано.", "Проверьте подключение в приложении.")]
-    [InlineData("es", "Esta aprobación ya se utilizó.", "Comprueba la conexión en la aplicación.")]
-    public void ConsumedApprovalShowsHowToCheckTheConnectionWithoutReissuing(string language, string used, string check)
+    [InlineData("en", "This approval has already been used.", "Check the connection in your app.", "Request reference")]
+    [InlineData("ru", "Это одобрение уже использовано.", "Проверьте подключение в приложении.", "Идентификатор запроса")]
+    [InlineData("es", "Esta aprobación ya se utilizó.", "Comprueba la conexión en la aplicación.", "Referencia de la solicitud")]
+    public void ConsumedApprovalShowsHowToCheckTheConnectionWithoutReissuing(string language, string used, string check, string requestReference)
     {
-        var consumed = ReviewablePublication with { Key = null, Existing = new(true, RequestDeadline, Consumed: true) };
+        var consumed = ReviewablePublication with { Key = null, Existing = new(FirstRequestId, true, RequestDeadline, Consumed: true) };
         var offer = new MemberConsentOffer("attempt", "Employee", [consumed], MemberRequestMode.Available);
 
         var html = MemberConsentPage.Render(Context(language), Consent(), offer, OAuthFields, Antiforgery);
 
-        Assert.Contains("""data-request-status="consumed">""", html);
-        Assert.Contains(used, html);
-        Assert.Contains(check, html);
+        var intro = Assert.Single(Regex.Matches(html,
+            $"<h1>{Regex.Escape(used)}</h1>\\s*<p class=\"lede\">{Regex.Escape(check)}</p>"));
+        Assert.Single(Regex.Matches(html, "<h1>"));
+        var context = html.IndexOf("<section class=\"context\"", StringComparison.Ordinal);
+        var row = Assert.Single(Regex.Matches(html, """<li [^>]*data-request-status="consumed">.*?</li>""", RegexOptions.Singleline));
+        Assert.True(intro.Index + intro.Length <= context && context < row.Index);
+        Assert.Contains("<dd><bdi>Fixture app</bdi></dd>", html);
+        Assert.Contains($"<strong>{used}</strong>", row.Value);
+        Assert.Contains(consumed.Name, row.Value);
+        AssertRequestReference(row.Value, 0, FirstRequestId, requestReference);
         Assert.Contains("""<a href="/app/catalog">""", html);
         Assert.DoesNotContain("korat_activation", html);
         Assert.DoesNotContain("member_activate", html);
         Assert.DoesNotContain("member_request", html);
+    }
+
+    [Theory]
+    [InlineData("en", "Consent to connect an app", "This approval has already been used.")]
+    [InlineData("ru", "Согласие на подключение приложения", "Это одобрение уже использовано.")]
+    [InlineData("es", "Consentimiento para conectar una aplicación", "Esta aprobación ya se utilizó.")]
+    public void OtherApprovalStatesKeepTheConsentHeading(string language, string heading, string used)
+    {
+        var consumed = ReviewablePublication with { Key = null, Existing = new(FirstRequestId, true, RequestDeadline, Consumed: true) };
+        var pending = consumed with { Reference = "pending-ref", Existing = new(SecondRequestId, false, RequestDeadline) };
+        var ready = consumed with { Reference = "ready-ref", Existing = new(ThirdRequestId, true, RequestDeadline, "ready-key") };
+        var fresh = ReviewablePublication with { Reference = "fresh-ref" };
+        var offer = new MemberConsentOffer("attempt", "Employee", [], MemberRequestMode.Available,
+            ActivationAttempt: "activation-attempt");
+
+        var consumedOther = consumed with { Reference = "other-consumed-ref", Existing = consumed.Existing! with { RequestId = FourthRequestId } };
+        var pendingConsumed = pending with { Existing = pending.Existing! with { Consumed = true } };
+        MemberConsentOption[][] options =
+        [
+            [pending], [pendingConsumed], [ready],
+            [consumed, fresh], [fresh, consumed], [consumed, ready], [ready, consumed],
+            [consumed, pending], [pending, consumed], [consumed, consumedOther],
+        ];
+        foreach (var items in options)
+        {
+            var html = MemberConsentPage.Render(Context(language), Consent(), offer with { Options = items }, OAuthFields, Antiforgery);
+
+            Assert.Equal($"<h1>{heading}</h1>", Assert.Single(Regex.Matches(html, "<h1>.*?</h1>")).Value);
+            Assert.DoesNotContain($"<h1>{used}</h1>", html);
+            Assert.Equal(items.Contains(consumed), html.Contains($"<strong>{used}</strong>", StringComparison.Ordinal));
+            Assert.Equal(items.Contains(ready), html.Contains("value=\"member_activate\"", StringComparison.Ordinal));
+            Assert.Equal(items.Contains(fresh), html.Contains("value=\"member_request\"", StringComparison.Ordinal));
+        }
     }
 
     [Theory]
@@ -453,7 +519,7 @@ public sealed class MemberConsentPageTests
     public void InvalidKeyAndExistingRequestCombinationsRenderTheUnavailableResult(
         string? key, bool existing, int mode, bool dcr)
     {
-        var option = ReviewablePublication with { Key = key, Existing = existing ? new(true, RequestDeadline) : null };
+        var option = ReviewablePublication with { Key = key, Existing = existing ? new(FirstRequestId, true, RequestDeadline) : null };
         var offer = new MemberConsentOffer("attempt", "Employee", [option], (MemberRequestMode)mode);
         var html = MemberConsentPage.Render(Context("en"), Consent(dcr: dcr), offer, OAuthFields, Antiforgery);
 
@@ -462,6 +528,28 @@ public sealed class MemberConsentPageTests
         Assert.DoesNotContain("<li class=\"existing-request\"", html);
         Assert.DoesNotContain("<a href=", html);
         Assert.DoesNotContain(option.Name, html);
+        Assert.DoesNotMatch("publication-[0-9]+-request-ref", html);
+        Assert.DoesNotContain(FirstRequestId.ToString("D"), html, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void ExistingRequestWithAnEmptyRequestIdCannotRenderAReferenceOrOfferAnAction()
+    {
+        var existing = ReviewablePublication with { Key = null, Existing = new(Guid.Empty, true, RequestDeadline, "key") };
+        var html = MemberConsentPage.Render(Context("en"), Consent(), new("attempt", "Employee", [existing],
+            MemberRequestMode.Available, ActivationAttempt: "activation-attempt"), OAuthFields, Antiforgery);
+
+        Assert.Contains("This request is no longer available", html);
+        Assert.DoesNotContain("<form ", html);
+        Assert.DoesNotMatch("publication-[0-9]+-request-ref", html);
+        Assert.DoesNotContain(Guid.Empty.ToString("D"), html);
+    }
+
+    private static void AssertRequestReference(string row, int index, Guid requestId, string label)
+    {
+        var reference = Assert.Single(Regex.Matches(row, """<span id="publication-[0-9]+-request-ref">.*?</span>"""));
+        Assert.Equal($"""<span id="publication-{index}-request-ref">{label} <code><bdi>{requestId:D}</bdi></code></span>""",
+            reference.Value);
     }
 
     [Theory]
