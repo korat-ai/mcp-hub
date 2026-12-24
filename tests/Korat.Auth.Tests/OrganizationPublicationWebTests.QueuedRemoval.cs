@@ -305,13 +305,21 @@ public sealed partial class OrganizationPublicationWebTests
                 Assert.NotEqual(original.Handle, fresh.Handle);
                 Assert.NotEqual(original.Session.Id, fresh.Session.Id);
                 Assert.Equal(opening.Consumer, approved.Opening.Consumer);
+                var peerId = accounts.Peer.Opening.Pin.ActivationId;
+                var freshId = approved.Opening.Pin.ActivationId;
+                var issued = await activations.Where(a => a.Id == activationId || a.Id == peerId || a.Id == freshId)
+                    .ToDictionaryAsync(a => a.Id, a => a.IssuedAt, ct);
+                Assert.True(issued[activationId] < issued[peerId]);
+                Assert.True(issued[peerId] < issued[freshId]);
                 await CheckPendingAsync(heldCheck);
                 Assert.Equal(!interrupted, await RecoverAsync());
                 if (interrupted)
                 {
-                    await CheckPendingAsync();
+                    var firstRetry = await CheckPendingAsync();
+                    Assert.True(firstRetry.CheckedAt > heldCheck.CheckedAt);
                     Assert.False(await RecoverAsync());
-                    await CheckPendingAsync();
+                    var secondRetry = await CheckPendingAsync();
+                    Assert.True(secondRetry.CheckedAt > firstRetry.CheckedAt);
                 }
                 else
                 {

@@ -46,6 +46,8 @@ public sealed partial class OrganizationPublicationWebTests
         }
 
         var (member, originalRequest) = await ApproveEmployeeAsync(assignment, publication);
+        // Give the same service and client distinct issuance times on the test clock.
+        clock.Now += TimeSpan.FromMilliseconds(10);
         var peer = await ApproveRegisteredRunbookAsync(writer, reader, client, owner, colleague,
             peerPublication, clock, () => CloseRegisteredAssignmentAsync(owner, peerAssignment));
         var peerRequest = Assert.Single((await ReadRequestsAsync(colleague)).Sent);
@@ -138,6 +140,7 @@ public sealed partial class OrganizationPublicationWebTests
                 Assert.NotEqual(publication, nextPublication);
             }
 
+            clock.Now += TimeSpan.FromMilliseconds(10);
             var (fresh, freshRequest) = await ApproveEmployeeAsync(nextAssignment, nextPublication);
             Assert.NotEqual(originalRequest.Id, freshRequest.Id);
             Assert.NotEqual(peerRequest.Id, freshRequest.Id);
