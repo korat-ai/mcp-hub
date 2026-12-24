@@ -12,13 +12,8 @@
  * instructions for a local-node-published stdio server). See McpServerCreateForm.tsx for the form.
  */
 import { createFileRoute, useNavigate } from '@tanstack/react-router';
-import type { QueryState } from '@tanstack/react-query';
-import { useContext, useEffect, useState } from 'react';
-import { PersonalWorkspacePending } from '@/hooks/personalWorkspace';
+import { useContext, useState } from 'react';
 import { ServerCreateWorkspace } from '@/hooks/serverCreateWorkspace';
-import { useQueryCacheSelector } from '@/hooks/useQueryCacheSelector';
-import { queryKeys } from '@/lib/queryKeys';
-import type { MeDto } from '@/types/api';
 import { useMessages } from '@/i18n';
 import { serversMessages } from '@/i18n/servers';
 import { shell } from '@/i18n/shell';
@@ -41,61 +36,22 @@ export const Route = createFileRoute('/servers/new')({
 /** Exported for test harness — allows mounting AddHttpMcpServerModal in a minimal router. */
 export { AddHttpMcpServerModal };
 
-function selectProfile(state: QueryState | undefined) {
-  return state as QueryState<MeDto> | undefined;
-}
-
 function AddHttpMcpServerModal() {
-  const workspace = useContext(ServerCreateWorkspace);
-  const { spaceId, viewerId } = workspace;
-  const pending = useContext(PersonalWorkspacePending);
-  const profile = useQueryCacheSelector(queryKeys.auth.me(), selectProfile);
-  const ownerId = profile?.data?.userId;
-
-  // Unknown identity has its own empty scope and can render loading or Retry.
-  // Only a matching owner and Space can own an editable draft.
-  const confirmedScope = ownerId && spaceId && (viewerId === undefined || ownerId === viewerId);
-  return <ServerCreateDraft
-    key={confirmedScope ? JSON.stringify([ownerId, spaceId]) : 'unconfirmed'}
-    verified={!!confirmedScope}
-    pending={pending || profile?.status !== 'success'}
-    profile={profile}
-  />;
+  const { scope } = useContext(ServerCreateWorkspace);
+  return <ServerCreateDraft key={scope ?? 'unconfirmed'} />;
 }
 
-function ServerCreateDraft({ verified, pending, profile }: {
-  verified: boolean;
-  pending: boolean;
-  profile: QueryState<MeDto> | undefined;
-}) {
-  const { available, fetching: spaceFetching, retrying, confirmedReads, retry } = useContext(ServerCreateWorkspace);
+function ServerCreateDraft() {
+  const {
+    available, fetching, pending, profileFailed, retrying, awaitingRecovery, retry,
+    scope, formResetCount, displayName, setDisplayName,
+  } = useContext(ServerCreateWorkspace);
+  const verified = !!scope;
   const t = useMessages(serversMessages);
   const text = useMessages(shell);
   const access = useMessages(accessMessages);
-  const [displayName, setDisplayName] = useState('');
   const [confirmed, setConfirmed] = useState(false);
   const [retryingProfileError, setRetryingProfileError] = useState(false);
-  const [outage, setOutage] = useState<{ available: boolean; confirmedReads: number }>();
-  const profileFailed = profile?.status === 'error';
-  const fetching = spaceFetching || profile?.fetchStatus !== 'idle';
-
-  // Require a successful pair after the last Space outage. A profile reply
-  // from an earlier, failed attempt cannot certify an ordinary recovery poll.
-  // An explicit Retry reads both; automatic recovery requests the same pair.
-  if (!available && outage?.available !== false) {
-    setOutage({ available: false, confirmedReads });
-  } else if (available && outage?.available === false) {
-    setOutage({ ...outage, available: true });
-  }
-  const recovered = !!outage && available && !pending && !fetching && !retrying
-    && confirmedReads > outage.confirmedReads;
-  if (recovered) setOutage(undefined);
-
-  const awaitingRecovery = !!outage && !recovered;
-  const needsRecheck = awaitingRecovery && available && !pending && !fetching && !retrying;
-  useEffect(() => {
-    if (needsRecheck) retry();
-  }, [needsRecheck, retry]);
 
   // A cold route or a replacement pair must wait for its ongoing reads. An
   // already confirmed, healthy form ignores ordinary successful poll starts.
@@ -139,6 +95,7 @@ function ServerCreateDraft({ verified, pending, profile }: {
               </div>
             : suspended && <p role="status">{text.loading}</p>}
           {!showProfileError && verified && <McpServerCreateForm
+            key={formResetCount}
             displayName={displayName}
             onDisplayNameChange={setDisplayName}
             suspended={suspended}
