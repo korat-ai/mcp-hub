@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { FetchStatus } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
@@ -136,12 +136,17 @@ function ServicesForAccount({ accountId, accountFetchStatus, refreshAccount }: {
   const refreshing = !foreground || query.isFetching || accountFetchStatus === 'fetching';
   const ready = Boolean(data) && !paused && !refreshing && !busy;
 
+  const recheckServices = useCallback(() => {
+    const scope = { queryKey: servicesQueryKey(accountId), exact: true };
+    // Explicitly cancel even the first GET, which a refetch can otherwise join.
+    void queryClient.cancelQueries(scope);
+    return queryClient.refetchQueries({ ...scope, type: 'active' });
+  }, [accountId, queryClient]);
+
   useLayoutEffect(() => {
     function recheck() {
       setConfirmation(undefined);
-      // Discard the cached summary and any earlier GET, including the first
-      // request before there is a cached result. Keep the write receipt local.
-      void queryClient.resetQueries({ queryKey: servicesQueryKey(accountId), exact: true });
+      void recheckServices();
     }
     function visibilityChanged() {
       const visible = document.visibilityState === 'visible';
@@ -159,7 +164,7 @@ function ServicesForAccount({ accountId, accountFetchStatus, refreshAccount }: {
       document.removeEventListener('visibilitychange', visibilityChanged);
       window.removeEventListener('pageshow', pageRestored);
     };
-  }, [accountId, queryClient]);
+  }, [recheckServices]);
 
   const resolvedRetry = ready && data && retry ? resolveTarget(data, accountId, retry, true) : undefined;
   if (ready && retry && !resolvedRetry) {
@@ -188,6 +193,7 @@ function ServicesForAccount({ accountId, accountFetchStatus, refreshAccount }: {
     setConfirmation(undefined);
     setFeedback(undefined);
 
+    let sessionValid = true;
     try {
       const { command, identity } = operation;
       if (command.action === 'assign') {
@@ -196,27 +202,26 @@ function ServicesForAccount({ accountId, accountFetchStatus, refreshAccount }: {
         await api.organizationSharing.services.update(command.id, command.action, identity);
       }
       setRetry(undefined);
-      const refreshed = await query.refetch();
-      if (refreshed.isSuccess) setFeedback({ kind: 'status', message: statusMessages[command.action] });
+      setFeedback({ kind: 'status', message: statusMessages[command.action] });
     } catch (error) {
       const status = error instanceof ApiError ? error.status : undefined;
       if (status === 401 || status === 403) {
+        sessionValid = false;
         setRetry(undefined);
         setSessionError(new ApiError(status, 'Sign in again'));
       } else if (status === 404 || status === 409) {
         setRetry(undefined);
         const message = operation.command.action === 'assign' && status === 409 ? 'rolesConflict' : 'serviceChanged';
         setFeedback({ kind: 'error', message });
-        await query.refetch();
       } else if (status === 400) {
         setRetry(undefined);
         setFeedback({ kind: 'error', message: 'invalidRoles' });
       } else {
         setRetry(operation);
         setFeedback({ kind: 'error', message: 'ambiguousResult' });
-        await query.refetch();
       }
     } finally {
+      if (sessionValid) await recheckServices();
       running.current = false;
       setBusy(false);
     }
@@ -245,7 +250,7 @@ function ServicesForAccount({ accountId, accountFetchStatus, refreshAccount }: {
         <div ref={feedbackRegion} tabIndex={-1} className="min-w-0 text-sm focus:outline-none">
           {busy || refreshing ? (
             <p role="status" className="text-muted-foreground">{busy ? t.updating : t.loading}</p>
-          ) : feedback && (
+          ) : feedback && (feedback.kind === 'error' || data) && (
             <p role={feedback.kind === 'error' ? 'alert' : 'status'} className={feedback.kind === 'error' ? 'text-destructive' : ''}>
               {feedback.message === 'ambiguousResult' && !resolvedRetry ? t.ambiguousRefresh : t[feedback.message]}
             </p>
