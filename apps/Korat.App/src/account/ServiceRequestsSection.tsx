@@ -102,7 +102,12 @@ function useRequestDisclosures(rows: readonly ServiceRequestDto[], direction: Se
           return;
         }
       }
-      if (anchor.current) dismissed = anchor.current.summary;
+      // A different summary may already have cleared the refresh anchor.
+      // Navigation still dismisses restoration of the summary currently focused.
+      const focused = document.activeElement;
+      if (focused instanceof HTMLElement && focused.tagName === 'SUMMARY' && list.contains(focused)) {
+        dismissed = focused;
+      }
       anchor.current = null;
     });
     return () => {

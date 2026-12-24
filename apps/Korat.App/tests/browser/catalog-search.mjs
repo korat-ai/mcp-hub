@@ -608,6 +608,60 @@ async function exerciseApprovedRequest(browser, locale, width) {
         assert.equal(await queue.locator('details[open]').count(), 2, 'Home before the inbox read preserves both disclosures');
         assert.ok(await page.evaluate(() => document.activeElement === document.body && window.scrollY === 0),
           'Home before the inbox read keeps the reader at the top without stealing focus');
+
+        // Change the selected summary while an earlier catalog/listing read is
+        // held. Both disclosures stay open, and Home keeps its natural focus
+        // until the old list is removed. The new summary must not steal it.
+        for (const pendingPath of [catalogPath, listingPath]) for (const moveAway of [false, true]) {
+          await oldSummary.tap();
+          await oldSummary.tap();
+          assert.ok(await summaryVisible(), 'The denial is focused before the refresh starts');
+          const originalPending = responses[pendingPath];
+          let releasePending;
+          responses[pendingPath] = new Promise(resolve => { releasePending = resolve; });
+          const beforeSelection = requests.length;
+          try {
+            const readingPending = page.waitForRequest(request => request.url() === requestOrigin + pendingPath
+              && request.method() === 'GET');
+            await heldRefresh(undefined, false, async () => {
+              await readingPending;
+              await rendered();
+              assert.ok(!requests.slice(beforeSelection).includes(inboxPath), 'The inbox read has not started');
+              await summary.tap();
+              await summary.tap();
+              assert.equal(await queue.locator('details[open]').count(), 2);
+              assert.ok(await summary.evaluate(el => {
+                const rect = el.getBoundingClientRect();
+                return document.activeElement === el && rect.top >= 0 && rect.bottom <= innerHeight && scrollY > 0;
+              }), 'The newly chosen approval is focused and visible before the inbox check');
+              if (moveAway) {
+                await page.keyboard.press('Home');
+                await page.waitForFunction(() => window.scrollY === 0);
+                assert.ok(await summary.evaluate(el => document.activeElement === el), 'Home does not blur the newly chosen summary');
+              }
+              assert.ok(!requests.slice(beforeSelection).includes(inboxPath), 'Selection and navigation precede the inbox check');
+              responses[pendingPath] = originalPending;
+              releasePending(originalPending);
+            });
+          } finally {
+            responses[pendingPath] = originalPending;
+            releasePending(originalPending);
+          }
+          await prior.getByText(labels.denied, { exact: true }).waitFor();
+          await next.getByText(labels.approved, { exact: true }).waitFor();
+          await ready.waitFor();
+          await rendered();
+          assert.equal(await queue.locator('details[open]').count(), 2);
+          if (moveAway) {
+            assert.ok(await page.evaluate(() => document.activeElement === document.body && window.scrollY === 0),
+              `Home after a different choice during ${pendingPath} keeps the top and does not refocus the summary`);
+          } else {
+            assert.ok(await summary.evaluate(el => {
+              const rect = el.getBoundingClientRect();
+              return document.activeElement === el && rect.top >= 0 && rect.bottom <= innerHeight;
+            }), `A different choice during ${pendingPath} without Home keeps its exact summary focused and visible`);
+          }
+        }
       }
     }
 
