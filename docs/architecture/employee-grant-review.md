@@ -92,6 +92,43 @@ detail keep their previous contracts.
   check delayed replies and the difference between an absent action and an
   absent comparison version.
 
+### Finding an action
+
+In [#219](https://github.com/korat-ai/mcp-hub/issues/219), the owner can
+search by the displayed name or by a title in either saved version. A match
+on an older title can therefore find a renamed title or a removed action.
+The [projection](../../apps/Korat.Cloud/Web/Spaces/EmployeeActionComparisonDto.cs)
+applies the display restrictions first. Hidden names, hidden titles, detailed
+descriptions, schemas, extension data and hints cannot produce matches.
+The search uses literal substring matching with `OrdinalIgnoreCase`, in
+the same order as the comparison. It scans the complete bounded union
+on each request and retains only the requested page of up to 20 matches.
+
+`POST /api/organization-sharing/employee-grants/{activationId}/actions/search?accountId=…&grantId=…`
+performs a read with the same rollout flag, identity and grant checks,
+live evidence, response budget and audit as the comparison above. The
+normal antiforgery header is required. The JSON body is limited to 8 KiB.
+It contains only `query` (1–256 UTF-16 code units after trimming) and an
+optional `after` string from the prior result. The cursor is bound to
+the exact trimmed query as well as the comparison. Change the filter or
+return to the unfiltered view by starting from the first page.
+
+For an available comparison, `totalCount` counts matches and
+`unfilteredTotalCount` counts all comparison positions. A zero match count
+with a positive unfiltered count means nothing matched. Two zero counts
+mean an empty comparison. A null comparison means evidence is unavailable.
+On a stale continuation the browser hides previous results and offers a
+fresh first page. Clearing the filter uses the ordinary GET.
+
+Typing changes only a draft. Submit or press Enter to apply it. Paging
+uses the last submitted filter and keeps any unsent draft separate. The
+browser keeps both in memory for this account and grant. It does not put
+search text into addresses, query cache keys or browser storage. The audit
+records the existing comparison outcome. Keep request bodies out of logs
+and external tracing, including any customer-operated reverse proxy.
+The [search tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.EmployeeActionSearch.cs)
+check this contract with synthetic observations and real database reads.
+
 ## What the owner can confirm
 
 The [detail card](../../apps/Korat.App/src/account/EmployeeGrantsSection.tsx)

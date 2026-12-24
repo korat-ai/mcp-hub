@@ -7,6 +7,7 @@ using Korat.GrainInterfaces;
 using Korat.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Orleans;
 using static System.Net.HttpStatusCode;
 
@@ -17,7 +18,8 @@ public sealed partial class OrganizationPublicationWebTests
     private const string EmployeeListDefinition = """[{"name":"synthetic_private_definition"}]""";
 
     private static Task WithEmployeeListStatusAsync(Func<EmployeeListCard, Task> run, bool stream = true,
-        PauseBeforeReviewAppend? pause = null, string initial = EmployeeListDefinition, string? latest = null) =>
+        PauseBeforeReviewAppend? pause = null, string initial = EmployeeListDefinition, string? latest = null,
+        ConsentLog? log = null, bool secondGrant = false) =>
         WithRegisteredDeploymentAsync(async (start, clock) =>
         {
             await using var writer = await start(true);
@@ -37,6 +39,16 @@ public sealed partial class OrganizationPublicationWebTests
             var policy = Assert.IsType<MemberServicePolicy>(writer.Services.GetRequiredService<IMemberServicePolicy>());
             var principal = await policy.AuthorizeAsync(evidence, default);
             Assert.NotNull(principal);
+            LiveMemberBinding? independent = null;
+            if (secondGrant)
+            {
+                const string secondClient = "synthetic-second-editor";
+                await RegisterConsentClientAsync(writer, secondClient);
+                var other = await IssueEmployeeGrantAsync(writer, browser, tokenClient, owner, employee, publication, secondClient);
+                Assert.Equal(request.ClientName, other.Request.ClientName);
+                Assert.Equal(request.Name, other.Request.Name);
+                independent = other.Binding;
+            }
             async Task Withdraw() => Assert.Equal(NoContent, await ActOnRequestAsync(employee, request, "withdraw"));
             var opening = await RegisteredOwnerRecoveryOpeningAsync(writer, principal, clock, Withdraw);
 
@@ -79,11 +91,18 @@ public sealed partial class OrganizationPublicationWebTests
                 current.SnapshotId!.Value, streamId);
             var reads = new EmployeeListReads(key, new(execution, streamId, reservation.Binding.ActivationVersion, Guid.NewGuid()));
             await using var reader = await start(true, reads.Cluster(), pause);
+            if (log is not null)
+            {
+                var factory = reader.Services.GetRequiredService<ILoggerFactory>();
+                factory.AddProvider(log);
+                factory.CreateLogger("EmployeeActionSearch.Test").LogInformation("Search logging control");
+            }
             var before = await db.AuthSessions.Select(s => s.Id).ToListAsync();
             using var viewer = await SignInAsync(reader, "owner");
             var viewerSession = Assert.Single((await db.AuthSessions.Select(s => s.Id).ToListAsync()).Except(before));
             var path = $"{EmployeeGrantReviewRoute}/{key.Pin.ActivationId:D}?accountId={viewer.Id:D}&grantId={key.Pin.GrantId}";
-            await run(new(viewer, viewerSession, path, db, completed, reads, Withdraw, observer, scope, clock));
+            var otherPath = independent is null ? null : EmployeeGrantDetailPath(viewer, independent);
+            await run(new(viewer, viewerSession, path, db, completed, reads, Withdraw, observer, scope, clock, otherPath));
             AssertNoClusterCalls(writer);
             Assert.Empty(reads.Unexpected);
         }, dcr: false, memberHttpCoverage: true,

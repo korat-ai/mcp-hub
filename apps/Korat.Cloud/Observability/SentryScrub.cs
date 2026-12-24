@@ -114,8 +114,14 @@ internal static partial class SentryScrub
         AuthorizationFieldValueRegex().IsMatch(value)
         || (value.Contains('%') && AuthorizationFieldValueRegex().IsMatch(Uri.UnescapeDataString(value)));
 
-    private static bool IsAuthorizePath(string path) =>
-        Uri.UnescapeDataString(path).TrimEnd('/').EndsWith(AuthorizePath, StringComparison.OrdinalIgnoreCase);
+    private static bool IsPrivateRequestPath(string path)
+    {
+        // Employee action searches can contain internal service names in the JSON body.
+        var decoded = Uri.UnescapeDataString(path).TrimEnd('/');
+        return decoded.EndsWith(AuthorizePath, StringComparison.OrdinalIgnoreCase) ||
+            (decoded.EndsWith("/actions/search", StringComparison.OrdinalIgnoreCase) &&
+             decoded.Contains("/api/organization-sharing/employee-grants/", StringComparison.OrdinalIgnoreCase));
+    }
 
     private static string UrlWithoutQueryOrFragment(string url)
     {
@@ -123,25 +129,25 @@ internal static partial class SentryScrub
         return separator >= 0 ? url[..separator] : url;
     }
 
-    private static string ScrubAuthorizationUrl(string url)
+    private static string ScrubRequestUrl(string url)
     {
         var path = UrlWithoutQueryOrFragment(url);
-        return path.Length < url.Length && (IsAuthorizePath(path) || HasAuthorizationField(url[path.Length..]))
+        return path.Length < url.Length && (IsPrivateRequestPath(path) || HasAuthorizationField(url[path.Length..]))
             ? path
             : url;
     }
 
     private static bool ScrubRequest(SentryRequest request)
     {
-        var isAuthorizeRequest = request.Url is { } url && IsAuthorizePath(UrlWithoutQueryOrFragment(url));
-        if (isAuthorizeRequest)
+        var isPrivateRequest = request.Url is { } url && IsPrivateRequestPath(UrlWithoutQueryOrFragment(url));
+        if (isPrivateRequest)
         {
             request.Data = null;
             request.Cookies = null;
         }
 
         if (request.QueryString is { } qs
-            && (isAuthorizeRequest || HasAuthorizationField(qs)
+            && (isPrivateRequest || HasAuthorizationField(qs)
                 || qs.Contains("token=", StringComparison.OrdinalIgnoreCase)
                 || qs.Contains("code=", StringComparison.OrdinalIgnoreCase)
                 || qs.Contains("invite=", StringComparison.OrdinalIgnoreCase)))
@@ -150,7 +156,7 @@ internal static partial class SentryScrub
         }
 
         if (request.Url is { } requestUrl)
-            request.Url = ScrubAuthorizationUrl(requestUrl);
+            request.Url = ScrubRequestUrl(requestUrl);
 
         foreach (var header in SecretHeaders)
             request.Headers.Remove(header);
@@ -158,10 +164,10 @@ internal static partial class SentryScrub
         foreach (var header in new[] { "Referer", "Referrer" })
         {
             if (request.Headers.TryGetValue(header, out var referrer))
-                request.Headers[header] = ScrubAuthorizationUrl(referrer);
+                request.Headers[header] = ScrubRequestUrl(referrer);
         }
 
-        return isAuthorizeRequest;
+        return isPrivateRequest;
     }
 
     // Connectivity-check exception is Orleans.Runtime-internal; match by full name to avoid
@@ -270,12 +276,12 @@ internal static partial class SentryScrub
         // Instance hostname identifies the silo — drop it.
         ev.ServerName = null;
 
-        var isAuthorizeRequest = ScrubRequest(ev.Request);
+        var isPrivateRequest = ScrubRequest(ev.Request);
         // Sentry's ILogger integration also copies structured scalar values into event tags.
         foreach (var (key, value) in ev.Tags.ToArray())
         {
             if (AuthorizationFieldNameRegex().IsMatch(key)
-                || (isAuthorizeRequest && key.Equals("QueryString", StringComparison.OrdinalIgnoreCase)))
+                || (isPrivateRequest && key.Equals("QueryString", StringComparison.OrdinalIgnoreCase)))
             {
                 ev.UnsetTag(key);
             }
@@ -292,8 +298,8 @@ internal static partial class SentryScrub
             if (msg.Formatted is { } f) msg.Formatted = ScrubEventText(f);
         }
 
-        if (isAuthorizeRequest)
-            ScrubAuthorizeMetadata(ev);
+        if (isPrivateRequest)
+            ScrubPrivateRequestMetadata(ev);
 
         if (ev.SentryExceptions is { } exceptions)
         {
@@ -336,9 +342,9 @@ internal static partial class SentryScrub
         return ev;
     }
 
-    private static void ScrubAuthorizeMetadata(SentryEvent ev)
+    private static void ScrubPrivateRequestMetadata(SentryEvent ev)
     {
-        // Positional arguments have no names to identify which values came from the OAuth request.
+        // Positional arguments have no names to identify which values came from a private request.
         if (ev.Message is { } message)
             message.Params = null;
 

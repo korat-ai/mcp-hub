@@ -505,6 +505,7 @@ export interface EmployeeActionRow {
 export interface EmployeeActionComparison {
   offset: number;
   totalCount: number;
+  unfilteredTotalCount?: number;
   hasBaseline: boolean;
   rows: EmployeeActionRow[];
   next: string | null;

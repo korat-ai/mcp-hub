@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Korat.Cloud.Mcp.Space;
 
 namespace Korat.Cloud.Web.Spaces;
@@ -10,18 +11,23 @@ internal sealed record EmployeeActionComparisonDto(
     int TotalCount,
     bool HasBaseline,
     IReadOnlyList<EmployeeActionRowDto> Rows,
-    string? Next)
+    string? Next,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? UnfilteredTotalCount = null)
 {
     internal const int PageSize = 20;
 
     internal static EmployeeActionComparisonDto Create(
-        MemberToolSnapshot current, MemberToolSnapshot? previous, int offset, Func<int, string> continuation)
+        MemberToolSnapshot current, MemberToolSnapshot? previous, int offset, Func<int, string> continuation,
+        string? query = null)
     {
         if (offset < 0 || offset % PageSize != 0)
             throw new InvalidDataException("Invalid action comparison offset.");
 
         // Construction compares the entire bounded union before any page can escape.
         var comparison = new MemberToolComparison(current, previous);
+        if (query is not null)
+            return Search(comparison, current, previous, offset, continuation, query);
+
         var page = comparison.GetPage(PageSize);
         if (offset != 0 && offset >= page.TotalCount)
             throw new InvalidDataException("Invalid action comparison offset.");
@@ -32,6 +38,36 @@ internal sealed record EmployeeActionComparisonDto(
         var rows = page.Rows.Select(row => EmployeeActionRowDto.Create(row, current, previous)).ToArray();
         return new(offset, page.TotalCount, page.HasBaseline, rows,
             page.Next is null ? null : continuation(offset + PageSize));
+    }
+
+    private static EmployeeActionComparisonDto Search(MemberToolComparison comparison,
+        MemberToolSnapshot current, MemberToolSnapshot? previous, int offset, Func<int, string> continuation,
+        string query)
+    {
+        // Match only the final display projection, including its suppression rules.
+        // Count the entire ordered union, but retain only the requested result page.
+        var rows = new List<EmployeeActionRowDto>(PageSize);
+        var matchedCount = 0;
+        var page = comparison.GetPage(MemberToolComparison.MaxPageSize);
+        while (true)
+        {
+            foreach (var candidate in page.Rows)
+            {
+                var row = EmployeeActionRowDto.Create(candidate, current, previous);
+                if (!Matches(row.Name) && !Matches(row.Current?.Title) && !Matches(row.Previous?.Title)) continue;
+                if (matchedCount >= offset && rows.Count < PageSize) rows.Add(row);
+                matchedCount++;
+            }
+            if (page.Next is null) break;
+            page = comparison.GetPage(MemberToolComparison.MaxPageSize, page.Next);
+        }
+        if (offset != 0 && offset >= matchedCount)
+            throw new InvalidDataException("Invalid action comparison offset.");
+
+        return new(offset, matchedCount, page.HasBaseline, rows,
+            offset + PageSize < matchedCount ? continuation(offset + PageSize) : null, page.TotalCount);
+
+        bool Matches(string? text) => text?.Contains(query, StringComparison.OrdinalIgnoreCase) == true;
     }
 
     public override string ToString() =>

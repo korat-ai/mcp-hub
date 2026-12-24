@@ -117,6 +117,25 @@ public class SentryScrubTests
     }
 
     [Theory]
+    [InlineData("https://hub.example.test/api/organization-sharing/employee-grants/0123/actions/search")]
+    [InlineData("/hub/API/ORGANIZATION-SHARING/EMPLOYEE-GRANTS/0123/actions/Search/")]
+    public void ScrubEvent_omits_employee_action_search_input(string path)
+    {
+        var ev = new SentryEvent();
+        ev.Request.Method = "POST";
+        ev.Request.Url = path + "?accountId=synthetic-owner&grantId=synthetic-grant";
+        ev.Request.QueryString = "accountId=synthetic-owner&grantId=synthetic-grant";
+        ev.Request.Data = new { query = "synthetic-title", after = "synthetic-position" };
+        ev.SetTag("QueryString", ev.Request.QueryString);
+
+        var result = Assert.IsType<SentryEvent>(SentryScrub.ScrubEvent(ev));
+
+        Assert.Null(result.Request.Data);
+        Assert.Equal(path, result.Request.Url);
+        Assert.DoesNotContain("synthetic-", SerializeEvent(result));
+    }
+
+    [Theory]
     [InlineData("https://hub.example.test/connect/authorize", false)]
     [InlineData("/pathbase/CONNECT/AUTHORIZE/", true)]
     public void ScrubEvent_omits_authorize_form_and_query_from_serialized_request(string endpoint, bool queryInUrl)
