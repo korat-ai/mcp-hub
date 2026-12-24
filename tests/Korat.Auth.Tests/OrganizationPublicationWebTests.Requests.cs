@@ -135,6 +135,65 @@ public sealed partial class OrganizationPublicationWebTests
         });
 
     [Fact]
+    public Task RequestAfterOwnerDenialNeedsANewRequestAndEmployeeConfirmation()
+        => WithRegisteredDeploymentAsync(async (start, _) =>
+        {
+            var fixture = await PreparePilotWebAsync(start, CancellationToken.None);
+            await using var app = await start(pilot: settings => SetPilot(settings, fixture.Space.OrganizationId!.Value,
+                fixture.Space.SpaceId, fixture.Server, fixture.Revision));
+            using var owner = await SignInAsync(app, "owner");
+            using var employee = await SignInAsync(app, "employee");
+            using var peer = await SignInAsync(app, "peer");
+            using var browser = ConsentBrowser(app, employee);
+
+            await SubmitServiceRequestAsync(browser);
+            var original = Assert.Single((await ReadRequestsAsync(owner)).Received);
+            Assert.Equal("pending", original.Status);
+            Assert.Equal(NoContent, await ActOnRequestAsync(owner, original, "deny"));
+            var denied = Assert.Single((await ReadRequestsAsync(employee)).Sent);
+            Assert.Equal(original.Id, denied.Id);
+            Assert.Equal("denied", denied.Status);
+
+            // Reopen the registered client's form with fresh state and PKCE for the same service.
+            await SubmitServiceRequestAsync(browser);
+            var received = (await ReadRequestsAsync(owner)).Received;
+            Assert.Equal(2, received.Length);
+            Assert.Contains(denied, received);
+            var replacement = Assert.Single(received, row => row.Status == "pending");
+            Assert.NotEqual(denied.Id, replacement.Id);
+            Assert.Equal(denied.Revision, replacement.Revision);
+            Assert.All(received, row =>
+            {
+                Assert.Equal(employee.Id, row.EmployeeId);
+                Assert.Equal(ConsentClientId, row.ClientId);
+                Assert.Equal(fixture.Publication, row.PublicationId);
+            });
+            var sent = (await ReadRequestsAsync(employee)).Sent;
+            Assert.Equal(2, sent.Length);
+            Assert.Contains(denied, sent);
+            Assert.Contains(replacement, sent);
+
+            var pendingPage = await ReadReturnPageAsync(browser, ConsentUrl());
+            AssertReturnRow(pendingPage, replacement, "Waiting for the owner");
+            Assert.DoesNotContain("member_activate", pendingPage);
+            // Use the current denied version so an outdated version cannot explain the conflict.
+            Assert.Equal(Conflict, await ActOnRequestAsync(owner, denied, "approve"));
+            Assert.Equal(NoContent, await ActOnRequestAsync(owner, replacement, "approve"));
+            var decided = (await ReadRequestsAsync(employee)).Sent;
+            Assert.Equal(2, decided.Length);
+            Assert.Contains(denied, decided);
+            var approved = Assert.Single(decided, row => row.Status == "approved");
+            Assert.Equal(replacement.Id, approved.Id);
+            Assert.Equal("returnToApp", approved.Confirmation);
+            Assert.Empty((await ReadRequestsAsync(peer)).Sent);
+            await ConfirmationFormAsync(browser, ConsentUrl());
+
+            await using var db = Database(app);
+            Assert.False(await db.Set<MemberActivation>().AnyAsync());
+            await AssertReturnWritesAsync(db, decisions: 2, requestEvents: 4);
+        });
+
+    [Fact]
     public Task RequestNeedsAnExplicitFreshFormAndStableClientAndCanBeDisabled()
         => WithFreshDatabaseAsync(async connection =>
         {

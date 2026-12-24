@@ -9,7 +9,7 @@ import { setLanguage } from '@/i18n';
 import { catalogMessages } from '@/i18n/catalog';
 import { serviceRequestMessages } from '@/i18n/serviceRequests';
 import { queryKeys } from '@/lib/queryKeys';
-import { withdrawalReceiptsKey } from '@/account/serviceRequests';
+import { serviceRequestsKey, withdrawalReceiptsKey } from '@/account/serviceRequests';
 import { routeTree } from '@/routeTree.gen';
 import type { CatalogDto, ServiceRequestDto, SharedServiceListing } from '@/types/api';
 import { expectAccessReviewTime } from '../expectAccessReviewTime';
@@ -331,6 +331,8 @@ describe('Returning to the registered app after approval', () => {
     const hints = await selectListing(user);
     expect(await hints.findByText(text)).toBeVisible();
     expect(hints.getByText(requests.withdrawn)).toBeVisible();
+    if (row.status === 'denied') expect(hints.getByText(t.afterDenial)).toBeVisible();
+    else expect(hints.queryByText(t.afterDenial)).toBeNull();
     if (row.confirmation === 'confirmed') expect(hints.getByText(t.confirmedAppCheck)).toBeVisible();
     expect(hints.queryByRole('button', { name: t.resumeGuideTitle })).toBeNull();
     expect(hints.queryByRole('button', { name: t.requestGuideTitle })).toBeNull();
@@ -365,6 +367,49 @@ describe('Returning to the registered app after approval', () => {
     expect(hints.queryByRole('button', { name: t.newRequestGuideTitle })).toBeNull();
     expect(hints.queryByRole('button', { name: t.requestGuideTitle })).toBeNull();
     expect(hints.queryByText(endpoint)).toBeNull();
+  });
+
+  it('explains a changed business need after denial without reopening the request or offering an address', async () => {
+    const denied = request('denied', { expiresAt: new Date(Date.now() - 1000).toISOString() });
+    let rows = [denied];
+    server.use(http.get(requestsPath, () => inbox(rows)));
+    const { user, query } = renderCatalog(true);
+    const hints = await selectListing(user);
+    expect(await hints.findByText(t.afterDenial)).toBeVisible();
+    for (const locale of ['ru', 'es', 'en'] as const) {
+      act(() => setLanguage(locale));
+      const translated = catalogMessages[locale];
+      expect(hints.getByText(serviceRequestMessages[locale].denied)).toBeVisible();
+      expect(hints.getByText(translated.afterDenial)).toBeVisible();
+      expect(hints.queryByRole('button', { name: translated.resumeGuideTitle })).toBeNull();
+      expect(hints.queryByRole('button', { name: translated.newRequestGuideTitle })).toBeNull();
+      expect(hints.queryByText(endpoint)).toBeNull();
+    }
+    expect(window.sessionStorage.getItem('korat:catalog-return')).toBeNull();
+
+    for (const status of ['pending', 'approved'] as const) {
+      rows = [denied, request(status, { id: '44b00000-1111-4111-a111-111111111111' })];
+      await act(async () => { await query.invalidateQueries({ queryKey: serviceRequestsKey(employee) }); });
+      expect(await hints.findByText(requests[status])).toBeVisible();
+      expect(hints.getByText(requests.denied)).toBeVisible();
+      expect(hints.queryByText(t.afterDenial)).toBeNull();
+      expect(hints.queryByRole('button', { name: t.newRequestGuideTitle })).toBeNull();
+    }
+    expect(hints.getAllByRole('button', { name: t.resumeGuideTitle })).toHaveLength(1);
+  });
+
+  it.each([
+    { registrationChanged: true, requestEndpoint: endpoint, resource: endpoint },
+    { registrationChanged: false, requestEndpoint: undefined, resource: endpoint },
+    { registrationChanged: false, requestEndpoint: 'https://other.example.test/mcp', resource: endpoint },
+    { registrationChanged: false, requestEndpoint: endpoint, resource: 'https://other.example.test/mcp' },
+  ])('keeps denials visible without suggesting a fresh request on unverified data (%o)', async ({ registrationChanged, requestEndpoint, resource }) => {
+    server.use(http.get(requestsPath, () => inbox([request('denied', { resource })], registrationChanged)),
+      http.get(listingPath, () => HttpResponse.json({ ...listing, requestEndpoint })));
+    const { user } = renderCatalog();
+    const hints = await selectListing(user);
+    expect(await hints.findByText(requests.denied)).toBeVisible();
+    expect(hints.queryByText(t.afterDenial)).toBeNull();
   });
 
   it('keeps new-request guidance and both old decisions on mobile in all supported languages', async () => {
@@ -968,6 +1013,7 @@ describe('Freshness across open guides', () => {
       await waitFor(() => {
         const hints = within(screen.getByRole('region', { name: t.listingRequests }));
         expect(hints.getByText(t.listingRequestsChanged)).toBeVisible();
+        expect(hints.queryByText(t.afterDenial)).toBeNull();
         expect(hints.queryByText(requests.checking)).toBeNull();
         expect(hints.queryByRole('button', { name: t.requestGuideTitle })).toBeNull();
         expect(hints.queryByRole('button', { name: t.newRequestGuideTitle })).toBeNull();
