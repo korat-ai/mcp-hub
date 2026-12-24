@@ -23,14 +23,18 @@ variants and falls back to English if none of your browser languages match.
 2. Under **Your services**, **Space setup** leads to connection instructions
    for the Space you own. If a local service shows **Publisher offline**,
    restore its publisher runtime before trying the service.
-3. Under **Shared with you**, **Listing only** means you can view the approved
-   summary. The listing grants no tool access. Only the owner can connect
+3. Under **Shared with you**, open a result marked **Service listing**.
+   This label stays visible after you confirm a request. The listing itself
+   grants no tool access. Permissions depend on your account and app.
+   Only the owner can connect
    a client to the whole Space. Your organization may allow requests for
    one service.
    If prompted, select **Continue with SSO**, then **Refresh catalog** to check
    for a listing. If a search has no matches, try another service or Space name.
 
-Open a shared result to check **Organization**, Space and **Approved at**.
+Check **Organization**, Space and **Publication approved at**. This timestamp
+shows when the service was approved for the catalog. Open your request to see
+the decision for your app.
 The Hub verifies the publication again when you open it. If someone has
 withdrawn it, choose **Back to refreshed results**. A service with the
 same name in your own Space is a separate result. If **Shared with you** is

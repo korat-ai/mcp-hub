@@ -612,6 +612,12 @@ describe('shared catalog request guidance', () => {
     const reconnected = await findRequestHints();
     expect(await reconnected.findByText(requestText.confirmationRecorded)).toBeVisible();
     expect(reconnected.queryByText(requestText.employeeReturnToApp)).toBeNull();
+    expect(reconnected.queryByText(catalogText.listingRequestsFirstStep)).toBeNull();
+    expect(reconnected.queryByRole('button', { name: catalogText.requestGuideTitle })).toBeNull();
+    expect(reconnected.queryByRole('button', { name: catalogText.newRequestGuideTitle })).toBeNull();
+    expect(reconnected.queryByText(catalogText.afterDenial)).toBeNull();
+    expect(details().getByText('Service listing')).toBeVisible();
+    expect(details().getByText('The listing itself does not grant access to tools. Permissions depend on your account and app.')).toBeVisible();
   });
 
   it.each([{ outcome: 'recorded', succeeds: true }, { outcome: 'uncertain', succeeds: false }])('suppresses approval guidance during a withdrawal with a $outcome outcome', async ({ succeeds }) => {
@@ -700,13 +706,14 @@ describe('MCP Catalog', () => {
     expect(requests).toEqual([path]);
     expect(screen.queryByText(organizationName)).toBeNull();
 
-    await user.click(shared.getByRole('button', { name: /Release Rollback.*Listing only/ }));
-    expect(await inspect().findByText('Listing only')).toBeVisible();
+    await user.click(shared.getByRole('button', { name: /Release Rollback.*Service listing/ }));
+    expect(await inspect().findByText('Service listing')).toBeVisible();
     expect(inspect().getByText(organizationName)).toBeVisible();
     expect(inspect().getByText(spaceName)).toBeVisible();
-    expectAccessReviewTime(screen.getByRole('region', { name: 'Service details' }).querySelector('time'), approvedAt);
+    const publicationTime = inspect().getByText('Publication approved at').nextElementSibling?.querySelector('time');
+    expectAccessReviewTime(publicationTime, approvedAt);
     expect(inspect().getByText(/sends HTTP requests to the remote server without credentials/)).toBeVisible();
-    expect(inspect().getByText(/requires separate access/)).toBeVisible();
+    expect(inspect().getByText('The listing itself does not grant access to tools. Permissions depend on your account and app.')).toBeVisible();
     expect(screen.queryByText(revision)).toBeNull();
     expect(inspect().queryByRole('button', { name: 'Space connection instructions' })).toBeNull();
     expect(requestHints()).toBeNull();
@@ -1395,7 +1402,7 @@ describe('MCP Catalog', () => {
     mockListings();
     const { user, client } = renderCatalog();
     const shared = within(await screen.findByRole('region', { name: 'Shared with you' }));
-    await user.click(shared.getByRole('button', { name: /Release Rollback.*Listing only/ }));
+    await user.click(shared.getByRole('button', { name: /Release Rollback.*Service listing/ }));
     expect(await details().findByText(organizationName)).toBeVisible();
     try {
       act(() => onlineManager.setOnline(false));
@@ -1422,7 +1429,7 @@ describe('MCP Catalog', () => {
     const search = await screen.findByRole('searchbox', { name: 'Search services' });
     await user.type(search, 'Rollback');
     const shared = within(screen.getByRole('region', { name: 'Shared with you' }));
-    await user.click(shared.getByRole('button', { name: /Release Rollback.*Listing only/ }));
+    await user.click(shared.getByRole('button', { name: /Release Rollback.*Service listing/ }));
     expect(screen.queryByRole('button', { name: 'Space connection instructions' })).toBeNull();
     data.shared.services = [];
     await user.click(screen.getByRole('button', { name: 'Refresh catalog' }));
@@ -1443,7 +1450,7 @@ describe('MCP Catalog', () => {
     await user.type(search, 'Disaster');
     const shared = within(screen.getByRole('region', { name: 'Shared with you' }));
     await user.click(shared.getByRole('button', { name: /Disaster playbook/ }));
-    expect(await details().findByText('Listing only')).toBeVisible();
+    expect(await details().findByText('Service listing')).toBeVisible();
 
     data.shared.services = [];
     await user.click(screen.getByRole('button', { name: 'Refresh catalog' }));

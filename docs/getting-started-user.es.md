@@ -26,16 +26,19 @@ del navegador es compatible, la interfaz se muestra en inglés.
    ver las instrucciones para conectar tu Espacio. Si un servicio local
    muestra **Publicador sin conexión**, restablece la conexión del nodo
    publicador antes de usar el servicio.
-3. En **Compartidos contigo**, el estado **Solo ficha del catálogo** indica que
-   puedes ver el resumen aprobado. La ficha no concede permiso para usar
-   herramientas. Solo el propietario puede conectar un cliente al Espacio
+3. En **Compartidos contigo**, abre un resultado con la etiqueta **Ficha del servicio**.
+   La etiqueta sigue visible después de confirmar la solicitud. La ficha por sí
+   sola no da acceso a las herramientas. Los permisos dependen de tu cuenta y de
+   la aplicación. Solo el propietario puede conectar un cliente al Espacio
    completo. Tu organización puede permitir solicitudes para un solo servicio.
    Si aparece **Continuar con SSO**, elige esa opción y luego selecciona
    **Actualizar catálogo**. Si la búsqueda no da resultados, prueba con otro
    nombre de servicio o de Espacio.
 
-Abre la ficha compartida y comprueba la organización, el Espacio y la
-**Fecha y hora de aprobación**. El Hub verifica la publicación cada vez que
+Comprueba la organización, el Espacio y el campo **Aprobación de la publicación**.
+La fecha indica cuándo se aprobó la publicación del servicio en el catálogo.
+En tu solicitud puedes consultar la decisión para tu aplicación.
+El Hub verifica la publicación cada vez que
 abres la ficha. Si la retiraron, selecciona
 **Volver a los resultados actualizados**. Un servicio con el mismo nombre
 en tu propio Espacio es una entrada distinta. Si no ves **Compartidos contigo**,
