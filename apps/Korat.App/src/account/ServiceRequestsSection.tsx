@@ -466,8 +466,10 @@ function RequestsForAccount({
             const showEmployeeName = nameKey !== row.employeeId;
             const showEmployeeId = !showEmployeeName || (employeeIdsByName.get(nameKey)?.size ?? 0) > 1;
             const summaryId = `${headingId}-${row.id}`;
+            // An expiry tick updates the current summary in place. Only a new
+            // response can invalidate its selection without a checking render.
             const itemKey = sentKeys
-              ? `${sentKeys.get(row.id)}:${status}:${Boolean(query.data?.registrationChanged)}:${Boolean(receipt)}`
+              ? `${sentKeys.get(row.id)}:${requestStatus(row, query.dataUpdatedAt)}:${Boolean(query.data?.registrationChanged)}:${Boolean(receipt)}`
               : row.id;
             const navigation = direction === 'sent' && onContinue && !query.data?.registrationChanged
               && (hint === 'employeeReturnToApp' || hint === 'confirmationRecorded') && (
