@@ -787,6 +787,7 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
             (overview, "Get_Unauthenticated_Returns401"),
             (web, "PilotWebAnOpenConfirmationSurvivesHostReplacementWithoutReissuingPeerAccess"),
             (web, "PilotWebOwnerSeesOneCompletionAfterMissedStopAndInterruptedConfirmation"),
+            (web, "RequestAfterOwnerDenialNeedsANewRequestAndEmployeeConfirmation"),
             (web, "EmployeeGrantReviewKeepsIndependentAppsWithoutAnOpenSessionAndClosesExactOldCards"),
             (web, "EmployeeGrantReviewRequiresTheExactRegisteredPilotScope"),
             (web, "EmployeeGrantRequestKeepsSameNameDecisionsSeparateAcrossWithdrawalAndReissue"),

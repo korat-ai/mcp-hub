@@ -32,6 +32,7 @@ PILOT_WEB_CASES = (
 PRODUCT_CASES = {
     PILOT_WEB_CLASS: (
         *PILOT_WEB_CASES,
+        "RequestAfterOwnerDenialNeedsANewRequestAndEmployeeConfirmation",
         "EmployeeGrantReviewKeepsIndependentAppsWithoutAnOpenSessionAndClosesExactOldCards",
         "EmployeeGrantReviewRequiresTheExactRegisteredPilotScope",
         "EmployeeGrantRequestKeepsSameNameDecisionsSeparateAcrossWithdrawalAndReissue",

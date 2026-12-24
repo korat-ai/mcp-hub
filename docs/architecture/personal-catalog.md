@@ -125,8 +125,13 @@ decide what the employee can do next.
   These states do not offer another confirmation.
 - **How to request again** is available when every matching request has
   expired or been withdrawn. Keep the earlier decisions visible. A new
-  submission in the app requires a fresh owner decision. A denial stays
-  visible without a prompt to reapply.
+  submission in the app requires a fresh owner decision.
+- **Denial** stays in the history. If the employee's business need changes,
+  a short note explains how to start a separate request in a registered
+  app. Show it once, only when all matching requests are denied, withdrawn
+  or expired, at least one was denied and every resource matches the
+  verified address. The note offers no address, copy button or resume
+  action. A pending request or live approval suppresses it.
 
 The listing and the inbox are two reads. If a label, mode or approval
 timestamp disagrees for the same publication and revision, keep the full
