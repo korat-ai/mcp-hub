@@ -1483,6 +1483,78 @@ describe('Sent request disclosures across automatic Catalog revalidation (#272)'
     },
   );
 
+  it('closes a changed focused denial after an immediate automatic refresh', async () => {
+    const { query, approved, prior, closed } = await openHistory();
+    server.use(http.get(requestsPath, () => inbox([approved, { ...prior, callbackNumber: 23456 }, closed])));
+    act(() => {
+      focusManager.setFocused(false);
+      window.dispatchEvent(new Event('focus'));
+      focusManager.setFocused(true);
+    });
+    await waitFor(() => expect(within(detailsOf(prior)!).getByText(requests.callbackNumber).nextElementSibling?.textContent).toBe('23456'));
+    await waitFor(() => expect(query.isFetching()).toBe(0));
+    expect(detailsOf(prior)?.open).toBe(false);
+    expect(document.activeElement?.closest('details')).toBeNull();
+    expect(detailsOf(approved)?.open).toBe(true);
+    expect(detailsOf(closed)?.open).toBe(false);
+  });
+
+  it('keeps unchanged choices and focus after immediate reordering and optional field normalization', async () => {
+    const { user, query, approved, prior, closed } = await openHistory();
+    await user.click(detailsOf(prior)!.querySelector('summary')!);
+    const summary = detailsOf(closed)!.querySelector('summary')!;
+    await user.click(summary);
+    summary.focus();
+    expect(detailsOf(prior)?.open).toBe(false);
+    expect(detailsOf(closed)?.open).toBe(true);
+    const { id, ...facts } = closed;
+    server.use(http.get(requestsPath, () => inbox([
+      { ...facts, callbackNumber: null, confirmation: null, id }, { ...prior, confirmation: null }, approved,
+    ])));
+    act(() => {
+      focusManager.setFocused(false);
+      window.dispatchEvent(new Event('focus'));
+      focusManager.setFocused(true);
+    });
+    await waitFor(() => expect(screen.getByRole('region', { name: requests.sent }).querySelector('details')).toHaveAttribute('data-request-id', id));
+    await waitFor(() => expect(query.isFetching()).toBe(0));
+    expect(detailsOf(approved)?.open).toBe(true);
+    expect(detailsOf(prior)?.open).toBe(false);
+    expect(detailsOf(closed)?.open).toBe(true);
+    expect(detailsOf(closed)?.querySelector('summary')).toHaveFocus();
+  });
+
+  it.each(['confirmation', 'withdrawal', 'registration', 'expiry'] as const)(
+    'discards invalid disclosure choices when %s updates without a checking render', async scenario => {
+      const { query, approved, prior, closed } = await openHistory();
+      detailsOf(approved)!.querySelector('summary')!.focus();
+      const key = serviceRequestsKey(employee);
+      const next = scenario === 'confirmation' ? { ...approved, confirmation: 'confirmed' as const }
+        : scenario === 'withdrawal' ? {
+          ...approved, status: 'withdrawn' as const, version: '55b00000-1111-4111-a111-111111111111', confirmation: null,
+        } : approved;
+      if (scenario === 'expiry') vi.spyOn(Date, 'now').mockReturnValue(Date.parse(approved.expiresAt) + 1);
+      act(() => {
+        expect(query.getQueryState(key)?.fetchStatus).toBe('idle');
+        query.setQueryData<ServiceRequestsDto>(key, {
+          accountId: employee, sent: [next, prior, closed], received: [], registrationChanged: scenario === 'registration',
+        });
+        expect(query.getQueryState(key)?.fetchStatus).toBe('idle');
+      });
+      if (scenario === 'registration') {
+        expect(await within(screen.getByRole('region', { name: requests.sent })).findByText(requests.registrationChanged)).toBeVisible();
+      } else {
+        const expected = scenario === 'confirmation' ? requests.confirmationRecorded
+          : scenario === 'withdrawal' ? requests.withdrawn : requests.expired;
+        await waitFor(() => expect(detailsOf(approved)?.querySelector('summary')).toHaveTextContent(expected));
+      }
+      expect(detailsOf(approved)?.open).toBe(false);
+      expect(detailsOf(prior)?.open).toBe(scenario !== 'registration');
+      expect(detailsOf(closed)?.open).toBe(false);
+      expect(document.activeElement?.closest('details')).toBeNull();
+    },
+  );
+
   it('restores exact summary focus independently of a manually closed disclosure', async () => {
     const { user, query, approved, prior, closed } = await openHistory();
     const summary = detailsOf(prior)!.querySelector('summary')!;

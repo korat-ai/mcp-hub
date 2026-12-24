@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { ReactNode } from 'react';
 import { onlineManager, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
@@ -28,28 +28,38 @@ const hints = { approve: 'approveHint', deny: 'denyHint', withdraw: 'withdrawHin
 const done = { approve: 'requestApproved', deny: 'requestDenied', withdraw: 'requestWithdrawn' } as const;
 type Feedback = { kind: 'notice' | 'blocked' | 'success'; message: keyof typeof serviceRequestMessages.en };
 
-type DisclosureChoice = { request: ServiceRequestDto; open: boolean };
+// A fast read can replace a request without ever rendering the checking state.
+// Keep its native disclosure only for the same facts, regardless of field order.
+function sentRowKey(row: ServiceRequestDto) {
+  const facts = { ...row, callbackNumber: row.callbackNumber ?? null, confirmation: row.confirmation ?? null };
+  return JSON.stringify(facts, Object.keys(facts).sort());
+}
+
 // The list is removed while checking. Capture native disclosure state before
 // removal, even if the browser has not delivered its asynchronous toggle yet.
-function useRequestDisclosures(rows: readonly ServiceRequestDto[], preserve: boolean, checking: boolean,
-  receipts: readonly ServiceRequestDto[]) {
+function useRequestDisclosures(rows: readonly ServiceRequestDto[], direction: ServiceRequestDirection,
+  preserve: boolean, checking: boolean, receipts: readonly ServiceRequestDto[]) {
+  // Reuse the same identity for fast and delayed reads, including the request ID.
+  // Only the effective status can change on a clock tick.
+  const sentKeys = useMemo(() => direction === 'sent'
+    ? new Map(rows.map(row => [row.id, sentRowKey(row)])) : undefined, [direction, rows]);
   const disclosures = useRef(new Map<string, HTMLDetailsElement>());
-  const saved = useRef<{ choices: Map<string, DisclosureChoice>; focused?: string; checking: boolean } | null>(null);
+  const saved = useRef<{ choices: Map<string, boolean>; focused?: string; checking: boolean } | null>(null);
   const listRef = useCallback((list: HTMLUListElement | null) => {
-    if (!list || !preserve) return;
+    if (!list || !preserve || !sentKeys) return;
     const elements = disclosures.current;
     return () => {
-      const choices = new Map<string, DisclosureChoice>();
+      const choices = new Map<string, boolean>();
       let focused: string | undefined;
       for (const row of rows) {
         const element = elements.get(row.id);
         if (!element || withdrawalReceiptFor(receipts, row)) continue;
         if (element.querySelector('summary') === document.activeElement) focused = row.id;
-        if (element.open || focused === row.id) choices.set(row.id, { request: row, open: element.open });
+        if (element.open || focused === row.id) choices.set(sentKeys.get(row.id)!, element.open);
       }
       saved.current = { choices, focused, checking: false };
     };
-  }, [preserve, rows, receipts]);
+  }, [preserve, rows, receipts, sentKeys]);
 
   useLayoutEffect(() => {
     const previous = saved.current;
@@ -66,22 +76,19 @@ function useRequestDisclosures(rows: readonly ServiceRequestDto[], preserve: boo
     }
     saved.current = null;
     // Ignore ref changes that did not span a check, including ordinary rerenders.
-    if (!preserve || !previous.checking) return;
+    if (!preserve || !previous.checking || !sentKeys) return;
     for (const row of rows) {
-      const choice = previous.choices.get(row.id);
-      if (!choice) continue;
-      const old = choice.request;
+      const open = previous.choices.get(sentKeys.get(row.id)!);
+      if (open === undefined) continue;
       const element = disclosures.current.get(row.id);
-      if (!element || row.version !== old.version || row.status !== old.status
-        || row.confirmation !== old.confirmation || !sameRequestDetails(row, old)
-        || requestStatus(row, Date.now()) === 'expired' || withdrawalReceiptFor(receipts, row)) continue;
-      element.open = choice.open;
+      if (!element || requestStatus(row, Date.now()) === 'expired' || withdrawalReceiptFor(receipts, row)) continue;
+      element.open = open;
       if (previous.focused === row.id && document.activeElement === document.body) {
         element.querySelector('summary')?.focus({ preventScroll: true });
       }
     }
-  }, [checking, preserve, rows, receipts]);
-  return { disclosures, listRef };
+  }, [checking, preserve, rows, receipts, sentKeys]);
+  return { disclosures, listRef, sentKeys };
 }
 
 const noRequests: readonly ServiceRequestDto[] = [];
@@ -203,7 +210,7 @@ function RequestsForAccount({
   const rows = ready ? query.data[direction] : noRequests;
   const preserveSent = available && direction === 'sent' && !continuing && !confirmation
     && decision.phase === 'idle' && !query.data.registrationChanged;
-  const { disclosures, listRef } = useRequestDisclosures(rows, preserveSent, refreshing, withdrawalReceipts);
+  const { disclosures, listRef, sentKeys } = useRequestDisclosures(rows, direction, preserveSent, refreshing, withdrawalReceipts);
   const summaryKey = (row: ServiceRequestDto) =>
     JSON.stringify([row.name, row.organizationName, row.spaceName, row.clientName]);
   const nameCounts = new Map<string, number>();
@@ -459,6 +466,9 @@ function RequestsForAccount({
             const showEmployeeName = nameKey !== row.employeeId;
             const showEmployeeId = !showEmployeeName || (employeeIdsByName.get(nameKey)?.size ?? 0) > 1;
             const summaryId = `${headingId}-${row.id}`;
+            const itemKey = sentKeys
+              ? `${sentKeys.get(row.id)}:${status}:${Boolean(query.data?.registrationChanged)}:${Boolean(receipt)}`
+              : row.id;
             const navigation = direction === 'sent' && onContinue && !query.data?.registrationChanged
               && (hint === 'employeeReturnToApp' || hint === 'confirmationRecorded') && (
                 <Button type="button" variant="outline" className="h-auto min-h-11 whitespace-normal"
@@ -474,7 +484,7 @@ function RequestsForAccount({
                 </Button>
               );
             return (
-              <li key={row.id} className="overflow-hidden rounded-xl border border-border bg-card">
+              <li key={itemKey} className="overflow-hidden rounded-xl border border-border bg-card">
                 <details data-request-id={row.id} className="group" ref={element => {
                   if (element) disclosures.current.set(row.id, element);
                   else disclosures.current.delete(row.id);
