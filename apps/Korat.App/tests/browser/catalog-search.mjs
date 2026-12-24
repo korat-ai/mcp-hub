@@ -122,7 +122,7 @@ async function mockRequests(context, responses, expectedOrigin, requests, failur
       if (Object.hasOwn(responses, path)) {
         if (path !== listingPath || request.headers()['x-korat-request-guide'] === '1') {
           requests.push(path);
-          return route.fulfill({ json: responses[path], headers: { 'cache-control': 'no-store' } });
+          return route.fulfill({ json: await responses[path], headers: { 'cache-control': 'no-store' } });
         }
       }
       if (path === '/app/catalog') return route.fulfill({ path: join(root, 'index.html') });
@@ -488,20 +488,18 @@ async function exerciseApprovedRequest(browser, locale, width) {
       await ready.waitFor();
       // Hold all inbox reads until the former list has actually left the DOM.
       // A synchronous fixture response can otherwise skip the checking render.
+      const original = responses[inboxPath];
       let release;
-      const held = new Promise(resolve => { release = resolve; });
-      const inboxUrl = requestOrigin + inboxPath;
-      const hold = async route => { await held; await route.fallback(); };
-      await page.route(inboxUrl, hold);
+      responses[inboxPath] = new Promise(resolve => { release = resolve; });
       try {
-        const reading = page.waitForRequest(request => request.url() === inboxUrl && request.method() === 'GET');
+        const reading = page.waitForRequest(request => request.url() === requestOrigin + inboxPath && request.method() === 'GET');
         await page.evaluate(() => window.dispatchEvent(new Event('focus')));
         await reading;
         await queue.getByRole('status').waitFor();
         assert.equal(await queue.locator('details').count(), 0, 'Requests are hidden while checking');
       } finally {
-        release();
-        await page.unroute(inboxUrl, hold);
+        responses[inboxPath] = original;
+        release(original);
       }
       await ready.waitFor();
       await oldSummary.waitFor();
