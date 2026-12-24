@@ -63,6 +63,21 @@ export function ResumeGuide({ endpoint, describedBy, expiresAt, onGuideAction, b
   );
 }
 
+export function ConfirmedGuide({ describedBy, expiresAt, onGuideAction }: {
+  describedBy: string;
+  expiresAt: number;
+  onGuideAction: GuideHandler;
+}) {
+  const t = useMessages(catalogMessages);
+  return (
+    <GuideDisclosure title={t.confirmedGuideTitle} describedBy={describedBy} expiresAt={expiresAt}
+      onOpen={() => onGuideAction('review')}>
+      <p>{t.confirmedAppRead}</p>
+      <p>{t.confirmedAppRecovery}</p>
+    </GuideDisclosure>
+  );
+}
+
 function GuideDisclosure({ title, onOpen, describedBy, expiresAt, children, buttonRef }: {
   title: string;
   onOpen: () => boolean;
