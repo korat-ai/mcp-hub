@@ -128,6 +128,7 @@ function ServicesForAccount({ accountId, accountFetchStatus, refreshAccount }: {
   const [feedback, setFeedback] = useState<Feedback>();
   const [retry, setRetry] = useState<ServiceOperation>();
   const [confirmation, setConfirmation] = useState<{ value: ServiceConfirmation; revision: number }>();
+  const mounted = useRef(false);
   const running = useRef(false);
   const feedbackRegion = useRef<HTMLDivElement>(null);
   const confirmationTrigger = useRef<HTMLElement | null>(null);
@@ -144,6 +145,7 @@ function ServicesForAccount({ accountId, accountFetchStatus, refreshAccount }: {
   }, [accountId, queryClient]);
 
   useLayoutEffect(() => {
+    mounted.current = true;
     function recheck() {
       setConfirmation(undefined);
       void recheckServices();
@@ -161,6 +163,7 @@ function ServicesForAccount({ accountId, accountFetchStatus, refreshAccount }: {
     document.addEventListener('visibilitychange', visibilityChanged);
     window.addEventListener('pageshow', pageRestored);
     return () => {
+      mounted.current = false;
       document.removeEventListener('visibilitychange', visibilityChanged);
       window.removeEventListener('pageshow', pageRestored);
     };
@@ -193,7 +196,7 @@ function ServicesForAccount({ accountId, accountFetchStatus, refreshAccount }: {
     setConfirmation(undefined);
     setFeedback(undefined);
 
-    let sessionValid = true;
+    let recheckAfterWrite = true;
     try {
       const { command, identity } = operation;
       if (command.action === 'assign') {
@@ -206,9 +209,13 @@ function ServicesForAccount({ accountId, accountFetchStatus, refreshAccount }: {
     } catch (error) {
       const status = error instanceof ApiError ? error.status : undefined;
       if (status === 401 || status === 403) {
-        sessionValid = false;
-        setRetry(undefined);
-        setSessionError(new ApiError(status, 'Sign in again'));
+        // The mounted view handles its own SSO failure. After navigation,
+        // the active view for this account needs to verify its own session.
+        if (mounted.current) {
+          recheckAfterWrite = false;
+          setRetry(undefined);
+          setSessionError(new ApiError(status, 'Sign in again'));
+        }
       } else if (status === 404 || status === 409) {
         setRetry(undefined);
         const message = operation.command.action === 'assign' && status === 409 ? 'rolesConflict' : 'serviceChanged';
@@ -221,7 +228,7 @@ function ServicesForAccount({ accountId, accountFetchStatus, refreshAccount }: {
         setFeedback({ kind: 'error', message: 'ambiguousResult' });
       }
     } finally {
-      if (sessionValid) await recheckServices();
+      if (recheckAfterWrite) await recheckServices();
       running.current = false;
       setBusy(false);
     }

@@ -764,6 +764,105 @@ describe('Account → Team sharing → Services', () => {
       act(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
     }
 
+    it.each([
+      ['approve', 403, 'GET before denial'],
+      ['reject', 403, 'GET after denial'],
+      ['approve', 401, 'GET after denial'],
+      ['reject', 401, 'GET before denial'],
+      ['approve', 401, 'stays open'],
+      ['reject', 403, 'stays open'],
+      ['approve', 403, 'renewed session'],
+      ['reject', 401, 'stays away'],
+      ['approve', 403, 'different account'],
+    ] as const)('checks Services after a late $0 $1 with $2', async (action, status, mode) => {
+      enableCsrf();
+      const label = action === 'approve' ? 'Approve' : 'Reject';
+      const renewedOwner = 'Current owner in a verified session';
+      const reentered = mode === 'GET before denial' || mode === 'GET after denial' || mode === 'renewed session';
+      const heldRead = mode === 'GET after denial';
+      const otherAccount = mode === 'different account';
+      const renewed = mode === 'renewed session';
+      const key = ['organization-sharing-services', reviewer];
+      let account = reviewer;
+      let denied = false;
+      let oldSignal: AbortSignal | undefined;
+      let releasePost!: () => void;
+      let releaseRead!: () => void;
+      const post = new Promise<void>(resolve => { releasePost = resolve; });
+      const staleRead = new Promise<void>(resolve => { releaseRead = resolve; });
+      const reads: string[] = [];
+      const commands: unknown[] = [];
+      server.use(
+        http.get(path, async ({ request }) => {
+          reads.push(account);
+          const reply = denied && !renewed && account === reviewer
+            ? new HttpResponse('Private session detail', { status })
+            : HttpResponse.json(account === reviewer && !denied ? prior : overview(account, { work: [work({
+              status: 'pending', canDecide: true, publisherId: delegatedPublisher, reviewerId: account,
+              spaceOwner: { accountId: owner, displayName: renewedOwner },
+            })] }));
+          if (reads.length === 2 && heldRead) {
+            oldSignal = request.signal;
+            await staleRead;
+          }
+          return reply;
+        }),
+        http.post(`${path}/${serviceId}/${action}`, async ({ request }) => {
+          await recordCommand(request, commands);
+          await post;
+          denied = true;
+          return new HttpResponse(null, { status });
+        }),
+      );
+      const { client, user } = renderServices(() => account);
+      try {
+        await user.click(await screen.findByRole('button', { name: label }));
+        await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: label }));
+        await waitFor(() => expect(commands).toHaveLength(1));
+        if (reentered || mode === 'stays away' || otherAccount) {
+          await user.click(screen.getByRole('link', { name: 'Back to Team sharing' }));
+          await waitFor(() => expect(client.getQueryState(key)).toBeUndefined());
+        }
+        if (otherAccount) {
+          account = alternateOwner;
+          await act(async () => { await client.invalidateQueries({ queryKey: queryKeys.auth.me() }); });
+        }
+        if (reentered || otherAccount) {
+          await user.click(await screen.findByRole('link', { name: 'Services' }));
+          await waitFor(() => expect(reads).toHaveLength(2));
+          if (!heldRead) expect(await screen.findByText(otherAccount ? renewedOwner : ownerName)).toBeVisible();
+        }
+
+        await act(async () => releasePost());
+        await waitFor(() => expect(denied).toBe(true));
+        if (mode === 'stays away') {
+          expect(reads).toEqual([reviewer]);
+          expect(client.getQueryState(key)).toBeUndefined();
+          await user.click(screen.getByRole('link', { name: 'Services' }));
+        }
+        if (renewed || otherAccount) {
+          expect(await screen.findByText(renewedOwner)).toBeVisible();
+          expect(screen.getByRole('button', { name: label })).toBeEnabled();
+          expect(screen.queryByRole('link', { name: 'Continue with SSO' })).toBeNull();
+          expect(screen.queryByText(ownerName)).toBeNull();
+        } else {
+          expect(await screen.findByRole('link', { name: 'Continue with SSO' })).toBeVisible();
+          if (heldRead) expect(oldSignal?.aborted).toBe(true);
+          await act(async () => releaseRead());
+          expectDecisionHidden();
+        }
+        expect(screen.queryByText('Private session detail')).toBeNull();
+        expect(screen.queryByRole('button', { name: 'Retry action' })).toBeNull();
+        expect(commands).toEqual([{ accountId: reviewer, operationId: expect.stringMatching(uuid) }]);
+        expect(reads).toEqual(otherAccount ? [reviewer, alternateOwner] : Array(
+          reentered ? 3 : mode === 'stays away' ? 2 : 1,
+        ).fill(reviewer));
+      } finally {
+        releasePost();
+        releaseRead();
+      }
+    });
+
     it('accepts a fresh response on a page opened with a cached summary', async () => {
       let reads = 0;
       server.use(http.get(path, () => HttpResponse.json(++reads === 1 ? prior : overview(reviewer))));
