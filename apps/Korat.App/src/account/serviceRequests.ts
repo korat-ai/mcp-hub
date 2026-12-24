@@ -186,8 +186,12 @@ export function sameNavigationRequest(row: ServiceRequestDto, expected: ServiceR
 }
 
 // A changed request can lead back to its history, never to the old instructions.
-export function canReviewChangedRequest(row: ServiceRequestDto, original: ServiceRequestDto, now: number) {
+export function canReviewChangedRequest(row: ServiceRequestDto, original: ServiceRequestDto, now: number, observed?: ServiceRequestDto) {
   if (row.id !== original.id || !sameRequestDetails(row, original)) return false;
+  // A withdrawal or expiry is final. The server can persist a previously
+  // projected expiry with a new version after a subsequent submission.
+  if (observed?.status === 'withdrawn' && (row.status !== 'withdrawn' || row.version !== observed.version)) return false;
+  if (observed?.status === 'expired' && row.status !== 'expired') return false;
   if (row.status === 'approved') {
     return original.confirmation === 'returnToApp' && row.version === original.version
       && serviceNavigationHint(row, now) === 'confirmationRecorded';
@@ -195,15 +199,4 @@ export function canReviewChangedRequest(row: ServiceRequestDto, original: Servic
   if (row.confirmation != null) return false;
   // Local time alone can close the guide. Wait for the inbox to report expiry.
   return confirmsWithdrawal(row, original) || (row.status === 'expired' && Date.parse(original.expiresAt) <= now);
-}
-
-// Withdrawal and expiry are final. A server may later persist the projected
-// expiry with a new version. A recorded confirmation can still be withdrawn.
-export function matchesObservedRequest(row: ServiceRequestDto, observed: ServiceRequestDto, now: number) {
-  if (row.id !== observed.id || !sameRequestDetails(row, observed)) return false;
-  if (observed.status === 'approved') {
-    return sameNavigationRequest(row, observed, now) || canReviewChangedRequest(row, observed, now);
-  }
-  return row.status === observed.status && row.confirmation == null
-    && (row.status === 'expired' ? Date.parse(row.expiresAt) <= now : row.version === observed.version);
 }

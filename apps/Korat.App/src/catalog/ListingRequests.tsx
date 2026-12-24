@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, type Ref } from 'react';
-import { canReviewChangedRequest, confirmsWithdrawal, matchesObservedRequest, requestHint, requestStatus, requestsForListing, sameRequestDetails, sameNavigationRequest, withdrawalReceiptFor } from '@/account/serviceRequests';
+import { canReviewChangedRequest, confirmsWithdrawal, requestHint, requestStatus, requestsForListing, sameRequestDetails, sameNavigationRequest, withdrawalReceiptFor } from '@/account/serviceRequests';
 import type { SentRequestState } from '@/account/serviceRequests';
 import { AccessReviewTime } from '@/components/domain/AccessReviewTime';
 import { Badge } from '@/components/ui/badge';
@@ -24,12 +24,11 @@ export type RequestNavigation = {
   shortcut?: RequestShortcut;
   onInstructionsReady: (request: ServiceRequestDto, button: HTMLButtonElement) => void;
   onInstructionsUnavailable: (request: ServiceRequestDto, element: HTMLParagraphElement) => void;
-  onRequestChanged: (original: ServiceRequestDto, observed: ServiceRequestDto) => void;
   onShowListingRequests: (request: ServiceRequestDto, history?: { row: ServiceRequestDto; heading: HTMLHeadingElement }) => void;
 };
 
 export function ListingRequests({ state, now, onOpen, listing, onGuideAction, shortcut, onInstructionsReady,
-  onInstructionsUnavailable, withdrawalReceipts, onRequestChanged, onShowListingRequests }: RequestNavigation & {
+  onInstructionsUnavailable, withdrawalReceipts, onShowListingRequests }: RequestNavigation & {
   state: SentRequestState;
   now: number;
   onOpen: (request: ServiceRequestDto) => void;
@@ -74,15 +73,8 @@ export function ListingRequests({ state, now, onOpen, listing, onGuideAction, sh
     });
   const verifiedHistory = verifiedListing && !unresolvedWithdrawal;
   const changedRequest = instructionsTarget && !shortcut?.localWithdrawal && !receipt && verifiedHistory && endpoint
-    ? rows.find(row => row.resource === endpoint && canReviewChangedRequest(row, instructionsTarget, now)
-      && (!shortcut?.observed || matchesObservedRequest(row, shortcut.observed, now)))
+    ? rows.find(row => row.resource === endpoint && canReviewChangedRequest(row, instructionsTarget, now, shortcut?.observed))
     : undefined;
-
-  useEffect(() => {
-    if (instructionsTarget && changedRequest && shortcut?.observed?.status !== changedRequest.status) {
-      onRequestChanged(instructionsTarget, changedRequest);
-    }
-  }, [instructionsTarget, changedRequest, shortcut?.observed, onRequestChanged]);
 
   if (state.kind === 'hidden' && !instructionsTarget) return null;
   const reviewing = shortcut?.reviewing && Boolean(changedRequest);
@@ -104,7 +96,7 @@ export function ListingRequests({ state, now, onOpen, listing, onGuideAction, sh
       {targetMissing && changedRequest && instructionsTarget && (
         <Button type="button" variant="outline" size="sm" className="h-auto min-h-11 max-w-full whitespace-normal"
           onClick={() => {
-            if (heading.current && canReviewChangedRequest(changedRequest, instructionsTarget, Date.now())) {
+            if (heading.current && canReviewChangedRequest(changedRequest, instructionsTarget, Date.now(), shortcut?.observed)) {
               onShowListingRequests(instructionsTarget, { row: changedRequest, heading: heading.current });
             }
           }}>

@@ -5,7 +5,7 @@ import { LibraryBig, RefreshCw, Search, X } from 'lucide-react';
 import { useMe } from '@/account/hooks';
 import { normalizeAccountId } from '@/account/organizationSharing';
 import { ServiceRequestsSection } from '@/account/ServiceRequestsSection';
-import { sameNavigationRequest, sameRequestDetails, serviceRequestsKey, withdrawalReceiptFor, withdrawalReceiptsKey } from '@/account/serviceRequests';
+import { canReviewChangedRequest, sameNavigationRequest, sameRequestDetails, serviceRequestsKey, withdrawalReceiptFor, withdrawalReceiptsKey } from '@/account/serviceRequests';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { formatMessage, useLocale, useMessages } from '@/i18n';
@@ -292,6 +292,16 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
     setInstructionsFailed(false);
     onInstructionsAccount(undefined);
   }, [onInstructionsAccount]);
+
+  // Retain only the latest change to this shortcut. A fresh listing and
+  // matching inbox are still required before showing any history or action.
+  const observeSentRequests = useCallback((rows: readonly ServiceRequestDto[], now: number) => {
+    if (!shortcut || shortcut.localWithdrawal) return;
+    const observed = rows.find(row => canReviewChangedRequest(row, shortcut.request, now, shortcut.observed));
+    if (observed && observed.status !== shortcut.observed?.status) {
+      setShortcut(current => current === shortcut ? { ...current, observed } : current);
+    }
+  }, [shortcut]);
 
   function selectEntry(entry: CatalogEntry) {
     pendingRowFocus.current = false;
@@ -738,9 +748,6 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
                 data={!checkingListing && listing.isSuccess ? listing.data : undefined} reference={sharedEntry?.reference} failure={listingFailure}
                 onRetry={retryListing} onRefreshResults={blockedInspector ? backToResults : undefined} onGuideAction={handleGuideAction}
                 shortcut={shortcut} onInstructionsReady={focusInstructions} onInstructionsUnavailable={focusInstructionsFailure}
-                onRequestChanged={(request, observed) => {
-                  setShortcut(current => current?.request === request && !current.localWithdrawal ? { ...current, observed } : current);
-                }}
                 onShowListingRequests={(request, history) => {
                   if (latestListingVisit.current !== listingVisit || !instructionsActive.current || request !== instructionsTarget) return;
                   if (!history) return clearInstructions();
@@ -772,6 +779,7 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
   if (listingBlock?.kind === 'auth' || (query.error instanceof ApiError && query.error.status === 401)) return content;
   return (
     <ServiceRequestsSection direction="sent" onContinue={request => { void openInstructions(request); }} continuing={verifying}
+      onSentRequests={observeSentRequests}
       onReviewStart={() => {
         // A late listing would refresh the inbox and dismiss the employee's decision dialog.
         if (instructionsTarget && (verifying || listing.isFetching)) closeInstructions();

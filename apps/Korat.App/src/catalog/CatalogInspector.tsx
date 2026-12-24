@@ -214,7 +214,7 @@ export function CatalogSharedInspector({ mobileOpen, headingRef, onBack, data, r
   );
 }
 
-function CurrentListingRequests({ listing, onGuideAction, shortcut, onInstructionsReady, onInstructionsUnavailable, onRequestChanged,
+function CurrentListingRequests({ listing, onGuideAction, shortcut, onInstructionsReady, onInstructionsUnavailable,
   onShowListingRequests }: RequestNavigation & {
   listing: SharedServiceListing;
   onGuideAction: GuideHandler;
@@ -249,7 +249,6 @@ function CurrentListingRequests({ listing, onGuideAction, shortcut, onInstructio
       if (instructionsTarget && sameNavigationRequest(request, instructionsTarget, Date.now())
         && inbox.isCurrent() && onGuideAction(listing, 'review')) onInstructionsReady(request, button);
     }} onInstructionsUnavailable={onInstructionsUnavailable}
-    onRequestChanged={onRequestChanged}
     onShowListingRequests={(request, history) => {
       if (inbox.isCurrent() && onGuideAction(listing, 'review')) onShowListingRequests(request, history);
     }} />;

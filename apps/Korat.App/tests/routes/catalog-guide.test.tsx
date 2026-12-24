@@ -1922,6 +1922,41 @@ describe('Returning to service instructions from an own approved request', () =>
     expect(withdraw).toHaveBeenCalledOnce();
   });
 
+  it.each(['expired', 'confirmed', 'withdrawn'] as const)('remembers %s from the sent inbox while the listing is unavailable', async change => {
+    const start = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+    const target = request('approved', { expiresAt: new Date(start + 60_000).toISOString() });
+    let row = target;
+    let failed = false;
+    server.use(http.get(requestsPath, () => inbox([row])),
+      http.get(listingPath, () => failed ? new HttpResponse(null, { status: 503 }) : HttpResponse.json(listing)));
+    const { user } = await openApprovedInstructions(target, false);
+    failed = true;
+    clock.mockReturnValue(start + 30_000);
+    act(() => { window.dispatchEvent(new Event('focus')); });
+    await screen.findByRole('button', { name: t.listingRetry });
+    clock.mockReturnValue(start + (change === 'expired' ? 61_000 : 35_000));
+    row = change === 'confirmed' ? { ...target, confirmation: 'confirmed' } : {
+      ...target, status: change, confirmation: null,
+      version: change === 'withdrawn' ? '55b00000-1111-4111-a111-111111111111' : target.version,
+    };
+    const sent = within(screen.getByRole('region', { name: requests.sent }));
+    await user.click(sent.getByRole('button', { name: requests.refresh }));
+    await sent.findByText(change === 'confirmed' ? requests.confirmationRecorded : requests[change]);
+    const retry = await screen.findByRole('button', { name: t.listingRetry });
+    failed = false;
+    if (change !== 'expired') row = target; // The next inbox read lags behind.
+    await user.click(retry);
+    const panel = within(await screen.findByRole('region', { name: t.listingRequests }));
+    if (change === 'expired') {
+      await user.click(await panel.findByRole('button', { name: t.reviewServiceRequests }));
+      expect(panel.getByText(requests.expired)).toBeVisible();
+    } else {
+      expect(await panel.findByText(failureNotice)).toBeVisible();
+      expect(panel.queryByRole('button')).toBeNull();
+    }
+  });
+
   it('rechecks an expired shortcut after a temporary listing error', async () => {
     const start = Date.now();
     const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
