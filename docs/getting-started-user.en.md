@@ -100,9 +100,11 @@ both accounts see that the employee needs to return to the app after approval.
 Both accounts can see that confirmation was recorded. A second request with
 different permissions cannot automatically replace an existing confirmation
 for the same app and service. In the app, check that the expected tool
-appears, then try an approved read and check its result. If the approval
-was used and the connection failed, withdraw the request and send a new
-one from the app.
+appears, then try an approved read and check its result. If it works,
+you don’t need another request. If the connection dropped, reconnect with
+the same settings. Only if the app never received confirmation and still
+can’t reconnect, withdraw that specific request and submit a new one from
+the app. The Space owner must approve it.
 
 The request and its approval expire 24 hours after submission. A server restart
 with the same registration keeps the original request and deadline. If the

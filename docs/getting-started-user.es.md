@@ -115,8 +115,11 @@ Ambas cuentas ven que se registró la confirmación.
 Otra solicitud con permisos distintos para la misma aplicación y servicio
 no sustituye automáticamente a la que ya se confirmó.
 En la aplicación, busca la herramienta prevista, realiza una consulta de
-solo lectura autorizada y comprueba el resultado. Si ya se usó la aprobación
-y la conexión falló, retira la solicitud y envía otra desde la aplicación.
+solo lectura autorizada y comprueba el resultado. Si funciona, no hace falta
+otra solicitud. Si se cortó la conexión, vuelve a conectarte con los mismos
+ajustes. Solo si la aplicación no recibió la confirmación y sigues sin poder
+conectarte, retira esa solicitud y envía una nueva desde la aplicación.
+El propietario del Espacio deberá aprobarla.
 
 La solicitud y su aprobación caducan 24 horas después del envío. Si se
 reinicia el servidor con el mismo registro, la solicitud conserva su fecha

@@ -73,6 +73,8 @@ const requestLanguages = {
     listingDescription: 'The listing itself does not grant access to tools. Permissions depend on your account and app.',
     firstStep: 'To request access, start in a registered app and choose this service.', requestGuide: 'How to request access',
     reapply: 'How to request again', afterDenial: /If your reason for needing access has changed/,
+    confirmed: 'Confirmation for this service was recorded.',
+    check: 'Check whether the service works in that app. If it does, you don’t need a new request.',
     shared: 'Shared with you', listing: 'Requests for this service', sent: 'Your service requests', view: 'View request',
     denied: 'Denied', approved: 'Approved', reference: 'Request reference', deadline: 'Deadline',
     publication: 'Publication reference', client: 'Application registration', resume: 'Resume in this app',
@@ -84,6 +86,8 @@ const requestLanguages = {
     listingDescription: 'Сама карточка не даёт доступа к инструментам. Права зависят от учётной записи и приложения.',
     firstStep: 'Чтобы запросить доступ, начните подключение в зарегистрированном приложении и выберите этот сервис.', requestGuide: 'Как запросить доступ',
     reapply: 'Как подать новую заявку', afterDenial: /Если причина запроса изменилась/,
+    confirmed: 'Подтверждение этого сервиса зафиксировано.',
+    check: 'Проверьте, работает ли сервис в этом приложении. Если работает, новая заявка не нужна.',
     shared: 'Поделились с вами', listing: 'Заявки на этот сервис', sent: 'Мои запросы к сервисам', view: 'К заявке',
     denied: 'Отклонено', approved: 'Одобрено', reference: 'Идентификатор запроса', deadline: 'Срок действия',
     publication: 'Идентификатор публикации', client: 'Регистрация приложения', resume: 'Как продолжить в приложении',
@@ -95,6 +99,8 @@ const requestLanguages = {
     listingDescription: 'La ficha por sí sola no da acceso a las herramientas. Los permisos dependen de tu cuenta y de la aplicación.',
     firstStep: 'Para solicitar acceso, inicia la conexión en una aplicación registrada y elige este servicio.', requestGuide: 'Cómo solicitar acceso',
     reapply: 'Cómo volver a solicitar acceso', afterDenial: /Si ha cambiado el motivo por el que necesitas acceso/,
+    confirmed: 'Se registró la confirmación de este servicio.',
+    check: 'Comprueba si el servicio funciona en esa aplicación. Si funciona, no hace falta otra solicitud.',
     shared: 'Compartidos contigo', listing: 'Solicitudes para este servicio', sent: 'Tus solicitudes de acceso a servicios', view: 'Ver solicitud',
     denied: 'Rechazada', approved: 'Aprobada', reference: 'Referencia de la solicitud', deadline: 'Fecha límite',
     publication: 'Referencia de la publicación', client: 'Registro de la aplicación', resume: 'Cómo continuar en la aplicación',
@@ -362,6 +368,8 @@ async function exerciseApprovedRequest(browser, locale, width) {
     await page.goto(expectedUrl);
     const selectService = page.getByRole('region', { name: labels.shared, exact: true })
       .getByRole('button', { name: `${listing.name}, ${listing.spaceName}, ${labels.listingStatus}`, exact: true });
+    const caption = `${listing.spaceName} · ${labels.listingStatus}`;
+    await checkReadableText(selectService.getByText(caption, { exact: true }), caption, 'Shared result');
     await activate(page, selectService, mobile);
 
     const listingRequests = page.getByRole('region', { name: labels.listing, exact: true });
@@ -442,8 +450,10 @@ async function exerciseApprovedRequest(browser, locale, width) {
       return document.activeElement === el && rect.top >= 0 && rect.bottom <= innerHeight
         && el.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
     }), 'The exact confirmed request has a focused, unobscured return action');
-    assert.equal(await listingRequests.getByRole('button', { name: labels.resume, exact: true }).count(), 0);
     const inspector = page.getByRole('region', { name: labels.details, exact: true });
+    assert.ok(await next.getByText(labels.confirmed, { exact: true }).isVisible());
+    assert.ok(await next.getByText(labels.check, { exact: true }).isVisible());
+    assert.equal(await inspector.getByText(labels.returnToApp, { exact: true }).count(), 0);
     assert.ok(await inspector.getByText(labels.listingStatus, { exact: true }).isVisible());
     assert.ok(await inspector.getByText(labels.listingDescription, { exact: true }).isVisible());
     const publicationLabel = inspector.getByText(labels.listingApprovedAt, { exact: true });
@@ -453,7 +463,7 @@ async function exerciseApprovedRequest(browser, locale, width) {
     assert.equal(await publicationTime.getAttribute('datetime'), listing.approvedAt);
     assert.equal(await inspector.getByText(labels.firstStep, { exact: true }).count(), 0);
     assert.equal(await inspector.getByText(labels.afterDenial).count(), 0);
-    for (const name of [labels.requestGuide, labels.reapply]) {
+    for (const name of [labels.resume, labels.requestGuide, labels.reapply]) {
       assert.equal(await inspector.getByRole('button', { name, exact: true }).count(), 0);
     }
     for (const path of ['/api/auth/me', '/api/catalog', listingPath, inboxPath]) {
