@@ -1730,6 +1730,74 @@ describe('Access removal history', () => {
     expect(detailReads).toEqual([null, cursor, null]);
   });
 
+  it.each([
+    ['ru', 'История отключений', 'Hub завершил проверку отзыва',
+      'Hub проверил прежние разрешения. Уже переданные ответы могут остаться в приложении.'],
+    ['en', 'Access removal history', 'Hub finished checking access removal',
+      'Hub checked the original permissions. Responses already sent may remain in the app.'],
+    ['es', 'Historial de revocaciones', 'El Hub terminó de verificar la revocación',
+      'El Hub revisó los permisos originales. Las respuestas ya enviadas pueden seguir en la aplicación.'],
+  ] as const)('scopes the result to Hub and explains it once per expanded removal in %s', async (
+    language, history, label, notice,
+  ) => {
+    const user = userEvent.setup();
+    signedInAs(owner);
+    act(() => setLanguage(language));
+    const reported = { ...summary, issuanceCount: 2, status: 'completed', completedAt };
+    server.use(
+      http.get(path, () => HttpResponse.json(ownerOverview())),
+      http.get(removals, () => HttpResponse.json({ items: [reported] })),
+      http.get(`${removals}/${assignmentId}`, () => HttpResponse.json({
+        summary: reported, items: [completedEntry, { ...completedEntry, serviceName: 'Runbooks' }],
+      })),
+    );
+
+    renderRoute();
+    await user.click(await screen.findByRole('button', { name: history }));
+    const row = await screen.findByRole('button', { name: /Anna/ });
+    expect(row).toHaveTextContent(label);
+    expect(screen.queryByText(notice)).toBeNull();
+    await user.click(row);
+    expect(await screen.findByText(notice)).toBeVisible();
+    const results = within(screen.getByRole('group', { name: history }));
+    for (const service of ['Metrics directory', 'Runbooks']) {
+      expect(results.getByText(service).closest('li')).toHaveTextContent(label);
+    }
+    await user.click(row);
+    expect(row).toHaveTextContent(label);
+    expect(screen.queryByText(notice)).toBeNull();
+  });
+
+  it.each([
+    ['missing completion date', { completedAt: null }, [completedEntry]],
+    ['no permissions', { issuanceCount: 0, serviceCount: 0 }, []],
+    ['empty page', {}, []],
+    ['truncated result', { issuanceCount: 2 }, [completedEntry]],
+    ['different completion time', { completedAt: '2026-12-16T10:07:00Z' }, [completedEntry]],
+    ['missing permission date', {}, [{ ...completedEntry, completedAt: 'unknown' }]],
+    ['outstanding receipt', {}, [{ ...completedEntry, reason: 'confirmation' }]],
+    ['mixed statuses', { issuanceCount: 2 }, [completedEntry, { ...completedEntry, status: 'pending' }]],
+  ] as const)('withholds completion on conflicting detail evidence (%s)', async (_, changes, items) => {
+    const user = userEvent.setup();
+    signedInAs(owner);
+    const reported = { ...summary, serviceCount: 1, issuanceCount: 1, status: 'completed', completedAt, ...changes };
+    server.use(
+      http.get(path, () => HttpResponse.json(ownerOverview())),
+      http.get(removals, () => HttpResponse.json({ items: [reported] })),
+      http.get(`${removals}/${assignmentId}`, () => HttpResponse.json({ summary: reported, items })),
+    );
+
+    renderRoute();
+    await user.click(await screen.findByRole('button', { name: 'Access removal history' }));
+    const row = await screen.findByRole('button', { name: /Anna/ });
+    if (!reported.completedAt || !reported.issuanceCount) expect(row).toHaveTextContent('Status unavailable');
+    await user.click(row);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load the permissions');
+    expect(row).toHaveTextContent('Status unavailable');
+    expect(screen.queryByText(/Hub finished checking/)).toBeNull();
+    expect(screen.queryByText(/Responses already sent/)).toBeNull();
+  });
+
   it('shows one current page, retries its cursor, and reads the previous page again after completion', async () => {
     const user = userEvent.setup();
     signedInAs(owner);
@@ -1779,7 +1847,7 @@ describe('Access removal history', () => {
     await user.click(screen.getByRole('button', { name: 'Retry loading permissions' }));
     expect(await screen.findByText('Metrics directory')).toBeVisible();
     expect(row).toHaveTextContent('Anna Updated');
-    expect(row).toHaveTextContent('Disconnection complete');
+    expect(row).toHaveTextContent('Hub finished checking access removal');
     expect(screen.queryByText('Waiting for earlier version')).toBeNull();
 
     await user.click(screen.getByRole('button', { name: 'Previous page' }));
@@ -1792,7 +1860,7 @@ describe('Access removal history', () => {
   it('replaces the aggregate with fresh detail results and clears protected rows on an authorization failure', async () => {
     const user = userEvent.setup();
     signedInAs(owner);
-    const reported = { ...summary, status: 'completed' as const, completedAt };
+    const reported = { ...summary, serviceCount: 1, issuanceCount: 1, status: 'completed' as const, completedAt };
     let detailRead = 0;
     let listRead = 0;
     server.use(
@@ -1818,10 +1886,10 @@ describe('Access removal history', () => {
     expect(row).toHaveTextContent('Status unavailable');
     await user.click(screen.getByRole('button', { name: 'Retry loading permissions' }));
     expect(await screen.findByText('Metrics directory')).toBeVisible();
-    expect(row).toHaveTextContent('Disconnection complete');
+    expect(row).toHaveTextContent('Hub finished checking access removal');
     expect(row.querySelectorAll('time')[1]).toHaveAttribute('datetime', completedAt);
     await user.click(row);
-    expect(row).toHaveTextContent('Disconnection complete');
+    expect(row).toHaveTextContent('Hub finished checking access removal');
     expect(screen.queryByText('Metrics directory')).toBeNull();
 
     await user.click(row);
@@ -1837,7 +1905,7 @@ describe('Access removal history', () => {
     expect(screen.queryByText('Anna')).toBeNull();
     expect(screen.queryByText('Metrics directory')).toBeNull();
     expect(screen.queryByText('old protected value')).toBeNull();
-    expect(screen.queryByText('Disconnection complete')).toBeNull();
+    expect(screen.queryByText('Hub finished checking access removal')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Refresh' })).toBeNull();
     expect(listRead).toBe(1);
     expect(screen.queryByText('No removals recorded for this Space.')).toBeNull();
@@ -1924,6 +1992,7 @@ describe('Access removal history', () => {
     await user.click(await screen.findByRole('button', { name: 'Access removal history' }));
     await user.click(await screen.findByRole('button', { name: /Anna/ }));
     expect(await screen.findByText('Metrics directory')).toBeVisible();
+    expect(screen.queryByText(/Responses already sent/)).toBeNull();
     try {
       await user.click(screen.getByRole('button', { name: 'Refresh' }));
       await waitFor(() => expect(listRead).toBe(2));

@@ -39,6 +39,25 @@ function validTime(value: string | null | undefined): value is string {
   return typeof value === 'string' && Number.isFinite(Date.parse(value));
 }
 
+function hasCompletion(summary: SharingRemovalSummary) {
+  return Number.isSafeInteger(summary.issuanceCount) && Number.isSafeInteger(summary.serviceCount)
+    && summary.serviceCount > 0 && summary.serviceCount <= summary.issuanceCount && validTime(summary.completedAt);
+}
+
+function hasPermissionCompletion(entry: SharingRemovalEntry) {
+  return entry.status === 'completed' && validTime(entry.completedAt) && entry.reason == null;
+}
+
+function consistentCompletion(summary: SharingRemovalSummary, entries: SharingRemovalEntry[], singlePage: boolean) {
+  if (!hasCompletion(summary) || entries.length === 0 || !entries.every(hasPermissionCompletion)) return false;
+  // The server aggregates all pages. A visible page can contradict that result, but cannot establish it.
+  const latest = entries.reduce((time, entry) => Math.max(time, Date.parse(entry.completedAt!)), -Infinity);
+  const aggregate = Date.parse(summary.completedAt!);
+  return singlePage
+    ? entries.length === summary.issuanceCount && latest === aggregate
+    : entries.length < summary.issuanceCount && latest <= aggregate;
+}
+
 function HistoryTime({ value, label, fallback, date }: {
   value: string | null | undefined;
   label: string;
@@ -171,7 +190,7 @@ function HistoryContents({ scope, revision, confirmedAssignmentId, resultRequest
         if (page?.summary?.assignmentId !== assignmentId || !Array.isArray(page.items) || page.items.some((item) => !item)) {
           throw new Error('Mismatched removal details');
         }
-        if (page.summary.status === 'completed' && page.items.some((item) => item.status !== 'completed')) {
+        if (page.summary.status === 'completed' && !consistentCompletion(page.summary, page.items, !cursor && !page.next)) {
           throw new Error('Conflicting removal status');
         }
         recordSummary(page.summary);
@@ -324,7 +343,12 @@ function HistoryContents({ scope, revision, confirmedAssignmentId, resultRequest
                       {selected && (
                         <>
                           {detailsFailed ? detailError : detailPage ? (
-                            <RemovalEntries t={t} date={date} entries={detailPage.items} summary={detailPage.summary} />
+                            <>
+                              {detailPage.summary.status === 'completed' && (
+                                <p className="text-sm text-muted-foreground">{t.completedNotice}</p>
+                              )}
+                              <RemovalEntries t={t} date={date} entries={detailPage.items} summary={detailPage.summary} />
+                            </>
                           ) : <p role="status" className="text-muted-foreground">{t.detailsLoading}</p>}
                           {(detailRead.paging || canGoNext) && (
                             <div className="flex flex-wrap gap-2">
@@ -370,6 +394,7 @@ function RemovalRow({ summary, position, statusUnavailable, confirmed, buttonRef
   children: React.ReactNode;
 }) {
   const id = useId();
+  const unavailable = statusUnavailable || (summary.status === 'completed' && !hasCompletion(summary));
   return (
     <li className="min-w-0 rounded-md border border-border bg-card">
       <button ref={buttonRef} type="button" className="w-full rounded-md px-3 py-2.5 text-left hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:outline-none"
@@ -381,7 +406,7 @@ function RemovalRow({ summary, position, statusUnavailable, confirmed, buttonRef
               {position !== null && <span>{formatMessage(t.entryPosition, { position: number.format(position) })}</span>}
               <HistoryTime value={summary.closedAt} date={date} fallback={t.unknownTime}
                 label={summary.status === 'cancelled' ? t.invitationCancelledOn : t.accessClosedOn} />
-              {!statusUnavailable && summary.status === 'completed' && (
+              {!unavailable && summary.status === 'completed' && (
                 <HistoryTime value={summary.completedAt} label={t.checksCompletedOn} date={date} />
               )}
             </span>
@@ -394,7 +419,7 @@ function RemovalRow({ summary, position, statusUnavailable, confirmed, buttonRef
         </span>
         <span className="mt-2 flex flex-wrap gap-1">
           <Badge variant="secondary" className="h-auto max-w-full text-left whitespace-normal">
-            {statusUnavailable ? t.unknownStatus : statusMessage(t, summary.status, summary.completedAt)}
+            {unavailable ? t.unknownStatus : statusMessage(t, summary.status, summary.completedAt)}
           </Badge>
           {confirmed && (
             <Badge variant="outline" className="h-auto max-w-full text-left whitespace-normal">{t.yourSelection}</Badge>
@@ -421,10 +446,10 @@ function RemovalEntries({ entries, summary, t, date }: {
   return (
     <ul className="divide-y divide-border">
       {entries.map((entry, index) => {
-        const completion = entry.status === 'completed' && validTime(entry.completedAt) ? entry.completedAt : null;
+        const completion = hasPermissionCompletion(entry) ? entry.completedAt : null;
         const distinctCheck = !completion || Date.parse(entry.checkedAt ?? '') !== Date.parse(completion);
         const pendingStatus = validTime(entry.checkedAt) || entry.reason ? t.pendingAfterCheck : t.noCheckResult;
-        const status = entry.status === 'pending' ? pendingStatus : statusMessage(t, entry.status, entry.completedAt);
+        const status = entry.status === 'pending' ? pendingStatus : statusMessage(t, entry.status, completion);
         return (
           <li key={index} className="min-w-0 space-y-1 py-2 first:pt-0 last:pb-0 [overflow-wrap:anywhere]">
             <div className="flex flex-wrap items-start justify-between gap-1 sm:gap-2">

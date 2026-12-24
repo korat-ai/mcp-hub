@@ -49,6 +49,8 @@ After the server acknowledges the command with a direct 204, refresh the overvie
 
 The marker identifies the owner’s choice. The summary cannot distinguish a first check from an ongoing check. Use “Final result pending” for both. In the details, show “No check result yet” for a pending issuance with no recorded observation. Show the last check time and reason once the worker records them. A disabled worker can leave this first state in place indefinitely.
 
+“Hub finished checking access removal” refers to Hub’s checks of the original permissions. Say once in the expanded completed result that responses already sent may remain in the app. This result says nothing about what the employee saw or any later approval. Keep individual permission results separate from the overall status. Withhold the overall result if the completion date or issuance count is missing or the returned details contradict it. An empty or inconsistent completed page requires a fresh read.
+
 The server counts an issuance only when the activation and request unambiguously link it to the closed assignment. Conflicting ownership makes the summary incomplete and hides the disputed details. A missing approval record for an otherwise attributable issuance preserves the row with unresolved status. A registration replacement invalidates its name even if the identifiers later match again.
 
 ## A second approval while a reply is still outstanding
