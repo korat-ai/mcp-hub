@@ -27,9 +27,9 @@ del navegador es compatible, la interfaz se muestra en inglés.
    muestra **Publicador sin conexión**, restablece la conexión del nodo
    publicador antes de usar el servicio.
 3. En **Compartidos contigo**, el estado **Solo ficha del catálogo** indica que
-   puedes ver el resumen aprobado. La ficha no incluye datos de conexión ni
-   concede permiso para usar herramientas. En el sistema actual de acceso
-   compartido, solo el propietario puede conectar un cliente MCP a su Espacio.
+   puedes ver el resumen aprobado. La ficha no concede permiso para usar
+   herramientas. Solo el propietario puede conectar un cliente al Espacio
+   completo. Tu organización puede permitir solicitudes para un solo servicio.
    Si aparece **Continuar con SSO**, elige esa opción y luego selecciona
    **Actualizar catálogo**. Si la búsqueda no da resultados, prueba con otro
    nombre de servicio o de Espacio.
@@ -47,13 +47,20 @@ para cargar la lista de nuevo. Si tienes que confirmar tu cuenta, elige
 
 ## Solicita acceso a un servicio al propietario del Espacio
 
+Si la ficha compartida ofrece **Cómo solicitar acceso**, abre las instrucciones
+para copiar la dirección MCP compartida. La URL de **Tus servicios** conecta tu
+propio Espacio. Para usar Codex, pide al administrador la configuración de
+trabajo para este servicio con la dirección de retorno exacta que registró tu
+organización.
+
 Si tu organización ha habilitado la prueba, empieza en la aplicación
 registrada e inicia sesión con tu cuenta de trabajo. Comprueba la aplicación,
 el propietario del Espacio, la organización, la versión del servicio y los
 permisos solicitados. Si dos fichas tienen el mismo nombre, compara el
 **Código de publicación** de cada una. Elige una ficha y selecciona
 **Solicitar acceso al servicio**. Si solo puedes guardar el consentimiento,
-el propietario no recibirá ninguna solicitud.
+el propietario no recibirá ninguna solicitud. Antes de volver a intentarlo,
+pide al administrador que compruebe el registro de la aplicación.
 
 Al abrir la solicitud, busca **Referencia de la publicación**. Si el código
 del formulario tiene ocho caracteres, corresponde al inicio de esa referencia.
@@ -90,9 +97,9 @@ aplicación, comprueba el servicio aprobado en **Tus solicitudes activas** y
 elige **Conectar**. Ambas cuentas ven que se registró la confirmación.
 Otra solicitud con permisos distintos para la misma aplicación y servicio
 no sustituye automáticamente a la que ya se confirmó.
-Comprueba la conexión en la propia aplicación. Si ya se usó
-la aprobación y la conexión falló, retira la solicitud y envía otra desde
-la aplicación.
+En la aplicación, busca la herramienta prevista, realiza una consulta de
+solo lectura autorizada y comprueba el resultado. Si ya se usó la aprobación
+y la conexión falló, retira la solicitud y envía otra desde la aplicación.
 
 La solicitud y su aprobación caducan 24 horas después del envío. Si se
 reinicia el servidor con el mismo registro, la solicitud conserva su fecha

@@ -28,6 +28,7 @@ export function RequestGuide({ listing, onGuideAction, newRequest }: {
     <GuideDisclosure title={newRequest ? t.newRequestGuideTitle : t.requestGuideTitle} onOpen={() => onGuideAction('request')}>
       {newRequest && <p>{t.newRequestReview}</p>}
       <p>{t.requestGuideOpenApp}</p>
+      <p>{t.requestGuideCodex}</p>
       <GuideAddress endpoint={endpoint} onCopy={() => onGuideAction('copy')} />
       <p>{t.requestGuideChooseService}</p>
       <dl className="space-y-1 text-xs">
@@ -37,6 +38,7 @@ export function RequestGuide({ listing, onGuideAction, newRequest }: {
         </dd>
       </dl>
       <p>{t.requestGuideSubmit}</p>
+      <p>{t.requestGuideConsentOnly}</p>
     </GuideDisclosure>
   );
 }
@@ -56,6 +58,7 @@ export function ResumeGuide({ endpoint, describedBy, expiresAt, onGuideAction, b
       <GuideAddress endpoint={endpoint} describedBy={describedBy} expiresAt={expiresAt} onCopy={() => onGuideAction('copy')} />
       <p>{t.resumeGuideReview}</p>
       <p>{t.resumeGuideConfirm}</p>
+      <p>{t.resumeGuideVerify}</p>
     </GuideDisclosure>
   );
 }

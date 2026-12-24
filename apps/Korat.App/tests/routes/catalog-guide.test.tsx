@@ -99,12 +99,29 @@ afterEach(() => {
 });
 
 describe('Starting a request for a shared service', () => {
-  it('opens only after fresh listing and empty inbox checks, copying only the shared address with no request side effect', async () => {
+  it('keeps same-named personal setup and shared request distinct, with no request side effect', async () => {
+    server.use(http.get('/api/catalog', () => HttpResponse.json({
+      ...catalog,
+      owned: {
+        ...catalog.owned,
+        services: [{ id: publicationId, name: summary.name, mode: 'http', action: 'setup' }],
+      },
+    })));
     const network = vi.fn();
     server.events.on('request:start', ({ request }) => network(request.method, request.url));
     const { user, history } = renderCatalog();
     await screen.findByText(requests.empty);
     expect(screen.queryByRole('button', { name: t.requestGuideTitle })).toBeNull();
+
+    const owned = within(await screen.findByRole('region', { name: t.owned }));
+    await user.click(owned.getByRole('button', { name: /Runbooks/ }));
+    await user.click(screen.getByRole('button', { name: t.ownerSetupButton }));
+    const personal = within(await screen.findByRole('dialog', { name: t.setupTitle }));
+    expect(personal.getByText(t.personalSetupChoice)).toBeVisible();
+    expect(personal.queryByText(t.requestGuideCodex)).toBeNull();
+    await user.click(personal.getByRole('button', { name: 'Copy URL' }));
+    expect(await navigator.clipboard.readText()).toBe(location.origin + '/mcp/private-space');
+    await user.keyboard('{Escape}');
 
     let release!: () => void;
     const pending = new Promise<void>(resolve => { release = resolve; });
@@ -123,17 +140,23 @@ describe('Starting a request for a shared service', () => {
     expect(hints.queryByText(endpoint)).toBeNull();
     const write = vi.spyOn(navigator.clipboard, 'writeText');
     const beforeOpen = network.mock.calls.length;
-    await user.click(guide);
+    guide.focus();
+    await user.keyboard('{Enter}');
     expect(guide).toHaveAttribute('aria-expanded', 'true');
     expect(hints.getByText(endpoint)).toBeVisible();
     expect(hints.getByText(t.requestGuideOpenApp)).toBeVisible();
     expect(hints.getByText(t.requestGuideChooseService)).toBeVisible();
     expect(hints.getByText(t.requestGuideSubmit)).toBeVisible();
+    expect(hints.getByText(t.requestGuideConsentOnly)).toBeVisible();
+    expect(hints.queryByText(t.personalSetupChoice)).toBeNull();
+    expect(hints.queryByText(t.resumeGuideVerify)).toBeNull();
+    const copy = hints.getByRole('button', { name: t.requestGuideCopyAddress });
+    expect(hints.getByText(t.requestGuideCodex).compareDocumentPosition(copy)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     expect(hints.getByText(publicationId.slice(0, 8)).closest('code')).toHaveTextContent(publicationId.replaceAll('-', ''));
     expect(hints.queryByRole('link')).toBeNull();
     expect(write).not.toHaveBeenCalled();
 
-    await user.click(hints.getByRole('button', { name: t.requestGuideCopyAddress }));
+    await user.click(copy);
     expect(write).toHaveBeenCalledExactlyOnceWith(endpoint);
     expect(await navigator.clipboard.readText()).toBe(endpoint);
     expect(await hints.findByText(t.copied)).toBeVisible();
@@ -160,6 +183,8 @@ describe('Starting a request for a shared service', () => {
       expect(hints.getByRole('button', { name: translated.requestGuideCopyAddress })).toBeVisible();
       expect(hints.getByText(translated.requestGuideCopyFallback)).toBeVisible();
       expect(hints.getByText(translated.requestGuideOpenApp)).toBeVisible();
+      expect(hints.getByText(translated.requestGuideCodex)).toBeVisible();
+      expect(hints.getByText(translated.requestGuideConsentOnly)).toBeVisible();
       expect(hints.getByText(translated.requestGuideChooseService)).toBeVisible();
       expect(hints.getByText(translated.requestGuideSubmit)).toBeVisible();
       expect(hints.getByText(endpoint)).toBeVisible();
@@ -212,6 +237,8 @@ describe('Starting a request for a shared service', () => {
       expect(await queue.findByText(requests.checking)).toBeVisible();
       expect(screen.queryByRole('button', { name: t.requestGuideTitle })).toBeNull();
       expect(screen.queryByText(endpoint)).toBeNull();
+      expect(screen.queryByText(t.requestGuideCodex)).toBeNull();
+      expect(screen.queryByText(t.requestGuideConsentOnly)).toBeNull();
     } finally {
       release();
     }
@@ -280,10 +307,14 @@ describe('Returning to the registered app after approval', () => {
     expect(row.getByText(t.resumeGuideOpenApp)).toBeVisible();
     expect(row.getByText(t.resumeGuideReview)).toBeVisible();
     expect(row.getByText(t.resumeGuideConfirm)).toBeVisible();
+    expect(row.getByText(t.resumeGuideVerify)).toBeVisible();
+    expect(row.queryByText(t.requestGuideConsentOnly)).toBeNull();
     expect(row.queryByText(t.requestGuideSubmit)).toBeNull();
+    const copy = row.getByRole('button', { name: t.requestGuideCopyAddress });
+    expect(row.getByText(t.resumeGuideOpenApp).compareDocumentPosition(copy)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     expect(hints.queryByRole('link')).toBeNull();
     expect(write).not.toHaveBeenCalled();
-    await user.click(row.getByRole('button', { name: t.requestGuideCopyAddress }));
+    await user.click(copy);
     expect(write).toHaveBeenCalledExactlyOnceWith(endpoint);
     expect(await row.findByText(t.copied)).toBeVisible();
     expect(window.sessionStorage.getItem('korat:catalog-return')).toBeNull();
@@ -308,7 +339,10 @@ describe('Returning to the registered app after approval', () => {
       expect(hints.getByRole('button', { name: translated.resumeGuideTitle })).toHaveAttribute('aria-expanded', 'true');
       expect(hints.getByRole('button', { name: translated.requestGuideCopyAddress })).toBeVisible();
       expect(hints.getByText(translated.requestGuideCopyFallback)).toBeVisible();
+      expect(hints.getByText(translated.resumeGuideOpenApp)).toBeVisible();
       expect(hints.getByText(translated.resumeGuideConfirm)).toBeVisible();
+      expect(hints.getByText(translated.resumeGuideVerify)).toBeVisible();
+      expect(hints.queryByText(translated.requestGuideConsentOnly)).toBeNull();
       expect(hints.queryByText(translated.requestGuideSubmit)).toBeNull();
       expect(hints.getByText(endpoint)).toBeVisible();
     }
