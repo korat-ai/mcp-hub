@@ -306,9 +306,12 @@ function fact(details, label) {
   return details.locator('dt').filter({ hasText: new RegExp(`^${label}$`) }).locator('..').locator('dd');
 }
 
-async function checkReadableText(field, expected, label) {
+async function checkReadableText(field, expected, label, reportCheck) {
+  reportCheck?.('localized text');
   assert.equal(await field.innerText(), expected, label);
+  reportCheck?.('visibility');
   assert.ok(await field.isVisible(), `${label} must be visible`);
+  reportCheck?.('clipping or unreadable text');
   assert.ok(await field.evaluate(element => {
     const styles = getComputedStyle(element);
     if (styles.display !== 'inline' && (element.scrollWidth > element.clientWidth + 1
@@ -340,21 +343,56 @@ async function checkReadableText(field, expected, label) {
   }), `${label} must be readable without clipping or hover`);
 }
 
-async function checkDeadline(page, deadline, row, locale) {
+async function checkDeadline(page, deadline, row, locale, surface) {
   const utcText = await page.evaluate(({ locale, expiresAt }) =>
     new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'medium', timeZone: 'UTC' })
       .format(new Date(expiresAt)) + ' UTC', { locale, expiresAt: row.expiresAt });
-  assert.equal(await deadline.getAttribute('datetime'), row.expiresAt);
-  await checkReadableText(deadline, utcText, 'UTC deadline');
+  let check = 'datetime';
+  try {
+    assert.equal(await deadline.getAttribute('datetime'), row.expiresAt, 'UTC deadline datetime');
+    await checkReadableText(deadline, utcText, 'UTC deadline', stage => { check = stage; });
+  } catch (error) {
+    const failedTextLength = check === 'localized text' && typeof error.actual === 'string'
+      ? ` (failed read length: ${error.actual.length}, expected: ${utcText.length})`
+      : '';
+    // Sample only the matching time element after failure. The document may
+    // have changed since the failed read; the original assertion still fails.
+    let facts = 'unavailable';
+    try {
+      facts = await deadline.evaluateAll((elements, { expiresAt, utcText }) => {
+        if (elements.length !== 1) return { count: elements.length };
+        const element = elements[0];
+        const styles = getComputedStyle(element);
+        const rect = element.getBoundingClientRect();
+        return {
+          count: elements.length,
+          datetimeMatches: element.getAttribute('datetime') === expiresAt,
+          renderedTextLength: element.innerText.length,
+          renderedTextMatches: element.innerText === utcText,
+          visible: element.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }),
+          display: styles.display,
+          width: rect.width,
+          height: rect.height,
+          scrollWidth: element.scrollWidth,
+          clientWidth: element.clientWidth,
+          scrollHeight: element.scrollHeight,
+          clientHeight: element.clientHeight,
+        };
+      }, { expiresAt: row.expiresAt, utcText });
+    } catch { /* Keep the original failure even when diagnostics cannot be collected. */ }
+    // Locator and assertion errors may include request identifiers or text.
+    // Keep the public message limited to the failed check and safe facts.
+    throw new Error(`${surface} (${row.status}) UTC deadline: ${check} failed${failedTextLength}; post-failure time facts: ${JSON.stringify(facts)}`);
+  }
 }
 
-async function checkRequestFacts(page, details, row, locale, labels) {
+async function checkRequestFacts(page, details, row, locale, labels, surface) {
   const facts = details.locator('dl');
   await facts.waitFor({ state: 'visible' });
   await checkReadableText(fact(facts, labels.reference).locator('code'), row.id, 'Full request reference in the opened details');
   assert.equal(await fact(facts, labels.publication).innerText(), row.publicationId);
   assert.equal(await fact(facts, labels.client).innerText(), `${row.clientName}\n${row.clientId}`);
-  await checkDeadline(page, fact(facts, labels.deadline).locator('time'), row, locale);
+  await checkDeadline(page, fact(facts, labels.deadline).locator('time'), row, locale, surface);
   assert.ok(await facts.evaluate(el => el.scrollWidth <= el.clientWidth + 1
     && document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1), 'Request detail must fit the viewport');
 }
@@ -387,7 +425,7 @@ async function exerciseApprovedRequest(browser, locale, width) {
     for (const [item, request] of [[prior, denial], [next, replacement]]) {
       const compact = `${request.id.slice(0, 8)}…${request.id.slice(-8)}`;
       await checkReadableText(item.locator(`code[title="${request.id}"]`), compact, 'Compact request reference in the listing');
-      await checkDeadline(page, item.locator('time'), request, locale);
+      await checkDeadline(page, item.locator('time'), request, locale, 'Initial service listing');
       assert.ok(await item.getByText(request.clientName, { exact: true }).isVisible());
     }
     assert.equal(await prior.getByRole('button', { name: labels.resume, exact: true }).count(), 0);
@@ -421,7 +459,7 @@ async function exerciseApprovedRequest(browser, locale, width) {
     assert.ok(await summary.getByText(labels.approved, { exact: true }).isVisible());
     assert.ok(await oldDetails.locator('summary').getByText(labels.denied, { exact: true }).isVisible());
     assert.ok(await newDetails.getByRole('button', { name: labels.continue, exact: true }).isVisible());
-    await checkRequestFacts(page, newDetails, replacement, locale, labels);
+    await checkRequestFacts(page, newDetails, replacement, locale, labels, 'Opened request');
     assert.equal(await page.getByRole('dialog').count(), 0);
     assert.equal(await page.getByRole('alertdialog').count(), 0);
     assert.equal(await page.evaluate(() => sessionStorage.getItem('korat:catalog-return')), null);
@@ -429,7 +467,7 @@ async function exerciseApprovedRequest(browser, locale, width) {
 
     // The earlier denial remains inspectable, with its own full ID and deadline.
     await activate(page, oldDetails.locator('summary'), mobile);
-    await checkRequestFacts(page, oldDetails, denial, locale, labels);
+    await checkRequestFacts(page, oldDetails, denial, locale, labels, 'Opened request');
     assert.equal(await oldDetails.getByRole('button', { name: labels.continue, exact: true }).count(), 0);
     assert.ok(requests.includes(listingPath) && requests.includes('/api/organization-sharing/service-requests'));
 
@@ -480,7 +518,7 @@ async function exerciseApprovedRequest(browser, locale, width) {
     await newDetails.locator('dl').waitFor({ state: 'visible' });
     assert.ok(await summary.evaluate(el => document.activeElement === el), 'Focus returned to the confirmed request');
     assert.equal(await queue.locator('details[open]').count(), 1);
-    await checkRequestFacts(page, newDetails, replacement, locale, labels);
+    await checkRequestFacts(page, newDetails, replacement, locale, labels, 'Returned confirmed request');
     if (mobile) {
       const results = { en: 'Back to results', ru: 'Вернуться к результатам', es: 'Volver a los resultados' }[locale];
       await activate(page, page.getByRole('button', { name: results, exact: true }), true);
@@ -543,7 +581,7 @@ async function exerciseApprovedRequest(browser, locale, width) {
     for (const [item, request] of [[prior, denial], [next, withdrawn]]) {
       const compact = `${request.id.slice(0, 8)}…${request.id.slice(-8)}`;
       await checkReadableText(item.locator(`code[title="${request.id}"]`), compact, 'Historical request reference');
-      await checkDeadline(page, item.locator('time'), request, locale);
+      await checkDeadline(page, item.locator('time'), request, locale, 'Returned history');
     }
     for (const name of [labels.resume, labels.requestGuide, labels.reapply, labels.copyAddress]) {
       assert.equal(await inspector.getByRole('button', { name, exact: true }).count(), 0);
