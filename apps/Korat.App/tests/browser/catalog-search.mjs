@@ -501,15 +501,16 @@ async function exerciseApprovedRequest(browser, locale, width) {
         responses[inboxPath] = new Promise(resolve => { release = resolve; });
         try {
           const reading = page.waitForRequest(request => request.url() === requestOrigin + inboxPath && request.method() === 'GET');
-          await page.evaluate(visibilityChange => {
-            if (visibilityChange) document.dispatchEvent(new Event('visibilitychange', { bubbles: true }));
-            const selected = document.activeElement;
-            window.dispatchEvent(new Event('focus'));
-            // Chrome also announces the same focused element on tab return.
-            if (selected?.tagName === 'SUMMARY') selected.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
-          }, visibilityChange);
-          await beforeInbox?.();
-          await reading;
+          await Promise.all([reading, (async () => {
+            await page.evaluate(visibilityChange => {
+              if (visibilityChange) document.dispatchEvent(new Event('visibilitychange', { bubbles: true }));
+              const selected = document.activeElement;
+              window.dispatchEvent(new Event('focus'));
+              // Chrome also announces the same focused element on tab return.
+              if (selected?.tagName === 'SUMMARY') selected.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+            }, visibilityChange);
+            await beforeInbox?.();
+          })()]);
           await queue.getByRole('status').waitFor();
           assert.equal(await queue.locator('details').count(), 0, 'Requests are hidden while checking');
           // Render the short checking layout before the inbox arrives. Chrome
@@ -655,14 +656,27 @@ async function exerciseApprovedRequest(browser, locale, width) {
                 if (action === 'Space') assert.equal(await page.evaluate(() => window.scrollY), scrollBefore, 'Space activates the summary instead of scrolling');
               }
               if (action === 'Home then tab return') {
+                const cdp = await context.newCDPSession(page);
+                await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: false });
                 await page.evaluate(() => {
                   const selected = document.activeElement;
-                  document.dispatchEvent(new Event('visibilitychange'));
-                  window.dispatchEvent(new Event('focus'));
-                  selected.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+                  window.returnedToSummary = false;
+                  document.addEventListener('focusin', event => {
+                    if (event.isTrusted && event.target === selected) window.returnedToSummary = true;
+                  }, { once: true });
                 });
-                assert.ok(await summary.evaluate(el => document.activeElement === el && window.scrollY === 0),
-                  'Returning to the tab leaves Home navigation intact');
+                const second = await context.newPage();
+                try {
+                  await second.bringToFront();
+                  await page.waitForFunction(() => !document.hasFocus(), undefined, { polling: 50 });
+                  await page.bringToFront();
+                  await page.waitForFunction(() => window.returnedToSummary, undefined, { polling: 50 });
+                  assert.ok(await summary.evaluate(el => document.activeElement === el && window.scrollY === 0),
+                    'Returning to the tab leaves Home navigation intact');
+                } finally {
+                  await second.close();
+                  await cdp.detach();
+                }
               }
               if (action === 'Home then refocus') {
                 await page.keyboard.press('Tab');
