@@ -196,3 +196,14 @@ export function canReviewChangedRequest(row: ServiceRequestDto, original: Servic
   // Local time alone can close the guide. Wait for the inbox to report expiry.
   return confirmsWithdrawal(row, original) || (row.status === 'expired' && Date.parse(original.expiresAt) <= now);
 }
+
+// Withdrawal and expiry are final. A server may later persist the projected
+// expiry with a new version. A recorded confirmation can still be withdrawn.
+export function matchesObservedRequest(row: ServiceRequestDto, observed: ServiceRequestDto, now: number) {
+  if (row.id !== observed.id || !sameRequestDetails(row, observed)) return false;
+  if (observed.status === 'approved') {
+    return sameNavigationRequest(row, observed, now) || canReviewChangedRequest(row, observed, now);
+  }
+  return row.status === observed.status && row.confirmation == null
+    && (row.status === 'expired' ? Date.parse(row.expiresAt) <= now : row.version === observed.version);
+}

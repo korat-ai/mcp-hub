@@ -214,7 +214,7 @@ export function CatalogSharedInspector({ mobileOpen, headingRef, onBack, data, r
   );
 }
 
-function CurrentListingRequests({ listing, onGuideAction, shortcut, onInstructionsReady, onInstructionsUnavailable,
+function CurrentListingRequests({ listing, onGuideAction, shortcut, onInstructionsReady, onInstructionsUnavailable, onRequestChanged,
   onShowListingRequests }: RequestNavigation & {
   listing: SharedServiceListing;
   onGuideAction: GuideHandler;
@@ -240,7 +240,7 @@ function CurrentListingRequests({ listing, onGuideAction, shortcut, onInstructio
   const state: SentRequestState = inbox.state.kind === 'ready' && !(checked?.listing === listing && checked.verified)
     ? { kind: instructionsTarget && checked?.listing === listing ? 'unavailable' : 'checking' } : inbox.state;
   return <ListingRequests state={state} now={inbox.now} shortcut={shortcut} onOpen={request => {
-    if (instructionsTarget && (!sameNavigationRequest(request, instructionsTarget, Date.now())
+    if (instructionsTarget && ((!shortcut?.reviewing && !sameNavigationRequest(request, instructionsTarget, Date.now()))
       || !inbox.isCurrent() || !onGuideAction(listing, 'review'))) return;
     inbox.open(request);
   }} listing={listing}
@@ -249,8 +249,9 @@ function CurrentListingRequests({ listing, onGuideAction, shortcut, onInstructio
       if (instructionsTarget && sameNavigationRequest(request, instructionsTarget, Date.now())
         && inbox.isCurrent() && onGuideAction(listing, 'review')) onInstructionsReady(request, button);
     }} onInstructionsUnavailable={onInstructionsUnavailable}
-    onShowListingRequests={(request, heading) => {
-      if (inbox.isCurrent() && onGuideAction(listing, 'review')) onShowListingRequests(request, heading);
+    onRequestChanged={onRequestChanged}
+    onShowListingRequests={(request, history) => {
+      if (inbox.isCurrent() && onGuideAction(listing, 'review')) onShowListingRequests(request, history);
     }} />;
 }
 

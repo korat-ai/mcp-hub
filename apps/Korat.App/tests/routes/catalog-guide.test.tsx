@@ -1873,21 +1873,80 @@ describe('Returning to service instructions from an own approved request', () =>
     },
   );
 
-  it.each(['confirmed', 'withdrawn'] as const)('keeps the old shortcut closed if a stale approval follows %s', async status => {
+  it.each([
+    { status: 'confirmed', reviewed: false, stale: 'returnToApp' },
+    { status: 'confirmed', reviewed: true, stale: 'returnToApp' },
+    { status: 'withdrawn', reviewed: false, stale: 'returnToApp' },
+    { status: 'withdrawn', reviewed: true, stale: 'returnToApp' },
+    { status: 'withdrawn', reviewed: false, stale: 'confirmed' },
+    { status: 'withdrawn', reviewed: true, stale: 'confirmed' },
+  ] as const)('keeps $stale closed after $status (reviewed=$reviewed)', async ({ status, reviewed, stale }) => {
     const target = request('approved');
     let row = target;
     server.use(http.get(requestsPath, () => inbox([row])));
-    const { query } = await openApprovedInstructions(target, false);
+    const { user, query } = await openApprovedInstructions(target, false);
     const refresh = () => act(async () => { await query.invalidateQueries({ queryKey: serviceRequestsKey(employee) }); });
     row = status === 'confirmed' ? { ...target, confirmation: 'confirmed' }
       : { ...target, status: 'withdrawn', confirmation: null, version: '55b00000-1111-4111-a111-111111111111' };
     await refresh();
-    await screen.findByRole('button', { name: t.reviewServiceRequests });
-    row = target;
+    const review = await screen.findByRole('button', { name: t.reviewServiceRequests });
+    if (reviewed) {
+      await user.click(review);
+      expect(screen.getByRole('heading', { name: t.listingRequests })).toHaveFocus();
+    }
+    row = { ...target, confirmation: stale };
     await refresh();
     const panel = within(await screen.findByRole('region', { name: t.listingRequests }));
     expect(await panel.findByText(failureNotice)).toBeVisible();
     expect(panel.queryByRole('button')).toBeNull();
+  });
+
+  it('keeps a failed withdrawal with its request when a newer row arrives first', async () => {
+    const target = request('approved');
+    const newer = request('pending', { id: '44c00000-1111-4111-a111-111111111111' });
+    let rows = [target];
+    const withdraw = vi.fn(() => new HttpResponse(null, { status: 500 }));
+    server.use(http.get(requestsPath, () => inbox(rows)), http.post(`${requestsPath}/${target.id}/withdraw`, withdraw));
+    const { user } = await openApprovedInstructions(target, false);
+    const queue = await withdrawFromInstructions(user, target);
+    await queue.findByText(requests.writeFailed);
+    rows = [newer, target];
+    await user.click(queue.getByRole('button', { name: requests.refresh }));
+    const disclosure = await openSentRequest(user, target);
+    rows = [newer, { ...target, status: 'withdrawn', confirmation: null, version: '55b00000-1111-4111-a111-111111111111' }];
+    await user.click(disclosure.getByRole('button', { name: continueAction }));
+    await queue.findByText(requests.withdrawn);
+    const panel = within(await screen.findByRole('region', { name: t.listingRequests }));
+    expect(await panel.findByText(failureNotice)).toBeVisible();
+    expect(panel.queryByRole('button')).toBeNull();
+    expect(withdraw).toHaveBeenCalledOnce();
+  });
+
+  it('rechecks an expired shortcut after a temporary listing error', async () => {
+    const start = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+    const target = request('approved', { expiresAt: new Date(start + 60_000).toISOString() });
+    let row = target;
+    let failed = false;
+    const read = vi.fn(() => failed ? new HttpResponse(null, { status: 503 }) : HttpResponse.json(listing));
+    server.use(http.get(requestsPath, () => inbox([row])), http.get(listingPath, read));
+    const { user, query } = await openApprovedInstructions(target, false);
+    row = { ...target, status: 'expired', confirmation: null };
+    clock.mockReturnValue(start + 61_000);
+    await act(async () => { await query.invalidateQueries({ queryKey: serviceRequestsKey(employee) }); });
+    await screen.findByRole('button', { name: t.reviewServiceRequests });
+    failed = true;
+    act(() => { window.dispatchEvent(new Event('focus')); });
+    const retry = await screen.findByRole('button', { name: t.listingRetry });
+    const before = read.mock.calls.length;
+    failed = false;
+    await user.click(retry);
+    await user.click(await screen.findByRole('button', { name: t.reviewServiceRequests }));
+    expect(read.mock.calls.length).toBeGreaterThan(before);
+    const panel = within(screen.getByRole('region', { name: t.listingRequests }));
+    expect(panel.getByText(requests.expired)).toBeVisible();
+    expect(panel.queryByRole('button', { name: t.resumeGuideTitle })).toBeNull();
+    expect(panel.getByRole('button', { name: t.newRequestGuideTitle })).toHaveAttribute('aria-expanded', 'false');
   });
 
   it('after POST 204 and a 503 on the detail read, retrying should show new guidance', async () => {
