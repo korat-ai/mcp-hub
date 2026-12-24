@@ -111,6 +111,10 @@ a la aplicación.
    de retorno exacta con el puerto y la ruta, la dirección del servicio y los
    permisos. Conserva la conexión que funciona. No reenvíes el enlace de acceso.
 
+Si el estado cambia con la ficha abierta, elige **Ver solicitudes de este
+servicio** cuando aparezca la opción. Comprueba la referencia y la fecha
+límite de tu solicitud. Si solo ves un aviso, actualiza primero la lista.
+
 Ambas cuentas ven que se registró la confirmación.
 Otra solicitud con permisos distintos para la misma aplicación y servicio
 no sustituye automáticamente a la que ya se confirmó.

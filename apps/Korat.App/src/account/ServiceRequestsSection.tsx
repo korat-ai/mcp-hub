@@ -42,7 +42,9 @@ type ServiceRequestsProps = {
   onContinue?: (request: ServiceRequestDto) => void;
   continuing?: boolean;
   onRequestsRefreshed?: () => void;
+  onSentRequests?: (rows: readonly ServiceRequestDto[], now: number) => void;
   onReviewStart?: () => void;
+  onWithdrawalSubmitted?: (request: ServiceRequestDto) => void;
   onWithdrawalSucceeded?: (request: ServiceRequestDto) => void;
 };
 
@@ -68,7 +70,8 @@ export function ServiceRequestsSection(props: ServiceRequestsProps) {
 }
 
 function RequestsForAccount({
-  accountId, direction, me, children, onContinue, continuing, onRequestsRefreshed, onReviewStart, onWithdrawalSucceeded,
+  accountId, direction, me, children, onContinue, continuing, onRequestsRefreshed, onReviewStart,
+  onSentRequests, onWithdrawalSubmitted, onWithdrawalSucceeded,
 }: ServiceRequestsProps & {
   accountId: string;
   me: ReturnType<typeof useMe>;
@@ -141,11 +144,11 @@ function RequestsForAccount({
   if (confirmation && !active) setConfirmation(undefined);
   const confirmationHint = active?.action === 'withdraw' ? withdrawalConfirmationHint(active.request, now) : undefined;
 
-  function verifiedAccount() {
+  const verifiedAccount = useCallback(() => {
     const account = queryClient.getQueryState<MeDto>(queryKeys.auth.me());
     return account?.status === 'success' && account.fetchStatus === 'idle' && typeof account.data?.userId === 'string'
       && normalizeAccountId(account.data.userId) === accountId;
-  }
+  }, [queryClient, accountId]);
 
   // A focus or account recovery can start an inbox read before the POST
   // settles. Replace that older snapshot in the original view. On return,
@@ -220,6 +223,7 @@ function RequestsForAccount({
       // The server checks the original pending version if approval won a withdrawal race.
       posting = true;
       outcome = 'writeFailed';
+      if (direction === 'sent' && action === 'withdraw') onWithdrawalSubmitted?.(request);
       await api.organizationSharing.serviceRequests.update(request.id, action, { accountId, version: request.version });
       outcome = 'checking';
       if (direction === 'sent' && action === 'withdraw' && requestDecision(queryClient, accountId, direction) === operation) {
@@ -272,6 +276,13 @@ function RequestsForAccount({
       && current?.status === 'success' && current.fetchStatus === 'idle' && current.data === query.data
       && queryClient.getQueryData<readonly ServiceRequestDto[]>(receiptKey) === withdrawalReceipts;
   }
+
+  // The employee may refresh the inbox while the listing is unavailable.
+  useEffect(() => {
+    if (direction === 'sent' && ready && !query.data.registrationChanged && !running.current && verifiedAccount()) {
+      onSentRequests?.(rows, now);
+    }
+  }, [direction, ready, query.data, verifiedAccount, onSentRequests, rows, now]);
 
   function openRequest(request: ServiceRequestDto) {
     if (!isCurrent() || !rows.includes(request)) return;
