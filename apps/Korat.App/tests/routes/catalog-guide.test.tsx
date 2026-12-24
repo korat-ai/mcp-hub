@@ -1614,7 +1614,7 @@ describe('Sent request disclosures across automatic Catalog revalidation (#272)'
     expect(blurred ? document.body : refreshButton).toHaveFocus();
   });
 
-  it.each(['wheel', 'touchmove', 'PageUp', 'Home'] as const)('respects manual navigation during a held refresh (%s)', async gesture => {
+  it.each(['wheel', 'touchmove', 'PageUp', 'Home', ' '] as const)('respects manual navigation during a held refresh (%s)', async gesture => {
     const { query, approved, prior, closed } = await openHistory();
     await refreshHistory(query, () => inbox([approved, prior, closed]), () => {
       expect(document.body).toHaveFocus();
@@ -1627,6 +1627,102 @@ describe('Sent request disclosures across automatic Catalog revalidation (#272)'
     expect(detailsOf(closed)?.open).toBe(false);
     expect(document.body).toHaveFocus();
   });
+
+  it.each([
+    'none', 'wheel', 'touchmove', 'PageUp', 'Home', 'End', 'Home then reselect', 'Home then prior summary', 'Home then another control',
+    'Space', 'Enter', 'Home then Space', 'Home then Enter', 'Space then Home', 'Home then tab return', 'Home then refocus',
+  ] as const)(
+    'respects navigation after a different summary is chosen before the inbox check (%s)', async gesture => {
+      const { query, approved, prior, closed } = await openHistory();
+      let releaseCatalog!: () => void;
+      let releaseInbox!: () => void;
+      const catalogHeld = new Promise<void>(resolve => { releaseCatalog = resolve; });
+      const inboxHeld = new Promise<void>(resolve => { releaseInbox = resolve; });
+      let catalogReads = 0;
+      let inboxReads = 0;
+      const refreshButton = within(screen.getByRole('region', { name: requests.sent }))
+        .getByRole('button', { name: requests.refresh });
+      server.use(
+        http.get('/api/catalog', async () => {
+          catalogReads++;
+          await catalogHeld;
+          return HttpResponse.json(catalog);
+        }),
+        http.get(requestsPath, async () => {
+          inboxReads++;
+          await inboxHeld;
+          return inbox([approved, prior, closed]);
+        }),
+      );
+      try {
+        const oldSummary = detailsOf(prior)!.querySelector('summary')!;
+        act(() => {
+          window.dispatchEvent(new Event('focus'));
+          fireEvent.focusIn(oldSummary);
+        });
+        await waitFor(() => expect(catalogReads).toBeGreaterThan(0));
+        expect(inboxReads).toBe(0);
+        expect(oldSummary).toHaveFocus();
+        const selected = detailsOf(approved)!.querySelector('summary')!;
+        selected.focus();
+        expect(selected).toHaveFocus();
+        if (gesture === 'wheel') fireEvent.wheel(selected, { deltaY: -200 });
+        else if (gesture === 'touchmove') fireEvent.touchMove(selected);
+        else if (gesture.startsWith('Home')) fireEvent.keyDown(selected, { key: 'Home' });
+        else if (gesture === 'PageUp' || gesture === 'End') fireEvent.keyDown(selected, { key: gesture });
+        const activationKey = gesture.includes('Space') ? ' ' : gesture.includes('Enter') ? 'Enter' : undefined;
+        if (activationKey) {
+          // Model two native activations, closing and reopening the same disclosure.
+          for (const open of [false, true]) {
+            fireEvent.keyDown(selected, { key: activationKey });
+            detailsOf(approved)!.open = open;
+            fireEvent.keyUp(selected, { key: activationKey });
+          }
+        }
+        if (gesture === 'Space then Home') fireEvent.keyDown(selected, { key: 'Home' });
+        expect(selected).toHaveFocus();
+        if (gesture === 'Home then reselect') fireEvent.pointerDown(selected);
+        if (gesture === 'Home then prior summary') oldSummary.focus();
+        if (gesture === 'Home then another control') refreshButton.focus();
+        if (gesture === 'Home then refocus') {
+          refreshButton.focus();
+          selected.focus();
+          expect(selected).toHaveFocus();
+        }
+        if (gesture === 'Home then tab return') {
+          act(() => {
+            document.dispatchEvent(new Event('visibilitychange'));
+            window.dispatchEvent(new Event('focus'));
+            fireEvent.focusIn(selected);
+          });
+          expect(selected).toHaveFocus();
+        }
+        expect(detailsOf(approved)?.open).toBe(true);
+        expect(detailsOf(prior)?.open).toBe(true);
+        expect(inboxReads).toBe(0);
+        releaseCatalog();
+        await waitFor(() => expect(inboxReads).toBeGreaterThan(0));
+        const queue = within(screen.getByRole('region', { name: requests.sent }));
+        expect(await queue.findByText(requests.checking)).toBeVisible();
+        expect(selected).not.toBeInTheDocument();
+        expect(gesture === 'Home then another control' ? refreshButton : document.body).toHaveFocus();
+      } finally {
+        releaseCatalog();
+        releaseInbox();
+      }
+      await waitFor(() => expect(query.isFetching()).toBe(0));
+      await waitFor(() => expect(detailsOf(approved)?.open).toBe(true));
+      expect(detailsOf(prior)?.open).toBe(true);
+      expect(detailsOf(closed)?.open).toBe(false);
+      if (['none', 'Home then reselect', 'Space', 'Enter', 'Home then Space', 'Home then Enter', 'Home then refocus'].includes(gesture)) {
+        expect(detailsOf(approved)?.querySelector('summary')).toHaveFocus();
+      } else if (gesture === 'Home then prior summary') {
+        expect(detailsOf(prior)?.querySelector('summary')).toHaveFocus();
+      } else {
+        expect(gesture === 'Home then another control' ? refreshButton : document.body).toHaveFocus();
+      }
+    },
+  );
 
   it('discards previous choices after a registration change', async () => {
     const { query, approved, prior, closed } = await openHistory();
