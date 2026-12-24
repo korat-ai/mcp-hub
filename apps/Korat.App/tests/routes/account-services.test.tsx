@@ -1,9 +1,9 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRouter, RouterProvider } from '@tanstack/react-router';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ThemeProvider } from '@/components/layout/ThemeProvider';
 import { queryKeys } from '@/lib/queryKeys';
 import { setLanguage } from '@/i18n';
@@ -725,6 +725,202 @@ describe('Account → Team sharing → Services', () => {
     expect(screen.queryByText('Reauthorized owner')).toBeNull();
     expect(screen.queryByText('Old owner on revoked row')).toBeNull();
     expect(commands).toHaveLength(1);
+  });
+
+  describe('restoring the Services page', () => {
+    const ownerName = 'Owner before restoration';
+    const prior = overview(reviewer, { work: [work({
+      status: 'pending', canDecide: true, publisherId: delegatedPublisher,
+      spaceOwner: { accountId: owner, displayName: ownerName },
+    })] });
+
+    function renderReview() {
+      const client = new QueryClient({
+        defaultOptions: { queries: { retry: 1, staleTime: 4000, refetchOnWindowFocus: true } },
+      });
+      return renderServices(() => reviewer, '/app/account/services', client);
+    }
+
+    function tabVisibility() {
+      const visibility = vi.spyOn(document, 'visibilityState', 'get');
+      return {
+        change(state: DocumentVisibilityState) {
+          visibility.mockReturnValue(state);
+          act(() => document.dispatchEvent(new Event('visibilitychange', { bubbles: true })));
+        },
+        restore: () => visibility.mockRestore(),
+      };
+    }
+
+    function expectDecisionHidden() {
+      expect(screen.queryAllByText(ownerName)).toHaveLength(0);
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Reject' })).toBeNull();
+    }
+
+    function restorePage() {
+      act(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+    }
+
+    it.each([
+      ['initial load', 'visibilitychange'],
+      ['manual refresh', 'visibilitychange'],
+      ['initial load', 'pageshow'],
+      ['manual refresh', 'pageshow'],
+    ])('replaces a slow %s on %s', async (phase, event) => {
+      let reads = 0;
+      let preRestoreSignal: AbortSignal | undefined;
+      let releasePrior!: () => void;
+      let releaseCurrent!: () => void;
+      const earlier = new Promise<void>(resolve => { releasePrior = resolve; });
+      const current = new Promise<void>(resolve => { releaseCurrent = resolve; });
+      const oldRead = phase === 'initial load' ? 1 : 2;
+      server.use(http.get(path, async ({ request }) => {
+        const read = ++reads;
+        if (read === oldRead) {
+          preRestoreSignal = request.signal;
+          await earlier;
+        }
+        if (read <= oldRead) return HttpResponse.json(prior);
+        await current;
+        return HttpResponse.json(overview(reviewer));
+      }));
+
+      const { user } = renderReview();
+      const tab = tabVisibility();
+      try {
+        if (phase === 'manual refresh') {
+          expect(await screen.findByText(ownerName)).toBeVisible();
+          await user.click(screen.getByRole('button', { name: 'Refresh services' }));
+        }
+        await waitFor(() => expect(reads).toBe(oldRead));
+        if (event === 'visibilitychange') {
+          tab.change('hidden');
+          tab.change('visible');
+        } else {
+          restorePage();
+        }
+
+        await waitFor(() => expect(reads).toBe(oldRead + 1));
+        expect(preRestoreSignal?.aborted).toBe(true);
+        await act(async () => releasePrior());
+        expectDecisionHidden();
+        await act(async () => releaseCurrent());
+        expect(await screen.findByText('You have no services to publish, review or manage.')).toBeVisible();
+        expectDecisionHidden();
+      } finally {
+        tab.restore();
+        releasePrior();
+        releaseCurrent();
+      }
+    });
+
+    it('clears the decision dialog and rereads on a persisted page restore alone', async () => {
+      let reads = 0;
+      let releaseCurrent!: () => void;
+      const current = new Promise<void>(resolve => { releaseCurrent = resolve; });
+      server.use(http.get(path, async () => {
+        if (++reads === 1) return HttpResponse.json(prior);
+        await current;
+        return HttpResponse.json(overview(reviewer));
+      }));
+
+      const { user } = renderReview();
+      await user.click(await screen.findByRole('button', { name: 'Approve' }));
+      expect(within(await screen.findByRole('dialog')).getByText(ownerName)).toBeVisible();
+      try {
+        restorePage();
+        await waitFor(() => expect(reads).toBe(2));
+        expectDecisionHidden();
+        await act(async () => releaseCurrent());
+        expect(await screen.findByText('You have no services to publish, review or manage.')).toBeVisible();
+        expectDecisionHidden();
+      } finally {
+        releaseCurrent();
+      }
+    });
+
+    it('keeps an offline restoration hidden until the replacement GET succeeds', async () => {
+      let reads = 0;
+      server.use(http.get(path, () => HttpResponse.json(++reads === 1 ? prior : overview(reviewer))));
+      const { client, user } = renderReview();
+      await user.click(await screen.findByRole('button', { name: 'Approve' }));
+      expect(within(await screen.findByRole('dialog')).getByText(ownerName)).toBeVisible();
+
+      try {
+        act(() => onlineManager.setOnline(false));
+        restorePage();
+        await waitFor(() => expect(client.getQueryState(['organization-sharing-services', reviewer])?.fetchStatus).toBe('paused'));
+        expectDecisionHidden();
+        expect(reads).toBe(1);
+      } finally {
+        act(() => onlineManager.setOnline(true));
+      }
+
+      expect(await screen.findByText('You have no services to publish, review or manage.')).toBeVisible();
+      expectDecisionHidden();
+      expect(reads).toBe(2);
+    });
+
+    it.each([
+      { action: 'approve', label: 'Approve', completed: 'approved', keepsReceipt: false },
+      { action: 'reject', label: 'Reject', completed: 'rejected', keepsReceipt: false },
+      { action: 'approve', label: 'Approve', completed: 'approved', keepsReceipt: true },
+      { action: 'reject', label: 'Reject', completed: 'rejected', keepsReceipt: true },
+    ] as const)('checks authority for a lost $action reply after return (receipt visible: $keepsReceipt)', async ({ action, label, completed, keepsReceipt }) => {
+      enableCsrf();
+      let reads = 0;
+      let releasePrior!: () => void;
+      const earlier = new Promise<void>(resolve => { releasePrior = resolve; });
+      const commands: unknown[] = [];
+      const after = overview(reviewer, { work: keepsReceipt
+        ? [work({ status: completed, publisherId: delegatedPublisher })]
+        : [] });
+      server.use(
+        http.get(path, async () => {
+          const read = ++reads;
+          if (read === 2) await earlier;
+          return HttpResponse.json(read <= 2 ? prior : after);
+        }),
+        http.post(`${path}/${serviceId}/${action}`, async ({ request }) => {
+          await recordCommand(request, commands);
+          return new HttpResponse(null, { status: commands.length === 1 ? 503 : 204 });
+        }),
+      );
+
+      const { user } = renderReview();
+      const tab = tabVisibility();
+      try {
+        await user.click(await screen.findByRole('button', { name: label }));
+        await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: label }));
+        await waitFor(() => expect(reads).toBe(2));
+        tab.change('hidden');
+        tab.change('visible');
+        await waitFor(() => expect(reads).toBe(3));
+        await act(async () => releasePrior());
+        if (keepsReceipt) {
+          const retry = await screen.findByRole('button', { name: 'Retry action' });
+          expectDecisionHidden();
+          expect(commands).toHaveLength(1);
+          await user.click(retry);
+          const confirmed = action === 'approve' ? 'Service approved for the recipient’s catalog.' : 'Service rejected.';
+          expect(await screen.findByText(confirmed)).toBeVisible();
+          expect(screen.queryByRole('button', { name: 'Retry action' })).toBeNull();
+          expect(commands).toHaveLength(2);
+          expect(commands[1]).toEqual(commands[0]);
+        } else {
+          expect(await screen.findByText(/the original target is unavailable/)).toBeVisible();
+          expectDecisionHidden();
+          expect(screen.queryByRole('button', { name: 'Retry action' })).toBeNull();
+          expect(commands).toHaveLength(1);
+        }
+        expect(commands[0]).toEqual({ accountId: reviewer, operationId: expect.stringMatching(uuid) });
+      } finally {
+        tab.restore();
+        releasePrior();
+      }
+    });
   });
 
   it.each([

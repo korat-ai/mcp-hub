@@ -1,5 +1,5 @@
-import { useRef, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useLayoutEffect, useRef, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { FetchStatus } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { ArrowLeft, LibraryBig, RefreshCw, ShieldCheck } from 'lucide-react';
@@ -32,6 +32,10 @@ const statusMessages = {
 
 type ServiceOperation = ServiceConfirmation & { identity: SharingOperationIdentity };
 type Feedback = { kind: 'error' | 'status'; message: PublicationMessageKey };
+
+function servicesQueryKey(accountId: string) {
+  return ['organization-sharing-services', accountId] as const;
+}
 
 export function SharedServicesSection() {
   const t = useMessages(publicationMessages);
@@ -99,8 +103,9 @@ function ServicesForAccount({ accountId, accountFetchStatus, refreshAccount }: {
 }) {
   const t = useMessages(publicationMessages);
   const sharingText = useMessages(sharingMessages);
+  const queryClient = useQueryClient();
   const query = useQuery({
-    queryKey: ['organization-sharing-services', accountId],
+    queryKey: servicesQueryKey(accountId),
     queryFn: async ({ signal }) => {
       const services = await api.organizationSharing.services.list(signal);
       if (typeof services?.accountId !== 'string' || normalizeAccountId(services.accountId) !== accountId) {
@@ -115,7 +120,9 @@ function ServicesForAccount({ accountId, accountFetchStatus, refreshAccount }: {
     gcTime: 0,
     staleTime: 0,
     refetchOnMount: 'always',
+    refetchOnWindowFocus: false,
   });
+  const [foreground, setForeground] = useState(() => document.visibilityState !== 'hidden');
   const [busy, setBusy] = useState(false);
   const [sessionError, setSessionError] = useState<ApiError>();
   const [feedback, setFeedback] = useState<Feedback>();
@@ -126,8 +133,33 @@ function ServicesForAccount({ accountId, accountFetchStatus, refreshAccount }: {
   const confirmationTrigger = useRef<HTMLElement | null>(null);
   const data = query.isSuccess && query.isFetchedAfterMount ? query.data : undefined;
   const paused = query.isPaused || accountFetchStatus === 'paused';
-  const refreshing = query.isFetching || accountFetchStatus === 'fetching';
+  const refreshing = !foreground || query.isFetching || accountFetchStatus === 'fetching';
   const ready = Boolean(data) && !paused && !refreshing && !busy;
+
+  useLayoutEffect(() => {
+    function recheck() {
+      setConfirmation(undefined);
+      // Discard the cached summary and any earlier GET, including the first
+      // request before there is a cached result. Keep the write receipt local.
+      void queryClient.resetQueries({ queryKey: servicesQueryKey(accountId), exact: true });
+    }
+    function visibilityChanged() {
+      const visible = document.visibilityState === 'visible';
+      setForeground(visible);
+      if (visible) recheck();
+    }
+    function pageRestored(event: PageTransitionEvent) {
+      if (!event.persisted) return;
+      setForeground(document.visibilityState !== 'hidden');
+      recheck();
+    }
+    document.addEventListener('visibilitychange', visibilityChanged);
+    window.addEventListener('pageshow', pageRestored);
+    return () => {
+      document.removeEventListener('visibilitychange', visibilityChanged);
+      window.removeEventListener('pageshow', pageRestored);
+    };
+  }, [accountId, queryClient]);
 
   const resolvedRetry = ready && data && retry ? resolveTarget(data, accountId, retry, true) : undefined;
   if (ready && retry && !resolvedRetry) {

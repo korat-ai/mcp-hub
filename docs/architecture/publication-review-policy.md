@@ -26,6 +26,10 @@ Only the current reviewer gets this field while `canDecide` holds. The
 field is omitted from the other roles' views, catalog entries, stale or
 closed work and all commands. Older servers can omit it. The UI reads
 the owner from the current review for both the card and the confirmation.
+On return to a visible tab or a restored page, close the confirmation,
+discard any outstanding Services read and request current work. Keep the
+action receipt while its target is rechecked. A delayed response from
+before the return cannot make an old decision actionable again.
 During a retry it resolves the original publication and roles again.
 An already recorded decision can return its original receipt without
 revealing the former owner context or issuing a grant.
