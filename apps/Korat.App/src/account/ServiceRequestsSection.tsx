@@ -53,9 +53,11 @@ type ServiceRequestsProps = {
   onContinue?: (request: ServiceRequestDto) => void;
   continuing?: boolean;
   onRequestsRefreshed?: () => void;
+  onSentRequests?: (rows: readonly ServiceRequestDto[], now: number) => void;
   onReviewStart?: () => void;
   ownerRefresh?: OwnerInboxRefresh;
   reviewPermissions?: boolean;
+  onWithdrawalSubmitted?: (request: ServiceRequestDto) => void;
   onWithdrawalSucceeded?: (request: ServiceRequestDto) => void;
 };
 
@@ -82,7 +84,7 @@ export function ServiceRequestsSection(props: ServiceRequestsProps) {
 
 function RequestsForAccount({
   accountId, direction, me, children, onContinue, continuing, onRequestsRefreshed, onReviewStart, ownerRefresh,
-  onWithdrawalSucceeded, reviewPermissions,
+  onSentRequests, onWithdrawalSubmitted, onWithdrawalSucceeded, reviewPermissions,
 }: ServiceRequestsProps & {
   accountId: string;
   me: ReturnType<typeof useMe>;
@@ -243,6 +245,7 @@ function RequestsForAccount({
       // The server checks the original pending version if approval won a withdrawal race.
       posting = true;
       outcome = 'writeFailed';
+      if (direction === 'sent' && action === 'withdraw') onWithdrawalSubmitted?.(request);
       await api.organizationSharing.serviceRequests.update(request.id, action, { accountId, version: request.version });
       outcome = 'checking';
       if (direction === 'sent' && action === 'withdraw' && requestDecision(queryClient, accountId, direction) === operation) {
@@ -310,6 +313,13 @@ function RequestsForAccount({
       && current?.status === 'success' && current.fetchStatus === 'idle' && current.data === query.data
       && queryClient.getQueryData<readonly ServiceRequestDto[]>(receiptKey) === withdrawalReceipts;
   }
+
+  // The employee may refresh the inbox while the listing is unavailable.
+  useEffect(() => {
+    if (direction === 'sent' && ready && !query.data.registrationChanged && !running.current && verifiedAccount()) {
+      onSentRequests?.(rows, now);
+    }
+  }, [direction, ready, query.data, verifiedAccount, onSentRequests, rows, now]);
 
   function openRequest(request: ServiceRequestDto) {
     if (!isCurrent() || !rows.includes(request)) return;
