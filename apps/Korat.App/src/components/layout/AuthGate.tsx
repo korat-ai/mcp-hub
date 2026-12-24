@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useState } from 'react';
 import { useMessages } from '@/i18n';
 import { shell } from '@/i18n/shell';
 import { accessMessages } from '@/i18n/access';
@@ -11,7 +11,7 @@ import { resetViewerLists, spaceQueryOptions } from '@/lib/queries/space';
 import { useMe } from '@/account/hooks';
 import { queryKeys } from '@/lib/queryKeys';
 import { Toaster } from '@/components/ui/sonner';
-import { PersonalWorkspacePending } from '@/hooks/personalWorkspace';
+import { PersonalRevokeReceiptGate, PersonalRevokeReceipts, PersonalWorkspacePending } from '@/hooks/personalWorkspace';
 
 const PRIVATE_RETURN_PARAMS = new Set([
   'token', 'code', 'invite', 'state', 'access_token', 'refresh_token', 'id_token',
@@ -39,7 +39,7 @@ function signInReturnUrl(pathname: string, searchStr: string): string {
  */
 export function AuthGate({ children }: { children: ReactNode }) {
   const client = useQueryClient();
-  const { data, error, isFetched, isLoading, isPaused, refetch } = useQuery(spaceQueryOptions());
+  const { data, error, isFetched, isLoading, isPaused, fetchStatus, refetch } = useQuery(spaceQueryOptions());
   const viewerId = data?.viewerId;
   const profile = useMe(data !== undefined);
   const { refetch: readProfile } = profile;
@@ -51,7 +51,15 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const router = useRouter();
   const location = useRouterState({ select: (s) => s.location });
   const decisionPage = location.pathname === '/' || location.pathname.startsWith('/approve/');
-  const [restoring, setRestoring] = useState<Promise<unknown>>();
+  const [restoration, setRestoration] = useState<{ pending?: Promise<unknown>; settled?: boolean }>({});
+  const restoring = restoration.pending;
+  const [receiptGate] = useState(() => new PersonalRevokeReceiptGate());
+
+  // Multiple invalidations can replace a refresh and settle its original
+  // promise before the newest reads finish. Keep the mark until both are idle.
+  if (restoration.settled && fetchStatus === 'idle' && profile.fetchStatus === 'idle') {
+    setRestoration(latest => latest === restoration ? {} : latest);
+  }
 
   const is401 = error instanceof ApiError && error.status === 401;
   const atSignIn =
@@ -65,36 +73,41 @@ export function AuthGate({ children }: { children: ReactNode }) {
     }
   }, [mismatch, viewerId, userId, readProfile]);
 
-  // Personal request summaries are also visible on Servers and in navigation.
-  useEffect(() => {
+  // Rebind before paint so a tab event uses the committed decision page and
+  // restoration state. Personal summaries are also visible in navigation.
+  useLayoutEffect(() => {
     function recheck() {
       const space = { queryKey: queryKeys.space.all, exact: true };
       const current = client.getQueryState(space.queryKey);
       if (!current || (current.data === undefined && current.fetchStatus === 'idle')) return;
       const me = { queryKey: queryKeys.auth.me(), exact: true };
       const identity = client.getQueryState(me.queryKey);
-      const actionable = decisionPage && current.status === 'success' && identity?.status === 'success';
-      if (current.data !== undefined && !actionable) {
-        // Keep same-owner form drafts and either read's Retry button mounted.
-        // A fast return to Overview must still wait for both fresh reads.
-        void client.cancelQueries(me);
-        // Observer refetches wait for a paused read to resume. Bulk refetch
-        // resolves as soon as a read is paused, before either reply arrives.
-        const pending = Promise.all([refetch(), readProfile()]);
-        setRestoring(pending);
-        void pending.then(() => setRestoring(latest => latest === pending ? undefined : latest));
+      const decisionPair = decisionPage && current.status === 'success' && identity?.status === 'success';
+      if (current.data !== undefined) {
+        receiptGate.setAvailability('restoring');
+        let pending: Promise<unknown>;
+        if (decisionPair && !restoring) {
+          // Clear the actionable pair synchronously, before React repaints.
+          // The receipt gate still belongs to this shell during the recheck.
+          pending = Promise.all([client.resetQueries(me), client.resetQueries(space)]);
+        } else {
+          // Keep same-owner form drafts and either read's Retry button mounted.
+          // During restoration decision pages are already hidden.
+          void client.cancelQueries(me);
+          // Observer refetches wait for a paused read to resume. Bulk refetch
+          // resolves as soon as a read is paused, before either reply arrives.
+          pending = Promise.all([refetch(), readProfile()]);
+        }
+        setRestoration({ pending });
+        void pending.then(() => setRestoration(latest => latest.pending === pending ? { pending, settled: true } : latest));
+        if (decisionPair) resetViewerLists(client);
         return;
       }
-      // Clear an actionable pair synchronously, before React repaints.
       void client.resetQueries(me);
-      if (current.data === undefined) {
-        // A first read or retry can predate the tab switch. Cancel it explicitly
-        // before refetching, preserving the focused Retry button after an error.
-        void client.cancelQueries(space);
-        void client.refetchQueries(space);
-      } else {
-        void client.resetQueries(space);
-      }
+      // A first read or retry can predate the tab switch. Cancel it explicitly
+      // before refetching, preserving the focused Retry button after an error.
+      void client.cancelQueries(space);
+      void client.refetchQueries(space);
       resetViewerLists(client);
     }
     function onVisibility() {
@@ -115,7 +128,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('pageshow', onRestore);
     };
-  }, [client, decisionPage, readProfile, refetch]);
+  }, [client, decisionPage, readProfile, refetch, receiptGate, restoring]);
 
   useEffect(() => {
     if (is401 && !atSignIn) {
@@ -128,6 +141,16 @@ export function AuthGate({ children }: { children: ReactNode }) {
       });
     }
   }, [is401, atSignIn, navigate, router, location.pathname, location.searchStr]);
+
+  const pending = !!restoring || !!error || isPaused || !profile.isSuccess || profile.isPaused;
+  const receiptsReady = data !== undefined && !mismatch && !pending;
+  const receiptsRestoring = !!restoring && (!mismatch || userId === undefined) && !error && !isPaused
+    && !profile.isError && !profile.isPaused;
+  useEffect(() => {
+    // Child effects have subscribed the mounted Toaster before this effect.
+    receiptGate.setAvailability(receiptsReady ? 'ready' : receiptsRestoring ? 'restoring' : 'unavailable');
+  }, [receiptGate, receiptsReady, receiptsRestoring, restoration]);
+  useLayoutEffect(() => () => receiptGate.setAvailability('unavailable'), [receiptGate]);
 
   // On a cold offline visit, wait for the first read before mounting any
   // dependent queries. An already loaded workspace handles its own outages.
@@ -161,11 +184,12 @@ export function AuthGate({ children }: { children: ReactNode }) {
       </main>
     );
   }
-  const pending = !!restoring || !!error || isPaused || !profile.isSuccess || profile.isPaused;
   return (
     <PersonalWorkspacePending.Provider key={viewerId ?? data.id?.value} value={pending}>
-      {children}
-      {!pending && <Toaster key={userId} position="bottom-right" />}
+      <PersonalRevokeReceipts.Provider value={receiptGate}>
+        {children}
+        {!pending && <Toaster key={userId} position="bottom-right" />}
+      </PersonalRevokeReceipts.Provider>
     </PersonalWorkspacePending.Provider>
   );
 }

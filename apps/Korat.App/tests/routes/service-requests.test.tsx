@@ -389,10 +389,149 @@ describe('employee and owner service requests', () => {
     expect(screen.queryByRole('button', { name: 'Withdraw request' })).toBeNull();
   });
 
+  it('shows different employees for the same service without opening their requests', async () => {
+    const first = request();
+    const second = request({
+      id: '44000000-1111-4111-a111-111111111112',
+      employeeId: otherAccount,
+      employeeName: 'ليلى Laila — ' + 'ДлинноеИмя'.repeat(12),
+    });
+    const fixture = renderRequests('received', [first, second]);
+    for (const row of [first, second]) {
+      const disclosure = await summary(receivedHeading, row.id);
+      expect(disclosure.parentElement).not.toHaveAttribute('open');
+      expect(disclosure).toHaveTextContent('Employee:');
+      const name = within(disclosure).getByText(row.employeeName!);
+      expect(name.tagName).toBe('BDI');
+      expect(name).toHaveClass('wrap-anywhere');
+      expect(name.textContent).toBe(row.employeeName);
+      expect(disclosure).toHaveTextContent(row.id);
+      expect(disclosure).not.toHaveTextContent(row.employeeId);
+    }
+    expect(fixture.calls).toEqual([]);
+    expect(fixture.reads).toHaveBeenCalledOnce();
+  });
+
+  it('shows a single named requester but preserves its more detailed identity in the card', async () => {
+    const row = request();
+    const fixture = renderRequests('received', [row]);
+    const disclosure = await summary(receivedHeading, row.id);
+    expect(disclosure).toHaveTextContent('Employee: Sam Example');
+    expect(disclosure).not.toHaveTextContent(row.employeeId);
+    expect(disclosure).not.toHaveTextContent(row.id);
+    await fixture.user.click(disclosure);
+    const employeeFact = within(disclosure.parentElement!).getByText('Employee', { selector: 'dt' }).nextElementSibling;
+    expect(employeeFact).toHaveTextContent(row.employeeName!);
+    expect(employeeFact).toHaveTextContent(row.employeeId);
+  });
+
+  it.each([null, '\u200b', '\u200d', '\u200e', '\u2067\u2069', '\u034f', '\u{e0100}'])('shows the exact employee ID when the visible name is unavailable (%j)', async (employeeName) => {
+    const row = request({ employeeName });
+    renderRequests('received', [row]);
+    const disclosure = await summary(receivedHeading, row.id);
+    expect(disclosure).toHaveTextContent('Employee:');
+    expect(disclosure.querySelector('bdi:not([dir])')).toBeNull();
+    expect(disclosure.querySelector('bdi[dir="ltr"]')).toHaveTextContent(row.employeeId);
+    expect(disclosure).not.toHaveTextContent(row.id);
+  });
+
+  it.each(['\u200d', '\u200e', '\u2067\u2069', '\u{e0100}'])('preserves names with default-ignorable characters and disambiguates their visible matches (%j)', async (invisible) => {
+    const first = request();
+    const second = request({
+      id: '44000000-1111-4111-a111-111111111112',
+      employeeId: otherAccount, employeeName: `${first.employeeName}${invisible}`,
+    });
+    renderRequests('received', [first, second]);
+    for (const row of [first, second]) {
+      const disclosure = await summary(receivedHeading, row.id);
+      expect(disclosure.querySelector('bdi:not([dir])')?.textContent).toBe(row.employeeName);
+      expect(disclosure.querySelector('bdi[dir="ltr"]')).toHaveTextContent(row.employeeId);
+      expect(disclosure).toHaveTextContent(row.id);
+    }
+  });
+
+  it('distinguishes a visible name that matches another employee’s fallback ID', async () => {
+    const unnamed = request({ employeeName: '\u200e\u200d' });
+    const named = request({
+      id: '44000000-1111-4111-a111-111111111112',
+      employeeId: otherAccount, employeeName: `${unnamed.employeeId}\u200e`,
+    });
+    renderRequests('received', [unnamed, named]);
+    const unnamedDisclosure = await summary(receivedHeading, unnamed.id);
+    expect(unnamedDisclosure.querySelector('bdi:not([dir])')).toBeNull();
+    expect(unnamedDisclosure.querySelector('bdi[dir="ltr"]')).toHaveTextContent(unnamed.employeeId);
+    const namedDisclosure = await summary(receivedHeading, named.id);
+    expect(namedDisclosure.querySelector('bdi:not([dir])')?.textContent).toBe(named.employeeName);
+    expect(namedDisclosure.querySelector('bdi[dir="ltr"]')).toHaveTextContent(named.employeeId);
+    expect(namedDisclosure).toHaveTextContent(named.id);
+  });
+
+  it('distinguishes visually matching names, while repeated requests by one account keep just the name', async () => {
+    const first = request({ employeeName: 'Sam José\u200b' });
+    const second = request({
+      id: '44000000-1111-4111-a111-111111111112', employeeId: otherAccount, employeeName: ' Sam  Jose\u0301 ',
+    });
+    const third = request({
+      id: '44000000-1111-4111-a111-111111111113', employeeName: 'Another Name',
+    });
+    const fourth = request({
+      ...third, id: '44000000-1111-4111-a111-111111111114', employeeId: employee.replaceAll('-', ''),
+    });
+    renderRequests('received', [first, second, third, fourth]);
+
+    for (const row of [first, second]) {
+      const disclosure = await summary(receivedHeading, row.id);
+      expect(disclosure.querySelector('bdi:not([dir])')?.textContent).toBe(row.employeeName);
+      expect(disclosure.querySelector('bdi[dir="ltr"]')).toHaveTextContent(row.employeeId);
+      expect(disclosure).toHaveTextContent(row.id);
+    }
+    for (const row of [third, fourth]) {
+      const disclosure = await summary(receivedHeading, row.id);
+      expect(disclosure).toHaveTextContent('Another Name');
+      expect(disclosure).not.toHaveTextContent(row.employeeId);
+      expect(disclosure).toHaveTextContent(row.id);
+    }
+  });
+
+  it('keeps employee identity out of sent request summaries', async () => {
+    const row = request();
+    const fixture = renderRequests('sent', [row]);
+    const disclosure = await summary(sentHeading, row.id);
+    expect(disclosure).not.toHaveTextContent(row.employeeName!);
+    expect(disclosure).not.toHaveTextContent(row.employeeId);
+    expect(disclosure).not.toHaveTextContent('Employee:');
+    await fixture.user.click(disclosure);
+    expect(within(disclosure.parentElement!).getByText(row.employeeName!)).toBeVisible();
+  });
+
+  it('hides requester names while refreshing the owner account', async () => {
+    const row = request();
+    const fixture = renderRequests('received', [row]);
+    const disclosure = await summary(receivedHeading, row.id);
+    expect(disclosure).toHaveTextContent(row.employeeName!);
+    const accountRead = deferred();
+    server.use(http.get('/api/auth/me', async () => {
+      await accountRead.pending;
+      return HttpResponse.json({ userId: owner, primaryEmail: 'fixture@example.test', displayName: null,
+        providers: [], pendingEmailChange: null });
+    }));
+    try {
+      act(() => { void fixture.client.invalidateQueries({ queryKey: queryKeys.auth.me() }); });
+      await waitFor(() => expect(screen.queryByText(row.employeeName!)).not.toBeInTheDocument());
+      expect(screen.queryByText(row.employeeId)).not.toBeInTheDocument();
+      expect(fixture.calls).toEqual([]);
+    } finally {
+      await act(async () => accountRead.release());
+    }
+    expect(await summary(receivedHeading, row.id)).toHaveTextContent(row.employeeName!);
+  });
+
   it('reviews an exact namesake by keyboard in three languages even when owner grants fail', async () => {
     const first = request({ callbackNumber: 1 });
     const second = request({
       id: '44000000-1111-4111-a111-111111111112',
+      version: '55000000-1111-4111-a111-111111111112',
+      employeeId: otherAccount,
       publicationId: '66000000-1111-4111-a111-111111111112',
       revision: '77000000-1111-4111-a111-111111111112',
       callbackNumber: 2,
@@ -401,7 +540,18 @@ describe('employee and owner service requests', () => {
     const disclosure = await summary(receivedHeading, second.id);
     expect(disclosure).toHaveTextContent(second.id);
     expect(disclosure).toHaveTextContent(second.organizationName);
-    expect(await summary(receivedHeading, first.id)).toHaveTextContent(first.id);
+    const firstDisclosure = await summary(receivedHeading, first.id);
+    expect(firstDisclosure).toHaveTextContent(first.id);
+    for (const [lang, label] of [['en', 'Employee'], ['ru', 'Сотрудник'], ['es', 'Empleado']] as const) {
+      act(() => setLanguage(lang));
+      expect(firstDisclosure).toHaveTextContent(`${label}: ${first.employeeName}`);
+      expect(firstDisclosure).toHaveTextContent(first.employeeId);
+      expect(firstDisclosure).not.toHaveTextContent(second.employeeId);
+      expect(disclosure).toHaveTextContent(`${label}: ${second.employeeName}`);
+      expect(disclosure).toHaveTextContent(second.employeeId);
+      expect(disclosure).not.toHaveTextContent(first.employeeId);
+    }
+    act(() => setLanguage('en'));
     act(() => disclosure.focus());
     await fixture.user.keyboard('{Enter}');
     expect(within(disclosure.parentElement!).getByText('Callback number').nextElementSibling).toHaveTextContent('2');
@@ -413,6 +563,8 @@ describe('employee and owner service requests', () => {
     expect(within(modal).getByText('Request reference').nextElementSibling).toHaveTextContent(second.id);
     expect(within(modal).queryByText(first.id)).not.toBeInTheDocument();
     expect(within(modal).getByText(second.revision)).toBeVisible();
+    expect(within(modal).getByText(second.employeeId)).toBeVisible();
+    expect(within(modal).queryByText(first.employeeId)).toBeNull();
     expect(within(modal).getByText('Callback number').nextElementSibling).toHaveTextContent('2');
     expect(within(modal).queryByText(first.revision)).toBeNull();
     expect(within(modal).queryByText('offline_access')).toBeNull();
