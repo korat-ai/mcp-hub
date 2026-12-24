@@ -62,7 +62,8 @@ public sealed partial class OrganizationPublicationWebTests
         public override string ToString() => nameof(PageForm);
     }
 
-    private static async Task<PageForm> GetConsentFormAsync(HttpClient browser, string url, string? formId = "member-consent")
+    private static async Task<PageForm> GetConsentFormAsync(HttpClient browser, string url,
+        string? formId = "member-consent", int? requestOption = null)
     {
         using var response = await browser.GetAsync(url);
         Assert.Equal(OK, response.StatusCode);
@@ -70,7 +71,52 @@ public sealed partial class OrganizationPublicationWebTests
         var html = await response.Content.ReadAsStringAsync();
         var forms = Regex.Matches(html, @"<form\b.*?</form>", RegexOptions.Singleline)
             .Select(m => m.Value).Where(f => formId == null || f.Contains($"id=\"{formId}\"")).ToArray();
-        return ParseConsentForm(Assert.Single(forms));
+        var form = Assert.Single(forms);
+        var parsed = ParseConsentForm(form);
+        if (requestOption is int option)
+            Assert.True(OffersConsentAction(form, "member_request", parsed.Choices[option]),
+                "The request needs an enabled publication choice and submit button in the same form.");
+        return parsed;
+    }
+
+    // Check the controls emitted by MemberConsentPage before simulating a normal submission.
+    // Keep PageForm.Submit separate for tests that intentionally send invalid selections.
+    private static bool OffersConsentAction(string form, string action, string? publication = null)
+    {
+        static bool Enabled(string tag) =>
+            !Regex.IsMatch(tag, """\s(?:(?:disabled|hidden|inert|form|formaction|formmethod)(?=[\s=>])|aria-(?:hidden|disabled)="true")""",
+                RegexOptions.IgnoreCase);
+        var start = Regex.Match(form, @"^<form\b[^>]*>").Value;
+        if (!start.Contains(" method=\"post\"") || !start.Contains($" action=\"{ConsentEndpoint}\"") ||
+            !Enabled(start) || Regex.Matches(form, @"<fieldset\b[^>]*>").Any(m => !Enabled(m.Value)))
+            return false;
+        var buttons = Regex.Matches(form, """<button type="submit" name="submit" value="([^"]+)"[^>]*>""")
+            .Where(m => m.Groups[1].Value == action).ToArray();
+        if (buttons.Length != 1 || !Enabled(buttons[0].Value)) return false;
+        if (publication is null) return true;
+        var radios = Regex.Matches(form, """<input type="radio" name="korat_publication" value="([^"]+)"[^>]*>""")
+            .Where(m => WebUtility.HtmlDecode(m.Groups[1].Value) == publication).ToArray();
+        return radios.Length == 1 && Enabled(radios[0].Value);
+    }
+
+    [Fact]
+    public void EmployeeFormRequiresAnAvailableSubmitAndTheChosenRadio()
+    {
+        static string Form(string content) =>
+            $"<form method=\"post\" action=\"{ConsentEndpoint}\">{content}</form>";
+        const string send = """<button type="submit" name="submit" value="member_request">Send</button>""";
+        const string connect = """<button type="submit" name="submit" value="member_activate">Connect</button>""";
+        const string choice = """<input type="radio" name="korat_publication" value="a" required>""";
+        Assert.True(OffersConsentAction(Form(choice + send), "member_request", "a"));
+        Assert.False(OffersConsentAction(Form(choice), "member_request", "a"));
+        Assert.False(OffersConsentAction(Form(choice + send), "member_request", "b"));
+        Assert.False(OffersConsentAction(Form(choice.Replace("required", "disabled") + send), "member_request", "a"));
+        Assert.False(OffersConsentAction(Form($"<fieldset disabled>{choice}</fieldset>{send}"), "member_request", "a"));
+        Assert.True(OffersConsentAction(Form(connect), "member_activate"));
+        Assert.False(OffersConsentAction(Form(connect + connect), "member_activate"));
+        Assert.False(OffersConsentAction(Form(connect.Replace("<button", "<button disabled")), "member_activate"));
+        Assert.False(OffersConsentAction(Form(connect.Replace("submit", "button")), "member_activate"));
+        Assert.False(OffersConsentAction(Form(connect.Replace("name=\"submit\"", "name=\"other\"")), "member_activate"));
     }
 
     private static PageForm ParseConsentForm(string form)

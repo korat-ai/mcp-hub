@@ -51,7 +51,7 @@ public sealed partial class OrganizationPublicationWebTests
 
     private static async Task SubmitServiceRequestAsync(HttpClient browser, int option = 0, string? url = null)
     {
-        var form = await GetConsentFormAsync(browser, url ?? ConsentUrl());
+        var form = await GetConsentFormAsync(browser, url ?? ConsentUrl(), requestOption: option);
         using var receipt = await PostConsentAsync(browser, form.Submit("member_request", option));
         Assert.Equal(OK, receipt.StatusCode);
         Assert.Null(receipt.Headers.Location);
@@ -136,7 +136,7 @@ public sealed partial class OrganizationPublicationWebTests
 
     [Fact]
     public Task RequestAfterOwnerDenialNeedsANewRequestAndEmployeeConfirmation()
-        => WithRegisteredDeploymentAsync(async (start, _) =>
+        => WithRegisteredDeploymentAsync(async (start, clock) =>
         {
             var fixture = await PreparePilotWebAsync(start, CancellationToken.None);
             await using var app = await start(pilot: settings => SetPilot(settings, fixture.Space.OrganizationId!.Value,
@@ -154,13 +154,15 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Equal(original.Id, denied.Id);
             Assert.Equal("denied", denied.Status);
 
-            // Reopen the registered client's form with fresh state and PKCE for the same service.
+            // Give the two requests distinguishable deadlines even on the test clock.
+            clock.Now += TimeSpan.FromMinutes(1);
             await SubmitServiceRequestAsync(browser);
             var received = (await ReadRequestsAsync(owner)).Received;
             Assert.Equal(2, received.Length);
             Assert.Contains(denied, received);
             var replacement = Assert.Single(received, row => row.Status == "pending");
             Assert.NotEqual(denied.Id, replacement.Id);
+            Assert.NotEqual(denied.ExpiresAt, replacement.ExpiresAt);
             Assert.Equal(denied.Revision, replacement.Revision);
             Assert.All(received, row =>
             {
@@ -184,13 +186,36 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Contains(denied, decided);
             var approved = Assert.Single(decided, row => row.Status == "approved");
             Assert.Equal(replacement.Id, approved.Id);
+            Assert.Equal(replacement.ExpiresAt, approved.ExpiresAt);
             Assert.Equal("returnToApp", approved.Confirmation);
             Assert.Empty((await ReadRequestsAsync(peer)).Sent);
-            await ConfirmationFormAsync(browser, ConsentUrl());
+            var ready = await ReadReturnPageAsync(browser, ConsentUrl());
+            AssertReturnRow(ready, approved, "Approved. Ready to connect.", canActivate: true);
+            AssertRequestIdAbsent(ready, denied.Id);
+            var form = ParseConfirmationForms(ready).Activate;
 
             await using var db = Database(app);
             Assert.False(await db.Set<MemberActivation>().AnyAsync());
             await AssertReturnWritesAsync(db, decisions: 2, requestEvents: 4);
+
+            // Submit the form we actually checked. A second GET creates a different attempt.
+            using var response = await PostConsentAsync(browser, form.Submit("member_activate", null));
+            AssertConsentCallback(response, form.Hidden["state"]);
+            var activation = await db.Set<MemberActivation>().AsNoTracking().SingleAsync();
+            Assert.Equal(approved.Id, activation.RequestId);
+            Assert.Equal(approved.Version, activation.ApprovedVersion);
+            Assert.Equal(employee.Id, activation.AccountId);
+            var history = (await ReadRequestsAsync(employee)).Sent;
+            Assert.Equal(2, history.Length);
+            Assert.Contains(denied, history);
+            Assert.Equal(approved with { Confirmation = "confirmed" }, Assert.Single(history, row => row.Id == approved.Id));
+            Assert.Empty((await ReadRequestsAsync(peer)).Sent);
+            var consumed = await ReadReturnPageAsync(browser, ConsentUrl());
+            AssertReturnRow(consumed, approved with { Status = "consumed" }, "This approval has already been used.");
+            AssertRequestIdAbsent(consumed, denied.Id);
+            Assert.DoesNotContain("value=\"member_activate\"", consumed);
+            Assert.DoesNotContain("value=\"member_request\"", consumed);
+            Assert.False(await db.Sessions.AnyAsync());
         });
 
     [Fact]

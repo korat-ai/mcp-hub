@@ -163,9 +163,7 @@ public sealed class OrganizationWorkProfileTests
                      "https://example.test/profile", "www.example.test", "urn:example:record",
                      "line\nbreak", "null\0character", "hidden\u202Enote", "line\u2028break", "para\u2029graph",
                      "aad65481-20df-4b78-a845-b7c05d18eade", "aad6548120df4b78a845b7c05d18eade",
-                     "hidden\U000E0001note", new string('X', 81),
-                     new string('X', DisplayNameRules.MaxProfileDisplayNameLength + 1),
-                     new string('Y', DisplayNameRules.MaxLength + 1)
+                     "hidden\U000E0001note"
                  })
         {
             cases.Add(name, "name", false);
@@ -179,7 +177,21 @@ public sealed class OrganizationWorkProfileTests
 
     [Theory]
     [MemberData(nameof(UnsafeNames))]
-    public async Task UnsafeOrMissingIdTokenNameDoesNotBecomePersonalSpaceTitle(string? candidate, string claimType, bool admin)
+    public Task UnsafeOrMissingIdTokenNameDoesNotBecomePersonalSpaceTitle(string? candidate, string claimType, bool admin)
+        => AssertGeneratedTitleAsync(candidate, claimType, admin);
+
+    // xUnit truncates long string arguments. Keep the actual boundary visible in every test report.
+    [Theory]
+    [InlineData(81, "name")]
+    [InlineData(81, "unique_name")]
+    [InlineData(DisplayNameRules.MaxProfileDisplayNameLength + 1, "name")]
+    [InlineData(DisplayNameRules.MaxProfileDisplayNameLength + 1, "unique_name")]
+    [InlineData(DisplayNameRules.MaxLength + 1, "name")]
+    [InlineData(DisplayNameRules.MaxLength + 1, "unique_name")]
+    public Task LongDirectoryNameDoesNotBecomePersonalSpaceTitle(int length, string claimType)
+        => AssertGeneratedTitleAsync(new string('X', length), claimType, admin: false);
+
+    private static async Task AssertGeneratedTitleAsync(string? candidate, string claimType, bool admin)
     {
         await using var app = await StartAsync(admin);
         Claim[] claims = candidate is null ? [] : [new Claim(claimType, candidate)];

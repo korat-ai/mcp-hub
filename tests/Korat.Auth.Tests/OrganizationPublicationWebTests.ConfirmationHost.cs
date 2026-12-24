@@ -33,9 +33,11 @@ public sealed partial class OrganizationPublicationWebTests
         (await ConfirmationFormsAsync(browser, url)).Activate;
 
     // Parse a single GET. Reloading the URL produces a different protected attempt.
-    private static async Task<(PageForm Activate, PageForm Cancel)> ConfirmationFormsAsync(HttpClient browser, string url)
+    private static async Task<(PageForm Activate, PageForm Cancel)> ConfirmationFormsAsync(HttpClient browser, string url) =>
+        ParseConfirmationForms(await ReadReturnPageAsync(browser, url));
+
+    private static (PageForm Activate, PageForm Cancel) ParseConfirmationForms(string page)
     {
-        var page = await ReadReturnPageAsync(browser, url);
         var forms = Regex.Matches(page, @"<form\b.*?</form>", RegexOptions.Singleline).Select(m => m.Value).ToArray();
         string FindAction(string action)
         {
@@ -44,8 +46,8 @@ public sealed partial class OrganizationPublicationWebTests
             return found[0];
         }
         var activation = FindAction("member_activate");
-        Assert.Contains("method=\"post\"", activation);
-        Assert.Contains($"action=\"{ConsentEndpoint}\"", activation);
+        Assert.True(OffersConsentAction(activation, "member_activate"),
+            "The approval needs an enabled confirmation button in the returned form.");
         Assert.DoesNotContain("name=\"korat_space\"", activation);
         Assert.DoesNotContain("name=\"korat_publication\"", activation);
         var activate = ParseConsentForm(activation);

@@ -24,6 +24,23 @@ PILOT_WEB_CASES = (
     "PilotWebAnOpenConfirmationSurvivesHostReplacementWithoutReissuingPeerAccess",
     "PilotWebOwnerSeesOneCompletionAfterMissedStopAndInterruptedConfirmation",
 )
+MEMBER_PILOT_CASES = (
+    *(("MemberPilotResumesAfterApprovalAndReadsTheReviewedSource",
+       f"fixedOwnerUrl: {fixed}, implicitCallback: {implicit}")
+      for fixed in (False, True) for implicit in (False, True)),
+    *(("MemberPilotTurnedOffKeepsOwnerAndStopsPendingEmployeeExchange", f"previouslyConnected: {connected}")
+      for connected in (False, True)),
+    "MemberPilotIsOffByDefaultEvenWithAllSupportingServices",
+    "MemberPilotWaitsForTheWholeMigrationHistoryBeforeSeeding",
+)
+QUEUED_REMOVAL_CASES = tuple(
+    (method, f"self: {self_removal}, interrupted: {interrupted}")
+    for method in (
+        "QueuedRemovalWorkerStopsTheOriginalReceiverAndKeepsFreshApproval",
+        "QueuedRemovalScheduledRecoveryKeepsPeerAndFreshApproval",
+    )
+    for self_removal in (False, True) for interrupted in (False, True)
+)
 # The full product gate must require these individual scenarios even when the
 # other tests in their partial classes still pass. Theory entries pair the
 # method name with the exact VSTest argument display. The publication review
@@ -32,7 +49,11 @@ PILOT_WEB_CASES = (
 PRODUCT_CASES = {
     PILOT_WEB_CLASS: (
         *PILOT_WEB_CASES,
+        *MEMBER_PILOT_CASES,
+        *QUEUED_REMOVAL_CASES,
         "RequestAfterOwnerDenialNeedsANewRequestAndEmployeeConfirmation",
+        "RequestReferenceRemainsTheSameWhenApprovalBecomesReadyAndIsConsumed",
+        "RequestReturnStopsShowingApprovalAtItsOriginalDeadlineWithoutExpiringTheRowOnGet",
         "EmployeeGrantReviewKeepsIndependentAppsWithoutAnOpenSessionAndClosesExactOldCards",
         "EmployeeGrantReviewRequiresTheExactRegisteredPilotScope",
         "EmployeeGrantRequestKeepsSameNameDecisionsSeparateAcrossWithdrawalAndReissue",
@@ -188,9 +209,78 @@ PRODUCT_CASES = {
         "MemberToolCompletionPreservesOnlyCompatibleHistory",
     ),
 }
+# A method count alone would accept a different theory input in place of a
+# reviewed one. Boundary inputs use the length itself, never a truncated name.
+PROFILE_EMAIL = "directory-record-z82@example.test"
+PROFILE_CANDIDATES = (
+    'null', '""', '"   "', f'"{PROFILE_EMAIL}"', '"another@example.test"', '"DIRECTORY-RECORD-Z82"',
+    '"https://example.test/profile"', '"www.example.test"', '"urn:example:record"',
+    r'"line\nbreak"', r'"null\0character"', '"hidden\u202enote"', '"line\u2028break"', '"para\u2029graph"',
+    '"aad65481-20df-4b78-a845-b7c05d18eade"', '"aad6548120df4b78a845b7c05d18eade"',
+    r'"hidden\udb40\udc01note"',
+)
+LOGIN_CASES = {
+    f"{AUTH_PROJECT}.OrganizationWorkProfileTests": (
+        *(("StandardIdTokenNameSeedsProfileAndPersonalSpace", f"admin: {admin}") for admin in (False, True)),
+        *(("SafeMappedNameTakesPrecedenceOverStandardName", f'standardName: "{name}"')
+          for name in ("Standard Name", PROFILE_EMAIL)),
+        *(("UnsafeMappedNameFallsBackToUsableStandardName", f'mappedName: "{name}"')
+          for name in ("   ", PROFILE_EMAIL, "https://example.test/profile", "  DIRECTORY-RECORD-Z82  ")),
+        *(("ConflictingClaimsDoNotSeedAnAmbiguousName", f'claimType: "{claim}"') for claim in ("name", "unique_name")),
+        "ConflictingMappedNamesFallBackToUnambiguousStandardName",
+        "ReturningOidcSigninPreservesChosenDisplayName",
+        *(("UnsafeOrMissingIdTokenNameDoesNotBecomePersonalSpaceTitle",
+           f'candidate: {candidate}, claimType: "{claim}", admin: {admin}')
+          for candidate in PROFILE_CANDIDATES
+          for claim in (("name",) if candidate == "null" else ("name", "unique_name"))
+          for admin in ((False, True) if claim == "name" and candidate in ("null", f'"{PROFILE_EMAIL}"') else (False,))),
+        *(("LongDirectoryNameDoesNotBecomePersonalSpaceTitle", f'length: {length}, claimType: "{claim}"')
+          for length in (81, 101, 257) for claim in ("name", "unique_name")),
+        "FullLengthDirectoryNameIsPreserved",
+        *(("MissingNameUsesTitleIndependentOfProviderSubject", f'subject: "{subject}"')
+          for subject in ("Member", "directory-record-z82")),
+    ),
+    f"{AUTH_PROJECT}.UserProvisioningTests": (
+        "CreateUserWithDefaultSpaceAsync_CreatesUserSpaceAndOwnerMember",
+        "CreateUserWithDefaultSpaceAsync_SetsExpectedFields",
+        *(("NewSpaceUsesTheOriginalNameWithoutAddingWords", f'supplied: "{name}", expected: "{name.strip()}"')
+          for name in ("  Боб O’Райли  ", "Ana O'Connor", "李 明", "Мария · فريق", "default", "Leo's space")),
+        *(("UnusableNameGetsAnIndependentTitleWithoutChangingTheProfile", f"supplied: {name}")
+          for name in ('null', '""', '" "', '"person@example.test"', '" ANOTHER@example.test "',
+                       '"https://example.test"', '"www.example.test"', '"urn:test:123"', r'"abc\n"',
+                       '"abc\u202edef"', r'"abc\udb40\udc01def"', '"58a5f50b-4172-4842-919e-328672d32df8"')),
+        "CreateUserWithDefaultSpaceAsync_TwoUsers_GetDistinctSpaces",
+    ),
+    f"{INTEGRATION_PROJECT}.SpaceMcpOAuth.KoratAuthorizeConsentPageTests": (
+        "Unauthenticated_RedirectsToSignin_WithReturnUrl",
+        "Unauthenticated_SigninReturnUrl_RoundTrips_BackToAuthorize",
+        "IdentityScopeRequested_IsRejected_NeverRendersConsent",
+        "NonOwner_IsRejected_AccessDenied",
+        "ForeignOriginResource_IsRejected_InvalidTarget",
+        "OwnerWithValidRequest_GetsConsentPage",
+        "SharedResource_ShowsOnlyOwnedSpaces_AndRequiresChoiceForMultiple",
+        "SharedResource_DenyAndInvalidSelectionsDoNotIssueCode",
+        "OwnerWithOfflineAccessScope_GetsConsentPage",
+        "ConsentPost_AntiforgeryFailure_SelfHealsOnce_ThenOneShot400",
+    ),
+    f"{INTEGRATION_PROJECT}.Auth.GitHubSigninFlowTests": (
+        "GitHubSignin_AdminEmail_ProvisionesAdminUserAndDefaultSpace",
+        "GitHubSignin_NonAdminEmail_IsProvisioned_AndLandsInApp",
+    ),
+    f"{INTEGRATION_PROJECT}.Auth.PendingLinkConfirmTests": (
+        "Confirm_WithValidPendingCookie_AddsTheExternalLogin",
+        "Confirm_Twice_DoesNotCreateASecondIdentityRow",
+        "Confirm_WithoutPendingCookie_LinksNothing",
+        "Confirm_WithForgedPendingCookie_LinksNothing",
+        "Confirm_AfterUserIsSuspended_DoesNotLinkOrCreateAnotherSession",
+        "Cancel_RemovesThePendingLink_WithoutLinking",
+    ),
+    SPACE_OVERVIEW_CLASS: PRODUCT_CASES[SPACE_OVERVIEW_CLASS],
+}
 SUITES = {
     AUTH_PROJECT: (
         "OrganizationPublicationWebTests", "OrganizationSharingWebTests", "OrganizationSsoProofTests",
+        "OrganizationWorkProfileTests", "UserProvisioningTests",
         "WorkAppReturnGrainTests",
         "MemberConsentPageTests", "SentryScrubTests", "AuditChainTests", "AuditDetailsTests",
         "WebLanguageTests", "ResendEmailSenderTests", "ResendEmailChangeEmailSenderTests",
@@ -211,7 +301,10 @@ SUITES = {
     "Korat.Cloud.ContractTests": (
         "AccessRequestDefinitionChangeContractTests", "MemberPublisherContractTests", "PublisherRegistrationTests",
     ),
-    INTEGRATION_PROJECT: ("SpaceOverviewTests",),
+    INTEGRATION_PROJECT: (
+        "SpaceMcpOAuth.KoratAuthorizeConsentPageTests", "Auth.GitHubSigninFlowTests", "Auth.PendingLinkConfirmTests",
+        "SpaceOverviewTests",
+    ),
     PERSISTENCE_PROJECT: (
         "DbEnforcedInvariantsTests", "OrganizationDirectoryTests", "McpServerHttpCloudPostgresTests",
         "SpaceMcpSentinelReaperPostgresTests", "GrantRepositoryTests", "MemberActivationStorageTests",
@@ -224,69 +317,86 @@ def check_trx(
 ) -> None:
     if required_cases is None:
         required_cases = {PILOT_WEB_CLASS: PILOT_WEB_CASES}
-    overview_required = SPACE_OVERVIEW_CLASS in required
-    if overview_required:
-        required_cases = {**required_cases, SPACE_OVERVIEW_CLASS: PRODUCT_CASES[SPACE_OVERVIEW_CLASS]}
+    required_cases = {**required_cases, **LOGIN_CASES}
+
+    # A workflow can select just a few methods from a large partial class.
+    # Require the exact argument rows for those methods, allowing other methods to run.
+    expected = {}
+    verified = {}
+    for name in sorted(required.intersection(required_cases)):
+        verified[name] = []
+        for case in required_cases[name]:
+            method, arguments = case if isinstance(case, tuple) else (case, None)
+            label = method if arguments is None else f"{method}({arguments})"
+            expected.setdefault(f"{name}.{method}", set()).add(f"{name}.{label}")
+            verified[name].append(label)
+    check_details = bool(expected)
     root = ET.parse(path).getroot()
     definitions = {}
     for test in root.findall("./{*}TestDefinitions/{*}UnitTest"):
-        method = test.find("{*}TestMethod")
-        if method is not None:
-            test_id = test.attrib["id"]
-            if overview_required and test_id in definitions:
-                raise ValueError(f"{path.name} has a duplicate test definition")
-            definitions[test_id] = (method.attrib["className"].split(",")[0], method.get("name"), test.get("name"))
+        test_id = test.get("id", "")
+        methods = test.findall("{*}TestMethod")
+        if not test_id.strip() or len(methods) != 1:
+            raise ValueError(f"{path.name} has an incomplete test definition")
+        if test_id in definitions:
+            raise ValueError(f"{path.name} has a duplicate test definition")
+        method = methods[0]
+        definitions[test_id] = (method.get("className", "").split(",")[0], method.get("name"), test.get("name"))
 
     passed = Counter()
-    passed_cases = Counter()
-    passed_theory_cases = Counter()
-    overview_ids = set()
+    seen_ids = set()
+    seen_rows = set()
     for result in root.findall("./{*}Results/{*}UnitTestResult"):
-        test_id = result.attrib["testId"]
+        test_id = result.get("testId")
         name, method, display = definitions.get(test_id, (None, None, None))
         if name not in required or result.get("outcome") != "Passed":
             raise ValueError(f"{path.name} has an unexpected result for {name}: {result.get('outcome')}")
-        if overview_required and name == SPACE_OVERVIEW_CLASS:
-            if (not test_id or method not in required_cases[name]
-                    or result.get("testName") != f"{name}.{method}"):
-                raise ValueError(f"{path.name} has an inconsistent test identity for {name}.{method}")
-            overview_ids.add(test_id)
         passed[name] += 1
-        if name in required_cases:
-            # Different theory rows share one method. The result must point to its own definition.
-            if name == TOOL_LOG_CLASS and (not display or display != result.get("testName")):
-                raise ValueError(f"{path.name} has a mismatched test definition for {name}.{method}")
-            passed_cases[name, method] += 1
-            passed_theory_cases[name, method, result.get("testName")] += 1
+        if not check_details:
+            continue
+        key = f"{name}.{method}"
+        row = result.get("testName", "")
+        if test_id in seen_ids:
+            raise ValueError(f"{path.name} has a duplicate result for {key}")
+        seen_ids.add(test_id)
+        # VSTest can shorten a long xUnit definition to 444 characters and an
+        # ellipsis while keeping the full result name. Escaped Unicode can make
+        # that prefix longer in XML. Never accept a shortened required label.
+        shortened = (
+            key not in expected and name not in LOGIN_CASES and name != TOOL_LOG_CLASS
+            and display and display.endswith("···") and 447 <= len(display) < len(row)
+            and display.startswith(key + "(") and row.startswith(display[:-3])
+        )
+        if not method or (row != display and not shortened) or row.partition("(")[0] != key:
+            raise ValueError(f"{path.name} has an inconsistent test identity for {key}")
+        if (name in LOGIN_CASES and key not in expected) or (key in expected and row not in expected[key]):
+            raise ValueError(f"{path.name} has an inconsistent test identity for {key}")
+        if key in expected:
+            if row in seen_rows:
+                raise ValueError(f"{path.name} has a duplicate result for {key}")
+            seen_rows.add(row)
     missing = required.difference(passed)
     if missing:
         raise ValueError(f"{path.name} lacks passing results for {', '.join(sorted(missing))}")
-    if overview_required:
-        summary = root.find("./{*}ResultSummary")
-        counts = root.find("./{*}ResultSummary/{*}Counters")
+    if check_details:
+        summaries = root.findall("./{*}ResultSummary")
+        counters = root.findall("./{*}ResultSummary/{*}Counters")
         total = str(sum(passed.values()))
         expected_counts = {"total", "executed", "passed"}
-        if (summary is None or summary.get("outcome") not in {"Completed", "Passed"} or counts is None
-                or any(counts.get(key) != total for key in expected_counts)
-                or any(value != "0" for key, value in counts.attrib.items() if key not in expected_counts)):
+        if (len(summaries) != 1 or summaries[0].get("outcome") not in {"Completed", "Passed"}
+                or len(counters) != 1 or any(counters[0].get(key) != total for key in expected_counts)
+                or any(value != "0" for key, value in counters[0].attrib.items() if key not in expected_counts)):
             raise ValueError(f"{path.name} has an incomplete or inconsistent run summary")
         for test_id, (name, method, _) in definitions.items():
-            if name == SPACE_OVERVIEW_CLASS and test_id not in overview_ids:
+            if test_id not in seen_ids:
                 raise ValueError(f"{path.name} has no result for {name}.{method}")
-    for name in sorted(required.intersection(required_cases)):
-        verified = []
-        for case in required_cases[name]:
-            if isinstance(case, tuple):
-                method, arguments = case
-                label = f"{method}({arguments})"
-                count = passed_theory_cases[name, method, f"{name}.{label}"]
-            else:
-                label = case
-                count = passed_cases[name, case]
-            if count != 1:
-                raise ValueError(f"{path.name} expected one passing result for {name}.{label}, found {count}")
-            verified.append(label)
-        print(f"Verified scenarios in {name}: {', '.join(verified)}")
+    for method, rows in expected.items():
+        if rows - seen_rows:
+            raise ValueError(f"{path.name} expected one passing result for each case of {method}")
+    for name, labels in verified.items():
+        if name in LOGIN_CASES and name != SPACE_OVERVIEW_CLASS:
+            continue
+        print(f"Verified scenarios in {name}: {', '.join(labels)}")
     for name, count in sorted(passed.items()):
         print(f"{name} passed {count} cases")
 
