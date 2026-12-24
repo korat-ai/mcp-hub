@@ -44,9 +44,9 @@ function summaryVisibility(summary: HTMLElement): SummaryVisibility {
   return center >= 0 && center <= window.innerHeight ? 'partial' : 'hidden';
 }
 
-function observeNavigation(moved: () => void) {
+function observeNavigation(moved: (event: Event) => void) {
   const navigated = (event: KeyboardEvent) => {
-    if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) moved();
+    if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) moved(event);
   };
   document.addEventListener('keydown', navigated);
   document.addEventListener('focusin', moved);
@@ -91,7 +91,17 @@ function useRequestDisclosures(rows: readonly ServiceRequestDto[], direction: Se
     document.addEventListener('visibilitychange', observe, true);
     // The reader can navigate while only the catalog is loading. Home or a
     // swipe can leave the old summary focused until the inbox disappears.
-    const stopNavigation = observeNavigation(() => {
+    const stopNavigation = observeNavigation(event => {
+      // A tab return can refocus the same summary. An explicit choice of
+      // another summary also supersedes any earlier navigation away.
+      if (event.type === 'focusin' || event.type === 'pointerdown') {
+        const selected = event.target instanceof Element && event.target.closest('summary');
+        if (selected instanceof HTMLElement && list.contains(selected)) {
+          dismissed = undefined;
+          if (anchor.current?.summary !== selected) anchor.current = null;
+          return;
+        }
+      }
       if (anchor.current) dismissed = anchor.current.summary;
       anchor.current = null;
     });

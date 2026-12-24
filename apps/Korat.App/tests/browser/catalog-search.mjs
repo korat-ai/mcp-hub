@@ -503,7 +503,10 @@ async function exerciseApprovedRequest(browser, locale, width) {
           const reading = page.waitForRequest(request => request.url() === requestOrigin + inboxPath && request.method() === 'GET');
           await page.evaluate(visibilityChange => {
             if (visibilityChange) document.dispatchEvent(new Event('visibilitychange', { bubbles: true }));
+            const selected = document.activeElement;
             window.dispatchEvent(new Event('focus'));
+            // Chrome also announces the same focused element on tab return.
+            if (selected?.tagName === 'SUMMARY') selected.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
           }, visibilityChange);
           await beforeInbox?.();
           await reading;
