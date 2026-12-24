@@ -127,6 +127,12 @@ desde su propia cuenta.
    la ficha del catálogo del destinatario. Para ver el cambio, el destinatario
    puede seleccionar **Actualizar catálogo**.
 
+Si sales de **Servicios** antes de recibir la respuesta, vuelve en la misma
+pestaña y espera a que se actualice la lista. Si el resultado sigue sin
+confirmarse, comprueba la versión del servicio y los participantes antes
+de elegir **Reintentar acción**. **Descartar reintento** cierra el aviso y
+actualiza la lista. La decisión guardada sigue vigente.
+
 ## Conecta un cliente a tu Espacio
 
 1. Como propietario, abre **Instrucciones para conectar el Espacio** desde un

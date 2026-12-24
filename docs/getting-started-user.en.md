@@ -111,6 +111,12 @@ Each colleague accepts in their own account.
    the summary from the recipient's catalog. The recipient can select
    **Refresh catalog** to see the change.
 
+If you leave **Services** before the decision returns, reopen it in the same
+tab. Wait for the list to refresh. If the result is uncertain, check the
+service version and people before you choose **Retry action**. **Dismiss
+retry** closes the reminder and refreshes the list. It cannot undo a saved
+decision.
+
 ## Connect a client to your Space
 
 1. As the Space owner, open **Space connection instructions** from an eligible

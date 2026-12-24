@@ -5,6 +5,7 @@ import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ThemeProvider } from '@/components/layout/ThemeProvider';
+import { api } from '@/lib/api';
 import { queryKeys } from '@/lib/queryKeys';
 import { setLanguage } from '@/i18n';
 import { routeTree } from '@/routeTree.gen';
@@ -61,14 +62,14 @@ function renderServices(account: () => string = () => owner, initialEntry = '/ap
   const router = createRouter({
     routeTree, basepath: '/app', history: createMemoryHistory({ initialEntries: [initialEntry] }),
   });
-  render(
+  const { unmount } = render(
     <ThemeProvider>
       <QueryClientProvider client={client}>
         <RouterProvider router={router} />
       </QueryClientProvider>
     </ThemeProvider>,
   );
-  return { client, user: userEvent.setup() };
+  return { client, unmount, user: userEvent.setup() };
 }
 
 function enableCsrf() {
@@ -764,6 +765,273 @@ describe('Account → Team sharing → Services', () => {
       act(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
     }
 
+    function gate() {
+      let release!: () => void;
+      const waiting = new Promise<void>(resolve => { release = resolve; });
+      return { waiting, release };
+    }
+
+    it.each([
+      ['approve', 204, 'finished'], ['reject', 204, 'finished'],
+      ['approve', 409, 'conflict'], ['reject', 404, 'conflict'],
+      ['approve', 503, 'pending'], ['reject', 503, 'pending'],
+      ['approve', 503, 'receipt'], ['reject', 503, 'receipt'],
+    ] as const)('guards $0 across navigation until a fresh GET after $1 ($2)', async (action, status, outcome) => {
+      enableCsrf();
+      const label = action === 'approve' ? 'Approve' : 'Reject';
+      const completed = action === 'approve' ? 'approved' : 'rejected';
+      const key = ['organization-sharing-services', reviewer];
+      const post = gate();
+      const check = gate();
+      const commands: unknown[] = [];
+      const current = { ...prior.work[0], spaceOwner: { accountId: owner, displayName: 'Current owner' } };
+      const after = overview(reviewer, { work: outcome === 'conflict' ? [] : [
+        outcome === 'pending' ? current : { ...current, status: completed, canDecide: false },
+      ] });
+      let reads = 0;
+      server.use(
+        http.get(path, async () => {
+          if (++reads <= 2) return HttpResponse.json(prior);
+          await check.waiting;
+          return HttpResponse.json(after);
+        }),
+        http.post(`${path}/${serviceId}/${action}`, async ({ request }) => {
+          await recordCommand(request, commands);
+          await post.waiting;
+          return new HttpResponse(null, { status: commands.length === 1 ? status : 204 });
+        }),
+      );
+      const { client, user } = renderReview();
+      async function roundTrip() {
+        await user.click(screen.getByRole('link', { name: 'Back to Team sharing' }));
+        await waitFor(() => expect(client.getQueryState(key)).toBeUndefined());
+        await user.click(await screen.findByRole('link', { name: 'Services' }));
+      }
+      try {
+        await user.click(await screen.findByRole('button', { name: label }));
+        await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: label }));
+        await waitFor(() => expect(commands).toHaveLength(1));
+        await roundTrip();
+        await waitFor(() => expect(client.getQueryState(key)?.fetchStatus).toBe('idle'));
+        expect(reads).toBe(2);
+        expect(await screen.findByText('Waiting for the server to confirm your decision…')).toBeVisible();
+        expectDecisionHidden();
+
+        await act(async () => post.release());
+        await waitFor(() => expect(reads).toBe(3));
+        expectDecisionHidden();
+        expect(screen.queryByRole('button', { name: 'Retry action' })).toBeNull();
+        await act(async () => check.release());
+        if (status === 503) {
+          expect(await screen.findByRole('button', { name: 'Retry action' })).toBeEnabled();
+          await roundTrip();
+          const retry = await screen.findByRole('button', { name: 'Retry action' });
+          if (outcome === 'pending') {
+            expect(within(retry.parentElement!).getByText('Current owner')).toBeVisible();
+            expect(screen.getByRole('button', { name: 'Approve' })).toBeDisabled();
+            expect(screen.getByRole('button', { name: 'Reject' })).toBeDisabled();
+          } else {
+            expect(screen.queryByText('Current owner')).toBeNull();
+            expectDecisionHidden();
+          }
+          expect(commands).toEqual([{ accountId: reviewer, operationId: expect.stringMatching(uuid) }]);
+          await user.click(retry);
+          await waitFor(() => expect(commands).toHaveLength(2));
+          expect(commands[1]).toEqual(commands[0]);
+          await waitFor(() => expect(reads).toBe(5));
+        } else {
+          expect(await screen.findByText(outcome === 'conflict'
+            ? 'You have no services to publish, review or manage.' : action === 'approve' ? 'Approved' : 'Rejected')).toBeVisible();
+          expectDecisionHidden();
+          expect(commands).toHaveLength(1);
+        }
+        expect(screen.queryByRole('button', { name: 'Retry action' })).toBeNull();
+      } finally {
+        post.release();
+        check.release();
+      }
+    });
+
+    it.each([
+      ['binding', { bindingId: otherBindingId }],
+      ['source', { sourceRevision: secondSourceRevision }],
+      ['profile', { profileRevision: updatedProfileRevision }],
+      ['mode', { mode: 'anonymousHttp' }],
+      ['publisher', { publisherId: alternateOwner }],
+      ['recipient', { recipientId: alternateOwner }],
+      ['reviewer', { reviewerId: alternateOwner }],
+      ['authority', { canDecide: false }],
+      ['opposite verdict', { status: 'rejected', canDecide: false }],
+    ] as const)('forgets an interrupted approval when the %s changes on the next visit', async (_, change) => {
+      enableCsrf();
+      const commands: unknown[] = [];
+      const original = work({ ...prior.work[0], mode: 'localProfile', profileRevision });
+      let row = original;
+      server.use(
+        http.get(path, () => HttpResponse.json(overview(reviewer, { work: [row] }))),
+        http.post(`${path}/${serviceId}/approve`, async ({ request }) => {
+          await recordCommand(request, commands);
+          return HttpResponse.error();
+        }),
+      );
+      const { user } = renderReview();
+      await user.click(await screen.findByRole('button', { name: 'Approve' }));
+      await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Approve' }));
+      expect(await screen.findByRole('button', { name: 'Retry action' })).toBeEnabled();
+      await user.click(screen.getByRole('link', { name: 'Back to Team sharing' }));
+      row = { ...original, ...change };
+      await user.click(await screen.findByRole('link', { name: 'Services' }));
+      expect(await screen.findByText(/the original target is unavailable/)).toBeVisible();
+      row = original;
+      await user.click(screen.getByRole('button', { name: 'Refresh services' }));
+      expect(await screen.findByRole('button', { name: 'Approve' })).toBeEnabled();
+      expect(screen.queryByRole('button', { name: 'Retry action' })).toBeNull();
+      expect(commands).toHaveLength(1);
+    });
+
+    it.each([401, 403])('drops recovery if the return GET refuses access with %i', async status => {
+      enableCsrf();
+      const commands: unknown[] = [];
+      let denied = false;
+      server.use(
+        http.get(path, () => denied ? new HttpResponse(null, { status }) : HttpResponse.json(prior)),
+        http.post(`${path}/${serviceId}/reject`, async ({ request }) => {
+          await recordCommand(request, commands);
+          return HttpResponse.error();
+        }),
+      );
+      const { user } = renderReview();
+      await user.click(await screen.findByRole('button', { name: 'Reject' }));
+      await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Reject' }));
+      expect(await screen.findByRole('button', { name: 'Retry action' })).toBeEnabled();
+      for (const refuse of [true, false]) {
+        await user.click(screen.getByRole('link', { name: 'Back to Team sharing' }));
+        denied = refuse;
+        await user.click(await screen.findByRole('link', { name: 'Services' }));
+        if (refuse) {
+          expect(await screen.findByRole('link', { name: 'Continue with SSO' })).toBeVisible();
+          expectDecisionHidden();
+        } else {
+          expect(await screen.findByRole('button', { name: 'Approve' })).toBeEnabled();
+        }
+        expect(screen.queryByRole('button', { name: 'Retry action' })).toBeNull();
+      }
+      expect(commands).toHaveLength(1);
+    });
+
+    it('rechecks an uncertain reply received away, then allows other work after dismissal', async () => {
+      enableCsrf();
+      const commands: unknown[] = [];
+      const post = gate();
+      const refresh = gate();
+      const update = vi.spyOn(api.organizationSharing.services, 'update');
+      const key = ['organization-sharing-services', reviewer];
+      let reads = 0;
+      server.use(
+        http.get(path, async () => {
+          if (++reads === 2) return new HttpResponse(null, { status: 503 });
+          if (reads === 4) {
+            await refresh.waiting;
+            return HttpResponse.json(overview(reviewer, { work: [work({ id: 'other', publisherId: reviewer, canSubmit: true })] }));
+          }
+          return HttpResponse.json(prior);
+        }),
+        http.post(`${path}/${serviceId}/reject`, async ({ request }) => {
+          await recordCommand(request, commands);
+          await post.waiting;
+          return HttpResponse.error();
+        }),
+      );
+      const { client, user } = renderReview();
+      try {
+        await user.click(await screen.findByRole('button', { name: 'Reject' }));
+        await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Reject' }));
+        await waitFor(() => expect(commands).toHaveLength(1));
+        await user.click(screen.getByRole('link', { name: 'Back to Team sharing' }));
+        await waitFor(() => expect(client.getQueryState(key)).toBeUndefined());
+        await act(async () => {
+          post.release();
+          await expect(update.mock.results[0].value).rejects.toThrow();
+        });
+        expect(reads).toBe(1);
+        const remembered = JSON.stringify(client.getQueryData(['publication-decision', reviewer]));
+        expect(remembered).toContain('operationId');
+        for (const detail of [ownerName, owner, summary.name, summary.spaceName]) expect(remembered).not.toContain(detail);
+
+        await user.click(await screen.findByRole('link', { name: 'Services' }));
+        expect(await screen.findByText(/Refresh services to verify the original target/)).toBeVisible();
+        expectDecisionHidden();
+        expect(screen.queryByRole('button', { name: 'Retry action' })).toBeNull();
+        await user.click(screen.getByRole('button', { name: 'Refresh services' }));
+        await user.click(await screen.findByRole('button', { name: 'Dismiss retry' }));
+        await waitFor(() => expect(reads).toBe(4));
+        expectDecisionHidden();
+        await act(async () => refresh.release());
+        expect(await screen.findByRole('button', { name: 'Submit for review' })).toBeEnabled();
+        expect(screen.queryByRole('button', { name: 'Retry action' })).toBeNull();
+        expect(commands).toHaveLength(1);
+      } finally {
+        post.release();
+        refresh.release();
+        update.mockRestore();
+      }
+    });
+
+    it.each(['signed out', 'same account', 'different account'])('ignores a late write after clearing the cache (%s)', async mode => {
+      enableCsrf();
+      const commands: unknown[] = [];
+      const old = gate();
+      const current = gate();
+      const update = vi.spyOn(api.organizationSharing.services, 'update');
+      let account = reviewer;
+      let reads = 0;
+      server.use(
+        http.get(path, () => {
+          reads++;
+          return HttpResponse.json(overview(account, { work: [{ ...prior.work[0], reviewerId: account }] }));
+        }),
+        http.post(`${path}/${serviceId}/:action`, async ({ request }) => {
+          await recordCommand(request, commands);
+          await (commands.length === 1 ? old : current).waiting;
+          return new HttpResponse(null, { status: 503 });
+        }),
+      );
+      const { client, user, unmount } = renderReview();
+      async function decide(label: string, count: number) {
+        await user.click(await screen.findByRole('button', { name: label }));
+        await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: label }));
+        await waitFor(() => expect(commands).toHaveLength(count));
+      }
+      try {
+        await decide('Approve', 1);
+        unmount();
+        client.clear();
+        if (mode !== 'signed out') {
+          if (mode === 'different account') account = alternateOwner;
+          renderServices(() => account, undefined, client);
+          await decide('Reject', 2);
+        }
+        await act(async () => {
+          old.release();
+          await expect(update.mock.results[0].value).rejects.toThrow();
+        });
+        if (mode !== 'same account') expect(client.getQueryState(['publication-decision', reviewer])).toBeUndefined();
+        if (mode === 'signed out') return;
+        expect(reads).toBe(2);
+        expectDecisionHidden();
+        await act(async () => current.release());
+        expect(await screen.findByRole('heading', { name: `Original request: Reject — ${summary.name}` })).toBeVisible();
+        await user.click(screen.getByRole('button', { name: 'Retry action' }));
+        await waitFor(() => expect(commands).toHaveLength(3));
+        expect(commands[2]).toEqual(commands[1]);
+        expect(commands[2]).not.toEqual(commands[0]);
+      } finally {
+        old.release();
+        current.release();
+        update.mockRestore();
+      }
+    });
+
     it.each([
       ['approve', 403, 'GET before denial'],
       ['reject', 403, 'GET after denial'],
@@ -830,7 +1098,12 @@ describe('Account → Team sharing → Services', () => {
         if (reentered || otherAccount) {
           await user.click(await screen.findByRole('link', { name: 'Services' }));
           await waitFor(() => expect(reads).toHaveLength(2));
-          if (!heldRead) expect(await screen.findByText(otherAccount ? renewedOwner : ownerName)).toBeVisible();
+          if (otherAccount) expect(await screen.findByText(renewedOwner)).toBeVisible();
+          else if (!heldRead) {
+            await waitFor(() => expect(client.getQueryState(key)?.fetchStatus).toBe('idle'));
+            expect(await screen.findByText('Waiting for the server to confirm your decision…')).toBeVisible();
+            expectDecisionHidden();
+          }
         }
 
         await act(async () => releasePost());
@@ -887,6 +1160,8 @@ describe('Account → Team sharing → Services', () => {
       { action: 'approve', status: 409, beforePost: false },
       { action: 'approve', status: 503, beforePost: false, keepsReceipt: false },
       { action: 'reject', status: 503, beforePost: false, keepsReceipt: true },
+      { action: 'approve', status: 503, beforePost: false, keepsReceipt: true, navigate: true },
+      { action: 'reject', status: 503, beforePost: false, keepsReceipt: true, navigate: true },
       { action: 'approve', status: 503, beforePost: true, keepsReceipt: true, offline: true },
     ] as const)('rechecks after $action returns $status (old GET settled first: $beforePost)', async (scenario) => {
       enableCsrf();

@@ -20,6 +20,7 @@ on:
       - 'tests/Korat.Auth.Tests/TestPostgres.cs'
       - 'tests/release/check_product_tests.py'
       - 'apps/Korat.App/src/account/SharedService*.tsx'
+      - 'apps/Korat.App/src/account/publicationDecision.ts'
       - 'apps/Korat.App/src/account/sharedServiceTargets.ts'
       - 'apps/Korat.App/src/account/organizationSharing.ts'
       - 'apps/Korat.App/src/components/domain/ConfirmDialog.tsx'

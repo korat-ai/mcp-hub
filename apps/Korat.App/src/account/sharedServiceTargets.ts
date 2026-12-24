@@ -82,7 +82,9 @@ export function assignmentTarget(space: SharedServiceSpace, assignment: SharedSe
 
 // Re-resolve the target from the current response. Only a retry can address
 // a completed command that remains visible for receipt recovery.
-export function resolveTarget(data: SharedServicesDto, accountId: string, { command, target }: ServiceConfirmation, allowReceipt = false): ServiceTarget | undefined {
+export function resolveTarget(data: SharedServicesDto, accountId: string, {
+  command, target,
+}: { command: ServiceCommand; target: Omit<ServiceTarget, 'name' | 'spaceName'> }, allowReceipt = false): ServiceTarget | undefined {
   let current: ServiceTarget | undefined;
   if (command.action === 'assign') {
     const space = data.managed.find((entry) => entry.bindingId === command.assignment.bindingId);
