@@ -173,8 +173,12 @@ again under the same name must require a new selection.
    out. Check that **View request** has focus for the same application and
    reference. It should take you back to that request with the same deadline.
    The confirmed request must offer no resume or copy action. In a separate
-   case, withdraw it in another tab before opening **View service**. Expect
-   a refresh notice, even if another service has the same name.
+   case, withdraw it in another tab before opening **View service**. Check
+   that the old shortcut shows a notice and leaves the instructions closed.
+   Choose **Review requests for this service** and check that focus moves
+   to the history with the original withdrawal. Repeat with a different
+   app registration or publication revision. In those cases the notice
+   must offer no shortcut, even if another service has the same name.
 
    If a callback is lost after confirmation or a session ends during an
    upgrade, try a permitted read in the original app. After an interruption

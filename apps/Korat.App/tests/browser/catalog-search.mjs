@@ -76,7 +76,9 @@ const requestLanguages = {
     confirmed: 'Confirmation for this service was recorded.',
     check: 'Check whether the service works in that app. If it does, you don’t need a new request.',
     shared: 'Shared with you', listing: 'Requests for this service', sent: 'Your service requests', view: 'View request',
-    denied: 'Denied', approved: 'Approved', reference: 'Request reference', deadline: 'Deadline',
+    denied: 'Denied', approved: 'Approved', withdrawn: 'Withdrawn',
+    refresh: 'Refresh requests', changed: 'The status of this request has changed.', reviewRequests: 'Review requests for this service',
+    copyAddress: 'Copy address', reference: 'Request reference', deadline: 'Deadline',
     publication: 'Publication reference', client: 'Application registration', resume: 'Resume in this app',
     continue: 'How to continue', returnToApp: 'Start the connection again in the same app, then select and confirm this service.',
     review: /full request reference and deadline \(UTC\).*before connecting/,
@@ -89,7 +91,9 @@ const requestLanguages = {
     confirmed: 'Подтверждение этого сервиса зафиксировано.',
     check: 'Проверьте, работает ли сервис в этом приложении. Если работает, новая заявка не нужна.',
     shared: 'Поделились с вами', listing: 'Заявки на этот сервис', sent: 'Мои запросы к сервисам', view: 'К заявке',
-    denied: 'Отклонено', approved: 'Одобрено', reference: 'Идентификатор запроса', deadline: 'Срок действия',
+    denied: 'Отклонено', approved: 'Одобрено', withdrawn: 'Отозвано',
+    refresh: 'Обновить запросы', changed: 'Статус заявки изменился.', reviewRequests: 'Посмотреть заявки на этот сервис',
+    copyAddress: 'Копировать адрес', reference: 'Идентификатор запроса', deadline: 'Срок действия',
     publication: 'Идентификатор публикации', client: 'Регистрация приложения', resume: 'Как продолжить в приложении',
     continue: 'Как продолжить', returnToApp: 'Заново начните подключение в том же приложении, затем выберите и подтвердите этот сервис.',
     review: /полный идентификатор запроса и срок действия \(UTC\).*подтверждения приложения/,
@@ -102,7 +106,9 @@ const requestLanguages = {
     confirmed: 'Se registró la confirmación de este servicio.',
     check: 'Comprueba si el servicio funciona en esa aplicación. Si funciona, no hace falta otra solicitud.',
     shared: 'Compartidos contigo', listing: 'Solicitudes para este servicio', sent: 'Tus solicitudes de acceso a servicios', view: 'Ver solicitud',
-    denied: 'Rechazada', approved: 'Aprobada', reference: 'Referencia de la solicitud', deadline: 'Fecha límite',
+    denied: 'Rechazada', approved: 'Aprobada', withdrawn: 'Retirada',
+    refresh: 'Actualizar solicitudes', changed: 'El estado de la solicitud ha cambiado.', reviewRequests: 'Ver solicitudes de este servicio',
+    copyAddress: 'Copiar dirección', reference: 'Referencia de la solicitud', deadline: 'Fecha límite',
     publication: 'Referencia de la publicación', client: 'Registro de la aplicación', resume: 'Cómo continuar en la aplicación',
     continue: 'Cómo continuar', returnToApp: 'Vuelve a iniciar la conexión desde la misma aplicación. Luego selecciona y confirma este servicio.',
     review: /referencia completa de la solicitud y el plazo \(UTC\).*antes de conectar/,
@@ -481,6 +487,74 @@ async function exerciseApprovedRequest(browser, locale, width) {
     }
     assert.equal(await searchBox.inputValue(), '');
     await selectService.waitFor({ state: 'visible' });
+
+    // Model another tab withdrawing the previously confirmed request. Refresh
+    // the actual queue without reloading this document or leaving the shortcut.
+    await activate(page, openService, mobile);
+    await view.waitFor({ state: 'visible' });
+    assert.equal(await listingRequests.getByRole('listitem').count(), 1);
+    assert.ok(await next.getByText(labels.confirmed, { exact: true }).isVisible());
+    await page.evaluate(() => {
+      window.clipboardWrites = [];
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+        writeText: async text => { window.clipboardWrites.push(text); },
+      } });
+    });
+    const withdrawn = { ...replacement, status: 'withdrawn', confirmation: null,
+      version: '55000000-1111-4111-a111-333333333333' };
+    responses[inboxPath] = { ...responses[inboxPath], sent: [denial, withdrawn] };
+    const beforeRefresh = requests.length;
+    await activate(page, queue.getByRole('button', { name: labels.refresh, exact: true }), mobile);
+    await summary.getByText(labels.withdrawn, { exact: true }).waitFor({ state: 'visible' });
+    assert.ok(requests.slice(beforeRefresh).includes(inboxPath), 'The queue obtained the changed status through a fresh read');
+
+    const changed = listingRequests.getByRole('alert').filter({ hasText: labels.changed });
+    const reviewRequests = listingRequests.getByRole('button', { name: labels.reviewRequests, exact: true });
+    await changed.waitFor({ state: 'visible' });
+    await checkReadableText(changed, labels.changed, 'Changed request status');
+    await reviewRequests.waitFor({ state: 'visible' });
+    assert.equal(await listingRequests.getByRole('listitem').count(), 0, 'The shortcut does not retarget to another request');
+    assert.equal(await listingRequests.getByRole('button').count(), 1, 'Reviewing the history requires explicit action');
+    assert.equal(await listingRequests.getByText(labels.afterDenial).count(), 0);
+    for (const label of [labels.confirmed, labels.check, labels.returnToApp, labels.firstStep]) {
+      assert.equal(await inspector.getByText(label, { exact: true }).count(), 0);
+    }
+    for (const name of [labels.resume, labels.requestGuide, labels.reapply, labels.copyAddress]) {
+      assert.equal(await inspector.getByRole('button', { name, exact: true }).count(), 0);
+    }
+    assert.equal(await page.evaluate(() => sessionStorage.getItem('korat:catalog-return')), null);
+    if (process.argv[3]) await listingRequests.screenshot({ path: join(process.argv[3], `withdrawn-shortcut-${locale}-${width}.png`) });
+
+    await activate(page, reviewRequests, mobile);
+    const listingHeading = listingRequests.getByRole('heading', { name: labels.listing, exact: true });
+    await page.waitForFunction(id => document.activeElement?.id === id, await listingHeading.getAttribute('id'));
+    await checkReadableText(listingHeading, labels.listing, 'Focused listing heading');
+    assert.ok(await listingHeading.evaluate(el => {
+      const rect = el.getBoundingClientRect();
+      return document.activeElement === el && rect.top >= 0 && rect.bottom <= innerHeight
+        && rect.left >= 0 && rect.right <= innerWidth;
+    }), 'Focus and viewport move to the listing heading');
+    await prior.getByText(labels.denied, { exact: true }).waitFor({ state: 'visible' });
+    await next.getByText(labels.withdrawn, { exact: true }).waitFor({ state: 'visible' });
+    assert.equal(await listingRequests.getByRole('listitem').count(), 2);
+    assert.equal(await changed.count(), 0);
+    assert.equal(await reviewRequests.count(), 0);
+    assert.ok(await listingRequests.getByText(labels.afterDenial).isVisible());
+    for (const [item, request] of [[prior, denial], [next, withdrawn]]) {
+      const compact = `${request.id.slice(0, 8)}…${request.id.slice(-8)}`;
+      await checkReadableText(item.locator(`code[title="${request.id}"]`), compact, 'Historical request reference');
+      await checkDeadline(page, item.locator('time'), request, locale);
+    }
+    for (const name of [labels.resume, labels.requestGuide, labels.reapply, labels.copyAddress]) {
+      assert.equal(await inspector.getByRole('button', { name, exact: true }).count(), 0);
+    }
+    for (const label of [labels.confirmed, labels.check, labels.returnToApp, labels.firstStep]) {
+      assert.equal(await inspector.getByText(label, { exact: true }).count(), 0);
+    }
+    assert.deepEqual(await page.evaluate(() => window.clipboardWrites), [], 'No clipboard write or document reload');
+    assert.equal(await page.getByRole('dialog').count(), 0);
+    assert.equal(await page.getByRole('alertdialog').count(), 0);
+    if (process.argv[3]) await listingRequests.screenshot({ path: join(process.argv[3], `withdrawn-history-${locale}-${width}.png`) });
     assert.equal(await page.evaluate(() => sessionStorage.getItem('korat:catalog-return')), null);
     assert.equal(page.url(), expectedUrl);
     assert.deepEqual(failures, []);

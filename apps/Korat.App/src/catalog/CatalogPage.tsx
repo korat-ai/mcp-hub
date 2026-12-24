@@ -5,7 +5,7 @@ import { LibraryBig, RefreshCw, Search, X } from 'lucide-react';
 import { useMe } from '@/account/hooks';
 import { normalizeAccountId } from '@/account/organizationSharing';
 import { ServiceRequestsSection } from '@/account/ServiceRequestsSection';
-import { sameRequestDetails, serviceRequestsKey, withdrawalReceiptFor, withdrawalReceiptsKey } from '@/account/serviceRequests';
+import { canReviewChangedRequest, sameNavigationRequest, sameRequestDetails, serviceRequestsKey, withdrawalReceiptFor, withdrawalReceiptsKey } from '@/account/serviceRequests';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { formatMessage, useLocale, useMessages } from '@/i18n';
@@ -20,6 +20,7 @@ import type { CatalogEntry, GuideAction, SharedCatalogEntry } from './catalog';
 import { useCatalogReturn } from './catalogReturn';
 import { CatalogInspector, CatalogInspectorPlaceholder, CatalogServiceRow, CatalogSetupDialog, CatalogSharedInspector } from './CatalogInspector';
 import { InstructionsUnavailable } from './InstructionsUnavailable';
+import type { RequestShortcut } from './ListingRequests';
 
 const RETURN_URL = encodeURIComponent('/app/catalog');
 const DESKTOP_CATALOG = '(min-width: 1024px)';
@@ -191,7 +192,8 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
   const [listingBlock, setListingBlock] = useState<ListingBlock>();
   const catalogBlocked = listingBlock !== undefined;
   const [verifying, setVerifying] = useState(false);
-  const [instructionsTarget, setInstructionsTarget] = useState<ServiceRequestDto>();
+  const [shortcut, setShortcut] = useState<RequestShortcut>();
+  const instructionsTarget = shortcut?.request;
   const [instructionsFailed, setInstructionsFailed] = useState(false);
   const [selected, setSelected] = useState<string | null>();
   const instructionsActive = useRef(false);
@@ -286,10 +288,20 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
     instructionsActive.current = false;
     pendingInstructionsFocus.current = undefined;
     pendingInstructionsFailure.current = undefined;
-    setInstructionsTarget(undefined);
+    setShortcut(undefined);
     setInstructionsFailed(false);
     onInstructionsAccount(undefined);
   }, [onInstructionsAccount]);
+
+  // Retain only the latest change to this shortcut. A fresh listing and
+  // matching inbox are still required before showing any history or action.
+  const observeSentRequests = useCallback((rows: readonly ServiceRequestDto[], now: number) => {
+    if (!shortcut || shortcut.localWithdrawal) return;
+    const observed = rows.find(row => canReviewChangedRequest(row, shortcut.request, now, shortcut.observed));
+    if (observed && observed.status !== shortcut.observed?.status) {
+      setShortcut(current => current === shortcut ? { ...current, observed } : current);
+    }
+  }, [shortcut]);
 
   function selectEntry(entry: CatalogEntry) {
     pendingRowFocus.current = false;
@@ -413,17 +425,22 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
     }
   }
 
-  async function openInstructions(request: ServiceRequestDto) {
+  async function openInstructions(request: ServiceRequestDto, retry = false) {
     if (verifying || navigationRunning.current) return;
     instructionsActive.current = true;
     navigationRunning.current = true;
     onInstructionsAccount(accountId);
-    setInstructionsTarget(request);
+    // Reordering the inbox can replace its objects. Only a different request or
+    // deliberate navigation to the verified confirmation starts a new shortcut.
+    const resume = shortcut?.request.id === request.id && (retry || shortcut.localWithdrawal
+      || (shortcut.observed && !sameNavigationRequest(request, shortcut.observed, Date.now())));
+    if (!resume) setShortcut({ request });
+    const original = resume ? shortcut.request : request;
     setInstructionsFailed(false);
     // The previous listing's retry belongs to its own catalog read.
     setListingBlock(undefined);
-    pendingInstructionsFocus.current = request;
-    pendingInstructionsFailure.current = request;
+    pendingInstructionsFocus.current = original;
+    pendingInstructionsFailure.current = original;
     pendingRowFocus.current = false;
     focusReturnedRef.current = false;
     setReturnMissing(false);
@@ -437,15 +454,15 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
       const fresh = await rereadCatalog();
       if (!mountedRef.current || !instructionsActive.current) return;
       const receipt = withdrawalReceiptFor(client.getQueryData<readonly ServiceRequestDto[]>(withdrawalReceiptsKey(accountId)), request);
-      const entry = fresh.kind === 'ready' && (receipt || Date.parse(request.expiresAt) > Date.now())
-        ? entryForRequest(catalogEntries(fresh.data), request) : undefined;
+      const entry = fresh.kind === 'ready' && (receipt || (resume && shortcut.observed) || Date.parse(original.expiresAt) > Date.now())
+        ? entryForRequest(catalogEntries(fresh.data), original) : undefined;
       if (!entry) {
         setInstructionsFailed(true);
         return;
       }
       clearReturn();
       setSearch('');
-      returnRevision.current = { id: entry.id, revision: request.revision };
+      returnRevision.current = { id: entry.id, revision: original.revision };
       setSelected(entry.key);
       setMobileOpen(true);
     } finally {
@@ -478,7 +495,7 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
   function retryListing() {
     if (listingBlock?.kind !== 'retryable' || offline) return;
     if (instructionsTarget) {
-      void openInstructions(instructionsTarget);
+      void openInstructions(instructionsTarget, true);
       return;
     }
     startListingVisit();
@@ -730,9 +747,12 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
               <CatalogSharedInspector mobileOpen={showingMobileDetail || blockedInspector} headingRef={headingRef} onBack={backToResults}
                 data={!checkingListing && listing.isSuccess ? listing.data : undefined} reference={sharedEntry?.reference} failure={listingFailure}
                 onRetry={retryListing} onRefreshResults={blockedInspector ? backToResults : undefined} onGuideAction={handleGuideAction}
-                instructionsTarget={instructionsTarget} onInstructionsReady={focusInstructions} onInstructionsUnavailable={focusInstructionsFailure}
-                onInstructionsWithdrawn={request => {
-                  if (latestListingVisit.current === listingVisit && instructionsActive.current && request === instructionsTarget) clearInstructions();
+                shortcut={shortcut} onInstructionsReady={focusInstructions} onInstructionsUnavailable={focusInstructionsFailure}
+                onShowListingRequests={(request, history) => {
+                  if (latestListingVisit.current !== listingVisit || !instructionsActive.current || request !== instructionsTarget) return;
+                  if (!history) return clearInstructions();
+                  setShortcut({ request, observed: history.row, reviewing: true });
+                  if (history.heading.isConnected) focusAndScroll(history.heading);
                 }} />
             ) : selectedEntry && selectedEntry.kind !== 'listing' ? (
               <CatalogInspector entry={selectedEntry} mobileOpen={showingMobileDetail}
@@ -759,17 +779,25 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
   if (listingBlock?.kind === 'auth' || (query.error instanceof ApiError && query.error.status === 401)) return content;
   return (
     <ServiceRequestsSection direction="sent" onContinue={request => { void openInstructions(request); }} continuing={verifying}
+      onSentRequests={observeSentRequests}
       onReviewStart={() => {
         // A late listing would refresh the inbox and dismiss the employee's decision dialog.
         if (instructionsTarget && (verifying || listing.isFetching)) closeInstructions();
       }}
+      onWithdrawalSubmitted={request => {
+        // Retry can replace the listing or unmount the queue before the write returns.
+        // The same shortcut still needs a receipt before it can show the history.
+        setShortcut(current => current?.request.id === request.id
+          ? { request: current.observed ?? current.request, localWithdrawal: true } : current);
+      }}
       onWithdrawalSucceeded={request => {
         // The queue has recorded the write. An exact, freshly read withdrawn row
         // must still confirm the transition before the shortcut can be released.
-        if (mountedRef.current && latestListingVisit.current === listingVisit && instructionsActive.current && instructionsTarget
-          && request.id === instructionsTarget.id && request.version === instructionsTarget.version
-          && request.status === instructionsTarget.status && request.confirmation === instructionsTarget.confirmation
-          && sameRequestDetails(request, instructionsTarget)) {
+        const expected = shortcut?.observed ?? instructionsTarget;
+        if (mountedRef.current && latestListingVisit.current === listingVisit && instructionsActive.current && expected
+          && request.id === expected.id && request.version === expected.version
+          && request.status === expected.status && request.confirmation === expected.confirmation
+          && sameRequestDetails(request, expected)) {
           // The publication may have changed while the decision was in flight.
           startListingVisit();
           void refreshCatalog();

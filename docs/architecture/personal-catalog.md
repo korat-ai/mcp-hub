@@ -133,6 +133,25 @@ decide what the employee can do next.
   verified address. The note offers no address, copy button or resume
   action. A pending request or live approval suppresses it.
 
+When an open shortcut loses its original action, keep the instructions
+closed. Offer **Review requests for this service** only if the verified
+inbox still identifies the same request and settings. A recorded confirmation
+can replace `returnToApp` on the same unexpired version. A withdrawal needs
+a new version. Expiry needs the server's expired status and the original
+deadline to have passed. A local clock tick alone closes the guide.
+Unresolved withdrawal receipts and registration changes block this shortcut.
+Keep the latest matching inbox decision for that visit, even if a temporary
+error hid the listing. It can suppress old instructions but cannot supply
+listing data. An older approval cannot replace a confirmation, withdrawal
+or expiry. A retry can still check a server-reported expiry after the deadline.
+Match the request by identity even when a newer request sorts first.
+Remember a local submission on that open shortcut before the write starts.
+If the response is lost, a later withdrawn row alone cannot release it.
+On activation, check the current visit and reads again, keep the revision
+pinned and focus the history heading. The ordinary listing rules then apply
+to all matching requests. A verified local withdrawal keeps its existing
+automatic return.
+
 The listing and the inbox are two reads. If a label, mode or approval
 timestamp disagrees for the same publication and revision, keep the full
 inbox available and ask for a catalog refresh. Do not interpret the mismatch
