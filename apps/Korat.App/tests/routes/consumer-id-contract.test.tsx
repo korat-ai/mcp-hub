@@ -6,7 +6,7 @@ import { http, HttpResponse } from 'msw';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { ThemeProvider } from '@/components/layout/ThemeProvider';
 import { routeTree } from '@/routeTree.gen';
-import type { MeDto, ServiceRequestsDto } from '@/types/api';
+import type { ServiceRequestsDto } from '@/types/api';
 import { server } from '../setup';
 
 const serverName = 'openai-docs-smoke';
@@ -52,9 +52,9 @@ beforeEach(() => {
         publisherNodeLastSeenAt: null, lastSeenAt: null, isAsserted: true, transport: 'http_cloud',
       }],
     })),
-    http.get('/api/auth/me', () => HttpResponse.json<MeDto>({
-      userId: ownerId, displayName: 'Test User', primaryEmail: 'test@example.test',
-      providers: [], pendingEmailChange: null,
+    http.get('/api/auth/me', () => HttpResponse.json({
+      userId: ownerId, displayName: 'Test User', email: 'test@example.com',
+      isAdmin: false, providers: [], pendingEmailChange: null,
     })),
     http.get('/api/version', () => HttpResponse.json({ version: 'test' })),
     http.get('/api/grants', () => HttpResponse.json([grant])),

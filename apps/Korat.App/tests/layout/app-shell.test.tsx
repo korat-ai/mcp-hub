@@ -12,7 +12,6 @@ import {
 import { server } from '../setup';
 import { withQueryClient } from '../test-utils';
 import { AuthGate } from '@/components/layout/AuthGate';
-import type { MeDto } from '@/types/api';
 
 // ---------------------------------------------------------------------------
 // Minimal router harness so AuthGate can call useNavigate / useRouterState.
@@ -57,9 +56,9 @@ describe('AuthGate', () => {
         id: { value: 'space-1' }, viewerId: userId, displayName: 'Test Space',
         nodes: [], mcpServers: [], pendingAccessRequests: [],
       })),
-      http.get('/api/auth/me', () => HttpResponse.json<MeDto>({
-        userId, displayName: 'Test User', primaryEmail: 'test@example.test',
-        providers: [], pendingEmailChange: null,
+      http.get('/api/auth/me', () => HttpResponse.json({
+        userId, displayName: 'Test User', email: 'test@example.test',
+        isAdmin: false, providers: [], pendingEmailChange: null,
       })),
     );
     const router = makeRouter(() => <AuthGate><div>protected</div></AuthGate>)
