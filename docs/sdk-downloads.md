@@ -163,7 +163,9 @@ and test a clean consumer with external access disabled.
   `implementation(files("libs/korat-publisher-kotlin-0.1.0.aar"))` and declare
   the matching [library dependencies](../sdks/kotlin/build.gradle.kts).
   A [direct AAR dependency](https://developer.android.com/studio/projects/android-library)
-  requires the app to manage transitive dependencies.
+  requires the app to manage transitive dependencies. Run the
+  [standalone Android app check](../sdks/conformance/android/README.md) with
+  the verified AAR, the recorded SHA-256 and the approved version.
 
 Check the resolved version, rebuild and run the app's tests against the
 [Runbooks fixture](../sdks/conformance/runbooks-v1.json) before promotion.

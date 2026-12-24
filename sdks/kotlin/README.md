@@ -93,3 +93,8 @@ clients and server sessions. Both publisher paths compare discovery and call
 output against the shared [Runbooks fixture](../conformance/runbooks-v1.json).
 Device behavior, Android lifecycle integration, sign-in and live MCP endpoints
 require separate testing.
+
+For an integrator consuming a transferred AAR, use the
+[standalone Android app check](../conformance/android/README.md). It builds
+an unsigned APK offline from the verified AAR and inspects the packaged
+publisher classes and the sample's calls to the typed API.
