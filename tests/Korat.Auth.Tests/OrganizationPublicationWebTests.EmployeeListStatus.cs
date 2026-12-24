@@ -176,7 +176,7 @@ public sealed partial class OrganizationPublicationWebTests
 
     private sealed record EmployeeListCard(Account Owner, Guid ViewerSession, string Path, KoratDbContext Db,
         DateTimeOffset CompletedAt, EmployeeListReads Reads, Func<Task> Withdraw,
-        MemberToolObserver Observer, MemberToolScope Scope, ReviewClock Clock)
+        MemberToolObserver Observer, MemberToolScope Scope, ReviewClock Clock, string? OtherPath = null)
     {
         internal Task<HttpResponseMessage> GetAsync() => Owner.Client.GetAsync(Path);
 

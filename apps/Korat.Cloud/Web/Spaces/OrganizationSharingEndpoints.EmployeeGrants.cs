@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using Korat.Cloud.Mcp.Space;
+using Korat.Cloud.Web.Auth.Security;
 using Microsoft.AspNetCore.DataProtection;
 
 namespace Korat.Cloud.Web.Spaces;
@@ -25,10 +26,14 @@ internal static partial class OrganizationSharingEndpoints
         group.MapGet(path + "/{activationId}/actions", (HttpContext ctx, string activationId, CancellationToken ct) =>
                 EmployeeGrantsAsync(ctx, Guid.TryParse(activationId, out var id) ? id : Guid.Empty, ct, actions: true))
             .WithMetadata(new MemberRequestRoute(), new EmployeeGrantRoute());
+        group.MapPost(path + "/{activationId}/actions/search", (HttpContext ctx, string activationId, CancellationToken ct) =>
+                EmployeeGrantsAsync(ctx, Guid.TryParse(activationId, out var id) ? id : Guid.Empty, ct, actions: true, search: true))
+            .WithMetadata(new MemberRequestRoute(), new EmployeeGrantRoute())
+            .RequireAntiforgeryValidation();
     }
 
     private static async Task<IResult> EmployeeGrantsAsync(HttpContext ctx, Guid? activationId, CancellationToken ct,
-        bool actions = false)
+        bool actions = false, bool search = false)
     {
         var caller = Caller(ctx);
         var query = ctx.Request.Query;
@@ -40,13 +45,18 @@ internal static partial class OrganizationSharingEndpoints
         if (activationId is { } id)
         {
             var grantId = query["grantId"].ToString();
-            var hasCursor = actions && query.ContainsKey("after");
+            var hasCursor = actions && !search && query.ContainsKey("after");
             if (id == Guid.Empty || query.Count != (hasCursor ? 3 : 2) ||
                 !Guid.TryParseExact(grantId, "N", out var grant) || grant == Guid.Empty || grant.ToString("N") != grantId)
                 return Results.BadRequest();
-            var request = actions ? EmployeeActionRequest.Parse(
-                ctx.RequestServices.GetRequiredService<IDataProtectionProvider>(),
-                hasCursor ? query["after"].ToString() : null) : null;
+            EmployeeActionRequest? request = null;
+            if (actions)
+            {
+                var dataProtection = ctx.RequestServices.GetRequiredService<IDataProtectionProvider>();
+                request = search
+                    ? await EmployeeActionRequest.ParseSearchAsync(ctx.Request, dataProtection, ct)
+                    : EmployeeActionRequest.Parse(dataProtection, hasCursor ? query["after"].ToString() : null);
+            }
             var detail = await publications.ReviewEmployeeGrantsAsync(caller, null, id, grantId, ct,
                 ctx.RequestServices.GetService<IClusterClient>(), request);
             if (actions)

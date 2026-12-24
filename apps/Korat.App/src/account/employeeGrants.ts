@@ -9,7 +9,7 @@ import { normalizeAccountId } from './organizationSharing';
 export type GrantReviewTarget =
   | { kind: 'page'; after: string | null }
   | { kind: 'details'; activationId: string; grantId: string }
-  | { kind: 'actions'; activationId: string; grantId: string; after: string | null; offset: number };
+  | { kind: 'actions'; activationId: string; grantId: string; query: string | null; after: string | null; offset: number };
 
 type Snapshot = {
   checkedAt: string;
@@ -126,17 +126,24 @@ function comparisonOf(
 ): EmployeeActionComparison | null {
   if (value === null) return null;
   if (actionList.status !== 'verified' || !record(value)) throw new Error('Invalid action comparison');
-  const { offset, totalCount, hasBaseline, rows, next } = value;
+  const { offset, totalCount, unfilteredTotalCount, hasBaseline, rows, next } = value;
   if (offset !== target.offset || typeof totalCount !== 'number' || !Number.isInteger(totalCount)
     || totalCount < 0 || totalCount > 20_000 || (target.offset > 0 && target.offset >= totalCount)
     || typeof hasBaseline !== 'boolean' || !Array.isArray(rows)
     || rows.length !== Math.min(actionPageSize, totalCount - target.offset)
     || !rows.every(row => validRow(row, hasBaseline))) throw new Error('Invalid action comparison page');
+  if (target.query !== null && (typeof unfilteredTotalCount !== 'number' || !Number.isInteger(unfilteredTotalCount)
+    || unfilteredTotalCount < totalCount || unfilteredTotalCount > 20_000 || rows.some(row => row.name === null))) {
+    throw new Error('Invalid action search count');
+  }
   const hasMore = target.offset + rows.length < totalCount;
   if (hasMore ? typeof next !== 'string' || !next || next.length > 1024 || next === target.after : next !== null) {
     throw new Error('Invalid action comparison continuation');
   }
-  return { offset: target.offset, totalCount, hasBaseline, rows, next: hasMore ? next as string : null };
+  return {
+    offset: target.offset, totalCount, hasBaseline, rows, next: hasMore ? next as string : null,
+    ...(target.query !== null ? { unfilteredTotalCount: unfilteredTotalCount as number } : {}),
+  };
 }
 
 function snapshotOf(
@@ -213,7 +220,9 @@ export function useEmployeeGrantSnapshot(accountId: string, target: GrantReviewT
           ? await api.organizationSharing.employeeGrants.list(accountId, target.after, signal)
           : target.kind === 'details'
             ? await api.organizationSharing.employeeGrants.details(accountId, target.activationId, target.grantId, signal)
-            : await api.organizationSharing.employeeGrants.actions(accountId, target.activationId, target.grantId, target.after, signal);
+            : target.query === null
+              ? await api.organizationSharing.employeeGrants.actions(accountId, target.activationId, target.grantId, target.after, signal)
+              : await api.organizationSharing.employeeGrants.searchActions(accountId, target.activationId, target.grantId, target.query, target.after, signal);
         if (signal.aborted) return;
         const snapshot = snapshotOf(response, accountId, target, startedAt);
         if (snapshotIsCurrent(snapshot)) setState({ status: 'ready', snapshot });

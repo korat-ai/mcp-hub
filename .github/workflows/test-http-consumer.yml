@@ -52,6 +52,7 @@ on:
       - 'apps/Korat.Cloud/Maintenance/MemberExpiryService.cs'
       - 'apps/Korat.Cloud/Maintenance/MemberInvalidationService.cs'
       - 'apps/Korat.Cloud/Program.cs'
+      - 'apps/Korat.Cloud/Observability/SentryScrub.cs'
       - 'apps/Korat.Cloud/Web/SpaceWebEntry.cs'
       - 'apps/Korat.Cloud/Web/Endpoints.cs'
       - 'apps/Korat.Cloud/Web/Auth/BrowserSignInRegistration.cs'

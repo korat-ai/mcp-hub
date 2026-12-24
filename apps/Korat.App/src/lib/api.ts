@@ -301,6 +301,13 @@ export const api = {
           cache: 'no-store', redirect: 'error', expectedStatus: 200, signal,
         });
       },
+      searchActions: (accountId: string, activationId: string, grantId: string, query: string, after: string | null, signal: AbortSignal) => {
+        const params = new URLSearchParams({ accountId, grantId });
+        return request<EmployeeGrantActions>(`${ORGANIZATION_SHARING_PATH}/employee-grants/${encodeURIComponent(activationId)}/actions/search?${params}`, {
+          method: 'POST', json: { query, ...(after === null ? {} : { after }) },
+          cache: 'no-store', redirect: 'error', expectedStatus: 200, signal,
+        });
+      },
     },
     serviceRequests: {
       list: (signal: AbortSignal) => request<ServiceRequestsDto>(SERVICE_REQUESTS_PATH, {

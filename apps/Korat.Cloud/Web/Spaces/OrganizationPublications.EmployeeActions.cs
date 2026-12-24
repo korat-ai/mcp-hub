@@ -10,9 +10,10 @@ namespace Korat.Cloud.Web.Spaces;
 
 // A cursor only records a position and a fingerprint. It cannot select
 // an observation or substitute for authorization or a new live check.
-internal sealed record EmployeeActionRequest(IDataProtector Protector, EmployeeActionRequest.Cursor? After)
+internal sealed record EmployeeActionRequest(IDataProtector Protector, EmployeeActionRequest.Cursor? After, string? Query = null)
 {
     internal const int MaxBytes = 96 * 1024;
+    private const int MaxSearchRequestBytes = 8 * 1024;
     internal sealed record Cursor(string Scope, int Offset);
 
     internal static EmployeeActionRequest Parse(IDataProtectionProvider provider, string? after)
@@ -29,6 +30,50 @@ internal sealed record EmployeeActionRequest(IDataProtector Protector, EmployeeA
             return new(protector, cursor);
         }
         catch (Exception ex) when (ex is CryptographicException or JsonException)
+        {
+            throw new SharingRejected(Invalid);
+        }
+    }
+
+    internal static async Task<EmployeeActionRequest> ParseSearchAsync(HttpRequest request, IDataProtectionProvider provider,
+        CancellationToken ct)
+    {
+        if (!request.HasJsonContentType() || request.ContentLength > MaxSearchRequestBytes)
+            throw new SharingRejected(Invalid);
+
+        // Bound actual reads too when the request does not declare a length.
+        // Parse inside the endpoint after its normal guards, and report only opaque errors.
+        var buffer = new byte[MaxSearchRequestBytes + 1];
+        var length = await request.Body.ReadAtLeastAsync(buffer, buffer.Length, throwOnEndOfStream: false, cancellationToken: ct);
+        if (length > MaxSearchRequestBytes) throw new SharingRejected(Invalid);
+
+        try
+        {
+            using var document = JsonDocument.Parse(buffer.AsMemory(0, length));
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) throw new SharingRejected(Invalid);
+            string? query = null;
+            string? after = null;
+            var hasAfter = false;
+            foreach (var property in root.EnumerateObject())
+            {
+                switch (property.Name)
+                {
+                    case "query" when query is null && property.Value.ValueKind == JsonValueKind.String:
+                        query = property.Value.GetString()?.Trim();
+                        break;
+                    case "after" when !hasAfter && property.Value.ValueKind is JsonValueKind.String or JsonValueKind.Null:
+                        after = property.Value.GetString();
+                        hasAfter = true;
+                        break;
+                    default:
+                        throw new SharingRejected(Invalid);
+                }
+            }
+            if (query is null || query.Length is 0 or > 256) throw new SharingRejected(Invalid);
+            return Parse(provider, after) with { Query = query };
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
         {
             throw new SharingRejected(Invalid);
         }
@@ -79,6 +124,8 @@ internal sealed partial class OrganizationPublications
             current = SHA256.HashData(slots.Snapshot),
             previous = slots.Previous is null ? null : SHA256.HashData(slots.Previous)
         })));
+        if (request.Query is { } query)
+            scope = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new { scope, query })));
         if (request.After is { } after && after.Scope != scope) throw new SharingRejected(Conflict);
 
         try
@@ -87,7 +134,7 @@ internal sealed partial class OrganizationPublications
             var current = MemberToolSnapshot.Decode(slots.Snapshot);
             var previous = slots.Previous is null ? null : MemberToolSnapshot.Decode(slots.Previous);
             return EmployeeActionComparisonDto.Create(current, previous, request.After?.Offset ?? 0,
-                offset => request.Next(scope, offset));
+                offset => request.Next(scope, offset), request.Query);
         }
         catch (Exception ex) when (ex is InvalidOperationException or InvalidDataException or JsonException)
         {

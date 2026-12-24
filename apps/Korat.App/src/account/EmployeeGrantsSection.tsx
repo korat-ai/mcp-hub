@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
-import type { FocusEvent, ReactNode } from 'react';
+import type { FocusEvent, ReactNode, RefObject } from 'react';
 import { onlineManager } from '@tanstack/react-query';
-import { ArrowLeft, ArrowRight, ChevronRight, RefreshCw } from 'lucide-react';
+import { ArrowDown, ArrowLeft, ArrowRight, ChevronRight, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { formatMessage, useLocale, useMessages } from '@/i18n';
 import { employeeGrantMessages } from '@/i18n/employeeGrants';
@@ -53,6 +53,7 @@ function ReviewForAccount({ accountId, me, onRefreshRequests, decisionAccountId 
   const heading = useRef<HTMLHeadingElement>(null);
   const [page, setPage] = useState<GrantReviewTarget & { kind: 'page' }>(firstPage);
   const [detail, setDetail] = useState<Exclude<GrantReviewTarget, { kind: 'page' }> | null>(null);
+  const [searchDraft, setSearchDraft] = useState('');
   const [revision, setRevision] = useState(0);
   const [refreshingAccount, setRefreshingAccount] = useState(false);
   const refreshEpoch = useRef(0);
@@ -103,7 +104,8 @@ function ReviewForAccount({ accountId, me, onRefreshRequests, decisionAccountId 
     heading.current?.focus();
   }
   function openActions({ activationId, grantId }: GrantReference) {
-    setDetail({ kind: 'actions', activationId, grantId, after: null, offset: 0 });
+    setSearchDraft('');
+    setDetail({ kind: 'actions', activationId, grantId, query: null, after: null, offset: 0 });
     setRevision(current => current + 1);
     heading.current?.focus();
   }
@@ -112,7 +114,12 @@ function ReviewForAccount({ accountId, me, onRefreshRequests, decisionAccountId 
     setRevision(current => current + 1);
     heading.current?.focus();
   }
+  function applyActionSearch(query: string | null) {
+    setDetail(current => current?.kind === 'actions' ? { ...current, query, after: null, offset: 0 } : current);
+    setRevision(current => current + 1);
+  }
   function back() {
+    setSearchDraft('');
     setDetail(current => current?.kind === 'actions'
       ? { kind: 'details', activationId: current.activationId, grantId: current.grantId } : null);
     setRevision(current => current + 1);
@@ -145,10 +152,12 @@ function ReviewForAccount({ accountId, me, onRefreshRequests, decisionAccountId 
       )}
       {accountProblem ? <p role="alert" className="text-sm text-destructive">{accountProblem}</p>
         : !visible || accountChecking ? <p role="status" className="text-sm text-muted-foreground">{t.checking}</p>
-        : me.isSuccess && (
+        : me.isSuccess && <>
+          {target.kind === 'actions' && <ActionSearch draft={searchDraft} query={target.query} onDraftChange={setSearchDraft}
+            onApply={applyActionSearch} t={t} />}
           <ReviewRead key={revision} accountId={accountId} target={target} onOpen={openDetail} onPage={moveToPage}
             onOpenActions={openActions} onActionPage={moveActionPage} />
-        )}
+        </>}
       {!detail && page.after !== null && (
         <Button type="button" variant="outline" className={buttonClass} onClick={() => moveToPage(null)}>
           <ArrowLeft aria-hidden="true" /> {t.first}
@@ -161,6 +170,45 @@ function ReviewForAccount({ accountId, me, onRefreshRequests, decisionAccountId 
       )}
     </section>
   );
+}
+
+function ActionSearch({ draft, query, onDraftChange, onApply, t }: {
+  draft: string;
+  query: string | null;
+  onDraftChange: (value: string) => void;
+  onApply: (query: string | null) => void;
+  t: Messages;
+}) {
+  const id = useId();
+  const input = useRef<HTMLInputElement>(null);
+  const trimmed = draft.trim();
+  const tooLong = trimmed.length > 256;
+  return <form className="min-w-0 space-y-2 rounded-lg border border-border bg-card p-3" autoComplete="off" onSubmit={event => {
+    event.preventDefault();
+    if (trimmed && !tooLong) {
+      onApply(trimmed);
+      input.current?.focus({ preventScroll: true });
+    }
+  }}>
+    <label htmlFor={id} className="block text-sm font-medium">{t.actionSearchLabel}</label>
+    <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-center">
+      <input id={id} ref={input} type="text" dir="auto" autoComplete="off" autoCapitalize="none" spellCheck={false}
+        value={draft} onChange={event => onDraftChange(event.target.value)} aria-invalid={tooLong} aria-describedby={tooLong ? `${id}-error` : undefined}
+        className={`min-h-11 w-full min-w-0 rounded-md border border-input bg-background px-3 py-2 text-base focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:text-sm ${mobileFocusMargin}`} />
+      <div className="grid min-w-0 grid-cols-2 gap-2 sm:flex sm:shrink-0">
+        <Button type="submit" variant="outline" className={buttonClass} disabled={!trimmed || tooLong}>{t.actionSearch}</Button>
+        <Button type="button" variant="ghost" className={buttonClass} disabled={query === null && !draft} onClick={() => {
+          onDraftChange('');
+          onApply(null);
+          input.current?.focus();
+        }}>{t.actionClearSearch}</Button>
+      </div>
+    </div>
+    {tooLong && <p id={`${id}-error`} role="alert" className="text-xs text-destructive">{t.actionSearchTooLong}</p>}
+    {query !== null && <p role="status" className="text-sm text-muted-foreground wrap-anywhere">
+      {t.actionAppliedSearch} <bdi className="font-medium text-foreground whitespace-pre-wrap">{query}</bdi>
+    </p>}
+  </form>;
 }
 
 function errorMessage(t: Messages, code: number | undefined, detail: boolean) {
@@ -184,6 +232,7 @@ function ReviewRead({ accountId, target, onOpen, onPage, onOpenActions, onAction
 }) {
   const t = useMessages(employeeGrantMessages);
   const read = useEmployeeGrantSnapshot(accountId, target);
+  const firstResult = useRef<HTMLLIElement>(null);
   if (read.status === 'checking') return <p role="status" className="text-sm text-muted-foreground">{t.checking}</p>;
   if (read.status === 'expired') return <p role="status" className="text-sm">{t.expired}</p>;
   if (read.status === 'failed') {
@@ -193,8 +242,23 @@ function ReviewRead({ accountId, target, onOpen, onPage, onOpenActions, onAction
     return <p role="alert" className="text-sm text-destructive">{message}</p>;
   }
   const { snapshot } = read;
+  const filtered = target.kind === 'actions' && target.query !== null;
   return (
     <>
+      {filtered && <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
+        <p role="status" className="min-w-0 flex-1 basis-48 text-sm text-muted-foreground">{comparisonStatus(snapshot.comparison, t)}</p>
+        {snapshot.comparison && snapshot.comparison.rows.length > 0 && (
+          <Button type="button" variant="outline" size="sm" className={buttonClass} onClick={() => {
+            const row = firstResult.current;
+            if (row?.isConnected && snapshotIsCurrent(snapshot)) {
+              row.focus({ preventScroll: true });
+              row.scrollIntoView({ block: 'start', inline: 'nearest', behavior: 'instant' });
+            }
+          }}>
+            {t.actionGoToResults} <ArrowDown aria-hidden="true" />
+          </Button>
+        )}
+      </div>}
       <div className="rounded-lg border border-border bg-muted/30 px-3 py-2.5 space-y-1">
         <p className="text-sm">{target.kind === 'actions' ? t.actionScope : target.kind === 'details' ? t.detailScope : t.scope}</p>
         <p role="status" className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
@@ -205,6 +269,7 @@ function ReviewRead({ accountId, target, onOpen, onPage, onOpenActions, onAction
       {target.kind === 'details' ? <GrantDetail grant={snapshot.grants[0]} actionList={snapshot.actionList} t={t}
         onOpenActions={() => { if (snapshotIsCurrent(snapshot)) onOpenActions(snapshot.grants[0]); }} />
         : target.kind === 'actions' ? <ActionReview grant={snapshot.grants[0]} actionList={snapshot.actionList} comparison={snapshot.comparison} t={t}
+          filtered={filtered} firstResult={firstResult}
           onNext={() => {
             if (snapshotIsCurrent(snapshot) && snapshot.comparison?.next) {
               onActionPage(snapshot.comparison.next, snapshot.comparison.offset + snapshot.comparison.rows.length);
@@ -377,12 +442,26 @@ function GrantDetail({ grant, actionList, t, onOpenActions }: {
   );
 }
 
-function ActionReview({ grant, actionList, comparison, t, onNext }: {
+function comparisonStatus(value: EmployeeActionComparison | null, t: Messages) {
+  if (value === null) return t.actionUnavailable;
+  const all = value.unfilteredTotalCount;
+  if (all === 0 || (all === undefined && value.totalCount === 0)) return t.actionEmpty;
+  const range = { from: value.offset + 1, to: value.offset + value.rows.length, total: value.totalCount };
+  if (all === undefined) return formatMessage(t.actionRange, range);
+  if (value.totalCount === 0) return formatMessage(t.actionNoMatches, { all });
+  if (value.totalCount === value.rows.length) return formatMessage(t.actionMatchCount, { total: value.totalCount, all });
+  const position = range.from === range.to ? range.from : `${range.from}–${range.to}`;
+  return formatMessage(t.actionMatchRange, { total: value.totalCount, all, position });
+}
+
+function ActionReview({ grant, actionList, comparison, t, onNext, filtered, firstResult }: {
   grant: EmployeeGrant;
   actionList: EmployeeGrantActionList;
   comparison: EmployeeActionComparison | null;
   t: Messages;
   onNext: () => void;
+  filtered: boolean;
+  firstResult: RefObject<HTMLLIElement | null>;
 }) {
   return <article className="min-w-0 space-y-4 rounded-xl border border-border bg-card p-3 sm:p-4">
     <h4 className="font-semibold">{t.actionComparison}</h4>
@@ -399,17 +478,17 @@ function ActionReview({ grant, actionList, comparison, t, onNext }: {
       </div>
     </details>
     <ActionListEvidence actionList={actionList} t={t} />
-    {comparison === null ? <p role="status" className="text-sm text-muted-foreground">{t.actionUnavailable}</p> : <>
+    {comparison === null && !filtered && <p role="status" className="text-sm text-muted-foreground">{t.actionUnavailable}</p>}
+    {comparison !== null && <>
       <div className="space-y-1 border-t border-border pt-3">
         <p className="text-sm">{comparison.hasBaseline ? t.actionBaseline : t.actionNoBaseline}</p>
-        <p role="status" className="text-sm text-muted-foreground">{comparison.totalCount === 0 ? t.actionEmpty : formatMessage(t.actionRange, {
-          from: comparison.offset + 1, to: comparison.offset + comparison.rows.length, total: comparison.totalCount,
-        })}</p>
+        {!filtered && <p role="status" className="text-sm text-muted-foreground">{comparisonStatus(comparison, t)}</p>}
       </div>
       {comparison.rows.length > 0 && <>
         <p className="text-xs text-muted-foreground">{t.metadataCaveat}</p>
         <ul className="min-w-0 divide-y divide-border rounded-lg border border-border">
-          {comparison.rows.map((row, index) => <ActionRow key={comparison.offset + index} row={row} t={t} />)}
+          {comparison.rows.map((row, index) => <ActionRow key={comparison.offset + index} row={row} t={t}
+            firstResult={filtered && index === 0 ? firstResult : undefined} />)}
         </ul>
       </>}
       {comparison.next !== null && <Button type="button" variant="outline" data-employee-action-next className={buttonClass} onClick={onNext}>
@@ -419,8 +498,9 @@ function ActionReview({ grant, actionList, comparison, t, onNext }: {
   </article>;
 }
 
-function ActionRow({ row, t }: { row: EmployeeActionRow; t: Messages }) {
-  return <li data-employee-action-row data-action-status={row.status} className="min-w-0 space-y-2 p-3">
+function ActionRow({ row, t, firstResult }: { row: EmployeeActionRow; t: Messages; firstResult?: RefObject<HTMLLIElement | null> }) {
+  return <li data-employee-action-row data-action-status={row.status} ref={firstResult} tabIndex={firstResult ? -1 : undefined}
+    className={`min-w-0 space-y-2 p-3${firstResult ? ` scroll-mt-4 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-ring ${mobileFocusMargin}` : ''}`}>
     <div className="flex min-w-0 flex-wrap items-start justify-between gap-2">
       <bdi className="min-w-0 flex-1 basis-32 font-mono text-sm font-medium whitespace-pre-wrap wrap-anywhere">{row.name ?? t.nameUnavailable}</bdi>
       <span className="rounded-md bg-muted px-2 py-0.5 text-xs font-medium wrap-anywhere">{t[row.status]}</span>
