@@ -122,7 +122,7 @@ async function mockRequests(context, responses, expectedOrigin, requests, failur
       if (Object.hasOwn(responses, path)) {
         if (path !== listingPath || request.headers()['x-korat-request-guide'] === '1') {
           requests.push(path);
-          return route.fulfill({ json: responses[path], headers: { 'cache-control': 'no-store' } });
+          return route.fulfill({ json: await responses[path], headers: { 'cache-control': 'no-store' } });
         }
       }
       if (path === '/app/catalog') return route.fulfill({ path: join(root, 'index.html') });
@@ -466,14 +466,52 @@ async function exerciseApprovedRequest(browser, locale, width) {
     if (process.argv[3]) await newDetails.screenshot({ path: join(process.argv[3], `approved-request-${locale}-${width}.png`) });
 
     // The earlier denial remains inspectable, with its own full ID and deadline.
-    await activate(page, oldDetails.locator('summary'), mobile);
+    const oldSummary = oldDetails.locator('summary');
+    if (mobile) {
+      await activate(page, oldSummary, true);
+    } else {
+      // The denied summary immediately precedes the approved summary in the
+      // tab order. Avoid wrapping through browser chrome before the recheck.
+      await page.keyboard.press('Shift+Tab');
+      assert.ok(await oldSummary.evaluate(el => document.activeElement === el), 'Denied summary reachable by Shift+Tab');
+      await page.keyboard.press('Enter');
+    }
     await checkRequestFacts(page, oldDetails, denial, locale, labels, 'Opened request');
     assert.equal(await oldDetails.getByRole('button', { name: labels.continue, exact: true }).count(), 0);
-    assert.ok(requests.includes(listingPath) && requests.includes('/api/organization-sharing/service-requests'));
+    const inboxPath = '/api/organization-sharing/service-requests';
+    assert.ok(requests.includes(listingPath) && requests.includes(inboxPath));
+
+    if (!mobile) {
+      assert.equal(await queue.locator('details[open]').count(), 2);
+      const ready = queue.getByRole('button', { name: labels.refresh, exact: true })
+        .and(queue.locator('[aria-disabled="false"]'));
+      await ready.waitFor();
+      // Hold all inbox reads until the former list has actually left the DOM.
+      // A synchronous fixture response can otherwise skip the checking render.
+      const original = responses[inboxPath];
+      let release;
+      responses[inboxPath] = new Promise(resolve => { release = resolve; });
+      try {
+        const reading = page.waitForRequest(request => request.url() === requestOrigin + inboxPath && request.method() === 'GET');
+        await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+        await reading;
+        await queue.getByRole('status').waitFor();
+        assert.equal(await queue.locator('details').count(), 0, 'Requests are hidden while checking');
+      } finally {
+        responses[inboxPath] = original;
+        release(original);
+      }
+      await ready.waitFor();
+      await oldSummary.waitFor();
+      await summary.waitFor();
+      assert.equal(await queue.locator('details[open]').count(), 2, 'Both choices remain open after revalidation');
+      assert.ok(await oldSummary.evaluate(el => document.activeElement === el), 'Focus stays on the exact denied summary');
+      await checkRequestFacts(page, oldDetails, denial, locale, labels, 'Revalidated request');
+      await checkRequestFacts(page, newDetails, replacement, locale, labels, 'Revalidated request');
+    }
 
     // The app has since recorded a confirmation. Re-enter through the sent
     // queue on a fresh page with the matching service filtered out.
-    const inboxPath = '/api/organization-sharing/service-requests';
     responses[inboxPath] = { ...responses[inboxPath], sent: [denial, { ...replacement, confirmation: 'confirmed' }] };
     await page.reload();
     const searchBox = page.getByRole('searchbox', { name: languages[locale][0], exact: true });
