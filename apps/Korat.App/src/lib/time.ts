@@ -2,6 +2,18 @@ import { getLocale } from '@/i18n';
 
 const DASH = '—';
 
+// Normalize valid UTC timestamps to sortable strings at .NET's 100 ns precision.
+// Date.parse alone would discard the fractional digits beyond milliseconds.
+export function utcTimestamp(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const match = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,7}))?(?:Z|\+00:00)$/.exec(value);
+  if (!match || match[0] !== value || value.startsWith('0000-')) return null;
+  const [, seconds, fraction = ''] = match;
+  const milliseconds = Date.parse(`${seconds}Z`);
+  if (!Number.isFinite(milliseconds) || new Date(milliseconds).toISOString().slice(0, 19) !== seconds) return null;
+  return `${seconds}.${fraction.padEnd(7, '0')}`;
+}
+
 export function formatTimestamp(iso: string | null | undefined): string {
   if (!iso) return DASH;
   const d = new Date(iso);
