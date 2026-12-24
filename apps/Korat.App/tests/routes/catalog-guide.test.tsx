@@ -3,6 +3,7 @@ import { createMemoryHistory, createRouter, RouterProvider } from '@tanstack/rea
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
+import { flushSync } from 'react-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ThemeProvider } from '@/components/layout/ThemeProvider';
 import { setLanguage } from '@/i18n';
@@ -11,7 +12,7 @@ import { serviceRequestMessages } from '@/i18n/serviceRequests';
 import { queryKeys } from '@/lib/queryKeys';
 import { serviceRequestsKey, withdrawalReceiptsKey } from '@/account/serviceRequests';
 import { routeTree } from '@/routeTree.gen';
-import type { CatalogDto, ServiceRequestDto, SharedServiceListing } from '@/types/api';
+import type { CatalogDto, ServiceRequestDto, ServiceRequestsDto, SharedServiceListing } from '@/types/api';
 import { expectAccessReviewTime } from '../expectAccessReviewTime';
 import { server } from '../setup';
 
@@ -576,6 +577,42 @@ describe('Returning to the registered app after approval', () => {
     expect(await screen.findByText(t.listingRequestsRegistrationChanged)).toBeVisible();
     expect(screen.queryByRole('button', { name: t.confirmedGuideTitle })).toBeNull();
     expect(screen.queryByText(t.confirmedAppRecovery)).toBeNull();
+  });
+
+  it('closes confirmed help on a version change and rejects reopening before an inbox refresh renders', async () => {
+    const confirmed = request('approved', { confirmation: 'confirmed' });
+    const replacement = { ...confirmed, version: '55b00000-1111-4111-a111-111111111111' };
+    server.use(http.get(requestsPath, () => inbox([confirmed])));
+    const { user, query } = renderCatalog();
+    const hints = await selectListing(user);
+    await user.click(await hints.findByRole('button', { name: t.confirmedGuideTitle }));
+    expect(hints.getByText(t.confirmedAppRead)).toBeVisible();
+    const key = serviceRequestsKey(employee);
+    act(() => {
+      query.setQueryData<ServiceRequestsDto>(key, current => ({ ...current!, sent: [replacement] }));
+      expect(query.getQueryState(key)?.fetchStatus).toBe('idle');
+    });
+    await waitFor(() => expect(hints.getByRole('button', { name: t.confirmedGuideTitle })).toHaveAttribute('aria-expanded', 'false'));
+    expect(hints.queryByText(t.confirmedAppRecovery)).toBeNull();
+    const closed = hints.getByRole('button', { name: t.confirmedGuideTitle });
+
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    server.use(http.get(requestsPath, async () => { await pending; return inbox([replacement]); }));
+    let refresh!: Promise<void>;
+    try {
+      act(() => {
+        refresh = query.invalidateQueries({ queryKey: key, exact: true });
+        expect(query.getQueryState(key)?.fetchStatus).toBe('fetching');
+        // Commit a click on the previous control before the query observer renders the refresh.
+        flushSync(() => closed.click());
+        expect(closed).toBeInTheDocument();
+        expect(closed).toHaveAttribute('aria-expanded', 'false');
+      });
+    } finally {
+      release();
+      await act(async () => { await refresh; });
+    }
   });
 
   it('rejects a guide click after expiry before the next clock tick and removes previously open confirmed help', async () => {
