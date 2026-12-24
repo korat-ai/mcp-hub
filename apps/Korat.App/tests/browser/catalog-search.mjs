@@ -492,7 +492,7 @@ async function exerciseApprovedRequest(browser, locale, width) {
       const ready = queue.getByRole('button', { name: labels.refresh, exact: true })
         .and(queue.locator('[aria-disabled="false"]'));
       const rendered = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-      async function heldRefresh(whileChecking, visibilityChange = false) {
+      async function heldRefresh(whileChecking, visibilityChange = false, beforeInbox) {
         await ready.waitFor();
         // Hold all inbox reads until the former list has actually left the DOM.
         // A synchronous fixture response can otherwise skip the checking render.
@@ -505,6 +505,7 @@ async function exerciseApprovedRequest(browser, locale, width) {
             if (visibilityChange) document.dispatchEvent(new Event('visibilitychange', { bubbles: true }));
             window.dispatchEvent(new Event('focus'));
           }, visibilityChange);
+          await beforeInbox?.();
           await reading;
           await queue.getByRole('status').waitFor();
           assert.equal(await queue.locator('details').count(), 0, 'Requests are hidden while checking');
@@ -563,6 +564,47 @@ async function exerciseApprovedRequest(browser, locale, width) {
         });
         assert.ok(await page.evaluate(() => document.activeElement === document.body && window.scrollY === 0),
           'Home during checking keeps the reader at the top without stealing focus');
+
+        // A window-focus refresh may check the catalog before starting the
+        // inbox read. Navigate away while the selected approval still exists.
+        await activate(page, next.getByRole('button', { name: labels.view, exact: true }), true);
+        assert.ok(await summary.evaluate(el => {
+          const rect = el.getBoundingClientRect();
+          return document.activeElement === el && rect.top >= 0 && rect.bottom <= innerHeight;
+        }), 'The approved summary is selected before the catalog check');
+        const beforeEarlyCheck = requests.length;
+        let releaseEarlyCatalog;
+        responses[catalogPath] = new Promise(resolve => { releaseEarlyCatalog = resolve; });
+        try {
+          const catalogReading = page.waitForRequest(request => request.url() === requestOrigin + catalogPath
+            && request.method() === 'GET');
+          await heldRefresh(undefined, false, async () => {
+            await catalogReading;
+            await rendered();
+            assert.equal(await queue.locator('details[open]').count(), 2, 'Both choices remain available before the inbox read');
+            assert.ok(await summary.evaluate(el => {
+              const rect = el.getBoundingClientRect();
+              return document.activeElement === el && rect.top >= 0 && rect.bottom <= innerHeight;
+            }), 'The selected approval remains focused while the catalog response is held');
+            assert.ok(!requests.slice(beforeEarlyCheck).includes(inboxPath), 'The inbox read has not started');
+            await page.keyboard.press('Home');
+            await page.waitForFunction(() => window.scrollY === 0);
+            assert.ok(await summary.evaluate(el => document.activeElement === el), 'Home scrolls away before the approval is removed');
+            assert.ok(!requests.slice(beforeEarlyCheck).includes(inboxPath), 'Home is pressed before the inbox read');
+            responses[catalogPath] = originalCatalog;
+            releaseEarlyCatalog(originalCatalog);
+          });
+        } finally {
+          responses[catalogPath] = originalCatalog;
+          releaseEarlyCatalog(originalCatalog);
+        }
+        await prior.getByText(labels.denied, { exact: true }).waitFor();
+        await next.getByText(labels.approved, { exact: true }).waitFor();
+        await ready.waitFor();
+        await rendered();
+        assert.equal(await queue.locator('details[open]').count(), 2, 'Home before the inbox read preserves both disclosures');
+        assert.ok(await page.evaluate(() => document.activeElement === document.body && window.scrollY === 0),
+          'Home before the inbox read keeps the reader at the top without stealing focus');
       }
     }
 

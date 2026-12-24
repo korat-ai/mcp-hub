@@ -78,17 +78,25 @@ function useRequestDisclosures(rows: readonly ServiceRequestDto[], direction: Se
     const elements = disclosures.current;
     // The catalog can shrink in an earlier commit than the inbox. Capture
     // the visible selection before a window-focus/visibility refresh starts.
-    let observed: { summary: HTMLElement; visibility: SummaryVisibility } | undefined;
+    let dismissed: HTMLElement | undefined;
     const observe = (event: Event) => {
       if (event.type === 'focus' && event.target !== window) return;
       if (event.type === 'visibilitychange' && document.hidden) return;
       const summary = document.activeElement;
-      observed = summary instanceof HTMLElement && summary.tagName === 'SUMMARY' && list.contains(summary)
-        ? { summary, visibility: summaryVisibility(summary) } : undefined;
+      dismissed = undefined;
+      anchor.current = summary instanceof HTMLElement && summary.tagName === 'SUMMARY' && list.contains(summary)
+        ? { summary, visibility: summaryVisibility(summary) } : null;
     };
     window.addEventListener('focus', observe, true);
     document.addEventListener('visibilitychange', observe, true);
+    // The reader can navigate while only the catalog is loading. Home or a
+    // swipe can leave the old summary focused until the inbox disappears.
+    const stopNavigation = observeNavigation(() => {
+      if (anchor.current) dismissed = anchor.current.summary;
+      anchor.current = null;
+    });
     return () => {
+      stopNavigation();
       window.removeEventListener('focus', observe, true);
       document.removeEventListener('visibilitychange', observe, true);
       const choices = new Map<string, boolean>();
@@ -98,10 +106,9 @@ function useRequestDisclosures(rows: readonly ServiceRequestDto[], direction: Se
         const element = elements.get(row.id);
         if (!element || withdrawalReceiptFor(receipts, row)) continue;
         const summary = element.querySelector('summary');
-        if (summary && summary === document.activeElement) {
+        if (summary && summary !== dismissed && summary === document.activeElement) {
           focused = row.id;
-          visibility = anchor.current?.summary === summary ? anchor.current.visibility
-            : observed?.summary === summary ? observed.visibility : summaryVisibility(summary);
+          visibility = anchor.current?.summary === summary ? anchor.current.visibility : summaryVisibility(summary);
         }
         if (element.open || focused === row.id) choices.set(sentKeys.get(row.id)!, element.open);
       }
@@ -157,7 +164,6 @@ function useRequestDisclosures(rows: readonly ServiceRequestDto[], direction: Se
     if (current === 'hidden' || (selected.visibility === 'full' && current !== 'full')) {
       selected.summary.scrollIntoView?.({ block: 'center' });
     }
-    return observeNavigation(() => { anchor.current = null; });
   }, [checking, preserve, rows, receipts, sentKeys]);
   return { disclosures, listRef, sentKeys };
 }
