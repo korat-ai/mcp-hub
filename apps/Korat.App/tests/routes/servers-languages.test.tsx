@@ -183,11 +183,26 @@ describe('Server and runtime management localization', () => {
     clipboard.mockRestore();
   });
 
-  it('copies each complete local server command from the guide and returns to the server list', async () => {
+  it('localizes the open local server guide, copies each complete command, and returns to the server list', async () => {
     setLanguage('ru');
     const { user, history } = renderConsole('/app/servers');
     await user.click(await screen.findByRole('link', { name: 'Добавить локальный сервер' }));
-    const dialog = within(await screen.findByRole('dialog', { name: 'Добавление сервера MCP' }));
+    const localGuide = await screen.findByRole('dialog', { name: 'Добавление сервера MCP' });
+    const dialog = within(localGuide);
+    const descriptions = [
+      { locale: 'ru', name: 'Добавление сервера MCP', description: 'Выполните эти шаги на компьютере, где будете запускать MCP-сервер.' },
+      { locale: 'en', name: 'Add an MCP server', description: 'Follow these steps on the computer where you’ll run your MCP server.' },
+      { locale: 'es', name: 'Agregar un servidor MCP', description: 'Sigue estos pasos en el equipo donde vas a ejecutar tu servidor MCP.' },
+    ] as const;
+    for (const { locale, name, description } of descriptions) {
+      act(() => setLanguage(locale));
+      expect(screen.getByRole('dialog', { name })).toBe(localGuide);
+      expect(localGuide).toHaveAccessibleDescription(description);
+      expect(dialog.getByText(description, { exact: true })).toBeVisible();
+      expect(dialog.getAllByRole('listitem')).toHaveLength(3);
+      expect(history.location.pathname).toBe('/app/servers/how_to_add');
+    }
+    act(() => setLanguage('ru'));
     const commands = [
       'korat service install',
       'korat mcp add <name> --command "..."',
