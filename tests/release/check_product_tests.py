@@ -359,7 +359,15 @@ def check_trx(
         if test_id in seen_ids:
             raise ValueError(f"{path.name} has a duplicate result for {key}")
         seen_ids.add(test_id)
-        if not method or row != display or row.partition("(")[0] != key:
+        # VSTest can shorten a long xUnit definition to 444 characters and an
+        # ellipsis while keeping the full result name. Escaped Unicode can make
+        # that prefix longer in XML. Never accept a shortened required label.
+        shortened = (
+            key not in expected and name not in LOGIN_CASES and name != TOOL_LOG_CLASS
+            and display and display.endswith("···") and 447 <= len(display) < len(row)
+            and display.startswith(key + "(") and row.startswith(display[:-3])
+        )
+        if not method or (row != display and not shortened) or row.partition("(")[0] != key:
             raise ValueError(f"{path.name} has an inconsistent test identity for {key}")
         if (name in LOGIN_CASES and key not in expected) or (key in expected and row not in expected[key]):
             raise ValueError(f"{path.name} has an inconsistent test identity for {key}")

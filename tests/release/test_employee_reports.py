@@ -177,6 +177,30 @@ class EmployeeReportTests(unittest.TestCase):
                 for name, methods in INTEGRATION_LOGIN_EXPECTED.items():
                     self.assertIn(f"{name} passed {len(methods)} cases", report)
 
+    def test_only_an_extra_theory_can_have_an_abbreviated_definition_in_a_combined_run(self):
+        page = "Korat.Auth.Tests.MemberConsentPageTests"
+        method = "AllExistingRequestsShowOriginalDeadlinesAndOnlyAllowCancelingTheAttempt"
+        self.report(PROFILE, page)
+        definition, result = self.definitions[-1], self.results[-1]
+        definition[0].set("name", method)
+        for value in ("x" * 450, r"\ud83c\udfaf" * 12 + "x" * 450):
+            full = f'{page}.{method}(language: "es", message: "{value}")'
+            result.set("testName", full)
+            size = 444 + 10 * value.count(r"\ud83c")
+            short = full[:size] + "···"
+            definition.set("name", short)
+            self.verify()
+            for invalid in (short[:-4] + "!···", short[:-3] + "...", full[:200] + "···", full + "···"):
+                definition.set("name", invalid)
+                with self.assertRaisesRegex(ValueError, "inconsistent test identity"):
+                    self.verify()
+
+        arguments = 'message: "' + 'y' * 480 + '"'
+        self.report(page, selected=(f"{method}({arguments})",))
+        self.definitions[0].set("name", self.results[0].get("testName")[:444] + "···")
+        with self.assertRaisesRegex(ValueError, "inconsistent test identity"):
+            self.verify({page: ((method, arguments),)})
+
     def test_scoped_publication_review_keeps_its_own_facts_and_theory_rows(self):
         method = "CompletedReviewOmitsSpaceOwnerAndRetainsItsReceiptWhenTheReplyIsInterrupted"
         approve = 'action: "approve", status: "approved"'
