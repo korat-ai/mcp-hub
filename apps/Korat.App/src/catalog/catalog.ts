@@ -20,7 +20,7 @@ export type CatalogEntry = CatalogEntryBase & (
 
 export type SharedCatalogEntry = Extract<CatalogEntry, { kind: 'listing' }>;
 export type ListingFailure = 'auth' | 'unavailable' | 'retryable';
-export type GuideAction = 'request' | 'resume' | 'copy';
+export type GuideAction = 'request' | 'resume' | 'copy' | 'review';
 
 export function isAuthFailure(error: unknown): boolean {
   return error instanceof ApiError && (error.status === 401 || error.status === 403);

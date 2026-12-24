@@ -174,8 +174,13 @@ export function sameRequestDetails(row: ServiceRequestDto, expected: ServiceRequ
     && row.approvedAt === expected.approvedAt && row.submittedAt === expected.submittedAt && row.expiresAt === expected.expiresAt;
 }
 
-export function sameReturnRequest(row: ServiceRequestDto, expected: ServiceRequestDto, now: number) {
-  return row.id === expected.id && row.version === expected.version && sameRequestDetails(row, expected)
-    && requestHint(row, 'sent', now) === 'employeeReturnToApp'
-    && requestHint(expected, 'sent', now) === 'employeeReturnToApp';
+export function serviceNavigationHint(row: ServiceRequestDto, now: number) {
+  const hint = requestHint(row, 'sent', now);
+  return hint === 'employeeReturnToApp' || hint === 'confirmationRecorded' ? hint : undefined;
+}
+
+export function sameNavigationRequest(row: ServiceRequestDto, expected: ServiceRequestDto, now: number) {
+  const hint = serviceNavigationHint(expected, now);
+  return hint !== undefined && serviceNavigationHint(row, now) === hint
+    && row.id === expected.id && row.version === expected.version && sameRequestDetails(row, expected);
 }
