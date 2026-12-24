@@ -8,7 +8,7 @@ import { useMessages } from '@/i18n';
 import { catalogMessages } from '@/i18n/catalog';
 import { serviceRequestMessages } from '@/i18n/serviceRequests';
 import type { ServiceRequestDto, SharedServiceListing } from '@/types/api';
-import { RequestGuide, ResumeGuide } from './RequestGuide';
+import { ConfirmedGuide, RequestGuide, ResumeGuide } from './RequestGuide';
 import { InstructionsUnavailable } from './InstructionsUnavailable';
 import { verifiedRequestEndpoint } from './requestGuideEndpoint';
 import type { GuideAction } from './catalog';
@@ -111,6 +111,7 @@ export function ListingRequests({ state, now, onOpen, listing, onGuideAction, sh
           {rows.length > 0 && (
             <ListingRequestRows rows={rows} now={now} onOpen={onOpen} listing={listing}
               target={target} targetButton={target ? targetButton : undefined}
+              showConfirmedGuide={!instructionsTarget && verifiedHistory}
               addressBlocked={state.registrationChanged || inconsistent} withdrawalReceipts={withdrawalReceipts} onGuideAction={onGuideAction} />
           )}
           {canExplainNextStep && hasDenial && endpoint && rows.every(row => row.resource === endpoint) && (
@@ -147,12 +148,13 @@ function compactReferences(ids: readonly string[]) {
   };
 }
 
-function ListingRequestRows({ rows, now, onOpen, listing, addressBlocked, onGuideAction, withdrawalReceipts, target, targetButton }: {
+function ListingRequestRows({ rows, now, onOpen, listing, addressBlocked, showConfirmedGuide, onGuideAction, withdrawalReceipts, target, targetButton }: {
   rows: readonly ServiceRequestDto[];
   now: number;
   onOpen: (request: ServiceRequestDto) => void;
   listing: SharedServiceListing;
   addressBlocked: boolean;
+  showConfirmedGuide: boolean;
   withdrawalReceipts: readonly ServiceRequestDto[];
   onGuideAction: (action: GuideAction) => boolean;
   target?: ServiceRequestDto;
@@ -176,6 +178,7 @@ function ListingRequestRows({ rows, now, onOpen, listing, addressBlocked, onGuid
         const describedBy = `${appDescriptionId} ${requestDescriptionId}`;
         const canResume = hint === 'employeeReturnToApp' && endpoint && endpoint === row.resource && !addressBlocked;
         const canCheckConfirmed = target && hint === 'confirmationRecorded' && endpoint === row.resource && !addressBlocked;
+        const canExpandConfirmed = showConfirmedGuide && hint === 'confirmationRecorded' && endpoint && endpoint === row.resource;
         const checkDescriptionId = `${detailsPrefix}-${row.id}-check`;
         const readDescriptionId = `${detailsPrefix}-${row.id}-read`;
         const recoveryDescriptionId = `${detailsPrefix}-${row.id}-recovery`;
@@ -219,6 +222,11 @@ function ListingRequestRows({ rows, now, onOpen, listing, addressBlocked, onGuid
                 <p id={readDescriptionId}>{t.confirmedAppRead}</p>
                 <p id={recoveryDescriptionId}>{t.confirmedAppRecovery}</p>
               </div>
+            )}
+            {canExpandConfirmed && (
+              <ConfirmedGuide key={JSON.stringify([listing.accountId, listing.id, listing.revision, row.id, row.version,
+                row.clientId, endpoint, row.expiresAt])} describedBy={describedBy} expiresAt={Date.parse(row.expiresAt)}
+                onGuideAction={onGuideAction} />
             )}
             {canResume && (
               <ResumeGuide key={JSON.stringify([listing.accountId, listing.id, listing.revision, row.id, row.version,
