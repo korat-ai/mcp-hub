@@ -83,6 +83,16 @@ before taking another action. A missing entry alone cannot confirm a withdrawal.
 After a decision the reviewer no longer sees the separate owner label,
 including when retrying a decision whose response was lost.
 
+For **Approve** and **Reject**, the signed-in tab tracks a pending decision
+across in-app navigation. Returning to **Services** does not resubmit it.
+Wait for a fresh read after the write. If the response was interrupted, an
+explicit retry reuses the original operation ID only after the service,
+reviewer, participants and revisions match again. The decision may already
+be recorded. **Dismiss retry** clears the reminder and refreshes the list.
+It does not cancel or reverse a server decision. Signing out or reloading
+the tab clears this in-memory recovery state. In another tab, after a reload
+or after signing in again, check the recorded outcome before taking action.
+
 ## Employee consent trial
 
 Use an isolated instance, synthetic browser accounts and a registered test

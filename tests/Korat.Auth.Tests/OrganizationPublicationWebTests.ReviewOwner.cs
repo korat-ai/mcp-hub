@@ -1,5 +1,6 @@
 using System.Net.Http.Json;
 using System.Text.Json;
+using Korat.Cloud.Security.Audit;
 using Korat.Domain.Auth;
 using Korat.Persistence;
 using Microsoft.AspNetCore.Http;
@@ -136,7 +137,20 @@ public sealed partial class OrganizationPublicationWebTests
             var catalog = await ReadCatalogAsync(recipient);
             Assert.Equal(action == "approve" ? new[] { id } : [], catalog.Shared.Services.Select(service => service.Id));
             await using var db = Database(app);
-            await AssertChangeAsync(db, reviewer.Id, decision.OperationId, id, action);
+            // Count both possible verdicts for this publication. Looking up the
+            // original operation alone would miss a second decision after retry.
+            var verdict = await db.Set<OrganizationPublicationChange>().AsNoTracking().SingleAsync(c =>
+                c.PublicationId == id && (c.Action == "approve" || c.Action == "reject"));
+            Assert.Equal((reviewer.Id, decision.OperationId, action), (verdict.ActorId, verdict.OperationId, verdict.Action));
+            var target = id.ToString("N");
+            var events = await db.AuditEvents.AsNoTracking()
+                .Where(e => e.Action == AuditActions.OrganizationPublication && e.TargetId == target)
+                .Select(e => e.DetailsJson).ToListAsync();
+            var audit = Assert.Single(events.Select(json => JsonSerializer.Deserialize<JsonElement>(json!)),
+                details => details.GetProperty("action").GetString() is "approve" or "reject");
+            Assert.Equal(action, audit.GetProperty("action").GetString());
+            Assert.Equal(decision.OperationId, audit.GetProperty("operationId").GetGuid());
+            Assert.Equal(verdict.Version, audit.GetProperty("version").GetInt64());
             Assert.False(await db.Grants.AnyAsync());
             Assert.False(await db.AgentClients.AnyAsync());
         });

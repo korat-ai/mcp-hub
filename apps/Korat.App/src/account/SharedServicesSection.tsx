@@ -12,7 +12,9 @@ import { publicationMessages } from '@/i18n/publication';
 import type { PublicationMessageKey } from '@/i18n/publication';
 import { sharingMessages } from '@/i18n/sharing';
 import { api, ApiError } from '@/lib/api';
-import type { SharingOperationIdentity } from '@/types/api';
+import { queryKeys } from '@/lib/queryKeys';
+import type { MeDto, SharingOperationIdentity } from '@/types/api';
+import { advancePublication, publicationDecision, publicationRetry, usePublicationDecision } from './publicationDecision';
 import { useMe } from './hooks';
 import { AccountReadPaused } from '@/account/AccountReadPaused';
 import { normalizeAccountId } from './organizationSharing';
@@ -104,17 +106,33 @@ function ServicesForAccount({ accountId, accountFetchStatus, refreshAccount }: {
   const t = useMessages(publicationMessages);
   const sharingText = useMessages(sharingMessages);
   const queryClient = useQueryClient();
+  const decision = usePublicationDecision(accountId);
   const query = useQuery({
     queryKey: servicesQueryKey(accountId),
     queryFn: async ({ signal }) => {
-      const services = await api.organizationSharing.services.list(signal);
-      if (typeof services?.accountId !== 'string' || normalizeAccountId(services.accountId) !== accountId) {
-        throw new ApiError(401, 'Account changed');
+      const started = publicationDecision(queryClient, accountId);
+      if (!started) throw new ApiError(401, 'Account changed');
+      const { generation } = started;
+      function forgetRetry() {
+        if (started?.retry && !signal.aborted) {
+          advancePublication(queryClient, accountId, started, { generation, pending: false });
+        }
       }
-      if (!Array.isArray(services.managed) || !Array.isArray(services.work) || !Array.isArray(services.catalog)) {
-        throw new Error('Invalid services summary');
+      try {
+        const services = await api.organizationSharing.services.list(signal);
+        if (typeof services?.accountId !== 'string' || normalizeAccountId(services.accountId) !== accountId) {
+          throw new ApiError(401, 'Account changed');
+        }
+        if (!Array.isArray(services.managed) || !Array.isArray(services.work) || !Array.isArray(services.catalog)) {
+          throw new Error('Invalid services summary');
+        }
+        const lostTarget = Boolean(started.retry && !resolveTarget(services, accountId, started.retry, true));
+        if (lostTarget) forgetRetry();
+        return { ...services, generation, lostTarget };
+      } catch (error) {
+        if (error instanceof ApiError && [401, 403].includes(error.status)) forgetRetry();
+        throw error;
       }
-      return services;
     },
     retry: false,
     gcTime: 0,
@@ -123,16 +141,21 @@ function ServicesForAccount({ accountId, accountFetchStatus, refreshAccount }: {
     refetchOnWindowFocus: false,
   });
   const [foreground, setForeground] = useState(() => document.visibilityState !== 'hidden');
-  const [busy, setBusy] = useState(false);
+  const [localBusy, setBusy] = useState(false);
   const [sessionError, setSessionError] = useState<ApiError>();
-  const [feedback, setFeedback] = useState<Feedback>();
-  const [retry, setRetry] = useState<ServiceOperation>();
+  const [localFeedback, setFeedback] = useState<Feedback>();
+  const [localRetry, setRetry] = useState<ServiceOperation>();
   const [confirmation, setConfirmation] = useState<{ value: ServiceConfirmation; revision: number }>();
   const mounted = useRef(false);
   const running = useRef(false);
   const feedbackRegion = useRef<HTMLDivElement>(null);
   const confirmationTrigger = useRef<HTMLElement | null>(null);
-  const data = query.isSuccess && query.isFetchedAfterMount ? query.data : undefined;
+  const busy = localBusy || decision.pending;
+  const data = query.isSuccess && query.isFetchedAfterMount && !decision.pending &&
+    query.data.generation === decision.generation ? query.data : undefined;
+  const retry = decision.retry ?? localRetry;
+  const feedback: Feedback | undefined = decision.retry ? { kind: 'error', message: 'ambiguousResult' }
+    : data?.lostTarget ? { kind: 'error', message: 'ambiguousUnavailable' } : localFeedback;
   const paused = query.isPaused || accountFetchStatus === 'paused';
   const refreshing = !foreground || query.isFetching || accountFetchStatus === 'fetching';
   const ready = Boolean(data) && !paused && !refreshing && !busy;
@@ -170,7 +193,7 @@ function ServicesForAccount({ accountId, accountFetchStatus, refreshAccount }: {
   }, [recheckServices]);
 
   const resolvedRetry = ready && data && retry ? resolveTarget(data, accountId, retry, true) : undefined;
-  if (ready && retry && !resolvedRetry) {
+  if (ready && localRetry && !resolvedRetry) {
     setRetry(undefined);
     setFeedback({ kind: 'error', message: 'ambiguousUnavailable' });
   }
@@ -189,16 +212,41 @@ function ServicesForAccount({ accountId, accountFetchStatus, refreshAccount }: {
     setConfirmation({ value, revision: query.dataUpdatedAt });
   }
 
+  function currentView() {
+    const account = queryClient.getQueryState<MeDto>(queryKeys.auth.me());
+    const list = queryClient.getQueryState(servicesQueryKey(accountId));
+    return ready && !running.current && account?.status === 'success' && account.fetchStatus === 'idle' &&
+      typeof account.data?.userId === 'string' && normalizeAccountId(account.data.userId) === accountId &&
+      list?.status === 'success' && list.fetchStatus === 'idle' && list.data === data;
+  }
+
+  function dismissRetry() {
+    if (!decision.retry || !currentView()) return;
+    if (advancePublication(queryClient, accountId, decision, { generation: decision.generation + 1, pending: false })) {
+      setFeedback(undefined);
+      void recheckServices();
+    }
+  }
+
   async function execute(operation: ServiceOperation) {
     if (!ready || running.current || operation.identity.accountId !== accountId) return;
+    const { command, identity, target } = operation;
+    const review = command.action === 'approve' || command.action === 'reject'
+      ? publicationRetry({ action: command.action, id: command.id }, target, identity.operationId) : undefined;
+    if (decision.retry && (command !== decision.retry.command || identity !== decision.retry.identity)) return;
+    if (review && (!currentView() || !data || !resolveTarget(data, accountId, review, Boolean(decision.retry)))) return;
+    const pending = review && advancePublication(queryClient, accountId, decision, {
+      generation: decision.generation, pending: true,
+    });
+    if (review && !pending) return;
     running.current = true;
     setBusy(true);
     setConfirmation(undefined);
     setFeedback(undefined);
 
     let recheckAfterWrite = true;
+    let uncertain = false;
     try {
-      const { command, identity } = operation;
       if (command.action === 'assign') {
         await api.organizationSharing.services.assign({ ...identity, ...command.assignment });
       } else {
@@ -224,11 +272,17 @@ function ServicesForAccount({ accountId, accountFetchStatus, refreshAccount }: {
         setRetry(undefined);
         setFeedback({ kind: 'error', message: 'invalidRoles' });
       } else {
-        setRetry(operation);
-        setFeedback({ kind: 'error', message: 'ambiguousResult' });
+        uncertain = true;
+        if (!review) {
+          setRetry(operation);
+          setFeedback({ kind: 'error', message: 'ambiguousResult' });
+        }
       }
     } finally {
-      if (recheckAfterWrite) await recheckServices();
+      const settled = !pending || advancePublication(queryClient, accountId, pending, {
+        generation: pending.generation + 1, pending: false, retry: uncertain ? review : undefined,
+      });
+      if (settled && recheckAfterWrite) await recheckServices();
       running.current = false;
       setBusy(false);
     }
@@ -256,7 +310,7 @@ function ServicesForAccount({ accountId, accountFetchStatus, refreshAccount }: {
         </Button>
         <div ref={feedbackRegion} tabIndex={-1} className="min-w-0 text-sm focus:outline-none">
           {busy || refreshing ? (
-            <p role="status" className="text-muted-foreground">{busy ? t.updating : t.loading}</p>
+            <p role="status" className="text-muted-foreground">{decision.pending ? t.reviewPending : busy ? t.updating : t.loading}</p>
           ) : feedback && (feedback.kind === 'error' || data) && (
             <p role={feedback.kind === 'error' ? 'alert' : 'status'} className={feedback.kind === 'error' ? 'text-destructive' : ''}>
               {feedback.message === 'ambiguousResult' && !resolvedRetry ? t.ambiguousRefresh : t[feedback.message]}
@@ -273,9 +327,14 @@ function ServicesForAccount({ accountId, accountFetchStatus, refreshAccount }: {
             })}</h4>
             <ServiceTargetDetails target={resolvedRetry} accountId={accountId}
               spaceOwner={data && decisionSpaceOwner(data, accountId, retry.command)} />
-            <Button type="button" className="min-h-10" onClick={() => void execute(retry)}>
+            <Button type="button" className="min-h-10" onClick={() => void execute({ ...retry, target: resolvedRetry })}>
               {sharingText.retry}
             </Button>
+            {decision.retry && (
+              <Button type="button" variant="outline" className="flex h-auto min-h-10 max-w-full whitespace-normal" onClick={dismissRetry}>
+                {t.dismissRetry}
+              </Button>
+            )}
           </CardContent>
         </Card>
       )}
