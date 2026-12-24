@@ -1,6 +1,6 @@
 import { focusManager, onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRouter, RouterProvider } from '@tanstack/react-router';
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { flushSync } from 'react-dom';
@@ -1612,6 +1612,20 @@ describe('Sent request disclosures across automatic Catalog revalidation (#272)'
     expect(detailsOf(approved)?.open).toBe(false);
     expect(detailsOf(closed)?.open).toBe(false);
     expect(blurred ? document.body : refreshButton).toHaveFocus();
+  });
+
+  it.each(['wheel', 'touchmove', 'PageUp', 'Home'] as const)('respects manual navigation during a held refresh (%s)', async gesture => {
+    const { query, approved, prior, closed } = await openHistory();
+    await refreshHistory(query, () => inbox([approved, prior, closed]), () => {
+      expect(document.body).toHaveFocus();
+      if (gesture === 'wheel') fireEvent.wheel(document.body, { deltaY: -200 });
+      else if (gesture === 'touchmove') fireEvent.touchMove(document.body);
+      else fireEvent.keyDown(document.body, { key: gesture });
+    });
+    await waitFor(() => expect(detailsOf(prior)?.open).toBe(true));
+    expect(detailsOf(approved)?.open).toBe(true);
+    expect(detailsOf(closed)?.open).toBe(false);
+    expect(document.body).toHaveFocus();
   });
 
   it('discards previous choices after a registration change', async () => {

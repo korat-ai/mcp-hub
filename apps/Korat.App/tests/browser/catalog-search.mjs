@@ -481,33 +481,134 @@ async function exerciseApprovedRequest(browser, locale, width) {
     const inboxPath = '/api/organization-sharing/service-requests';
     assert.ok(requests.includes(listingPath) && requests.includes(inboxPath));
 
-    if (!mobile) {
+    {
       assert.equal(await queue.locator('details[open]').count(), 2);
+      const summaryVisible = () => oldSummary.evaluate(el => {
+        const rect = el.getBoundingClientRect();
+        return document.activeElement === el && rect.top >= 0 && rect.bottom <= innerHeight
+          && el.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
+      });
+      assert.ok(await summaryVisible(), 'The selected denial is focused and visible before checking');
       const ready = queue.getByRole('button', { name: labels.refresh, exact: true })
         .and(queue.locator('[aria-disabled="false"]'));
-      await ready.waitFor();
-      // Hold all inbox reads until the former list has actually left the DOM.
-      // A synchronous fixture response can otherwise skip the checking render.
-      const original = responses[inboxPath];
-      let release;
-      responses[inboxPath] = new Promise(resolve => { release = resolve; });
-      try {
-        const reading = page.waitForRequest(request => request.url() === requestOrigin + inboxPath && request.method() === 'GET');
-        await page.evaluate(() => window.dispatchEvent(new Event('focus')));
-        await reading;
-        await queue.getByRole('status').waitFor();
-        assert.equal(await queue.locator('details').count(), 0, 'Requests are hidden while checking');
-      } finally {
-        responses[inboxPath] = original;
-        release(original);
+      const rendered = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      async function heldRefresh(whileChecking, visibilityChange = false, beforeInbox) {
+        await ready.waitFor();
+        // Hold all inbox reads until the former list has actually left the DOM.
+        // A synchronous fixture response can otherwise skip the checking render.
+        const original = responses[inboxPath];
+        let release;
+        responses[inboxPath] = new Promise(resolve => { release = resolve; });
+        try {
+          const reading = page.waitForRequest(request => request.url() === requestOrigin + inboxPath && request.method() === 'GET');
+          await page.evaluate(visibilityChange => {
+            if (visibilityChange) document.dispatchEvent(new Event('visibilitychange', { bubbles: true }));
+            const selected = document.activeElement;
+            window.dispatchEvent(new Event('focus'));
+            // Chrome also announces the same focused element on tab return.
+            if (selected?.tagName === 'SUMMARY') selected.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+          }, visibilityChange);
+          await beforeInbox?.();
+          await reading;
+          await queue.getByRole('status').waitFor();
+          assert.equal(await queue.locator('details').count(), 0, 'Requests are hidden while checking');
+          // Render the short checking layout before the inbox arrives. Chrome
+          // can clamp the previous scroll position because the rows no longer fit.
+          if (mobile) {
+            await rendered();
+            assert.equal(await queue.locator('details').count(), 0, 'Requests remain hidden during the delay');
+          }
+          await whileChecking?.();
+        } finally {
+          responses[inboxPath] = original;
+          release(original);
+        }
+        await ready.waitFor();
+        await oldSummary.waitFor();
+        await summary.waitFor();
+        await rendered();
+        assert.equal(await queue.locator('details[open]').count(), 2, 'Both choices remain open after revalidation');
       }
-      await ready.waitFor();
-      await oldSummary.waitFor();
-      await summary.waitFor();
-      assert.equal(await queue.locator('details[open]').count(), 2, 'Both choices remain open after revalidation');
+
+      await heldRefresh();
       assert.ok(await oldSummary.evaluate(el => document.activeElement === el), 'Focus stays on the exact denied summary');
       await checkRequestFacts(page, oldDetails, denial, locale, labels, 'Revalidated request');
       await checkRequestFacts(page, newDetails, replacement, locale, labels, 'Revalidated request');
+      assert.ok(await summaryVisible(), 'The exact denial remains focused and visible after checking');
+
+      if (mobile) {
+        // An automatic check can finish the inbox before the catalog. Hold its
+        // fresh response until both original choices are restored, then allow
+        // the listing to return and check the final viewport again.
+        const catalogPath = '/api/catalog';
+        const originalCatalog = responses[catalogPath];
+        let releaseCatalog;
+        responses[catalogPath] = new Promise(resolve => { releaseCatalog = resolve; });
+        try {
+          const catalogReading = page.waitForRequest(request => request.url() === requestOrigin + catalogPath
+            && request.method() === 'GET');
+          await Promise.all([heldRefresh(undefined, true), catalogReading]);
+        } finally {
+          responses[catalogPath] = originalCatalog;
+          releaseCatalog(originalCatalog);
+        }
+        await prior.getByText(labels.denied, { exact: true }).waitFor();
+        await next.getByText(labels.approved, { exact: true }).waitFor();
+        await ready.waitFor();
+        await rendered();
+        assert.equal(await queue.locator('details[open]').count(), 2, 'Both choices are open after the delayed catalog returns');
+        assert.ok(await summaryVisible(), 'The selected denial stays visible after the delayed catalog returns');
+
+        // Navigate the short checking page while the focused summary is absent.
+        await heldRefresh(async () => {
+          assert.ok(await page.evaluate(() => document.activeElement === document.body));
+          await page.keyboard.press('Home');
+          await page.waitForFunction(() => window.scrollY === 0);
+        });
+        assert.ok(await page.evaluate(() => document.activeElement === document.body && window.scrollY === 0),
+          'Home during checking keeps the reader at the top without stealing focus');
+
+        // A window-focus refresh may check the catalog before starting the
+        // inbox read. Navigate away while the selected approval still exists.
+        await activate(page, next.getByRole('button', { name: labels.view, exact: true }), true);
+        assert.ok(await summary.evaluate(el => {
+          const rect = el.getBoundingClientRect();
+          return document.activeElement === el && rect.top >= 0 && rect.bottom <= innerHeight;
+        }), 'The approved summary is selected before the catalog check');
+        const beforeEarlyCheck = requests.length;
+        let releaseEarlyCatalog;
+        responses[catalogPath] = new Promise(resolve => { releaseEarlyCatalog = resolve; });
+        try {
+          const catalogReading = page.waitForRequest(request => request.url() === requestOrigin + catalogPath
+            && request.method() === 'GET');
+          await heldRefresh(undefined, false, async () => {
+            await catalogReading;
+            await rendered();
+            assert.equal(await queue.locator('details[open]').count(), 2, 'Both choices remain available before the inbox read');
+            assert.ok(await summary.evaluate(el => {
+              const rect = el.getBoundingClientRect();
+              return document.activeElement === el && rect.top >= 0 && rect.bottom <= innerHeight;
+            }), 'The selected approval remains focused while the catalog response is held');
+            assert.ok(!requests.slice(beforeEarlyCheck).includes(inboxPath), 'The inbox read has not started');
+            await page.keyboard.press('Home');
+            await page.waitForFunction(() => window.scrollY === 0);
+            assert.ok(await summary.evaluate(el => document.activeElement === el), 'Home scrolls away before the approval is removed');
+            assert.ok(!requests.slice(beforeEarlyCheck).includes(inboxPath), 'Home is pressed before the inbox read');
+            responses[catalogPath] = originalCatalog;
+            releaseEarlyCatalog(originalCatalog);
+          });
+        } finally {
+          responses[catalogPath] = originalCatalog;
+          releaseEarlyCatalog(originalCatalog);
+        }
+        await prior.getByText(labels.denied, { exact: true }).waitFor();
+        await next.getByText(labels.approved, { exact: true }).waitFor();
+        await ready.waitFor();
+        await rendered();
+        assert.equal(await queue.locator('details[open]').count(), 2, 'Home before the inbox read preserves both disclosures');
+        assert.ok(await page.evaluate(() => document.activeElement === document.body && window.scrollY === 0),
+          'Home before the inbox read keeps the reader at the top without stealing focus');
+      }
     }
 
     // The app has since recorded a confirmation. Re-enter through the sent

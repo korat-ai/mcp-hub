@@ -35,6 +35,33 @@ function sentRowKey(row: ServiceRequestDto) {
   return JSON.stringify(facts, Object.keys(facts).sort());
 }
 
+type SummaryVisibility = 'hidden' | 'partial' | 'full';
+
+function summaryVisibility(summary: HTMLElement): SummaryVisibility {
+  const { top, bottom } = summary.getBoundingClientRect();
+  if (top >= 0 && bottom <= window.innerHeight) return 'full';
+  const center = (top + bottom) / 2;
+  return center >= 0 && center <= window.innerHeight ? 'partial' : 'hidden';
+}
+
+function observeNavigation(moved: (event: Event) => void) {
+  const navigated = (event: KeyboardEvent) => {
+    if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) moved(event);
+  };
+  document.addEventListener('keydown', navigated);
+  document.addEventListener('focusin', moved);
+  document.addEventListener('pointerdown', moved);
+  document.addEventListener('touchmove', moved, { passive: true });
+  document.addEventListener('wheel', moved, { passive: true });
+  return () => {
+    document.removeEventListener('keydown', navigated);
+    document.removeEventListener('focusin', moved);
+    document.removeEventListener('pointerdown', moved);
+    document.removeEventListener('touchmove', moved);
+    document.removeEventListener('wheel', moved);
+  };
+}
+
 // The list is removed while checking. Capture native disclosure state before
 // removal, even if the browser has not delivered its asynchronous toggle yet.
 function useRequestDisclosures(rows: readonly ServiceRequestDto[], direction: ServiceRequestDirection,
@@ -44,20 +71,58 @@ function useRequestDisclosures(rows: readonly ServiceRequestDto[], direction: Se
   const sentKeys = useMemo(() => direction === 'sent'
     ? new Map(rows.map(row => [row.id, sentRowKey(row)])) : undefined, [direction, rows]);
   const disclosures = useRef(new Map<string, HTMLDetailsElement>());
-  const saved = useRef<{ choices: Map<string, boolean>; focused?: string; checking: boolean } | null>(null);
+  const saved = useRef<{ choices: Map<string, boolean>; focused?: string; visibility: SummaryVisibility; checking: boolean } | null>(null);
+  const anchor = useRef<{ summary: HTMLElement; visibility: SummaryVisibility } | null>(null);
   const listRef = useCallback((list: HTMLUListElement | null) => {
     if (!list || !preserve || !sentKeys) return;
     const elements = disclosures.current;
+    // The catalog can shrink in an earlier commit than the inbox. Capture
+    // the visible selection before a window-focus/visibility refresh starts.
+    let dismissed: HTMLElement | undefined;
+    const observe = (event: Event) => {
+      if (event.type === 'focus' && event.target !== window) return;
+      if (event.type === 'visibilitychange' && document.hidden) return;
+      const summary = document.activeElement;
+      dismissed = undefined;
+      anchor.current = summary instanceof HTMLElement && summary.tagName === 'SUMMARY' && list.contains(summary)
+        ? { summary, visibility: summaryVisibility(summary) } : null;
+    };
+    window.addEventListener('focus', observe, true);
+    document.addEventListener('visibilitychange', observe, true);
+    // The reader can navigate while only the catalog is loading. Home or a
+    // swipe can leave the old summary focused until the inbox disappears.
+    const stopNavigation = observeNavigation(event => {
+      // A tab return can refocus the same summary. An explicit choice of
+      // another summary also supersedes any earlier navigation away.
+      if (event.type === 'focusin' || event.type === 'pointerdown') {
+        const selected = event.target instanceof Element && event.target.closest('summary');
+        if (selected instanceof HTMLElement && list.contains(selected)) {
+          dismissed = undefined;
+          if (anchor.current?.summary !== selected) anchor.current = null;
+          return;
+        }
+      }
+      if (anchor.current) dismissed = anchor.current.summary;
+      anchor.current = null;
+    });
     return () => {
+      stopNavigation();
+      window.removeEventListener('focus', observe, true);
+      document.removeEventListener('visibilitychange', observe, true);
       const choices = new Map<string, boolean>();
       let focused: string | undefined;
+      let visibility: SummaryVisibility = 'hidden';
       for (const row of rows) {
         const element = elements.get(row.id);
         if (!element || withdrawalReceiptFor(receipts, row)) continue;
-        if (element.querySelector('summary') === document.activeElement) focused = row.id;
+        const summary = element.querySelector('summary');
+        if (summary && summary !== dismissed && summary === document.activeElement) {
+          focused = row.id;
+          visibility = anchor.current?.summary === summary ? anchor.current.visibility : summaryVisibility(summary);
+        }
         if (element.open || focused === row.id) choices.set(sentKeys.get(row.id)!, element.open);
       }
-      saved.current = { choices, focused, checking: false };
+      saved.current = { choices, focused, visibility, checking: false };
     };
   }, [preserve, rows, receipts, sentKeys]);
 
@@ -66,26 +131,48 @@ function useRequestDisclosures(rows: readonly ServiceRequestDto[], direction: Se
     if (!previous) return;
     if (preserve && checking) {
       previous.checking = true;
-      const moved = () => { previous.focused = undefined; };
-      document.addEventListener('focusin', moved);
-      document.addEventListener('pointerdown', moved);
-      return () => {
-        document.removeEventListener('focusin', moved);
-        document.removeEventListener('pointerdown', moved);
-      };
+      return observeNavigation(() => {
+        previous.focused = undefined;
+        anchor.current = null;
+      });
     }
     saved.current = null;
+    if (!preserve || !sentKeys) {
+      anchor.current = null;
+      return;
+    }
     // Ignore ref changes that did not span a check, including ordinary rerenders.
-    if (!preserve || !previous.checking || !sentKeys) return;
-    for (const row of rows) {
-      const open = previous.choices.get(sentKeys.get(row.id)!);
-      if (open === undefined) continue;
-      const element = disclosures.current.get(row.id);
-      if (!element || requestStatus(row, Date.now()) === 'expired' || withdrawalReceiptFor(receipts, row)) continue;
-      element.open = open;
-      if (previous.focused === row.id && document.activeElement === document.body) {
-        element.querySelector('summary')?.focus({ preventScroll: true });
+    if (previous.checking) {
+      let summaryToRestore: HTMLElement | null = null;
+      for (const row of rows) {
+        const open = previous.choices.get(sentKeys.get(row.id)!);
+        if (open === undefined) continue;
+        const element = disclosures.current.get(row.id);
+        if (!element || requestStatus(row, Date.now()) === 'expired' || withdrawalReceiptFor(receipts, row)) continue;
+        element.open = open;
+        if (previous.focused === row.id && document.activeElement === document.body) {
+          summaryToRestore = element.querySelector('summary');
+        }
       }
+      anchor.current = null;
+      if (summaryToRestore) {
+        summaryToRestore.focus({ preventScroll: true });
+        if (previous.visibility !== 'hidden') {
+          anchor.current = { summary: summaryToRestore, visibility: previous.visibility };
+        }
+      }
+    }
+    // The catalog/listing can start another inbox read after their own response.
+    // Preserve the selected summary's visibility goal between those checks,
+    // while focus and manual navigation still belong to the same selection.
+    const selected = anchor.current;
+    if (!selected || document.activeElement !== selected.summary) {
+      anchor.current = null;
+      return;
+    }
+    const current = summaryVisibility(selected.summary);
+    if (current === 'hidden' || (selected.visibility === 'full' && current !== 'full')) {
+      selected.summary.scrollIntoView?.({ block: 'center' });
     }
   }, [checking, preserve, rows, receipts, sentKeys]);
   return { disclosures, listRef, sentKeys };
