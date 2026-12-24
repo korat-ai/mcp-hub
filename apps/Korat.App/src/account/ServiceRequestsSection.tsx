@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { ReactNode } from 'react';
 import { onlineManager, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
@@ -27,6 +27,62 @@ const titles = { approve: 'approveTitle', deny: 'denyTitle', withdraw: 'withdraw
 const hints = { approve: 'approveHint', deny: 'denyHint', withdraw: 'withdrawHint' } as const;
 const done = { approve: 'requestApproved', deny: 'requestDenied', withdraw: 'requestWithdrawn' } as const;
 type Feedback = { kind: 'notice' | 'blocked' | 'success'; message: keyof typeof serviceRequestMessages.en };
+
+type DisclosureChoice = { request: ServiceRequestDto; open: boolean };
+// The list is removed while checking. Capture native disclosure state before
+// removal, even if the browser has not delivered its asynchronous toggle yet.
+function useRequestDisclosures(rows: readonly ServiceRequestDto[], preserve: boolean, checking: boolean,
+  receipts: readonly ServiceRequestDto[]) {
+  const disclosures = useRef(new Map<string, HTMLDetailsElement>());
+  const saved = useRef<{ choices: Map<string, DisclosureChoice>; focused?: string; checking: boolean } | null>(null);
+  const listRef = useCallback((list: HTMLUListElement | null) => {
+    if (!list || !preserve) return;
+    const elements = disclosures.current;
+    return () => {
+      const choices = new Map<string, DisclosureChoice>();
+      let focused: string | undefined;
+      for (const row of rows) {
+        const element = elements.get(row.id);
+        if (!element || withdrawalReceiptFor(receipts, row)) continue;
+        if (element.querySelector('summary') === document.activeElement) focused = row.id;
+        if (element.open || focused === row.id) choices.set(row.id, { request: row, open: element.open });
+      }
+      saved.current = { choices, focused, checking: false };
+    };
+  }, [preserve, rows, receipts]);
+
+  useLayoutEffect(() => {
+    const previous = saved.current;
+    if (!previous) return;
+    if (preserve && checking) {
+      previous.checking = true;
+      const moved = () => { previous.focused = undefined; };
+      document.addEventListener('focusin', moved);
+      document.addEventListener('pointerdown', moved);
+      return () => {
+        document.removeEventListener('focusin', moved);
+        document.removeEventListener('pointerdown', moved);
+      };
+    }
+    saved.current = null;
+    // Ignore ref changes that did not span a check, including ordinary rerenders.
+    if (!preserve || !previous.checking) return;
+    for (const row of rows) {
+      const choice = previous.choices.get(row.id);
+      if (!choice) continue;
+      const old = choice.request;
+      const element = disclosures.current.get(row.id);
+      if (!element || row.version !== old.version || row.status !== old.status
+        || row.confirmation !== old.confirmation || !sameRequestDetails(row, old)
+        || requestStatus(row, Date.now()) === 'expired' || withdrawalReceiptFor(receipts, row)) continue;
+      element.open = choice.open;
+      if (previous.focused === row.id && document.activeElement === document.body) {
+        element.querySelector('summary')?.focus({ preventScroll: true });
+      }
+    }
+  }, [checking, preserve, rows, receipts]);
+  return { disclosures, listRef };
+}
 
 const noRequests: readonly ServiceRequestDto[] = [];
 const isOnline = () => onlineManager.isOnline();
@@ -104,7 +160,6 @@ function RequestsForAccount({
   // A request may already have expired between the previous tick and receipt.
   const now = Math.max(useNow(1_000), query.dataUpdatedAt);
   const heading = useRef<HTMLHeadingElement>(null);
-  const disclosures = useRef(new Map<string, HTMLDetailsElement>());
   const trigger = useRef<HTMLButtonElement>(null);
   const epoch = useRef(0);
   const running = useRef(false);
@@ -135,8 +190,9 @@ function RequestsForAccount({
   const offline = !online || query.isPaused || me.isPaused;
   const refreshing = me.isFetching || query.isFetching || Boolean(pendingOwnerRefresh && me.isSuccess && online);
   const authRequired = isAuthError(me.error) || isAuthError(query.error) || feedback?.message === 'authRequired';
-  const ready = !offline && !refreshing && !busy && !authRequired && feedback?.kind !== 'blocked'
+  const available = !offline && !busy && !authRequired && feedback?.kind !== 'blocked'
     && me.isSuccess && query.isSuccess && query.isFetchedAfterMount;
+  const ready = available && !refreshing;
   const employeeReviewEnabled = direction === 'received' && reviewPermissions
     && me.data?.employeeGrantReviewEnabled === true;
   if (grantTarget && !employeeReviewEnabled) setGrantTarget(undefined);
@@ -145,6 +201,9 @@ function RequestsForAccount({
   // Preserve the generic outcome and its manual retry without showing rows.
   const visible = decision.phase !== 'idle' || query.isFetchedAfterMount && (query.isSuccess || query.isError && availabilityStatus !== 404);
   const rows = ready ? query.data[direction] : noRequests;
+  const preserveSent = available && direction === 'sent' && !continuing && !confirmation
+    && decision.phase === 'idle' && !query.data.registrationChanged;
+  const { disclosures, listRef } = useRequestDisclosures(rows, preserveSent, refreshing, withdrawalReceipts);
   const summaryKey = (row: ServiceRequestDto) =>
     JSON.stringify([row.name, row.organizationName, row.spaceName, row.clientName]);
   const nameCounts = new Map<string, number>();
@@ -389,7 +448,7 @@ function RequestsForAccount({
         </Button>
       )}
       {rows.length > 0 && (
-        <ul className="space-y-2">
+        <ul ref={listRef} className="space-y-2">
           {rows.map(row => {
             const status = requestStatus(row, now);
             const receipt = direction === 'sent' ? withdrawalReceiptFor(withdrawalReceipts, row) : undefined;
