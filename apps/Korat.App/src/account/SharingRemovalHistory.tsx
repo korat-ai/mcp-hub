@@ -6,11 +6,14 @@ import { Button } from '@/components/ui/button';
 import { formatMessage, useLocale, useMessages } from '@/i18n';
 import { removalHistoryMessages } from '@/i18n/removalHistory';
 import { api, ApiError } from '@/lib/api';
+import { utcTimestamp } from '@/lib/time';
 import type { SharingRemovalEntry, SharingRemovalScope, SharingRemovalSummary } from '@/types/api';
 import { removalScopeKey } from './organizationSharing';
 import { SharingSignIn } from './SharingSignIn';
 
 type Messages = typeof removalHistoryMessages.en;
+type DetailPosition = { cursor: string | null; preceding: number };
+const firstPage: DetailPosition = { cursor: null, preceding: 0 };
 
 function nextCursor(
   page: { next?: string | null },
@@ -31,12 +34,45 @@ const readOptions = {
 };
 
 function statusMessage(t: Messages, status: SharingRemovalSummary['status'], completedAt?: string | null) {
-  if (status === 'completed' && !validTime(completedAt)) return t.unknownStatus;
-  return Object.hasOwn(t, status) ? t[status] : t.unknownStatus;
+  if (status === 'completed' && !utcTimestamp(completedAt)) return t.unknownStatus;
+  return ['pending', 'incomplete', 'completed', 'no_grants', 'cancelled'].includes(status) ? t[status] : t.unknownStatus;
 }
 
 function validTime(value: string | null | undefined): value is string {
   return typeof value === 'string' && Number.isFinite(Date.parse(value));
+}
+
+function hasCompletion(summary: SharingRemovalSummary) {
+  return Number.isSafeInteger(summary.issuanceCount) && Number.isSafeInteger(summary.serviceCount)
+    && summary.serviceCount > 0 && summary.serviceCount <= summary.issuanceCount && !!utcTimestamp(summary.completedAt);
+}
+
+function permissionCompletion(entry: SharingRemovalEntry) {
+  return entry.status === 'completed' && entry.reason == null ? utcTimestamp(entry.completedAt) : null;
+}
+
+function canAdvance(next: unknown, positions: DetailPosition[]): next is string {
+  return typeof next === 'string' && next.trim().length > 0 && !positions.some(p => p.cursor === next);
+}
+
+function consistentCompletion(
+  summary: SharingRemovalSummary, entries: SharingRemovalEntry[], positions: DetailPosition[], next?: string | null,
+) {
+  const aggregate = utcTimestamp(summary.completedAt);
+  if (!aggregate || !hasCompletion(summary) || entries.length === 0) return false;
+  // Only carry forward counts. An earlier page can still be pending when a fresh read is complete.
+  const preceding = positions.at(-1)?.preceding ?? 0;
+  const seen = preceding + entries.length;
+  if (next == null ? seen !== summary.issuanceCount : !canAdvance(next, positions) || seen >= summary.issuanceCount) {
+    return false;
+  }
+  let latest = '';
+  for (const entry of entries) {
+    const completion = permissionCompletion(entry);
+    if (!completion || completion > aggregate) return false;
+    if (completion > latest) latest = completion;
+  }
+  return preceding > 0 || next != null || latest === aggregate;
 }
 
 function HistoryTime({ value, label, fallback, date }: {
@@ -100,13 +136,13 @@ function HistoryContents({ scope, revision, confirmedAssignmentId, resultRequest
     listRevision: 0,
     resultRequest,
     selection: (resultRequest ? confirmedAssignmentId ?? null : null) as string | null,
-    cursors: [null] as Array<string | null>,
+    positions: [firstPage],
     paging: false,
-    summaries: new Map<string, { summary?: SharingRemovalSummary; failed: boolean }>(),
+    summaries: new Map<string, { summary?: SharingRemovalSummary; failed: boolean; withheld: boolean }>(),
   });
-  const { selection, cursors } = detailRead;
+  const { selection, positions } = detailRead;
   const selectedResult = selection !== null && selection === confirmedAssignmentId;
-  const cursor = cursors.at(-1) ?? null;
+  const { cursor, preceding } = positions.at(-1) ?? firstPage;
   const scopeKey = ['sharing-removals', ...removalScopeKey(scope), revision, detailRead.listRevision];
   const list = useInfiniteQuery({
     ...readOptions,
@@ -153,6 +189,7 @@ function HistoryContents({ scope, revision, confirmedAssignmentId, resultRequest
     queryFn: async ({ signal }) => {
       if (selection === null) throw new Error('Missing removal selection');
       const assignmentId = selection;
+      let withheld = false;
       function recordSummary(summary: SharingRemovalSummary | null) {
         if (signal.aborted) return;
         // Keep the latest detail aggregate without changing the outcome of the scoped list read.
@@ -163,15 +200,18 @@ function HistoryContents({ scope, revision, confirmedAssignmentId, resultRequest
           summaries: new Map(current.summaries).set(assignmentId, {
             summary: summary ?? current.summaries.get(assignmentId)?.summary,
             failed: summary === null,
+            withheld: withheld || (!summary && !!current.summaries.get(assignmentId)?.withheld),
           }),
         } : current);
       }
       try {
         const page = await api.organizationSharing.removals.details(scope, assignmentId, cursor, signal);
+        // A failed status check must not bring back a name withheld for this assignment.
+        withheld = page?.summary?.assignmentId === assignmentId && !page.summary.recipientName;
         if (page?.summary?.assignmentId !== assignmentId || !Array.isArray(page.items) || page.items.some((item) => !item)) {
           throw new Error('Mismatched removal details');
         }
-        if (page.summary.status === 'completed' && page.items.some((item) => item.status !== 'completed')) {
+        if (page.summary.status === 'completed' && !consistentCompletion(page.summary, page.items, positions, page.next)) {
           throw new Error('Conflicting removal status');
         }
         recordSummary(page.summary);
@@ -198,23 +238,23 @@ function HistoryContents({ scope, revision, confirmedAssignmentId, resultRequest
       listRevision: detailRead.listRevision + (reread ? 1 : 0),
       summaries: reread ? new Map() : detailRead.summaries,
       selection: confirmedAssignmentId ?? null,
-      cursors: [null],
+      positions: [firstPage],
       paging: false,
     });
   }
   const detailPage = details.isFetchedAfterMount && details.isSuccess && details.fetchStatus === 'idle'
     ? details.data : undefined;
-  function visibleDetails(summary?: SharingRemovalSummary) {
-    if (!summary) return;
+  function visibleDetails(summary: SharingRemovalSummary) {
     // A later list page can catch up to an earlier exact lookup. Respect a
     // withheld name in either response, including in the live announcement.
     const listed = summaries.get(summary.assignmentId);
-    return listed && !listed.recipientName ? { ...summary, recipientName: null } : summary;
+    const withheld = detailRead.summaries.get(summary.assignmentId)?.withheld;
+    return withheld || (listed && !listed.recipientName) ? { ...summary, recipientName: null } : summary;
   }
-  const freshSummary = visibleDetails(detailPage?.summary);
+  const freshSummary = detailPage ? visibleDetails(detailPage.summary) : undefined;
   const next = detailPage?.next;
-  const canGoNext = typeof next === 'string' && next.length > 0 && !cursors.includes(next);
-  const canGoPrevious = !details.isFetching && cursors.length > 1;
+  const canGoNext = canAdvance(next, positions);
+  const canGoPrevious = !details.isFetching && positions.length > 1;
   const loading = !listFailed && (!listReady || list.isFetchingNextPage);
   const awaitingExactRow = selectedResult && !rows.some((row) => row.assignmentId === selection);
 
@@ -243,7 +283,7 @@ function HistoryContents({ scope, revision, confirmedAssignmentId, resultRequest
       ...current,
       revision: current.revision + 1,
       selection: historyUnavailable && !selectedResult ? null : current.selection,
-      cursors: [null],
+      positions: [firstPage],
       paging: false,
       summaries: new Map(),
     }));
@@ -255,16 +295,16 @@ function HistoryContents({ scope, revision, confirmedAssignmentId, resultRequest
       ...current,
       revision: current.revision + 1,
       selection: current.selection === assignmentId ? null : assignmentId,
-      cursors: [null],
+      positions: [firstPage],
       paging: false,
     }));
   }
 
-  function goToPage(nextCursors: Array<string | null>) {
+  function goToPage(nextPositions: DetailPosition[]) {
     setDetailRead((current) => ({
       ...current,
       revision: current.revision + 1,
-      cursors: nextCursors,
+      positions: nextPositions,
       paging: true,
     }));
   }
@@ -316,7 +356,7 @@ function HistoryContents({ scope, revision, confirmedAssignmentId, resultRequest
                   return (
                     <RemovalRow key={summary.assignmentId}
                       position={(stamps.get(closedStamp(summary)) ?? 0) > 1 ? index + 1 : null}
-                      summary={visibleSummary ?? visibleDetails(detailSummary?.summary) ?? summary}
+                      summary={visibleSummary ?? visibleDetails(detailSummary?.summary ?? summary)}
                       statusUnavailable={!visibleSummary && (detailSummary?.failed || (selected && detailsFailed))}
                       confirmed={confirmed} buttonRef={confirmed ? resultRow : undefined}
                       expanded={selected} onToggle={() => select(summary.assignmentId)}
@@ -324,17 +364,24 @@ function HistoryContents({ scope, revision, confirmedAssignmentId, resultRequest
                       {selected && (
                         <>
                           {detailsFailed ? detailError : detailPage ? (
-                            <RemovalEntries t={t} date={date} entries={detailPage.items} summary={detailPage.summary} />
+                            <>
+                              {detailPage.summary.status === 'completed' && (
+                                <p className="text-sm text-muted-foreground">{t.completedNotice}</p>
+                              )}
+                              <RemovalEntries t={t} date={date} entries={detailPage.items} summary={detailPage.summary} />
+                            </>
                           ) : <p role="status" className="text-muted-foreground">{t.detailsLoading}</p>}
                           {(detailRead.paging || canGoNext) && (
                             <div className="flex flex-wrap gap-2">
                               <Button type="button" size="sm" variant="outline" className="h-auto min-h-9 whitespace-normal aria-disabled:opacity-50"
                                 aria-disabled={!canGoPrevious} onClick={() => {
-                                  if (canGoPrevious) goToPage(cursors.slice(0, -1));
+                                  if (canGoPrevious) goToPage(positions.slice(0, -1));
                                 }}>{t.previousPage}</Button>
                               <Button type="button" size="sm" variant="outline" className="h-auto min-h-9 whitespace-normal aria-disabled:opacity-50"
                                 aria-disabled={!canGoNext} onClick={() => {
-                                  if (canGoNext) goToPage([...cursors, next]);
+                                  if (canGoNext && detailPage) {
+                                    goToPage([...positions, { cursor: next, preceding: preceding + detailPage.items.length }]);
+                                  }
                                 }}>{t.nextPage}</Button>
                             </div>
                           )}
@@ -370,6 +417,8 @@ function RemovalRow({ summary, position, statusUnavailable, confirmed, buttonRef
   children: React.ReactNode;
 }) {
   const id = useId();
+  const unavailable = statusUnavailable || (summary.status === 'completed' && !hasCompletion(summary));
+  const count = (n: number) => Number.isSafeInteger(n) && n >= 0 ? number.format(n) : '—';
   return (
     <li className="min-w-0 rounded-md border border-border bg-card">
       <button ref={buttonRef} type="button" className="w-full rounded-md px-3 py-2.5 text-left hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:outline-none"
@@ -381,20 +430,20 @@ function RemovalRow({ summary, position, statusUnavailable, confirmed, buttonRef
               {position !== null && <span>{formatMessage(t.entryPosition, { position: number.format(position) })}</span>}
               <HistoryTime value={summary.closedAt} date={date} fallback={t.unknownTime}
                 label={summary.status === 'cancelled' ? t.invitationCancelledOn : t.accessClosedOn} />
-              {!statusUnavailable && summary.status === 'completed' && (
+              {!unavailable && summary.status === 'completed' && (
                 <HistoryTime value={summary.completedAt} label={t.checksCompletedOn} date={date} />
               )}
             </span>
             <span className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
-              <span>{t.services} <span className="font-medium text-foreground">{number.format(summary.serviceCount)}</span></span>
-              <span>{t.issuances} <span className="font-medium text-foreground">{number.format(summary.issuanceCount)}</span></span>
+              <span>{t.services} <span className="font-medium text-foreground">{count(summary.serviceCount)}</span></span>
+              <span>{t.issuances} <span className="font-medium text-foreground">{count(summary.issuanceCount)}</span></span>
             </span>
           </span>
           <ChevronDown aria-hidden="true" className={`mt-0.5 size-4 shrink-0 text-muted-foreground ${expanded ? 'rotate-180' : ''}`} />
         </span>
         <span className="mt-2 flex flex-wrap gap-1">
           <Badge variant="secondary" className="h-auto max-w-full text-left whitespace-normal">
-            {statusUnavailable ? t.unknownStatus : statusMessage(t, summary.status, summary.completedAt)}
+            {unavailable ? t.unknownStatus : statusMessage(t, summary.status, summary.completedAt)}
           </Badge>
           {confirmed && (
             <Badge variant="outline" className="h-auto max-w-full text-left whitespace-normal">{t.yourSelection}</Badge>
@@ -421,10 +470,10 @@ function RemovalEntries({ entries, summary, t, date }: {
   return (
     <ul className="divide-y divide-border">
       {entries.map((entry, index) => {
-        const completion = entry.status === 'completed' && validTime(entry.completedAt) ? entry.completedAt : null;
+        const completion = permissionCompletion(entry) ? entry.completedAt : null;
         const distinctCheck = !completion || Date.parse(entry.checkedAt ?? '') !== Date.parse(completion);
         const pendingStatus = validTime(entry.checkedAt) || entry.reason ? t.pendingAfterCheck : t.noCheckResult;
-        const status = entry.status === 'pending' ? pendingStatus : statusMessage(t, entry.status, entry.completedAt);
+        const status = entry.status === 'pending' ? pendingStatus : statusMessage(t, entry.status, completion);
         return (
           <li key={index} className="min-w-0 space-y-1 py-2 first:pt-0 last:pb-0 [overflow-wrap:anywhere]">
             <div className="flex flex-wrap items-start justify-between gap-1 sm:gap-2">
@@ -437,7 +486,9 @@ function RemovalEntries({ entries, summary, t, date }: {
                 {completion && <time dateTime={completion}>{date.format(new Date(completion))}</time>}
               </Badge>
             </div>
-            {entry.reason && Object.hasOwn(t, entry.reason) && <p className="text-sm">{t[entry.reason]}</p>}
+            {entry.reason && ['history', 'confirmation', 'timeout', 'checking'].includes(entry.reason) && (
+              <p className="text-sm">{t[entry.reason]}</p>
+            )}
             <p className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
               <HistoryTime value={entry.issuedAt} label={t.issuedOn} fallback={t.unknownTime} date={date} />
               {distinctCheck && <HistoryTime value={entry.checkedAt} label={t.checkedOn} date={date} />}
