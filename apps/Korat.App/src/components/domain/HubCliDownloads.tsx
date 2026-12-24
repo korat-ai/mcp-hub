@@ -1,11 +1,14 @@
-import { useEffect, useId, useState } from 'react';
+import { useId, useLayoutEffect, useState } from 'react';
 import { useMessages } from '@/i18n';
 import { onboardingMessages } from '@/i18n/onboarding';
 import { Download } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { CommandLine } from '@/components/domain/CommandLine';
 import {
   fetchCliArchive,
+  fetchCliBundle,
   fetchCliCatalog,
+  getCliBundleName,
   getArtifactLabel,
   getArtifactName,
   saveDownload,
@@ -14,30 +17,34 @@ import {
 
 type DownloadState =
   | { status: 'loading' | 'unavailable' }
-  | { status: 'available'; catalog: CliCatalog; signal: AbortSignal };
+  | { status: 'available'; catalog: CliCatalog; signal: AbortSignal; catalogIsFresh: () => boolean };
 
 export function HubCliDownloads({ hosted }: { hosted: boolean }) {
   const t = useMessages(onboardingMessages);
   const id = useId();
   const [state, setState] = useState<DownloadState>({ status: 'loading' });
   const [selection, setSelection] = useState('');
-  const [download, setDownload] = useState<'idle' | 'pending' | 'error'>('idle');
+  const [download, setDownload] = useState<'idle' | 'archive' | 'bundle' | 'error'>('idle');
 
-  useEffect(() => {
+  // Removal must abort verification and download before a pending operation can save its result.
+  useLayoutEffect(() => {
     const controller = new AbortController();
     let expiryTimer: number | undefined;
     void fetchCliCatalog(controller.signal).then((catalog) => {
       if (controller.signal.aborted) return;
-      setState({ status: 'available', catalog, signal: controller.signal });
-      function expire() {
-        const remaining = catalog.expiresAt - Date.now();
-        if (remaining <= 0) {
-          controller.abort();
-          setState({ status: 'unavailable' });
-        } else {
-          expiryTimer = window.setTimeout(expire, Math.min(remaining, 2_147_483_647));
-        }
+      function catalogIsFresh() {
+        if (controller.signal.aborted) return false;
+        if (catalog.expiresAt > Date.now()) return true;
+        controller.abort();
+        setState({ status: 'unavailable' });
+        return false;
       }
+      function expire() {
+        if (!catalogIsFresh()) return;
+        const remaining = catalog.expiresAt - Date.now();
+        expiryTimer = window.setTimeout(expire, Math.min(remaining, 2_147_483_647));
+      }
+      setState({ status: 'available', catalog, signal: controller.signal, catalogIsFresh });
       expire();
     }).catch(() => {
       if (!controller.signal.aborted) setState({ status: 'unavailable' });
@@ -59,27 +66,23 @@ export function HubCliDownloads({ hosted }: { hosted: boolean }) {
     );
   }
 
-  const { catalog, signal } = state;
+  const { catalog, signal, catalogIsFresh } = state;
   const selectedName = catalog.artifacts.length === 1 ? getArtifactName(catalog.artifacts[0]) : selection;
   const artifact = catalog.artifacts.find((entry) => getArtifactName(entry) === selectedName);
   const windows = artifact?.platform === 'win-x64';
   const canVerify = Boolean(globalThis.crypto?.subtle);
-  const pending = download === 'pending';
+  const hasBundle = catalog.signatureSha256 !== null;
+  const pending = download === 'archive' || download === 'bundle';
 
-  function catalogIsFresh() {
-    if (signal.aborted) return false;
-    if (catalog.expiresAt > Date.now()) return true;
-    setState({ status: 'unavailable' });
-    return false;
-  }
-
-  async function downloadArchive() {
-    if (!artifact || !canVerify || pending || !catalogIsFresh()) return;
-    setDownload('pending');
+  async function downloadArtifact(kind: 'archive' | 'bundle') {
+    if (!artifact || !canVerify || pending || (kind === 'bundle' && !hasBundle) || !catalogIsFresh()) return;
+    setDownload(kind);
     try {
-      const bytes = await fetchCliArchive(artifact, signal);
+      const bytes = kind === 'bundle'
+        ? await fetchCliBundle(catalog, artifact, signal)
+        : await fetchCliArchive(artifact, signal);
       if (!catalogIsFresh()) return;
-      saveDownload(bytes, getArtifactName(artifact));
+      saveDownload(bytes, kind === 'bundle' ? getCliBundleName(artifact) : getArtifactName(artifact));
       setDownload('idle');
     } catch {
       if (catalogIsFresh()) setDownload('error');
@@ -107,11 +110,26 @@ export function HubCliDownloads({ hosted }: { hosted: boolean }) {
             ))}
           </select>
         </div>
-        <Button type="button" size="sm" disabled={!artifact || pending || !canVerify} onClick={downloadArchive}>
+        <Button type="button" size="sm" disabled={!artifact || pending || !canVerify} onClick={() => void downloadArtifact('archive')}>
           <Download aria-hidden />
-          {pending ? t.checkingArchive : t.downloadArchive}
+          {download === 'archive' ? t.checkingArchive : t.downloadArchive}
         </Button>
       </div>
+      {hasBundle && (
+        <div className="min-w-0 space-y-2">
+          <Button type="button" size="sm" variant="outline" className="h-auto min-h-9 max-w-full whitespace-normal" aria-describedby={`${id}-bundle`} disabled={!artifact || pending || !canVerify} onClick={() => void downloadArtifact('bundle')}>
+            <Download aria-hidden />
+            {download === 'bundle' ? t.preparingCliBundle : t.downloadCliBundle}
+          </Button>
+          <details className="min-w-0 space-y-2">
+            <summary className="cursor-pointer py-1 text-xs font-medium text-foreground">{t.cliBundleSteps}</summary>
+            <p id={`${id}-bundle`} className="text-xs text-muted-foreground">{t.cliBundleDescription}</p>
+            {artifact && (
+              <CommandLine command={`python3 -IB install_cli.py --bundle ${getCliBundleName(artifact)} --public-key release-public-key.pem --version ${artifact.version} --platform ${artifact.platform} --output ./korat-cli-${artifact.version}-${artifact.platform}`} />
+            )}
+          </details>
+        </div>
+      )}
       {artifact && (
         <dl className="space-y-1 text-xs text-muted-foreground">
           <dt>SHA-256</dt>

@@ -1,4 +1,4 @@
-import { fetchDownload, fetchDownloadBytes } from './verifiedDownloads';
+import { createTransferZip, fetchDownload, fetchDownloadBytes, sha256 } from './verifiedDownloads';
 
 const DOWNLOADS_PATH = '/downloads/sdk/v1';
 const MAX_PACKAGE_BYTES = 64 * 1024 * 1024;
@@ -90,12 +90,6 @@ export function getSdkArtifactName(artifact: SdkArtifact) {
   return SDK_NAMES[artifact.sdk].fileName(artifact.version);
 }
 
-async function sha256(bytes: Uint8Array<ArrayBuffer>, signal: AbortSignal) {
-  const digest = await crypto.subtle.digest('SHA-256', bytes);
-  signal.throwIfAborted();
-  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
-}
-
 export async function fetchSdkPackage(artifact: SdkArtifact, signal: AbortSignal) {
   const path = `${DOWNLOADS_PATH}/artifacts/${artifact.sdk}/${artifact.version}`;
   const bytes = await fetchDownloadBytes(path, artifact.size, signal);
@@ -122,34 +116,5 @@ export async function fetchSdkBundle(catalog: SdkCatalog, artifact: SdkArtifact,
   checkActive();
   const bytes = await fetchSdkPackage(artifact, signal);
   checkActive();
-  const { Zip, ZipPassThrough } = await import('fflate');
-  checkActive();
-
-  // Store the already packed SDK in chunks. Avoid a second contiguous copy of a 64 MiB package.
-  const parts: BlobPart[] = [];
-  const zip = new Zip((error, chunk) => {
-    if (error) throw error;
-    parts.push(chunk);
-  });
-  const chunkSize = 4 * 1024 * 1024;
-  for (const [name, content] of [
-    ['manifest.json', catalog.manifest],
-    ['manifest.sig', catalog.signature],
-    [getSdkArtifactName(artifact), bytes],
-  ] as const) {
-    const file = new ZipPassThrough(name);
-    // ZIP stores local time. A fixed value keeps repeat transfers byte-for-byte identical.
-    file.mtime = new Date(2000, 0, 1);
-    zip.add(file);
-    for (let i = 0; i < content.length; i += chunkSize) {
-      if (i > 0) {
-        await new Promise<void>((resolve) => setTimeout(resolve, 0));
-        checkActive();
-      }
-      file.push(content.subarray(i, i + chunkSize), i + chunkSize >= content.length);
-    }
-  }
-  zip.end();
-  checkActive();
-  return new Blob(parts, { type: 'application/zip' });
+  return createTransferZip(catalog.manifest, catalog.signature, getSdkArtifactName(artifact), bytes, checkActive);
 }

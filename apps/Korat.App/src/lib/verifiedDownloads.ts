@@ -22,6 +22,7 @@ export type CliCatalog = {
   artifacts: CliArtifact[];
   manifest: Uint8Array<ArrayBuffer>;
   signature: Uint8Array<ArrayBuffer>;
+  signatureSha256: string | null;
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -114,11 +115,13 @@ export async function fetchDownloadBytes(path: string, limit: number, signal: Ab
 }
 
 export async function fetchCliCatalog(signal: AbortSignal): Promise<CliCatalog> {
-  const manifest = await fetchDownloadBytes(`${DOWNLOADS_PATH}/manifest.json`, 64 * 1024, signal);
+  const { bytes: manifest, headers } = await fetchDownload(`${DOWNLOADS_PATH}/manifest.json`, 64 * 1024, signal);
   const metadata = readCatalogMetadata(manifest);
+  const hash = headers.get('Korat-CLI-Signature-SHA256');
+  const signatureSha256 = hash && /^[0-9a-f]{64}$/.test(hash) ? hash : null;
   const signature = await fetchDownloadBytes(`${DOWNLOADS_PATH}/manifest.sig`, 512, signal);
   if (signature.length < 256 || metadata.expiresAt <= Date.now()) return invalidCatalog();
-  return { ...metadata, manifest, signature };
+  return { ...metadata, manifest, signature, signatureSha256 };
 }
 
 export function getArtifactLabel(artifact: CliArtifact) {
@@ -129,15 +132,80 @@ export function getArtifactName(artifact: CliArtifact) {
   return `korat-cli-${artifact.version}-${artifact.platform}.${PLATFORMS[artifact.platform].extension}`;
 }
 
+export function getCliBundleName(artifact: CliArtifact) {
+  return `korat-cli-${artifact.version}-${artifact.platform}-transfer.zip`;
+}
+
+export async function sha256(bytes: Uint8Array<ArrayBuffer>, signal: AbortSignal) {
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  signal.throwIfAborted();
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 export async function fetchCliArchive(artifact: CliArtifact, signal: AbortSignal) {
   const path = `${DOWNLOADS_PATH}/artifacts/${artifact.version}/${artifact.platform}`;
   const bytes = await fetchDownloadBytes(path, artifact.size, signal);
-  const digest = await crypto.subtle.digest('SHA-256', bytes);
-  const sha256 = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
-  if (bytes.length !== artifact.size || sha256 !== artifact.sha256) {
+  if (bytes.length !== artifact.size || await sha256(bytes, signal) !== artifact.sha256) {
     throw new Error('CLI archive does not match the manifest');
   }
   return bytes;
+}
+
+export async function fetchCliBundle(catalog: CliCatalog, artifact: CliArtifact, signal: AbortSignal) {
+  function checkActive() {
+    signal.throwIfAborted();
+    if (Date.now() >= catalog.expiresAt) invalidCatalog();
+  }
+
+  checkActive();
+  // A rollout can serve the detached signature and manifest from different replicas.
+  if (!catalog.artifacts.includes(artifact) || !catalog.signatureSha256
+    || await sha256(catalog.signature, signal) !== catalog.signatureSha256) return invalidCatalog();
+  checkActive();
+  const bytes = await fetchCliArchive(artifact, signal);
+  checkActive();
+  return createTransferZip(catalog.manifest, catalog.signature, getArtifactName(artifact), bytes, checkActive);
+}
+
+export async function createTransferZip(
+  manifest: Uint8Array<ArrayBuffer>,
+  signature: Uint8Array<ArrayBuffer>,
+  artifactName: string,
+  bytes: Uint8Array<ArrayBuffer>,
+  checkActive: () => void,
+) {
+  const { Zip, ZipPassThrough } = await import('fflate');
+  checkActive();
+
+  // Store the already packed artifact in chunks. Avoid a second contiguous copy of a 64 MiB archive.
+  const parts: BlobPart[] = [];
+  const zip = new Zip((error, chunk) => {
+    if (error) throw error;
+    parts.push(chunk);
+  });
+  const chunkSize = 4 * 1024 * 1024;
+  for (const [name, content] of [
+    ['manifest.json', manifest],
+    ['manifest.sig', signature],
+    [artifactName, bytes],
+  ] as const) {
+    const file = new ZipPassThrough(name);
+    // ZIP stores local time. A fixed value keeps repeat transfers byte-for-byte identical.
+    file.mtime = new Date(2000, 0, 1);
+    zip.add(file);
+    for (let i = 0; i < content.length; i += chunkSize) {
+      if (i > 0) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        checkActive();
+      }
+      file.push(content.subarray(i, i + chunkSize), i + chunkSize >= content.length);
+    }
+  }
+  zip.end();
+  checkActive();
+  const blob = new Blob(parts, { type: 'application/zip' });
+  checkActive();
+  return blob;
 }
 
 export function saveDownload(bytes: Uint8Array<ArrayBuffer> | Blob, fileName: string) {
