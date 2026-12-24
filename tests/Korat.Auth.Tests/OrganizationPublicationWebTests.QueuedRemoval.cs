@@ -194,14 +194,50 @@ public sealed partial class OrganizationPublicationWebTests
                 }
             }
 
-            async Task CheckPendingAsync()
+            IssuedRemovalSummary? pendingSummary = null;
+
+            async Task CheckOwnerRemovalAsync(SavedCheck check, bool completed = false)
+            {
+                var activation = await activations.SingleAsync(a => a.Id == activationId, ct);
+                Assert.Equal(accounts.Assignment, activation.AssignmentId);
+                var completedAt = activation.InvalidationCompletedAt;
+                Assert.Equal(completed, completedAt.HasValue);
+                if (completed) Assert.True(completedAt > check.CheckedAt);
+                var closedAt = await ReadOwnerAssignmentCloseAsync(db, accounts.Assignment);
+                var list = await IssuedRemovalReadAsync<IssuedRemovalList>(owner, accounts.Space);
+                Assert.Null(list.Next);
+                if (self)
+                {
+                    Assert.Null(closedAt);
+                    Assert.Empty(list.Items);
+                    return;
+                }
+
+                var detail = await IssuedRemovalReadAsync<IssuedRemovalDetail>(owner, accounts.Space, accounts.Assignment);
+                Assert.Equal(detail.Summary, Assert.Single(list.Items));
+                Assert.Null(detail.Next);
+                Assert.Equal(accounts.Assignment, detail.Summary.AssignmentId);
+                Assert.NotNull(closedAt);
+                Assert.Equal(closedAt.Value, detail.Summary.ClosedAt);
+                Assert.Equal((1, 1), (detail.Summary.IssuanceCount, detail.Summary.ServiceCount));
+                var status = completed ? "completed" : "pending";
+                pendingSummary ??= detail.Summary;
+                Assert.Equal(pendingSummary with { Status = status, CompletedAt = completedAt }, detail.Summary);
+                Assert.Equal(new IssuedRemovalEntry(AdmissionSourceName, "Synthetic editor", activation.IssuedAt,
+                    status, completedAt ?? check.CheckedAt, completedAt, completed ? null : check.Reason), Assert.Single(detail.Items));
+            }
+
+            async Task<SavedCheck> CheckPendingAsync(SavedCheck? expected = null)
             {
                 var check = Assert.IsType<SavedCheck>(await ReadCheckAsync(opening, ct));
                 Assert.Equal("confirmation", check.Reason);
                 Assert.Equal(accounts.Organization, check.OrganizationId);
+                if (expected is not null) Assert.Equal(expected, check);
                 Assert.False(await db.AuditEvents.AnyAsync(e => e.Action == AuditActions.MemberInvalidationCompleted, ct));
                 Assert.Null(await db.Set<MemberActivation>().AsNoTracking().Where(a => a.Id == opening.Pin.ActivationId)
                     .Select(a => a.InvalidationCompletedAt).SingleAsync(ct));
+                await CheckOwnerRemovalAsync(check);
+                return check;
             }
 
             try
@@ -244,7 +280,8 @@ public sealed partial class OrganizationPublicationWebTests
                     Assert.Equal(SessionStatus.Closed, closed.Status);
                     Assert.Equal(SessionCloseReason.Revoked, closed.CloseReason);
                 }
-                await CheckPendingAsync();
+                var heldCheck = await CheckPendingAsync();
+                Assert.False(probe.Release.Task.IsCompleted);
                 Assert.Null((await ReadAsync(first)).FinishedAt);
                 Assert.Null((await ReadAsync(second)).ClaimedAt);
                 await CheckCallbackAsync(peer, 0x42);
@@ -260,6 +297,7 @@ public sealed partial class OrganizationPublicationWebTests
                 Assert.NotNull(withheld.ClaimedAt);
                 Assert.NotNull(withheld.FinishedAt);
                 Assert.True(withheld.Withheld);
+                await CheckPendingAsync(heldCheck);
 
                 // Reapprove before the next cleanup pass for the old grant.
                 var approved = await accounts.Reapprove();
@@ -267,6 +305,7 @@ public sealed partial class OrganizationPublicationWebTests
                 Assert.NotEqual(original.Handle, fresh.Handle);
                 Assert.NotEqual(original.Session.Id, fresh.Session.Id);
                 Assert.Equal(opening.Consumer, approved.Opening.Consumer);
+                await CheckPendingAsync(heldCheck);
                 Assert.Equal(!interrupted, await RecoverAsync());
                 if (interrupted)
                 {
@@ -277,12 +316,14 @@ public sealed partial class OrganizationPublicationWebTests
                 else
                 {
                     await AssertInvalidationCompletionAsync(db, opening.Pin.ActivationId, ct);
+                    await CheckOwnerRemovalAsync(heldCheck, completed: true);
                     if (runner is not null) Assert.Null(await runner.RunOnceAsync(ct));
                 }
                 Assert.Equal(fresh.Handle, Assert.Single(await registry.ListAsync().WaitAsync(ct)));
                 Assert.False(await accounts.Member.Principal.CanDeliverAsync(ct));
                 Assert.True(await accounts.Peer.Principal.CanDeliverAsync(ct));
                 Assert.True(await approved.Principal.CanDeliverAsync(ct));
+                await accounts.CheckReapproved();
                 await AssertAdmissionOwnerAsync(reader, owner, ownerSession.Access!);
                 await CheckCallbackAsync(peer, 0x43);
                 await CheckCallbackAsync(fresh, 0x51);
