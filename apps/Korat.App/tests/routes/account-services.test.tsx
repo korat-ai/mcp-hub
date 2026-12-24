@@ -12,11 +12,14 @@ import type { SharedServicesDto, SharedServiceWork } from '@/types/api';
 import { server } from '../setup';
 
 const owner = 'aa000000-1111-4111-a111-111111111111';
+const delegatedPublisher = 'aa000001-1111-4111-a111-111111111111';
+const alternateOwner = 'aa000002-1111-4111-a111-111111111111';
 const reviewer = 'bb000000-1111-4111-b111-111111111111';
 const recipient = 'cc000000-1111-4111-c111-111111111111';
 const reviewerAssignmentId = 'bb000001-1111-4111-b111-111111111111';
 const recipientAssignmentId = 'cc000001-1111-4111-c111-111111111111';
 const bindingId = 'dd000000-1111-4111-d111-111111111111';
+const otherBindingId = 'dd000001-1111-4111-d111-111111111111';
 const sourceRevision = 'ee000000-1111-4111-e111-111111111111';
 const secondSourceRevision = 'ee000001-1111-4111-e111-111111111111';
 const profileRevision = 'ee000002-1111-4111-e111-111111111111';
@@ -558,7 +561,9 @@ describe('Account → Team sharing → Services', () => {
   it('clears retry when the account changes even when the new account has other work', async () => {
     enableCsrf();
     let account = reviewer;
-    const oldWork = work({ status: 'pending', canDecide: true, mode: 'localProfile', profileRevision });
+    const oldWork = { ...work({ status: 'pending', canDecide: true, mode: 'localProfile', profileRevision, publisherId: delegatedPublisher }),
+      spaceOwner: { accountId: owner, displayName: 'Prior account owner' },
+    };
     const otherWork = work({ id: 'ff000004-1111-4111-f111-111111111111', canSubmit: true, name: 'Other service' });
     server.use(
       http.get(path, () => HttpResponse.json(overview(account, { work: account === reviewer ? [oldWork] : [otherWork] }))),
@@ -568,41 +573,158 @@ describe('Account → Team sharing → Services', () => {
     await user.click(await screen.findByRole('button', { name: 'Approve' }));
     await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Approve' }));
     expect(await screen.findByRole('button', { name: 'Retry action' })).toBeEnabled();
+    expect(screen.getAllByText('Prior account owner')).toHaveLength(2);
     account = owner;
     await act(async () => { await client.invalidateQueries({ queryKey: queryKeys.auth.me() }); });
     expect(await screen.findByRole('heading', { name: 'Other service' })).toBeVisible();
     expect(screen.queryByText(serviceId)).toBeNull();
     expect(screen.queryByText(profileRevision)).toBeNull();
+    expect(screen.queryByText('Prior account owner')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Retry action' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Submit for review' })).toBeEnabled();
   });
 
-  it('reuses the original decision receipt after the decision was applied but the response was lost', async () => {
+  it.each([
+    { action: 'approve', label: 'Approve', status: 'approved', feedback: 'Service approved for the recipient’s catalog.' },
+    { action: 'reject', label: 'Reject', status: 'rejected', feedback: 'Service rejected.' },
+  ] as const)('reuses a completed $action receipt without retaining the owner after a lost response', async ({ action, label, status, feedback }) => {
     enableCsrf();
     const commands: unknown[] = [];
-    const state = overview(reviewer, { work: [work({ status: 'pending', canDecide: true })] });
+    let releaseReply!: () => void;
+    const waitingForReply = new Promise<void>((resolve) => { releaseReply = resolve; });
+    const spaceOwner = { accountId: owner, displayName: 'Original owner' };
+    const state = overview(reviewer, { work: [
+      { ...work({ status: 'pending', canDecide: true, publisherId: delegatedPublisher }), spaceOwner },
+    ] });
     server.use(
       http.get(path, () => HttpResponse.json(state)),
-      http.post(`${path}/${serviceId}/reject`, async ({ request }) => {
+      http.post(`${path}/${serviceId}/${action}`, async ({ request }) => {
         await recordCommand(request, commands);
         if (commands.length === 1) {
-          state.work = [work({ status: 'rejected', canDecide: false })];
+          state.work = [{ ...work({ status, publisherId: delegatedPublisher }), spaceOwner }];
+          await waitingForReply;
           return new HttpResponse(null, { status: 503 });
         }
         return new HttpResponse(null, { status: 204 });
       }),
     );
     const { user } = renderServices(() => reviewer);
-    await user.click(await screen.findByRole('button', { name: 'Reject' }));
-    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Reject' }));
+    await user.click(await screen.findByRole('button', { name: label }));
+    const dialog = within(await screen.findByRole('dialog'));
+    expect(dialog.getByText('Original owner')).toBeVisible();
+    try {
+      await user.click(dialog.getByRole('button', { name: label }));
+      await waitFor(() => expect(commands).toHaveLength(1));
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(screen.queryByText('Original owner')).toBeNull();
+    } finally {
+      releaseReply();
+    }
     const retry = await screen.findByRole('button', { name: 'Retry action' });
-    expect(screen.getByText(/This version was rejected/)).toBeVisible();
+    expect(screen.queryByText('Original owner')).toBeNull();
+    expect(screen.queryByText('Space owner')).toBeNull();
     expect(commands).toHaveLength(1);
     await user.click(retry);
-    expect(await screen.findByText('Service rejected.')).toBeVisible();
+    expect(await screen.findByText(feedback)).toBeVisible();
     expect(screen.queryByRole('button', { name: 'Retry action' })).toBeNull();
     expect(commands).toHaveLength(2);
-    expect(commands[0]).toEqual(commands[1]);
+    expect(commands[0]).toEqual({ accountId: reviewer, operationId: expect.stringMatching(uuid) });
+    expect(commands[1]).toEqual(commands[0]);
+  });
+
+  it.each([
+    { locale: 'en', label: 'Space owner', decision: 'Approve' },
+    { locale: 'ru', label: 'Владелец пространства', decision: 'Одобрить' },
+    { locale: 'es', label: 'Propietario del espacio', decision: 'Aprobar' },
+  ] as const)('identifies only the owner of each actionable review in $locale', async ({ locale, label, decision }) => {
+    setLanguage(locale);
+    const namedOwner = { accountId: owner, displayName: 'Taylor Example' };
+    const emptyOwner = { accountId: alternateOwner, displayName: '  ' };
+    const delegated = { ...work({ status: 'pending', canDecide: true, publisherId: delegatedPublisher, publisherName: 'Taylor Example' }), spaceOwner: namedOwner };
+    const selfPublished = {
+      ...work({ status: 'pending', canDecide: true, name: 'Another runbook', spaceName: 'Another Space', bindingId: otherBindingId, publisherId: alternateOwner }),
+      spaceOwner: emptyOwner,
+    };
+    const candidates = [
+      delegated,
+      selfPublished,
+      { ...delegated, name: 'No authority', canDecide: false },
+      { ...delegated, name: 'Stale runbook', status: 'stale' as const, retainedSourceName: 'Stale runbook' },
+      { ...delegated, name: 'Other reviewer', reviewerId: recipient },
+      { ...delegated, name: 'Reviewer is publisher', publisherId: reviewer },
+      { ...delegated, name: 'Reviewer is owner', spaceOwner: { ...namedOwner, accountId: reviewer } },
+      { ...delegated, name: 'Old response', spaceOwner: undefined },
+    ].map((entry, index) => ({ ...entry, id: `${index}-${serviceId}` }));
+    server.use(http.get(path, () => HttpResponse.json(overview(reviewer, { work: candidates }))));
+
+    const { user } = renderServices(() => reviewer);
+    const card = (name: string) => within(screen.getByRole('heading', { name }).closest('[data-slot="card"]') as HTMLElement);
+    const ownerRow = (view: ReturnType<typeof within>) => within(view.getByText(label).parentElement!);
+
+    expect(await screen.findAllByText(label)).toHaveLength(2);
+    const delegatedCard = card(summary.name);
+    expect(ownerRow(delegatedCard).getByText(namedOwner.displayName)).toBeVisible();
+    expect(ownerRow(delegatedCard).getByText(owner)).toBeVisible();
+    expect(delegatedCard.getAllByText(namedOwner.displayName)).toHaveLength(2);
+    expect(delegatedCard.getByText(delegatedPublisher)).toBeVisible();
+    const ownCard = card('Another runbook');
+    expect(ownerRow(ownCard).getByText(alternateOwner)).toBeVisible();
+    expect(ownCard.getAllByText(alternateOwner)).toHaveLength(2);
+    for (const entry of candidates.slice(2)) expect(card(entry.name).queryByText(label)).toBeNull();
+
+    await user.click(ownCard.getByRole('button', { name: decision }));
+    const dialog = within(await screen.findByRole('dialog'));
+    expect(ownerRow(dialog).getByText(alternateOwner)).toBeVisible();
+    expect(dialog.queryByText(owner)).toBeNull();
+    expect(dialog.getByText(candidates[1].id)).toBeVisible();
+  });
+
+  it('uses the current owner after an uncertain decision and clears an open dialog on role loss', async () => {
+    enableCsrf();
+    const commands: unknown[] = [];
+    const pending = work({ status: 'pending', canDecide: true, publisherId: delegatedPublisher });
+    const state = overview(reviewer, { work: [
+      { ...pending, spaceOwner: { accountId: owner, displayName: 'Previous owner' } },
+    ] });
+    server.use(
+      http.get(path, () => HttpResponse.json(state)),
+      http.post(`${path}/${serviceId}/approve`, async ({ request }) => {
+        await recordCommand(request, commands);
+        state.work = [{ ...pending, spaceOwner: { accountId: owner, displayName: 'Current owner' } }];
+        return new HttpResponse(null, { status: 503 });
+      }),
+    );
+    const { client, user } = renderServices(() => reviewer);
+    const servicesKey = ['organization-sharing-services', reviewer];
+    await user.click(await screen.findByRole('button', { name: 'Approve' }));
+    let dialog = within(await screen.findByRole('dialog'));
+    expect(dialog.getByText('Previous owner')).toBeVisible();
+    await user.click(dialog.getByRole('button', { name: 'Approve' }));
+
+    const retry = await screen.findByRole('button', { name: 'Retry action' });
+    expect(within(retry.parentElement!).getByText('Current owner')).toBeVisible();
+    expect(screen.queryByText('Previous owner')).toBeNull();
+    expect(commands).toEqual([{ accountId: reviewer, operationId: expect.stringMatching(uuid) }]);
+
+    const removed = { ...pending, canDecide: false, spaceOwner: { accountId: owner, displayName: 'Old owner on revoked row' } };
+    state.work = [removed];
+    await act(async () => { await client.refetchQueries({ queryKey: servicesKey }); });
+    expect(await screen.findByText(/the original target is unavailable/)).toBeVisible();
+    expect(screen.queryByText('Current owner')).toBeNull();
+    expect(screen.queryByText('Old owner on revoked row')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Retry action' })).toBeNull();
+    state.work = [{ ...pending, spaceOwner: { accountId: owner, displayName: 'Reauthorized owner' } }];
+    await act(async () => { await client.refetchQueries({ queryKey: servicesKey }); });
+    await user.click(await screen.findByRole('button', { name: 'Approve' }));
+    dialog = within(await screen.findByRole('dialog'));
+    expect(dialog.getByText('Reauthorized owner')).toBeVisible();
+
+    state.work = [removed];
+    await act(async () => { await client.refetchQueries({ queryKey: servicesKey }); });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(screen.queryByText('Reauthorized owner')).toBeNull();
+    expect(screen.queryByText('Old owner on revoked row')).toBeNull();
+    expect(commands).toHaveLength(1);
   });
 
   it.each([

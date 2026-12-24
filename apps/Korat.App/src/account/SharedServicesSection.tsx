@@ -17,7 +17,7 @@ import { useMe } from './hooks';
 import { AccountReadPaused } from '@/account/AccountReadPaused';
 import { normalizeAccountId } from './organizationSharing';
 import { AssignServiceRoles, ServiceTargetDetails, SharedServiceWorkCard } from './SharedServiceWorkflow';
-import { retryTarget } from './sharedServiceTargets';
+import { decisionSpaceOwner, resolveTarget } from './sharedServiceTargets';
 import type { ServiceCommand, ServiceConfirmation } from './sharedServiceTargets';
 
 const RETURN_URL = encodeURIComponent('/app/account/services');
@@ -129,16 +129,17 @@ function ServicesForAccount({ accountId, accountFetchStatus, refreshAccount }: {
   const refreshing = query.isFetching || accountFetchStatus === 'fetching';
   const ready = Boolean(data) && !paused && !refreshing && !busy;
 
-  // A pending confirmation was created before the current verification.
-  if ((paused || refreshing || query.isError) && confirmation) setConfirmation(undefined);
-
-  const resolvedRetry = ready && data && retry ? retryTarget(data, accountId, retry) : undefined;
+  const resolvedRetry = ready && data && retry ? resolveTarget(data, accountId, retry, true) : undefined;
   if (ready && retry && !resolvedRetry) {
     setRetry(undefined);
     setFeedback({ kind: 'error', message: 'ambiguousUnavailable' });
   }
 
-  const activeConfirmation = ready && confirmation?.revision === query.dataUpdatedAt ? confirmation.value : undefined;
+  const currentConfirmation = ready && data && confirmation?.revision === query.dataUpdatedAt
+    ? resolveTarget(data, accountId, confirmation.value) : undefined;
+  if (confirmation && !currentConfirmation) setConfirmation(undefined);
+  const activeConfirmation = confirmation && currentConfirmation
+    ? { command: confirmation.value.command, target: currentConfirmation } : undefined;
   const confirmationAction = activeConfirmation?.command.action;
   const withdrawal = activeConfirmation?.command.action === 'withdraw' ? activeConfirmation.command : undefined;
 
@@ -226,7 +227,8 @@ function ServicesForAccount({ accountId, accountFetchStatus, refreshAccount }: {
               action: retry.command.action === 'assign' ? t.assignRoles : t[retry.command.action],
               name: resolvedRetry.name ?? t.unavailableService,
             })}</h4>
-            <ServiceTargetDetails target={resolvedRetry} accountId={accountId} />
+            <ServiceTargetDetails target={resolvedRetry} accountId={accountId}
+              spaceOwner={data && decisionSpaceOwner(data, accountId, retry.command)} />
             <Button type="button" className="min-h-10" onClick={() => void execute(retry)}>
               {sharingText.retry}
             </Button>
@@ -267,7 +269,8 @@ function ServicesForAccount({ accountId, accountFetchStatus, refreshAccount }: {
               <ul className="grid gap-3 min-[880px]:grid-cols-2">
                 {data.work.map((item) => (
                   <li key={item.id} className="min-w-0">
-                    <SharedServiceWorkCard item={item} accountId={accountId} disabled={!ready || Boolean(retry)} onConfirm={requestConfirmation} />
+                    <SharedServiceWorkCard item={item} accountId={accountId} disabled={!ready || Boolean(retry)}
+                      showReviewOwner={ready} onConfirm={requestConfirmation} />
                   </li>
                 ))}
               </ul>
@@ -306,7 +309,8 @@ function ServicesForAccount({ accountId, accountFetchStatus, refreshAccount }: {
             void execute({ ...activeConfirmation, identity: { accountId, operationId: crypto.randomUUID() } });
           }}
         >
-          <ServiceTargetDetails target={activeConfirmation.target} accountId={accountId} />
+          <ServiceTargetDetails target={activeConfirmation.target} accountId={accountId}
+            spaceOwner={data && decisionSpaceOwner(data, accountId, activeConfirmation.command)} />
         </ConfirmDialog>
       )}
     </>

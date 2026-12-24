@@ -388,6 +388,7 @@ export interface SharedServiceWork extends SharedServiceSummary {
   reviewerName?: string | null;
   recipientId: string;
   recipientName?: string | null;
+  spaceOwner?: { accountId: string; displayName: string | null };
   status: 'assigned' | 'pending' | 'approved' | 'rejected' | 'stale';
   canSubmit: boolean;
   canDecide: boolean;

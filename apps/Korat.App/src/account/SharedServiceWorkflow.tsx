@@ -7,7 +7,7 @@ import { Card, CardContent, CardHeader } from '@/components/ui/card';
 import { formatMessage, useMessages } from '@/i18n';
 import { publicationMessages } from '@/i18n/publication';
 import type { SharedServiceAction, SharedServiceAssignment, SharedServiceMember, SharedServiceSpace, SharedServiceWork } from '@/types/api';
-import { assignmentTarget, workTarget } from './sharedServiceTargets';
+import { assignmentTarget, reviewSpaceOwner, workTarget } from './sharedServiceTargets';
 import type { ServiceConfirmation, ServiceRoles, ServiceTarget, ServiceVersion } from './sharedServiceTargets';
 
 interface WorkflowControls {
@@ -186,12 +186,20 @@ function Detail({ label, value }: { label: string; value: string }) {
   );
 }
 
-function ServiceRoleDetails({ roles, accountId }: { roles: ServiceRoles; accountId: string }) {
+function ServiceRoleDetails({ roles, accountId, spaceOwner }: {
+  roles: ServiceRoles;
+  accountId: string;
+  spaceOwner?: ServiceRoles['publisher'];
+}) {
   const t = useMessages(publicationMessages);
+  const people = [
+    ['publisher', roles.publisher], ['reviewer', roles.reviewer], ['recipient', roles.recipient], ['spaceOwner', spaceOwner],
+  ] as const;
   return (
     <dl className="@container space-y-2 text-sm">
-      {(['publisher', 'reviewer', 'recipient'] as const).map((role) => {
-        const { id, name } = roles[role];
+      {people.map(([role, person]) => {
+        if (!person) return null;
+        const { id, name } = person;
         const displayName = name?.trim();
         const self = id === accountId;
         return (
@@ -209,7 +217,11 @@ function ServiceRoleDetails({ roles, accountId }: { roles: ServiceRoles; account
   );
 }
 
-export function ServiceTargetDetails({ target, accountId }: { target: ServiceTarget; accountId: string }) {
+export function ServiceTargetDetails({ target, accountId, spaceOwner }: {
+  target: ServiceTarget;
+  accountId: string;
+  spaceOwner?: ServiceRoles['publisher'];
+}) {
   const t = useMessages(publicationMessages);
   return (
     <div className="min-w-0 space-y-2 wrap-anywhere">
@@ -218,7 +230,7 @@ export function ServiceTargetDetails({ target, accountId }: { target: ServiceTar
         <dd className="font-medium">{target.spaceName}</dd>
       </dl>
       <ServiceVersionDetails {...target} showMode />
-      <ServiceRoleDetails roles={target.roles} accountId={accountId} />
+      <ServiceRoleDetails roles={target.roles} accountId={accountId} spaceOwner={spaceOwner} />
     </div>
   );
 }
@@ -249,7 +261,10 @@ function ReviewChanges({ changes }: { changes: SharedServiceWork['reviewChanges'
   );
 }
 
-export function SharedServiceWorkCard({ item, accountId, disabled, onConfirm }: WorkflowControls & { item: SharedServiceWork }) {
+export function SharedServiceWorkCard({ item, accountId, disabled, showReviewOwner, onConfirm }: WorkflowControls & {
+  item: SharedServiceWork;
+  showReviewOwner: boolean;
+}) {
   const t = useMessages(publicationMessages);
   const choices: SharedServiceAction[] = [];
   if (item.canSubmit && item.status === 'assigned' && item.publisherId === accountId) choices.push('submit');
@@ -272,7 +287,8 @@ export function SharedServiceWorkCard({ item, accountId, disabled, onConfirm }: 
       </CardHeader>
       <CardContent className="space-y-3">
         <ServiceVersionDetails {...target} />
-        <ServiceRoleDetails roles={target.roles} accountId={accountId} />
+        <ServiceRoleDetails roles={target.roles} accountId={accountId}
+          spaceOwner={showReviewOwner ? reviewSpaceOwner(item, accountId) : undefined} />
         {item.status === 'pending' && item.canDecide && item.reviewerId === accountId && <ReviewChanges changes={item.reviewChanges} />}
         {(item.status === 'stale' || item.status === 'rejected') && (
           <p className="text-muted-foreground">
