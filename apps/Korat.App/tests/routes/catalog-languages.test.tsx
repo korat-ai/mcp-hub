@@ -100,9 +100,10 @@ const cases = [
     owned: 'Your services',
     shared: 'Shared with you',
     details: 'Service details',
-    listingOnly: 'Listing only',
+    listingStatus: 'Service listing',
+    listingDescription: 'The listing itself does not grant access to tools. Permissions depend on your account and app.',
     organization: 'Organization',
-    approval: 'Approved at',
+    approval: 'Publication approved at',
     execution: /publisher’s local runtime/,
     setup: 'Space connection instructions',
     dialogName: 'Connect an MCP client to your Space',
@@ -128,9 +129,10 @@ const cases = [
     owned: 'Ваши сервисы',
     shared: 'Поделились с вами',
     details: 'Сведения о сервисе',
-    listingOnly: 'Только карточка',
+    listingStatus: 'Карточка сервиса',
+    listingDescription: 'Сама карточка не даёт доступа к инструментам. Права зависят от учётной записи и приложения.',
     organization: 'Организация',
-    approval: 'Дата и время одобрения',
+    approval: 'Публикация одобрена',
     execution: /локальной среде публикатора/,
     setup: 'Как подключить Пространство',
     dialogName: 'Подключение MCP-клиента к Пространству',
@@ -156,9 +158,10 @@ const cases = [
     owned: 'Tus servicios',
     shared: 'Compartidos contigo',
     details: 'Detalles del servicio',
-    listingOnly: 'Solo ficha del catálogo',
+    listingStatus: 'Ficha del servicio',
+    listingDescription: 'La ficha por sí sola no da acceso a las herramientas. Los permisos dependen de tu cuenta y de la aplicación.',
     organization: 'Organización',
-    approval: 'Fecha y hora de aprobación',
+    approval: 'Aprobación de la publicación',
     execution: /entorno de ejecución local del publicador/,
     setup: 'Instrucciones para conectar el Espacio',
     dialogName: 'Conectar un cliente MCP a tu Espacio',
@@ -181,7 +184,7 @@ const cases = [
 
 describe('Catalog in English, Russian and Spanish', () => {
   it.each(cases)('$locale offers the registered app step separately from the account-wide notice', async ({
-    locale, shared, details, listingOnly, registrationChanged, registeredAppGuidance,
+    locale, shared, details, listingStatus, registrationChanged, registeredAppGuidance,
   }) => {
     setLanguage(locale);
     server.use(http.get('/api/catalog', () => HttpResponse.json(catalog())));
@@ -189,14 +192,14 @@ describe('Catalog in English, Russian and Spanish', () => {
       accountId, sent: [], received: [], registrationChanged: true,
     }) });
     const results = within(await screen.findByRole('region', { name: shared }));
-    await user.click(results.getByRole('button', { name: `${serviceName}, ${sharedSpace}, ${listingOnly}` }));
+    await user.click(results.getByRole('button', { name: `${serviceName}, ${sharedSpace}, ${listingStatus}` }));
     const inspector = within(await screen.findByRole('region', { name: details }));
     expect(await inspector.findByText(registrationChanged)).toHaveAttribute('role', 'status');
     expect(inspector.getByText(registeredAppGuidance)).toBeVisible();
   });
 
   it.each(cases)('$locale keeps identical URLs, setup payloads and ownership boundaries', async ({
-    locale, heading, search, owned, shared, details, listingOnly, organization, approval, execution, setup, dialogName, tomlOption,
+    locale, heading, search, owned, shared, details, listingStatus, listingDescription, organization, approval, execution, setup, dialogName, tomlOption,
     otherClients, copyUrl, copyToml, copyJson, copied, copyFailed, offline, serverDetails, noMatches, refresh, unauthorized,
   }) => {
     setLanguage(locale);
@@ -209,14 +212,18 @@ describe('Catalog in English, Russian and Spanish', () => {
     const ownedServices = within(await screen.findByRole('region', { name: owned }));
     const sharedServices = within(screen.getByRole('region', { name: shared }));
 
-    await user.click(sharedServices.getByRole('button', { name: `${serviceName}, ${sharedSpace}, ${listingOnly}` }));
+    await user.click(sharedServices.getByRole('button', { name: `${serviceName}, ${sharedSpace}, ${listingStatus}` }));
     const inspector = () => within(screen.getByRole('region', { name: details }));
     expect(await inspector().findByRole('heading', { name: serviceName })).toBeVisible();
+    expect(inspector().getByText(listingStatus)).toBeVisible();
+    expect(inspector().getByText(listingDescription)).toBeVisible();
     expect(inspector().getByText(sharedSpace)).toBeVisible();
     expect(inspector().getByText(organization)).toBeVisible();
     expect(inspector().getByText(organizationName)).toBeVisible();
     expect(inspector().getByText(approval)).toBeVisible();
-    expect(inspector().getByText(new Date(approvedAt).toLocaleString(locale))).toHaveAttribute('datetime', approvedAt);
+    const publicationTime = inspector().getByText(approval).nextElementSibling?.querySelector('time');
+    expect(publicationTime).toHaveAttribute('datetime', approvedAt);
+    expect(publicationTime).toHaveTextContent(new Date(approvedAt).toLocaleString(locale));
     expect(inspector().getByText(execution)).toBeVisible();
     expect(inspector().queryByRole('button', { name: setup })).toBeNull();
     expect(inspector().queryByRole('link')).toBeNull();
@@ -279,7 +286,7 @@ describe('Catalog in English, Russian and Spanish', () => {
     act(() => setLanguage('ru'));
     const details = within(screen.getByRole('region', { name: 'Сведения о сервисе' }));
     expect(details.getByText(sharedSpace)).toBeVisible();
-    expect(details.getByText('Только карточка')).toBeVisible();
+    expect(details.getByText('Карточка сервиса')).toBeVisible();
     expect(details.getByText(new Date(approvedAt).toLocaleString('ru'))).toBeVisible();
     await user.click(details.getByRole('button', { name: 'Вернуться к результатам' }));
     expect(screen.getByRole('searchbox', { name: 'Поиск сервисов' })).toHaveValue('ОТКАТ');
