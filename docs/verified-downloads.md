@@ -46,6 +46,26 @@ Example manifest shape with placeholder metadata. Supply the actual size, hash, 
 
 The optional endpoints are anonymous so a new client can retrieve the release before signing in. If the catalog is absent, invalid, or expired, the download endpoints return 404. Unknown version and platform combinations also return 404. Distribute only archives permitted for anyone who can reach the serving origin.
 
+## Transfer to an offline machine
+
+1. Ask the release operator for the intended version and platform, the trusted CLI release public key in PEM format and the three reviewed scripts from the same release of [sdks/distribution](../sdks/distribution). Provision `install_cli.py`, `verify.py`, `stage.py` and `release-public-key.pem` independently of the download. Keep them in a directory writable only by the operator. The target needs Python 3.11 or later, OpenSSL on the command path and an accurate clock.
+2. Open **Runtimes → Add Runtime → CLI** in the Hub. Select the agreed version and platform and choose **Download transfer ZIP**. Bring this single ZIP to the offline machine. Leave it unopened next to the trusted files. The ZIP contains only the original archive, `manifest.json` and `manifest.sig`.
+3. Expand **Offline installation steps** and check that the version and platform in the command match the operator's selection. From the trusted directory, use a fresh output name under a parent with restricted write access. For Linux x64 the example below writes `./korat-cli-v1.2.3-linux-x64/korat`.
+
+```sh
+python3 -IB install_cli.py \
+  --bundle korat-cli-v1.2.3-linux-x64-transfer.zip \
+  --public-key release-public-key.pem \
+  --version v1.2.3 --platform linux-x64 \
+  --output ./korat-cli-v1.2.3-linux-x64
+```
+
+The browser checks the selected file's size and digest. The manifest response also carries `Korat-CLI-Signature-SHA256`, the lowercase digest of the exact signature held by that Hub replica. The browser compares it before preparing a ZIP to detect mixed versions during a rollout. Older servers without this header still support the individual downloads below. If verification fails, refresh the catalog and retrieve the set again.
+
+The offline installer verifies the signature with the independently supplied key, catalog expiry, exact version, platform, size and SHA-256 before installing. It expects a single regular file at the archive root. For Windows x64 this is `Korat.Cli.exe` inside a ZIP, installed as `korat.exe`. For Linux and macOS this is `Korat.Cli` inside a gzip-compressed tar, installed as `korat`. The binary limit is 256 MiB and the decompressed tar limit including metadata is 257 MiB. Follow your platform's publisher verification policy before use.
+
+For an update, select the new version and install in a different directory. Keep the previous verified directory until the operator accepts the update. To return, select that previous installation in your deployment configuration, or install the earlier version from a still-valid catalog into another fresh directory. The installer refuses an existing destination, makes no network requests, leaves profiles and services unchanged and never launches the binary.
+
 ## Retrieve and verify
 
 Get the Hub HTTPS URL and release public key through your operator. Choose the exact version and platform before downloading. Use HTTPS with a CA you trust, including your organization's CA for an internal origin. Fetch these fixed routes from that origin without following redirects.
@@ -96,4 +116,4 @@ If a staged release changes while you retrieve the manifest, signature, or archi
 
 TLS authenticates the Hub and protects transport. The manifest signature authenticates the metadata, and SHA-256 binds its selected entry to the exact archive bytes. The expiry limits how long a previously signed catalog can be accepted. Pin the intended release version independently of the catalog. OS publisher checks protect the installer or executable under the platform's trust policy. Follow that policy before executing anything from the archive.
 
-This increment provides artifact delivery and verification. Release automation, reproducible-build evidence, publisher signing, real package installation and rollback, and an end-to-end install on an isolated machine remain release acceptance work. Existing installer and updater entry points continue using their current release mechanism.
+Release automation, reproducible-build evidence, native publisher signing and a full install, launch, update and rollback of real packages on isolated target machines remain release acceptance work. Existing installer and updater entry points continue using their current release mechanism.

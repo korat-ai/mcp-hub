@@ -14,6 +14,7 @@ public sealed class VerifiedDownloadTests : IDisposable
 {
     private const string ManifestPath = "/downloads/v1/manifest.json";
     private const string SignaturePath = "/downloads/v1/manifest.sig";
+    private const string SignatureHashHeader = "Korat-CLI-Signature-SHA256";
     private const string ArtifactPath = "/downloads/v1/artifacts/v1.2.3/linux-x64";
     private readonly DirectoryInfo _stage = Directory.CreateTempSubdirectory("verified-download-test-");
     private readonly RSA _signer = RSA.Create(2048);
@@ -44,13 +45,19 @@ public sealed class VerifiedDownloadTests : IDisposable
         Assert.Null(manifestResponse.Headers.Location);
         var manifestBytes = await manifestResponse.Content.ReadAsByteArrayAsync();
         Assert.Equal(manifest, manifestBytes);
-        var signature = await client.GetByteArrayAsync(SignaturePath);
+        using var signatureResponse = await client.GetAsync(SignaturePath);
+        Assert.Equal(HttpStatusCode.OK, signatureResponse.StatusCode);
+        var signature = await signatureResponse.Content.ReadAsByteArrayAsync();
+        Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(signature)),
+            Assert.Single(manifestResponse.Headers.GetValues(SignatureHashHeader)));
+        Assert.False(signatureResponse.Headers.Contains(SignatureHashHeader));
         using var verifier = RSA.Create();
         verifier.ImportSubjectPublicKeyInfo(_signer.ExportSubjectPublicKeyInfo(), out _);
         Assert.True(verifier.VerifyData(manifestBytes, signature, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1));
 
         using var selected = await client.GetAsync(ArtifactPath);
         Assert.Equal(HttpStatusCode.OK, selected.StatusCode);
+        Assert.False(selected.Headers.Contains(SignatureHashHeader));
         Assert.Null(selected.Headers.Location);
         Assert.Equal("application/octet-stream", selected.Content.Headers.ContentType?.MediaType);
         Assert.Equal("attachment", selected.Content.Headers.ContentDisposition?.DispositionType);
@@ -186,6 +193,7 @@ public sealed class VerifiedDownloadTests : IDisposable
         {
             using var response = await client.GetAsync(path);
             Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+            Assert.False(response.Headers.Contains(SignatureHashHeader));
             Assert.Null(response.Headers.Location);
         }
 

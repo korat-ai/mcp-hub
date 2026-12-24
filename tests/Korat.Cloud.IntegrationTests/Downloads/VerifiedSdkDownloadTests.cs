@@ -68,6 +68,10 @@ public sealed class VerifiedSdkDownloadTests : IDisposable
         Assert.False(signatureResponse.Headers.Contains(SignatureHashHeader));
         using var cliManifest = await client.GetAsync(CliPrefix + "/manifest.json");
         Assert.False(cliManifest.Headers.Contains(SignatureHashHeader));
+        Assert.False(manifestResponse.Headers.Contains("Korat-CLI-Signature-SHA256"));
+        var cliSignature = await client.GetByteArrayAsync(CliPrefix + "/manifest.sig");
+        Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(cliSignature)),
+            Assert.Single(cliManifest.Headers.GetValues("Korat-CLI-Signature-SHA256")));
 
         using var verifier = RSA.Create();
         verifier.ImportSubjectPublicKeyInfo(_sdkSigner.ExportSubjectPublicKeyInfo(), out _);
