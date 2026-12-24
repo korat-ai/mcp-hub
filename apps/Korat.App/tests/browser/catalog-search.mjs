@@ -501,15 +501,16 @@ async function exerciseApprovedRequest(browser, locale, width) {
         responses[inboxPath] = new Promise(resolve => { release = resolve; });
         try {
           const reading = page.waitForRequest(request => request.url() === requestOrigin + inboxPath && request.method() === 'GET');
-          await page.evaluate(visibilityChange => {
-            if (visibilityChange) document.dispatchEvent(new Event('visibilitychange', { bubbles: true }));
-            const selected = document.activeElement;
-            window.dispatchEvent(new Event('focus'));
-            // Chrome also announces the same focused element on tab return.
-            if (selected?.tagName === 'SUMMARY') selected.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
-          }, visibilityChange);
-          await beforeInbox?.();
-          await reading;
+          await Promise.all([reading, (async () => {
+            await page.evaluate(visibilityChange => {
+              if (visibilityChange) document.dispatchEvent(new Event('visibilitychange', { bubbles: true }));
+              const selected = document.activeElement;
+              window.dispatchEvent(new Event('focus'));
+              // Chrome also announces the same focused element on tab return.
+              if (selected?.tagName === 'SUMMARY') selected.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+            }, visibilityChange);
+            await beforeInbox?.();
+          })()]);
           await queue.getByRole('status').waitFor();
           assert.equal(await queue.locator('details').count(), 0, 'Requests are hidden while checking');
           // Render the short checking layout before the inbox arrives. Chrome
@@ -608,6 +609,103 @@ async function exerciseApprovedRequest(browser, locale, width) {
         assert.equal(await queue.locator('details[open]').count(), 2, 'Home before the inbox read preserves both disclosures');
         assert.ok(await page.evaluate(() => document.activeElement === document.body && window.scrollY === 0),
           'Home before the inbox read keeps the reader at the top without stealing focus');
+
+        // Change the selected summary while an earlier catalog/listing read is
+        // held. Both disclosures stay open, and Home keeps its natural focus
+        // until the old list is removed. The new summary must not steal it.
+        const actions = ['none', 'Home', 'Space', 'Home then Space', 'Home then Enter', 'Home then tab return', 'Home then refocus'];
+        for (const pendingPath of [catalogPath, listingPath]) for (const action of actions) {
+          await oldSummary.tap();
+          await oldSummary.tap();
+          assert.ok(await summaryVisible(), 'The denial is focused before the refresh starts');
+          const originalPending = responses[pendingPath];
+          let releasePending;
+          responses[pendingPath] = new Promise(resolve => { releasePending = resolve; });
+          const beforeSelection = requests.length;
+          try {
+            const readingPending = page.waitForRequest(request => request.url() === requestOrigin + pendingPath
+              && request.method() === 'GET');
+            await heldRefresh(undefined, false, async () => {
+              await readingPending;
+              await rendered();
+              assert.ok(!requests.slice(beforeSelection).includes(inboxPath), 'The inbox read has not started');
+              if (action === 'none' || action === 'Home') {
+                await summary.tap();
+                await summary.tap();
+              } else {
+                await page.keyboard.press('Tab');
+              }
+              assert.equal(await queue.locator('details[open]').count(), 2);
+              assert.ok(await summary.evaluate(el => {
+                const rect = el.getBoundingClientRect();
+                return document.activeElement === el && rect.top >= 0 && rect.bottom <= innerHeight && scrollY > 0;
+              }), 'The newly chosen approval is focused and visible before the inbox check');
+              if (action.startsWith('Home')) {
+                await page.keyboard.press('Home');
+                await page.waitForFunction(() => window.scrollY === 0);
+                assert.ok(await summary.evaluate(el => document.activeElement === el), 'Home does not blur the newly chosen summary');
+              }
+              const activationKey = action.includes('Space') ? 'Space' : action.includes('Enter') ? 'Enter' : null;
+              if (activationKey) {
+                const scrollBefore = await page.evaluate(() => window.scrollY);
+                await page.keyboard.press(activationKey);
+                assert.equal(await newDetails.getAttribute('open'), null, 'Native activation closes the approval');
+                await page.keyboard.press(activationKey);
+                assert.notEqual(await newDetails.getAttribute('open'), null, 'Native activation reopens the approval');
+                assert.ok(await summary.evaluate(el => document.activeElement === el), 'Native activation keeps focus on the approval');
+                if (action === 'Space') assert.equal(await page.evaluate(() => window.scrollY), scrollBefore, 'Space activates the summary instead of scrolling');
+              }
+              if (action === 'Home then tab return') {
+                const cdp = await context.newCDPSession(page);
+                await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: false });
+                await page.evaluate(() => {
+                  const selected = document.activeElement;
+                  window.returnedToSummary = false;
+                  document.addEventListener('focusin', event => {
+                    if (event.isTrusted && event.target === selected) window.returnedToSummary = true;
+                  }, { once: true });
+                });
+                const second = await context.newPage();
+                try {
+                  await second.bringToFront();
+                  await page.waitForFunction(() => !document.hasFocus(), undefined, { polling: 50 });
+                  await page.bringToFront();
+                  await page.waitForFunction(() => window.returnedToSummary, undefined, { polling: 50 });
+                  assert.ok(await summary.evaluate(el => document.activeElement === el && window.scrollY === 0),
+                    'Returning to the tab leaves Home navigation intact');
+                } finally {
+                  await second.close();
+                  await cdp.detach();
+                }
+              }
+              if (action === 'Home then refocus') {
+                await page.keyboard.press('Tab');
+                await page.keyboard.press('Shift+Tab');
+                assert.ok(await summary.evaluate(el => document.activeElement === el), 'Keyboard navigation selects the summary again');
+              }
+              assert.ok(!requests.slice(beforeSelection).includes(inboxPath), 'Selection and navigation precede the inbox check');
+              responses[pendingPath] = originalPending;
+              releasePending(originalPending);
+            });
+          } finally {
+            responses[pendingPath] = originalPending;
+            releasePending(originalPending);
+          }
+          await prior.getByText(labels.denied, { exact: true }).waitFor();
+          await next.getByText(labels.approved, { exact: true }).waitFor();
+          await ready.waitFor();
+          await rendered();
+          assert.equal(await queue.locator('details[open]').count(), 2);
+          if (action === 'Home' || action === 'Home then tab return') {
+            assert.ok(await page.evaluate(() => document.activeElement === document.body && window.scrollY === 0),
+              `${action} after a different choice during ${pendingPath} keeps the top and does not refocus the summary`);
+          } else {
+            assert.ok(await summary.evaluate((el, action) => {
+              const rect = el.getBoundingClientRect();
+              return document.activeElement === el && (action.startsWith('Home') || (rect.top >= 0 && rect.bottom <= innerHeight));
+            }, action), `A different choice during ${pendingPath} (${action}) keeps its exact summary focused`);
+          }
+        }
       }
     }
 
