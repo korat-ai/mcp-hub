@@ -56,7 +56,7 @@ type ServiceRequestsProps = {
   onReviewStart?: () => void;
   ownerRefresh?: OwnerInboxRefresh;
   reviewPermissions?: boolean;
-  onWithdrawalSucceeded?: (request: ServiceRequestDto) => void;
+  onWithdrawalResult?: (request: ServiceRequestDto, result: 'acknowledged' | 'unconfirmed') => void;
 };
 
 export function ServiceRequestsSection(props: ServiceRequestsProps) {
@@ -82,7 +82,7 @@ export function ServiceRequestsSection(props: ServiceRequestsProps) {
 
 function RequestsForAccount({
   accountId, direction, me, children, onContinue, continuing, onRequestsRefreshed, onReviewStart, ownerRefresh,
-  onWithdrawalSucceeded, reviewPermissions,
+  onWithdrawalResult, reviewPermissions,
 }: ServiceRequestsProps & {
   accountId: string;
   me: ReturnType<typeof useMe>;
@@ -252,10 +252,13 @@ function RequestsForAccount({
       }
       if (!current()) return;
       setFeedback({ kind: 'success', message: done[action] });
-      if (direction === 'sent' && action === 'withdraw') onWithdrawalSucceeded?.(request);
+      if (direction === 'sent' && action === 'withdraw') onWithdrawalResult?.(request, 'acknowledged');
       await refetch();
       if (current()) outcome = 'idle';
     } catch (error) {
+      if (current() && outcome === 'writeFailed' && direction === 'sent' && target?.action === 'withdraw') {
+        onWithdrawalResult?.(target.request, 'unconfirmed');
+      }
       const status = statusOf(error);
       if (isAuthError(error)) outcome = 'authRequired';
       else if (posting && (status === 404 || status === 409)) outcome = 'checking';

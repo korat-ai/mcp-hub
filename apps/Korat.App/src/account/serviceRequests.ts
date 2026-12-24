@@ -184,3 +184,15 @@ export function sameNavigationRequest(row: ServiceRequestDto, expected: ServiceR
   return hint !== undefined && serviceNavigationHint(row, now) === hint
     && row.id === expected.id && row.version === expected.version && sameRequestDetails(row, expected);
 }
+
+// A changed request can lead back to its history, never to the old instructions.
+export function canReviewChangedRequest(row: ServiceRequestDto, original: ServiceRequestDto, now: number) {
+  if (row.id !== original.id || !sameRequestDetails(row, original)) return false;
+  if (row.status === 'approved') {
+    return original.confirmation === 'returnToApp' && row.version === original.version
+      && serviceNavigationHint(row, now) === 'confirmationRecorded';
+  }
+  if (row.confirmation != null) return false;
+  // Local time alone can close the guide. Wait for the inbox to report expiry.
+  return confirmsWithdrawal(row, original) || (row.status === 'expired' && Date.parse(original.expiresAt) <= now);
+}

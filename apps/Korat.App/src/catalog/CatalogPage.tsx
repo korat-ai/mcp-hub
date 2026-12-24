@@ -731,8 +731,10 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
                 data={!checkingListing && listing.isSuccess ? listing.data : undefined} reference={sharedEntry?.reference} failure={listingFailure}
                 onRetry={retryListing} onRefreshResults={blockedInspector ? backToResults : undefined} onGuideAction={handleGuideAction}
                 instructionsTarget={instructionsTarget} onInstructionsReady={focusInstructions} onInstructionsUnavailable={focusInstructionsFailure}
-                onInstructionsWithdrawn={request => {
-                  if (latestListingVisit.current === listingVisit && instructionsActive.current && request === instructionsTarget) clearInstructions();
+                onShowListingRequests={(request, heading) => {
+                  if (latestListingVisit.current !== listingVisit || !instructionsActive.current || request !== instructionsTarget) return;
+                  clearInstructions();
+                  if (heading?.isConnected) focusAndScroll(heading);
                 }} />
             ) : selectedEntry && selectedEntry.kind !== 'listing' ? (
               <CatalogInspector entry={selectedEntry} mobileOpen={showingMobileDetail}
@@ -763,11 +765,17 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
         // A late listing would refresh the inbox and dismiss the employee's decision dialog.
         if (instructionsTarget && (verifying || listing.isFetching)) closeInstructions();
       }}
-      onWithdrawalSucceeded={request => {
+      onWithdrawalResult={(request, result) => {
+        if (!mountedRef.current || latestListingVisit.current !== listingVisit || !instructionsActive.current
+          || !instructionsTarget || request.id !== instructionsTarget.id) return;
+        if (result === 'unconfirmed') {
+          // A later read cannot tell us who submitted a withdrawal. Invalidate this shortcut.
+          setInstructionsFailed(true);
+          return;
+        }
         // The queue has recorded the write. An exact, freshly read withdrawn row
         // must still confirm the transition before the shortcut can be released.
-        if (mountedRef.current && latestListingVisit.current === listingVisit && instructionsActive.current && instructionsTarget
-          && request.id === instructionsTarget.id && request.version === instructionsTarget.version
+        if (request.version === instructionsTarget.version
           && request.status === instructionsTarget.status && request.confirmation === instructionsTarget.confirmation
           && sameRequestDetails(request, instructionsTarget)) {
           // The publication may have changed while the decision was in flight.

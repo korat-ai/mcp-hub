@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, type Ref } from 'react';
-import { confirmsWithdrawal, requestHint, requestStatus, requestsForListing, sameRequestDetails, sameNavigationRequest, withdrawalReceiptFor } from '@/account/serviceRequests';
+import { canReviewChangedRequest, confirmsWithdrawal, requestHint, requestStatus, requestsForListing, sameRequestDetails, sameNavigationRequest, withdrawalReceiptFor } from '@/account/serviceRequests';
 import type { SentRequestState } from '@/account/serviceRequests';
 import { AccessReviewTime } from '@/components/domain/AccessReviewTime';
 import { Badge } from '@/components/ui/badge';
@@ -14,7 +14,7 @@ import { verifiedRequestEndpoint } from './requestGuideEndpoint';
 import type { GuideAction } from './catalog';
 
 export function ListingRequests({ state, now, onOpen, listing, onGuideAction, instructionsTarget, onInstructionsReady,
-  onInstructionsUnavailable, withdrawalReceipts, onInstructionsWithdrawn }: {
+  onInstructionsUnavailable, withdrawalReceipts, onShowListingRequests }: {
   state: SentRequestState;
   now: number;
   onOpen: (request: ServiceRequestDto) => void;
@@ -24,9 +24,10 @@ export function ListingRequests({ state, now, onOpen, listing, onGuideAction, in
   onInstructionsReady?: (request: ServiceRequestDto, button: HTMLButtonElement) => void;
   onInstructionsUnavailable?: (request: ServiceRequestDto, element: HTMLParagraphElement) => void;
   withdrawalReceipts: readonly ServiceRequestDto[];
-  onInstructionsWithdrawn?: (request: ServiceRequestDto) => void;
+  onShowListingRequests?: (request: ServiceRequestDto, heading?: HTMLHeadingElement) => void;
 }) {
   const headingId = useId();
+  const heading = useRef<HTMLHeadingElement>(null);
   const t = useMessages(catalogMessages);
   const requests = useMessages(serviceRequestMessages);
 
@@ -49,8 +50,8 @@ export function ListingRequests({ state, now, onOpen, listing, onGuideAction, in
   }, [target, instructionsTarget, onInstructionsReady]);
 
   useEffect(() => {
-    if (withdrawnTarget && instructionsTarget) onInstructionsWithdrawn?.(instructionsTarget);
-  }, [withdrawnTarget, instructionsTarget, onInstructionsWithdrawn]);
+    if (withdrawnTarget && instructionsTarget) onShowListingRequests?.(instructionsTarget);
+  }, [withdrawnTarget, instructionsTarget, onShowListingRequests]);
 
   if (state.kind === 'hidden' && !instructionsTarget) return null;
 
@@ -61,19 +62,33 @@ export function ListingRequests({ state, now, onOpen, listing, onGuideAction, in
       const acknowledged = withdrawalReceiptFor(withdrawalReceipts, row);
       return acknowledged && !confirmsWithdrawal(row, acknowledged);
     });
-  const canExplainNextStep = !instructionsTarget && state.kind === 'ready' && !state.registrationChanged
-    && !inconsistent && !unresolvedWithdrawal && rows.every(row => {
-      const status = requestStatus(row, now);
-      return status === 'withdrawn' || status === 'expired' || status === 'denied';
-    });
+  const verifiedHistory = state.kind === 'ready' && !state.registrationChanged && !inconsistent && !unresolvedWithdrawal;
+  const changedRequest = instructionsTarget && targetMissing && !receipt && verifiedHistory && endpoint
+    ? rows.find(row => row.resource === endpoint && canReviewChangedRequest(row, instructionsTarget, now))
+    : undefined;
+  const canExplainNextStep = !instructionsTarget && verifiedHistory && rows.every(row => {
+    const status = requestStatus(row, now);
+    return status === 'withdrawn' || status === 'expired' || status === 'denied';
+  });
   const hasDenial = rows.some(row => row.status === 'denied');
 
   return (
     <section aria-labelledby={headingId} className="min-w-0 space-y-2 border-b border-border pb-3">
-      <h4 id={headingId} className="text-sm font-semibold">{t.listingRequests}</h4>
+      <h4 ref={heading} id={headingId} tabIndex={-1} className="text-sm font-semibold">{t.listingRequests}</h4>
       {(state.kind === 'checking' || withdrawnTarget) && <p role="status" className="text-sm text-muted-foreground">{requests.checking}</p>}
       {targetMissing && instructionsTarget && (
-        <InstructionsUnavailable onReady={element => onInstructionsUnavailable?.(instructionsTarget, element)} />
+        <InstructionsUnavailable message={changedRequest ? t.requestStatusChanged : undefined}
+          onReady={element => onInstructionsUnavailable?.(instructionsTarget, element)} />
+      )}
+      {changedRequest && instructionsTarget && (
+        <Button type="button" variant="outline" size="sm" className="h-auto min-h-11 max-w-full whitespace-normal"
+          onClick={() => {
+            if (heading.current && canReviewChangedRequest(changedRequest, instructionsTarget, Date.now())) {
+              onShowListingRequests?.(instructionsTarget, heading.current);
+            }
+          }}>
+          {t.reviewServiceRequests}
+        </Button>
       )}
       {!instructionsTarget && state.kind === 'unavailable' && <p role="status" className="text-sm">{t.listingRequestsUnavailable}</p>}
       {!targetMissing && !withdrawnTarget && state.kind === 'ready' && (

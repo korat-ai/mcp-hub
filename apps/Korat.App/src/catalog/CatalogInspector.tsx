@@ -146,7 +146,7 @@ export function CatalogInspector({ entry, mobileOpen, headingRef, onBack, onSetu
 type GuideHandler = (listing: SharedServiceListing, action: GuideAction) => boolean;
 
 export function CatalogSharedInspector({ mobileOpen, headingRef, onBack, data, reference, failure, onRetry, onRefreshResults, onGuideAction,
-  instructionsTarget, onInstructionsReady, onInstructionsUnavailable, onInstructionsWithdrawn }: InspectorNavigation & {
+  instructionsTarget, onInstructionsReady, onInstructionsUnavailable, onShowListingRequests }: InspectorNavigation & {
   data: SharedServiceListing | undefined;
   reference?: string;
   failure?: 'unavailable' | 'retryable';
@@ -156,7 +156,7 @@ export function CatalogSharedInspector({ mobileOpen, headingRef, onBack, data, r
   instructionsTarget?: ServiceRequestDto;
   onInstructionsReady?: (request: ServiceRequestDto, button: HTMLButtonElement) => void;
   onInstructionsUnavailable?: (request: ServiceRequestDto, element: HTMLParagraphElement) => void;
-  onInstructionsWithdrawn?: (request: ServiceRequestDto) => void;
+  onShowListingRequests?: (request: ServiceRequestDto, heading?: HTMLHeadingElement) => void;
 }) {
   const t = useMessages(catalogMessages);
   const requests = useMessages(serviceRequestMessages);
@@ -197,7 +197,7 @@ export function CatalogSharedInspector({ mobileOpen, headingRef, onBack, data, r
             <CurrentListingRequests listing={data} onGuideAction={onGuideAction}
               instructionsTarget={instructionsTarget} onInstructionsReady={onInstructionsReady}
               onInstructionsUnavailable={onInstructionsUnavailable}
-              onInstructionsWithdrawn={onInstructionsWithdrawn} />
+              onShowListingRequests={onShowListingRequests} />
             <p className="text-sm text-muted-foreground">{isLocal ? t.listingLocalMode : t.listingRemoteMode}</p>
             <p className="text-sm text-muted-foreground">{t.listingDescription}</p>
           </>
@@ -222,13 +222,13 @@ export function CatalogSharedInspector({ mobileOpen, headingRef, onBack, data, r
 }
 
 function CurrentListingRequests({ listing, onGuideAction, instructionsTarget, onInstructionsReady, onInstructionsUnavailable,
-  onInstructionsWithdrawn }: {
+  onShowListingRequests }: {
   listing: SharedServiceListing;
   onGuideAction: GuideHandler;
   instructionsTarget?: ServiceRequestDto;
   onInstructionsReady?: (request: ServiceRequestDto, button: HTMLButtonElement) => void;
   onInstructionsUnavailable?: (request: ServiceRequestDto, element: HTMLParagraphElement) => void;
-  onInstructionsWithdrawn?: (request: ServiceRequestDto) => void;
+  onShowListingRequests?: (request: ServiceRequestDto, heading?: HTMLHeadingElement) => void;
 }) {
   const inbox = useContext(SentRequestsContext);
   const refresh = inbox?.refresh;
@@ -259,8 +259,8 @@ function CurrentListingRequests({ listing, onGuideAction, instructionsTarget, on
       if (instructionsTarget && sameNavigationRequest(request, instructionsTarget, Date.now())
         && inbox.isCurrent() && onGuideAction(listing, 'review')) onInstructionsReady?.(request, button);
     }} onInstructionsUnavailable={onInstructionsUnavailable}
-    onInstructionsWithdrawn={request => {
-      if (inbox.isCurrent() && onGuideAction(listing, 'review')) onInstructionsWithdrawn?.(request);
+    onShowListingRequests={(request, heading) => {
+      if (inbox.isCurrent() && onGuideAction(listing, 'review')) onShowListingRequests?.(request, heading);
     }} />;
 }
 

@@ -1808,6 +1808,7 @@ describe('Returning to service instructions from an own approved request', () =>
       await user.click(queue.getByRole('button', { name: requests.refresh }));
       await waitFor(() => expect(reads).toBeGreaterThan(before));
       expect(await screen.findByText(failureNotice)).toBeVisible();
+      expect(screen.queryByRole('button', { name: t.reviewServiceRequests })).toBeNull();
       expect(screen.queryByRole('button', { name: t.newRequestGuideTitle })).toBeNull();
       expect(withdraw).toHaveBeenCalledTimes(1);
     },
@@ -1858,7 +1859,90 @@ describe('Returning to service instructions from an own approved request', () =>
     expect(resume).toBeNull();
   });
 
-  it('withdrawal by another person with fresh version is not a local withdrawal', async () => {
+  it.each([
+    { status: 'confirmed', neighbour: 'pending', mobile: false },
+    { status: 'withdrawn', neighbour: 'denied', mobile: true },
+    { status: 'withdrawn', neighbour: 'approved', mobile: false },
+    { status: 'withdrawn', neighbour: 'expired', mobile: false },
+    { status: 'expired', neighbour: 'withdrawn', mobile: true },
+  ] as const)('reviews the exact service after an external $status beside $neighbour (mobile=$mobile)', async ({ status, neighbour, mobile }) => {
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    const target = request('approved', { expiresAt: new Date(now + 60_000).toISOString() });
+    const other = request('withdrawn', {
+      id: '44b00000-1111-4111-a111-111111111111', publicationId: '33110001-1111-4111-a111-111111111111',
+    });
+    const adjacent = request(neighbour, { id: '44c00000-1111-4111-a111-111111111111' });
+    let rows = [target, other, adjacent];
+    const get = vi.fn(() => inbox(rows));
+    server.use(http.get(requestsPath, get));
+    const network = vi.fn();
+    server.events.on('request:start', ({ request: req }) => network(req.method));
+    const { user, guide, query, history } = await openApprovedInstructions(target, mobile);
+    const write = vi.spyOn(navigator.clipboard, 'writeText');
+    await user.click(guide);
+    expect(within(guide.closest('li')!).getByText(endpoint)).toBeVisible();
+    const before = get.mock.calls.length;
+    if (status === 'expired') clock.mockReturnValue(now + 61_000);
+    rows = [{
+      ...target,
+      status: status === 'confirmed' ? 'approved' : status,
+      confirmation: status === 'confirmed' ? 'confirmed' : null,
+      version: status === 'withdrawn' ? '55b00000-1111-4111-a111-111111111111' : target.version,
+    }, other, adjacent];
+    await act(async () => { await query.invalidateQueries({ queryKey: serviceRequestsKey(employee) }); });
+    expect(get.mock.calls.length).toBeGreaterThan(before);
+    const warning = await screen.findByText(t.requestStatusChanged);
+    expect(warning.closest('[role="alert"]')).not.toBeNull();
+    expect(screen.queryByText(failureNotice)).toBeNull();
+    const review = screen.getByRole('button', { name: t.reviewServiceRequests });
+    await settleFocusFrame();
+    expect(screen.queryByRole('button', { name: t.resumeGuideTitle })).toBeNull();
+    expect(screen.queryByRole('button', { name: t.newRequestGuideTitle })).toBeNull();
+    expect(screen.queryByRole('button', { name: t.requestGuideCopyAddress })).toBeNull();
+    const closed = within(screen.getByRole('region', { name: t.listingRequests }));
+    expect(closed.queryByTitle(adjacent.id)).toBeNull();
+    expect(closed.queryByTitle(target.id)).toBeNull();
+
+    if (mobile) {
+      review.focus();
+      await user.keyboard('{Enter}');
+    } else {
+      await user.click(review);
+    }
+    const panel = within(await screen.findByRole('region', { name: t.listingRequests }));
+    await waitFor(() => expect(panel.getByRole('heading', { name: t.listingRequests })).toHaveFocus());
+    expect(panel.getByTitle(target.id)).toBeVisible();
+    expect(panel.getByTitle(adjacent.id)).toBeVisible();
+    expect(panel.queryByTitle(other.id)).toBeNull();
+    const adjacentRow = within(panel.getByTitle(adjacent.id).closest('li')!);
+    expect(adjacentRow.getByText(requests[neighbour])).toBeVisible();
+    if (neighbour === 'denied') expect(panel.getByText(t.afterDenial)).toBeVisible();
+    const targetRow = within(panel.getByTitle(target.id).closest('li')!);
+    expect(targetRow.getByText(status === 'confirmed' ? requests.confirmationRecorded : requests[status])).toBeVisible();
+    if (neighbour === 'approved') {
+      const resume = panel.getByRole('button', { name: t.resumeGuideTitle });
+      expect(resume).toHaveAttribute('aria-expanded', 'false');
+      expect(resume.closest('li')).toContainElement(panel.getByTitle(adjacent.id));
+    } else {
+      expect(panel.queryByRole('button', { name: t.resumeGuideTitle })).toBeNull();
+    }
+    if (neighbour === 'expired' || neighbour === 'withdrawn') {
+      expect(panel.getByRole('button', { name: t.newRequestGuideTitle })).toHaveAttribute('aria-expanded', 'false');
+    } else {
+      expect(panel.queryByRole('button', { name: t.newRequestGuideTitle })).toBeNull();
+    }
+    expect(screen.queryByText(t.requestStatusChanged)).toBeNull();
+    expect(panel.queryByRole('button', { name: t.requestGuideTitle })).toBeNull();
+    expect(panel.queryByRole('button', { name: t.requestGuideCopyAddress })).toBeNull();
+    expect(panel.queryByText(endpoint)).toBeNull();
+    expect(write).not.toHaveBeenCalled();
+    expect(network.mock.calls.every(([method]) => method === 'GET')).toBe(true);
+    expect(window.sessionStorage.getItem('korat:catalog-return')).toBeNull();
+    expect(history.location.href).toBe('/app/catalog');
+  });
+
+  it('withdrawal by another person with fresh version offers review instead of local withdrawal guidance', async () => {
     const target = request('approved');
     let row = target;
     server.use(http.get(requestsPath, () => inbox([row])));
@@ -1867,8 +1951,70 @@ describe('Returning to service instructions from an own approved request', () =>
     const queue = within(screen.getByRole('region', { name: requests.sent }));
     await user.click(queue.getByRole('button', { name: requests.refresh }));
     expect(await queue.findByText(requests.withdrawn)).toBeVisible();
+    expect(await screen.findByText(t.requestStatusChanged)).toBeVisible();
+    expect(screen.queryByText(failureNotice)).toBeNull();
+    expect(screen.getByRole('button', { name: t.reviewServiceRequests })).toBeVisible();
+    expect(screen.queryByRole('button', { name: t.newRequestGuideTitle })).toBeNull();
+    expect(screen.queryByRole('button', { name: t.resumeGuideTitle })).toBeNull();
+  });
+
+  it.each([
+    { label: 'unchanged withdrawal version', changed: { status: 'withdrawn', confirmation: null } },
+    { label: 'confirmation with new version', changed: { confirmation: 'confirmed', version: '55b00000-1111-4111-a111-111111111111' } },
+    { label: 'expired before original deadline', changed: { status: 'expired', confirmation: null } },
+    { label: 'same id with changed app', changed: { confirmation: 'confirmed', clientId: 'different-registration' } },
+    { label: 'changed revision', changed: { confirmation: 'confirmed', revision: publicationId } },
+    { label: 'changed deadline', changed: { confirmation: 'confirmed', expiresAt: new Date(Date.now() + 120_000).toISOString() } },
+    { label: 'other request confirmed', changed: { confirmation: 'otherConfirmed' } },
+    { label: 'unconfirmed withdrawal', changed: { status: 'withdrawn', confirmation: 'returnToApp', version: '55b00000-1111-4111-a111-111111111111' } },
+  ] as const)('retains the old verification failure for $label after the shortcut is open', async ({ changed }) => {
+    const target = request('approved');
+    let row = target;
+    server.use(http.get(requestsPath, () => inbox([row])));
+    const { user, guide, query } = await openApprovedInstructions(target, false);
+    await user.click(guide);
+    row = { ...target, ...changed };
+    await act(async () => { await query.invalidateQueries({ queryKey: serviceRequestsKey(employee) }); });
     expect(await screen.findByText(failureNotice)).toBeVisible();
-    expect(screen.queryByRole('button', {name: t.newRequestGuideTitle})).toBeNull();
+    expect(screen.queryByText(t.requestStatusChanged)).toBeNull();
+    expect(screen.queryByRole('button', { name: t.reviewServiceRequests })).toBeNull();
+    expect(screen.queryByRole('button', { name: t.resumeGuideTitle })).toBeNull();
+    expect(screen.queryByRole('button', { name: t.newRequestGuideTitle })).toBeNull();
+    expect(screen.queryByRole('button', { name: t.requestGuideCopyAddress })).toBeNull();
+  });
+
+  it('does not open service history when review is clicked while a subsequent inbox refresh starts', async () => {
+    const target = request('approved');
+    let row = target;
+    server.use(http.get(requestsPath, () => inbox([row])));
+    const { query } = await openApprovedInstructions(target, false);
+    row = { ...target, confirmation: 'confirmed' };
+    await act(async () => { await query.invalidateQueries({ queryKey: serviceRequestsKey(employee) }); });
+    const review = await screen.findByRole('button', { name: t.reviewServiceRequests });
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    server.use(http.get(requestsPath, async () => {
+      await pending;
+      return inbox([{ ...row, clientId: 'different-registration' }]);
+    }));
+    let refreshing!: Promise<void>;
+    try {
+      act(() => {
+        refreshing = query.invalidateQueries({ queryKey: serviceRequestsKey(employee) });
+        review.click();
+      });
+      const panel = screen.queryByRole('region', { name: t.listingRequests });
+      expect(panel && within(panel).queryByTitle(target.id)).toBeNull();
+      expect(screen.queryByRole('button', { name: t.resumeGuideTitle })).toBeNull();
+      expect(screen.queryByRole('button', { name: t.newRequestGuideTitle })).toBeNull();
+    } finally {
+      release();
+      await act(async () => { await refreshing; });
+    }
+    expect(await screen.findByText(failureNotice)).toBeVisible();
+    expect(screen.queryByRole('button', { name: t.reviewServiceRequests })).toBeNull();
+    const panel = screen.queryByRole('region', { name: t.listingRequests });
+    expect(panel && within(panel).queryByTitle(target.id)).toBeNull();
   });
 
   it.each(['reselect', 'repeat POST', 'changed approved version', 'after verification and later stale read'] as const)('repeated operations after withdrawal (%s)', async mode => {

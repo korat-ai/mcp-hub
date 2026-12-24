@@ -97,6 +97,10 @@ both accounts see that the employee needs to return to the app after approval.
    including port and path, service address and permissions. Keep a working
    connection intact. Do not forward the sign-in link.
 
+If the status changes while the service is open, choose **Review requests
+for this service** when available. Match the request reference and deadline
+before continuing. If you only see a warning, refresh your requests first.
+
 Both accounts can see that confirmation was recorded. A second request with
 different permissions cannot automatically replace an existing confirmation
 for the same app and service. In the app, check that the expected tool
