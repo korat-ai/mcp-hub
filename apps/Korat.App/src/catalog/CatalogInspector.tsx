@@ -15,9 +15,9 @@ import { catalogMessages } from '@/i18n/catalog';
 import { serviceRequestMessages } from '@/i18n/serviceRequests';
 import { spaceMcpEndpoint } from '@/lib/spaceMcpEndpoint';
 import { cn } from '@/lib/utils';
-import type { ServiceRequestDto, SharedServiceListing } from '@/types/api';
+import type { SharedServiceListing } from '@/types/api';
 import type { CatalogEntry, GuideAction } from './catalog';
-import { ListingRequests } from './ListingRequests';
+import { ListingRequests, type RequestNavigation } from './ListingRequests';
 import { InstructionsUnavailable } from './InstructionsUnavailable';
 
 const MODE_ICON = { http: Globe2, local: LaptopMinimal };
@@ -146,17 +146,13 @@ export function CatalogInspector({ entry, mobileOpen, headingRef, onBack, onSetu
 type GuideHandler = (listing: SharedServiceListing, action: GuideAction) => boolean;
 
 export function CatalogSharedInspector({ mobileOpen, headingRef, onBack, data, reference, failure, onRetry, onRefreshResults, onGuideAction,
-  instructionsTarget, onInstructionsReady, onInstructionsUnavailable, onShowListingRequests }: InspectorNavigation & {
+  ...navigation }: InspectorNavigation & RequestNavigation & {
   data: SharedServiceListing | undefined;
   reference?: string;
   failure?: 'unavailable' | 'retryable';
   onRetry: () => void;
   onGuideAction: GuideHandler;
   onRefreshResults?: () => void;
-  instructionsTarget?: ServiceRequestDto;
-  onInstructionsReady?: (request: ServiceRequestDto, button: HTMLButtonElement) => void;
-  onInstructionsUnavailable?: (request: ServiceRequestDto, element: HTMLParagraphElement) => void;
-  onShowListingRequests?: (request: ServiceRequestDto, heading?: HTMLHeadingElement) => void;
 }) {
   const t = useMessages(catalogMessages);
   const requests = useMessages(serviceRequestMessages);
@@ -194,10 +190,7 @@ export function CatalogSharedInspector({ mobileOpen, headingRef, onBack, data, r
                 <dd className="min-w-0 text-xs wrap-anywhere"><code>{reference}</code></dd>
               </>}
             </dl>
-            <CurrentListingRequests listing={data} onGuideAction={onGuideAction}
-              instructionsTarget={instructionsTarget} onInstructionsReady={onInstructionsReady}
-              onInstructionsUnavailable={onInstructionsUnavailable}
-              onShowListingRequests={onShowListingRequests} />
+            <CurrentListingRequests listing={data} onGuideAction={onGuideAction} {...navigation} />
             <p className="text-sm text-muted-foreground">{isLocal ? t.listingLocalMode : t.listingRemoteMode}</p>
             <p className="text-sm text-muted-foreground">{t.listingDescription}</p>
           </>
@@ -221,15 +214,12 @@ export function CatalogSharedInspector({ mobileOpen, headingRef, onBack, data, r
   );
 }
 
-function CurrentListingRequests({ listing, onGuideAction, instructionsTarget, onInstructionsReady, onInstructionsUnavailable,
-  onShowListingRequests }: {
+function CurrentListingRequests({ listing, onGuideAction, shortcut, onInstructionsReady, onInstructionsUnavailable,
+  onShowListingRequests }: RequestNavigation & {
   listing: SharedServiceListing;
   onGuideAction: GuideHandler;
-  instructionsTarget?: ServiceRequestDto;
-  onInstructionsReady?: (request: ServiceRequestDto, button: HTMLButtonElement) => void;
-  onInstructionsUnavailable?: (request: ServiceRequestDto, element: HTMLParagraphElement) => void;
-  onShowListingRequests?: (request: ServiceRequestDto, heading?: HTMLHeadingElement) => void;
 }) {
+  const instructionsTarget = shortcut?.request;
   const inbox = useContext(SentRequestsContext);
   const refresh = inbox?.refresh;
   const [checked, setChecked] = useState<{ listing: SharedServiceListing; verified: boolean }>();
@@ -244,23 +234,23 @@ function CurrentListingRequests({ listing, onGuideAction, instructionsTarget, on
 
   if (!inbox || inbox.accountId !== normalizeAccountId(listing.accountId)) {
     return instructionsTarget && (
-      <InstructionsUnavailable onReady={element => onInstructionsUnavailable?.(instructionsTarget, element)} />
+      <InstructionsUnavailable onReady={element => onInstructionsUnavailable(instructionsTarget, element)} />
     );
   }
   const state: SentRequestState = inbox.state.kind === 'ready' && !(checked?.listing === listing && checked.verified)
     ? { kind: instructionsTarget && checked?.listing === listing ? 'unavailable' : 'checking' } : inbox.state;
-  return <ListingRequests state={state} now={inbox.now} onOpen={request => {
+  return <ListingRequests state={state} now={inbox.now} shortcut={shortcut} onOpen={request => {
     if (instructionsTarget && (!sameNavigationRequest(request, instructionsTarget, Date.now())
       || !inbox.isCurrent() || !onGuideAction(listing, 'review'))) return;
     inbox.open(request);
   }} listing={listing}
     onGuideAction={action => inbox.isCurrent() && onGuideAction(listing, action)}
-    withdrawalReceipts={inbox.withdrawalReceipts} instructionsTarget={instructionsTarget} onInstructionsReady={(request, button) => {
+    withdrawalReceipts={inbox.withdrawalReceipts} onInstructionsReady={(request, button) => {
       if (instructionsTarget && sameNavigationRequest(request, instructionsTarget, Date.now())
-        && inbox.isCurrent() && onGuideAction(listing, 'review')) onInstructionsReady?.(request, button);
+        && inbox.isCurrent() && onGuideAction(listing, 'review')) onInstructionsReady(request, button);
     }} onInstructionsUnavailable={onInstructionsUnavailable}
     onShowListingRequests={(request, heading) => {
-      if (inbox.isCurrent() && onGuideAction(listing, 'review')) onShowListingRequests?.(request, heading);
+      if (inbox.isCurrent() && onGuideAction(listing, 'review')) onShowListingRequests(request, heading);
     }} />;
 }
 

@@ -56,7 +56,8 @@ type ServiceRequestsProps = {
   onReviewStart?: () => void;
   ownerRefresh?: OwnerInboxRefresh;
   reviewPermissions?: boolean;
-  onWithdrawalResult?: (request: ServiceRequestDto, result: 'acknowledged' | 'unconfirmed') => void;
+  onWithdrawalSubmitted?: (request: ServiceRequestDto) => void;
+  onWithdrawalSucceeded?: (request: ServiceRequestDto) => void;
 };
 
 export function ServiceRequestsSection(props: ServiceRequestsProps) {
@@ -82,7 +83,7 @@ export function ServiceRequestsSection(props: ServiceRequestsProps) {
 
 function RequestsForAccount({
   accountId, direction, me, children, onContinue, continuing, onRequestsRefreshed, onReviewStart, ownerRefresh,
-  onWithdrawalResult, reviewPermissions,
+  onWithdrawalSubmitted, onWithdrawalSucceeded, reviewPermissions,
 }: ServiceRequestsProps & {
   accountId: string;
   me: ReturnType<typeof useMe>;
@@ -243,6 +244,7 @@ function RequestsForAccount({
       // The server checks the original pending version if approval won a withdrawal race.
       posting = true;
       outcome = 'writeFailed';
+      if (direction === 'sent' && action === 'withdraw') onWithdrawalSubmitted?.(request);
       await api.organizationSharing.serviceRequests.update(request.id, action, { accountId, version: request.version });
       outcome = 'checking';
       if (direction === 'sent' && action === 'withdraw' && requestDecision(queryClient, accountId, direction) === operation) {
@@ -252,13 +254,10 @@ function RequestsForAccount({
       }
       if (!current()) return;
       setFeedback({ kind: 'success', message: done[action] });
-      if (direction === 'sent' && action === 'withdraw') onWithdrawalResult?.(request, 'acknowledged');
+      if (direction === 'sent' && action === 'withdraw') onWithdrawalSucceeded?.(request);
       await refetch();
       if (current()) outcome = 'idle';
     } catch (error) {
-      if (current() && outcome === 'writeFailed' && direction === 'sent' && target?.action === 'withdraw') {
-        onWithdrawalResult?.(target.request, 'unconfirmed');
-      }
       const status = statusOf(error);
       if (isAuthError(error)) outcome = 'authRequired';
       else if (posting && (status === 404 || status === 409)) outcome = 'checking';

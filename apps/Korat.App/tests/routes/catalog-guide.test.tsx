@@ -1814,6 +1814,82 @@ describe('Returning to service instructions from an own approved request', () =>
     },
   );
 
+  it.each(['retry before reply', 'retry after reply', 'catalog sign-in required'] as const)(
+    'keeps a local withdrawal separate from an external change across %s', async scenario => {
+      const target = request('approved');
+      let row = target;
+      let interrupt = false;
+      let release!: () => void;
+      const pending = new Promise<void>(resolve => { release = resolve; });
+      const withdraw = vi.fn(async () => {
+        await pending;
+        row = { ...target, status: 'withdrawn', confirmation: null, version: '55b00000-1111-4111-a111-111111111111' };
+        return new HttpResponse(null, { status: 500 });
+      });
+      const signIn = scenario === 'catalog sign-in required';
+      server.use(
+        http.get(requestsPath, () => inbox([row])),
+        http.get('/api/catalog', () => interrupt && signIn ? new HttpResponse(null, { status: 401 }) : HttpResponse.json(catalog)),
+        http.get(listingPath, () => interrupt && !signIn ? new HttpResponse(null, { status: 503 }) : HttpResponse.json(listing)),
+        http.post(`${requestsPath}/${target.id}/withdraw`, withdraw),
+      );
+      const { user, query } = await openApprovedInstructions(target, false);
+      await withdrawFromInstructions(user, target);
+      try {
+        await waitFor(() => expect(withdraw).toHaveBeenCalledOnce());
+        interrupt = true;
+        act(() => { window.dispatchEvent(new Event('focus')); });
+        if (signIn) {
+          await screen.findByText(t.authRequired);
+          expect(screen.queryByRole('region', { name: requests.sent })).toBeNull();
+        } else {
+          await screen.findByRole('button', { name: t.listingRetry });
+        }
+        interrupt = false;
+        if (scenario === 'retry before reply') {
+          await user.click(screen.getByRole('button', { name: t.listingRetry }));
+          await screen.findByRole('heading', { name: listing.name });
+        }
+        release();
+        if (signIn) {
+          await waitFor(() => expect(query.getQueryData(['employee-withdrawal', employee])).toEqual({ phase: 'writeFailed' }));
+          await user.click(screen.getByRole('button', { name: t.refresh }));
+        }
+        const sent = within(await screen.findByRole('region', { name: requests.sent }));
+        await sent.findByText(requests.writeFailed);
+        await user.click(sent.getByRole('button', { name: requests.refresh }));
+        await sent.findByText(requests.withdrawn);
+        if (scenario === 'retry after reply') {
+          await user.click(screen.getByRole('button', { name: t.listingRetry }));
+          await screen.findByRole('heading', { name: listing.name });
+        }
+        const panel = within(await screen.findByRole('region', { name: t.listingRequests }));
+        expect(await panel.findByText(failureNotice)).toBeVisible();
+        expect(panel.queryByRole('button')).toBeNull();
+        expect(withdraw).toHaveBeenCalledOnce();
+      } finally {
+        release();
+      }
+    },
+  );
+
+  it.each(['confirmed', 'withdrawn'] as const)('keeps the old shortcut closed if a stale approval follows %s', async status => {
+    const target = request('approved');
+    let row = target;
+    server.use(http.get(requestsPath, () => inbox([row])));
+    const { query } = await openApprovedInstructions(target, false);
+    const refresh = () => act(async () => { await query.invalidateQueries({ queryKey: serviceRequestsKey(employee) }); });
+    row = status === 'confirmed' ? { ...target, confirmation: 'confirmed' }
+      : { ...target, status: 'withdrawn', confirmation: null, version: '55b00000-1111-4111-a111-111111111111' };
+    await refresh();
+    await screen.findByRole('button', { name: t.reviewServiceRequests });
+    row = target;
+    await refresh();
+    const panel = within(await screen.findByRole('region', { name: t.listingRequests }));
+    expect(await panel.findByText(failureNotice)).toBeVisible();
+    expect(panel.queryByRole('button')).toBeNull();
+  });
+
   it('after POST 204 and a 503 on the detail read, retrying should show new guidance', async () => {
     const target = request('approved');
     let row = target;

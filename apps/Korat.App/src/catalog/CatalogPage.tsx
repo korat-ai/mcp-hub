@@ -20,6 +20,7 @@ import type { CatalogEntry, GuideAction, SharedCatalogEntry } from './catalog';
 import { useCatalogReturn } from './catalogReturn';
 import { CatalogInspector, CatalogInspectorPlaceholder, CatalogServiceRow, CatalogSetupDialog, CatalogSharedInspector } from './CatalogInspector';
 import { InstructionsUnavailable } from './InstructionsUnavailable';
+import type { RequestShortcut } from './ListingRequests';
 
 const RETURN_URL = encodeURIComponent('/app/catalog');
 const DESKTOP_CATALOG = '(min-width: 1024px)';
@@ -191,7 +192,8 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
   const [listingBlock, setListingBlock] = useState<ListingBlock>();
   const catalogBlocked = listingBlock !== undefined;
   const [verifying, setVerifying] = useState(false);
-  const [instructionsTarget, setInstructionsTarget] = useState<ServiceRequestDto>();
+  const [shortcut, setShortcut] = useState<RequestShortcut>();
+  const instructionsTarget = shortcut?.request;
   const [instructionsFailed, setInstructionsFailed] = useState(false);
   const [selected, setSelected] = useState<string | null>();
   const instructionsActive = useRef(false);
@@ -286,7 +288,7 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
     instructionsActive.current = false;
     pendingInstructionsFocus.current = undefined;
     pendingInstructionsFailure.current = undefined;
-    setInstructionsTarget(undefined);
+    setShortcut(undefined);
     setInstructionsFailed(false);
     onInstructionsAccount(undefined);
   }, [onInstructionsAccount]);
@@ -418,7 +420,8 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
     instructionsActive.current = true;
     navigationRunning.current = true;
     onInstructionsAccount(accountId);
-    setInstructionsTarget(request);
+    // A retry verifies the same shortcut and must not erase a known state change.
+    setShortcut(previous => previous?.request === request ? previous : { request });
     setInstructionsFailed(false);
     // The previous listing's retry belongs to its own catalog read.
     setListingBlock(undefined);
@@ -730,7 +733,13 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
               <CatalogSharedInspector mobileOpen={showingMobileDetail || blockedInspector} headingRef={headingRef} onBack={backToResults}
                 data={!checkingListing && listing.isSuccess ? listing.data : undefined} reference={sharedEntry?.reference} failure={listingFailure}
                 onRetry={retryListing} onRefreshResults={blockedInspector ? backToResults : undefined} onGuideAction={handleGuideAction}
-                instructionsTarget={instructionsTarget} onInstructionsReady={focusInstructions} onInstructionsUnavailable={focusInstructionsFailure}
+                shortcut={shortcut} onInstructionsReady={focusInstructions}
+                onInstructionsUnavailable={(request, element, changed) => {
+                  if (changed && !shortcut?.closedBy) {
+                    setShortcut(current => current?.request === request && !current.closedBy ? { request, closedBy: 'changed' } : current);
+                  }
+                  focusInstructionsFailure(request, element);
+                }}
                 onShowListingRequests={(request, heading) => {
                   if (latestListingVisit.current !== listingVisit || !instructionsActive.current || request !== instructionsTarget) return;
                   clearInstructions();
@@ -765,17 +774,16 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
         // A late listing would refresh the inbox and dismiss the employee's decision dialog.
         if (instructionsTarget && (verifying || listing.isFetching)) closeInstructions();
       }}
-      onWithdrawalResult={(request, result) => {
-        if (!mountedRef.current || latestListingVisit.current !== listingVisit || !instructionsActive.current
-          || !instructionsTarget || request.id !== instructionsTarget.id) return;
-        if (result === 'unconfirmed') {
-          // A later read cannot tell us who submitted a withdrawal. Invalidate this shortcut.
-          setInstructionsFailed(true);
-          return;
-        }
+      onWithdrawalSubmitted={request => {
+        // Retry can replace the listing or unmount the queue before the write returns.
+        // The same shortcut still needs a receipt before it can show the history.
+        setShortcut(current => current?.request.id === request.id ? { ...current, closedBy: 'localWithdrawal' } : current);
+      }}
+      onWithdrawalSucceeded={request => {
         // The queue has recorded the write. An exact, freshly read withdrawn row
         // must still confirm the transition before the shortcut can be released.
-        if (request.version === instructionsTarget.version
+        if (mountedRef.current && latestListingVisit.current === listingVisit && instructionsActive.current && instructionsTarget
+          && request.id === instructionsTarget.id && request.version === instructionsTarget.version
           && request.status === instructionsTarget.status && request.confirmation === instructionsTarget.confirmation
           && sameRequestDetails(request, instructionsTarget)) {
           // The publication may have changed while the decision was in flight.

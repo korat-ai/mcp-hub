@@ -13,18 +13,26 @@ import { InstructionsUnavailable } from './InstructionsUnavailable';
 import { verifiedRequestEndpoint } from './requestGuideEndpoint';
 import type { GuideAction } from './catalog';
 
-export function ListingRequests({ state, now, onOpen, listing, onGuideAction, instructionsTarget, onInstructionsReady,
-  onInstructionsUnavailable, withdrawalReceipts, onShowListingRequests }: {
+export type RequestShortcut = {
+  request: ServiceRequestDto;
+  closedBy?: 'localWithdrawal' | 'changed';
+};
+
+export type RequestNavigation = {
+  shortcut?: RequestShortcut;
+  onInstructionsReady: (request: ServiceRequestDto, button: HTMLButtonElement) => void;
+  onInstructionsUnavailable: (request: ServiceRequestDto, element: HTMLParagraphElement, changed?: boolean) => void;
+  onShowListingRequests: (request: ServiceRequestDto, heading?: HTMLHeadingElement) => void;
+};
+
+export function ListingRequests({ state, now, onOpen, listing, onGuideAction, shortcut, onInstructionsReady,
+  onInstructionsUnavailable, withdrawalReceipts, onShowListingRequests }: RequestNavigation & {
   state: SentRequestState;
   now: number;
   onOpen: (request: ServiceRequestDto) => void;
   listing: SharedServiceListing;
   onGuideAction: (action: GuideAction) => boolean;
-  instructionsTarget?: ServiceRequestDto;
-  onInstructionsReady?: (request: ServiceRequestDto, button: HTMLButtonElement) => void;
-  onInstructionsUnavailable?: (request: ServiceRequestDto, element: HTMLParagraphElement) => void;
   withdrawalReceipts: readonly ServiceRequestDto[];
-  onShowListingRequests?: (request: ServiceRequestDto, heading?: HTMLHeadingElement) => void;
 }) {
   const headingId = useId();
   const heading = useRef<HTMLHeadingElement>(null);
@@ -34,8 +42,9 @@ export function ListingRequests({ state, now, onOpen, listing, onGuideAction, in
   const listingKey = [listing.accountId, listing.id, listing.revision, listing.requestEndpoint];
   const { rows, inconsistent } = requestsForListing(state.kind === 'ready' ? state.rows : [], listing);
   const endpoint = verifiedRequestEndpoint(listing);
+  const instructionsTarget = shortcut?.request;
   const receipt = instructionsTarget && withdrawalReceiptFor(withdrawalReceipts, instructionsTarget);
-  const target = !receipt && instructionsTarget && state.kind === 'ready' && !state.registrationChanged && !inconsistent
+  const target = !shortcut?.closedBy && !receipt && instructionsTarget && state.kind === 'ready' && !state.registrationChanged && !inconsistent
     ? rows.find(row => sameNavigationRequest(row, instructionsTarget, now) && endpoint && row.resource === endpoint)
     : undefined;
   const withdrawnTarget = receipt && instructionsTarget && receipt.version === instructionsTarget.version
@@ -46,11 +55,11 @@ export function ListingRequests({ state, now, onOpen, listing, onGuideAction, in
   const targetButton = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
-    if (target && instructionsTarget && targetButton.current) onInstructionsReady?.(instructionsTarget, targetButton.current);
+    if (target && instructionsTarget && targetButton.current) onInstructionsReady(instructionsTarget, targetButton.current);
   }, [target, instructionsTarget, onInstructionsReady]);
 
   useEffect(() => {
-    if (withdrawnTarget && instructionsTarget) onShowListingRequests?.(instructionsTarget);
+    if (withdrawnTarget && instructionsTarget) onShowListingRequests(instructionsTarget);
   }, [withdrawnTarget, instructionsTarget, onShowListingRequests]);
 
   if (state.kind === 'hidden' && !instructionsTarget) return null;
@@ -63,7 +72,7 @@ export function ListingRequests({ state, now, onOpen, listing, onGuideAction, in
       return acknowledged && !confirmsWithdrawal(row, acknowledged);
     });
   const verifiedHistory = state.kind === 'ready' && !state.registrationChanged && !inconsistent && !unresolvedWithdrawal;
-  const changedRequest = instructionsTarget && targetMissing && !receipt && verifiedHistory && endpoint
+  const changedRequest = instructionsTarget && targetMissing && shortcut?.closedBy !== 'localWithdrawal' && !receipt && verifiedHistory && endpoint
     ? rows.find(row => row.resource === endpoint && canReviewChangedRequest(row, instructionsTarget, now))
     : undefined;
   const canExplainNextStep = !instructionsTarget && verifiedHistory && rows.every(row => {
@@ -78,13 +87,13 @@ export function ListingRequests({ state, now, onOpen, listing, onGuideAction, in
       {(state.kind === 'checking' || withdrawnTarget) && <p role="status" className="text-sm text-muted-foreground">{requests.checking}</p>}
       {targetMissing && instructionsTarget && (
         <InstructionsUnavailable message={changedRequest ? t.requestStatusChanged : undefined}
-          onReady={element => onInstructionsUnavailable?.(instructionsTarget, element)} />
+          onReady={element => onInstructionsUnavailable(instructionsTarget, element, Boolean(changedRequest))} />
       )}
       {changedRequest && instructionsTarget && (
         <Button type="button" variant="outline" size="sm" className="h-auto min-h-11 max-w-full whitespace-normal"
           onClick={() => {
             if (heading.current && canReviewChangedRequest(changedRequest, instructionsTarget, Date.now())) {
-              onShowListingRequests?.(instructionsTarget, heading.current);
+              onShowListingRequests(instructionsTarget, heading.current);
             }
           }}>
           {t.reviewServiceRequests}

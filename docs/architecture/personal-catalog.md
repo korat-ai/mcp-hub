@@ -140,8 +140,9 @@ can replace `returnToApp` on the same unexpired version. A withdrawal needs
 a new version. Expiry needs the server's expired status and the original
 deadline to have passed. A local clock tick alone closes the guide.
 Unresolved withdrawal receipts and registration changes block this shortcut.
-A failed withdrawal submission invalidates the open shortcut for that
-request, even if a later read shows a withdrawal.
+Keep the old instructions closed across listing retries and late reads.
+Remember a local submission on that open shortcut before the write starts.
+If the response is lost, a later withdrawn row alone cannot release it.
 On activation, check the current visit and reads again, keep the revision
 pinned and focus the history heading. The ordinary listing rules then apply
 to all matching requests. A verified local withdrawal keeps its existing
