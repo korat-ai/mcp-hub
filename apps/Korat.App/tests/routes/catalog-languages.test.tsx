@@ -10,6 +10,7 @@ import { queryKeys } from '@/lib/queryKeys';
 import { toastReceipt } from '@/lib/toast';
 import { routeTree } from '@/routeTree.gen';
 import type { CatalogDto } from '@/types/api';
+import { expectAccessReviewTime } from '../expectAccessReviewTime';
 import { server } from '../setup';
 
 vi.mock('@/lib/toast', () => ({ toastReceipt: vi.fn() }));
@@ -21,7 +22,7 @@ const spaceName = 'Órbita 北';
 const sharedSpace = 'Équipe 世界';
 const serviceName = 'Runbooks / Откат';
 const listingPath = `/api/organization-sharing/services/${serviceId}/listing`;
-const approvedAt = '2026-05-01T13:47:29Z';
+const approvedAt = '2026-05-01T21:47:29Z';
 const organizationName = 'Platform Ops';
 const endpoint = 'https://localhost/mcp/Space%20%26%2004';
 const toml = '[mcp_servers.korat_Space___04]\nurl = "https://localhost/mcp/Space%20%26%2004"';
@@ -221,7 +222,8 @@ describe('Catalog in English, Russian and Spanish', () => {
     expect(inspector().getByText(organization)).toBeVisible();
     expect(inspector().getByText(organizationName)).toBeVisible();
     expect(inspector().getByText(approval)).toBeVisible();
-    expect(inspector().getByText(new Date(approvedAt).toLocaleString(locale))).toHaveAttribute('datetime', approvedAt);
+    const published = inspector().getByText(approval).nextElementSibling?.querySelector('time');
+    expectAccessReviewTime(published, approvedAt, locale);
     expect(inspector().getByText(execution)).toBeVisible();
     expect(inspector().queryByRole('button', { name: setup })).toBeNull();
     expect(inspector().queryByRole('link')).toBeNull();
@@ -282,10 +284,11 @@ describe('Catalog in English, Russian and Spanish', () => {
     expect(await within(screen.getByRole('region', { name: 'Service details' })).findByText(sharedSpace)).toBeVisible();
 
     act(() => setLanguage('ru'));
-    const details = within(screen.getByRole('region', { name: 'Сведения о сервисе' }));
+    const inspector = screen.getByRole('region', { name: 'Сведения о сервисе' });
+    const details = within(inspector);
     expect(details.getByText(sharedSpace)).toBeVisible();
     expect(details.getByText('Только карточка')).toBeVisible();
-    expect(details.getByText(new Date(approvedAt).toLocaleString('ru'))).toBeVisible();
+    expectAccessReviewTime(inspector.querySelector('time'), approvedAt, 'ru');
     await user.click(details.getByRole('button', { name: 'Вернуться к результатам' }));
     expect(screen.getByRole('searchbox', { name: 'Поиск сервисов' })).toHaveValue('ОТКАТ');
     expect(screen.getByText('Найдено 2 сервиса')).toBeVisible();

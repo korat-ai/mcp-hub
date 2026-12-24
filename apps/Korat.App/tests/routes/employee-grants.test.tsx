@@ -15,6 +15,7 @@ import { serviceRequestsKey } from '@/account/serviceRequests';
 import { serviceRequestMessages } from '@/i18n/serviceRequests';
 import { routeTree } from '@/routeTree.gen';
 import type { EmployeeActionComparison, EmployeeActionRow, EmployeeActionSource, EmployeeGrant, ServiceRequestDto } from '@/types/api';
+import { expectAccessReviewTime } from '../expectAccessReviewTime';
 import { server } from '../setup';
 
 const owner = '22000000-1111-4111-a111-111111111111';
@@ -292,6 +293,38 @@ describe('received request permission lookup on /grants', () => {
     expect(fixture.byRequest.mock.calls).toEqual([[owner, second.id], [owner, second.id]]);
     expect(fixture.decide).not.toHaveBeenCalled();
   });
+  it.each([
+    ['matching', '2099-05-01T21:15:29.1234567Z'],
+    ['earlier', '2099-05-01T20:15:29Z'],
+  ] as const)('shows the %s permission deadline from a received request in localized UTC', async (_kind, expiresAt) => {
+    const fixture = renderReview();
+    // These instants fall on May 2 in the test runner's UTC+04:00 zone.
+    const request = serviceRequest(fixture.first, {
+      confirmation: 'confirmed', expiresAt: '2099-05-01T21:15:29.1234567+00:00',
+    });
+    fixture.requests.push(request);
+    fixture.byRequest.mockImplementation(() => HttpResponse.json({
+      ...verifiedDetail({ ...fixture.first, expiresAt }), requestId: request.id,
+    }));
+
+    const row = await expandReceivedRequest(fixture, request);
+    for (const locale of ['en', 'ru', 'es'] as const) {
+      act(() => setLanguage(locale));
+      const deadline = row.getByText(serviceRequestMessages[locale].expiresAt).nextElementSibling?.querySelector('time');
+      expectAccessReviewTime(deadline, request.expiresAt, locale);
+    }
+    act(() => setLanguage('en'));
+    await fixture.user.click(row.getByRole('button', { name: checkPermission }));
+    const view = await region();
+    expect(await view.findByText(fixture.first.executionBinding)).toBeVisible();
+    for (const locale of ['en', 'ru', 'es'] as const) {
+      act(() => setLanguage(locale));
+      const deadline = view.getByText(employeeGrantMessages[locale].expires).nextElementSibling?.querySelector('time');
+      expectAccessReviewTime(deadline, expiresAt, locale);
+    }
+    expect(fixture.byRequest).toHaveBeenCalledExactlyOnceWith(owner, request.id);
+  });
+
   it('localizes the check and limits it to current approvals eligible for activation', async () => {
     const fixture = renderReview();
     const approved = serviceRequest(fixture.first, { confirmation: 'confirmed' });

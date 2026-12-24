@@ -13,6 +13,7 @@ import { serviceRequestMessages } from '@/i18n/serviceRequests';
 import { queryKeys } from '@/lib/queryKeys';
 import { routeTree } from '@/routeTree.gen';
 import type { CatalogDto, ServiceRequestDto, ServiceRequestsDto, SharedServiceListing } from '@/types/api';
+import { expectAccessReviewTime } from '../expectAccessReviewTime';
 import { server } from '../setup';
 
 const owner = 'aa000000-1111-4111-a111-111111111111';
@@ -703,7 +704,7 @@ describe('MCP Catalog', () => {
     expect(await inspect().findByText('Listing only')).toBeVisible();
     expect(inspect().getByText(organizationName)).toBeVisible();
     expect(inspect().getByText(spaceName)).toBeVisible();
-    expect(inspect().getByText(new Date(approvedAt).toLocaleString('en'))).toHaveAttribute('datetime', approvedAt);
+    expectAccessReviewTime(screen.getByRole('region', { name: 'Service details' }).querySelector('time'), approvedAt);
     expect(inspect().getByText(/sends HTTP requests to the remote server without credentials/)).toBeVisible();
     expect(inspect().getByText(/requires separate access/)).toBeVisible();
     expect(screen.queryByText(revision)).toBeNull();

@@ -12,6 +12,7 @@ import { queryKeys } from '@/lib/queryKeys';
 import { withdrawalReceiptsKey } from '@/account/serviceRequests';
 import { routeTree } from '@/routeTree.gen';
 import type { CatalogDto, ServiceRequestDto, SharedServiceListing } from '@/types/api';
+import { expectAccessReviewTime } from '../expectAccessReviewTime';
 import { server } from '../setup';
 
 const employee = 'aa000000-1111-4111-a111-111111111111';
@@ -245,7 +246,7 @@ describe('Starting a request for a shared service', () => {
 
 describe('Returning to the registered app after approval', () => {
   it('discloses the shared address only within the approved request among same-named apps', async () => {
-    const approved = request('approved');
+    const approved = request('approved', { expiresAt: '2099-05-01T21:15:29Z' });
     const pending = request('pending', {
       id: '44b00000-1111-4111-a111-111111111111', clientId: 'another-console',
     });
@@ -263,7 +264,8 @@ describe('Returning to the registered app after approval', () => {
     expect(description).toHaveLength(2);
     expect(description?.[0]).toHaveTextContent(approved.clientId);
     expect(description?.[1]?.querySelector('code')).toHaveAttribute('title', approved.id);
-    expect(row.getByText(requests.expiresAt).parentElement?.querySelector('time')).toHaveAttribute('datetime', approved.expiresAt);
+    const deadline = row.getByText(requests.expiresAt).parentElement?.querySelector('time');
+    expectAccessReviewTime(deadline, approved.expiresAt);
     expect(hints.queryByRole('button', { name: t.newRequestGuideTitle })).toBeNull();
     expect(hints.queryByRole('button', { name: t.requestGuideTitle })).toBeNull();
     expect(guide).toHaveAttribute('aria-expanded', 'false');

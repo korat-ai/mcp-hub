@@ -2,8 +2,9 @@ import { useCallback, useContext, useEffect, useId, useRef, useState, useSyncExt
 import type { FocusEvent, ReactNode, RefObject } from 'react';
 import { onlineManager } from '@tanstack/react-query';
 import { ArrowDown, ArrowLeft, ArrowRight, ChevronRight, RefreshCw } from 'lucide-react';
+import { AccessReviewTime } from '@/components/domain/AccessReviewTime';
 import { Button } from '@/components/ui/button';
-import { formatMessage, useLocale, useMessages } from '@/i18n';
+import { formatMessage, useMessages } from '@/i18n';
 import { employeeGrantMessages } from '@/i18n/employeeGrants';
 import { serviceRequestMessages } from '@/i18n/serviceRequests';
 import { ApiError } from '@/lib/api';
@@ -296,8 +297,8 @@ function ReviewRead({ accountId, target, heading, onOpen, onPage, onOpenActions,
       <div className="rounded-lg border border-border bg-muted/30 px-3 py-2.5 space-y-1">
         <p className="text-sm">{target.kind === 'actions' ? t.actionScope : target.kind === 'page' ? t.scope : t.detailScope}</p>
         <p role="status" className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
-          <span>{t.checked} <ReviewTime value={snapshot.checkedAt} /></span>
-          <span>{t.recheck} <ReviewTime value={snapshot.recheckAt} /></span>
+          <span>{t.checked} <AccessReviewTime value={snapshot.checkedAt} /></span>
+          <span>{t.recheck} <AccessReviewTime value={snapshot.recheckAt} /></span>
         </p>
       </div>
       {target.kind === 'details' || target.kind === 'request' ? <GrantDetail grant={snapshot.grants[0]} actionList={snapshot.actionList} t={t}
@@ -327,12 +328,6 @@ function ReviewRead({ accountId, target, heading, onOpen, onPage, onOpenActions,
       )}
     </>
   );
-}
-
-function ReviewTime({ value }: { value: string }) {
-  const locale = useLocale();
-  const time = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'medium', timeZone: 'UTC' });
-  return <time dateTime={value}>{time.format(new Date(value))} UTC</time>;
 }
 
 function Reference({ value }: { value: string }) {
@@ -392,7 +387,7 @@ function GrantRow({ grant, page, t, onOpen }: { grant: EmployeeGrant; page: Empl
         <ContextField label={t.employee}><ListIdentity grant={grant} page={page} nameField="employeeName" idField="employeeId" /></ContextField>
         <ContextField label={t.organization}><ListIdentity grant={grant} page={page} nameField="organizationName" idField="organizationId" /></ContextField>
         <ContextField label={t.space}><ListIdentity grant={grant} page={page} nameField="spaceName" idField="spaceId" /></ContextField>
-        <ContextField label={t.expires}><ReviewTime value={grant.expiresAt} /></ContextField>
+        <ContextField label={t.expires}><AccessReviewTime value={grant.expiresAt} /></ContextField>
       </dl>
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 border-t border-border pt-2">
         <p className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-xs text-muted-foreground">{t.grantId}<Reference value={compactGrantId(grant.grantId, page)} /></p>
@@ -419,7 +414,7 @@ function ActionListEvidence({ actionList, t }: { actionList: EmployeeGrantAction
       <p role="status" className="text-sm">{messages[actionList.status]}</p>
       <dl>
         <Field label={t.lastCompletedAt}>
-          {actionList.lastCompletedAt === null ? t.completionTimeUnknown : <ReviewTime value={actionList.lastCompletedAt} />}
+          {actionList.lastCompletedAt === null ? t.completionTimeUnknown : <AccessReviewTime value={actionList.lastCompletedAt} />}
         </Field>
       </dl>
     </div>
@@ -433,7 +428,7 @@ function GrantContext({ grant, t }: { grant: EmployeeGrant; t: Messages }) {
     <Field label={t.employee}><bdi>{nameOf(grant.employeeName, grant.employeeId)}</bdi></Field>
     <Field label={t.organization}><bdi>{nameOf(grant.organizationName, grant.organizationId)}</bdi></Field>
     <Field label={t.space}><bdi>{nameOf(grant.spaceName, grant.spaceId)}</bdi></Field>
-    <Field label={t.expires}><ReviewTime value={grant.expiresAt} /></Field>
+    <Field label={t.expires}><AccessReviewTime value={grant.expiresAt} /></Field>
   </dl>;
 }
 
@@ -472,7 +467,7 @@ function GrantDetail({ grant, actionList, t, onOpenActions, requestId }: {
         <dl className="grid min-w-0 gap-3 sm:grid-cols-2">
           <Field label={t.mode}>{t[grant.mode]}</Field>
           <Field label={t.execution}><Reference value={grant.executionBinding} /></Field>
-          <Field label={t.issued}><ReviewTime value={grant.issuedAt} /></Field>
+          <Field label={t.issued}><AccessReviewTime value={grant.issuedAt} /></Field>
         </dl>
         <p className="text-xs text-muted-foreground">{grant.mode === 'anonymousHttp' ? t.anonymousHint : t.profileHint}</p>
       </div>
