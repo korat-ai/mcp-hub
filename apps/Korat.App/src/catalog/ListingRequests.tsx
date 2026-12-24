@@ -61,10 +61,12 @@ export function ListingRequests({ state, now, onOpen, listing, onGuideAction, in
       const acknowledged = withdrawalReceiptFor(withdrawalReceipts, row);
       return acknowledged && !confirmsWithdrawal(row, acknowledged);
     });
-  const canStart = state.kind === 'ready' && !state.registrationChanged && !inconsistent && !unresolvedWithdrawal && rows.every(row => {
-    const status = requestStatus(row, now);
-    return status === 'withdrawn' || status === 'expired';
-  });
+  const canExplainNextStep = !instructionsTarget && state.kind === 'ready' && !state.registrationChanged
+    && !inconsistent && !unresolvedWithdrawal && rows.every(row => {
+      const status = requestStatus(row, now);
+      return status === 'withdrawn' || status === 'expired' || status === 'denied';
+    });
+  const hasDenial = rows.some(row => row.status === 'denied');
 
   return (
     <section aria-labelledby={headingId} className="min-w-0 space-y-2 border-b border-border pb-3">
@@ -83,7 +85,10 @@ export function ListingRequests({ state, now, onOpen, listing, onGuideAction, in
               target={target} resumeButton={target ? resumeButton : undefined}
               addressBlocked={state.registrationChanged || inconsistent} withdrawalReceipts={withdrawalReceipts} onGuideAction={onGuideAction} />
           )}
-          {!instructionsTarget && canStart && (
+          {canExplainNextStep && hasDenial && endpoint && rows.every(row => row.resource === endpoint) && (
+            <p className="text-sm text-muted-foreground">{t.afterDenial}</p>
+          )}
+          {canExplainNextStep && !hasDenial && (
             <RequestGuide key={JSON.stringify([...listingKey, rows.map(row => [row.id, row.version, row.expiresAt])])}
               listing={listing} onGuideAction={onGuideAction} newRequest={rows.length > 0} />
           )}

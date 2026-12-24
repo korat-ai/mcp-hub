@@ -21,6 +21,7 @@ PILOT_WEB_CLASS = f"{AUTH_PROJECT}.OrganizationPublicationWebTests"
 PILOT_WEB_CASES = (
     "PilotWebAnOpenConfirmationSurvivesHostReplacementWithoutReissuingPeerAccess",
     "PilotWebOwnerSeesOneCompletionAfterMissedStopAndInterruptedConfirmation",
+    "RequestAfterOwnerDenialNeedsANewRequestAndEmployeeConfirmation",
 )
 QUEUED_REMOVAL_METHODS = (
     "QueuedRemovalWorkerStopsTheOriginalReceiverAndKeepsFreshApproval",

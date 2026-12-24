@@ -182,6 +182,15 @@ again under the same name must require a new selection.
    keeps its original reference in the employee's history.
    Use a separate test identity for this recovery check so the
    original connected employee can continue to step 4.
+
+   **After a denial.** With a separate employee, decline a pending request.
+   Verify that the listing keeps the denial and explains how to start again
+   if the business need changes. It should offer no address or resume action
+   for the declined request. Start a fresh connection in the same registered
+   app. Select the same service and submit a new request. Check both inboxes
+   for a different reference and the original denial. The hint should disappear
+   while the new request is pending. Approve only the new request and confirm
+   that the employee still needs to return to the app to complete it.
 4. Verify MCP discovery separately from a read. Expect
    `runbooks__get_runbook` from the **Runbooks** service. Call it with
    `runbook_id` set to `release-rollback` and compare the result with the

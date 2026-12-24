@@ -14,7 +14,7 @@ from unittest.mock import Mock, patch
 import yaml
 
 from check_product_tests import (
-    AUTH_PROJECT, MEMBER_PILOT_ROWS, PERSISTENCE_PROJECT, PILOT_WEB_CASES, PILOT_WEB_CLASS,
+    AUTH_PROJECT, MEMBER_PILOT_ROWS, PERSISTENCE_PROJECT,
     QUEUED_REMOVAL_ROWS, SUITES, check_trx, main,
 )
 
@@ -504,9 +504,15 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
 
     def test_pilot_requires_each_web_scenario_in_the_right_class(self):
         report = self.root / "pilot.trx"
+        publication = "Korat.Auth.Tests.OrganizationPublicationWebTests"
         other = "Example.Unrelated"
-        required = {PILOT_WEB_CLASS, other}
-        handoff, removal = PILOT_WEB_CASES
+        required = {publication, other}
+        # Enumerate the reviewed scenarios independently of the release check.
+        cases = {
+            "open": "PilotWebAnOpenConfirmationSurvivesHostReplacementWithoutReissuingPeerAccess",
+            "close": "PilotWebOwnerSeesOneCompletionAfterMissedStopAndInterruptedConfirmation",
+            "denial": "RequestAfterOwnerDenialNeedsANewRequestAndEmployeeConfirmation",
+        }
         queued = {f"queued-{index}": (row, method)
                   for index, (row, method) in enumerate(QUEUED_REMOVAL_ROWS.items())}
         member_pilot = {f"member-pilot-{index}": (row, method)
@@ -515,13 +521,16 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
         definitions = "".join(
             f'<UnitTest id="{key}"><TestMethod className="{owner}, Example.Tests" name="{method}" /></UnitTest>'
             for key, owner, method in [
-                ("open", PILOT_WEB_CLASS, handoff), ("close", PILOT_WEB_CLASS, removal),
-                ("other", other, handoff), ("ordinary", PILOT_WEB_CLASS, "AnotherPassingTest"),
-                *((key, PILOT_WEB_CLASS, method) for key, (_, method) in reviewed_rows.items()),
+                *((key, publication, method) for key, method in cases.items()),
+                *((f"{key}-duplicate", publication, method) for key, method in cases.items()),
+                *((f"{key}-other", other, method) for key, method in cases.items()),
+                ("ordinary", publication, "AnotherPassingTest"),
+                ("other", other, "AnotherPassingTest"),
+                *((key, publication, method) for key, (_, method) in reviewed_rows.items()),
             ]
         )
 
-        def verify(*keys):
+        def verify(keys):
             rows = "".join(f'<UnitTestResult testId="{key}" outcome="Passed" />' for key in keys)
             rows += "".join(f'<UnitTestResult testId="{key}" testName="{row}" outcome="Passed" />'
                             for key, (row, _) in reviewed_rows.items())
@@ -529,10 +538,20 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
                               f'<Results>{rows}</Results></TestRun>')
             check_trx(report, required)
 
-        verify("open", "close", "ordinary", "other")
-        for keys in [("close", "other"), ("open", "other"), ("open", "open", "close", "other")]:
-            with self.subTest(keys=keys), self.assertRaisesRegex(ValueError, "expected one passing result"):
-                verify(*keys)
+        passing = [*cases, "ordinary", "other"]
+        verify(passing + [f"{key}-other" for key in cases])
+        for key, method in cases.items():
+            remaining = [result for result in passing if result != key]
+            for label, keys, count in [
+                ("missing", remaining, 0),
+                ("same ID", [*passing, key], 2),
+                ("different ID", [*passing, f"{key}-duplicate"], 2),
+                ("wrong class", [*remaining, f"{key}-other"], 0),
+            ]:
+                with self.subTest(method=method, result=label), self.assertRaisesRegex(
+                    ValueError, f"expected one passing result for {method}, found {count}",
+                ):
+                    verify(keys)
 
     def test_transfer(self):
         self.assert_passes(self.step("publish", "Validate transfer"))
