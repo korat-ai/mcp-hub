@@ -30,7 +30,8 @@ public sealed partial class OrganizationPublicationWebTests
             await using (var competingWriter = await db.Database.BeginTransactionAsync(timeout.Token))
             {
                 await db.Database.ExecuteSqlRawAsync("""SELECT "Id" FROM "AuditChainHead" WHERE "Id" = 1 FOR UPDATE""", timeout.Token);
-                foreach (var path in new[] { EmployeeGrantInventoryPath(viewer), EmployeeGrantDetailPath(viewer, issued.Binding) })
+                foreach (var path in new[] { EmployeeGrantInventoryPath(viewer), EmployeeGrantDetailPath(viewer, issued.Binding),
+                    EmployeeGrantRequestPath(viewer, issued.Request.Id) })
                 {
                     using var response = await viewer.Client.GetAsync(path, timeout.Token);
                     Assert.Equal(ServiceUnavailable, response.StatusCode);
@@ -46,7 +47,14 @@ public sealed partial class OrganizationPublicationWebTests
         }, observeMemberTools: true);
 
     [Fact]
-    public async Task EmployeeGrantReviewDiscardsTheCardWhenWithdrawalCommitsDuringTheRead()
+    public Task EmployeeGrantReviewDiscardsTheCardWhenWithdrawalCommitsDuringTheRead() =>
+        AssertWithdrawalDuringEmployeeGrantReadAsync(byRequest: false);
+
+    [Fact]
+    public Task EmployeeGrantRequestDiscardsTheCardWhenWithdrawalCommitsDuringTheRead() =>
+        AssertWithdrawalDuringEmployeeGrantReadAsync(byRequest: true);
+
+    private async Task AssertWithdrawalDuringEmployeeGrantReadAsync(bool byRequest)
     {
         var pause = new PauseBeforeReviewAppend();
         await WithRenewalHostsAsync(async (writer, reader, _) =>
@@ -65,7 +73,8 @@ public sealed partial class OrganizationPublicationWebTests
             // Release the competing read only after withdrawal through the normal
             // HTTP route has committed. Nothing in the read may block withdrawal.
             pause.Armed = true;
-            var pending = viewer.Client.GetAsync(EmployeeGrantDetailPath(viewer, current.Binding), timeout.Token);
+            var path = byRequest ? EmployeeGrantRequestPath(viewer, current.Request.Id) : EmployeeGrantDetailPath(viewer, current.Binding);
+            var pending = viewer.Client.GetAsync(path, timeout.Token);
             try
             {
                 Assert.Same(pause.Reached.Task,

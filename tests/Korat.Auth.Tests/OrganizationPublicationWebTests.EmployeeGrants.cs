@@ -199,6 +199,7 @@ public sealed partial class OrganizationPublicationWebTests
             await using var closed = await start();
             using var closedOwner = await SignInAsync(closed, "owner");
             await AssertEmployeeGrantStatusAsync(closedOwner.Client, EmployeeGrantInventoryPath(closedOwner), NotFound);
+            await AssertEmployeeGrantStatusAsync(closedOwner.Client, EmployeeGrantRequestPath(closedOwner, selected.Request.Id), NotFound);
             await AssertEmployeeGrantStatusAsync(closedOwner.Client, EmployeeGrantDetailPath(closedOwner, selected.Binding), NotFound);
 
             await using var pilot = await start(pilot: settings => SetPilot(settings, space.OrganizationId!.Value,
@@ -207,6 +208,8 @@ public sealed partial class OrganizationPublicationWebTests
             await using var db = Database(pilot);
             await AssertEmployeeGrantInventoryAsync(pilotOwner, clock, selected.Binding);
             await AssertEmployeeGrantDetailAsync(pilotOwner, selected, space, db, clock);
+            await AssertEmployeeGrantDetailAsync(pilotOwner, selected, space, db, clock, byRequest: true);
+            await AssertEmployeeGrantStatusAsync(pilotOwner.Client, EmployeeGrantRequestPath(pilotOwner, outside.Request.Id), NotFound);
             await AssertEmployeeGrantStatusAsync(pilotOwner.Client, EmployeeGrantDetailPath(pilotOwner, outside.Binding), NotFound);
             Assert.Empty(await db.Sessions.AsNoTracking().ToListAsync());
             AssertNoClusterCalls(setup);
@@ -229,8 +232,10 @@ public sealed partial class OrganizationPublicationWebTests
             var list = EmployeeGrantInventoryPath(owner);
             var detail = $"{EmployeeGrantReviewRoute}/{Guid.NewGuid():D}?accountId={owner.Id:D}&grantId={Guid.NewGuid():N}";
             var actions = ActionPath(detail);
+            var byRequest = EmployeeGrantRequestPath(owner, Guid.NewGuid());
             if (!pilot)
             {
+                await AssertEmployeeGrantStatusAsync(anonymous, byRequest, NotFound);
                 await AssertEmployeeGrantStatusAsync(anonymous, actions, NotFound);
                 await AssertEmployeeGrantStatusAsync(owner.Client, actions, NotFound);
                 await AssertEmployeeGrantStatusAsync(owner.Client, list, NotFound);
@@ -240,7 +245,7 @@ public sealed partial class OrganizationPublicationWebTests
             }
 
             await AssertEmployeeGrantInventoryAsync(owner, clock);
-            foreach (var path in new[] { list, detail, actions })
+            foreach (var path in new[] { list, detail, actions, byRequest })
             {
                 await AssertEmployeeGrantStatusAsync(anonymous, path, Unauthorized);
                 await AssertEmployeeGrantStatusAsync(withoutProof, path, Forbidden);
@@ -261,9 +266,11 @@ public sealed partial class OrganizationPublicationWebTests
                 await AssertEmployeeGrantStatusAsync(owner.Client, actions, NotFound);
                 await AssertEmployeeGrantStatusAsync(owner.Client, list, NotFound);
                 await AssertEmployeeGrantStatusAsync(owner.Client, detail, NotFound);
+                await AssertEmployeeGrantStatusAsync(owner.Client, byRequest, NotFound);
                 writer.Configuration[key] = original;
             }
             clock.Now += OrganizationSsoProof.Lifetime;
+            await AssertEmployeeGrantStatusAsync(owner.Client, byRequest, Forbidden);
             await AssertEmployeeGrantStatusAsync(owner.Client, actions, Forbidden);
             await AssertEmployeeGrantStatusAsync(owner.Client, list, Forbidden);
             await AssertEmployeeGrantStatusAsync(owner.Client, detail, Forbidden);
@@ -314,16 +321,23 @@ public sealed partial class OrganizationPublicationWebTests
     }
 
     private static async Task<JsonElement> AssertEmployeeGrantDetailAsync(Account owner,
-        (RequestRow Request, LiveMemberBinding Binding) expected, SharingSpace space, KoratDbContext db, ReviewClock clock)
+        (RequestRow Request, LiveMemberBinding Binding) expected, SharingSpace space, KoratDbContext db, ReviewClock clock,
+        bool byRequest = false)
     {
         var (request, binding) = expected;
         var activation = await db.Set<MemberActivation>().AsNoTracking().SingleAsync(a => a.Id == binding.Key.ActivationId);
-        using var response = await owner.Client.GetAsync(EmployeeGrantDetailPath(owner, binding));
+        var path = byRequest ? EmployeeGrantRequestPath(owner, request.Id) : EmployeeGrantDetailPath(owner, binding);
+        using var response = await owner.Client.GetAsync(path);
         Assert.Equal(OK, response.StatusCode);
         AssertPrivateEmployeeGrantResponse(response);
         using var document = JsonDocument.Parse(await response.Content.ReadAsStreamAsync());
         var root = document.RootElement;
-        AssertEmployeeGrantProperties(root, "accountId", "checkedAt", "recheckAt", "grant", "actionList");
+        if (byRequest)
+        {
+            AssertEmployeeGrantProperties(root, "requestId", "accountId", "checkedAt", "recheckAt", "grant", "actionList");
+            Assert.Equal(request.Id, root.GetProperty("requestId").GetGuid());
+        }
+        else AssertEmployeeGrantProperties(root, "accountId", "checkedAt", "recheckAt", "grant", "actionList");
         var actions = root.GetProperty("actionList");
         AssertEmployeeGrantProperties(actions, "status", "lastCompletedAt");
         Assert.Equal("unconfirmed", actions.GetProperty("status").GetString());

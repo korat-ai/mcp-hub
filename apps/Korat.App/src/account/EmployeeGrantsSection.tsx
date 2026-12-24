@@ -1,20 +1,20 @@
-import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useContext, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import type { FocusEvent, ReactNode, RefObject } from 'react';
 import { onlineManager } from '@tanstack/react-query';
 import { ArrowDown, ArrowLeft, ArrowRight, ChevronRight, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { formatMessage, useLocale, useMessages } from '@/i18n';
 import { employeeGrantMessages } from '@/i18n/employeeGrants';
+import { serviceRequestMessages } from '@/i18n/serviceRequests';
 import { ApiError } from '@/lib/api';
 import { visibleName } from '@/lib/format';
 import type { EmployeeActionComparison, EmployeeActionRow, EmployeeActionSource, EmployeeGrant, EmployeeGrantActionList } from '@/types/api';
 import { useMe } from './hooks';
 import { normalizeAccountId } from './organizationSharing';
-import { snapshotIsCurrent, useEmployeeGrantSnapshot } from './employeeGrants';
-import type { GrantReviewTarget } from './employeeGrants';
+import { RequestGrantReviewContext, snapshotIsCurrent, useEmployeeGrantSnapshot } from './employeeGrants';
+import type { GrantReference, GrantReviewTarget } from './employeeGrants';
 
 type Messages = typeof employeeGrantMessages.en;
-type GrantReference = Pick<EmployeeGrant, 'activationId' | 'grantId'>;
 const firstPage = { kind: 'page', after: null } satisfies GrantReviewTarget;
 const idClass = 'block min-w-0 font-mono text-xs text-muted-foreground wrap-anywhere';
 const mobileFocusMargin = 'max-[720px]:scroll-mb-[calc(5rem+env(safe-area-inset-bottom))] max-[720px]:scroll-mt-4';
@@ -49,10 +49,14 @@ export function EmployeeGrantsSection({ me, onRefreshRequests, decisionAccountId
 
 function ReviewForAccount({ accountId, me, onRefreshRequests, decisionAccountId }: ReviewProps & { accountId: string }) {
   const t = useMessages(employeeGrantMessages);
+  const review = useContext(RequestGrantReviewContext);
+  const requestReview = review && normalizeAccountId(review.target.request.ownerId) === accountId ? review : undefined;
   const headingId = useId();
   const heading = useRef<HTMLHeadingElement>(null);
   const [page, setPage] = useState<GrantReviewTarget & { kind: 'page' }>(firstPage);
   const [detail, setDetail] = useState<Exclude<GrantReviewTarget, { kind: 'page' }> | null>(null);
+  const requestTarget = requestReview?.target;
+  const [previousRequest, setPreviousRequest] = useState(requestTarget);
   const [searchDraft, setSearchDraft] = useState('');
   const [revision, setRevision] = useState(0);
   const [refreshingAccount, setRefreshingAccount] = useState(false);
@@ -60,6 +64,18 @@ function ReviewForAccount({ accountId, me, onRefreshRequests, decisionAccountId 
   const [visible, setVisible] = useState(() => document.visibilityState !== 'hidden');
   const online = useSyncExternalStore(subscribeOnline, isOnline);
   const { refetch: refetchAccount } = me;
+
+  if (previousRequest !== requestTarget) {
+    setPreviousRequest(requestTarget);
+    setDetail(null);
+    setSearchDraft('');
+    setRevision(current => current + 1);
+  }
+
+  useEffect(() => {
+    if (requestTarget) heading.current?.focus();
+  }, [requestTarget]);
+
   const refresh = useCallback(() => {
     setDetail(current => current?.kind === 'actions' && current.after !== null
       ? { ...current, after: null, offset: 0 } : current);
@@ -104,8 +120,9 @@ function ReviewForAccount({ accountId, me, onRefreshRequests, decisionAccountId 
     heading.current?.focus();
   }
   function openActions({ activationId, grantId }: GrantReference) {
+    if (requestReview && !requestReview.isCurrent(Date.now())) return;
     setSearchDraft('');
-    setDetail({ kind: 'actions', activationId, grantId, query: null, after: null, offset: 0 });
+    setDetail({ kind: 'actions', activationId, grantId, request: requestTarget?.request, query: null, after: null, offset: 0 });
     setRevision(current => current + 1);
     heading.current?.focus();
   }
@@ -120,13 +137,19 @@ function ReviewForAccount({ accountId, me, onRefreshRequests, decisionAccountId 
   }
   function back() {
     setSearchDraft('');
-    setDetail(current => current?.kind === 'actions'
-      ? { kind: 'details', activationId: current.activationId, grantId: current.grantId } : null);
+    if (detail?.kind === 'actions') {
+      const { activationId, grantId } = detail;
+      setDetail(requestTarget ? { ...requestTarget, expected: { activationId, grantId } }
+        : { kind: 'details', activationId, grantId });
+    } else {
+      requestReview?.close();
+      setDetail(null);
+    }
     setRevision(current => current + 1);
     heading.current?.focus();
   }
 
-  const target = detail ?? page;
+  const target = detail ?? requestTarget ?? page;
   const accountChecking = refreshingAccount || me.isFetching || me.isPending;
   const offline = !online || me.isPaused;
   const accountError = me.isError && !accountChecking;
@@ -145,25 +168,26 @@ function ReviewForAccount({ accountId, me, onRefreshRequests, decisionAccountId 
           <RefreshCw aria-hidden="true" /> {t.refresh}
         </Button>
       </header>
-      {detail && (
+      {target.kind !== 'page' && (
         <Button type="button" variant="ghost" className={`${buttonClass} px-1`} onClick={back}>
-          <ArrowLeft aria-hidden="true" /> {detail.kind === 'actions' ? t.backToDetail : t.back}
+          <ArrowLeft aria-hidden="true" /> {target.kind === 'actions' ? t.backToDetail : t.back}
         </Button>
       )}
       {accountProblem ? <p role="alert" className="text-sm text-destructive">{accountProblem}</p>
-        : !visible || accountChecking ? <p role="status" className="text-sm text-muted-foreground">{t.checking}</p>
+        : !visible || accountChecking || requestReview?.availability === 'checking' ? <p role="status" className="text-sm text-muted-foreground">{t.checking}</p>
+        : requestReview?.availability === 'unavailable' ? <p role="alert" className="text-sm text-destructive">{t.requestUnavailable}</p>
         : me.isSuccess && <>
           {target.kind === 'actions' && <ActionSearch draft={searchDraft} query={target.query} onDraftChange={setSearchDraft}
             onApply={applyActionSearch} t={t} />}
-          <ReviewRead key={revision} accountId={accountId} target={target} onOpen={openDetail} onPage={moveToPage}
+          <ReviewRead key={revision} heading={heading} accountId={accountId} target={target} onOpen={openDetail} onPage={moveToPage}
             onOpenActions={openActions} onActionPage={moveActionPage} />
         </>}
-      {!detail && page.after !== null && (
+      {target.kind === 'page' && page.after !== null && (
         <Button type="button" variant="outline" className={buttonClass} onClick={() => moveToPage(null)}>
           <ArrowLeft aria-hidden="true" /> {t.first}
         </Button>
       )}
-      {detail?.kind === 'actions' && detail.after !== null && (
+      {target.kind === 'actions' && target.after !== null && (!requestReview || requestReview.availability === 'ready') && (
         <Button type="button" variant="outline" className={buttonClass} onClick={() => moveActionPage(null, 0)}>
           <ArrowLeft aria-hidden="true" /> {t.first}
         </Button>
@@ -222,7 +246,8 @@ function nameOf(name: string | null, id: string) {
   return name && visibleName(name) ? name : id;
 }
 
-function ReviewRead({ accountId, target, onOpen, onPage, onOpenActions, onActionPage }: {
+function ReviewRead({ accountId, target, heading, onOpen, onPage, onOpenActions, onActionPage }: {
+  heading: RefObject<HTMLHeadingElement | null>;
   accountId: string;
   target: GrantReviewTarget;
   onOpen: (grant: GrantReference) => void;
@@ -233,11 +258,20 @@ function ReviewRead({ accountId, target, onOpen, onPage, onOpenActions, onAction
   const t = useMessages(employeeGrantMessages);
   const read = useEmployeeGrantSnapshot(accountId, target);
   const firstResult = useRef<HTMLLIElement>(null);
+  useEffect(() => {
+    // The short loading state may have left the heading at the bottom of the phone.
+    // Leave the viewport alone if the owner has already moved to another control.
+    const element = heading.current;
+    if (target.kind === 'request' && read.status === 'ready' && element && document.activeElement === element) {
+      element.scrollIntoView?.({ block: 'start', inline: 'nearest', behavior: 'instant' });
+    }
+  }, [heading, read.status, target.kind]);
   if (read.status === 'checking') return <p role="status" className="text-sm text-muted-foreground">{t.checking}</p>;
   if (read.status === 'expired') return <p role="status" className="text-sm">{t.expired}</p>;
   if (read.status === 'failed') {
     const message = target.kind === 'actions' && (read.code === 400 || read.code === 409) ? t.actionStale
       : target.kind === 'actions' && read.code === 404 ? t.actionUnavailable
+      : target.kind === 'request' && read.code === 404 ? t.requestUnavailable
       : errorMessage(t, read.code, target.kind !== 'page');
     return <p role="alert" className="text-sm text-destructive">{message}</p>;
   }
@@ -260,13 +294,14 @@ function ReviewRead({ accountId, target, onOpen, onPage, onOpenActions, onAction
         )}
       </div>}
       <div className="rounded-lg border border-border bg-muted/30 px-3 py-2.5 space-y-1">
-        <p className="text-sm">{target.kind === 'actions' ? t.actionScope : target.kind === 'details' ? t.detailScope : t.scope}</p>
+        <p className="text-sm">{target.kind === 'actions' ? t.actionScope : target.kind === 'page' ? t.scope : t.detailScope}</p>
         <p role="status" className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
           <span>{t.checked} <ReviewTime value={snapshot.checkedAt} /></span>
           <span>{t.recheck} <ReviewTime value={snapshot.recheckAt} /></span>
         </p>
       </div>
-      {target.kind === 'details' ? <GrantDetail grant={snapshot.grants[0]} actionList={snapshot.actionList} t={t}
+      {target.kind === 'details' || target.kind === 'request' ? <GrantDetail grant={snapshot.grants[0]} actionList={snapshot.actionList} t={t}
+        requestId={target.kind === 'request' ? target.request.id : undefined}
         onOpenActions={() => { if (snapshotIsCurrent(snapshot)) onOpenActions(snapshot.grants[0]); }} />
         : target.kind === 'actions' ? <ActionReview grant={snapshot.grants[0]} actionList={snapshot.actionList} comparison={snapshot.comparison} t={t}
           filtered={filtered} firstResult={firstResult}
@@ -402,9 +437,11 @@ function GrantContext({ grant, t }: { grant: EmployeeGrant; t: Messages }) {
   </dl>;
 }
 
-function GrantIdentifiers({ grant, t, includeGrantId = true }: { grant: EmployeeGrant; t: Messages; includeGrantId?: boolean }) {
+function GrantIdentifiers({ grant, t, includeGrantId = true, includeClientId = true }: {
+  grant: EmployeeGrant; t: Messages; includeGrantId?: boolean; includeClientId?: boolean;
+}) {
   return <dl className="grid min-w-0 gap-x-6 gap-y-2 sm:grid-cols-2">
-    <Field label={t.clientId}><Reference value={grant.clientId} /></Field>
+    {includeClientId && <Field label={t.clientId}><Reference value={grant.clientId} /></Field>}
     <Field label={t.serverId}><Reference value={grant.serverId} /></Field>
     <Field label={t.employeeId}><Reference value={grant.employeeId} /></Field>
     <Field label={t.organizationId}><Reference value={grant.organizationId} /></Field>
@@ -415,12 +452,17 @@ function GrantIdentifiers({ grant, t, includeGrantId = true }: { grant: Employee
   </dl>;
 }
 
-function GrantDetail({ grant, actionList, t, onOpenActions }: {
-  grant: EmployeeGrant; actionList: EmployeeGrantActionList; t: Messages; onOpenActions: () => void;
+function GrantDetail({ grant, actionList, t, onOpenActions, requestId }: {
+  grant: EmployeeGrant; actionList: EmployeeGrantActionList; t: Messages; onOpenActions: () => void; requestId?: string;
 }) {
+  const requests = useMessages(serviceRequestMessages);
   return (
     <article data-employee-grant-detail className="min-w-0 space-y-4 rounded-xl border border-border bg-card p-4">
       <h4 className="font-semibold">{t.details}</h4>
+      {requestId && <dl className="grid min-w-0 gap-3 sm:grid-cols-2">
+        <Field label={requests.requestReference}><Reference value={requestId} /></Field>
+        <Field label={t.clientId}><Reference value={grant.clientId} /></Field>
+      </dl>}
       <GrantContext grant={grant} t={t} />
       <ActionListEvidence actionList={actionList} t={t} />
       {actionList.status === 'verified' && <Button type="button" variant="outline" data-employee-action-open className={buttonClass} onClick={onOpenActions}>
@@ -436,7 +478,7 @@ function GrantDetail({ grant, actionList, t, onOpenActions }: {
       </div>
       <div className="space-y-2 border-t border-border pt-3">
         <h5 className="text-sm font-medium">{t.identifiers}</h5>
-        <GrantIdentifiers grant={grant} t={t} />
+        <GrantIdentifiers grant={grant} t={t} includeClientId={!requestId} />
       </div>
     </article>
   );

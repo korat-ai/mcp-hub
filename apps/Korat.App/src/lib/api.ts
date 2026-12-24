@@ -5,6 +5,7 @@ import type {
   CliTokenDto,
   GrantDto,
   EmployeeGrantPage,
+  EmployeeGrantByRequest,
   EmployeeGrantDetails,
   EmployeeGrantActions,
   IdValue,
@@ -291,6 +292,12 @@ export const api = {
       details: (accountId: string, activationId: string, grantId: string, signal: AbortSignal) => {
         const params = new URLSearchParams({ accountId, grantId });
         return request<EmployeeGrantDetails>(`${ORGANIZATION_SHARING_PATH}/employee-grants/${encodeURIComponent(activationId)}?${params}`, {
+          cache: 'no-store', redirect: 'error', expectedStatus: 200, signal,
+        });
+      },
+      byRequest: (accountId: string, requestId: string, signal: AbortSignal) => {
+        const params = new URLSearchParams({ accountId });
+        return request<EmployeeGrantByRequest>(`${ORGANIZATION_SHARING_PATH}/employee-grants/by-request/${encodeURIComponent(requestId)}?${params}`, {
           cache: 'no-store', redirect: 'error', expectedStatus: 200, signal,
         });
       },

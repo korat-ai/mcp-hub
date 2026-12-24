@@ -30,9 +30,10 @@ internal sealed partial class OrganizationPublications
 
     internal async Task<EmployeeGrantPage> ReviewEmployeeGrantsAsync(SharingActor caller, Guid? after,
         Guid? activationId, string? grantId, CancellationToken ct, IClusterClient? cluster = null,
-        EmployeeActionRequest? actions = null)
+        EmployeeActionRequest? actions = null, Guid? requestId = null)
     {
         if (activationId.HasValue != (grantId is not null) || activationId.HasValue && after.HasValue ||
+            requestId.HasValue && (requestId == Guid.Empty || after.HasValue || activationId.HasValue) ||
             actions is not null && activationId is null)
             throw new SharingRejected(Invalid);
         EmployeeListCheck? check = null;
@@ -40,14 +41,14 @@ internal sealed partial class OrganizationPublications
         {
             try
             {
-                var read = await ReadEmployeeGrantPageAsync(caller, after, activationId, grantId, ct,
+                var read = await ReadEmployeeGrantPageAsync(caller, after, activationId, grantId, requestId, ct,
                     canCheck: cluster is not null && check is null, check, actions);
                 if (read.Pending is not { } pending) return read.Page;
 
                 // The preflight context and transaction have both been disposed.
                 // Never ask a different session to stand in for this one.
                 check = await CheckEmployeeListAsync(cluster!, pending, read.Page, ct);
-                return (await ReadEmployeeGrantPageAsync(caller, after, activationId, grantId, ct,
+                return (await ReadEmployeeGrantPageAsync(caller, after, activationId, grantId, requestId, ct,
                     canCheck: false, check, actions)).Page;
             }
             catch (Exception ex) when (ex is DbUpdateConcurrencyException || ex.GetBaseException() is PostgresException
@@ -71,7 +72,7 @@ internal sealed partial class OrganizationPublications
     }
 
     private async Task<(EmployeeGrantPage Page, EmployeeListCandidate? Pending)> ReadEmployeeGrantPageAsync(
-        SharingActor caller, Guid? after, Guid? activationId, string? grantId, CancellationToken ct,
+        SharingActor caller, Guid? after, Guid? activationId, string? grantId, Guid? requestId, CancellationToken ct,
         bool canCheck, EmployeeListCheck? check, EmployeeActionRequest? actions)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
@@ -89,6 +90,11 @@ internal sealed partial class OrganizationPublications
         var requests = db.Set<MemberServiceRequest>().AsNoTracking().Where(r =>
             r.OwnerId == account && r.OwnerLoginId == caller.LoginId && r.Status == "approved" &&
             r.RegistrationInvalidatedAt == null && r.WithdrawnAt == null);
+        // RequestId is unique on the activation. Keep this restriction on every
+        // pass, even when the same app has since received a new permission.
+        var exactRead = activationId.HasValue || requestId.HasValue;
+        if (requestId is { } original)
+            requests = requests.Where(r => r.Id == original);
         if (pilot is not null)
             requests = requests.Where(r => r.OrganizationId == pilot.OrganizationId && r.SpaceId == pilot.SpaceId &&
                 r.ServerId == pilot.ServerId && r.SourceRevision == pilot.SourceRevision && r.ClientId == pilot.ClientId &&
@@ -127,14 +133,14 @@ internal sealed partial class OrganizationPublications
                 row.ClientId, EfOrganizationSharing.DisplayLabel(verified.ClientName, row.ClientId) ?? row.ClientId,
                 recipient.Review.Service.Organization.Value, listing.OrganizationName, row.SpaceId, listing.SpaceName,
                 row.ServerId, listing.Name, binding.PublicationId, binding.ExecutionBinding, binding.Mode, row.IssuedAt, expires));
-            if (activationId.HasValue)
+            if (exactRead)
                 (list, candidate) = await ReadEmployeeListEvidenceAsync(db, verified.Service, row.IssuedAt, started, ct);
         }
 
         // Also detect an aborted snapshot (e.g. a malformed registration).
         // Never deliver a partial page in that case.
         await sharing.ValidatePublicationCallerAsync(db, caller, false, ct);
-        if (activationId.HasValue && grants.Count != 1) throw new SharingRejected(Unavailable);
+        if (exactRead && grants.Count != 1) throw new SharingRejected(Unavailable);
         var checkedAt = started;
         if (check is not null)
         {
@@ -173,7 +179,8 @@ internal sealed partial class OrganizationPublications
                 account, checkedAt, until, grants.Single(), list!, comparison) };
             CheckTime();
         }
-        var mirrors = await StageEmployeeGrantReviewAsync(db, caller, activationId, grants, list, comparisonStatus, ct);
+        var mirrors = await StageEmployeeGrantReviewAsync(db, caller, exactRead ? grants.Single().ActivationId : null,
+            grants, list, comparisonStatus, ct);
         CheckTime();
         await tx.CommitAsync(ct);
         foreach (var mirror in mirrors) mirror();

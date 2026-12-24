@@ -107,8 +107,10 @@ function GrantsPage() {
 
   return (
     <AccessSection>
-      <ServiceRequestsSection direction="received" ownerRefresh={ownerInboxRefresh} />
-      <EmployeeGrantsSection me={me} onRefreshRequests={requestOwnerInboxRefresh} decisionAccountId={decisionPending(decision) ? accountId : undefined} />
+      <ServiceRequestsSection direction="received" ownerRefresh={ownerInboxRefresh} reviewPermissions>
+        <EmployeeGrantsSection me={me} onRefreshRequests={requestOwnerInboxRefresh}
+          decisionAccountId={decisionPending(decision) ? accountId : undefined} />
+      </ServiceRequestsSection>
       {me.data?.employeeGrantReviewEnabled === true && <h3 className="text-lg font-semibold tracking-tight">{t.personalPermissions}</h3>}
       <GrantsTable grants={grants} />
     </AccessSection>
