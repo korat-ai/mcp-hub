@@ -1,0 +1,119 @@
+name: Build Rust publisher
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/test-rust-publisher.yml'
+      - 'runtimes/rust-publisher/**'
+      - 'protocol/node-gateway.proto'
+      - 'global.json'
+      - 'Directory.Build.props'
+      - 'Directory.Packages.props'
+      - 'src/Korat.Domain/**'
+      - 'src/Korat.Protocol/**'
+
+permissions:
+  contents: read
+
+jobs:
+  rust-publisher:
+    name: Rust publisher (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    env:
+      RUSTUP_TOOLCHAIN: '1.88.0'
+      CARGO_INCREMENTAL: '0'
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check out pull request
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install .NET SDK
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
+        with:
+          global-json-file: global.json
+
+      - name: Select the repository's protobuf compiler
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ($env:RUNNER_ARCH -ne 'X64') {
+            throw "Expected an x64 runner, found $env:RUNNER_ARCH"
+          }
+          $protocPath = switch ($env:RUNNER_OS) {
+            'Linux' { 'tools/linux_x64/protoc' }
+            'Windows' { 'tools/windows_x64/protoc.exe' }
+            default { throw "Unsupported runner OS: $env:RUNNER_OS" }
+          }
+
+          $packages = Join-Path $env:RUNNER_TEMP 'rust-publisher-nuget'
+          dotnet restore src/Korat.Protocol/Korat.Protocol.csproj --packages $packages
+          $grpcTools = @(Get-ChildItem -LiteralPath (Join-Path $packages 'grpc.tools') -Directory)
+          if ($grpcTools.Count -ne 1) {
+            throw "Expected one restored Grpc.Tools version, found $($grpcTools.Count)"
+          }
+
+          $protoc = Join-Path $grpcTools[0].FullName $protocPath
+          if (!(Test-Path -LiteralPath $protoc -PathType Leaf)) {
+            throw "Grpc.Tools $($grpcTools[0].Name) did not contain $protocPath"
+          }
+          if ($IsLinux) {
+            chmod +x $protoc
+          }
+          Write-Host "Grpc.Tools $($grpcTools[0].Name) / $protocPath"
+          & $protoc --version
+          "PROTOC=$protoc" >> $env:GITHUB_ENV
+
+      - name: Install and report the native Rust toolchain
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          Write-Host "Runner: $env:RUNNER_OS $env:RUNNER_ARCH ($env:ImageOS $env:ImageVersion)"
+          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --no-self-update
+          rustc -vV
+          cargo --version
+
+      - name: Build release publisher
+        working-directory: runtimes/rust-publisher
+        run: cargo build --locked --release --no-default-features --bin korat-rust-publisher
+
+      - name: Report native executable format and size
+        working-directory: runtimes/rust-publisher
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ($IsWindows) {
+            $binary = Get-Item -LiteralPath 'target/release/korat-rust-publisher.exe'
+            $reader = [System.IO.BinaryReader]::new($binary.OpenRead())
+            try {
+              if ($reader.ReadUInt16() -ne 0x5A4D) {
+                throw 'Missing DOS header'
+              }
+              $reader.BaseStream.Position = 0x3C
+              $reader.BaseStream.Position = $reader.ReadUInt32()
+              if (($reader.ReadUInt32() -ne 0x00004550) -or ($reader.ReadUInt16() -ne 0x8664)) {
+                throw 'Expected an x64 PE executable'
+              }
+              $format = 'PE x64'
+            } finally {
+              $reader.Dispose()
+            }
+          } else {
+            $binary = Get-Item -LiteralPath 'target/release/korat-rust-publisher'
+            $format = file --brief -- $binary.FullName
+            if ($format -notmatch '^ELF 64-bit .*executable, x86-64,') {
+              throw "Expected an x64 ELF executable, found $format"
+            }
+          }
+          Write-Host "$($binary.Name): $format, $($binary.Length) bytes"
+
+      - name: Compile and link synthetic test targets
+        working-directory: runtimes/rust-publisher
+        run: cargo test --locked --features synthetic --all-targets --no-run
