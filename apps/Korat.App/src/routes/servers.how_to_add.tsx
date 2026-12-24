@@ -4,6 +4,7 @@ import { serversMessages } from '@/i18n/servers';
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
@@ -31,6 +32,7 @@ function AddMcpServerModal() {
       <DialogContent className="max-h-[calc(100dvh-2rem)] grid-cols-1 overflow-y-auto sm:max-w-lg">
         <DialogHeader className="pr-8">
           <DialogTitle>{t.addLocalTitle}</DialogTitle>
+          <DialogDescription>{t.addLocalDescription}</DialogDescription>
         </DialogHeader>
         <div className="mt-1">
           <McpServerSetupSteps />
