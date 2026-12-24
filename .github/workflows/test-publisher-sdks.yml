@@ -7,6 +7,7 @@ on:
       - 'LICENSE'
       - 'sdks/conformance/**'
       - 'sdks/go/**'
+      - 'sdks/kotlin/**'
       - 'sdks/python/**'
       - 'sdks/rust/**'
       - 'sdks/typescript/**'
@@ -85,3 +86,53 @@ jobs:
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy --no-self-update
       - name: Test, package and exchange Runbooks calls between Go and Rust
         run: python3 sdks/conformance/check-native.py
+
+  android:
+    name: Android / Kotlin publisher and standalone APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare Gradle 9.5.1 and the runner's Android SDK
+        run: |
+          set -euo pipefail
+          test -f "$ANDROID_HOME/platforms/android-36/android.jar"
+          test -x "$ANDROID_HOME/build-tools/36.0.0/dexdump"
+          cd "$RUNNER_TEMP"
+          curl --fail --silent --show-error --location --retry 3 --proto '=https' \
+            -o gradle.zip https://services.gradle.org/distributions/gradle-9.5.1-bin.zip
+          # https://gradle.org/release-checksums/
+          echo 'bafc141b619ad6350fd975fc903156dd5c151998cc8b058e8c1044ab5f7b031f  gradle.zip' | sha256sum -c -
+          unzip -q gradle.zip
+          echo "$RUNNER_TEMP/gradle-9.5.1/bin" >> "$GITHUB_PATH"
+          echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+          echo "GRADLE_USER_HOME=$RUNNER_TEMP/gradle-home" >> "$GITHUB_ENV"
+      - name: Test and package the library
+        run: |
+          set -euo pipefail
+          gradle --no-daemon -Pkotlin.compiler.execution.strategy=in-process \
+            -p sdks/kotlin testDebugUnitTest assembleRelease lintRelease
+          python3 - <<'PY'
+          from pathlib import Path
+          from xml.etree import ElementTree
+          results = Path("sdks/kotlin/build/test-results/testDebugUnitTest")
+          cases = [case for path in results.glob("TEST-*.xml")
+                   for case in ElementTree.parse(path).iter("testcase") if case.find("skipped") is None]
+          if not cases:
+              raise SystemExit("No Android SDK tests ran")
+          print(f"Kotlin SDK tests executed: {len(cases)}")
+          PY
+      - name: Prepare consumer dependencies, then rebuild offline from the same AAR
+        run: |
+          set -euo pipefail
+          # CI uses a local build under a fixture version. It does not verify a release signature.
+          aar="$RUNNER_TEMP/korat-publisher-kotlin-0.1.0.aar"
+          cp sdks/kotlin/build/outputs/aar/korat-publisher-kotlin-release.aar "$aar"
+          digest=$(sha256sum "$aar" | cut -d ' ' -f 1)
+          consumer=sdks/conformance/android
+          python3 -IB "$consumer/stage.py" "$aar" "$digest" 0.1.0 "$RUNNER_TEMP/prepare"
+          gradle --no-daemon --no-build-cache -Pkotlin.compiler.execution.strategy=in-process \
+            -p "$RUNNER_TEMP/prepare" :app:assembleRelease
+          bash "$consumer/check.sh" "$aar" "$digest" 0.1.0
