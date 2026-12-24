@@ -1189,6 +1189,196 @@ describe('Returning to service instructions from an own approved request', () =>
     return within(details);
   }
 
+  describe('View service from a confirmed request (#246)', () => {
+    const viewService = { en: 'View service', ru: 'К сервису', es: 'Ver servicio' } as const;
+
+    it.each((['en', 'ru', 'es'] as const).flatMap(language => [false, true].map(mobile => ({ language, mobile }))))(
+      'returns to the matching confirmed request despite repeated names and a filter ($language, mobile=$mobile)',
+      async ({ language, mobile }) => {
+        setLanguage(language);
+        const messages = catalogMessages[language];
+        const requestText = serviceRequestMessages[language];
+        const target = request('approved', { confirmation: 'confirmed', callbackNumber: 2, offlineAccess: true });
+        const sameService = request('approved', {
+          id: '44b00000-1111-4111-a111-111111111111', confirmation: 'confirmed',
+          clientId: 'unrelated-registration',
+        });
+        const anotherPublication = '33110001-1111-4111-a111-111111111111';
+        const anotherEndpoint = 'https://unrelated.example.test/mcp';
+        const anotherService = request('approved', {
+          id: '44c00000-1111-4111-a111-111111111111', confirmation: 'confirmed',
+          publicationId: anotherPublication, resource: anotherEndpoint,
+        });
+        server.use(
+          http.get('/api/catalog', () => HttpResponse.json({
+            ...catalog, shared: { status: 'ready', services: [{ ...summary, id: anotherPublication }, summary] },
+          })),
+          http.get(`/api/organization-sharing/services/${anotherPublication}/listing`, () =>
+            HttpResponse.json({ ...listing, id: anotherPublication, requestEndpoint: anotherEndpoint })),
+          http.get(requestsPath, () => inbox([anotherService, sameService, target])),
+        );
+        const network = vi.fn();
+        server.events.on('request:start', ({ request }) => network(request.method, new URL(request.url).pathname));
+        const { user, history } = renderCatalog(mobile);
+        await user.type(await screen.findByRole('searchbox', { name: messages.search }), 'Unrelated search');
+        expect(await screen.findByText(messages.noMatches)).toBeVisible();
+        const row = await openSentRequest(user, target, language);
+        expect(row.queryByRole('button', { name: requestText.continueInstructions })).toBeNull();
+        expect(row.getByRole('button', { name: requestText.withdraw })).toBeEnabled();
+        const action = row.getByRole('button', { name: viewService[language] });
+        const clipboard = vi.spyOn(navigator.clipboard, 'writeText');
+        network.mockClear();
+        action.focus();
+        await user.keyboard('{Enter}');
+
+        const inspector = within(await screen.findByRole('region', { name: messages.listingRequests }));
+        const exactRequest = within(inspector.getByTitle(target.id).closest('li')!);
+        const back = exactRequest.getByRole('button', { name: messages.viewListingRequest });
+        await waitFor(() => expect(back).toHaveFocus());
+        expect(exactRequest.getByTitle(target.clientId)).toBeVisible();
+        expect(exactRequest.getByText(messages.confirmedAppCheck)).toBeVisible();
+        expect(exactRequest.getByText(messages.confirmedAppRead)).toBeVisible();
+        expect(exactRequest.getByText(messages.confirmedAppRecovery)).toBeVisible();
+        for (const text of [messages.confirmedAppCheck, messages.confirmedAppRead, messages.confirmedAppRecovery]) {
+          expect(back).toHaveAccessibleDescription(expect.stringContaining(text));
+        }
+        expect(inspector.queryByTitle(sameService.id)).toBeNull();
+        expect(inspector.queryByTitle(anotherService.id)).toBeNull();
+        expect(inspector.queryByRole('button', { name: messages.resumeGuideTitle })).toBeNull();
+        expect(inspector.queryByRole('button', { name: messages.requestGuideCopyAddress })).toBeNull();
+        expect(inspector.queryByText(endpoint)).toBeNull();
+        expect(network.mock.calls).toEqual(expect.arrayContaining([
+          ['GET', '/api/auth/me'], ['GET', '/api/catalog'], ['GET', listingPath], ['GET', requestsPath],
+        ]));
+        expect(network.mock.calls).not.toContainEqual(['GET', `/api/organization-sharing/services/${anotherPublication}/listing`]);
+        await user.keyboard('{Enter}');
+        const disclosure = document.querySelector<HTMLDetailsElement>(`details[data-request-id="${target.id}"]`)!;
+        expect(disclosure.open).toBe(true);
+        expect(disclosure.querySelector('summary')).toHaveFocus();
+        expect(disclosure).toHaveTextContent('offline_access');
+        expect(clipboard).not.toHaveBeenCalled();
+        expect(network.mock.calls.every(([method]) => method === 'GET')).toBe(true);
+        expect(window.sessionStorage.getItem('korat:catalog-return')).toBeNull();
+        expect(history.location.href).toBe('/app/catalog');
+      },
+    );
+
+    it('does not reopen an expired request between a clock tick and a return click', async () => {
+      const start = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+      const target = request('approved', { confirmation: 'confirmed', expiresAt: new Date(start + 60_000).toISOString() });
+      server.use(http.get(requestsPath, () => inbox([target])));
+      const { user } = renderCatalog();
+      const row = await openSentRequest(user, target);
+      await user.click(row.getByRole('button', { name: viewService.en }));
+      const back = await screen.findByRole('button', { name: t.viewListingRequest });
+      await waitFor(() => expect(back).toHaveFocus());
+      const disclosure = document.querySelector<HTMLDetailsElement>(`details[data-request-id="${target.id}"]`)!;
+      expect(disclosure.open).toBe(false);
+      act(() => {
+        clock.mockReturnValue(start + 60_000);
+        back.click();
+      });
+      expect(disclosure.open).toBe(false);
+      expect(disclosure.querySelector('summary')).not.toHaveFocus();
+    });
+
+    it('does not reopen a confirmed request after explicit withdrawal and stale reads', async () => {
+      const target = request('approved', { confirmation: 'confirmed' });
+      const withdraw = vi.fn(() => new HttpResponse(null, { status: 204 }));
+      server.use(
+        http.get(requestsPath, () => inbox([target])),
+        http.post(`${requestsPath}/${target.id}/withdraw`, withdraw),
+      );
+      const { user } = renderCatalog();
+      const row = await openSentRequest(user, target);
+      await user.click(row.getByRole('button', { name: viewService.en }));
+      const back = await screen.findByRole('button', { name: t.viewListingRequest });
+      await waitFor(() => expect(back).toHaveFocus());
+      const queue = await withdrawFromInstructions(user, target);
+      expect(await queue.findByText(requests.requestWithdrawn)).toBeVisible();
+      expect(await screen.findByText(failureNotice)).toBeVisible();
+      const again = await openSentRequest(user, target);
+      expect(again.queryByRole('button', { name: viewService.en })).toBeNull();
+      expect(again.queryByRole('button', { name: requests.withdraw })).toBeNull();
+      expect(screen.queryByRole('button', { name: t.resumeGuideTitle })).toBeNull();
+      expect(screen.queryByRole('button', { name: t.newRequestGuideTitle })).toBeNull();
+      expect(withdraw).toHaveBeenCalledTimes(1);
+    });
+
+    it('withholds the shortcut when the account registration cannot be verified', async () => {
+      const target = request('approved', { confirmation: 'confirmed' });
+      server.use(http.get(requestsPath, () => inbox([target], true)));
+      const { user } = renderCatalog();
+      const row = await openSentRequest(user, target);
+      expect(row.queryByRole('button', { name: viewService.en })).toBeNull();
+    });
+
+    it('drops a confirmed shortcut when the row changes during a delayed listing read', async () => {
+      const target = request('approved', { confirmation: 'confirmed' });
+      let current = target;
+      let release!: () => void;
+      let begin!: () => void;
+      const pending = new Promise<void>(resolve => { release = resolve; });
+      const started = new Promise<void>(resolve => { begin = resolve; });
+      server.use(
+        http.get(requestsPath, () => inbox([current])),
+        http.get(listingPath, async () => {
+          begin();
+          await pending;
+          return HttpResponse.json(listing);
+        }),
+      );
+      const { user } = renderCatalog();
+      const row = await openSentRequest(user, target);
+      try {
+        await user.click(row.getByRole('button', { name: viewService.en }));
+        await started;
+        current = { ...target, confirmation: 'returnToApp', version: '55c00000-1111-4111-a111-111111111111' };
+      } finally {
+        release();
+      }
+      await expectInstructionsWarning();
+      expect(screen.queryByRole('button', { name: t.resumeGuideTitle })).toBeNull();
+      expect(screen.queryByText(t.confirmedAppRecovery)).toBeNull();
+    });
+
+    it.each(['version', 'decision', 'confirmation', 'deadline', 'expired', 'registration', 'revision', 'endpoint', 'account'] as const)(
+      'rejects changed %s without opening another approval or a new guide', async change => {
+        const target = request('approved', { confirmation: 'confirmed' });
+        const unrelated = request('approved', { id: '44b00000-1111-4111-a111-111111111111' });
+        let changed = false;
+        server.use(
+          http.get('/api/auth/me', () => HttpResponse.json({
+            userId: changed && change === 'account' ? owner : employee,
+            displayName: 'Synthetic Employee', primaryEmail: 'employee@example.test', providers: [], pendingEmailChange: null,
+          })),
+          http.get(listingPath, () => HttpResponse.json(changed && change === 'revision'
+            ? { ...listing, revision: publicationId }
+            : changed && change === 'endpoint' ? { ...listing, requestEndpoint: 'https://other.example.test/mcp' } : listing)),
+          http.get(requestsPath, () => {
+            if (!changed) return inbox([target, unrelated]);
+            if (change === 'account') return HttpResponse.json({ accountId: owner, sent: [], received: [] });
+            if (change === 'version') return inbox([{ ...target, version: unrelated.id }, unrelated]);
+            if (change === 'decision') return inbox([{ ...target, status: 'withdrawn', confirmation: null }, unrelated]);
+            if (change === 'confirmation') return inbox([{ ...target, confirmation: 'returnToApp' }, unrelated]);
+            if (change === 'deadline') return inbox([{ ...target, expiresAt: new Date(Date.parse(target.expiresAt) + 60_000).toISOString() }, unrelated]);
+            if (change === 'expired') return inbox([{ ...target, expiresAt: new Date(Date.now() - 1).toISOString() }, unrelated]);
+            return inbox([target, unrelated], change === 'registration');
+          }),
+        );
+        const { user } = renderCatalog();
+        const row = await openSentRequest(user, target);
+        changed = true;
+        await user.click(row.getByRole('button', { name: viewService.en }));
+        await expectInstructionsWarning();
+        expect(screen.queryByRole('button', { name: t.resumeGuideTitle })).toBeNull();
+        expect(screen.queryByRole('button', { name: t.newRequestGuideTitle })).toBeNull();
+        expect(screen.queryByRole('button', { name: t.requestGuideCopyAddress })).toBeNull();
+      },
+    );
+  });
+
   it.each([false, true])('focuses the exact request in the exact shared service despite a search (mobile=%s)', async mobile => {
     const otherPublication = '33110001-1111-4111-a111-111111111111';
     const otherListing = { ...listing, id: otherPublication, requestEndpoint: 'https://unrelated.example.test/mcp' };
@@ -1270,7 +1460,13 @@ describe('Returning to service instructions from an own approved request', () =>
     for (const historical of rows) {
       const row = await openSentRequest(user, historical);
       expect(row.queryByRole('button', { name: continueAction })).toBeNull();
+      if (historical.confirmation === 'confirmed') {
+        expect(row.getByRole('button', { name: 'View service' })).toBeEnabled();
+      } else {
+        expect(row.queryByRole('button', { name: 'View service' })).toBeNull();
+      }
     }
+    expect(open.queryByRole('button', { name: 'View service' })).toBeNull();
   });
 
   it.each(['new version', 'another approval', 'registration changed', 'expired', 'changed app'] as const)(
