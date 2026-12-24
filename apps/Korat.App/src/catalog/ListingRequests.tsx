@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, type Ref } from 'react';
-import { confirmsWithdrawal, requestHint, requestStatus, requestsForListing, sameRequestDetails, sameReturnRequest, withdrawalReceiptFor } from '@/account/serviceRequests';
+import { confirmsWithdrawal, requestHint, requestStatus, requestsForListing, sameRequestDetails, sameNavigationRequest, withdrawalReceiptFor } from '@/account/serviceRequests';
 import type { SentRequestState } from '@/account/serviceRequests';
 import { AccessReviewTime } from '@/components/domain/AccessReviewTime';
 import { Badge } from '@/components/ui/badge';
@@ -35,17 +35,17 @@ export function ListingRequests({ state, now, onOpen, listing, onGuideAction, in
   const endpoint = verifiedRequestEndpoint(listing);
   const receipt = instructionsTarget && withdrawalReceiptFor(withdrawalReceipts, instructionsTarget);
   const target = !receipt && instructionsTarget && state.kind === 'ready' && !state.registrationChanged && !inconsistent
-    ? rows.find(row => sameReturnRequest(row, instructionsTarget, now) && endpoint && row.resource === endpoint)
+    ? rows.find(row => sameNavigationRequest(row, instructionsTarget, now) && endpoint && row.resource === endpoint)
     : undefined;
   const withdrawnTarget = receipt && instructionsTarget && receipt.version === instructionsTarget.version
     && receipt.status === instructionsTarget.status && receipt.confirmation === instructionsTarget.confirmation
     && sameRequestDetails(receipt, instructionsTarget) && state.kind === 'ready' && !state.registrationChanged && !inconsistent
     ? rows.find(row => confirmsWithdrawal(row, receipt) && endpoint && row.resource === endpoint)
     : undefined;
-  const resumeButton = useRef<HTMLButtonElement>(null);
+  const targetButton = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
-    if (target && instructionsTarget && resumeButton.current) onInstructionsReady?.(instructionsTarget, resumeButton.current);
+    if (target && instructionsTarget && targetButton.current) onInstructionsReady?.(instructionsTarget, targetButton.current);
   }, [target, instructionsTarget, onInstructionsReady]);
 
   useEffect(() => {
@@ -82,7 +82,7 @@ export function ListingRequests({ state, now, onOpen, listing, onGuideAction, in
           {(inconsistent || unresolvedWithdrawal) && <p role="status" className="text-sm">{t.listingRequestsChanged}</p>}
           {rows.length > 0 && (
             <ListingRequestRows rows={rows} now={now} onOpen={onOpen} listing={listing}
-              target={target} resumeButton={target ? resumeButton : undefined}
+              target={target} targetButton={target ? targetButton : undefined}
               addressBlocked={state.registrationChanged || inconsistent} withdrawalReceipts={withdrawalReceipts} onGuideAction={onGuideAction} />
           )}
           {canExplainNextStep && hasDenial && endpoint && rows.every(row => row.resource === endpoint) && (
@@ -119,7 +119,7 @@ function compactReferences(ids: readonly string[]) {
   };
 }
 
-function ListingRequestRows({ rows, now, onOpen, listing, addressBlocked, onGuideAction, withdrawalReceipts, target, resumeButton }: {
+function ListingRequestRows({ rows, now, onOpen, listing, addressBlocked, onGuideAction, withdrawalReceipts, target, targetButton }: {
   rows: readonly ServiceRequestDto[];
   now: number;
   onOpen: (request: ServiceRequestDto) => void;
@@ -128,7 +128,7 @@ function ListingRequestRows({ rows, now, onOpen, listing, addressBlocked, onGuid
   withdrawalReceipts: readonly ServiceRequestDto[];
   onGuideAction: (action: GuideAction) => boolean;
   target?: ServiceRequestDto;
-  resumeButton?: Ref<HTMLButtonElement>;
+  targetButton?: Ref<HTMLButtonElement>;
 }) {
   const detailsPrefix = useId();
   const t = useMessages(catalogMessages);
@@ -147,6 +147,10 @@ function ListingRequestRows({ rows, now, onOpen, listing, addressBlocked, onGuid
         const requestDescriptionId = `${detailsPrefix}-${row.id}-request`;
         const describedBy = `${appDescriptionId} ${requestDescriptionId}`;
         const canResume = hint === 'employeeReturnToApp' && endpoint && endpoint === row.resource && !addressBlocked;
+        const canCheckConfirmed = target && hint === 'confirmationRecorded' && endpoint === row.resource && !addressBlocked;
+        const checkDescriptionId = `${detailsPrefix}-${row.id}-check`;
+        const readDescriptionId = `${detailsPrefix}-${row.id}-read`;
+        const recoveryDescriptionId = `${detailsPrefix}-${row.id}-recovery`;
         const unverifiedResumeAddress = hint === 'employeeReturnToApp'
           && listing.requestEndpoint !== undefined && !canResume;
         const guidance = receipt ? undefined : unverifiedResumeAddress ? t.resumeAddressUnverified
@@ -181,14 +185,21 @@ function ListingRequestRows({ rows, now, onOpen, listing, addressBlocked, onGuid
               </div>
             </dl>
             {guidance && <p className="text-sm text-muted-foreground">{guidance}</p>}
-            {hint === 'confirmationRecorded' && <p className="text-sm text-muted-foreground">{t.confirmedAppCheck}</p>}
+            {hint === 'confirmationRecorded' && <p id={checkDescriptionId} className="text-sm text-muted-foreground">{t.confirmedAppCheck}</p>}
+            {canCheckConfirmed && (
+              <div className="space-y-2 text-sm text-muted-foreground">
+                <p id={readDescriptionId}>{t.confirmedAppRead}</p>
+                <p id={recoveryDescriptionId}>{t.confirmedAppRecovery}</p>
+              </div>
+            )}
             {canResume && (
               <ResumeGuide key={JSON.stringify([listing.accountId, listing.id, listing.revision, row.id, row.version,
                 row.clientId, endpoint, row.expiresAt])} endpoint={endpoint} describedBy={describedBy}
-                onGuideAction={onGuideAction} expiresAt={Date.parse(row.expiresAt)} buttonRef={resumeButton} />
+                onGuideAction={onGuideAction} expiresAt={Date.parse(row.expiresAt)} buttonRef={targetButton} />
             )}
-            <Button type="button" variant="outline" size="sm" className="h-auto min-h-11 whitespace-normal"
-              aria-describedby={describedBy} onClick={() => onOpen(row)}>
+            <Button ref={canCheckConfirmed ? targetButton : undefined} type="button" variant="outline" size="sm" className="h-auto min-h-11 whitespace-normal"
+              aria-describedby={canCheckConfirmed ? `${describedBy} ${checkDescriptionId} ${readDescriptionId} ${recoveryDescriptionId}` : describedBy}
+              onClick={() => onOpen(row)}>
               {t.viewListingRequest}
             </Button>
           </li>

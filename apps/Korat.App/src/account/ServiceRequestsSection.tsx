@@ -6,7 +6,7 @@ import { ChevronDown, RefreshCw } from 'lucide-react';
 import { useMe } from '@/account/hooks';
 import { normalizeAccountId } from '@/account/organizationSharing';
 import { advanceDecision, decisionPending, requestDecision, useRequestDecision, type DecisionPhase } from '@/account/requestDecision';
-import { availableActions, confirmsWithdrawal, rememberWithdrawalReceipt, requestHint, requestStatus, SentRequestsContext, serviceRequestsKey, stillReviewable, stillReviewableNow, useServiceRequests, useWithdrawalReceipts, withdrawalConfirmationHint, withdrawalReceiptFor, withdrawalReceiptsKey } from '@/account/serviceRequests';
+import { availableActions, confirmsWithdrawal, rememberWithdrawalReceipt, requestHint, requestStatus, SentRequestsContext, serviceNavigationHint, serviceRequestsKey, stillReviewable, stillReviewableNow, useServiceRequests, useWithdrawalReceipts, withdrawalConfirmationHint, withdrawalReceiptFor, withdrawalReceiptsKey } from '@/account/serviceRequests';
 import type { SentRequestState, ServiceRequestDirection, ServiceRequestTarget } from '@/account/serviceRequests';
 import { AccessReviewTime } from '@/components/domain/AccessReviewTime';
 import { ConfirmDialog } from '@/components/domain/ConfirmDialog';
@@ -331,13 +331,28 @@ function RequestsForAccount({
             const nameKey = direction === 'received' ? employeeNameKey(row) : row.employeeId;
             const showEmployeeName = nameKey !== row.employeeId;
             const showEmployeeId = !showEmployeeName || (employeeIdsByName.get(nameKey)?.size ?? 0) > 1;
+            const summaryId = `${headingId}-${row.id}`;
+            const navigation = direction === 'sent' && onContinue && !query.data?.registrationChanged
+              && (hint === 'employeeReturnToApp' || hint === 'confirmationRecorded') && (
+                <Button type="button" variant="outline" className="h-auto min-h-11 whitespace-normal"
+                  aria-describedby={summaryId} disabled={continuing} onClick={() => {
+                    if (!isCurrent() || hasWithdrawalReceipt(row) || serviceNavigationHint(row, Date.now()) !== hint) {
+                      setFeedback({ kind: 'notice', message: 'instructionsUnavailable' });
+                      return;
+                    }
+                    setFeedback(undefined);
+                    onContinue(row);
+                  }}>
+                  {hint === 'confirmationRecorded' ? catalog.viewConfirmedService : t.continueInstructions}
+                </Button>
+              );
             return (
               <li key={row.id} className="overflow-hidden rounded-xl border border-border bg-card">
                 <details data-request-id={row.id} className="group" ref={element => {
                   if (element) disclosures.current.set(row.id, element);
                   else disclosures.current.delete(row.id);
                 }}>
-                  <summary className="flex min-h-12 cursor-pointer list-none flex-wrap items-center justify-between gap-2 px-3 py-2.5 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:px-4 [&::-webkit-details-marker]:hidden">
+                  <summary id={summaryId} className="flex min-h-12 cursor-pointer list-none flex-wrap items-center justify-between gap-2 px-3 py-2.5 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:px-4 [&::-webkit-details-marker]:hidden">
                     <span className="min-w-0 flex-1 basis-32">
                       <span className="block text-sm font-semibold wrap-anywhere">{row.name}</span>
                       <span className="block text-xs text-muted-foreground wrap-anywhere">{row.organizationName} · {row.spaceName} · {row.clientName}</span>
@@ -366,21 +381,10 @@ function RequestsForAccount({
                     )}
                   </summary>
                   <div className="space-y-3 border-t border-border px-3 py-3 sm:px-4">
+                    {hint === 'confirmationRecorded' && navigation}
                     <RequestFacts request={row} />
                     <div className="flex flex-wrap gap-2">
-                      {direction === 'sent' && onContinue && hint === 'employeeReturnToApp' && !query.data?.registrationChanged && (
-                        <Button type="button" variant="outline" className="h-auto min-h-11 whitespace-normal"
-                          disabled={continuing} onClick={() => {
-                            if (!isCurrent() || hasWithdrawalReceipt(row) || requestHint(row, 'sent', Date.now()) !== 'employeeReturnToApp') {
-                              setFeedback({ kind: 'notice', message: 'instructionsUnavailable' });
-                              return;
-                            }
-                            setFeedback(undefined);
-                            onContinue(row);
-                          }}>
-                          {t.continueInstructions}
-                        </Button>
-                      )}
+                      {hint === 'employeeReturnToApp' && navigation}
                       {!receipt && availableActions(row, direction, now).map(action => (
                         <Button key={action} type="button" variant={action === 'approve' ? 'default' : 'outline'}
                           className="min-h-10 h-auto whitespace-normal" onClick={event => {
