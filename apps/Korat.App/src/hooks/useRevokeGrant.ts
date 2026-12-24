@@ -29,13 +29,12 @@ export function captureRevokeReceiptOwner(client: QueryClient, gate?: PersonalRe
   // Leaving the authenticated workspace invalidates this receipt, even if a
   // quick return remounts its observers with the still-fresh previous profile.
   let active = true;
-  let stopWaiting: (() => void) | undefined;
   let deferredReceipt: (() => void) | undefined;
   function stop() {
     active = false;
     deferredReceipt = undefined;
     stopReading();
-    stopWaiting?.();
+    stopAvailability?.();
   }
   function sameOwner() {
     const current = currentRevokeReceiptOwner(client);
@@ -53,10 +52,14 @@ export function captureRevokeReceiptOwner(client: QueryClient, gate?: PersonalRe
     if (event.query !== owner.profile && event.query !== owner.space) return;
     const me = owner.profile.state;
     const space = owner.space.state;
-    if (event.type === 'removed' || (event.type === 'observerRemoved' && !event.query.isActive())
+    const restoring = gate?.availability === 'restoring';
+    // The first return on a decision page clears both reads before React
+    // repaints. Their temporary absence belongs to the shell's recheck.
+    if (event.type === 'removed' || (event.type === 'observerRemoved' && !event.query.isActive() && !restoring)
       || me.status === 'error' || space.status === 'error'
-      || me.data?.userId !== owner.accountId || !space.data || getIdValue(space.data.id) !== owner.spaceId
-      || (space.data.viewerId !== undefined && space.data.viewerId !== owner.accountId)) {
+      || (me.data ? me.data.userId !== owner.accountId : !restoring || me.status !== 'pending')
+      || (space.data ? getIdValue(space.data.id) !== owner.spaceId : !restoring || space.status !== 'pending')
+      || (space.data?.viewerId !== undefined && space.data.viewerId !== owner.accountId)) {
       stop();
     } else {
       // A refresh may have been replaced by another read before the shell
@@ -64,19 +67,28 @@ export function captureRevokeReceiptOwner(client: QueryClient, gate?: PersonalRe
       deliverWhenReady();
     }
   });
+  const stopAvailability = gate?.subscribe(availability => {
+    if (availability === 'unavailable') stop();
+    else deliverWhenReady();
+  });
   return (receipt?: () => void) => {
     // A pending or failed profile at the time of the write reply continues to
     // suppress receipts. Only the shell's unfinished Space check may defer one.
-    if (!receipt || !sameOwner() || gate?.availability === 'unavailable') {
+    if (!receipt || !active || gate?.availability === 'unavailable') {
       stop();
       return;
     }
     if (gate?.availability === 'restoring') {
+      const me = owner.profile.state;
+      if (me.status !== 'success' || me.fetchStatus !== 'idle' || me.data?.userId !== owner.accountId) {
+        stop();
+        return;
+      }
       deferredReceipt = receipt;
-      stopWaiting = gate.subscribe(availability => {
-        if (availability === 'unavailable') stop();
-        else deliverWhenReady();
-      });
+      return;
+    }
+    if (!sameOwner()) {
+      stop();
       return;
     }
     stop();
