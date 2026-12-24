@@ -38,7 +38,9 @@ Abre la ficha compartida y comprueba la organización, el Espacio y la
 **Fecha y hora de aprobación**. El Hub verifica la publicación cada vez que
 abres la ficha. Si la retiraron, selecciona
 **Volver a los resultados actualizados**. Un servicio con el mismo nombre
-en tu propio Espacio es una entrada distinta.
+en tu propio Espacio es una entrada distinta. Si no ves **Compartidos contigo**,
+borra la búsqueda. Si la ficha sigue sin aparecer, pregunta al propietario
+si la ha compartido con tu cuenta.
 
 Si no se puede verificar la ficha, el Hub oculta la lista anterior. Elige
 **Volver a intentar** para comprobar la misma ficha o **Volver a los resultados actualizados**

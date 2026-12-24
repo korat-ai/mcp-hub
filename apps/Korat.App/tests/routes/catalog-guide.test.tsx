@@ -99,6 +99,34 @@ afterEach(() => {
 });
 
 describe('Starting a request for a shared service', () => {
+  it.each(['empty', 'filtered'] as const)('helps a Space owner when shared results are %s', async reason => {
+    const owned = {
+      ...catalog.owned,
+      services: [{ id: publicationId, name: summary.name, mode: 'http', action: 'setup' }],
+    };
+    server.use(http.get('/api/catalog', () => HttpResponse.json({
+      ...catalog, owned, shared: { ...catalog.shared, services: reason === 'empty' ? [] : [summary] },
+    })));
+    const { user } = renderCatalog();
+    const group = within(await screen.findByRole('region', { name: t.owned }));
+    if (reason === 'filtered') {
+      expect(screen.getByRole('region', { name: t.shared })).toBeVisible();
+      await user.type(screen.getByRole('searchbox', { name: t.search }), 'Private Space');
+    }
+    expect(screen.queryByRole('region', { name: t.shared })).toBeNull();
+    await user.click(group.getByRole('button', { name: /Runbooks/ }));
+    await user.click(screen.getByRole('button', { name: t.ownerSetupButton }));
+    const setup = within(await screen.findByRole('dialog', { name: t.setupTitle }));
+    expect(setup.getByText(/clear the search.*owner/i)).toBeVisible();
+    expect(setup.queryByRole('button', { name: t.requestGuideTitle })).toBeNull();
+    await user.keyboard('{Escape}');
+    if (reason === 'filtered') {
+      await user.click(screen.getByRole('button', { name: t.clearSearch }));
+      await selectListing(user);
+      expect(await screen.findByRole('button', { name: t.requestGuideTitle })).toBeVisible();
+    }
+  });
+
   it('keeps same-named personal setup and shared request distinct, with no request side effect', async () => {
     server.use(http.get('/api/catalog', () => HttpResponse.json({
       ...catalog,

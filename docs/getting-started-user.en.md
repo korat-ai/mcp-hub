@@ -33,7 +33,9 @@ variants and falls back to English if none of your browser languages match.
 Open a shared result to check **Organization**, Space and **Approved at**.
 The Hub verifies the publication again when you open it. If someone has
 withdrawn it, choose **Back to refreshed results**. A service with the
-same name in your own Space is a separate result.
+same name in your own Space is a separate result. If **Shared with you** is
+missing, clear the search first. If the listing still does not appear,
+ask the owner whether it was shared with your account.
 
 If verification fails, the Hub hides the old list. Choose **Try again** to
 check the same listing, or **Back to refreshed results** to reload the list.
