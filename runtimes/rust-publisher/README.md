@@ -10,7 +10,7 @@ The default .NET publisher and the Node Gateway protocol are unchanged.
 | Cloud-terminated Space MCP, including ChatGPT and other direct Space MCP clients | Unsupported because this path cannot perform the agent-to-publisher E2E exchange |
 | HTTP servers, multiple publications, or a second simultaneous session | Unsupported |
 
-The macOS arm64 build and tests ran on a real host. Linux and Windows are anticipated targets, with group and Job Object teardown respectively. Native builds, tests and measurements on those platforms remain pending. The synthetic gateway exercised the existing wire protocol and the same-scenario .NET reference path. Hosted and self-managed deployment compatibility, access grants and revocation in a running cloud, and Codex or other client UX are unverified.
+The macOS arm64 build and tests ran on a real host. The synthetic gateway exercised the existing wire protocol and the same-scenario .NET reference path. Native Linux and Windows builds have a dedicated CI check. Runtime tests and measurements on those platforms remain pending, including process-group and Job Object teardown. Hosted and self-managed deployment compatibility, access grants and revocation in a running cloud, and Codex or other client UX are unverified.
 
 ## Build and run
 
@@ -21,6 +21,31 @@ Run from this directory:
 ```sh
 cargo build --locked --release
 ```
+
+### Linux and Windows build check
+
+The [Rust publisher workflow](../../.github/workflows/test-rust-publisher.yml)
+runs on GitHub-hosted x64 Ubuntu and Windows runners for pull requests that
+touch the publisher, gateway schema or build inputs. It uses Rust 1.88.0,
+the committed `Cargo.lock`, and the platform-specific `protoc` from the
+`Grpc.Tools` version pinned in `Directory.Packages.props`. The compiler
+package is restored using the SDK in `global.json` into a temporary folder.
+
+Run these commands from this directory with Rust 1.88.0 installed and
+`PROTOC` set to the native compiler.
+
+```sh
+cargo +1.88.0 build --locked --release --no-default-features --bin korat-rust-publisher
+cargo +1.88.0 test --locked --features synthetic --all-targets --no-run
+```
+
+The job logs show the runner, compiler versions, native executable format
+and byte size, and the result of building the synthetic test targets.
+The workflow uses no application credentials and produces no uploads.
+These checks provide compile and link evidence. Runtime behavior and
+client acceptance require separate tests.
+
+### Run the publisher
 
 Provide a private, local JSON config for a dedicated publisher node. The
 URI is the gRPC HTTPS origin, and `space_id` is the expected default Space
