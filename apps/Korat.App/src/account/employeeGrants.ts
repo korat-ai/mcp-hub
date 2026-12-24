@@ -1,5 +1,6 @@
 import { createContext, useEffect, useState } from 'react';
 import { api, ApiError } from '@/lib/api';
+import { utcTimestamp } from '@/lib/time';
 import type {
   EmployeeActionChange, EmployeeActionComparison, EmployeeActionRow, EmployeeActionSource,
   EmployeeGrant, EmployeeGrantActionList, EmployeeGrantActions, EmployeeGrantByRequest, EmployeeGrantDetails,
@@ -59,18 +60,6 @@ function validGrant(grant: EmployeeGrant): boolean {
 }
 
 const unconfirmedActionList: EmployeeGrantActionList = { status: 'unconfirmed', lastCompletedAt: null };
-
-// Normalize valid UTC timestamps to sortable strings at .NET's 100 ns precision.
-// Date.parse alone would discard the fractional digits beyond milliseconds.
-function utcTimestamp(value: unknown): string | null {
-  if (typeof value !== 'string') return null;
-  const match = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,7}))?(?:Z|\+00:00)$/.exec(value);
-  if (!match || match[0] !== value || value.startsWith('0000-')) return null;
-  const [, seconds, fraction = ''] = match;
-  const milliseconds = Date.parse(`${seconds}Z`);
-  if (!Number.isFinite(milliseconds) || new Date(milliseconds).toISOString().slice(0, 19) !== seconds) return null;
-  return `${seconds}.${fraction.padEnd(7, '0')}`;
-}
 
 function actionListOf(value: unknown, grant: EmployeeGrant, checkedAt: string): EmployeeGrantActionList {
   if (!value || typeof value !== 'object' || !('status' in value) || !('lastCompletedAt' in value)) {

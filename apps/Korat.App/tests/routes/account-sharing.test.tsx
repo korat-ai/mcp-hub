@@ -1770,6 +1770,10 @@ describe('Access removal history', () => {
 
   it.each([
     ['missing completion date', { completedAt: null }, [completedEntry]],
+    ['missing count', { issuanceCount: undefined }, [completedEntry]],
+    ['withheld recipient', { recipientName: null }, [{ ...completedEntry, completedAt: null }]],
+    ['different microsecond', { completedAt: '2026-12-16T10:06:00.123001Z' },
+      [{ ...completedEntry, completedAt: '2026-12-16T10:06:00.123002+00:00' }]],
     ['no permissions', { issuanceCount: 0, serviceCount: 0 }, []],
     ['empty page', {}, []],
     ['truncated result', { issuanceCount: 2 }, [completedEntry]],
@@ -1783,7 +1787,7 @@ describe('Access removal history', () => {
     const reported = { ...summary, serviceCount: 1, issuanceCount: 1, status: 'completed', completedAt, ...changes };
     server.use(
       http.get(path, () => HttpResponse.json(ownerOverview())),
-      http.get(removals, () => HttpResponse.json({ items: [reported] })),
+      http.get(removals, () => HttpResponse.json({ items: [{ ...reported, recipientName: 'Anna' }] })),
       http.get(`${removals}/${assignmentId}`, () => HttpResponse.json({ summary: reported, items })),
     );
 
@@ -1791,10 +1795,52 @@ describe('Access removal history', () => {
     await user.click(await screen.findByRole('button', { name: 'Access removal history' }));
     const row = await screen.findByRole('button', { name: /Anna/ });
     if (!reported.completedAt || !reported.issuanceCount) expect(row).toHaveTextContent('Status unavailable');
+    expect(row).not.toHaveTextContent('NaN');
     await user.click(row);
     expect(await screen.findByRole('alert')).toHaveTextContent('Could not load the permissions');
     expect(row).toHaveTextContent('Status unavailable');
+    if (!reported.recipientName) {
+      expect(row).toHaveTextContent('Colleague name unavailable');
+      await user.click(row);
+      expect(screen.queryByText('Anna')).toBeNull();
+    }
     expect(screen.queryByText(/Hub finished checking/)).toBeNull();
+    expect(screen.queryByText(/Responses already sent/)).toBeNull();
+  });
+
+  it.each([null, 'second-page'])('rejects a truncated result or repeated cursor (%s) after paging', async next => {
+    const user = userEvent.setup();
+    signedInAs(owner);
+    const reported = { ...summary, issuanceCount: 22, status: 'completed', completedAt };
+    server.use(
+      http.get(path, () => HttpResponse.json(ownerOverview())),
+      http.get(removals, () => HttpResponse.json({ items: [summary] })),
+      http.get(`${removals}/${assignmentId}`, ({ request }) => HttpResponse.json(
+        new URL(request.url).searchParams.has('after')
+          ? { summary: reported, items: [completedEntry], next }
+          : { summary: reported, items: Array.from({ length: 20 }, () => completedEntry), next: 'second-page' },
+      )),
+    );
+
+    renderRoute();
+    await user.click(await screen.findByRole('button', { name: 'Access removal history' }));
+    const row = await screen.findByRole('button', { name: /Anna/ });
+    await user.click(row);
+    await user.click(await screen.findByRole('button', { name: 'Next page' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load the permissions');
+    expect(row).toHaveTextContent('Status unavailable');
+    expect(screen.queryByText(/Responses already sent/)).toBeNull();
+  });
+
+  it('never uses a status notice as an unknown reason for a pending permission', async () => {
+    server.use(
+      http.get(removals, () => HttpResponse.json({ items: [summary] })),
+      http.get(`${removals}/${assignmentId}`, () => HttpResponse.json({
+        summary, items: [{ ...completedEntry, status: 'pending', completedAt: null, reason: 'completedNotice' }],
+      })),
+    );
+    await showRecentRemoval();
+    expect(await screen.findByText('Metrics directory')).toBeVisible();
     expect(screen.queryByText(/Responses already sent/)).toBeNull();
   });
 
@@ -1802,7 +1848,7 @@ describe('Access removal history', () => {
     const user = userEvent.setup();
     signedInAs(owner);
     const cursor = 'second-page';
-    const reported = { ...summary, status: 'completed' as const, completedAt, recipientName: 'Anna Updated' };
+    const reported = { ...summary, issuanceCount: 2, status: 'completed' as const, completedAt, recipientName: 'Anna Updated' };
     const reads: Array<string | null> = [];
     let releaseSecondPage!: () => void;
     const holdSecondPage = new Promise<void>((resolve) => { releaseSecondPage = resolve; });
