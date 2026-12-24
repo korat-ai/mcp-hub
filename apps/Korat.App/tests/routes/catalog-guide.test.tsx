@@ -12,6 +12,7 @@ import { queryKeys } from '@/lib/queryKeys';
 import { serviceRequestsKey, withdrawalReceiptsKey } from '@/account/serviceRequests';
 import { routeTree } from '@/routeTree.gen';
 import type { CatalogDto, ServiceRequestDto, SharedServiceListing } from '@/types/api';
+import { expectAccessReviewTime } from '../expectAccessReviewTime';
 import { server } from '../setup';
 
 const employee = 'aa000000-1111-4111-a111-111111111111';
@@ -98,12 +99,57 @@ afterEach(() => {
 });
 
 describe('Starting a request for a shared service', () => {
-  it('opens only after fresh listing and empty inbox checks, copying only the shared address with no request side effect', async () => {
+  it.each(['empty', 'filtered'] as const)('helps a Space owner when shared results are %s', async reason => {
+    const owned = {
+      ...catalog.owned,
+      services: [{ id: publicationId, name: summary.name, mode: 'http', action: 'setup' }],
+    };
+    server.use(http.get('/api/catalog', () => HttpResponse.json({
+      ...catalog, owned, shared: { ...catalog.shared, services: reason === 'empty' ? [] : [summary] },
+    })));
+    const { user } = renderCatalog();
+    const group = within(await screen.findByRole('region', { name: t.owned }));
+    if (reason === 'filtered') {
+      expect(screen.getByRole('region', { name: t.shared })).toBeVisible();
+      await user.type(screen.getByRole('searchbox', { name: t.search }), 'Private Space');
+    }
+    expect(screen.queryByRole('region', { name: t.shared })).toBeNull();
+    await user.click(group.getByRole('button', { name: /Runbooks/ }));
+    await user.click(screen.getByRole('button', { name: t.ownerSetupButton }));
+    const setup = within(await screen.findByRole('dialog', { name: t.setupTitle }));
+    expect(setup.getByText(/clear the search.*owner/i)).toBeVisible();
+    expect(setup.queryByRole('button', { name: t.requestGuideTitle })).toBeNull();
+    await user.keyboard('{Escape}');
+    if (reason === 'filtered') {
+      await user.click(screen.getByRole('button', { name: t.clearSearch }));
+      await selectListing(user);
+      expect(await screen.findByRole('button', { name: t.requestGuideTitle })).toBeVisible();
+    }
+  });
+
+  it('keeps same-named personal setup and shared request distinct, with no request side effect', async () => {
+    server.use(http.get('/api/catalog', () => HttpResponse.json({
+      ...catalog,
+      owned: {
+        ...catalog.owned,
+        services: [{ id: publicationId, name: summary.name, mode: 'http', action: 'setup' }],
+      },
+    })));
     const network = vi.fn();
     server.events.on('request:start', ({ request }) => network(request.method, request.url));
     const { user, history } = renderCatalog();
     await screen.findByText(requests.empty);
     expect(screen.queryByRole('button', { name: t.requestGuideTitle })).toBeNull();
+
+    const owned = within(await screen.findByRole('region', { name: t.owned }));
+    await user.click(owned.getByRole('button', { name: /Runbooks/ }));
+    await user.click(screen.getByRole('button', { name: t.ownerSetupButton }));
+    const personal = within(await screen.findByRole('dialog', { name: t.setupTitle }));
+    expect(personal.getByText(t.personalSetupChoice)).toBeVisible();
+    expect(personal.queryByText(t.requestGuideCodex)).toBeNull();
+    await user.click(personal.getByRole('button', { name: 'Copy URL' }));
+    expect(await navigator.clipboard.readText()).toBe(location.origin + '/mcp/private-space');
+    await user.keyboard('{Escape}');
 
     let release!: () => void;
     const pending = new Promise<void>(resolve => { release = resolve; });
@@ -122,17 +168,23 @@ describe('Starting a request for a shared service', () => {
     expect(hints.queryByText(endpoint)).toBeNull();
     const write = vi.spyOn(navigator.clipboard, 'writeText');
     const beforeOpen = network.mock.calls.length;
-    await user.click(guide);
+    guide.focus();
+    await user.keyboard('{Enter}');
     expect(guide).toHaveAttribute('aria-expanded', 'true');
     expect(hints.getByText(endpoint)).toBeVisible();
     expect(hints.getByText(t.requestGuideOpenApp)).toBeVisible();
     expect(hints.getByText(t.requestGuideChooseService)).toBeVisible();
     expect(hints.getByText(t.requestGuideSubmit)).toBeVisible();
+    expect(hints.getByText(t.requestGuideConsentOnly)).toBeVisible();
+    expect(hints.queryByText(t.personalSetupChoice)).toBeNull();
+    expect(hints.queryByText(t.resumeGuideVerify)).toBeNull();
+    const copy = hints.getByRole('button', { name: t.requestGuideCopyAddress });
+    expect(hints.getByText(t.requestGuideCodex).compareDocumentPosition(copy)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     expect(hints.getByText(publicationId.slice(0, 8)).closest('code')).toHaveTextContent(publicationId.replaceAll('-', ''));
     expect(hints.queryByRole('link')).toBeNull();
     expect(write).not.toHaveBeenCalled();
 
-    await user.click(hints.getByRole('button', { name: t.requestGuideCopyAddress }));
+    await user.click(copy);
     expect(write).toHaveBeenCalledExactlyOnceWith(endpoint);
     expect(await navigator.clipboard.readText()).toBe(endpoint);
     expect(await hints.findByText(t.copied)).toBeVisible();
@@ -159,6 +211,8 @@ describe('Starting a request for a shared service', () => {
       expect(hints.getByRole('button', { name: translated.requestGuideCopyAddress })).toBeVisible();
       expect(hints.getByText(translated.requestGuideCopyFallback)).toBeVisible();
       expect(hints.getByText(translated.requestGuideOpenApp)).toBeVisible();
+      expect(hints.getByText(translated.requestGuideCodex)).toBeVisible();
+      expect(hints.getByText(translated.requestGuideConsentOnly)).toBeVisible();
       expect(hints.getByText(translated.requestGuideChooseService)).toBeVisible();
       expect(hints.getByText(translated.requestGuideSubmit)).toBeVisible();
       expect(hints.getByText(endpoint)).toBeVisible();
@@ -211,6 +265,8 @@ describe('Starting a request for a shared service', () => {
       expect(await queue.findByText(requests.checking)).toBeVisible();
       expect(screen.queryByRole('button', { name: t.requestGuideTitle })).toBeNull();
       expect(screen.queryByText(endpoint)).toBeNull();
+      expect(screen.queryByText(t.requestGuideCodex)).toBeNull();
+      expect(screen.queryByText(t.requestGuideConsentOnly)).toBeNull();
     } finally {
       release();
     }
@@ -244,8 +300,68 @@ describe('Starting a request for a shared service', () => {
 
 
 describe('Returning to the registered app after approval', () => {
+  it.each([
+    ['en', 'Use ‘View request’ to compare the full request reference and deadline (UTC) with the app’s confirmation form before connecting. Check the permissions and, if shown, the callback number.'],
+    ['ru', 'Нажмите «К заявке», чтобы перед подключением сравнить полный идентификатор запроса и срок действия (UTC) с данными в форме подтверждения приложения. Сверьте разрешения и, если указан, номер адреса возврата.'],
+    ['es', 'En «Ver solicitud», compara la referencia completa de la solicitud y el plazo (UTC) con los del formulario de confirmación de la aplicación antes de conectar. Comprueba los permisos y, si aparece, el número de la URL de retorno.'],
+  ] as const)('makes the full reference and UTC deadline available through View request in %s', async (locale, review) => {
+    const approved = request('approved', { callbackNumber: 2, offlineAccess: true });
+    server.use(http.get(requestsPath, () => inbox([approved])));
+    const network = vi.fn();
+    server.events.on('request:start', ({ request }) => network(request.method));
+    const { user, history } = renderCatalog(true);
+    const hints = await selectListing(user);
+    await hints.findByRole('button', { name: t.resumeGuideTitle });
+    act(() => setLanguage(locale));
+    const messages = catalogMessages[locale];
+    const labels = serviceRequestMessages[locale];
+    const guide = hints.getByRole('button', { name: messages.resumeGuideTitle });
+    guide.focus();
+    await user.keyboard('{Enter}');
+    const row = within(guide.closest('li')!);
+    expect(row.getByText(review)).toBeVisible();
+    const view = row.getByRole('button', { name: messages.viewListingRequest });
+    view.focus();
+    await user.keyboard('{Enter}');
+    const expanded = document.querySelector<HTMLDetailsElement>(`details[data-request-id="${approved.id}"]`)!;
+    expect(expanded.open).toBe(true);
+    expect(expanded.querySelector('summary')).toHaveFocus();
+    expect(expanded.querySelector('summary')).not.toHaveTextContent(approved.id);
+    const facts = within(expanded.querySelector('dl')!);
+    const reference = facts.getByText(labels.requestReference, { selector: 'dt' }).nextElementSibling;
+    expect(reference).toBeVisible();
+    expect(reference?.querySelector('code')?.textContent).toBe(approved.id);
+    expect(facts.getByText(labels.publication).nextElementSibling).toHaveTextContent(approved.publicationId);
+    expect(facts.getByText(labels.callbackNumber).nextElementSibling).toHaveTextContent('2');
+    expect(facts.getByText(labels.scopes).nextElementSibling).toHaveTextContent('offline_access');
+    expectAccessReviewTime(facts.getByText(labels.expiresAt).nextElementSibling?.querySelector('time'), approved.expiresAt, locale);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(network.mock.calls.every(([method]) => method === 'GET')).toBe(true);
+    expect(history.location.href).toBe('/app/catalog');
+  });
+
+  it.each([
+    ['en', 'This request can’t be confirmed in the app yet. Ask your administrator to check the app registration and exact return address.'],
+    ['ru', 'Этот запрос пока нельзя подтвердить в приложении. Уточните у администратора регистрацию приложения и точный адрес возврата.'],
+    ['es', 'Esta solicitud aún no se puede confirmar en la aplicación. Pide al administrador que compruebe el registro de la aplicación y la dirección de retorno exacta.'],
+  ] as const)('offers an administrator check when app confirmation is unavailable in %s', async (locale, guidance) => {
+    const approved = request('approved', { confirmation: 'unavailable' });
+    server.use(http.get(requestsPath, () => inbox([approved])));
+    const { user } = renderCatalog(true);
+    const hints = await selectListing(user);
+    await hints.findByText(requests.approved);
+    act(() => setLanguage(locale));
+    const messages = catalogMessages[locale];
+    expect(hints.getByText(guidance)).toBeVisible();
+    expect(hints.getByRole('button', { name: messages.viewListingRequest })).toBeVisible();
+    expect(hints.queryByRole('button', { name: messages.resumeGuideTitle })).toBeNull();
+    expect(hints.queryByRole('button', { name: messages.requestGuideTitle })).toBeNull();
+    expect(hints.queryByRole('button', { name: messages.newRequestGuideTitle })).toBeNull();
+    expect(hints.queryByText(endpoint)).toBeNull();
+  });
+
   it('discloses the shared address only within the approved request among same-named apps', async () => {
-    const approved = request('approved');
+    const approved = request('approved', { expiresAt: '2099-05-01T21:15:29Z' });
     const pending = request('pending', {
       id: '44b00000-1111-4111-a111-111111111111', clientId: 'another-console',
     });
@@ -263,7 +379,8 @@ describe('Returning to the registered app after approval', () => {
     expect(description).toHaveLength(2);
     expect(description?.[0]).toHaveTextContent(approved.clientId);
     expect(description?.[1]?.querySelector('code')).toHaveAttribute('title', approved.id);
-    expect(row.getByText(requests.expiresAt).parentElement?.querySelector('time')).toHaveAttribute('datetime', approved.expiresAt);
+    const deadline = row.getByText(requests.expiresAt).parentElement?.querySelector('time');
+    expectAccessReviewTime(deadline, approved.expiresAt);
     expect(hints.queryByRole('button', { name: t.newRequestGuideTitle })).toBeNull();
     expect(hints.queryByRole('button', { name: t.requestGuideTitle })).toBeNull();
     expect(guide).toHaveAttribute('aria-expanded', 'false');
@@ -278,10 +395,14 @@ describe('Returning to the registered app after approval', () => {
     expect(row.getByText(t.resumeGuideOpenApp)).toBeVisible();
     expect(row.getByText(t.resumeGuideReview)).toBeVisible();
     expect(row.getByText(t.resumeGuideConfirm)).toBeVisible();
+    expect(row.getByText(t.resumeGuideVerify)).toBeVisible();
+    expect(row.queryByText(t.requestGuideConsentOnly)).toBeNull();
     expect(row.queryByText(t.requestGuideSubmit)).toBeNull();
+    const copy = row.getByRole('button', { name: t.requestGuideCopyAddress });
+    expect(row.getByText(t.resumeGuideOpenApp).compareDocumentPosition(copy)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     expect(hints.queryByRole('link')).toBeNull();
     expect(write).not.toHaveBeenCalled();
-    await user.click(row.getByRole('button', { name: t.requestGuideCopyAddress }));
+    await user.click(copy);
     expect(write).toHaveBeenCalledExactlyOnceWith(endpoint);
     expect(await row.findByText(t.copied)).toBeVisible();
     expect(window.sessionStorage.getItem('korat:catalog-return')).toBeNull();
@@ -306,7 +427,10 @@ describe('Returning to the registered app after approval', () => {
       expect(hints.getByRole('button', { name: translated.resumeGuideTitle })).toHaveAttribute('aria-expanded', 'true');
       expect(hints.getByRole('button', { name: translated.requestGuideCopyAddress })).toBeVisible();
       expect(hints.getByText(translated.requestGuideCopyFallback)).toBeVisible();
+      expect(hints.getByText(translated.resumeGuideOpenApp)).toBeVisible();
       expect(hints.getByText(translated.resumeGuideConfirm)).toBeVisible();
+      expect(hints.getByText(translated.resumeGuideVerify)).toBeVisible();
+      expect(hints.queryByText(translated.requestGuideConsentOnly)).toBeNull();
       expect(hints.queryByText(translated.requestGuideSubmit)).toBeNull();
       expect(hints.getByText(endpoint)).toBeVisible();
     }

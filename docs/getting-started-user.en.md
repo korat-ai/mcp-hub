@@ -24,15 +24,18 @@ variants and falls back to English if none of your browser languages match.
    for the Space you own. If a local service shows **Publisher offline**,
    restore its publisher runtime before trying the service.
 3. Under **Shared with you**, **Listing only** means you can view the approved
-   summary. It gives you no connection details or tool access. In the current
-   sharing workflow, only the Space owner can connect an MCP client to it.
+   summary. The listing grants no tool access. Only the owner can connect
+   a client to the whole Space. Your organization may allow requests for
+   one service.
    If prompted, select **Continue with SSO**, then **Refresh catalog** to check
    for a listing. If a search has no matches, try another service or Space name.
 
 Open a shared result to check **Organization**, Space and **Approved at**.
 The Hub verifies the publication again when you open it. If someone has
 withdrawn it, choose **Back to refreshed results**. A service with the
-same name in your own Space is a separate result.
+same name in your own Space is a separate result. If **Shared with you** is
+missing, clear the search first. If the listing still does not appear,
+ask the owner whether it was shared with your account.
 
 If verification fails, the Hub hides the old list. Choose **Try again** to
 check the same listing, or **Back to refreshed results** to reload the list.
@@ -40,12 +43,18 @@ If prompted, use **Continue with SSO** to verify your account.
 
 ## Ask the Space owner about one service
 
+If you see **How to request access** on a shared listing, open it to copy
+the shared MCP address. The URL under **Your services** connects your own
+Space. For Codex, ask your administrator for the work configuration for
+this service with the exact return address your organization registered.
+
 If your organization has enabled the trial, start in the registered app and
 sign in with your work account. Check the app, Space owner, organization,
 service revision and requested permissions. When two listings have the same
 name, compare the **Publication reference** on each one. Select one listing
 and choose **Request access to this service**. If you can only save consent,
-the owner will receive no request.
+the owner will receive no request. Ask your app administrator to check the
+registration before trying again.
 
 Open the request to see the full **Publication reference**. The short code
 on the form matches its first eight characters. If several publications
@@ -72,13 +81,24 @@ use the catalog.
 The employee connection pilot is off by default and applies to one reviewed
 service and app on a separate installation. For a request in that pilot,
 both accounts see that the employee needs to return to the app after approval.
-As the employee, start a fresh connection from the same app, check the
-approved service under **Your active requests**, then choose **Connect**.
+
+1. In the catalog, open the approved service and select **View request**.
+   Find the full **Request reference** and **Deadline** in UTC in the
+   expanded details. The same publication can have several requests.
+2. Start a fresh connection from the same app. Under **Your active requests**,
+   match the full request reference and deadline. Check the permissions and
+   callback number, if shown. Choose **Connect** only if the details match.
+3. If confirmation is unavailable or the reference differs, stop. Ask your
+   administrator to check the app registration, exact callback address
+   including port and path, service address and permissions. Keep a working
+   connection intact. Do not forward the sign-in link.
+
 Both accounts can see that confirmation was recorded. A second request with
 different permissions cannot automatically replace an existing confirmation
-for the same app and service. Check the
-connection in the app itself. If the approval was used and the connection
-failed, withdraw the request and send a new one from the app.
+for the same app and service. In the app, check that the expected tool
+appears, then try an approved read and check its result. If the approval
+was used and the connection failed, withdraw the request and send a new
+one from the app.
 
 The request and its approval expire 24 hours after submission. A server restart
 with the same registration keeps the original request and deadline. If the
