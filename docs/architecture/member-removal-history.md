@@ -51,6 +51,15 @@ The marker identifies the owner’s choice. The summary cannot distinguish a fir
 
 The server counts an issuance only when the activation and request unambiguously link it to the closed assignment. Conflicting ownership makes the summary incomplete and hides the disputed details. A missing approval record for an otherwise attributable issuance preserves the row with unresolved status. A registration replacement invalidates its name even if the identifiers later match again.
 
+## A second approval while a reply is still outstanding
+
+In [the queued reply tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.QueuedRemoval.cs), the first write has already started. The next reply is waiting behind it. Compare the owner's list and detail with the original assignment and the worker's saved check while that write is held, after it returns or is interrupted, and again after a fresh approval.
+
+- **Marina removed Anna from the Space.** The history retains the closed assignment and its original issuance. The pending detail shows the last committed check time and the reason for waiting. A new invitation and approval do not settle the old write. After a successful check, the completion time comes from that original activation. An interrupted write with no confirmation stays pending across retries.
+- **Anna withdrew her request.** Membership stays in place. The owner's removal history stays empty. In [both request histories](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.QueuedRemovalAccounts.cs), match the withdrawn and newly approved requests by their distinct IDs for the same publication. Check the other employee's approval independently.
+
+Run both paths with direct and scheduled recovery, each with a finished and an interrupted write. The eight cases use synthetic markers and signed-in test accounts. They verify the recorded decision, the withheld second marker, and delivery to the surviving and newly approved test receivers. What an installed employee app displays needs a separate check.
+
 ## Verification and rollout
 
 The [migration](../../src/Korat.Persistence/Migrations/20261216115400_AddMemberRemovalHistory.cs) adds an empty observation table and lookup indexes. Plan for index creation on populated tables. A downgrade requires a read-committed transaction and an empty observation table under lock. Preserve a populated database and use a verified, compatible recovery procedure. The tests exercise [rollback under concurrent writes](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.RemovalHistoryMigration.cs), [21 issuances in one assignment](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.RemovalIssuances.Paging.cs) and [the sharing page](../../apps/Korat.App/tests/routes/account-sharing.test.tsx).

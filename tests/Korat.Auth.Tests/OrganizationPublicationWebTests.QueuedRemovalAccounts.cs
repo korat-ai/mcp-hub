@@ -1,3 +1,4 @@
+using Korat.Persistence;
 using Microsoft.AspNetCore.Builder;
 using static System.Net.HttpStatusCode;
 
@@ -5,8 +6,9 @@ namespace Korat.Auth.Tests;
 
 public sealed partial class OrganizationPublicationWebTests
 {
-    private sealed record QueuedRemovalAccounts(Guid Organization, RegisteredRunbookApproval Member,
-        RegisteredRunbookApproval Peer, Func<Task> Revoke, Func<Task<RegisteredRunbookApproval>> Reapprove);
+    private sealed record QueuedRemovalAccounts(Guid Organization, SharingSpace Space, Guid Assignment,
+        RegisteredRunbookApproval Member, RegisteredRunbookApproval Peer, Func<Task> Revoke,
+        Func<Task<RegisteredRunbookApproval>> Reapprove, Func<Task> CheckReapproved);
 
     private static async Task<QueuedRemovalAccounts> OpenQueuedRemovalAccountsAsync(WebApplication writer,
         WebApplication reader, HttpClient client, Account owner, Account reviewer, Account employee,
@@ -44,6 +46,8 @@ public sealed partial class OrganizationPublicationWebTests
         }
 
         var (member, originalRequest) = await ApproveEmployeeAsync(assignment, publication);
+        // Give the same service and client distinct issuance times on the test clock.
+        clock.Now += TimeSpan.FromMilliseconds(10);
         var peer = await ApproveRegisteredRunbookAsync(writer, reader, client, owner, colleague,
             peerPublication, clock, () => CloseRegisteredAssignmentAsync(owner, peerAssignment));
         var peerRequest = Assert.Single((await ReadRequestsAsync(colleague)).Sent);
@@ -55,6 +59,8 @@ public sealed partial class OrganizationPublicationWebTests
             (peer.Opening.Pin.AccountId, peer.Opening.Pin.SpaceId, peer.Opening.Pin.ServerId));
         Assert.NotEqual(member.Opening.Pin.ActivationId, peer.Opening.Pin.ActivationId);
         Assert.NotEqual(member.Opening.Pin.GrantId, peer.Opening.Pin.GrantId);
+        var reapprovedAssignment = assignment;
+        RequestRow? replacement = null;
 
         async Task AssertMembershipAsync(Guid? currentAssignment)
         {
@@ -72,12 +78,39 @@ public sealed partial class OrganizationPublicationWebTests
             var entry = Assert.Single((await ReadServicesAsync(colleague)).Catalog);
             Assert.Equal((peerPublication, AdmissionSourceName), (entry.Id, entry.Name));
             var current = Assert.Single((await ReadRequestsAsync(colleague)).Sent);
-            Assert.Equal((peerRequest.Id, "approved"), (current.Id, current.Status));
+            Assert.Equal((peerRequest.Id, "approved", peerPublication), (current.Id, current.Status, current.PublicationId));
+            var received = Assert.Single((await ReadRequestsAsync(owner)).Received, row => row.EmployeeId == colleague.Id);
+            Assert.Equal((peerRequest.Id, "approved", peerPublication), (received.Id, received.Status, received.PublicationId));
             Assert.True(await peer.Principal.CanDeliverAsync(default));
+        }
+
+        async Task AssertWithdrawalHistoryAsync()
+        {
+            if (!self) return;
+            var expected = new List<(Guid Id, string Status, Guid PublicationId)>
+            {
+                (originalRequest.Id, "withdrawn", publication)
+            };
+            if (replacement is not null)
+                expected.Add((replacement.Id, "approved", publication));
+            var sent = (await ReadRequestsAsync(employee)).Sent;
+            var received = (await ReadRequestsAsync(owner)).Received.Where(row => row.EmployeeId == employee.Id);
+            Assert.Equal(expected.OrderBy(row => row.Id),
+                sent.Select(row => (row.Id, row.Status, row.PublicationId)).OrderBy(row => row.Id));
+            Assert.Equal(expected.OrderBy(row => row.Id),
+                received.Select(row => (row.Id, row.Status, row.PublicationId)).OrderBy(row => row.Id));
+        }
+
+        async Task CheckReapprovedAsync()
+        {
+            await AssertMembershipAsync(reapprovedAssignment);
+            await AssertWithdrawalHistoryAsync();
+            await AssertPeerAsync();
         }
 
         await AssertMembershipAsync(assignment);
         await AssertPeerAsync();
+        Assert.Empty((await IssuedRemovalReadAsync<IssuedRemovalList>(owner, space)).Items);
 
         async Task RevokeAsync()
         {
@@ -85,8 +118,7 @@ public sealed partial class OrganizationPublicationWebTests
             await AssertMembershipAsync(self ? assignment : null);
             if (self)
             {
-                var request = Assert.Single((await ReadRequestsAsync(employee)).Sent, row => row.Id == originalRequest.Id);
-                Assert.Equal("withdrawn", request.Status);
+                await AssertWithdrawalHistoryAsync();
                 Assert.Equal(publication, Assert.Single((await ReadServicesAsync(employee)).Catalog).Id);
             }
             else
@@ -108,6 +140,7 @@ public sealed partial class OrganizationPublicationWebTests
                 Assert.NotEqual(publication, nextPublication);
             }
 
+            clock.Now += TimeSpan.FromMilliseconds(10);
             var (fresh, freshRequest) = await ApproveEmployeeAsync(nextAssignment, nextPublication);
             Assert.NotEqual(originalRequest.Id, freshRequest.Id);
             Assert.NotEqual(peerRequest.Id, freshRequest.Id);
@@ -118,7 +151,10 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.NotEqual(peer.Opening.Pin.ActivationId, fresh.Opening.Pin.ActivationId);
             Assert.NotEqual(member.Opening.Pin.GrantId, fresh.Opening.Pin.GrantId);
             Assert.NotEqual(peer.Opening.Pin.GrantId, fresh.Opening.Pin.GrantId);
+            reapprovedAssignment = nextAssignment;
+            replacement = freshRequest;
             await AssertMembershipAsync(nextAssignment);
+            await AssertWithdrawalHistoryAsync();
             Assert.Equal(nextPublication, Assert.Single((await ReadServicesAsync(employee)).Catalog).Id);
             Assert.True(await fresh.Principal.CanDeliverAsync(default));
             Assert.False(await member.Principal.CanDeliverAsync(default));
@@ -126,6 +162,7 @@ public sealed partial class OrganizationPublicationWebTests
             return fresh;
         }
 
-        return new(space.OrganizationId!.Value, member, peer, RevokeAsync, ReapproveAsync);
+        return new(space.OrganizationId!.Value, space, assignment, member, peer, RevokeAsync, ReapproveAsync,
+            CheckReapprovedAsync);
     }
 }
