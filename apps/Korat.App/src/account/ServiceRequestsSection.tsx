@@ -8,6 +8,7 @@ import { normalizeAccountId } from '@/account/organizationSharing';
 import { advanceDecision, decisionPending, requestDecision, useRequestDecision, type DecisionPhase } from '@/account/requestDecision';
 import { availableActions, confirmsWithdrawal, rememberWithdrawalReceipt, requestHint, requestStatus, SentRequestsContext, serviceRequestsKey, stillReviewable, stillReviewableNow, useServiceRequests, useWithdrawalReceipts, withdrawalConfirmationHint, withdrawalReceiptFor, withdrawalReceiptsKey } from '@/account/serviceRequests';
 import type { SentRequestState, ServiceRequestDirection, ServiceRequestTarget } from '@/account/serviceRequests';
+import { AccessReviewTime } from '@/components/domain/AccessReviewTime';
 import { ConfirmDialog } from '@/components/domain/ConfirmDialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -18,7 +19,6 @@ import { serviceRequestMessages } from '@/i18n/serviceRequests';
 import { api, ApiError } from '@/lib/api';
 import { visibleName } from '@/lib/format';
 import { queryKeys } from '@/lib/queryKeys';
-import { formatTimestamp } from '@/lib/time';
 import type { MeDto, ServiceRequestDto, ServiceRequestsDto } from '@/types/api';
 
 const titles = { approve: 'approveTitle', deny: 'denyTitle', withdraw: 'withdrawTitle' } as const;
@@ -326,6 +326,8 @@ function RequestsForAccount({
             const status = requestStatus(row, now);
             const receipt = direction === 'sent' ? withdrawalReceiptFor(withdrawalReceipts, row) : undefined;
             const hint = receipt ? undefined : requestHint(row, direction, now);
+            const hintMessage = direction === 'received' && hint === 'confirmationUnavailable'
+              ? t.ownerConfirmationUnavailable : hint && t[hint];
             const nameKey = direction === 'received' ? employeeNameKey(row) : row.employeeId;
             const showEmployeeName = nameKey !== row.employeeId;
             const showEmployeeId = !showEmployeeName || (employeeIdsByName.get(nameKey)?.size ?? 0) > 1;
@@ -356,8 +358,8 @@ function RequestsForAccount({
                     {receipt && !confirmsWithdrawal(row, receipt) && (
                       <span className="min-w-0 basis-full text-sm text-muted-foreground wrap-anywhere">{t.changed}</span>
                     )}
-                    {hint && (
-                      <span className="min-w-0 basis-full text-sm text-muted-foreground wrap-anywhere">{t[hint]}</span>
+                    {hintMessage && (
+                      <span className="min-w-0 basis-full text-sm text-muted-foreground wrap-anywhere">{hintMessage}</span>
                     )}
                     {direction === 'sent' && hint === 'confirmationRecorded' && (
                       <span className="min-w-0 basis-full text-sm text-muted-foreground wrap-anywhere">{catalog.confirmedAppCheck}</span>
@@ -442,7 +444,7 @@ function RequestFacts({ request, review }: {
   const t = useMessages(serviceRequestMessages);
   return (
     <dl className="grid min-w-0 gap-x-5 gap-y-2.5 text-sm min-[480px]:grid-cols-2">
-      {review && <Fact label={t.requestReference}><Reference id={request.id} /></Fact>}
+      <Fact label={t.requestReference}><Reference id={request.id} /></Fact>
       {review?.confirmation && <Fact label={t.appConfirmation}>{review.confirmation}</Fact>}
       <Fact label={t.employee}><Reference id={request.employeeId} label={request.employeeName} /></Fact>
       <Fact label={t.owner}><Reference id={request.ownerId} label={request.ownerName} /></Fact>
@@ -453,9 +455,9 @@ function RequestFacts({ request, review }: {
       <Fact label={t.mode}>{t[request.mode]}</Fact>
       <Fact label={t.publication}><Reference id={request.publicationId} /></Fact>
       <Fact label={t.revision}><Reference id={request.revision} /></Fact>
-      <Fact label={t.reviewedAt}><Timestamp date={request.approvedAt} /></Fact>
-      <Fact label={t.submittedAt}><Timestamp date={request.submittedAt} /></Fact>
-      <Fact label={t.expiresAt}><Timestamp date={request.expiresAt} /></Fact>
+      <Fact label={t.reviewedAt}><AccessReviewTime value={request.approvedAt} /></Fact>
+      <Fact label={t.submittedAt}><AccessReviewTime value={request.submittedAt} /></Fact>
+      <Fact label={t.expiresAt}><AccessReviewTime value={request.expiresAt} /></Fact>
       <Fact label={t.scopes}>
         <Reference id="korat:mcp" />
         {request.offlineAccess && <Reference id="offline_access" />}
@@ -476,8 +478,4 @@ function Fact({ label, children }: { label: string; children: ReactNode }) {
 
 function Reference({ label, id }: { label?: string | null; id: string }) {
   return <>{label && <span className="block">{label}</span>}<code className="block font-mono text-xs wrap-anywhere">{id}</code></>;
-}
-
-function Timestamp({ date }: { date: string }) {
-  return <time dateTime={date}>{formatTimestamp(date)}</time>;
 }

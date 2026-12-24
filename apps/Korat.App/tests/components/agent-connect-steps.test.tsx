@@ -1,9 +1,11 @@
-import { describe, it, expect, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { afterEach, describe, it, expect, vi } from 'vitest';
+import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterProvider } from '@tanstack/react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ConnectAgentModal } from '@/routes/servers.how_to_connect';
+import { setLanguage } from '@/i18n';
+import { catalogMessages } from '@/i18n/catalog';
 import { queryKeys } from '@/lib/queryKeys';
 import { toastReceipt } from '@/lib/toast';
 
@@ -31,7 +33,33 @@ function mount() {
   return space;
 }
 
+afterEach(() => {
+  act(() => setLanguage('auto'));
+});
+
 describe('Space connection wizard', () => {
+  it('shows the personal setup choice before copying in both client tabs and updates it with the locale', async () => {
+    setLanguage('en');
+    const user = userEvent.setup();
+    mount();
+    const t = catalogMessages.en;
+    const choice = await screen.findByText(t.personalSetupChoice);
+    const copyUrl = screen.getByRole('button', { name: 'Copy URL' });
+    expect(choice.compareDocumentPosition(copyUrl)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    await user.click(copyUrl);
+    expect(await navigator.clipboard.readText()).toBe(location.origin + '/mcp/alpha');
+    await user.click(screen.getByRole('button', { name: t.otherClients }));
+    for (const locale of ['ru', 'es'] as const) {
+      act(() => setLanguage(locale));
+      const translated = catalogMessages[locale];
+      expect(screen.getByRole('button', { name: translated.otherClients })).toHaveAttribute('aria-pressed', 'true');
+      const copyJson = screen.getByRole('button', { name: translated.copy.replace('{format}', 'JSON') });
+      expect(screen.getByText(translated.personalSetupChoice).compareDocumentPosition(copyJson))
+        .toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+      expect(screen.queryByText(translated.requestGuideCodex)).toBeNull();
+    }
+  });
+
   it('copies only the active Space config and refreshes it when the Space changes', async () => {
     const user = userEvent.setup();
     const space = mount();

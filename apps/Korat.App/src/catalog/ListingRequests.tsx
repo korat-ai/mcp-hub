@@ -1,12 +1,12 @@
 import { useEffect, useId, useRef, type Ref } from 'react';
 import { confirmsWithdrawal, requestHint, requestStatus, requestsForListing, sameRequestDetails, sameReturnRequest, withdrawalReceiptFor } from '@/account/serviceRequests';
 import type { SentRequestState } from '@/account/serviceRequests';
+import { AccessReviewTime } from '@/components/domain/AccessReviewTime';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { useMessages } from '@/i18n';
 import { catalogMessages } from '@/i18n/catalog';
 import { serviceRequestMessages } from '@/i18n/serviceRequests';
-import { formatTimestamp } from '@/lib/time';
 import type { ServiceRequestDto, SharedServiceListing } from '@/types/api';
 import { RequestGuide, ResumeGuide } from './RequestGuide';
 import { InstructionsUnavailable } from './InstructionsUnavailable';
@@ -170,7 +170,7 @@ function ListingRequestRows({ rows, now, onOpen, listing, addressBlocked, onGuid
               <div className="min-w-0">
                 <dt className="inline text-muted-foreground">{requests.expiresAt}</dt>{' '}
                 <dd className="inline wrap-anywhere">
-                  <time dateTime={row.expiresAt}>{formatTimestamp(row.expiresAt)}</time>
+                  <AccessReviewTime value={row.expiresAt} />
                 </dd>
               </div>
               <div id={requestDescriptionId} className="min-w-0">

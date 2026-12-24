@@ -27,9 +27,9 @@ del navegador es compatible, la interfaz se muestra en inglés.
    muestra **Publicador sin conexión**, restablece la conexión del nodo
    publicador antes de usar el servicio.
 3. En **Compartidos contigo**, el estado **Solo ficha del catálogo** indica que
-   puedes ver el resumen aprobado. La ficha no incluye datos de conexión ni
-   concede permiso para usar herramientas. En el sistema actual de acceso
-   compartido, solo el propietario puede conectar un cliente MCP a su Espacio.
+   puedes ver el resumen aprobado. La ficha no concede permiso para usar
+   herramientas. Solo el propietario puede conectar un cliente al Espacio
+   completo. Tu organización puede permitir solicitudes para un solo servicio.
    Si aparece **Continuar con SSO**, elige esa opción y luego selecciona
    **Actualizar catálogo**. Si la búsqueda no da resultados, prueba con otro
    nombre de servicio o de Espacio.
@@ -38,7 +38,9 @@ Abre la ficha compartida y comprueba la organización, el Espacio y la
 **Fecha y hora de aprobación**. El Hub verifica la publicación cada vez que
 abres la ficha. Si la retiraron, selecciona
 **Volver a los resultados actualizados**. Un servicio con el mismo nombre
-en tu propio Espacio es una entrada distinta.
+en tu propio Espacio es una entrada distinta. Si no ves **Compartidos contigo**,
+borra la búsqueda. Si la ficha sigue sin aparecer, pregunta al propietario
+si la ha compartido con tu cuenta.
 
 Si no se puede verificar la ficha, el Hub oculta la lista anterior. Elige
 **Volver a intentar** para comprobar la misma ficha o **Volver a los resultados actualizados**
@@ -47,13 +49,20 @@ para cargar la lista de nuevo. Si tienes que confirmar tu cuenta, elige
 
 ## Solicita acceso a un servicio al propietario del Espacio
 
+Si la ficha compartida ofrece **Cómo solicitar acceso**, abre las instrucciones
+para copiar la dirección MCP compartida. La URL de **Tus servicios** conecta tu
+propio Espacio. Para usar Codex, pide al administrador la configuración de
+trabajo para este servicio con la dirección de retorno exacta que registró tu
+organización.
+
 Si tu organización ha habilitado la prueba, empieza en la aplicación
 registrada e inicia sesión con tu cuenta de trabajo. Comprueba la aplicación,
 el propietario del Espacio, la organización, la versión del servicio y los
 permisos solicitados. Si dos fichas tienen el mismo nombre, compara el
 **Código de publicación** de cada una. Elige una ficha y selecciona
 **Solicitar acceso al servicio**. Si solo puedes guardar el consentimiento,
-el propietario no recibirá ninguna solicitud.
+el propietario no recibirá ninguna solicitud. Antes de volver a intentarlo,
+pide al administrador que compruebe el registro de la aplicación.
 
 Al abrir la solicitud, busca **Referencia de la publicación**. Si el código
 del formulario tiene ocho caracteres, corresponde al inicio de esa referencia.
@@ -85,14 +94,26 @@ El piloto de conexión para empleados está desactivado de forma predeterminada.
 Se aplica a un único servicio revisado y a una única aplicación en una
 instalación separada. Tras la aprobación de una solicitud del piloto, tanto
 el empleado como el propietario ven un aviso para que el empleado vuelva
-a la aplicación. Como empleado, vuelve a iniciar la conexión desde la misma
-aplicación, comprueba el servicio aprobado en **Tus solicitudes activas** y
-elige **Conectar**. Ambas cuentas ven que se registró la confirmación.
+a la aplicación.
+
+1. Abre el servicio aprobado en el catálogo y elige **Ver solicitud**.
+   En los detalles, busca la **Referencia de la solicitud** completa y la
+   **Fecha límite** en UTC. Una publicación puede tener varias solicitudes.
+2. Vuelve a iniciar la conexión desde la misma aplicación. En **Tus
+   solicitudes activas**, compara la referencia completa y la fecha límite.
+   Comprueba los permisos y el número de la URL de retorno, si aparece.
+   Elige **Conectar** solo si los datos coinciden.
+3. Si no puedes confirmar la solicitud o la referencia es distinta, detente.
+   Pide al administrador que compruebe el registro de la aplicación, la URL
+   de retorno exacta con el puerto y la ruta, la dirección del servicio y los
+   permisos. Conserva la conexión que funciona. No reenvíes el enlace de acceso.
+
+Ambas cuentas ven que se registró la confirmación.
 Otra solicitud con permisos distintos para la misma aplicación y servicio
 no sustituye automáticamente a la que ya se confirmó.
-Comprueba la conexión en la propia aplicación. Si ya se usó
-la aprobación y la conexión falló, retira la solicitud y envía otra desde
-la aplicación.
+En la aplicación, busca la herramienta prevista, realiza una consulta de
+solo lectura autorizada y comprueba el resultado. Si ya se usó la aprobación
+y la conexión falló, retira la solicitud y envía otra desde la aplicación.
 
 La solicitud y su aprobación caducan 24 horas después del envío. Si se
 reinicia el servidor con el mismo registro, la solicitud conserva su fecha
