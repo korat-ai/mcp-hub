@@ -39,6 +39,86 @@ const languages = {
 };
 const names = ['Field Notes', ...shared.map(entry => entry.name)];
 
+// Two requests for the same service and the same app registration. Keep the
+// denial first and share the request ID prefix to exercise the exact shortcut.
+const requestOrigin = 'https://catalog.example.invalid';
+const listingPath = `/api/organization-sharing/services/${shared[0].id}/listing`;
+const listing = {
+  ...shared[0], accountId, organizationName: 'Release Engineering',
+  revision: '33110000-1111-4111-a111-333333333333', approvedAt: '2026-01-01T09:00:00Z',
+  requestEndpoint: `${requestOrigin}/mcp`,
+};
+const replacement = {
+  id: '44000000-1111-4111-a111-222222222222', version: '55000000-1111-4111-a111-222222222222',
+  status: 'approved', confirmation: 'returnToApp', employeeId: accountId, employeeName: 'Anna',
+  ownerId: 'bb000000-1111-4111-b111-111111111111', ownerName: 'Marina',
+  clientId: 'synthetic-desktop-client', clientName: 'Demo Desktop', callbackNumber: 17,
+  organizationName: listing.organizationName, spaceName: listing.spaceName, publicationId: listing.id,
+  revision: listing.revision, name: listing.name, mode: listing.mode, approvedAt: listing.approvedAt,
+  resource: listing.requestEndpoint, offlineAccess: false, submittedAt: '2026-01-02T11:00:00Z',
+  expiresAt: '2099-01-02T12:05:59Z',
+};
+const denial = {
+  ...replacement, id: '44000000-1111-4111-a111-111111111111', version: '55000000-1111-4111-a111-111111111111',
+  status: 'denied', confirmation: null, submittedAt: '2026-01-01T11:00:00Z', expiresAt: '2026-01-01T21:15:29Z',
+};
+const requestFixture = {
+  ...fixture,
+  '/api/organization-sharing/service-requests': { accountId, sent: [denial, replacement], received: [], registrationChanged: false },
+  [listingPath]: listing,
+};
+const requestLanguages = {
+  en: {
+    shared: 'Shared with you', listing: 'Requests for this service', sent: 'Your service requests', view: 'View request',
+    denied: 'Denied', approved: 'Approved', reference: 'Request reference', deadline: 'Deadline',
+    publication: 'Publication reference', client: 'Application registration', resume: 'Resume in this app',
+    continue: 'How to continue', returnToApp: 'Start the connection again in the same app, then select and confirm this service.',
+    review: /full request reference and deadline \(UTC\).*before connecting/,
+  },
+  ru: {
+    shared: 'Поделились с вами', listing: 'Заявки на этот сервис', sent: 'Мои запросы к сервисам', view: 'К заявке',
+    denied: 'Отклонено', approved: 'Одобрено', reference: 'Идентификатор запроса', deadline: 'Срок действия',
+    publication: 'Идентификатор публикации', client: 'Регистрация приложения', resume: 'Как продолжить в приложении',
+    continue: 'Как продолжить', returnToApp: 'Заново начните подключение в том же приложении, затем выберите и подтвердите этот сервис.',
+    review: /полный идентификатор запроса и срок действия \(UTC\).*подтверждения приложения/,
+  },
+  es: {
+    shared: 'Compartidos contigo', listing: 'Solicitudes para este servicio', sent: 'Tus solicitudes de acceso a servicios', view: 'Ver solicitud',
+    denied: 'Rechazada', approved: 'Aprobada', reference: 'Referencia de la solicitud', deadline: 'Fecha límite',
+    publication: 'Referencia de la publicación', client: 'Registro de la aplicación', resume: 'Cómo continuar en la aplicación',
+    continue: 'Cómo continuar', returnToApp: 'Vuelve a iniciar la conexión desde la misma aplicación. Luego selecciona y confirma este servicio.',
+    review: /referencia completa de la solicitud y el plazo \(UTC\).*antes de conectar/,
+  },
+};
+
+async function mockRequests(context, responses, expectedOrigin, requests, failures) {
+  await context.route('**/*', async route => {
+    const request = route.request(), url = new URL(request.url()), path = url.pathname;
+    if (url.origin === expectedOrigin && request.method() === 'GET' && !url.search && !request.postData()) {
+      if (Object.hasOwn(responses, path)) {
+        if (path !== listingPath || request.headers()['x-korat-request-guide'] === '1') {
+          requests.push(path);
+          return route.fulfill({ json: responses[path], headers: { 'cache-control': 'no-store' } });
+        }
+      }
+      if (path === '/app/catalog') return route.fulfill({ path: join(root, 'index.html') });
+      if (/^\/app\/(favicon\.svg|assets\/[\w.-]+)$/.test(path)) return route.fulfill({ path: join(root, path.slice(5)) });
+    }
+    failures.push(`Unexpected request: ${request.method()} ${request.url()}`);
+    await route.abort();
+  });
+  await context.routeWebSocket('**/*', socket => { failures.push(`Unexpected WebSocket: ${socket.url()}`); socket.close(); });
+}
+
+function observePage(page, expectedUrl, failures) {
+  page.setDefaultTimeout(6000);
+  page.on('pageerror', error => failures.push(error.message));
+  page.on('popup', () => failures.push('Unexpected popup'));
+  page.on('framenavigated', frame => {
+    if (frame === page.mainFrame() && frame.url() !== expectedUrl) failures.push(`Unexpected navigation: ${frame.url()}`);
+  });
+}
+
 // Compare the actual text lines and SVGs of separate header controls. Control
 // boxes alone miss text overflowing a flex item; a wrapped header is valid.
 async function headerOverlaps(header) {
@@ -116,23 +196,9 @@ async function exercise(browser, locale, width, scale) {
     hasTouch: mobile, reducedMotion: 'reduce', serviceWorkers: 'block' });
   const failures = [], requests = [];
   try {
-    await context.route('**/*', async route => {
-      const request = route.request(), url = new URL(request.url()), path = url.pathname;
-      if (url.origin === origin && request.method() === 'GET' && !url.search && !request.postData()) {
-        if (path in fixture) { requests.push(path); return route.fulfill({ json: fixture[path] }); }
-        if (path === '/app/catalog') return route.fulfill({ path: join(root, 'index.html') });
-        if (/^\/app\/(favicon\.svg|assets\/[\w.-]+)$/.test(path)) return route.fulfill({ path: join(root, path.slice(5)) });
-      }
-      failures.push(`Unexpected request: ${request.method()} ${request.url()}`);
-      await route.abort();
-    });
-    await context.routeWebSocket('**/*', socket => { failures.push(`Unexpected WebSocket: ${socket.url()}`); socket.close(); });
+    await mockRequests(context, fixture, origin, requests, failures);
     const page = await context.newPage();
-    page.setDefaultTimeout(6000);
-    page.on('pageerror', error => failures.push(error.message));
-    page.on('framenavigated', frame => {
-      if (frame === page.mainFrame() && frame.url() !== catalogUrl) failures.push(`Unexpected navigation: ${frame.url()}`);
-    });
+    observePage(page, catalogUrl, failures);
     const [search, clearName, results, description] = languages[locale];
     const field = page.getByRole('searchbox', { name: search, exact: true });
     const clear = page.getByRole('button', { name: clearName, exact: true });
@@ -196,6 +262,123 @@ async function exercise(browser, locale, width, scale) {
   } finally { await context.close(); }
 }
 
+async function activate(page, button, mobile) {
+  await button.waitFor({ state: 'visible' });
+  if (mobile) {
+    const box = await button.boundingBox();
+    assert.ok(box && box.height >= 40, 'Touch target must be at least 40px tall');
+    await button.tap();
+  } else {
+    // Follow the actual tab order without focusing the target via Playwright.
+    for (let i = 0; i < 100 && !await button.evaluate(el => el === document.activeElement); i++) {
+      await page.keyboard.press('Tab');
+    }
+    assert.ok(await button.evaluate(el => el === document.activeElement), 'Target reachable by Tab');
+    await page.keyboard.press('Enter');
+  }
+}
+
+function fact(details, label) {
+  return details.locator('dt').filter({ hasText: new RegExp(`^${label}$`) }).locator('..').locator('dd');
+}
+
+async function checkRequestFacts(page, details, row, locale, labels) {
+  const facts = details.locator('dl');
+  await facts.waitFor({ state: 'visible' });
+  const reference = fact(facts, labels.reference);
+  assert.equal(await reference.innerText(), row.id, 'Full request reference in the opened details');
+  assert.equal(await fact(facts, labels.publication).innerText(), row.publicationId);
+  assert.equal(await fact(facts, labels.client).innerText(), `${row.clientName}\n${row.clientId}`);
+  const deadline = fact(facts, labels.deadline).locator('time');
+  const utcText = await page.evaluate(({ locale, expiresAt }) =>
+    new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'medium', timeZone: 'UTC' })
+      .format(new Date(expiresAt)) + ' UTC', { locale, expiresAt: row.expiresAt });
+  assert.equal(await deadline.getAttribute('datetime'), row.expiresAt);
+  assert.equal(await deadline.innerText(), utcText);
+  for (const field of [reference, deadline]) {
+    assert.ok(await field.isVisible());
+    assert.ok(await field.evaluate(el => {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const rects = Array.from(range.getClientRects());
+      return rects.length > 0 && rects.every(rect => rect.width > 0 && rect.left >= -1 && rect.right <= innerWidth + 1)
+        && el.scrollWidth <= el.clientWidth + 1;
+    }), 'Reference and deadline must be readable without overflow or hover');
+  }
+  assert.ok(await facts.evaluate(el => el.scrollWidth <= el.clientWidth + 1
+    && document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1), 'Request detail must fit the viewport');
+}
+
+async function exerciseApprovedRequest(browser, locale, width) {
+  const mobile = width === 320;
+  const labels = requestLanguages[locale];
+  const expectedUrl = requestOrigin + '/app/catalog';
+  const context = await browser.newContext({ locale, viewport: { width, height: 844 }, isMobile: mobile,
+    hasTouch: mobile, reducedMotion: 'reduce', serviceWorkers: 'block', timezoneId: 'Europe/Madrid' });
+  const failures = [], requests = [];
+  try {
+    await mockRequests(context, requestFixture, requestOrigin, requests, failures);
+    const page = await context.newPage();
+    observePage(page, expectedUrl, failures);
+    await page.goto(expectedUrl);
+    const selectService = page.getByRole('region', { name: labels.shared, exact: true })
+      .getByRole('button', { name: new RegExp(`^${listing.name}, `) });
+    await activate(page, selectService, mobile);
+
+    const listingRequests = page.getByRole('region', { name: labels.listing, exact: true });
+    const row = id => listingRequests.getByRole('listitem').filter({ has: page.locator(`code[title="${id}"]`) });
+    const prior = row(denial.id), next = row(replacement.id);
+    await prior.getByText(labels.denied, { exact: true }).waitFor();
+    await next.getByText(labels.approved, { exact: true }).waitFor();
+    assert.equal(await listingRequests.getByRole('listitem').count(), 2);
+    for (const [item, request] of [[prior, denial], [next, replacement]]) {
+      assert.equal(await item.locator('time').getAttribute('datetime'), request.expiresAt);
+      assert.ok(await item.getByText(request.clientName, { exact: true }).isVisible());
+    }
+    assert.equal(await prior.getByRole('button', { name: labels.resume, exact: true }).count(), 0);
+    assert.ok(await next.getByText(labels.returnToApp, { exact: true }).isVisible());
+
+    // Approval still requires a separate confirmation in the registered app.
+    const resume = next.getByRole('button', { name: labels.resume, exact: true });
+    await activate(page, resume, mobile);
+    const guide = page.locator(`[id="${await resume.getAttribute('aria-controls')}"]`);
+    assert.match(await guide.innerText(), labels.review);
+    await activate(page, resume, mobile);
+    assert.equal(await resume.getAttribute('aria-expanded'), 'false');
+
+    const queue = page.getByRole('region', { name: labels.sent, exact: true });
+    const oldDetails = queue.locator(`details[data-request-id="${denial.id}"]`);
+    const newDetails = queue.locator(`details[data-request-id="${replacement.id}"]`);
+    assert.equal(await queue.locator('details').count(), 2);
+    assert.equal(await queue.locator('details[open]').count(), 0);
+    await activate(page, next.getByRole('button', { name: labels.view, exact: true }), mobile);
+    await newDetails.locator('dl').waitFor({ state: 'visible' });
+    assert.equal(await queue.locator('details[open]').count(), 1, 'Only the approved replacement is opened');
+    assert.equal(await oldDetails.getAttribute('open'), null);
+    const summary = newDetails.locator('summary');
+    assert.ok(await summary.evaluate(el => {
+      const rect = el.getBoundingClientRect();
+      return document.activeElement === el && rect.top >= 0 && rect.bottom <= innerHeight;
+    }), 'Focus and viewport move to the approved request summary');
+    assert.ok(await summary.getByText(labels.approved, { exact: true }).isVisible());
+    assert.ok(await oldDetails.locator('summary').getByText(labels.denied, { exact: true }).isVisible());
+    assert.ok(await newDetails.getByRole('button', { name: labels.continue, exact: true }).isVisible());
+    await checkRequestFacts(page, newDetails, replacement, locale, labels);
+    assert.equal(await page.getByRole('dialog').count(), 0);
+    assert.equal(await page.getByRole('alertdialog').count(), 0);
+    assert.equal(await page.evaluate(() => sessionStorage.getItem('korat:catalog-return')), null);
+    if (process.argv[3]) await newDetails.screenshot({ path: join(process.argv[3], `approved-request-${locale}-${width}.png`) });
+
+    // The earlier denial remains inspectable, with its own full ID and deadline.
+    await activate(page, oldDetails.locator('summary'), mobile);
+    await checkRequestFacts(page, oldDetails, denial, locale, labels);
+    assert.equal(await oldDetails.getByRole('button', { name: labels.continue, exact: true }).count(), 0);
+    assert.ok(requests.includes(listingPath) && requests.includes('/api/organization-sharing/service-requests'));
+    assert.equal(page.url(), expectedUrl);
+    assert.deepEqual(failures, []);
+  } finally { await context.close(); }
+}
+
 const browser = await chromium.launch({ channel: 'chrome', args: ['--disable-background-networking', '--host-resolver-rules=MAP * ~NOTFOUND'] });
 const failed = [];
 try {
@@ -203,6 +386,11 @@ try {
     console.log(`Catalog search · ${locale} · ${width}px · ${scale}% root font`);
     try { await exercise(browser, locale, width, scale); }
     catch (error) { failed.push(`${locale} ${width}px ${scale}%: ${error.message}`); }
+  }
+  for (const locale of Object.keys(requestLanguages)) for (const width of [320, 1280]) {
+    console.log(`Approved replacement · ${locale} · ${width}px`);
+    try { await exerciseApprovedRequest(browser, locale, width); }
+    catch (error) { failed.push(`Approved replacement ${locale} ${width}px: ${error.message}`); }
   }
 } finally { await browser.close(); }
 assert.deepEqual(failed, []);

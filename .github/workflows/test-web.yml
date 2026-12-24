@@ -30,6 +30,9 @@ jobs:
         run: |
           set -eu
           npm ci
+          export VITE_COMMIT_SHA="$GITHUB_SHA"
           npm run build
           npm run lint
           npm test -- --maxWorkers 4 --passWithNoTests=false
+          npm run test:dialogs
+          npm run test:catalog

@@ -33,9 +33,11 @@ public sealed partial class OrganizationPublicationWebTests
         (await ConfirmationFormsAsync(browser, url)).Activate;
 
     // Parse a single GET. Reloading the URL produces a different protected attempt.
-    private static async Task<(PageForm Activate, PageForm Cancel)> ConfirmationFormsAsync(HttpClient browser, string url)
+    private static async Task<(PageForm Activate, PageForm Cancel)> ConfirmationFormsAsync(HttpClient browser, string url) =>
+        ParseConfirmationForms(await ReadReturnPageAsync(browser, url));
+
+    private static (PageForm Activate, PageForm Cancel) ParseConfirmationForms(string page)
     {
-        var page = await ReadReturnPageAsync(browser, url);
         var forms = Regex.Matches(page, @"<form\b.*?</form>", RegexOptions.Singleline).Select(m => m.Value).ToArray();
         string FindAction(string action)
         {

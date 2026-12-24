@@ -355,7 +355,7 @@ public sealed partial class OrganizationPublicationWebTests
             var url = ConsentUrl();
             var ready = await ReadReturnPageAsync(browser, url);
             AssertReturnRow(ready, approval, "Approved. Ready to connect.", canActivate: true);
-            var form = await ConfirmationFormAsync(browser, url);
+            var form = ParseConfirmationForms(ready).Activate;
             using var response = await PostConsentAsync(browser, form.Submit("member_activate", null));
             AssertConsentCallback(response, form.Hidden["state"]);
 

@@ -163,7 +163,8 @@ public sealed class OrganizationWorkProfileTests
                      "https://example.test/profile", "www.example.test", "urn:example:record",
                      "line\nbreak", "null\0character", "hidden\u202Enote", "line\u2028break", "para\u2029graph",
                      "aad65481-20df-4b78-a845-b7c05d18eade", "aad6548120df4b78a845b7c05d18eade",
-                     "hidden\U000E0001note", new string('X', 81),
+                     // Keep the length cases distinguishable after xUnit truncates long argument displays.
+                     "hidden\U000E0001note", new string('Z', 81),
                      new string('X', DisplayNameRules.MaxProfileDisplayNameLength + 1),
                      new string('Y', DisplayNameRules.MaxLength + 1)
                  })

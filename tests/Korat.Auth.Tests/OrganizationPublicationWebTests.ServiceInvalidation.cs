@@ -211,6 +211,8 @@ public sealed partial class OrganizationPublicationWebTests
     private static async Task MakeInvalidationDueAsync(IDbContextFactory<KoratDbContext> databases, Guid id)
     {
         await using var db = await databases.CreateDbContextAsync();
+        // A running worker must not reschedule the organization against the old item deadline.
+        await using var tx = await db.Database.BeginTransactionAsync();
         Assert.Equal(1, await db.Database.ExecuteSqlAsync($"""
             UPDATE "MemberInvalidationSchedules" SET "DueAt" = statement_timestamp()
             WHERE "OrganizationId" = (SELECT "OrganizationId" FROM "MemberInvalidationProgress" WHERE "ActivationId" = {id})
@@ -218,6 +220,7 @@ public sealed partial class OrganizationPublicationWebTests
         Assert.Equal(1, await db.Database.ExecuteSqlAsync($"""
             UPDATE "MemberInvalidationProgress" SET "DueAt" = statement_timestamp() WHERE "ActivationId" = {id}
             """));
+        await tx.CommitAsync();
     }
 
     private static SessionRecord InvalidationSession(string id, MemberServicePin pin, string consumer) => new()

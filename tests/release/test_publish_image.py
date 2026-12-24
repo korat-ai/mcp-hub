@@ -17,7 +17,7 @@ import yaml
 
 from check_product_tests import (
     AUTH_PROJECT, INTEGRATION_PROJECT, PERSISTENCE_PROJECT, PILOT_WEB_CASES, PILOT_WEB_CLASS,
-    PRODUCT_CASES, SUITES, check_trx, main,
+    MEMBER_PILOT_CASES, PRODUCT_CASES, QUEUED_REMOVAL_CASES, SUITES, check_trx, main,
 )
 
 
@@ -253,15 +253,18 @@ class ProductSuiteTests(unittest.TestCase):
             self.results / f"{project}.trx", required, required_cases=PRODUCT_CASES,
         )
 
-    def test_selecting_integration_requires_space_overview(self):
+    def test_selecting_integration_requires_space_overview_and_signin(self):
         project = INTEGRATION_PROJECT
-        required = {f"{project}.SpaceOverviewTests"}
+        required = {
+            f"{project}.SpaceOverviewTests", f"{project}.SpaceMcpOAuth.KoratAuthorizeConsentPageTests",
+            f"{project}.Auth.GitHubSigninFlowTests", f"{project}.Auth.PendingLinkConfirmTests",
+        }
         with patch("check_product_tests.subprocess.run") as run:
             main(self.results, project=project)
         self.spawn.assert_not_called()
         run.assert_called_once_with([
             "dotnet", "test", f"tests/{project}/{project}.csproj", "--filter",
-            f"FullyQualifiedName~{project}.SpaceOverviewTests.",
+            "|".join(f"FullyQualifiedName~{name}." for name in sorted(required)),
             "--logger", f"trx;LogFileName={project}.trx", "--results-directory", str(self.results),
         ], check=True, env=None)
         self.check_report.assert_called_once_with(
@@ -668,23 +671,30 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
         other = "Example.Unrelated"
         required = {PILOT_WEB_CLASS, other}
         handoff, removal = PILOT_WEB_CASES
-        definitions = "".join(
-            f'<UnitTest id="{key}"><TestMethod className="{owner}, Example.Tests" name="{method}" /></UnitTest>'
-            for key, owner, method in [
-                ("open", PILOT_WEB_CLASS, handoff), ("close", PILOT_WEB_CLASS, removal),
-                ("other", other, handoff), ("ordinary", PILOT_WEB_CLASS, "AnotherPassingTest"),
-            ]
-        )
+        cases = {
+            "open": (PILOT_WEB_CLASS, handoff), "close": (PILOT_WEB_CLASS, removal),
+            "other": (other, handoff), "ordinary": (PILOT_WEB_CLASS, "AnotherPassingTest"),
+        }
 
         def verify(*keys):
-            rows = "".join(f'<UnitTestResult testId="{key}" outcome="Passed" />' for key in keys)
-            report.write_text(f'<TestRun><TestDefinitions>{definitions}</TestDefinitions>'
-                              f'<Results>{rows}</Results></TestRun>')
+            root = ET.Element("TestRun")
+            definitions = ET.SubElement(root, "TestDefinitions")
+            results = ET.SubElement(root, "Results")
+            for index, key in enumerate(keys):
+                owner, method = cases[key]
+                display = f"{owner}.{method}"
+                test = ET.SubElement(definitions, "UnitTest", id=str(index), name=display)
+                ET.SubElement(test, "TestMethod", className=f"{owner}, Example.Tests", name=method)
+                ET.SubElement(results, "UnitTestResult", testId=str(index), testName=display, outcome="Passed")
+            summary = ET.SubElement(root, "ResultSummary", outcome="Completed")
+            total = str(len(keys))
+            ET.SubElement(summary, "Counters", total=total, executed=total, passed=total)
+            ET.ElementTree(root).write(report)
             check_trx(report, required)
 
         verify("open", "close", "ordinary", "other")
         for keys in [("close", "other"), ("open", "other"), ("open", "open", "close", "other")]:
-            with self.subTest(keys=keys), self.assertRaisesRegex(ValueError, "expected one passing result"):
+            with self.subTest(keys=keys), self.assertRaisesRegex(ValueError, "expected one passing result|duplicate result"):
                 verify(*keys)
 
     def test_full_product_gate_requires_every_tool_log_result(self):
@@ -738,6 +748,9 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
                 result = ET.SubElement(results, "UnitTestResult", testId=key, outcome=entry["outcome"])
                 if entry["test_name"] is not None:
                     result.set("testName", entry["test_name"])
+            summary = ET.SubElement(root, "ResultSummary", outcome="Completed")
+            total = str(len(entries))
+            ET.SubElement(summary, "Counters", total=total, executed=total, passed=total)
             ET.ElementTree(root).write(report)
             check_trx(report, required, required_cases=PRODUCT_CASES)
 
@@ -788,6 +801,8 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
             (web, "PilotWebAnOpenConfirmationSurvivesHostReplacementWithoutReissuingPeerAccess"),
             (web, "PilotWebOwnerSeesOneCompletionAfterMissedStopAndInterruptedConfirmation"),
             (web, "RequestAfterOwnerDenialNeedsANewRequestAndEmployeeConfirmation"),
+            (web, "RequestReferenceRemainsTheSameWhenApprovalBecomesReadyAndIsConsumed"),
+            (web, "RequestReturnStopsShowingApprovalAtItsOriginalDeadlineWithoutExpiringTheRowOnGet"),
             (web, "EmployeeGrantReviewKeepsIndependentAppsWithoutAnOpenSessionAndClosesExactOldCards"),
             (web, "EmployeeGrantReviewRequiresTheExactRegisteredPilotScope"),
             (web, "EmployeeGrantRequestKeepsSameNameDecisionsSeparateAcrossWithdrawalAndReissue"),
@@ -900,12 +915,17 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
             (storage, "MemberToolCompletionPreservesOnlyCompatibleHistory"),
         ]
         ordinary = [(name, "OtherPassingTest", "Passed") for name in sorted(required - {overview})]
+        # The employee report tests exercise the individual pilot and queued-removal rows separately.
+        for case in (*MEMBER_PILOT_CASES, *QUEUED_REMOVAL_CASES):
+            label = f"{case[0]}({case[1]})" if isinstance(case, tuple) else case
+            ordinary.append((web, label, "Passed"))
         cases = [(name, method, "Passed") for name, method in critical]
 
         def verify(rows):
             definitions = "".join(
-                f'<UnitTest id="{i}"><TestMethod className="{name}" name="{method}" /></UnitTest>'
-                for i, (name, method, _) in enumerate(rows)
+                f'<UnitTest id="{i}" name="{name}.{label}">'
+                f'<TestMethod className="{name}" name="{label.partition("(")[0]}" /></UnitTest>'
+                for i, (name, label, _) in enumerate(rows)
             )
             results = "".join(
                 f'<UnitTestResult testId="{i}" testName="{name}.{method}" outcome="{outcome}" />'
@@ -947,7 +967,7 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
             definitions = ET.SubElement(root, "TestDefinitions")
             results = ET.SubElement(root, "Results")
             for index, method in enumerate(methods):
-                test = ET.SubElement(definitions, "UnitTest", id=str(index))
+                test = ET.SubElement(definitions, "UnitTest", id=str(index), name=f"{name}.{method}")
                 ET.SubElement(test, "TestMethod", className=f"{name}, Example", name=method)
                 ET.SubElement(results, "UnitTestResult", testId=str(index), testName=f"{name}.{method}", outcome="Passed")
             summary = ET.SubElement(root, "ResultSummary", outcome="Completed")
