@@ -612,7 +612,8 @@ async function exerciseApprovedRequest(browser, locale, width) {
         // Change the selected summary while an earlier catalog/listing read is
         // held. Both disclosures stay open, and Home keeps its natural focus
         // until the old list is removed. The new summary must not steal it.
-        for (const pendingPath of [catalogPath, listingPath]) for (const moveAway of [false, true]) {
+        const actions = ['none', 'Home', 'Space', 'Home then Space', 'Home then Enter', 'Home then tab return', 'Home then refocus'];
+        for (const pendingPath of [catalogPath, listingPath]) for (const action of actions) {
           await oldSummary.tap();
           await oldSummary.tap();
           assert.ok(await summaryVisible(), 'The denial is focused before the refresh starts');
@@ -627,17 +628,46 @@ async function exerciseApprovedRequest(browser, locale, width) {
               await readingPending;
               await rendered();
               assert.ok(!requests.slice(beforeSelection).includes(inboxPath), 'The inbox read has not started');
-              await summary.tap();
-              await summary.tap();
+              if (action === 'none' || action === 'Home') {
+                await summary.tap();
+                await summary.tap();
+              } else {
+                await page.keyboard.press('Tab');
+              }
               assert.equal(await queue.locator('details[open]').count(), 2);
               assert.ok(await summary.evaluate(el => {
                 const rect = el.getBoundingClientRect();
                 return document.activeElement === el && rect.top >= 0 && rect.bottom <= innerHeight && scrollY > 0;
               }), 'The newly chosen approval is focused and visible before the inbox check');
-              if (moveAway) {
+              if (action.startsWith('Home')) {
                 await page.keyboard.press('Home');
                 await page.waitForFunction(() => window.scrollY === 0);
                 assert.ok(await summary.evaluate(el => document.activeElement === el), 'Home does not blur the newly chosen summary');
+              }
+              const activationKey = action.includes('Space') ? 'Space' : action.includes('Enter') ? 'Enter' : null;
+              if (activationKey) {
+                const scrollBefore = await page.evaluate(() => window.scrollY);
+                await page.keyboard.press(activationKey);
+                assert.equal(await newDetails.getAttribute('open'), null, 'Native activation closes the approval');
+                await page.keyboard.press(activationKey);
+                assert.notEqual(await newDetails.getAttribute('open'), null, 'Native activation reopens the approval');
+                assert.ok(await summary.evaluate(el => document.activeElement === el), 'Native activation keeps focus on the approval');
+                if (action === 'Space') assert.equal(await page.evaluate(() => window.scrollY), scrollBefore, 'Space activates the summary instead of scrolling');
+              }
+              if (action === 'Home then tab return') {
+                await page.evaluate(() => {
+                  const selected = document.activeElement;
+                  document.dispatchEvent(new Event('visibilitychange'));
+                  window.dispatchEvent(new Event('focus'));
+                  selected.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+                });
+                assert.ok(await summary.evaluate(el => document.activeElement === el && window.scrollY === 0),
+                  'Returning to the tab leaves Home navigation intact');
+              }
+              if (action === 'Home then refocus') {
+                await page.keyboard.press('Tab');
+                await page.keyboard.press('Shift+Tab');
+                assert.ok(await summary.evaluate(el => document.activeElement === el), 'Keyboard navigation selects the summary again');
               }
               assert.ok(!requests.slice(beforeSelection).includes(inboxPath), 'Selection and navigation precede the inbox check');
               responses[pendingPath] = originalPending;
@@ -652,14 +682,14 @@ async function exerciseApprovedRequest(browser, locale, width) {
           await ready.waitFor();
           await rendered();
           assert.equal(await queue.locator('details[open]').count(), 2);
-          if (moveAway) {
+          if (action === 'Home' || action === 'Home then tab return') {
             assert.ok(await page.evaluate(() => document.activeElement === document.body && window.scrollY === 0),
-              `Home after a different choice during ${pendingPath} keeps the top and does not refocus the summary`);
+              `${action} after a different choice during ${pendingPath} keeps the top and does not refocus the summary`);
           } else {
-            assert.ok(await summary.evaluate(el => {
+            assert.ok(await summary.evaluate((el, action) => {
               const rect = el.getBoundingClientRect();
-              return document.activeElement === el && rect.top >= 0 && rect.bottom <= innerHeight;
-            }), `A different choice during ${pendingPath} without Home keeps its exact summary focused and visible`);
+              return document.activeElement === el && (action.startsWith('Home') || (rect.top >= 0 && rect.bottom <= innerHeight));
+            }, action), `A different choice during ${pendingPath} (${action}) keeps its exact summary focused`);
           }
         }
       }

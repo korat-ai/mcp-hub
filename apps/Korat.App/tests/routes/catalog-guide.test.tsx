@@ -1614,7 +1614,7 @@ describe('Sent request disclosures across automatic Catalog revalidation (#272)'
     expect(blurred ? document.body : refreshButton).toHaveFocus();
   });
 
-  it.each(['wheel', 'touchmove', 'PageUp', 'Home'] as const)('respects manual navigation during a held refresh (%s)', async gesture => {
+  it.each(['wheel', 'touchmove', 'PageUp', 'Home', ' '] as const)('respects manual navigation during a held refresh (%s)', async gesture => {
     const { query, approved, prior, closed } = await openHistory();
     await refreshHistory(query, () => inbox([approved, prior, closed]), () => {
       expect(document.body).toHaveFocus();
@@ -1630,6 +1630,7 @@ describe('Sent request disclosures across automatic Catalog revalidation (#272)'
 
   it.each([
     'none', 'wheel', 'touchmove', 'PageUp', 'Home', 'End', 'Home then reselect', 'Home then prior summary', 'Home then another control',
+    'Space', 'Enter', 'Home then Space', 'Home then Enter', 'Space then Home', 'Home then tab return', 'Home then refocus',
   ] as const)(
     'respects navigation after a different summary is chosen before the inbox check (%s)', async gesture => {
       const { query, approved, prior, closed } = await openHistory();
@@ -1667,11 +1668,35 @@ describe('Sent request disclosures across automatic Catalog revalidation (#272)'
         expect(selected).toHaveFocus();
         if (gesture === 'wheel') fireEvent.wheel(selected, { deltaY: -200 });
         else if (gesture === 'touchmove') fireEvent.touchMove(selected);
-        else if (gesture !== 'none') fireEvent.keyDown(selected, { key: gesture.startsWith('Home') ? 'Home' : gesture });
+        else if (gesture.startsWith('Home')) fireEvent.keyDown(selected, { key: 'Home' });
+        else if (gesture === 'PageUp' || gesture === 'End') fireEvent.keyDown(selected, { key: gesture });
+        const activationKey = gesture.includes('Space') ? ' ' : gesture.includes('Enter') ? 'Enter' : undefined;
+        if (activationKey) {
+          // Model two native activations, closing and reopening the same disclosure.
+          for (const open of [false, true]) {
+            fireEvent.keyDown(selected, { key: activationKey });
+            detailsOf(approved)!.open = open;
+            fireEvent.keyUp(selected, { key: activationKey });
+          }
+        }
+        if (gesture === 'Space then Home') fireEvent.keyDown(selected, { key: 'Home' });
         expect(selected).toHaveFocus();
         if (gesture === 'Home then reselect') fireEvent.pointerDown(selected);
         if (gesture === 'Home then prior summary') oldSummary.focus();
         if (gesture === 'Home then another control') refreshButton.focus();
+        if (gesture === 'Home then refocus') {
+          refreshButton.focus();
+          selected.focus();
+          expect(selected).toHaveFocus();
+        }
+        if (gesture === 'Home then tab return') {
+          act(() => {
+            document.dispatchEvent(new Event('visibilitychange'));
+            window.dispatchEvent(new Event('focus'));
+            fireEvent.focusIn(selected);
+          });
+          expect(selected).toHaveFocus();
+        }
         expect(detailsOf(approved)?.open).toBe(true);
         expect(detailsOf(prior)?.open).toBe(true);
         expect(inboxReads).toBe(0);
@@ -1689,7 +1714,7 @@ describe('Sent request disclosures across automatic Catalog revalidation (#272)'
       await waitFor(() => expect(detailsOf(approved)?.open).toBe(true));
       expect(detailsOf(prior)?.open).toBe(true);
       expect(detailsOf(closed)?.open).toBe(false);
-      if (gesture === 'none' || gesture === 'Home then reselect') {
+      if (['none', 'Home then reselect', 'Space', 'Enter', 'Home then Space', 'Home then Enter', 'Home then refocus'].includes(gesture)) {
         expect(detailsOf(approved)?.querySelector('summary')).toHaveFocus();
       } else if (gesture === 'Home then prior summary') {
         expect(detailsOf(prior)?.querySelector('summary')).toHaveFocus();

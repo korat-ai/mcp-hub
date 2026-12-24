@@ -44,8 +44,9 @@ function summaryVisibility(summary: HTMLElement): SummaryVisibility {
   return center >= 0 && center <= window.innerHeight ? 'partial' : 'hidden';
 }
 
-function observeNavigation(moved: (event: Event) => void) {
+function observeNavigation(moved: (event: Event) => void, activate?: (event: KeyboardEvent) => boolean) {
   const navigated = (event: KeyboardEvent) => {
+    if ((event.key === ' ' || event.key === 'Enter') && activate?.(event)) return;
     if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) moved(event);
   };
   document.addEventListener('keydown', navigated);
@@ -83,7 +84,8 @@ function useRequestDisclosures(rows: readonly ServiceRequestDto[], direction: Se
       if (event.type === 'focus' && event.target !== window) return;
       if (event.type === 'visibilitychange' && document.hidden) return;
       const summary = document.activeElement;
-      dismissed = undefined;
+      // Returning to the tab can focus the same summary again without a choice.
+      if (summary === dismissed) return;
       anchor.current = summary instanceof HTMLElement && summary.tagName === 'SUMMARY' && list.contains(summary)
         ? { summary, visibility: summaryVisibility(summary) } : null;
     };
@@ -91,16 +93,19 @@ function useRequestDisclosures(rows: readonly ServiceRequestDto[], direction: Se
     document.addEventListener('visibilitychange', observe, true);
     // The reader can navigate while only the catalog is loading. Home or a
     // swipe can leave the old summary focused until the inbox disappears.
+    const selectSummary = (summary: HTMLElement) => {
+      dismissed = undefined;
+      if (anchor.current?.summary !== summary) anchor.current = null;
+    };
     const stopNavigation = observeNavigation(event => {
-      // A tab return can refocus the same summary. An explicit choice of
-      // another summary also supersedes any earlier navigation away.
+      // Only a new selection supersedes earlier navigation away.
       if (event.type === 'focusin' || event.type === 'pointerdown') {
         const selected = event.target instanceof Element && event.target.closest('summary');
         if (selected instanceof HTMLElement && list.contains(selected)) {
-          dismissed = undefined;
-          if (anchor.current?.summary !== selected) anchor.current = null;
+          if (event.type === 'pointerdown' || selected !== dismissed) selectSummary(selected);
           return;
         }
+        if (event.type === 'focusin') dismissed = undefined;
       }
       // A different summary may already have cleared the refresh anchor.
       // Navigation still dismisses restoration of the summary currently focused.
@@ -109,6 +114,14 @@ function useRequestDisclosures(rows: readonly ServiceRequestDto[], direction: Se
         dismissed = focused;
       }
       anchor.current = null;
+    }, event => {
+      // Space and Enter activate a focused native summary. Space elsewhere
+      // still counts as navigation, including while the list is absent.
+      const selected = event.target;
+      if (!(selected instanceof HTMLElement) || selected.tagName !== 'SUMMARY'
+        || selected !== document.activeElement || !list.contains(selected)) return false;
+      selectSummary(selected);
+      return true;
     });
     return () => {
       stopNavigation();
