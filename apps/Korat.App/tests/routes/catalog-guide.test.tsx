@@ -1555,6 +1555,34 @@ describe('Sent request disclosures across automatic Catalog revalidation (#272)'
     },
   );
 
+  it.each(['expired', 'approved'] as const)('resets overdue history on a read in the same millisecond (status=%s)', async status => {
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+    const { user, query, approved, prior, closed } = await openHistory();
+    const key = serviceRequestsKey(employee);
+    const expired = { ...prior, status, expiresAt: '2020-01-01T00:00:00Z' };
+    function replace(callbackNumber: number) {
+      act(() => {
+        query.setQueryData<ServiceRequestsDto>(key, {
+          accountId: employee, sent: [approved, expired, { ...closed, callbackNumber }], received: [],
+        });
+      });
+    }
+    replace(100);
+    await waitFor(() => expect(detailsOf(expired)?.querySelector('summary')).toHaveTextContent(requests.expired));
+    const before = query.getQueryState(key)!;
+    const summary = detailsOf(expired)!.querySelector('summary')!;
+    await user.click(summary);
+    summary.focus();
+    expect(detailsOf(expired)?.open).toBe(true);
+    replace(101);
+    await waitFor(() => expect(within(detailsOf(closed)!).getByText(requests.callbackNumber).nextElementSibling?.textContent).toBe('101'));
+    expect(query.getQueryState(key)?.dataUpdatedAt).toBe(before.dataUpdatedAt);
+    expect(query.getQueryState(key)?.dataUpdateCount).toBe(before.dataUpdateCount + 1);
+    expect(detailsOf(expired)?.open).toBe(false);
+    expect(document.activeElement?.closest('details')).toBeNull();
+    expect(detailsOf(approved)?.open).toBe(true);
+  });
+
   it('restores exact summary focus independently of a manually closed disclosure', async () => {
     const { user, query, approved, prior, closed } = await openHistory();
     const summary = detailsOf(prior)!.querySelector('summary')!;

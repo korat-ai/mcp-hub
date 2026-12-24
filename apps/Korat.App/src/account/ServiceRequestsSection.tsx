@@ -211,6 +211,7 @@ function RequestsForAccount({
   const preserveSent = available && direction === 'sent' && !continuing && !confirmation
     && decision.phase === 'idle' && !query.data.registrationChanged;
   const { disclosures, listRef, sentKeys } = useRequestDisclosures(rows, direction, preserveSent, refreshing, withdrawalReceipts);
+  const inboxRead = sentKeys && queryClient.getQueryState(serviceRequestsKey(accountId))?.dataUpdateCount;
   const summaryKey = (row: ServiceRequestDto) =>
     JSON.stringify([row.name, row.organizationName, row.spaceName, row.clientName]);
   const nameCounts = new Map<string, number>();
@@ -468,9 +469,8 @@ function RequestsForAccount({
             const summaryId = `${headingId}-${row.id}`;
             // An expiry tick updates the current summary in place. Only a new
             // response can invalidate its selection without a checking render.
-            const itemKey = sentKeys
-              ? `${sentKeys.get(row.id)}:${requestStatus(row, query.dataUpdatedAt)}:${Boolean(query.data?.registrationChanged)}:${Boolean(receipt)}`
-              : row.id;
+            const resetOnRead = query.data?.registrationChanged || receipt || requestStatus(row, query.dataUpdatedAt) === 'expired';
+            const itemKey = sentKeys ? `${sentKeys.get(row.id)}:${resetOnRead ? inboxRead : 'current'}` : row.id;
             const navigation = direction === 'sent' && onContinue && !query.data?.registrationChanged
               && (hint === 'employeeReturnToApp' || hint === 'confirmationRecorded') && (
                 <Button type="button" variant="outline" className="h-auto min-h-11 whitespace-normal"
