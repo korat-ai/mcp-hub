@@ -12,6 +12,28 @@ A different definition or execution identity, an edit to the assignment set, or 
 
 Review records carry IDs and the definition digest. Raw arguments, endpoint URLs, credentials, masked secret hints and free-text audit fields are excluded. The digest pins the existing transport configuration fields. Executable contents, credential ownership and endpoint behavior require separate verification. Definitions with the delimiter reserved by the existing digest are ineligible for central review.
 
+## Who delegated publication
+
+An active independent reviewer needs to distinguish the Space owner who
+assigned the service from the publisher who submitted it. For a pending
+decision, the Services overview includes `work[].spaceOwner` with the
+verified owner's `accountId` and nullable `displayName`. The existing
+`PublicationAuthority` supplies both values in the same read transaction.
+The publisher may also be the owner. The execution identity is a separate
+binding. Names may be absent or shared.
+
+Only the current reviewer gets this field while `canDecide` holds. The
+field is omitted from the other roles' views, catalog entries, stale or
+closed work and all commands. Older servers can omit it. The UI reads
+the owner from the current review for both the card and the confirmation.
+On return to a visible tab or a restored page, close the confirmation,
+discard any outstanding Services read and request current work. Keep the
+action receipt while its target is rechecked. A delayed response from
+before the return cannot make an old decision actionable again.
+During a retry it resolves the original publication and roles again.
+An already recorded decision can return its original receipt without
+revealing the former owner context or issuing a grant.
+
 ## Comparing two reviews
 
 The [review screen](../operations/reviewed-services.md#choosing-between-services-with-the-same-name)

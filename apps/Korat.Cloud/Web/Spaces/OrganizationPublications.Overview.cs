@@ -9,11 +9,16 @@ internal sealed record PublicationMemberDto(Guid AssignmentId, Guid AccountId, s
 internal sealed record PublicationServerDto(string ServerId, Guid SourceRevision, string Name, string Mode, Guid? ProfileRevision);
 internal sealed record PublicationManagedDto(Guid BindingId, string SpaceName,
     PublicationMemberDto[] Members, PublicationServerDto[] Sources);
+internal sealed record PublicationSpaceOwnerDto(Guid AccountId, string? DisplayName);
 internal sealed record PublicationWorkDto(Guid Id, Guid BindingId, string SpaceName, string Name, string Mode,
     Guid SourceRevision, Guid PublisherId, Guid ReviewerId, Guid RecipientId, string Status,
     bool CanSubmit, bool CanDecide, bool CanWithdraw, string? PublisherName, string? ReviewerName,
     string? RecipientName, Guid? ProfileRevision, string? RetainedSourceName,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string[]? ReviewChanges = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string[]? ReviewChanges = null)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public PublicationSpaceOwnerDto? SpaceOwner { get; init; }
+}
 internal sealed record PublicationItemDto(Guid Id, string SpaceName, string Name, string Mode);
 internal sealed record PublicationOverview(Guid AccountId, List<PublicationManagedDto> Managed,
     List<PublicationWorkDto> Work, List<PublicationItemDto> Catalog);
@@ -72,6 +77,9 @@ internal sealed partial class OrganizationPublications
                 {
                     var status = authority is null ? "stale" : row.CandidateId is null ? "assigned"
                         : row.Approved is null ? "pending" : row.Approved.Value ? "approved" : "rejected";
+                    var canDecide = reviewer && status == "pending";
+                    var spaceOwner = canDecide && authority is { Owner: var owner }
+                        ? new PublicationSpaceOwnerDto(owner.AccountId, owner.DisplayName) : null;
                     // The owner can identify an unchanged source already in Managed
                     // after a role ends. A replacement must never label this row.
                     var retainedSourceName = manager && authority is null && mayWithdraw &&
@@ -80,10 +88,13 @@ internal sealed partial class OrganizationPublications
                     result.Work.Add(new(row.Id, id, scope.SpaceName,
                         authority is null ? "Unavailable service" : current!.Snapshot.Server.DisplayName,
                         row.Mode, row.SourceRevision, row.PublisherId, row.ReviewerId, row.RecipientId, status,
-                        publisher && status == "assigned", reviewer && status == "pending",
+                        publisher && status == "assigned", canDecide,
                         mayWithdraw, authority?.Publisher.DisplayName,
                         authority?.Reviewer.DisplayName, authority?.Recipient.DisplayName,
-                        row.PublisherNode == null ? null : row.ExecutionBinding, retainedSourceName));
+                        row.PublisherNode == null ? null : row.ExecutionBinding, retainedSourceName)
+                    {
+                        SpaceOwner = spaceOwner
+                    });
                 }
 
                 if (authority != null && await authority.ForRecipientAsync(caller, ct) is { } resource)

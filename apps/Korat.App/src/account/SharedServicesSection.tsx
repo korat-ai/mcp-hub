@@ -1,5 +1,5 @@
-import { useRef, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { FetchStatus } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { ArrowLeft, LibraryBig, RefreshCw, ShieldCheck } from 'lucide-react';
@@ -17,7 +17,7 @@ import { useMe } from './hooks';
 import { AccountReadPaused } from '@/account/AccountReadPaused';
 import { normalizeAccountId } from './organizationSharing';
 import { AssignServiceRoles, ServiceTargetDetails, SharedServiceWorkCard } from './SharedServiceWorkflow';
-import { retryTarget } from './sharedServiceTargets';
+import { decisionSpaceOwner, resolveTarget } from './sharedServiceTargets';
 import type { ServiceCommand, ServiceConfirmation } from './sharedServiceTargets';
 
 const RETURN_URL = encodeURIComponent('/app/account/services');
@@ -32,6 +32,10 @@ const statusMessages = {
 
 type ServiceOperation = ServiceConfirmation & { identity: SharingOperationIdentity };
 type Feedback = { kind: 'error' | 'status'; message: PublicationMessageKey };
+
+function servicesQueryKey(accountId: string) {
+  return ['organization-sharing-services', accountId] as const;
+}
 
 export function SharedServicesSection() {
   const t = useMessages(publicationMessages);
@@ -99,8 +103,9 @@ function ServicesForAccount({ accountId, accountFetchStatus, refreshAccount }: {
 }) {
   const t = useMessages(publicationMessages);
   const sharingText = useMessages(sharingMessages);
+  const queryClient = useQueryClient();
   const query = useQuery({
-    queryKey: ['organization-sharing-services', accountId],
+    queryKey: servicesQueryKey(accountId),
     queryFn: async ({ signal }) => {
       const services = await api.organizationSharing.services.list(signal);
       if (typeof services?.accountId !== 'string' || normalizeAccountId(services.accountId) !== accountId) {
@@ -115,30 +120,66 @@ function ServicesForAccount({ accountId, accountFetchStatus, refreshAccount }: {
     gcTime: 0,
     staleTime: 0,
     refetchOnMount: 'always',
+    refetchOnWindowFocus: false,
   });
+  const [foreground, setForeground] = useState(() => document.visibilityState !== 'hidden');
   const [busy, setBusy] = useState(false);
   const [sessionError, setSessionError] = useState<ApiError>();
   const [feedback, setFeedback] = useState<Feedback>();
   const [retry, setRetry] = useState<ServiceOperation>();
   const [confirmation, setConfirmation] = useState<{ value: ServiceConfirmation; revision: number }>();
+  const mounted = useRef(false);
   const running = useRef(false);
   const feedbackRegion = useRef<HTMLDivElement>(null);
   const confirmationTrigger = useRef<HTMLElement | null>(null);
   const data = query.isSuccess && query.isFetchedAfterMount ? query.data : undefined;
   const paused = query.isPaused || accountFetchStatus === 'paused';
-  const refreshing = query.isFetching || accountFetchStatus === 'fetching';
+  const refreshing = !foreground || query.isFetching || accountFetchStatus === 'fetching';
   const ready = Boolean(data) && !paused && !refreshing && !busy;
 
-  // A pending confirmation was created before the current verification.
-  if ((paused || refreshing || query.isError) && confirmation) setConfirmation(undefined);
+  const recheckServices = useCallback(() => {
+    const scope = { queryKey: servicesQueryKey(accountId), exact: true };
+    // Explicitly cancel even the first GET, which a refetch can otherwise join.
+    void queryClient.cancelQueries(scope);
+    return queryClient.refetchQueries({ ...scope, type: 'active' });
+  }, [accountId, queryClient]);
 
-  const resolvedRetry = ready && data && retry ? retryTarget(data, accountId, retry) : undefined;
+  useLayoutEffect(() => {
+    mounted.current = true;
+    function recheck() {
+      setConfirmation(undefined);
+      void recheckServices();
+    }
+    function visibilityChanged() {
+      const visible = document.visibilityState === 'visible';
+      setForeground(visible);
+      if (visible) recheck();
+    }
+    function pageRestored(event: PageTransitionEvent) {
+      if (!event.persisted) return;
+      setForeground(document.visibilityState !== 'hidden');
+      recheck();
+    }
+    document.addEventListener('visibilitychange', visibilityChanged);
+    window.addEventListener('pageshow', pageRestored);
+    return () => {
+      mounted.current = false;
+      document.removeEventListener('visibilitychange', visibilityChanged);
+      window.removeEventListener('pageshow', pageRestored);
+    };
+  }, [recheckServices]);
+
+  const resolvedRetry = ready && data && retry ? resolveTarget(data, accountId, retry, true) : undefined;
   if (ready && retry && !resolvedRetry) {
     setRetry(undefined);
     setFeedback({ kind: 'error', message: 'ambiguousUnavailable' });
   }
 
-  const activeConfirmation = ready && confirmation?.revision === query.dataUpdatedAt ? confirmation.value : undefined;
+  const currentConfirmation = ready && data && confirmation?.revision === query.dataUpdatedAt
+    ? resolveTarget(data, accountId, confirmation.value) : undefined;
+  if (confirmation && !currentConfirmation) setConfirmation(undefined);
+  const activeConfirmation = confirmation && currentConfirmation
+    ? { command: confirmation.value.command, target: currentConfirmation } : undefined;
   const confirmationAction = activeConfirmation?.command.action;
   const withdrawal = activeConfirmation?.command.action === 'withdraw' ? activeConfirmation.command : undefined;
 
@@ -155,6 +196,7 @@ function ServicesForAccount({ accountId, accountFetchStatus, refreshAccount }: {
     setConfirmation(undefined);
     setFeedback(undefined);
 
+    let recheckAfterWrite = true;
     try {
       const { command, identity } = operation;
       if (command.action === 'assign') {
@@ -163,27 +205,30 @@ function ServicesForAccount({ accountId, accountFetchStatus, refreshAccount }: {
         await api.organizationSharing.services.update(command.id, command.action, identity);
       }
       setRetry(undefined);
-      const refreshed = await query.refetch();
-      if (refreshed.isSuccess) setFeedback({ kind: 'status', message: statusMessages[command.action] });
+      setFeedback({ kind: 'status', message: statusMessages[command.action] });
     } catch (error) {
       const status = error instanceof ApiError ? error.status : undefined;
       if (status === 401 || status === 403) {
-        setRetry(undefined);
-        setSessionError(new ApiError(status, 'Sign in again'));
+        // The mounted view handles its own SSO failure. After navigation,
+        // the active view for this account needs to verify its own session.
+        if (mounted.current) {
+          recheckAfterWrite = false;
+          setRetry(undefined);
+          setSessionError(new ApiError(status, 'Sign in again'));
+        }
       } else if (status === 404 || status === 409) {
         setRetry(undefined);
         const message = operation.command.action === 'assign' && status === 409 ? 'rolesConflict' : 'serviceChanged';
         setFeedback({ kind: 'error', message });
-        await query.refetch();
       } else if (status === 400) {
         setRetry(undefined);
         setFeedback({ kind: 'error', message: 'invalidRoles' });
       } else {
         setRetry(operation);
         setFeedback({ kind: 'error', message: 'ambiguousResult' });
-        await query.refetch();
       }
     } finally {
+      if (recheckAfterWrite) await recheckServices();
       running.current = false;
       setBusy(false);
     }
@@ -212,7 +257,7 @@ function ServicesForAccount({ accountId, accountFetchStatus, refreshAccount }: {
         <div ref={feedbackRegion} tabIndex={-1} className="min-w-0 text-sm focus:outline-none">
           {busy || refreshing ? (
             <p role="status" className="text-muted-foreground">{busy ? t.updating : t.loading}</p>
-          ) : feedback && (
+          ) : feedback && (feedback.kind === 'error' || data) && (
             <p role={feedback.kind === 'error' ? 'alert' : 'status'} className={feedback.kind === 'error' ? 'text-destructive' : ''}>
               {feedback.message === 'ambiguousResult' && !resolvedRetry ? t.ambiguousRefresh : t[feedback.message]}
             </p>
@@ -226,7 +271,8 @@ function ServicesForAccount({ accountId, accountFetchStatus, refreshAccount }: {
               action: retry.command.action === 'assign' ? t.assignRoles : t[retry.command.action],
               name: resolvedRetry.name ?? t.unavailableService,
             })}</h4>
-            <ServiceTargetDetails target={resolvedRetry} accountId={accountId} />
+            <ServiceTargetDetails target={resolvedRetry} accountId={accountId}
+              spaceOwner={data && decisionSpaceOwner(data, accountId, retry.command)} />
             <Button type="button" className="min-h-10" onClick={() => void execute(retry)}>
               {sharingText.retry}
             </Button>
@@ -267,7 +313,8 @@ function ServicesForAccount({ accountId, accountFetchStatus, refreshAccount }: {
               <ul className="grid gap-3 min-[880px]:grid-cols-2">
                 {data.work.map((item) => (
                   <li key={item.id} className="min-w-0">
-                    <SharedServiceWorkCard item={item} accountId={accountId} disabled={!ready || Boolean(retry)} onConfirm={requestConfirmation} />
+                    <SharedServiceWorkCard item={item} accountId={accountId} disabled={!ready || Boolean(retry)}
+                      showReviewOwner={ready} onConfirm={requestConfirmation} />
                   </li>
                 ))}
               </ul>
@@ -306,7 +353,8 @@ function ServicesForAccount({ accountId, accountFetchStatus, refreshAccount }: {
             void execute({ ...activeConfirmation, identity: { accountId, operationId: crypto.randomUUID() } });
           }}
         >
-          <ServiceTargetDetails target={activeConfirmation.target} accountId={accountId} />
+          <ServiceTargetDetails target={activeConfirmation.target} accountId={accountId}
+            spaceOwner={data && decisionSpaceOwner(data, accountId, activeConfirmation.command)} />
         </ConfirmDialog>
       )}
     </>

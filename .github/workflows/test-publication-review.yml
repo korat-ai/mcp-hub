@@ -29,6 +29,7 @@ on:
       - 'apps/Korat.App/src/types/api.ts'
       - 'apps/Korat.App/src/routes/account.services.tsx'
       - 'apps/Korat.App/tests/routes/account-services.test.tsx'
+      - 'apps/Korat.App/tests/routes/team-languages.test.tsx'
       - 'apps/Korat.App/package*.json'
 
 permissions:
@@ -54,7 +55,7 @@ jobs:
         run: |
           npm ci
           npm run build
-          npm test -- tests/routes/account-services.test.tsx --passWithNoTests=false
+          npm test -- tests/routes/account-services.test.tsx tests/routes/team-languages.test.tsx --passWithNoTests=false
 
   versions:
     name: Publication review and version history (PostgreSQL 16)
@@ -103,14 +104,20 @@ jobs:
               "ReviewChangesDoNotFollowOtherReviewersOrAudiences",
               "ReviewChangesOmitInvalidatedAndReplacedAssignments",
               "ReviewChangesDistinguishExecutionModeAndLocalProfile",
+              "PendingReviewShowsVerifiedSpaceOwnerOnlyToItsReviewer",
           }
-          selected = "|".join(f"FullyQualifiedName={suite}.{name}" for name in sorted(required))
+          interrupted = "CompletedReviewOmitsSpaceOwnerAndRetainsItsReceiptWhenTheReplyIsInterrupted"
+          selected = "|".join(f"FullyQualifiedName={suite}.{name}" for name in sorted(required | {interrupted}))
           subprocess.run([
               "dotnet", "test", "tests/Korat.Auth.Tests", "--filter", selected,
               "--results-directory", work, "--logger", "trx;LogFileName=Review.trx",
           ], check=True)
           report = work / "Review.trx"
-          product["check_trx"](report, {suite})
+          product["check_trx"](report, {suite}, required_cases={suite: (
+              *sorted(required),
+              (interrupted, 'action: "approve", status: "approved"'),
+              (interrupted, 'action: "reject", status: "rejected"'),
+          )})
           names = {r.attrib["testName"] for r in ET.parse(report).findall("./{*}Results/{*}UnitTestResult")}
           missing = {f"{suite}.{name}" for name in required} - names
           if missing:

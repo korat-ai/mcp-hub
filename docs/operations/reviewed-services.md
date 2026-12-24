@@ -26,7 +26,12 @@ from the registered app after owner approval. The pilot is off by default.
    may coincide and do not establish identity.
 3. The publisher chooses **Submit for review**. The designated reviewer
    compares the Space, identities and exact version with an independently
-   reviewed service record. Choose **Approve** to list the summary or **Reject**
+   reviewed service record. Check **Space owner** and **Publisher** in both
+   the card and the confirmation. The first assigned the work and the second
+   submitted it. Their IDs can match. If the names match but the IDs differ,
+   these are separate accounts. On older servers, verify the owner separately.
+   Neither label establishes which account runs the service.
+   Choose **Approve** to list the summary or **Reject**
    to keep it hidden. The screen cannot verify a binary or its capabilities.
 4. The recipient opens **Catalog → Shared with you**. Select the service and
    check its organization, Space, approval time and execution mode. Use
@@ -75,6 +80,8 @@ publication and participants on the retry panel. **Retry action** repeats
 the same operation, even if the list has been reordered. When the target
 can no longer be confirmed, check the current list and the recorded decision
 before taking another action. A missing entry alone cannot confirm a withdrawal.
+After a decision the reviewer no longer sees the separate owner label,
+including when retrying a decision whose response was lost.
 
 ## Employee consent trial
 

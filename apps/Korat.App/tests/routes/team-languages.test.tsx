@@ -490,13 +490,14 @@ describe('localized team sharing routes', () => {
 
   it.each(['account', 'services'])('hides a service and its open approval when the %s check is paused', async (source) => {
     setLanguage('en');
+    const spaceOwner = { accountId: owner, displayName: 'Accountable owner' };
     server.use(
       http.get(sharingPath, () => HttpResponse.json(sharing(reviewer))),
-      http.get(servicesPath, () => HttpResponse.json(services(reviewer, { work: [work({ canDecide: true })] }))),
+      http.get(servicesPath, () => HttpResponse.json(services(reviewer, { work: [{ ...work({ canDecide: true }), spaceOwner }] }))),
     );
     const { client, user } = renderTeam(() => reviewer, '/app/account/services');
     await user.click(await screen.findByRole('button', { name: 'Approve' }));
-    expect(screen.getByRole('dialog')).toBeVisible();
+    expect(within(screen.getByRole('dialog')).getByText(spaceOwner.displayName)).toBeVisible();
     const accountKey = queryKeys.auth.me();
     const servicesKey = ['organization-sharing-services', reviewer] as const;
     const [pausedKey, otherKey] = source === 'account' ? [accountKey, servicesKey] : [servicesKey, accountKey];
@@ -507,6 +508,7 @@ describe('localized team sharing routes', () => {
       act(() => setLanguage('ru'));
       expect(screen.queryByText(serviceName)).not.toBeInTheDocument();
       expect(screen.queryByText(sourceRevision)).not.toBeInTheDocument();
+      expect(screen.queryByText(spaceOwner.displayName)).not.toBeInTheDocument();
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
       expect(screen.queryByRole('button', { name: 'Одобрить' })).not.toBeInTheDocument();
       if (source === 'account') expect(screen.queryByText('Synthetic Account')).not.toBeInTheDocument();

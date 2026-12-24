@@ -1,4 +1,5 @@
 import type { SharedServiceAction, SharedServiceAssignment, SharedServiceMode, SharedServiceSpace, SharedServicesDto, SharedServiceWork } from '@/types/api';
+import { normalizeAccountId } from './organizationSharing';
 
 export type ServiceCommand = { action: 'assign'; assignment: SharedServiceAssignment }
   | { action: SharedServiceAction; id: string };
@@ -23,6 +24,25 @@ export interface ServiceTarget extends ServiceVersion {
   bindingId: string;
   publicationId?: string;
   roles: ServiceRoles;
+}
+
+function canReview(item: SharedServiceWork, accountId: string) {
+  return item.canDecide === true && item.status === 'pending' && item.reviewerId === accountId;
+}
+
+export function reviewSpaceOwner(item: SharedServiceWork, accountId: string): Person | undefined {
+  if (!canReview(item, accountId) || item.publisherId === accountId || item.recipientId === accountId) return;
+  const spaceOwner = item.spaceOwner;
+  const ownerId = typeof spaceOwner?.accountId === 'string' ? normalizeAccountId(spaceOwner.accountId) : undefined;
+  if (ownerId && ownerId !== accountId) {
+    return { id: ownerId, name: typeof spaceOwner?.displayName === 'string' ? spaceOwner.displayName : null };
+  }
+}
+
+export function decisionSpaceOwner(data: SharedServicesDto, accountId: string, command: ServiceCommand): Person | undefined {
+  if (command.action !== 'approve' && command.action !== 'reject') return;
+  const item = data.work.find((entry) => entry.id === command.id);
+  if (item) return reviewSpaceOwner(item, accountId);
 }
 
 export function workTarget(item: SharedServiceWork): ServiceTarget {
@@ -60,9 +80,9 @@ export function assignmentTarget(space: SharedServiceSpace, assignment: SharedSe
   };
 }
 
-// Re-resolve all display details from the current authorized response before a retry.
-// A completed decision can still be retried with the same receipt when it remains visible.
-export function retryTarget(data: SharedServicesDto, accountId: string, { command, target }: ServiceConfirmation): ServiceTarget | undefined {
+// Re-resolve the target from the current response. Only a retry can address
+// a completed command that remains visible for receipt recovery.
+export function resolveTarget(data: SharedServicesDto, accountId: string, { command, target }: ServiceConfirmation, allowReceipt = false): ServiceTarget | undefined {
   let current: ServiceTarget | undefined;
   if (command.action === 'assign') {
     const space = data.managed.find((entry) => entry.bindingId === command.assignment.bindingId);
@@ -71,9 +91,10 @@ export function retryTarget(data: SharedServicesDto, accountId: string, { comman
     const item = data.work.find((entry) => entry.id === command.id);
     if (!item) return;
     const allowed = {
-      submit: item.publisherId === accountId && (item.canSubmit && item.status === 'assigned' || ['pending', 'approved', 'rejected'].includes(item.status)),
-      approve: item.reviewerId === accountId && (item.canDecide && item.status === 'pending' || item.status === 'approved'),
-      reject: item.reviewerId === accountId && (item.canDecide && item.status === 'pending' || item.status === 'rejected'),
+      submit: item.publisherId === accountId && (item.canSubmit && item.status === 'assigned' ||
+        allowReceipt && ['pending', 'approved', 'rejected'].includes(item.status)),
+      approve: canReview(item, accountId) || allowReceipt && item.reviewerId === accountId && item.status === 'approved',
+      reject: canReview(item, accountId) || allowReceipt && item.reviewerId === accountId && item.status === 'rejected',
       withdraw: item.canWithdraw,
     }[command.action];
     if (allowed) current = workTarget(item);
