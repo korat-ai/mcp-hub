@@ -4,7 +4,7 @@ import { Link } from '@tanstack/react-router';
 import { ArrowLeft, ArrowRight, Box, Globe2, LaptopMinimal } from 'lucide-react';
 import { AgentConnectSteps } from '@/components/domain/AgentConnectSteps';
 import { normalizeAccountId } from '@/account/organizationSharing';
-import { SentRequestsContext } from '@/account/serviceRequests';
+import { sameNavigationRequest, SentRequestsContext } from '@/account/serviceRequests';
 import type { SentRequestState } from '@/account/serviceRequests';
 import { AccessReviewTime } from '@/components/domain/AccessReviewTime';
 import { Badge } from '@/components/ui/badge';
@@ -249,13 +249,18 @@ function CurrentListingRequests({ listing, onGuideAction, instructionsTarget, on
   }
   const state: SentRequestState = inbox.state.kind === 'ready' && !(checked?.listing === listing && checked.verified)
     ? { kind: instructionsTarget && checked?.listing === listing ? 'unavailable' : 'checking' } : inbox.state;
-  return <ListingRequests state={state} now={inbox.now} onOpen={inbox.open} listing={listing}
+  return <ListingRequests state={state} now={inbox.now} onOpen={request => {
+    if (instructionsTarget && (!sameNavigationRequest(request, instructionsTarget, Date.now())
+      || !inbox.isCurrent() || !onGuideAction(listing, 'review'))) return;
+    inbox.open(request);
+  }} listing={listing}
     onGuideAction={action => inbox.isCurrent() && onGuideAction(listing, action)}
     withdrawalReceipts={inbox.withdrawalReceipts} instructionsTarget={instructionsTarget} onInstructionsReady={(request, button) => {
-      if (inbox.isCurrent() && onGuideAction(listing, 'resume')) onInstructionsReady?.(request, button);
+      if (instructionsTarget && sameNavigationRequest(request, instructionsTarget, Date.now())
+        && inbox.isCurrent() && onGuideAction(listing, 'review')) onInstructionsReady?.(request, button);
     }} onInstructionsUnavailable={onInstructionsUnavailable}
     onInstructionsWithdrawn={request => {
-      if (inbox.isCurrent() && onGuideAction(listing, 'resume')) onInstructionsWithdrawn?.(request);
+      if (inbox.isCurrent() && onGuideAction(listing, 'review')) onInstructionsWithdrawn?.(request);
     }} />;
 }
 

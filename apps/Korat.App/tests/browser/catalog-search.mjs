@@ -343,7 +343,8 @@ async function exerciseApprovedRequest(browser, locale, width) {
     hasTouch: mobile, reducedMotion: 'reduce', serviceWorkers: 'block', timezoneId: 'Europe/Madrid' });
   const failures = [], requests = [];
   try {
-    await mockRequests(context, requestFixture, requestOrigin, requests, failures);
+    const responses = { ...requestFixture };
+    await mockRequests(context, responses, requestOrigin, requests, failures);
     const page = await context.newPage();
     observePage(page, expectedUrl, failures);
     await page.goto(expectedUrl);
@@ -405,6 +406,47 @@ async function exerciseApprovedRequest(browser, locale, width) {
     await checkRequestFacts(page, oldDetails, denial, locale, labels);
     assert.equal(await oldDetails.getByRole('button', { name: labels.continue, exact: true }).count(), 0);
     assert.ok(requests.includes(listingPath) && requests.includes('/api/organization-sharing/service-requests'));
+
+    // The app has since recorded a confirmation. Re-enter through the sent
+    // queue on a fresh page with the matching service filtered out.
+    const inboxPath = '/api/organization-sharing/service-requests';
+    responses[inboxPath] = { ...responses[inboxPath], sent: [denial, { ...replacement, confirmation: 'confirmed' }] };
+    await page.reload();
+    const searchBox = page.getByRole('searchbox', { name: languages[locale][0], exact: true });
+    await searchBox.fill('Field Notes');
+    await selectService.waitFor({ state: 'hidden' });
+    await activate(page, summary, mobile);
+    const service = { en: 'View service', es: 'Ver servicio', ru: 'К сервису' }[locale];
+    assert.equal(await newDetails.getByRole('button', { name: labels.continue, exact: true }).count(), 0);
+    const openService = newDetails.getByRole('button', { name: service, exact: true });
+    assert.ok(await openService.evaluate(el => el.getBoundingClientRect().bottom <=
+      el.closest('details').querySelector('dl').getBoundingClientRect().top), 'Service shortcut precedes the request facts');
+    const before = requests.length;
+    await activate(page, openService, mobile);
+    const view = next.getByRole('button', { name: labels.view, exact: true });
+    await view.waitFor({ state: 'visible' });
+    assert.ok(await view.evaluate(el => {
+      const rect = el.getBoundingClientRect();
+      return document.activeElement === el && rect.top >= 0 && rect.bottom <= innerHeight
+        && el.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
+    }), 'The exact confirmed request has a focused, unobscured return action');
+    assert.equal(await listingRequests.getByRole('button', { name: labels.resume, exact: true }).count(), 0);
+    for (const path of ['/api/auth/me', '/api/catalog', listingPath, inboxPath]) {
+      assert.ok(requests.slice(before).includes(path), `Missing fresh read of ${path}`);
+    }
+    if (process.argv[3]) await next.screenshot({ path: join(process.argv[3], `confirmed-service-${locale}-${width}.png`) });
+    await activate(page, view, mobile);
+    await newDetails.locator('dl').waitFor({ state: 'visible' });
+    assert.ok(await summary.evaluate(el => document.activeElement === el), 'Focus returned to the confirmed request');
+    assert.equal(await queue.locator('details[open]').count(), 1);
+    await checkRequestFacts(page, newDetails, replacement, locale, labels);
+    if (mobile) {
+      const results = { en: 'Back to results', ru: 'Вернуться к результатам', es: 'Volver a los resultados' }[locale];
+      await activate(page, page.getByRole('button', { name: results, exact: true }), true);
+    }
+    assert.equal(await searchBox.inputValue(), '');
+    await selectService.waitFor({ state: 'visible' });
+    assert.equal(await page.evaluate(() => sessionStorage.getItem('korat:catalog-return')), null);
     assert.equal(page.url(), expectedUrl);
     assert.deepEqual(failures, []);
   } finally { await context.close(); }

@@ -138,10 +138,18 @@ again under the same name must require a new selection.
    Choose **Connect** on the approved service only if both match.
    Verify that confirmation commits before the callback. Both accounts should
    see that confirmation was recorded. Verify code exchange in the app
-   separately. Reopen the listing and check that the same request no longer
-   asks the employee to confirm. If a callback is lost after confirmation
-   or a session ends during an upgrade, check the original app and request
-   status first. Keep a working connection intact. If the approval was
+   separately. Reload **Catalog** and find the confirmation under **Your
+   service requests**. Open **View service**, even if the service is filtered
+   out. Check that **View request** has focus for the same application and
+   reference. It should take you back to that request with the same deadline.
+   The confirmed request must offer no resume or copy action. In a separate
+   case, withdraw it in another tab before opening **View service**. Expect
+   a refresh notice, even if another service has the same name.
+
+   If a callback is lost after confirmation or a session ends during an
+   upgrade, try a permitted read in the original app. After an interruption
+   reconnect with the same settings. Keep a working connection intact.
+   Only the app can show whether it received the response. If the approval was
    consumed and the app cannot reconnect, the employee can withdraw that
    specific request. After a fresh check, **How to request again** appears
    when all requests for this listing have expired or been withdrawn.

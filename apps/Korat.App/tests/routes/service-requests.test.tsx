@@ -756,7 +756,10 @@ describe('employee and owner service requests', () => {
     expect(card.queryByRole('link')).not.toBeInTheDocument();
     if (role === 'sent') {
       expect(screen.getByText('Personal catalog unavailable. This account has no personal Space.')).toBeVisible();
-      expect(card.getAllByRole('button')).toEqual([card.getByRole('button', { name: 'Withdraw request' })]);
+      expect(card.getAllByRole('button')).toEqual([
+        card.getByRole('button', { name: 'View service' }),
+        card.getByRole('button', { name: 'Withdraw request' }),
+      ]);
     } else {
       expect(card.queryByRole('button')).not.toBeInTheDocument();
     }
