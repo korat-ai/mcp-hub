@@ -209,15 +209,15 @@ PRODUCT_CASES = {
         "MemberToolCompletionPreservesOnlyCompatibleHistory",
     ),
 }
-# Match VSTest's xUnit labels, including abbreviated long strings. A method
-# count alone would accept a different theory input in place of a reviewed one.
+# A method count alone would accept a different theory input in place of a
+# reviewed one. Boundary inputs use the length itself, never a truncated name.
 PROFILE_EMAIL = "directory-record-z82@example.test"
 PROFILE_CANDIDATES = (
     'null', '""', '"   "', f'"{PROFILE_EMAIL}"', '"another@example.test"', '"DIRECTORY-RECORD-Z82"',
     '"https://example.test/profile"', '"www.example.test"', '"urn:example:record"',
     r'"line\nbreak"', r'"null\0character"', '"hidden\u202enote"', '"line\u2028break"', '"para\u2029graph"',
     '"aad65481-20df-4b78-a845-b7c05d18eade"', '"aad6548120df4b78a845b7c05d18eade"',
-    r'"hidden\udb40\udc01note"', *(f'"{char * 50}"···' for char in "ZXY"),
+    r'"hidden\udb40\udc01note"',
 )
 LOGIN_CASES = {
     f"{AUTH_PROJECT}.OrganizationWorkProfileTests": (
@@ -234,6 +234,8 @@ LOGIN_CASES = {
           for candidate in PROFILE_CANDIDATES
           for claim in (("name",) if candidate == "null" else ("name", "unique_name"))
           for admin in ((False, True) if claim == "name" and candidate in ("null", f'"{PROFILE_EMAIL}"') else (False,))),
+        *(("LongDirectoryNameDoesNotBecomePersonalSpaceTitle", f'length: {length}, claimType: "{claim}"')
+          for length in (81, 101, 257) for claim in ("name", "unique_name")),
         "FullLengthDirectoryNameIsPreserved",
         *(("MissingNameUsesTitleIndependentOfProviderSubject", f'subject: "{subject}"')
           for subject in ("Member", "directory-record-z82")),

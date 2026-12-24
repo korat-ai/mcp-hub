@@ -26,7 +26,8 @@ AUTH_LOGIN_EXPECTED = {
         ("ConflictingClaimsDoNotSeedAnAmbiguousName", 2),
         ("ConflictingMappedNamesFallBackToUnambiguousStandardName", 1),
         ("ReturningOidcSigninPreservesChosenDisplayName", 1),
-        ("UnsafeOrMissingIdTokenNameDoesNotBecomePersonalSpaceTitle", 41),
+        ("UnsafeOrMissingIdTokenNameDoesNotBecomePersonalSpaceTitle", 35),
+        ("LongDirectoryNameDoesNotBecomePersonalSpaceTitle", 6),
         ("FullLengthDirectoryNameIsPreserved", 1),
         ("MissingNameUsesTitleIndependentOfProviderSubject", 2),
     ),
@@ -250,6 +251,27 @@ class EmployeeReportTests(unittest.TestCase):
                         self.assertEqual(self.counts.get("total"), str(len(labels)))
                         with self.assertRaises(ValueError):
                             self.verify()
+
+    def test_each_directory_name_boundary_is_explicit_even_when_the_first_50_characters_match(self):
+        method = "LongDirectoryNameDoesNotBecomePersonalSpaceTitle"
+        prefix = f"{PROFILE}.{method}"
+        self.report(PROFILE)
+        rows = [r for r in self.results if r.get("testName").startswith(prefix + "(")]
+        self.assertCountEqual([r.get("testName") for r in rows], [
+            f'{prefix}(length: {length}, claimType: "{claim}")'
+            for length in (81, 101, 257) for claim in ("name", "unique_name")
+        ])
+        for row in rows:
+            test = next(test for test in self.definitions if test.get("id") == row.get("testId"))
+            original = row.get("testName")
+            with self.subTest(boundary=original):
+                other = original.replace("length: ", "length: 9")
+                test.set("name", other)
+                row.set("testName", other)
+                with self.assertRaisesRegex(ValueError, "inconsistent test identity"):
+                    self.verify()
+                test.set("name", original)
+                row.set("testName", original)
 
     def test_exchanging_ids_between_two_rows_of_one_theory_is_rejected(self):
         for method in (*MEMBER_PILOT_EXPECTED, QUEUED_WORKER, QUEUED_SCHEDULED):

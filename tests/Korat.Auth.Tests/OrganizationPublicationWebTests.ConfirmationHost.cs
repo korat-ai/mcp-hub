@@ -46,8 +46,8 @@ public sealed partial class OrganizationPublicationWebTests
             return found[0];
         }
         var activation = FindAction("member_activate");
-        Assert.Contains("method=\"post\"", activation);
-        Assert.Contains($"action=\"{ConsentEndpoint}\"", activation);
+        Assert.True(OffersConsentAction(activation, "member_activate"),
+            "The approval needs an enabled confirmation button in the returned form.");
         Assert.DoesNotContain("name=\"korat_space\"", activation);
         Assert.DoesNotContain("name=\"korat_publication\"", activation);
         var activate = ParseConsentForm(activation);

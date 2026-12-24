@@ -51,7 +51,7 @@ public sealed partial class OrganizationPublicationWebTests
 
     private static async Task SubmitServiceRequestAsync(HttpClient browser, int option = 0, string? url = null)
     {
-        var form = await GetConsentFormAsync(browser, url ?? ConsentUrl());
+        var form = await GetConsentFormAsync(browser, url ?? ConsentUrl(), requestOption: option);
         using var receipt = await PostConsentAsync(browser, form.Submit("member_request", option));
         Assert.Equal(OK, receipt.StatusCode);
         Assert.Null(receipt.Headers.Location);

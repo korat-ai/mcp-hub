@@ -282,29 +282,55 @@ function fact(details, label) {
   return details.locator('dt').filter({ hasText: new RegExp(`^${label}$`) }).locator('..').locator('dd');
 }
 
-async function checkRequestFacts(page, details, row, locale, labels) {
-  const facts = details.locator('dl');
-  await facts.waitFor({ state: 'visible' });
-  const reference = fact(facts, labels.reference);
-  assert.equal(await reference.innerText(), row.id, 'Full request reference in the opened details');
-  assert.equal(await fact(facts, labels.publication).innerText(), row.publicationId);
-  assert.equal(await fact(facts, labels.client).innerText(), `${row.clientName}\n${row.clientId}`);
-  const deadline = fact(facts, labels.deadline).locator('time');
+async function checkReadableText(field, expected, label) {
+  assert.equal(await field.innerText(), expected, label);
+  assert.ok(await field.isVisible(), `${label} must be visible`);
+  assert.ok(await field.evaluate(element => {
+    const styles = getComputedStyle(element);
+    if (styles.display !== 'inline' && (element.scrollWidth > element.clientWidth + 1
+      || element.scrollHeight > element.clientHeight + 1)) return false;
+
+    // Text ranges retain their original dimensions even when an ancestor clips
+    // them. Inspect their paint area against every clipping ancestor, including
+    // the actual code/time element, while allowing normal page scrolling.
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    let lines = 0;
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (!node.textContent.trim()) continue;
+      if (!node.parentElement.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return false;
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      for (const rect of range.getClientRects()) {
+        if (rect.width <= 0 || rect.height <= 0 || rect.left < -1 || rect.right > document.documentElement.clientWidth + 1) return false;
+        lines++;
+        for (let parent = node.parentElement; parent && parent !== document.body && parent !== document.documentElement; parent = parent.parentElement) {
+          const css = getComputedStyle(parent);
+          const box = parent.getBoundingClientRect();
+          const left = box.left + parent.clientLeft, top = box.top + parent.clientTop;
+          if (/^(hidden|clip)$/.test(css.overflowX) && (rect.left < left - 1 || rect.right > left + parent.clientWidth + 1)) return false;
+          if (/^(hidden|clip)$/.test(css.overflowY) && (rect.top < top - 1 || rect.bottom > top + parent.clientHeight + 1)) return false;
+        }
+      }
+    }
+    return lines > 0;
+  }), `${label} must be readable without clipping or hover`);
+}
+
+async function checkDeadline(page, deadline, row, locale) {
   const utcText = await page.evaluate(({ locale, expiresAt }) =>
     new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'medium', timeZone: 'UTC' })
       .format(new Date(expiresAt)) + ' UTC', { locale, expiresAt: row.expiresAt });
   assert.equal(await deadline.getAttribute('datetime'), row.expiresAt);
-  assert.equal(await deadline.innerText(), utcText);
-  for (const field of [reference, deadline]) {
-    assert.ok(await field.isVisible());
-    assert.ok(await field.evaluate(el => {
-      const range = document.createRange();
-      range.selectNodeContents(el);
-      const rects = Array.from(range.getClientRects());
-      return rects.length > 0 && rects.every(rect => rect.width > 0 && rect.left >= -1 && rect.right <= innerWidth + 1)
-        && el.scrollWidth <= el.clientWidth + 1;
-    }), 'Reference and deadline must be readable without overflow or hover');
-  }
+  await checkReadableText(deadline, utcText, 'UTC deadline');
+}
+
+async function checkRequestFacts(page, details, row, locale, labels) {
+  const facts = details.locator('dl');
+  await facts.waitFor({ state: 'visible' });
+  await checkReadableText(fact(facts, labels.reference).locator('code'), row.id, 'Full request reference in the opened details');
+  assert.equal(await fact(facts, labels.publication).innerText(), row.publicationId);
+  assert.equal(await fact(facts, labels.client).innerText(), `${row.clientName}\n${row.clientId}`);
+  await checkDeadline(page, fact(facts, labels.deadline).locator('time'), row, locale);
   assert.ok(await facts.evaluate(el => el.scrollWidth <= el.clientWidth + 1
     && document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1), 'Request detail must fit the viewport');
 }
@@ -332,7 +358,9 @@ async function exerciseApprovedRequest(browser, locale, width) {
     await next.getByText(labels.approved, { exact: true }).waitFor();
     assert.equal(await listingRequests.getByRole('listitem').count(), 2);
     for (const [item, request] of [[prior, denial], [next, replacement]]) {
-      assert.equal(await item.locator('time').getAttribute('datetime'), request.expiresAt);
+      const compact = `${request.id.slice(0, 8)}…${request.id.slice(-8)}`;
+      await checkReadableText(item.locator(`code[title="${request.id}"]`), compact, 'Compact request reference in the listing');
+      await checkDeadline(page, item.locator('time'), request, locale);
       assert.ok(await item.getByText(request.clientName, { exact: true }).isVisible());
     }
     assert.equal(await prior.getByRole('button', { name: labels.resume, exact: true }).count(), 0);
@@ -342,9 +370,12 @@ async function exerciseApprovedRequest(browser, locale, width) {
     const resume = next.getByRole('button', { name: labels.resume, exact: true });
     await activate(page, resume, mobile);
     const guide = page.locator(`[id="${await resume.getAttribute('aria-controls')}"]`);
-    assert.match(await guide.innerText(), labels.review);
+    assert.equal(await resume.getAttribute('aria-expanded'), 'true');
+    assert.ok(await guide.isVisible(), 'Expanded resume guidance must be visible');
+    assert.ok(await guide.getByText(labels.review).isVisible(), 'Request reference and UTC guidance must be visible');
     await activate(page, resume, mobile);
     assert.equal(await resume.getAttribute('aria-expanded'), 'false');
+    assert.ok(await guide.isHidden(), 'Collapsed resume guidance must be hidden');
 
     const queue = page.getByRole('region', { name: labels.sent, exact: true });
     const oldDetails = queue.locator(`details[data-request-id="${denial.id}"]`);
