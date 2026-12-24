@@ -448,7 +448,10 @@ function comparisonStatus(value: EmployeeActionComparison | null, t: Messages) {
   if (all === 0 || (all === undefined && value.totalCount === 0)) return t.actionEmpty;
   const range = { from: value.offset + 1, to: value.offset + value.rows.length, total: value.totalCount };
   if (all === undefined) return formatMessage(t.actionRange, range);
-  return value.totalCount === 0 ? formatMessage(t.actionNoMatches, { all }) : formatMessage(t.actionMatchRange, { ...range, all });
+  if (value.totalCount === 0) return formatMessage(t.actionNoMatches, { all });
+  if (value.totalCount === value.rows.length) return formatMessage(t.actionMatchCount, { total: value.totalCount, all });
+  const position = range.from === range.to ? range.from : `${range.from}–${range.to}`;
+  return formatMessage(t.actionMatchRange, { total: value.totalCount, all, position });
 }
 
 function ActionReview({ grant, actionList, comparison, t, onNext, filtered, firstResult }: {

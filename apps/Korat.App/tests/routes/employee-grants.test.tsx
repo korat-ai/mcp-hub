@@ -490,11 +490,11 @@ describe('employee grant review on /grants', () => {
     }
     const firstResult = (await view.findByText('last-page-action')).closest('li')!;
     expect(firstResult).toBeVisible();
-    const count = view.getByText('Matching rows 1–1 of 1 (21 comparison rows)');
+    const count = view.getByText('Matched 1 of 21');
     expect(count).toHaveAttribute('role', 'status');
     expect(field.closest('form')!.compareDocumentPosition(count) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(count.compareDocumentPosition(view.getByText(t.actionScope)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(view.getAllByText('Matching rows 1–1 of 1 (21 comparison rows)')).toHaveLength(1);
+    expect(view.getAllByText('Matched 1 of 21')).toHaveLength(1);
     const jump = view.getByRole('button', { name: 'Go to results' });
     const scroll = vi.fn();
     Object.defineProperty(firstResult, 'scrollIntoView', { configurable: true, value: scroll });
@@ -548,14 +548,14 @@ describe('employee grant review on /grants', () => {
     await fixture.user.type(input, 'matching');
     await fixture.user.click(view.getByRole('button', { name: t.actionSearch }));
     expect(input).toHaveFocus();
-    expect(await view.findByText('Matching rows 1–20 of 21 (30 comparison rows)')).toBeVisible();
+    expect(await view.findByText('Matched 21 of 30 · Showing 1–20')).toBeVisible();
     await fixture.user.clear(input);
     await fixture.user.type(input, 'draft');
     expect(view.getByText('matching', { selector: 'bdi' })).toBeVisible();
     expect(fixture.search).toHaveBeenCalledTimes(1);
     await fixture.user.click(view.getByRole('button', { name: t.next }));
     expect(view.queryByText('matching-0')).toBeNull();
-    expect(await view.findByText('Matching rows 21–21 of 21 (30 comparison rows)')).toBeVisible();
+    expect(await view.findByText('Matched 21 of 30 · Showing 21')).toBeVisible();
     expect(fixture.search).toHaveBeenLastCalledWith(owner, fixture.second.activationId, secondGrant, { query: 'matching', after: actionCursor });
     expect(input).toHaveValue('draft');
     await fixture.user.click(view.getByRole('button', { name: t.refresh }));
@@ -565,10 +565,10 @@ describe('employee grant review on /grants', () => {
     expect(await view.findByText('matching-20')).toBeVisible();
     await fixture.user.click(view.getByRole('button', { name: t.actionSearch }));
     expect(view.queryByText('matching-20')).toBeNull();
-    const unmatched = await view.findByText('No matching actions (30 comparison rows).');
+    const unmatched = await view.findByText('No matches · Total compared 30');
     expect(unmatched).toBeVisible();
     expect(unmatched.compareDocumentPosition(view.getByText(t.actionScope)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(view.getAllByText('No matching actions (30 comparison rows).')).toHaveLength(1);
+    expect(view.getAllByText('No matches · Total compared 30')).toHaveLength(1);
     expect(view.queryByRole('button', { name: t.actionGoToResults })).toBeNull();
     expect(fixture.search).toHaveBeenLastCalledWith(owner, fixture.second.activationId, secondGrant, { query: 'draft' });
     expect(view.queryByRole('button', { name: t.first })).toBeNull();
@@ -753,7 +753,7 @@ describe('employee grant review on /grants', () => {
     expect(await view.findByText(t.failed)).toBeVisible();
     expect(view.queryByText('changed-action')).toBeNull();
     expect(view.queryByText(t.nameUnavailable)).toBeNull();
-    expect(view.queryByText('Matching rows 1–1 of 1 (21 comparison rows)')).toBeNull();
+    expect(view.queryByText('Matched 1 of 21')).toBeNull();
   });
 
   it('expires filtered rows, counts and continuation without a background search', async () => {
@@ -771,14 +771,14 @@ describe('employee grant review on /grants', () => {
     vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
     try {
       fireEvent.click(view.getByRole('button', { name: t.actionSearch }));
-      await vi.waitFor(() => expect(view.getByText('Matching rows 1–20 of 21 (31 comparison rows)')).toBeVisible());
+      await vi.waitFor(() => expect(view.getByText('Matched 21 of 31 · Showing 1–20')).toBeVisible());
       expect(view.getByText('matching-0')).toBeVisible();
       expect(view.getByRole('button', { name: t.next })).toBeVisible();
       expect(view.getByRole('button', { name: t.actionGoToResults })).toBeVisible();
       act(() => vi.advanceTimersByTime(30_001));
       expect(view.getByText(t.expired)).toBeVisible();
       expect(view.queryByText('matching-0')).toBeNull();
-      expect(view.queryByText('Matching rows 1–20 of 21 (31 comparison rows)')).toBeNull();
+      expect(view.queryByText('Matched 21 of 31 · Showing 1–20')).toBeNull();
       expect(view.queryByRole('button', { name: t.next })).toBeNull();
       expect(view.queryByRole('button', { name: t.actionGoToResults })).toBeNull();
       expect(fixture.search).toHaveBeenCalledExactlyOnceWith(owner, fixture.second.activationId, secondGrant, { query: 'matching' });
