@@ -9,8 +9,8 @@ on:
       - 'global.json'
       - 'Directory.Build.props'
       - 'Directory.Packages.props'
-      - 'src/Korat.Domain/**'
-      - 'src/Korat.Protocol/**'
+      - 'src/Korat.Domain/Korat.Domain.csproj'
+      - 'src/Korat.Protocol/Korat.Protocol.csproj'
 
 permissions:
   contents: read
