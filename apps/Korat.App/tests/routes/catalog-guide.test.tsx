@@ -3,6 +3,7 @@ import { createMemoryHistory, createRouter, RouterProvider } from '@tanstack/rea
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
+import { flushSync } from 'react-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ThemeProvider } from '@/components/layout/ThemeProvider';
 import { setLanguage } from '@/i18n';
@@ -11,7 +12,7 @@ import { serviceRequestMessages } from '@/i18n/serviceRequests';
 import { queryKeys } from '@/lib/queryKeys';
 import { serviceRequestsKey, withdrawalReceiptsKey } from '@/account/serviceRequests';
 import { routeTree } from '@/routeTree.gen';
-import type { CatalogDto, ServiceRequestDto, SharedServiceListing } from '@/types/api';
+import type { CatalogDto, ServiceRequestDto, ServiceRequestsDto, SharedServiceListing } from '@/types/api';
 import { expectAccessReviewTime } from '../expectAccessReviewTime';
 import { server } from '../setup';
 
@@ -438,10 +439,85 @@ describe('Returning to the registered app after approval', () => {
     expect(window.sessionStorage.getItem('korat:catalog-return')).toBeNull();
   });
 
+  it('shows read-only connection instructions in the exact confirmed request on a direct Catalog visit', async () => {
+    const first = request('approved', { confirmation: 'confirmed' });
+    const second = request('approved', {
+      confirmation: 'confirmed', id: '44a00000-2222-4111-a111-111111111111',
+      clientId: 'recovery-console', callbackNumber: 2, offlineAccess: true,
+    });
+    server.use(http.get(requestsPath, () => inbox([first, second])));
+    const network = vi.fn();
+    server.events.on('request:start', ({ request }) => network(request.method, request.url));
+    const { user, history } = renderCatalog(true);
+    const hints = await selectListing(user);
+    expect(await hints.findAllByRole('button', { name: 'How to check the connection' })).toHaveLength(2);
+    expect(hints.getAllByText(first.clientName)).toHaveLength(2);
+    const firstRow = within(hints.getByTitle(first.id).closest('li')!);
+    const secondRow = within(hints.getByTitle(second.id).closest('li')!);
+    const firstGuide = firstRow.getByRole('button', { name: t.confirmedGuideTitle });
+    const secondGuide = secondRow.getByRole('button', { name: t.confirmedGuideTitle });
+    for (const [guide, row] of [[firstGuide, first], [secondGuide, second]] as const) {
+      expect(guide).toHaveAttribute('aria-expanded', 'false');
+      expect(guide).toHaveAccessibleDescription(expect.stringContaining(row.clientId));
+      // These request references have the same compact prefix and suffix.
+      expect(guide).toHaveAccessibleDescription(expect.stringContaining(row.id));
+      expect(guide.closest('li')).toContainElement(document.getElementById(guide.getAttribute('aria-controls')!));
+    }
+    expect(firstGuide.getAttribute('aria-controls')).not.toBe(secondGuide.getAttribute('aria-controls'));
+    expect(hints.queryByText(t.confirmedAppRead)).toBeNull();
+    expect(hints.queryByText(t.confirmedAppRecovery)).toBeNull();
+
+    const clipboard = vi.spyOn(navigator.clipboard, 'writeText');
+    network.mockClear();
+    firstGuide.focus();
+    await user.keyboard('{Enter}');
+    expect(firstGuide).toHaveAttribute('aria-expanded', 'true');
+    expect(firstRow.getByText(t.confirmedAppRead)).toBeVisible();
+    expect(firstRow.getByText(t.confirmedAppRecovery)).toBeVisible();
+    expect(secondGuide).toHaveAttribute('aria-expanded', 'false');
+    expect(secondRow.queryByText(t.confirmedAppRead)).toBeNull();
+    await user.click(secondGuide);
+    expect(secondGuide).toHaveAttribute('aria-expanded', 'true');
+    firstGuide.focus();
+    await user.keyboard(' ');
+    expect(firstGuide).toHaveAttribute('aria-expanded', 'false');
+    expect(firstRow.queryByText(t.confirmedAppRecovery)).toBeNull();
+
+    for (const [locale, title] of [
+      ['ru', 'Как проверить подключение'], ['es', 'Cómo comprobar la conexión'], ['en', 'How to check the connection'],
+    ] as const) {
+      act(() => setLanguage(locale));
+      const messages = catalogMessages[locale];
+      expect(firstRow.getByRole('button', { name: title })).toHaveAttribute('aria-expanded', 'false');
+      expect(secondRow.getByRole('button', { name: title })).toHaveAttribute('aria-expanded', 'true');
+      expect(secondRow.getByText(messages.confirmedAppRead)).toBeVisible();
+      expect(secondRow.getByText(messages.confirmedAppRecovery)).toBeVisible();
+      expect(hints.queryByRole('button', { name: messages.resumeGuideTitle })).toBeNull();
+      expect(hints.queryByRole('button', { name: messages.requestGuideTitle })).toBeNull();
+      expect(hints.queryByRole('button', { name: messages.newRequestGuideTitle })).toBeNull();
+      expect(hints.queryByRole('button', { name: messages.requestGuideCopyAddress })).toBeNull();
+    }
+    expect(hints.queryByRole('link')).toBeNull();
+    expect(hints.queryByRole('button', { name: requests.withdraw })).toBeNull();
+    expect(hints.queryByText(endpoint)).toBeNull();
+    expect(clipboard).not.toHaveBeenCalled();
+    expect(network).not.toHaveBeenCalled();
+    expect(window.sessionStorage.getItem('korat:catalog-return')).toBeNull();
+    expect(history.location.href).toBe('/app/catalog');
+
+    await user.click(secondRow.getByRole('button', { name: t.viewListingRequest }));
+    const expanded = document.querySelector<HTMLDetailsElement>('details[open]')!;
+    expect(expanded).toHaveAttribute('data-request-id', second.id);
+    expect(expanded.querySelector('summary')).toHaveFocus();
+    expect(expanded).toHaveTextContent('offline_access');
+    expect(network.mock.calls.every(([method]) => method === 'GET')).toBe(true);
+  });
+
   it.each([
     { label: 'pending', row: request('pending'), text: requests.pending },
     { label: 'denied', row: request('denied'), text: requests.denied },
     { label: 'confirmed', row: request('approved', { confirmation: 'confirmed' }), text: requests.confirmationRecorded },
+    { label: 'confirmation for another resource', row: request('approved', { confirmation: 'confirmed', resource: 'https://other.example.test/mcp' }), text: requests.confirmationRecorded },
     { label: 'other confirmation', row: request('approved', { confirmation: 'otherConfirmed' }), text: requests.otherRequestConfirmed },
     { label: 'unavailable confirmation', row: request('approved', { confirmation: 'unavailable' }), text: requests.confirmationUnavailable },
     { label: 'missing hint', row: request('approved', { confirmation: undefined }), text: t.listingRequestOwnerApproved },
@@ -455,7 +531,12 @@ describe('Returning to the registered app after approval', () => {
     expect(hints.getByText(requests.withdrawn)).toBeVisible();
     if (row.status === 'denied') expect(hints.getByText(t.afterDenial)).toBeVisible();
     else expect(hints.queryByText(t.afterDenial)).toBeNull();
-    if (row.confirmation === 'confirmed') expect(hints.getByText(t.confirmedAppCheck)).toBeVisible();
+    if (text === requests.confirmationRecorded) expect(hints.getByText(t.confirmedAppCheck)).toBeVisible();
+    if (row.confirmation === 'confirmed' && row.resource === endpoint && text === requests.confirmationRecorded) {
+      expect(hints.getByRole('button', { name: t.confirmedGuideTitle })).toHaveAttribute('aria-expanded', 'false');
+    } else {
+      expect(hints.queryByRole('button', { name: t.confirmedGuideTitle })).toBeNull();
+    }
     expect(hints.queryByRole('button', { name: t.resumeGuideTitle })).toBeNull();
     expect(hints.queryByRole('button', { name: t.requestGuideTitle })).toBeNull();
     expect(hints.queryByRole('button', { name: t.newRequestGuideTitle })).toBeNull();
@@ -463,14 +544,145 @@ describe('Returning to the registered app after approval', () => {
     expect(hints.queryByText(endpoint)).toBeNull();
   });
 
+  it('removes open confirmed help while refreshing and keeps replacement or unverified requests closed', async () => {
+    const confirmed = request('approved', { confirmation: 'confirmed' });
+    server.use(http.get(requestsPath, () => inbox([confirmed])));
+    const { user, query } = renderCatalog();
+    const hints = await selectListing(user);
+    const guide = await hints.findByRole('button', { name: t.confirmedGuideTitle });
+    await user.click(guide);
+    expect(hints.getByText(t.confirmedAppRead)).toBeVisible();
+    const queue = within(screen.getByRole('region', { name: requests.sent }));
+    const replacement = { ...confirmed, version: '55b00000-1111-4111-a111-111111111111' };
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    try {
+      server.use(http.get(requestsPath, async () => { await pending; return inbox([replacement]); }));
+      await user.click(queue.getByRole('button', { name: requests.refresh }));
+      expect(await queue.findByText(requests.checking)).toBeVisible();
+      expect(screen.queryByRole('button', { name: t.confirmedGuideTitle })).toBeNull();
+      expect(screen.queryByText(t.confirmedAppRead)).toBeNull();
+    } finally {
+      release();
+    }
+    await screen.findByRole('button', { name: t.confirmedGuideTitle });
+    await waitFor(() => expect(query.isFetching()).toBe(0));
+    const refreshed = screen.getByRole('button', { name: t.confirmedGuideTitle });
+    expect(refreshed).toHaveAttribute('aria-expanded', 'false');
+    await user.click(refreshed);
+    expect(screen.getByText(t.confirmedAppRecovery)).toBeVisible();
+
+    server.use(http.get(requestsPath, () => inbox([replacement], true)));
+    await user.click(queue.getByRole('button', { name: requests.refresh }));
+    expect(await screen.findByText(t.listingRequestsRegistrationChanged)).toBeVisible();
+    expect(screen.queryByRole('button', { name: t.confirmedGuideTitle })).toBeNull();
+    expect(screen.queryByText(t.confirmedAppRecovery)).toBeNull();
+  });
+
+  it('closes confirmed help on a version change and rejects reopening before an inbox refresh renders', async () => {
+    const confirmed = request('approved', { confirmation: 'confirmed' });
+    const replacement = { ...confirmed, version: '55b00000-1111-4111-a111-111111111111' };
+    server.use(http.get(requestsPath, () => inbox([confirmed])));
+    const { user, query } = renderCatalog();
+    const hints = await selectListing(user);
+    await user.click(await hints.findByRole('button', { name: t.confirmedGuideTitle }));
+    expect(hints.getByText(t.confirmedAppRead)).toBeVisible();
+    const key = serviceRequestsKey(employee);
+    act(() => {
+      query.setQueryData<ServiceRequestsDto>(key, current => ({ ...current!, sent: [replacement] }));
+      expect(query.getQueryState(key)?.fetchStatus).toBe('idle');
+    });
+    await waitFor(() => expect(hints.getByRole('button', { name: t.confirmedGuideTitle })).toHaveAttribute('aria-expanded', 'false'));
+    expect(hints.queryByText(t.confirmedAppRecovery)).toBeNull();
+    const closed = hints.getByRole('button', { name: t.confirmedGuideTitle });
+
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    server.use(http.get(requestsPath, async () => { await pending; return inbox([replacement]); }));
+    let refresh!: Promise<void>;
+    try {
+      act(() => {
+        refresh = query.invalidateQueries({ queryKey: key, exact: true });
+        expect(query.getQueryState(key)?.fetchStatus).toBe('fetching');
+        // Commit a click on the previous control before the query observer renders the refresh.
+        flushSync(() => closed.click());
+        expect(closed).toBeInTheDocument();
+        expect(closed).toHaveAttribute('aria-expanded', 'false');
+      });
+    } finally {
+      release();
+      await act(async () => { await refresh; });
+    }
+  });
+
+  it('rejects a guide click after expiry before the next clock tick and removes previously open confirmed help', async () => {
+    const start = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+    const confirmed = request('approved', { confirmation: 'confirmed', expiresAt: new Date(start + 60_000).toISOString() });
+    const other = request('approved', {
+      confirmation: 'confirmed', id: '44b00000-1111-4111-a111-111111111111', expiresAt: confirmed.expiresAt,
+    });
+    server.use(http.get(requestsPath, () => inbox([confirmed, other])));
+    const { user } = renderCatalog();
+    const hints = await selectListing(user);
+    const [open, closed] = await hints.findAllByRole('button', { name: t.confirmedGuideTitle });
+    await user.click(open);
+    expect(hints.getByText(t.confirmedAppRead)).toBeVisible();
+    act(() => {
+      clock.mockReturnValue(start + 60_000);
+      closed.click();
+    });
+    expect(closed).toHaveAttribute('aria-expanded', 'false');
+    await waitFor(() => expect(hints.queryByRole('button', { name: t.confirmedGuideTitle })).toBeNull(), { timeout: 2_500 });
+    expect(hints.getAllByText(requests.expired)).toHaveLength(2);
+    expect(hints.queryByText(t.confirmedAppRead)).toBeNull();
+    expect(hints.queryByText(t.confirmedAppRecovery)).toBeNull();
+  });
+
+  it('withholds confirmed help during unresolved withdrawal history and restores only a different current request', async () => {
+    const target = request('approved', { confirmation: 'confirmed' });
+    const neighbour = request('approved', {
+      confirmation: 'confirmed', id: '44b00000-1111-4111-a111-111111111111', clientId: 'other-release-console',
+    });
+    let current = target;
+    const withdraw = vi.fn(() => new HttpResponse(null, { status: 204 }));
+    server.use(http.get(requestsPath, () => inbox([current, neighbour])),
+      http.post(`${requestsPath}/${target.id}/withdraw`, withdraw));
+    const { user } = renderCatalog();
+    const hints = await selectListing(user);
+    expect(await hints.findAllByRole('button', { name: t.confirmedGuideTitle })).toHaveLength(2);
+    const targetRow = within(hints.getByTitle(target.id).closest('li')!);
+    await user.click(targetRow.getByRole('button', { name: t.confirmedGuideTitle }));
+    await user.click(targetRow.getByRole('button', { name: t.viewListingRequest }));
+    const queue = within(screen.getByRole('region', { name: requests.sent }));
+    const opened = document.querySelector<HTMLDetailsElement>(`details[data-request-id="${target.id}"]`)!;
+    await waitFor(() => expect(opened.open).toBe(true));
+    await user.click(await within(opened).findByRole('button', { name: requests.withdraw }));
+    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: requests.withdraw }));
+    expect(await queue.findByText(requests.requestWithdrawn)).toBeVisible();
+    expect(await screen.findByText(t.listingRequestsChanged)).toBeVisible();
+    expect(screen.queryByRole('button', { name: t.confirmedGuideTitle })).toBeNull();
+    expect(screen.queryByText(t.confirmedAppRecovery)).toBeNull();
+
+    current = { ...target, status: 'withdrawn', confirmation: null, version: '55b00000-1111-4111-a111-111111111111' };
+    await user.click(queue.getByRole('button', { name: requests.refresh }));
+    const otherGuide = await screen.findByRole('button', { name: t.confirmedGuideTitle });
+    expect(otherGuide).toHaveAttribute('aria-expanded', 'false');
+    expect(within(otherGuide.closest('li')!).getByTitle(neighbour.id)).toBeVisible();
+    expect(withdraw).toHaveBeenCalledTimes(1);
+  });
+
   it.each([undefined, null, 'http://localhost/mcp', 'https://other.example.test/mcp', 'https://localhost/mcp/'])(
     'does not offer resume or a new request for approval with missing or invalid listing endpoint %s', async requestEndpoint => {
       server.use(http.get(listingPath, () => HttpResponse.json({ ...listing, requestEndpoint })),
-        http.get(requestsPath, () => inbox([request('approved')])));
+        http.get(requestsPath, () => inbox([request('approved'), request('approved', {
+          confirmation: 'confirmed', id: '44b00000-1111-4111-a111-111111111111',
+        })])));
       const { user } = renderCatalog();
       const hints = await selectListing(user);
-      expect(await hints.findByText(requests.approved)).toBeVisible();
+      expect(await hints.findByText(requests.confirmationRecorded)).toBeVisible();
       expect(hints.queryByRole('button', { name: t.resumeGuideTitle })).toBeNull();
+      expect(hints.queryByRole('button', { name: t.confirmedGuideTitle })).toBeNull();
       expect(hints.queryByRole('button', { name: t.newRequestGuideTitle })).toBeNull();
       expect(hints.queryByText(endpoint)).toBeNull();
     },
@@ -670,27 +882,34 @@ describe('Returning to the registered app after approval', () => {
     expect(history.location.href).toBe('/app/catalog');
   });
 
-  it('discards a former account’s open resume during an authenticated account switch', async () => {
+  it('discards a former account’s open guides during an authenticated account switch', async () => {
     let accountId = employee;
     server.use(http.get('/api/auth/me', () => HttpResponse.json({
       userId: accountId, displayName: 'Synthetic Employee', primaryEmail: 'employee@example.test',
       providers: [], pendingEmailChange: null,
     })), http.get('/api/catalog', () => HttpResponse.json({ ...catalog, accountId })),
     http.get(listingPath, () => HttpResponse.json({ ...listing, accountId })),
-    http.get(requestsPath, () => accountId === employee ? inbox([request('approved')])
+    http.get(requestsPath, () => accountId === employee ? inbox([request('approved'), request('approved', {
+      confirmation: 'confirmed', id: '44b00000-1111-4111-a111-111111111111',
+    })])
       : HttpResponse.json({ accountId, sent: [], received: [] })));
     const { user, query } = renderCatalog();
     const hints = await selectListing(user);
     await user.click(await hints.findByRole('button', { name: t.resumeGuideTitle }));
     expect(hints.getByText(endpoint)).toBeVisible();
+    await user.click(hints.getByRole('button', { name: t.confirmedGuideTitle }));
+    expect(hints.getByText(t.confirmedAppRecovery)).toBeVisible();
     accountId = owner;
     await act(async () => { await query.invalidateQueries({ queryKey: queryKeys.auth.me() }); });
     await waitFor(() => expect(screen.queryByRole('button', { name: t.resumeGuideTitle })).toBeNull());
     expect(screen.queryByText(endpoint)).toBeNull();
+    expect(screen.queryByRole('button', { name: t.confirmedGuideTitle })).toBeNull();
+    expect(screen.queryByText(t.confirmedAppRecovery)).toBeNull();
     expect(window.sessionStorage.getItem('korat:catalog-return')).toBeNull();
     const nextHints = await selectListing(user);
     expect(await nextHints.findByRole('button', { name: t.requestGuideTitle })).toHaveAttribute('aria-expanded', 'false');
     expect(nextHints.queryByRole('button', { name: t.resumeGuideTitle })).toBeNull();
+    expect(nextHints.queryByRole('button', { name: t.confirmedGuideTitle })).toBeNull();
   });
 });
 
@@ -1244,6 +1463,7 @@ describe('Returning to service instructions from an own approved request', () =>
         }
         expect(inspector.queryByTitle(sameService.id)).toBeNull();
         expect(inspector.queryByTitle(anotherService.id)).toBeNull();
+        expect(inspector.queryByRole('button', { name: messages.confirmedGuideTitle })).toBeNull();
         expect(inspector.queryByRole('button', { name: messages.resumeGuideTitle })).toBeNull();
         expect(inspector.queryByRole('button', { name: messages.requestGuideCopyAddress })).toBeNull();
         expect(inspector.queryByText(endpoint)).toBeNull();
