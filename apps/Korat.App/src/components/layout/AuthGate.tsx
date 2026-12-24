@@ -6,12 +6,13 @@ import { accessMessages } from '@/i18n/access';
 import { Button } from '@/components/ui/button';
 import { onlineManager, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useRouter, useRouterState } from '@tanstack/react-router';
-import { ApiError } from '@/lib/api';
+import { ApiError, getIdValue } from '@/lib/api';
 import { resetViewerLists, spaceQueryOptions } from '@/lib/queries/space';
 import { useMe } from '@/account/hooks';
 import { queryKeys } from '@/lib/queryKeys';
 import { Toaster } from '@/components/ui/sonner';
 import { PersonalRevokeReceiptGate, PersonalRevokeReceipts, PersonalWorkspacePending } from '@/hooks/personalWorkspace';
+import { ServerCreateWorkspace, useServerCreateDraftSession } from '@/hooks/serverCreateWorkspace';
 
 const PRIVATE_RETURN_PARAMS = new Set([
   'token', 'code', 'invite', 'state', 'access_token', 'refresh_token', 'id_token',
@@ -50,6 +51,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const navigate = useNavigate();
   const router = useRouter();
   const location = useRouterState({ select: (s) => s.location });
+  const atServerCreate = useRouterState({ select: s => s.matches.some(match => match.routeId === '/servers/new') });
   const decisionPage = location.pathname === '/' || location.pathname.startsWith('/approve/');
   const [restoration, setRestoration] = useState<{ pending?: Promise<unknown>; settled?: boolean }>({});
   const restoring = restoration.pending;
@@ -143,6 +145,13 @@ export function AuthGate({ children }: { children: ReactNode }) {
   }, [is401, atSignIn, navigate, router, location.pathname, location.searchStr]);
 
   const pending = !!restoring || !!error || isPaused || !profile.isSuccess || profile.isPaused;
+  const serverCreateWorkspace = useServerCreateDraftSession({
+    active: atServerCreate && !is401 && !atSignIn,
+    available: !isPaused && !error && data !== undefined,
+    fetching: fetchStatus !== 'idle' || profile.fetchStatus !== 'idle',
+    pending, profileFailed: profile.isError, ownerId: userId,
+    spaceId: data?.id ? getIdValue(data.id) : undefined, viewerId, refetch,
+  });
   const receiptsReady = data !== undefined && !mismatch && !pending;
   const receiptsRestoring = !!restoring && (!mismatch || userId === undefined) && !error && !isPaused
     && !profile.isError && !profile.isPaused;
@@ -185,11 +194,13 @@ export function AuthGate({ children }: { children: ReactNode }) {
     );
   }
   return (
-    <PersonalWorkspacePending.Provider key={viewerId ?? data.id?.value} value={pending}>
-      <PersonalRevokeReceipts.Provider value={receiptGate}>
-        {children}
-        {!pending && <Toaster key={userId} position="bottom-right" />}
-      </PersonalRevokeReceipts.Provider>
-    </PersonalWorkspacePending.Provider>
+    <ServerCreateWorkspace.Provider value={serverCreateWorkspace}>
+      <PersonalWorkspacePending.Provider key={viewerId ?? data.id?.value} value={pending}>
+        <PersonalRevokeReceipts.Provider value={receiptGate}>
+          {children}
+          {!pending && <Toaster key={userId} position="bottom-right" />}
+        </PersonalRevokeReceipts.Provider>
+      </PersonalWorkspacePending.Provider>
+    </ServerCreateWorkspace.Provider>
   );
 }

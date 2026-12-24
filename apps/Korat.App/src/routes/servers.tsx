@@ -3,9 +3,7 @@ import { formatMessage, useLocale } from '@/i18n';
 import { serversMessages } from '@/i18n/servers';
 import { registryMessages } from '@/i18n/registry';
 import { statusMessages } from '@/i18n/status';
-import { useCallback, useContext, useMemo, useState } from 'react';
-import { useQueryClient, type QueryState } from '@tanstack/react-query';
-import { queryKeys } from '@/lib/queryKeys';
+import { useContext, useMemo } from 'react';
 import { PersonalWorkspacePending } from '@/hooks/personalWorkspace';
 import { ServerCreateWorkspace } from '@/hooks/serverCreateWorkspace';
 import { ChevronRight, Cloud, Info, Server, Plus, Terminal } from 'lucide-react';
@@ -58,48 +56,13 @@ function ServerAddActions({ locale }: { locale: ReturnType<typeof useLocale> }) 
   );
 }
 
-// A later scheduled poll can still be fetching when the slower half of a
-// retry arrives. Keep the successful read unless another outage intervened.
-// The dialog independently waits for any current poll to finish before use.
-function refreshed(before: QueryState | undefined, after: QueryState | undefined) {
-  return after?.status === 'success' && after.fetchStatus !== 'paused'
-    && after.dataUpdateCount > (before?.dataUpdateCount ?? 0)
-    && after.errorUpdateCount === (before?.errorUpdateCount ?? 0);
-}
-
 export function ServersPage() {
   const space = useSpace();
-  // Read the shell's revalidation state in the component that observes Space.
-  // When the shell releases its gate, both the list and the draft receive the
-  // latest Space result from the same render, even if its notification lags.
   const pending = useContext(PersonalWorkspacePending);
+  const draft = useContext(ServerCreateWorkspace);
   const atDetail = useAtChildRoute('/servers/$serverId');
   const atNew = useAtChildRoute('/servers/new');
   const unavailable = space.isPaused || space.isError || space.isPending;
-  const client = useQueryClient();
-  const { refetch } = space;
-  const [workspaceRetry, setWorkspaceRetry] = useState<{
-    request?: Promise<unknown>;
-    confirmedReads: number;
-  }>({ confirmedReads: 0 });
-  const retryDraftWorkspace = useCallback(() => {
-    const spaceKey = queryKeys.space.all;
-    const profileKey = queryKeys.auth.me();
-    const previousSpace = client.getQueryState(spaceKey);
-    const previousProfile = client.getQueryState(profileKey);
-    const request = Promise.all([
-      refetch(),
-      client.refetchQueries({ queryKey: profileKey, exact: true }),
-    ]);
-    setWorkspaceRetry(latest => ({ ...latest, request }));
-    void request.then(() => {
-      const confirmed = refreshed(previousSpace, client.getQueryState(spaceKey))
-        && refreshed(previousProfile, client.getQueryState(profileKey));
-      setWorkspaceRetry(latest => latest.request === request
-        ? { confirmedReads: latest.confirmedReads + Number(confirmed) }
-        : latest);
-    });
-  }, [client, refetch]);
 
   if (atDetail) return <Outlet />;
 
@@ -108,18 +71,8 @@ export function ServersPage() {
   // button must remain available while the workspace is unavailable.
   return (
     <div className="registry-page">
-      <ServersList space={space} hideRequests={pending} onRetry={atNew ? retryDraftWorkspace : () => void refetch()} />
-      <ServerCreateWorkspace.Provider value={{
-        available: !unavailable,
-        fetching: space.fetchStatus !== 'idle',
-        retrying: !!workspaceRetry.request,
-        confirmedReads: workspaceRetry.confirmedReads,
-        retry: retryDraftWorkspace,
-        spaceId: space.data ? getIdValue(space.data.id) : undefined,
-        viewerId: space.data?.viewerId,
-      }}>
-        {(atNew || !unavailable) && <Outlet />}
-      </ServerCreateWorkspace.Provider>
+      <ServersList space={space} hideRequests={pending} onRetry={atNew ? draft.retry : () => void space.refetch()} />
+      {(atNew || !unavailable) && <Outlet />}
     </div>
   );
 }

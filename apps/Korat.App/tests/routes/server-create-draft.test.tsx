@@ -37,11 +37,34 @@ function restoreTab() {
   act(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
 }
 
-function renderDraft({ legacy = false, profileFailed = false, strict = false } = {}) {
+function watchMountedNames() {
+  const names: string[] = [];
+  // Check removed inputs too, so a brief stale mount can fail the test.
+  const observer = new MutationObserver(records => {
+    for (const record of records) {
+      for (const node of record.addedNodes) {
+        if (!(node instanceof Element)) continue;
+        const input = node.matches('#mcp-http-name') ? node : node.querySelector('#mcp-http-name');
+        if (input instanceof HTMLInputElement) names.push(input.value);
+      }
+    }
+  });
+  observer.observe(document.body, { childList: true, subtree: true });
+  return { names, disconnect: () => observer.disconnect() };
+}
+
+function renderDraft({ legacy = false, profileFailed = false, strict = false, appQueryDefaults = false } = {}) {
   const writes: string[] = [];
+  const reads = { space: 0, profile: 0 };
   server.use(
-    http.get('/api/space', () => HttpResponse.json(space(legacy ? null : ownerA))),
-    http.get('/api/auth/me', () => profileFailed ? new HttpResponse(null, { status: 403 }) : profile()),
+    http.get('/api/space', () => {
+      reads.space++;
+      return HttpResponse.json(space(legacy ? null : ownerA));
+    }),
+    http.get('/api/auth/me', () => {
+      reads.profile++;
+      return profileFailed ? new HttpResponse(null, { status: 403 }) : profile();
+    }),
     http.get('/api/version', () => HttpResponse.json({ version: 'test' })),
     http.get('/downloads/v1/manifest.json', () => new HttpResponse(null, { status: 404 })),
     http.post('/api/mcp-servers', () => {
@@ -54,7 +77,9 @@ function renderDraft({ legacy = false, profileFailed = false, strict = false } =
     }),
   );
   setLanguage('en');
-  const queries = strict ? { refetchOnWindowFocus: true, retry: 1, staleTime: 4000 } : { retry: false };
+  const queries = strict || appQueryDefaults
+    ? { refetchOnWindowFocus: true, retry: 1, staleTime: 4000 }
+    : { retry: false };
   const client = new QueryClient({ defaultOptions: { queries } });
   const history = createMemoryHistory({ initialEntries: ['/app/servers/new'] });
   const router = createRouter({ routeTree, basepath: '/app', history });
@@ -65,7 +90,7 @@ function renderDraft({ legacy = false, profileFailed = false, strict = false } =
       </QueryClientProvider>
     </ThemeProvider>, { reactStrictMode: strict },
   );
-  return { user: userEvent.setup(), client, history, writes };
+  return { user: userEvent.setup(), client, history, reads, writes };
 }
 
 async function openDraft(options?: Parameters<typeof renderDraft>[0]) {
@@ -83,6 +108,13 @@ afterEach(() => {
 });
 
 describe('HTTP server draft after workspace revalidation', () => {
+  it.each([true, false])('opens a fresh empty form with one pair of reads (legacy=%s)', async legacy => {
+    const { reads, writes } = renderDraft({ legacy, appQueryDefaults: true });
+    expect(await screen.findByLabelText('Name')).toHaveValue('');
+    expect(reads).toEqual({ space: 1, profile: 1 });
+    expect(writes).toEqual([]);
+  });
+
   it('describes the direct connection in the active language before the user submits', async () => {
     const { writes } = await openDraft();
     const dialog = screen.getByRole('dialog');
@@ -209,7 +241,7 @@ describe('HTTP server draft after workspace revalidation', () => {
     }
   });
 
-  it('requires another profile if a later Space poll failed and recovered during Retry', async () => {
+  it.each([false, true])('requires another profile if a later Space poll failed during Retry (format change=%s)', async formatChange => {
     const { user, client, writes } = await openDraft({ legacy: true });
     const delayedProfile = holdResponse();
     const laterProfile = holdResponse();
@@ -223,7 +255,7 @@ describe('HTTP server draft after workspace revalidation', () => {
       server.use(
         http.get('/api/space', () => ++spaceReads === 2
           ? new HttpResponse(null, { status: 403 })
-          : HttpResponse.json(space(null))),
+          : HttpResponse.json(space(formatChange ? ownerA : null))),
         http.get('/api/auth/me', async () => {
           await (++profileReads === 1 ? delayedProfile : laterProfile).pending;
           return profile();
@@ -384,6 +416,174 @@ describe('HTTP server draft after workspace revalidation', () => {
     }
   });
 
+  it.each([true, false].flatMap(legacy =>
+    ['same pair', 'other owner', 'other Space'].flatMap(scope =>
+      ['Space first', 'profile first'].map(order => ({ legacy, scope, order })),
+    ),
+  ))('revalidates the draft across response formats (initial legacy=$legacy, $scope, $order)', async ({ legacy, scope, order }) => {
+    const { user, client, history, writes } = await openDraft({ legacy });
+    await user.type(screen.getByLabelText('Remote URL'), 'incomplete-url');
+    await user.selectOptions(screen.getByLabelText('Auth'), 'header');
+    await user.type(screen.getByLabelText('Header name'), 'X-Synthetic');
+    await user.type(screen.getByLabelText('Secret'), 'synthetic-value');
+    const spaceKey = queryKeys.space.all;
+    const profileKey = queryKeys.auth.me();
+    server.use(http.get('/api/space', () => new HttpResponse(null, { status: 403 })));
+    await act(() => client.refetchQueries({ queryKey: spaceKey, exact: true }));
+    const retry = await screen.findByRole('button', { name: 'Retry' });
+    expect(screen.queryByLabelText('Name')).toBeNull();
+
+    const nextOwner = scope === 'other owner' ? ownerB : ownerA;
+    const nextSpace = scope === 'other Space' ? 'replacement-space' : `${ownerA}-space`;
+    const expectedName = scope === 'same pair' ? draft : '';
+    const freshSpace = holdResponse();
+    const freshProfile = holdResponse();
+    const mounted = watchMountedNames();
+    try {
+      server.use(
+        http.get('/api/space', async () => {
+          await freshSpace.pending;
+          return HttpResponse.json(space(legacy ? nextOwner : null, nextSpace));
+        }),
+        http.get('/api/auth/me', async () => {
+          await freshProfile.pending;
+          return profile(nextOwner);
+        }),
+      );
+      await user.click(retry);
+      await waitFor(() => {
+        expect(client.getQueryState(spaceKey)?.fetchStatus).toBe('fetching');
+        expect(client.getQueryState(profileKey)?.fetchStatus).toBe('fetching');
+      });
+
+      const [first, second, firstKey] = order === 'Space first'
+        ? [freshSpace, freshProfile, spaceKey] as const
+        : [freshProfile, freshSpace, profileKey] as const;
+      first.release();
+      await waitFor(() => expect(client.getQueryState(firstKey)?.status).toBe('success'));
+      await waitFor(() => expect(client.getQueryState(firstKey)?.fetchStatus).toBe('idle'));
+      expect(screen.queryByLabelText('Name')).toBeNull();
+      expect(mounted.names).toEqual([]);
+
+      second.release();
+      await waitFor(() => {
+        expect(client.isFetching()).toBe(0);
+        expect(screen.getByLabelText('Name')).toHaveValue(expectedName);
+      });
+      expect(new Set(mounted.names)).toEqual(new Set([expectedName]));
+      expect(screen.getByLabelText('Remote URL')).toHaveValue('');
+      expect(screen.getByLabelText('Auth')).toHaveValue('none');
+      expect(screen.queryByLabelText('Header name')).toBeNull();
+      expect(screen.queryByLabelText('Secret')).toBeNull();
+      expect(history.location.pathname).toBe('/app/servers/new');
+      expect(writes).toEqual([]);
+    } finally {
+      mounted.disconnect();
+      freshSpace.release();
+      freshProfile.release();
+    }
+  });
+
+  it.each([true, false])('requires a fresh profile after a recovery poll changes response format (initial legacy=%s)', async legacy => {
+    const { client, writes } = await openDraft({ legacy });
+    const spaceQuery = { queryKey: queryKeys.space.all, exact: true };
+    const freshProfile = holdResponse();
+    let profileReads = 0;
+    try {
+      server.use(http.get('/api/space', () => new HttpResponse(null, { status: 403 })));
+      await act(() => client.refetchQueries(spaceQuery));
+      expect(await screen.findByRole('button', { name: 'Retry' })).toBeVisible();
+      server.use(
+        http.get('/api/space', () => HttpResponse.json(space(legacy ? ownerA : null))),
+        http.get('/api/auth/me', async () => {
+          profileReads++;
+          await freshProfile.pending;
+          return profile();
+        }),
+      );
+      await act(() => client.refetchQueries(spaceQuery));
+      expect(screen.queryByLabelText('Name')).toBeNull();
+      await waitFor(() => expect(profileReads).toBeGreaterThan(0));
+      expect(screen.queryByLabelText('Name')).toBeNull();
+      freshProfile.release();
+      expect(await screen.findByLabelText('Name')).toHaveValue(draft);
+      expect(writes).toEqual([]);
+    } finally {
+      freshProfile.release();
+    }
+  });
+
+  it('settles after one paired Retry when consecutive healthy polls alternate response formats', async () => {
+    const { client, writes } = await openDraft({ strict: true });
+    const freshProfile = holdResponse();
+    let spaceReads = 0;
+    let profileReads = 0;
+    try {
+      server.use(
+        http.get('/api/space', () => HttpResponse.json(space(++spaceReads % 2 ? null : ownerA))),
+        http.get('/api/auth/me', async () => {
+          profileReads++;
+          await freshProfile.pending;
+          return profile();
+        }),
+      );
+      await act(() => client.refetchQueries({ queryKey: queryKeys.space.all, exact: true }));
+      await waitFor(() => expect(spaceReads).toBe(2));
+      await waitFor(() => expect(profileReads).toBe(1));
+      expect(screen.queryByLabelText('Name')).toBeNull();
+      freshProfile.release();
+      expect(await screen.findByLabelText('Name')).toHaveValue(draft);
+      expect(spaceReads).toBe(2);
+      expect(profileReads).toBe(1);
+      expect(writes).toEqual([]);
+    } finally {
+      freshProfile.release();
+    }
+  });
+
+  it('forgets the draft after the profile session expires even if the same owner returns', async () => {
+    const { user, client, writes } = await openDraft();
+    server.use(http.get('/api/auth/me', () => new HttpResponse(null, { status: 401 })));
+    await act(() => client.refetchQueries({ queryKey: queryKeys.auth.me(), exact: true }));
+    const retry = await within(await screen.findByRole('dialog')).findByRole('button', { name: 'Retry' });
+    expect(screen.queryByLabelText('Name')).toBeNull();
+    server.use(
+      http.get('/api/auth/me', () => profile()),
+      http.get('/api/space', () => HttpResponse.json(space(null))),
+    );
+    await user.click(retry);
+    expect(await screen.findByLabelText('Name')).toHaveValue('');
+    expect(writes).toEqual([]);
+  });
+
+  it.each([
+    { status: 401, expected: '' },
+    { status: 500, expected: draft },
+  ])('handles a profile $status followed by a successful automatic retry', async ({ status, expected }) => {
+    const { client, writes } = await openDraft({ appQueryDefaults: true });
+    let profileReads = 0;
+    server.use(http.get('/api/auth/me', () => ++profileReads === 1
+      ? new HttpResponse(null, { status }) : profile()));
+    restoreTab();
+    await waitFor(() => expect(client.getQueryState(queryKeys.auth.me())?.fetchFailureCount).toBe(1));
+    expect(screen.queryByLabelText('Name')).toBeNull();
+    expect(await screen.findByLabelText('Name', {}, { timeout: 3_000 })).toHaveValue(expected);
+    expect(profileReads).toBe(2);
+    expect(writes).toEqual([]);
+  });
+
+  it('forgets the name after the profile cache entry is removed while the form is open', async () => {
+    const { client, writes } = await openDraft();
+    server.use(
+      http.get('/api/auth/me', () => profile()),
+      http.get('/api/space', () => HttpResponse.json(space(null))),
+    );
+    act(() => client.removeQueries({ queryKey: queryKeys.auth.me(), exact: true }));
+    restoreTab();
+    await waitFor(() => expect(screen.getByLabelText('Name')).toHaveValue(''));
+    expect(writes).toEqual([]);
+  });
+
   it.each(['tab return', 'paused poll'] as const)('restores the same name after offline %s only when both reads recover', async trigger => {
     const { client, history, writes } = await openDraft();
     const freshSpace = holdResponse();
@@ -447,18 +647,7 @@ describe('HTTP server draft after workspace revalidation', () => {
     const freshSpace = holdResponse();
     const freshProfile = holdResponse();
     const expectedName = scope === 'same scope' ? draft : '';
-    const mountedNames: string[] = [];
-    // Capture additions even when a later commit has removed the input by the
-    // time the assertion runs. Checking only the settled value misses a flash.
-    const observeInputs = new MutationObserver(records => {
-      for (const record of records) {
-        for (const node of record.addedNodes) {
-          if (!(node instanceof Element)) continue;
-          const input = node.matches('#mcp-http-name') ? node : node.querySelector('#mcp-http-name');
-          if (input instanceof HTMLInputElement) mountedNames.push(input.value);
-        }
-      }
-    });
+    const mounted = watchMountedNames();
     try {
       server.use(
         http.get('/api/space', async () => { await freshSpace.pending; return HttpResponse.json(space(nextOwner, nextSpace)); }),
@@ -471,7 +660,6 @@ describe('HTTP server draft after workspace revalidation', () => {
         expect(client.getQueryState(queryKeys.auth.me())?.fetchStatus).toBe('fetching');
         expect(screen.queryByLabelText('Name')).toBeNull();
       });
-      observeInputs.observe(document.body, { childList: true, subtree: true });
       const profileFirst = order === 'profile first';
       const [first, second] = profileFirst ? [freshProfile, freshSpace] : [freshSpace, freshProfile];
       const firstKey = profileFirst ? queryKeys.auth.me() : queryKeys.space.all;
@@ -484,13 +672,12 @@ describe('HTTP server draft after workspace revalidation', () => {
         expect(client.isFetching()).toBe(0);
         expect(screen.getByLabelText('Name')).toHaveValue(expectedName);
       });
-      expect(mountedNames.length).toBeGreaterThan(0);
-      expect(mountedNames.filter(name => name !== expectedName)).toEqual([]);
+      expect(new Set(mounted.names)).toEqual(new Set([expectedName]));
       await user.type(screen.getByLabelText('Name'), ' updated');
       expect(screen.getByLabelText('Name')).toHaveValue(`${expectedName} updated`);
       expect(writes).toEqual([]);
     } finally {
-      observeInputs.disconnect();
+      mounted.disconnect();
       freshSpace.release();
       freshProfile.release();
     }
@@ -549,8 +736,8 @@ describe('HTTP server draft after workspace revalidation', () => {
     }
   });
 
-  it('ignores a late response from the prior owner after another tab return', async () => {
-    const { client, writes } = await openDraft();
+  it.each([true, false])('ignores late prior-owner reads across a response format change (initial legacy=%s)', async legacy => {
+    const { client, writes } = await openDraft({ legacy });
     const stale = holdResponse();
     let staleReads = 0;
     let staleResponses = 0;
@@ -560,7 +747,7 @@ describe('HTTP server draft after workspace revalidation', () => {
           staleReads++;
           await stale.pending;
           staleResponses++;
-          return HttpResponse.json(space());
+          return HttpResponse.json(space(legacy ? null : ownerA));
         }),
         http.get('/api/auth/me', async () => {
           staleReads++;
@@ -573,20 +760,46 @@ describe('HTTP server draft after workspace revalidation', () => {
       await waitFor(() => expect(staleReads).toBe(2));
       expect(screen.queryByLabelText('Name')).toBeNull();
       server.use(
-        http.get('/api/space', () => HttpResponse.json(space(ownerB))),
+        http.get('/api/space', () => HttpResponse.json(space(legacy ? ownerB : null, 'replacement-space'))),
         http.get('/api/auth/me', () => profile(ownerB)),
       );
       restoreTab();
       expect(await screen.findByLabelText('Name')).toHaveValue('');
-      expect(client.getQueryData<SpaceDto>(queryKeys.space.all)?.viewerId).toBe(ownerB);
+      expect(client.getQueryData<SpaceDto>(queryKeys.space.all)?.id.value).toBe('replacement-space');
       await act(async () => { stale.release(); await stale.pending; });
       await waitFor(() => expect(staleResponses).toBe(2));
       await waitFor(() => expect(client.isFetching()).toBe(0));
       expect(screen.getByLabelText('Name')).toHaveValue('');
-      expect(client.getQueryData<SpaceDto>(queryKeys.space.all)?.viewerId).toBe(ownerB);
+      expect(client.getQueryData<SpaceDto>(queryKeys.space.all)?.id.value).toBe('replacement-space');
       expect(writes).toEqual([]);
     } finally {
       stale.release();
+    }
+  });
+
+  it('forgets the name when the form closes during a response format change', async () => {
+    const { user, client, history, writes } = await openDraft();
+    const freshProfile = holdResponse();
+    try {
+      server.use(
+        http.get('/api/space', () => HttpResponse.json(space(null))),
+        http.get('/api/auth/me', async () => {
+          await freshProfile.pending;
+          return profile();
+        }),
+      );
+      restoreTab();
+      await waitFor(() => expect(client.getQueryData<SpaceDto>(queryKeys.space.all)?.viewerId).toBeUndefined());
+      expect(screen.queryByLabelText('Name')).toBeNull();
+      await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Close' }));
+      await waitFor(() => expect(history.location.pathname).toBe('/app/servers'));
+      freshProfile.release();
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      await user.click(screen.getByRole('link', { name: 'Add HTTP MCP server' }));
+      expect(await screen.findByLabelText('Name')).toHaveValue('');
+      expect(writes).toEqual([]);
+    } finally {
+      freshProfile.release();
     }
   });
 
