@@ -11,7 +11,7 @@ process that owns the tool.
 | [Python](python/README.md) | Python 3.11+ | wheel |
 | [Go](go/README.md) | Go 1.25+ | versioned module zip |
 | [Rust](rust/README.md) | Rust 1.88+ | Cargo crate |
-| [Swift](swift/README.md) | iOS 16+ or macOS 13+, foreground | Swift package |
+| [Swift](swift/README.md) | iOS 16+ or macOS 13+, foreground | Swift package · [Check an iPhone app built from the ZIP](conformance/ios/README.md) |
 | [Kotlin](kotlin/README.md) | Android API 26+, foreground | Android library |
 
 If your Hub operator offers [publisher SDK downloads](../docs/sdk-downloads.md),
