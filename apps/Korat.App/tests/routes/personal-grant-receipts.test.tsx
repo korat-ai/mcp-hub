@@ -145,6 +145,145 @@ afterEach(() => {
 
 describe('Personal permission receipts on Access', () => {
   it.each([
+    ['overview', 204, 'same', 'both'],
+    ['detail', 409, 'same', 'both'],
+    ['overview', 409, 'same', 'profile'],
+    ['detail', 204, 'same', 'profile'],
+    ['overview', 204, 'same', 'space'],
+    ['detail', 409, 'same', 'space'],
+    ['overview', 409, 'viewer', 'both'],
+    ['detail', 204, 'viewer', 'profile'],
+    ['overview', 204, 'space', 'profile'],
+    ['detail', 409, 'space', 'both'],
+    ['overview', 204, 'same', 'again'],
+    ['detail', 409, 'same', 'again'],
+    ['overview', 204, 'shell', 'both'],
+  ] as const)('rechecks the first tab return on %s (%s, %s, POST after %s)', async (route, status, change, finishAfter) => {
+    const fixture = renderGrants(status);
+    const latestProfile = deferred();
+    const latestSpace = deferred();
+    const request = {
+      id: { value: 'request-1' }, consumerId: { value: 'client-1' },
+      consumerDisplayName: 'Pending synthetic client', mcpServerId: { value: 'service-1' },
+      mcpServerDisplayName: 'Synthetic service', publisherNodeName: null,
+      status: 'Pending', requestedAt: new Date().toISOString(),
+    } satisfies AccessRequestSummaryDto;
+    const detail: AccessRequestDto = {
+      id: request.id.value, consumerId: request.consumerId.value, agentNodeId: 'agent-1',
+      agentNodeName: request.consumerDisplayName, mcpServerId: request.mcpServerId.value,
+      mcpServerName: request.mcpServerDisplayName, publisherNodeId: null, publisherNodeName: null,
+      status: 'Pending', requestedAt: request.requestedAt,
+    };
+    const workspace = (viewer: string, id = `space-${viewer}`) => ({
+      id: { value: id }, viewerId: viewer, displayName: 'Synthetic Space',
+      nodes: [], mcpServers: [], pendingAccessRequests: [request],
+    } satisfies SpaceDto);
+    fixture.spaceRead.mockImplementation(() => HttpResponse.json(workspace(owner)));
+    const writes: string[] = [];
+    const track = ({ request }: { request: Request }) => {
+      if (request.method !== 'GET') writes.push(`${request.method} ${new URL(request.url).pathname}`);
+    };
+    server.events.on('request:start', track);
+    server.use(
+      http.get('/api/access-requests/request-1', () => HttpResponse.json(detail)),
+      http.get('/downloads/v1/manifest.json', () => new HttpResponse(null, { status: 404 })),
+    );
+    try {
+      const finish = await fixture.submit(true);
+      await fixture.user.keyboard('{Escape}');
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      if (route === 'overview') {
+        const link = screen.getByRole('link', { name: /^Overview/ });
+        link.focus();
+        await fixture.user.keyboard('{Enter}');
+      } else {
+        await act(() => fixture.router.navigate({ to: '/approve/$requestId', params: { requestId: request.id.value } }));
+      }
+      const action = route === 'overview' ? 'Approve' : 'Allow access';
+      const staleApprove = await screen.findByRole('button', { name: action });
+      await waitFor(() => expect(staleApprove).toBeEnabled());
+      await waitFor(() => expect(fixture.client.isFetching()).toBe(0));
+
+      const viewer = change === 'viewer' ? other : owner;
+      const freshSpace = workspace(viewer, change === 'space' ? 'replacement-space' : undefined);
+      fixture.changeAccount(viewer);
+      const readProfile = vi.fn(async () => { await latestProfile.pending; return fixture.profile(); });
+      const readSpace = vi.fn(async () => { await latestSpace.pending; return HttpResponse.json(freshSpace); });
+      server.use(http.get('/api/auth/me', readProfile), http.get('/api/space', readSpace));
+      const visibility = vi.spyOn(document, 'visibilityState', 'get');
+      visibility.mockReturnValue('hidden');
+      act(() => document.dispatchEvent(new Event('visibilitychange')));
+      visibility.mockReturnValue('visible');
+      act(() => {
+        document.dispatchEvent(new Event('visibilitychange'));
+        expect(fixture.client.getQueryData(queryKeys.grants.all)).toBeUndefined();
+        staleApprove.click();
+      });
+      await waitFor(() => expect(readProfile).toHaveBeenCalled());
+      await waitFor(() => expect(readSpace).toHaveBeenCalled());
+      function expectHidden() {
+        expect(screen.queryByRole('button', { name: action })).toBeNull();
+        expect(screen.queryByLabelText(/^Notifications/)).toBeNull();
+        expect(fixture.receipts()).toEqual([]);
+        expect(writes).toEqual(['POST /api/grants/grant-a/revoke']);
+      }
+      await waitFor(expectHidden);
+      if (change === 'shell') {
+        await act(() => fixture.router.navigate({ to: '/signin' }));
+        await waitFor(() => expect(document.querySelector('.signin-panel')).toBeVisible());
+        await act(async () => { latestSpace.release(); latestProfile.release(); });
+        await finish();
+        await act(() => fixture.router.navigate({ to: '/grants' }));
+        await screen.findByLabelText(/^Notifications/);
+        expect(fixture.receipts()).toEqual([]);
+        expect(document.body.textContent).not.toContain(subject);
+        expect(writes).toEqual(['POST /api/grants/grant-a/revoke']);
+        return;
+      }
+      if (finishAfter === 'again') {
+        const previousSpaceReads = readSpace.mock.calls.length;
+        act(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+        await waitFor(() => expect(readSpace.mock.calls.length).toBeGreaterThan(previousSpaceReads));
+        expectHidden();
+      }
+      if (finishAfter === 'space' || finishAfter === 'again') {
+        await act(async () => latestSpace.release());
+        await waitFor(() => expect(fixture.client.getQueryState(queryKeys.space.all)?.fetchStatus).toBe('idle'));
+      } else {
+        await act(async () => latestProfile.release());
+        await waitFor(() => expect(fixture.client.getQueryState(queryKeys.auth.me())).toMatchObject({
+          status: 'success', fetchStatus: 'idle', data: { userId: viewer },
+        }));
+      }
+      expectHidden();
+      if (finishAfter !== 'both' && finishAfter !== 'again') {
+        await finish();
+        expectHidden();
+      }
+      await act(async () => { latestSpace.release(); latestProfile.release(); });
+      await waitFor(() => expect(fixture.client.getQueryState(queryKeys.space.all)).toMatchObject({
+        status: 'success', fetchStatus: 'idle', data: freshSpace,
+      }));
+      await waitFor(() => expect(screen.getByRole('button', { name: action })).toBeEnabled());
+      await screen.findByLabelText(/^Notifications/);
+      if (finishAfter === 'both' || finishAfter === 'again') await finish();
+      await waitFor(() => expect(fixture.client.isFetching()).toBe(0));
+      if (change === 'same' && finishAfter !== 'space') {
+        const message = accessMessages.en[status === 204 ? 'grantRevoked' : 'grantFailed'];
+        await waitFor(() => expect(document.querySelector('[data-sonner-toast]')).toHaveTextContent(`${message} · ${subject}`));
+        expect(fixture.receipts()).toHaveLength(1);
+      } else {
+        expect(fixture.receipts()).toEqual([]);
+        expect(document.body.textContent).not.toContain(subject);
+      }
+      expect(writes).toEqual(['POST /api/grants/grant-a/revoke']);
+    } finally {
+      server.events.removeListener('request:start', track);
+      latestProfile.release(); latestSpace.release(); fixture.post.release();
+    }
+  });
+
+  it.each([
     [204, 'overview'],
     [409, 'overview'],
     [204, 'detail'],

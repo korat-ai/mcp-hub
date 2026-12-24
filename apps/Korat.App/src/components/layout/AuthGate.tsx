@@ -83,31 +83,31 @@ export function AuthGate({ children }: { children: ReactNode }) {
       const me = { queryKey: queryKeys.auth.me(), exact: true };
       const identity = client.getQueryState(me.queryKey);
       const decisionPair = decisionPage && current.status === 'success' && identity?.status === 'success';
-      if (current.data !== undefined && (!decisionPair || restoring)) {
-        // Keep same-owner form drafts and either read's Retry button mounted.
-        // A fast return to Overview must still wait for both fresh reads.
-        // During restoration decision pages are already hidden. Replacing
-        // their reads can retain the pair for owner-scoped receipts.
+      if (current.data !== undefined) {
         receiptGate.setAvailability('restoring');
-        void client.cancelQueries(me);
-        // Observer refetches wait for a paused read to resume. Bulk refetch
-        // resolves as soon as a read is paused, before either reply arrives.
-        const pending = Promise.all([refetch(), readProfile()]);
+        let pending: Promise<unknown>;
+        if (decisionPair && !restoring) {
+          // Clear the actionable pair synchronously, before React repaints.
+          // The receipt gate still belongs to this shell during the recheck.
+          pending = Promise.all([client.resetQueries(me), client.resetQueries(space)]);
+        } else {
+          // Keep same-owner form drafts and either read's Retry button mounted.
+          // During restoration decision pages are already hidden.
+          void client.cancelQueries(me);
+          // Observer refetches wait for a paused read to resume. Bulk refetch
+          // resolves as soon as a read is paused, before either reply arrives.
+          pending = Promise.all([refetch(), readProfile()]);
+        }
         setRestoration({ pending });
         void pending.then(() => setRestoration(latest => latest.pending === pending ? { pending, settled: true } : latest));
         if (decisionPair) resetViewerLists(client);
         return;
       }
-      // Clear an actionable pair synchronously, before React repaints.
       void client.resetQueries(me);
-      if (current.data === undefined) {
-        // A first read or retry can predate the tab switch. Cancel it explicitly
-        // before refetching, preserving the focused Retry button after an error.
-        void client.cancelQueries(space);
-        void client.refetchQueries(space);
-      } else {
-        void client.resetQueries(space);
-      }
+      // A first read or retry can predate the tab switch. Cancel it explicitly
+      // before refetching, preserving the focused Retry button after an error.
+      void client.cancelQueries(space);
+      void client.refetchQueries(space);
       resetViewerLists(client);
     }
     function onVisibility() {
@@ -144,13 +144,13 @@ export function AuthGate({ children }: { children: ReactNode }) {
 
   const pending = !!restoring || !!error || isPaused || !profile.isSuccess || profile.isPaused;
   const receiptsReady = data !== undefined && !mismatch && !pending;
-  const receiptsRestoring = !!restoring && data !== undefined && !mismatch && !error && !isPaused
-    && profile.isSuccess && !profile.isPaused;
+  const receiptsRestoring = !!restoring && (!mismatch || userId === undefined) && !error && !isPaused
+    && !profile.isError && !profile.isPaused;
   useEffect(() => {
     // Child effects have subscribed the mounted Toaster before this effect.
     receiptGate.setAvailability(receiptsReady ? 'ready' : receiptsRestoring ? 'restoring' : 'unavailable');
   }, [receiptGate, receiptsReady, receiptsRestoring, restoration]);
-  useEffect(() => () => receiptGate.setAvailability('unavailable'), [receiptGate]);
+  useLayoutEffect(() => () => receiptGate.setAvailability('unavailable'), [receiptGate]);
 
   // On a cold offline visit, wait for the first read before mounting any
   // dependent queries. An already loaded workspace handles its own outages.
