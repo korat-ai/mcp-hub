@@ -100,6 +100,13 @@ async function openDraft(options?: Parameters<typeof renderDraft>[0]) {
   return context;
 }
 
+async function fillConnectionFields(user: ReturnType<typeof userEvent.setup>) {
+  await user.type(screen.getByLabelText('Remote URL'), 'incomplete-url');
+  await user.selectOptions(screen.getByLabelText('Auth'), 'header');
+  await user.type(screen.getByLabelText('Header name'), 'X-Synthetic');
+  await user.type(screen.getByLabelText('Secret'), 'synthetic-value');
+}
+
 afterEach(() => {
   act(() => {
     onlineManager.setOnline(true);
@@ -241,7 +248,11 @@ describe('HTTP server draft after workspace revalidation', () => {
     }
   });
 
-  it.each([false, true])('requires another profile if a later Space poll failed during Retry (format change=%s)', async formatChange => {
+  it.each([
+    { trigger: 'Retry', formatChange: false },
+    { trigger: 'Retry', formatChange: true },
+    { trigger: 'tab return', formatChange: true },
+  ])('requires another profile if a later Space poll failed during $trigger (format change=$formatChange)', async ({ trigger, formatChange }) => {
     const { user, client, writes } = await openDraft({ legacy: true });
     const delayedProfile = holdResponse();
     const laterProfile = holdResponse();
@@ -261,7 +272,8 @@ describe('HTTP server draft after workspace revalidation', () => {
           return profile();
         }),
       );
-      await user.click(retry);
+      if (trigger === 'Retry') await user.click(retry);
+      else restoreTab();
       const query = { queryKey: queryKeys.space.all, exact: true };
       await waitFor(() => expect(client.getQueryState(query.queryKey)?.status).toBe('success'));
       await act(() => client.refetchQueries(query));
@@ -422,10 +434,7 @@ describe('HTTP server draft after workspace revalidation', () => {
     ),
   ))('revalidates the draft across response formats (initial legacy=$legacy, $scope, $order)', async ({ legacy, scope, order }) => {
     const { user, client, history, writes } = await openDraft({ legacy });
-    await user.type(screen.getByLabelText('Remote URL'), 'incomplete-url');
-    await user.selectOptions(screen.getByLabelText('Auth'), 'header');
-    await user.type(screen.getByLabelText('Header name'), 'X-Synthetic');
-    await user.type(screen.getByLabelText('Secret'), 'synthetic-value');
+    await fillConnectionFields(user);
     const spaceKey = queryKeys.space.all;
     const profileKey = queryKeys.auth.me();
     server.use(http.get('/api/space', () => new HttpResponse(null, { status: 403 })));
@@ -515,6 +524,10 @@ describe('HTTP server draft after workspace revalidation', () => {
 
   it('settles after one paired Retry when consecutive healthy polls alternate response formats', async () => {
     const { client, writes } = await openDraft({ strict: true });
+    // The earlier tab refresh proves its own Space read. The later
+    // Space-only poll still has to recheck the profile when it changes format.
+    restoreTab();
+    expect(await screen.findByLabelText('Name')).toHaveValue(draft);
     const freshProfile = holdResponse();
     let spaceReads = 0;
     let profileReads = 0;
@@ -557,30 +570,47 @@ describe('HTTP server draft after workspace revalidation', () => {
   });
 
   it.each([
-    { status: 401, expected: '' },
-    { status: 500, expected: draft },
-  ])('handles a profile $status followed by a successful automatic retry', async ({ status, expected }) => {
-    const { client, writes } = await openDraft({ appQueryDefaults: true });
+    { status: 401, hasName: true },
+    { status: 401, hasName: false },
+    { status: 500, hasName: true },
+  ])('handles a profile $status followed by a successful automatic retry (typed name=$hasName)', async ({ status, hasName }) => {
+    const { user, client, writes } = renderDraft({ appQueryDefaults: true });
+    const name = await screen.findByLabelText('Name');
+    if (hasName) await user.type(name, draft);
+    await fillConnectionFields(user);
     let profileReads = 0;
     server.use(http.get('/api/auth/me', () => ++profileReads === 1
       ? new HttpResponse(null, { status }) : profile()));
     restoreTab();
     await waitFor(() => expect(client.getQueryState(queryKeys.auth.me())?.fetchFailureCount).toBe(1));
     expect(screen.queryByLabelText('Name')).toBeNull();
-    expect(await screen.findByLabelText('Name', {}, { timeout: 3_000 })).toHaveValue(expected);
+    const expired = status === 401;
+    expect(await screen.findByLabelText('Name', {}, { timeout: 3_000 })).toHaveValue(expired ? '' : draft);
+    expect(screen.getByLabelText('Remote URL')).toHaveValue(expired ? '' : 'incomplete-url');
+    expect(screen.getByLabelText('Auth')).toHaveValue(expired ? 'none' : 'header');
+    if (expired) {
+      expect(screen.queryByLabelText('Header name')).toBeNull();
+      expect(screen.queryByLabelText('Secret')).toBeNull();
+    } else {
+      expect(screen.getByLabelText('Header name')).toHaveValue('X-Synthetic');
+      expect(screen.getByLabelText('Secret')).toHaveValue('synthetic-value');
+    }
     expect(profileReads).toBe(2);
     expect(writes).toEqual([]);
   });
 
-  it('forgets the name after the profile cache entry is removed while the form is open', async () => {
-    const { client, writes } = await openDraft();
-    server.use(
-      http.get('/api/auth/me', () => profile()),
-      http.get('/api/space', () => HttpResponse.json(space(null))),
-    );
+  it.each([true, false])('clears connection fields after the profile cache entry is removed (typed name=%s)', async hasName => {
+    const { user, client, writes } = renderDraft({ appQueryDefaults: true });
+    const name = await screen.findByLabelText('Name');
+    if (hasName) await user.type(name, draft);
+    await fillConnectionFields(user);
     act(() => client.removeQueries({ queryKey: queryKeys.auth.me(), exact: true }));
     restoreTab();
     await waitFor(() => expect(screen.getByLabelText('Name')).toHaveValue(''));
+    expect(screen.getByLabelText('Remote URL')).toHaveValue('');
+    expect(screen.getByLabelText('Auth')).toHaveValue('none');
+    expect(screen.queryByLabelText('Header name')).toBeNull();
+    expect(screen.queryByLabelText('Secret')).toBeNull();
     expect(writes).toEqual([]);
   });
 
@@ -613,25 +643,87 @@ describe('HTTP server draft after workspace revalidation', () => {
     }
   });
 
-  it('withholds the form during a successful same-owner refresh and restores the typed name', async () => {
-    const { history, writes } = await openDraft();
-    const fresh = holdResponse();
-    let reads = 0;
+  it.each([true, false].flatMap(legacy =>
+    ['tab return', 'reconnect'].map(trigger => ({ legacy, trigger })),
+  ))('uses one fresh pair after $trigger from a Space outage (initial legacy=$legacy)', async ({ legacy, trigger }) => {
+    const { client, writes } = await openDraft({ legacy, strict: true });
+    const freshProfile = holdResponse();
+    const reads = { space: 0, profile: 0 };
+    try {
+      if (trigger === 'reconnect') {
+        act(() => onlineManager.setOnline(false));
+        restoreTab();
+      } else {
+        server.use(http.get('/api/space', () => new HttpResponse(null, { status: 403 })));
+        await act(() => client.refetchQueries({ queryKey: queryKeys.space.all, exact: true }));
+      }
+      expect(await screen.findByRole('button', { name: 'Retry' })).toBeVisible();
+      server.use(
+        http.get('/api/space', () => {
+          reads.space++;
+          return HttpResponse.json(space(legacy ? ownerA : null));
+        }),
+        http.get('/api/auth/me', async () => {
+          reads.profile++;
+          await freshProfile.pending;
+          return profile();
+        }),
+      );
+      if (trigger === 'reconnect') act(() => onlineManager.setOnline(true));
+      else restoreTab();
+      await waitFor(() => expect(reads).toEqual({ space: 1, profile: 1 }));
+      expect(screen.queryByLabelText('Name')).toBeNull();
+      freshProfile.release();
+      expect(await screen.findByLabelText('Name')).toHaveValue(draft);
+      expect(reads).toEqual({ space: 1, profile: 1 });
+      expect(writes).toEqual([]);
+    } finally {
+      freshProfile.release();
+    }
+  });
+
+  it.each([true, false].flatMap(legacy =>
+    [true, false].flatMap(formatChanges =>
+      ['Space first', 'profile first'].map(order => ({ legacy, formatChanges, order })),
+    ),
+  ))('uses the two successful tab-restore reads (initial legacy=$legacy, format change=$formatChanges, $order)', async ({ legacy, formatChanges, order }) => {
+    const { user, client, history, writes } = await openDraft({ legacy, strict: true });
+    await fillConnectionFields(user);
+    const freshSpace = holdResponse();
+    const freshProfile = holdResponse();
+    const nextLegacy = formatChanges ? !legacy : legacy;
+    const reads = { space: 0, profile: 0 };
     try {
       server.use(
-        http.get('/api/space', async () => { reads++; await fresh.pending; return HttpResponse.json(space()); }),
-        http.get('/api/auth/me', async () => { reads++; await fresh.pending; return profile(); }),
+        http.get('/api/space', async () => {
+          reads.space++;
+          await freshSpace.pending;
+          return HttpResponse.json(space(nextLegacy ? null : ownerA));
+        }),
+        http.get('/api/auth/me', async () => {
+          reads.profile++;
+          await freshProfile.pending;
+          return profile();
+        }),
       );
       restoreTab();
-      await waitFor(() => expect(reads).toBe(2));
+      await waitFor(() => expect(reads).toEqual({ space: 1, profile: 1 }));
       expect(screen.queryByLabelText('Name')).toBeNull();
       expect(screen.queryByRole('button', { name: 'Add HTTP MCP server' })).toBeNull();
-      fresh.release();
+      const [first, second] = order === 'Space first' ? [freshSpace, freshProfile] : [freshProfile, freshSpace];
+      first.release();
+      await waitFor(() => expect(client.isFetching()).toBe(1));
+      expect(screen.queryByLabelText('Name')).toBeNull();
+      second.release();
       expect(await screen.findByLabelText('Name')).toHaveValue(draft);
+      expect(reads).toEqual({ space: 1, profile: 1 });
+      expect(screen.getByLabelText('Remote URL')).toHaveValue(formatChanges ? '' : 'incomplete-url');
+      expect(screen.getByLabelText('Auth')).toHaveValue(formatChanges ? 'none' : 'header');
       expect(history.location.pathname).toBe('/app/servers/new');
       expect(writes).toEqual([]);
     } finally {
-      fresh.release();
+      freshSpace.release();
+      freshProfile.release();
     }
   });
 

@@ -66,6 +66,15 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const is401 = error instanceof ApiError && error.status === 401;
   const atSignIn =
     location.pathname === '/signin' || location.pathname.startsWith('/signin/');
+  const pending = !!restoring || !!error || isPaused || !profile.isSuccess || profile.isPaused;
+  const serverCreateWorkspace = useServerCreateDraftSession({
+    active: atServerCreate && !is401 && !atSignIn,
+    available: !isPaused && !error && data !== undefined,
+    fetching: fetchStatus !== 'idle' || profile.fetchStatus !== 'idle',
+    pending, profileFailed: profile.isError, ownerId: userId,
+    spaceId: data?.id ? getIdValue(data.id) : undefined, viewerId, refetch,
+  });
+  const { trackPairedRead } = serverCreateWorkspace;
 
   // A poll can observe the next account before the profile refresh. Hide the
   // entire shell (including navigation counts) and reconcile once per pair.
@@ -99,6 +108,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
           // Observer refetches wait for a paused read to resume. Bulk refetch
           // resolves as soon as a read is paused, before either reply arrives.
           pending = Promise.all([refetch(), readProfile()]);
+          trackPairedRead(pending, current, identity);
         }
         setRestoration({ pending });
         void pending.then(() => setRestoration(latest => latest.pending === pending ? { pending, settled: true } : latest));
@@ -130,7 +140,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('pageshow', onRestore);
     };
-  }, [client, decisionPage, readProfile, refetch, receiptGate, restoring]);
+  }, [client, decisionPage, readProfile, refetch, receiptGate, restoring, trackPairedRead]);
 
   useEffect(() => {
     if (is401 && !atSignIn) {
@@ -144,14 +154,6 @@ export function AuthGate({ children }: { children: ReactNode }) {
     }
   }, [is401, atSignIn, navigate, router, location.pathname, location.searchStr]);
 
-  const pending = !!restoring || !!error || isPaused || !profile.isSuccess || profile.isPaused;
-  const serverCreateWorkspace = useServerCreateDraftSession({
-    active: atServerCreate && !is401 && !atSignIn,
-    available: !isPaused && !error && data !== undefined,
-    fetching: fetchStatus !== 'idle' || profile.fetchStatus !== 'idle',
-    pending, profileFailed: profile.isError, ownerId: userId,
-    spaceId: data?.id ? getIdValue(data.id) : undefined, viewerId, refetch,
-  });
   const receiptsReady = data !== undefined && !mismatch && !pending;
   const receiptsRestoring = !!restoring && (!mismatch || userId === undefined) && !error && !isPaused
     && !profile.isError && !profile.isPaused;

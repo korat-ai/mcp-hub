@@ -12,12 +12,13 @@ export const ServerCreateWorkspace = createContext<{
   awaitingRecovery: boolean;
   retry: () => void;
   scope?: string;
+  formResetCount: number;
   displayName: string;
   setDisplayName: (name: string) => void;
 }>({
   available: false, fetching: false, pending: true, profileFailed: false,
   retrying: false, awaitingRecovery: false, retry: () => undefined,
-  displayName: '', setDisplayName: () => undefined,
+  formResetCount: 0, displayName: '', setDisplayName: () => undefined,
 });
 
 type DraftSession = {
@@ -25,9 +26,12 @@ type DraftSession = {
   shellKey?: string;
   scope?: string;
   displayName: string;
+  formResetCount: number;
   outage?: { available: boolean; confirmedReads: number };
   request?: Promise<unknown>;
+  latestPair?: Promise<unknown>;
   confirmedReads: number;
+  confirmedSpaceRead?: number;
 };
 
 // A later scheduled poll can still be fetching when the slower half of a
@@ -68,7 +72,7 @@ export function useServerCreateDraftSession({
   if (!active) {
     if (session) setSession(undefined);
   } else if (!session) {
-    setSession({ lifetime: Symbol(), shellKey, scope, displayName: '', confirmedReads: 0 });
+    setSession({ lifetime: Symbol(), shellKey, scope, displayName: '', formResetCount: 0, confirmedReads: 0 });
   } else {
     let nextOutage = outage;
     if (!available && (spaceId !== undefined || outage) && outage?.available !== false) {
@@ -80,7 +84,10 @@ export function useServerCreateDraftSession({
     } else if (!outage && displayName && session.shellKey !== shellKey) {
       // A successful Space-only poll can change formats. A cached profile
       // cannot certify reattaching the draft to the remounted form.
-      nextOutage = { available, confirmedReads: session.confirmedReads };
+      const spaceRead = client.getQueryState(queryKeys.space.all)?.dataUpdateCount;
+      if (session.confirmedSpaceRead === undefined || session.confirmedSpaceRead !== spaceRead) {
+        nextOutage = { available, confirmedReads: session.confirmedReads };
+      }
     }
     if (nextOutage !== outage || session.shellKey !== shellKey || session.scope !== scope) {
       setSession({
@@ -102,7 +109,11 @@ export function useServerCreateDraftSession({
       const ended = event.type === 'removed' || (error instanceof ApiError && error.status === 401);
       if (!ended || !(matchQuery({ queryKey: spaceKey, exact: true }, event.query)
         || matchQuery({ queryKey: profileKey, exact: true }, event.query))) return;
-      setSession(latest => latest?.displayName ? { ...latest, displayName: '', lifetime: Symbol() } : latest);
+      setSession(latest => latest ? {
+        ...latest, displayName: '', lifetime: Symbol(), confirmedSpaceRead: undefined,
+        latestPair: event.type === 'removed' ? undefined : latest.latestPair,
+        formResetCount: latest.formResetCount + 1,
+      } : latest);
     });
   }, [active, client]);
 
@@ -112,6 +123,32 @@ export function useServerCreateDraftSession({
       ? { ...latest, displayName }
       : latest);
   }
+
+  const trackPairedRead = useCallback((
+    pair: Promise<unknown>, previousSpace: QueryState | undefined, previousProfile: QueryState | undefined,
+    retryRequest = false,
+  ) => {
+    if (!active || !lifetime) return;
+    setSession(latest => latest?.lifetime === lifetime ? {
+      ...latest, latestPair: pair, request: retryRequest ? pair : latest.request,
+    } : latest);
+    void pair.then(() => {
+      const currentSpace = client.getQueryState(queryKeys.space.all);
+      const currentProfile = client.getQueryState(queryKeys.auth.me());
+      const confirmed = refreshed(previousSpace, currentSpace) && refreshed(previousProfile, currentProfile);
+      setSession(latest => {
+        if (!latest || (latest.latestPair !== pair && latest.request !== pair)) return latest;
+        const provesCurrentPair = latest.latestPair === pair && confirmed;
+        return {
+          ...latest,
+          latestPair: latest.latestPair === pair ? undefined : latest.latestPair,
+          request: latest.request === pair ? undefined : latest.request,
+          confirmedReads: latest.confirmedReads + Number(provesCurrentPair),
+          confirmedSpaceRead: provesCurrentPair ? currentSpace?.dataUpdateCount : latest.confirmedSpaceRead,
+        };
+      });
+    });
+  }, [active, client, lifetime]);
 
   const retry = useCallback(() => {
     if (!active || !lifetime || retrying) return;
@@ -123,15 +160,8 @@ export function useServerCreateDraftSession({
       refetch(),
       client.refetchQueries({ queryKey: profileKey, exact: true }),
     ]);
-    setSession(latest => latest?.lifetime === lifetime ? { ...latest, request } : latest);
-    void request.then(() => {
-      const confirmed = refreshed(previousSpace, client.getQueryState(spaceKey))
-        && refreshed(previousProfile, client.getQueryState(profileKey));
-      setSession(latest => latest?.request === request
-        ? { ...latest, request: undefined, confirmedReads: latest.confirmedReads + Number(confirmed) }
-        : latest);
-    });
-  }, [active, client, lifetime, refetch, retrying]);
+    trackPairedRead(request, previousSpace, previousProfile, true);
+  }, [active, client, lifetime, refetch, retrying, trackPairedRead]);
 
   const awaitingRecovery = !!outage && !recovered;
   const needsRecheck = awaitingRecovery && available && !pending && !fetching && !retrying;
@@ -144,6 +174,6 @@ export function useServerCreateDraftSession({
 
   return {
     available, fetching, pending, profileFailed, scope, retry, retrying,
-    awaitingRecovery, displayName, setDisplayName,
+    awaitingRecovery, formResetCount: session?.formResetCount ?? 0, displayName, setDisplayName, trackPairedRead,
   };
 }

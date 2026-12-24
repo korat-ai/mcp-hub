@@ -44,7 +44,7 @@ function AddHttpMcpServerModal() {
 function ServerCreateDraft() {
   const {
     available, fetching, pending, profileFailed, retrying, awaitingRecovery, retry,
-    scope, displayName, setDisplayName,
+    scope, formResetCount, displayName, setDisplayName,
   } = useContext(ServerCreateWorkspace);
   const verified = !!scope;
   const t = useMessages(serversMessages);
@@ -95,6 +95,7 @@ function ServerCreateDraft() {
               </div>
             : suspended && <p role="status">{text.loading}</p>}
           {!showProfileError && verified && <McpServerCreateForm
+            key={formResetCount}
             displayName={displayName}
             onDisplayNameChange={setDisplayName}
             suspended={suspended}
