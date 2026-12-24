@@ -146,12 +146,16 @@ describe('runtime setup downloads', () => {
     expect(details).toHaveAttribute('open');
     expect(within(details).queryByRole('button', { name: 'Copy command' })).not.toBeInTheDocument();
     await user.selectOptions(select, 'korat-cli-v1.2.3-linux-arm64.tar.gz');
+    expect(screen.getByText(sha256).closest('dl')?.querySelector('dt'))
+      .toHaveTextContent('korat-cli-v1.2.3-linux-arm64.tar.gz');
     const linuxCommand = 'python3 -IB install_cli.py --bundle korat-cli-v1.2.3-linux-arm64-transfer.zip --public-key release-public-key.pem --version v1.2.3 --platform linux-arm64 --output ./korat-cli-v1.2.3-linux-arm64';
     expect(details.querySelector('code')).toHaveTextContent(linuxCommand);
     await user.click(within(details).getByRole('button', { name: 'Copy command' }));
     expect(writeText).toHaveBeenLastCalledWith(linuxCommand);
 
     await user.selectOptions(select, 'korat-cli-v1.2.2-dev.1-win-x64.zip');
+    expect(screen.getByText(sha256).closest('dl')?.querySelector('dt'))
+      .toHaveTextContent('korat-cli-v1.2.2-dev.1-win-x64.zip');
     const windowsCommand = 'python3 -IB install_cli.py --bundle korat-cli-v1.2.2-dev.1-win-x64-transfer.zip --public-key release-public-key.pem --version v1.2.2-dev.1 --platform win-x64 --output ./korat-cli-v1.2.2-dev.1-win-x64';
     expect(details.querySelector('code')).toHaveTextContent(windowsCommand);
     await user.click(within(details).getByRole('button', { name: 'Copy command' }));

@@ -132,7 +132,10 @@ export function HubCliDownloads({ hosted }: { hosted: boolean }) {
       )}
       {artifact && (
         <dl className="space-y-1 text-xs text-muted-foreground">
-          <dt>SHA-256</dt>
+          <dt>
+            <span className="block wrap-anywhere font-mono text-foreground">{getArtifactName(artifact)}</span>
+            SHA-256
+          </dt>
           <dd className="break-all font-mono text-foreground">{artifact.sha256}</dd>
         </dl>
       )}
