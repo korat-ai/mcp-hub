@@ -238,14 +238,32 @@ async function exercise(browser, locale, width, scale) {
     await page.goto(catalogUrl);
     await checkRows(names);
     assert.equal(await page.locator('html').getAttribute('lang'), locale);
-    const rootScale = await page.evaluate(async value => {
+    const initialSize = await page.evaluate(value => {
       const initial = parseFloat(getComputedStyle(document.documentElement).fontSize);
       document.documentElement.style.fontSize = `${value}%`;
+      return initial;
+    }, scale);
+    const scaleError = finalSize => `Expected root font scale ${scale}% (initial ${initialSize}px, final ${finalSize}px, actual ${finalSize / initialSize * 100}%)`;
+    // Even reduced motion can leave a pending font-size transition on the root.
+    try {
+      await page.waitForFunction(({ initialSize, scale }) => {
+        const size = parseFloat(getComputedStyle(document.documentElement).fontSize);
+        return document.fonts.status === 'loaded' && Math.abs(size / initialSize * 100 - scale) < 0.1;
+      }, { initialSize, scale }, { timeout: 6000 });
+    } catch (error) {
+      if (error.name !== 'TimeoutError') throw error;
+      const { finalSize, fontStatus } = await page.evaluate(() => ({
+        finalSize: parseFloat(getComputedStyle(document.documentElement).fontSize),
+        fontStatus: document.fonts.status,
+      }));
+      throw new Error(`${scaleError(finalSize)}. Font status ${fontStatus} after 6000ms`, { cause: error });
+    }
+    const finalSize = await page.evaluate(async () => {
       await document.fonts.ready;
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-      return parseFloat(getComputedStyle(document.documentElement).fontSize) / initial * 100;
-    }, scale);
-    assert.ok(Math.abs(rootScale - scale) < 0.1);
+      return parseFloat(getComputedStyle(document.documentElement).fontSize);
+    });
+    assert.ok(Math.abs(finalSize / initialSize * 100 - scale) < 0.1, scaleError(finalSize));
     assert.deepEqual(await headerOverlaps(page.getByRole('banner')), [], 'Header text or icons collide');
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1), 'Page overflows');
     assert.ok(await field.getAttribute('placeholder'), 'Search hint is present');
