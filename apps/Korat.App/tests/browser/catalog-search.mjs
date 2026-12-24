@@ -122,7 +122,7 @@ async function mockRequests(context, responses, expectedOrigin, requests, failur
       if (Object.hasOwn(responses, path)) {
         if (path !== listingPath || request.headers()['x-korat-request-guide'] === '1') {
           requests.push(path);
-          return route.fulfill({ json: responses[path], headers: { 'cache-control': 'no-store' } });
+          return route.fulfill({ json: await responses[path], headers: { 'cache-control': 'no-store' } });
         }
       }
       if (path === '/app/catalog') return route.fulfill({ path: join(root, 'index.html') });
@@ -306,9 +306,12 @@ function fact(details, label) {
   return details.locator('dt').filter({ hasText: new RegExp(`^${label}$`) }).locator('..').locator('dd');
 }
 
-async function checkReadableText(field, expected, label) {
+async function checkReadableText(field, expected, label, reportCheck) {
+  reportCheck?.('localized text');
   assert.equal(await field.innerText(), expected, label);
+  reportCheck?.('visibility');
   assert.ok(await field.isVisible(), `${label} must be visible`);
+  reportCheck?.('clipping or unreadable text');
   assert.ok(await field.evaluate(element => {
     const styles = getComputedStyle(element);
     if (styles.display !== 'inline' && (element.scrollWidth > element.clientWidth + 1
@@ -340,21 +343,56 @@ async function checkReadableText(field, expected, label) {
   }), `${label} must be readable without clipping or hover`);
 }
 
-async function checkDeadline(page, deadline, row, locale) {
+async function checkDeadline(page, deadline, row, locale, surface) {
   const utcText = await page.evaluate(({ locale, expiresAt }) =>
     new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'medium', timeZone: 'UTC' })
       .format(new Date(expiresAt)) + ' UTC', { locale, expiresAt: row.expiresAt });
-  assert.equal(await deadline.getAttribute('datetime'), row.expiresAt);
-  await checkReadableText(deadline, utcText, 'UTC deadline');
+  let check = 'datetime';
+  try {
+    assert.equal(await deadline.getAttribute('datetime'), row.expiresAt, 'UTC deadline datetime');
+    await checkReadableText(deadline, utcText, 'UTC deadline', stage => { check = stage; });
+  } catch (error) {
+    const failedTextLength = check === 'localized text' && typeof error.actual === 'string'
+      ? ` (failed read length: ${error.actual.length}, expected: ${utcText.length})`
+      : '';
+    // Sample only the matching time element after failure. The document may
+    // have changed since the failed read; the original assertion still fails.
+    let facts = 'unavailable';
+    try {
+      facts = await deadline.evaluateAll((elements, { expiresAt, utcText }) => {
+        if (elements.length !== 1) return { count: elements.length };
+        const element = elements[0];
+        const styles = getComputedStyle(element);
+        const rect = element.getBoundingClientRect();
+        return {
+          count: elements.length,
+          datetimeMatches: element.getAttribute('datetime') === expiresAt,
+          renderedTextLength: element.innerText.length,
+          renderedTextMatches: element.innerText === utcText,
+          visible: element.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }),
+          display: styles.display,
+          width: rect.width,
+          height: rect.height,
+          scrollWidth: element.scrollWidth,
+          clientWidth: element.clientWidth,
+          scrollHeight: element.scrollHeight,
+          clientHeight: element.clientHeight,
+        };
+      }, { expiresAt: row.expiresAt, utcText });
+    } catch { /* Keep the original failure even when diagnostics cannot be collected. */ }
+    // Locator and assertion errors may include request identifiers or text.
+    // Keep the public message limited to the failed check and safe facts.
+    throw new Error(`${surface} (${row.status}) UTC deadline: ${check} failed${failedTextLength}; post-failure time facts: ${JSON.stringify(facts)}`);
+  }
 }
 
-async function checkRequestFacts(page, details, row, locale, labels) {
+async function checkRequestFacts(page, details, row, locale, labels, surface) {
   const facts = details.locator('dl');
   await facts.waitFor({ state: 'visible' });
   await checkReadableText(fact(facts, labels.reference).locator('code'), row.id, 'Full request reference in the opened details');
   assert.equal(await fact(facts, labels.publication).innerText(), row.publicationId);
   assert.equal(await fact(facts, labels.client).innerText(), `${row.clientName}\n${row.clientId}`);
-  await checkDeadline(page, fact(facts, labels.deadline).locator('time'), row, locale);
+  await checkDeadline(page, fact(facts, labels.deadline).locator('time'), row, locale, surface);
   assert.ok(await facts.evaluate(el => el.scrollWidth <= el.clientWidth + 1
     && document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1), 'Request detail must fit the viewport');
 }
@@ -387,7 +425,7 @@ async function exerciseApprovedRequest(browser, locale, width) {
     for (const [item, request] of [[prior, denial], [next, replacement]]) {
       const compact = `${request.id.slice(0, 8)}…${request.id.slice(-8)}`;
       await checkReadableText(item.locator(`code[title="${request.id}"]`), compact, 'Compact request reference in the listing');
-      await checkDeadline(page, item.locator('time'), request, locale);
+      await checkDeadline(page, item.locator('time'), request, locale, 'Initial service listing');
       assert.ok(await item.getByText(request.clientName, { exact: true }).isVisible());
     }
     assert.equal(await prior.getByRole('button', { name: labels.resume, exact: true }).count(), 0);
@@ -421,21 +459,160 @@ async function exerciseApprovedRequest(browser, locale, width) {
     assert.ok(await summary.getByText(labels.approved, { exact: true }).isVisible());
     assert.ok(await oldDetails.locator('summary').getByText(labels.denied, { exact: true }).isVisible());
     assert.ok(await newDetails.getByRole('button', { name: labels.continue, exact: true }).isVisible());
-    await checkRequestFacts(page, newDetails, replacement, locale, labels);
+    await checkRequestFacts(page, newDetails, replacement, locale, labels, 'Opened request');
     assert.equal(await page.getByRole('dialog').count(), 0);
     assert.equal(await page.getByRole('alertdialog').count(), 0);
     assert.equal(await page.evaluate(() => sessionStorage.getItem('korat:catalog-return')), null);
     if (process.argv[3]) await newDetails.screenshot({ path: join(process.argv[3], `approved-request-${locale}-${width}.png`) });
 
     // The earlier denial remains inspectable, with its own full ID and deadline.
-    await activate(page, oldDetails.locator('summary'), mobile);
-    await checkRequestFacts(page, oldDetails, denial, locale, labels);
+    const oldSummary = oldDetails.locator('summary');
+    if (mobile) {
+      await activate(page, oldSummary, true);
+    } else {
+      // The denied summary immediately precedes the approved summary in the
+      // tab order. Avoid wrapping through browser chrome before the recheck.
+      await page.keyboard.press('Shift+Tab');
+      assert.ok(await oldSummary.evaluate(el => document.activeElement === el), 'Denied summary reachable by Shift+Tab');
+      await page.keyboard.press('Enter');
+    }
+    await checkRequestFacts(page, oldDetails, denial, locale, labels, 'Opened request');
     assert.equal(await oldDetails.getByRole('button', { name: labels.continue, exact: true }).count(), 0);
-    assert.ok(requests.includes(listingPath) && requests.includes('/api/organization-sharing/service-requests'));
+    const inboxPath = '/api/organization-sharing/service-requests';
+    assert.ok(requests.includes(listingPath) && requests.includes(inboxPath));
+
+    {
+      assert.equal(await queue.locator('details[open]').count(), 2);
+      const summaryVisible = () => oldSummary.evaluate(el => {
+        const rect = el.getBoundingClientRect();
+        return document.activeElement === el && rect.top >= 0 && rect.bottom <= innerHeight
+          && el.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
+      });
+      assert.ok(await summaryVisible(), 'The selected denial is focused and visible before checking');
+      const ready = queue.getByRole('button', { name: labels.refresh, exact: true })
+        .and(queue.locator('[aria-disabled="false"]'));
+      const rendered = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      async function heldRefresh(whileChecking, visibilityChange = false, beforeInbox) {
+        await ready.waitFor();
+        // Hold all inbox reads until the former list has actually left the DOM.
+        // A synchronous fixture response can otherwise skip the checking render.
+        const original = responses[inboxPath];
+        let release;
+        responses[inboxPath] = new Promise(resolve => { release = resolve; });
+        try {
+          const reading = page.waitForRequest(request => request.url() === requestOrigin + inboxPath && request.method() === 'GET');
+          await page.evaluate(visibilityChange => {
+            if (visibilityChange) document.dispatchEvent(new Event('visibilitychange', { bubbles: true }));
+            const selected = document.activeElement;
+            window.dispatchEvent(new Event('focus'));
+            // Chrome also announces the same focused element on tab return.
+            if (selected?.tagName === 'SUMMARY') selected.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+          }, visibilityChange);
+          await beforeInbox?.();
+          await reading;
+          await queue.getByRole('status').waitFor();
+          assert.equal(await queue.locator('details').count(), 0, 'Requests are hidden while checking');
+          // Render the short checking layout before the inbox arrives. Chrome
+          // can clamp the previous scroll position because the rows no longer fit.
+          if (mobile) {
+            await rendered();
+            assert.equal(await queue.locator('details').count(), 0, 'Requests remain hidden during the delay');
+          }
+          await whileChecking?.();
+        } finally {
+          responses[inboxPath] = original;
+          release(original);
+        }
+        await ready.waitFor();
+        await oldSummary.waitFor();
+        await summary.waitFor();
+        await rendered();
+        assert.equal(await queue.locator('details[open]').count(), 2, 'Both choices remain open after revalidation');
+      }
+
+      await heldRefresh();
+      assert.ok(await oldSummary.evaluate(el => document.activeElement === el), 'Focus stays on the exact denied summary');
+      await checkRequestFacts(page, oldDetails, denial, locale, labels, 'Revalidated request');
+      await checkRequestFacts(page, newDetails, replacement, locale, labels, 'Revalidated request');
+      assert.ok(await summaryVisible(), 'The exact denial remains focused and visible after checking');
+
+      if (mobile) {
+        // An automatic check can finish the inbox before the catalog. Hold its
+        // fresh response until both original choices are restored, then allow
+        // the listing to return and check the final viewport again.
+        const catalogPath = '/api/catalog';
+        const originalCatalog = responses[catalogPath];
+        let releaseCatalog;
+        responses[catalogPath] = new Promise(resolve => { releaseCatalog = resolve; });
+        try {
+          const catalogReading = page.waitForRequest(request => request.url() === requestOrigin + catalogPath
+            && request.method() === 'GET');
+          await Promise.all([heldRefresh(undefined, true), catalogReading]);
+        } finally {
+          responses[catalogPath] = originalCatalog;
+          releaseCatalog(originalCatalog);
+        }
+        await prior.getByText(labels.denied, { exact: true }).waitFor();
+        await next.getByText(labels.approved, { exact: true }).waitFor();
+        await ready.waitFor();
+        await rendered();
+        assert.equal(await queue.locator('details[open]').count(), 2, 'Both choices are open after the delayed catalog returns');
+        assert.ok(await summaryVisible(), 'The selected denial stays visible after the delayed catalog returns');
+
+        // Navigate the short checking page while the focused summary is absent.
+        await heldRefresh(async () => {
+          assert.ok(await page.evaluate(() => document.activeElement === document.body));
+          await page.keyboard.press('Home');
+          await page.waitForFunction(() => window.scrollY === 0);
+        });
+        assert.ok(await page.evaluate(() => document.activeElement === document.body && window.scrollY === 0),
+          'Home during checking keeps the reader at the top without stealing focus');
+
+        // A window-focus refresh may check the catalog before starting the
+        // inbox read. Navigate away while the selected approval still exists.
+        await activate(page, next.getByRole('button', { name: labels.view, exact: true }), true);
+        assert.ok(await summary.evaluate(el => {
+          const rect = el.getBoundingClientRect();
+          return document.activeElement === el && rect.top >= 0 && rect.bottom <= innerHeight;
+        }), 'The approved summary is selected before the catalog check');
+        const beforeEarlyCheck = requests.length;
+        let releaseEarlyCatalog;
+        responses[catalogPath] = new Promise(resolve => { releaseEarlyCatalog = resolve; });
+        try {
+          const catalogReading = page.waitForRequest(request => request.url() === requestOrigin + catalogPath
+            && request.method() === 'GET');
+          await heldRefresh(undefined, false, async () => {
+            await catalogReading;
+            await rendered();
+            assert.equal(await queue.locator('details[open]').count(), 2, 'Both choices remain available before the inbox read');
+            assert.ok(await summary.evaluate(el => {
+              const rect = el.getBoundingClientRect();
+              return document.activeElement === el && rect.top >= 0 && rect.bottom <= innerHeight;
+            }), 'The selected approval remains focused while the catalog response is held');
+            assert.ok(!requests.slice(beforeEarlyCheck).includes(inboxPath), 'The inbox read has not started');
+            await page.keyboard.press('Home');
+            await page.waitForFunction(() => window.scrollY === 0);
+            assert.ok(await summary.evaluate(el => document.activeElement === el), 'Home scrolls away before the approval is removed');
+            assert.ok(!requests.slice(beforeEarlyCheck).includes(inboxPath), 'Home is pressed before the inbox read');
+            responses[catalogPath] = originalCatalog;
+            releaseEarlyCatalog(originalCatalog);
+          });
+        } finally {
+          responses[catalogPath] = originalCatalog;
+          releaseEarlyCatalog(originalCatalog);
+        }
+        await prior.getByText(labels.denied, { exact: true }).waitFor();
+        await next.getByText(labels.approved, { exact: true }).waitFor();
+        await ready.waitFor();
+        await rendered();
+        assert.equal(await queue.locator('details[open]').count(), 2, 'Home before the inbox read preserves both disclosures');
+        assert.ok(await page.evaluate(() => document.activeElement === document.body && window.scrollY === 0),
+          'Home before the inbox read keeps the reader at the top without stealing focus');
+      }
+    }
 
     // The app has since recorded a confirmation. Re-enter through the sent
     // queue on a fresh page with the matching service filtered out.
-    const inboxPath = '/api/organization-sharing/service-requests';
     responses[inboxPath] = { ...responses[inboxPath], sent: [denial, { ...replacement, confirmation: 'confirmed' }] };
     await page.reload();
     const searchBox = page.getByRole('searchbox', { name: languages[locale][0], exact: true });
@@ -480,7 +657,7 @@ async function exerciseApprovedRequest(browser, locale, width) {
     await newDetails.locator('dl').waitFor({ state: 'visible' });
     assert.ok(await summary.evaluate(el => document.activeElement === el), 'Focus returned to the confirmed request');
     assert.equal(await queue.locator('details[open]').count(), 1);
-    await checkRequestFacts(page, newDetails, replacement, locale, labels);
+    await checkRequestFacts(page, newDetails, replacement, locale, labels, 'Returned confirmed request');
     if (mobile) {
       const results = { en: 'Back to results', ru: 'Вернуться к результатам', es: 'Volver a los resultados' }[locale];
       await activate(page, page.getByRole('button', { name: results, exact: true }), true);
@@ -543,7 +720,7 @@ async function exerciseApprovedRequest(browser, locale, width) {
     for (const [item, request] of [[prior, denial], [next, withdrawn]]) {
       const compact = `${request.id.slice(0, 8)}…${request.id.slice(-8)}`;
       await checkReadableText(item.locator(`code[title="${request.id}"]`), compact, 'Historical request reference');
-      await checkDeadline(page, item.locator('time'), request, locale);
+      await checkDeadline(page, item.locator('time'), request, locale, 'Returned history');
     }
     for (const name of [labels.resume, labels.requestGuide, labels.reapply, labels.copyAddress]) {
       assert.equal(await inspector.getByRole('button', { name, exact: true }).count(), 0);
