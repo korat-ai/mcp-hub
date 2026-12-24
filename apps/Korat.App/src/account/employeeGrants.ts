@@ -1,15 +1,28 @@
-import { useEffect, useState } from 'react';
+import { createContext, useEffect, useState } from 'react';
 import { api, ApiError } from '@/lib/api';
 import type {
   EmployeeActionChange, EmployeeActionComparison, EmployeeActionRow, EmployeeActionSource,
-  EmployeeGrant, EmployeeGrantActionList, EmployeeGrantActions, EmployeeGrantDetails, EmployeeGrantPage,
+  EmployeeGrant, EmployeeGrantActionList, EmployeeGrantActions, EmployeeGrantByRequest, EmployeeGrantDetails,
+  EmployeeGrantPage, ServiceRequestDto,
 } from '@/types/api';
 import { normalizeAccountId } from './organizationSharing';
 
+export type GrantReference = Pick<EmployeeGrant, 'activationId' | 'grantId'>;
+export type RequestGrantTarget = { kind: 'request'; request: ServiceRequestDto; expected?: GrantReference };
+export type RequestGrantReview = {
+  target: RequestGrantTarget;
+  availability: 'ready' | 'checking' | 'unavailable';
+  isCurrent: (now: number) => boolean;
+  close: () => void;
+};
+
+export const RequestGrantReviewContext = createContext<RequestGrantReview | undefined>(undefined);
+
 export type GrantReviewTarget =
   | { kind: 'page'; after: string | null }
+  | RequestGrantTarget
   | { kind: 'details'; activationId: string; grantId: string }
-  | { kind: 'actions'; activationId: string; grantId: string; query: string | null; after: string | null; offset: number };
+  | ({ kind: 'actions'; query: string | null; after: string | null; offset: number; request?: ServiceRequestDto } & GrantReference);
 
 type Snapshot = {
   checkedAt: string;
@@ -146,8 +159,14 @@ function comparisonOf(
   };
 }
 
+function matchesRequest(grant: EmployeeGrant, request: ServiceRequestDto) {
+  return grant.employeeId === request.employeeId && grant.clientId === request.clientId
+    && grant.publicationId === request.publicationId && grant.mode === request.mode
+    && Date.parse(grant.expiresAt) <= Date.parse(request.expiresAt);
+}
+
 function snapshotOf(
-  response: EmployeeGrantPage | EmployeeGrantDetails | EmployeeGrantActions,
+  response: EmployeeGrantPage | EmployeeGrantDetails | EmployeeGrantByRequest | EmployeeGrantActions,
   accountId: string,
   target: GrantReviewTarget,
   startedAt: number,
@@ -169,9 +188,20 @@ function snapshotOf(
     }
     grants = response.grants;
     next = response.next === target.after ? null : response.next;
+  } else if (target.kind === 'request') {
+    const { request, expected } = target;
+    const grant = 'grant' in response ? response.grant : undefined;
+    if (!('requestId' in response) || response.requestId !== request.id || !grant || !matchesRequest(grant, request)
+      || (expected && (grant.activationId !== expected.activationId || grant.grantId !== expected.grantId))) {
+      throw new Error('Mismatched request permission');
+    }
+    grants = [grant];
   } else {
     if (!('grant' in response) || response.grant?.activationId !== target.activationId || response.grant?.grantId !== target.grantId) {
       throw new Error('Mismatched permission');
+    }
+    if (target.kind === 'actions' && target.request && !matchesRequest(response.grant, target.request)) {
+      throw new Error('Mismatched request permission');
     }
     grants = [response.grant];
   }
@@ -201,6 +231,18 @@ export function snapshotIsCurrent(snapshot: Snapshot) {
   return remainingLifetime(snapshot) > 0;
 }
 
+function readEmployeeGrant(accountId: string, target: GrantReviewTarget, signal: AbortSignal) {
+  const grants = api.organizationSharing.employeeGrants;
+  switch (target.kind) {
+    case 'page': return grants.list(accountId, target.after, signal);
+    case 'request': return grants.byRequest(accountId, target.request.id, signal);
+    case 'details': return grants.details(accountId, target.activationId, target.grantId, signal);
+    case 'actions': return target.query === null
+      ? grants.actions(accountId, target.activationId, target.grantId, target.after, signal)
+      : grants.searchActions(accountId, target.activationId, target.grantId, target.query, target.after, signal);
+  }
+}
+
 /** One ephemeral read per mounted view. No shared cache, polling or previous data. */
 export function useEmployeeGrantSnapshot(accountId: string, target: GrantReviewTarget): SnapshotRead {
   const [state, setState] = useState<SnapshotRead>({ status: 'checking' });
@@ -216,13 +258,7 @@ export function useEmployeeGrantSnapshot(accountId: string, target: GrantReviewT
     async function read() {
       const startedAt = performance.now();
       try {
-        const response = target.kind === 'page'
-          ? await api.organizationSharing.employeeGrants.list(accountId, target.after, signal)
-          : target.kind === 'details'
-            ? await api.organizationSharing.employeeGrants.details(accountId, target.activationId, target.grantId, signal)
-            : target.query === null
-              ? await api.organizationSharing.employeeGrants.actions(accountId, target.activationId, target.grantId, target.after, signal)
-              : await api.organizationSharing.employeeGrants.searchActions(accountId, target.activationId, target.grantId, target.query, target.after, signal);
+        const response = await readEmployeeGrant(accountId, target, signal);
         if (signal.aborted) return;
         const snapshot = snapshotOf(response, accountId, target, startedAt);
         if (snapshotIsCurrent(snapshot)) setState({ status: 'ready', snapshot });

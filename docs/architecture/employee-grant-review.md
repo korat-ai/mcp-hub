@@ -52,6 +52,30 @@ Responses use `Cache-Control: private, no-store`.
   The response omits login IDs, credentials, callback and source URLs, commands,
   arguments, tool names, definitions, raw observations and results.
 
+### Opening a received request
+
+In the owner inbox, **Check permission** on a current approval starts one
+fresh read. Listing the inbox makes no per-request reads. An approval alone
+does not establish that a permission exists. The check is hidden when a
+confirmation hint explicitly points to another decision or says this one
+cannot yet be used.
+
+`GET /api/organization-sharing/employee-grants/by-request/{requestId}?accountId=…`
+returns the detail contract plus the original `requestId`. The reader resolves
+the activation from its stored request reference, then verifies the current
+grant and owner using the same transactions, deadlines and audit rules as
+opening a detail from the inventory. A missing, superseded or inaccessible
+permission returns 404. A new approval for the same employee, service and
+application cannot satisfy the old request. No display name participates in
+selection.
+
+The card shows the request reference and application registration together.
+The browser checks the account, request, employee, registration, publication,
+mode and deadline before showing the result. An action comparison uses the
+resolved activation and grant IDs. Returning from it checks both IDs again.
+This read grants no rights and provides no evidence that the employee
+connected or ran an action.
+
 ## Comparing actions
 
 In [#185](https://github.com/korat-ai/mcp-hub/issues/185), **View actions** opens a

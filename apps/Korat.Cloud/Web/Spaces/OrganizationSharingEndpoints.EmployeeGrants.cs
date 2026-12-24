@@ -20,6 +20,9 @@ internal static partial class OrganizationSharingEndpoints
         const string path = "/employee-grants";
         group.MapGet(path, (HttpContext ctx, CancellationToken ct) => EmployeeGrantsAsync(ctx, null, ct))
             .WithMetadata(new MemberRequestRoute(), new EmployeeGrantRoute());
+        group.MapGet(path + "/by-request/{requestId}", (HttpContext ctx, string requestId, CancellationToken ct) =>
+                EmployeeGrantsAsync(ctx, null, ct, requestId: Guid.TryParse(requestId, out var id) ? id : Guid.Empty))
+            .WithMetadata(new MemberRequestRoute(), new EmployeeGrantRoute());
         group.MapGet(path + "/{activationId}", (HttpContext ctx, string activationId, CancellationToken ct) =>
                 EmployeeGrantsAsync(ctx, Guid.TryParse(activationId, out var id) ? id : Guid.Empty, ct))
             .WithMetadata(new MemberRequestRoute(), new EmployeeGrantRoute());
@@ -33,7 +36,7 @@ internal static partial class OrganizationSharingEndpoints
     }
 
     private static async Task<IResult> EmployeeGrantsAsync(HttpContext ctx, Guid? activationId, CancellationToken ct,
-        bool actions = false, bool search = false)
+        bool actions = false, bool search = false, Guid? requestId = null)
     {
         var caller = Caller(ctx);
         var query = ctx.Request.Query;
@@ -42,6 +45,14 @@ internal static partial class OrganizationSharingEndpoints
             return Results.BadRequest();
         if (caller.Identity.User.Value != account) return Results.Conflict();
         var publications = ctx.RequestServices.GetRequiredService<OrganizationPublications>();
+        if (requestId is { } original)
+        {
+            if (original == Guid.Empty || query.Count != 1) return Results.BadRequest();
+            var detail = await publications.ReviewEmployeeGrantsAsync(caller, null, null, null, ct,
+                ctx.RequestServices.GetService<IClusterClient>(), requestId: original);
+            return Results.Ok(new { accountId = account, requestId = original, detail.CheckedAt, detail.RecheckAt,
+                grant = detail.Grants.Single(), detail.ActionList });
+        }
         if (activationId is { } id)
         {
             var grantId = query["grantId"].ToString();

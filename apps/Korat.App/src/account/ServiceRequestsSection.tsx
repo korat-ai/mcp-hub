@@ -4,9 +4,11 @@ import { onlineManager, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { ChevronDown, RefreshCw } from 'lucide-react';
 import { useMe } from '@/account/hooks';
+import { RequestGrantReviewContext } from '@/account/employeeGrants';
+import type { RequestGrantReview, RequestGrantTarget } from '@/account/employeeGrants';
 import { normalizeAccountId } from '@/account/organizationSharing';
 import { advanceDecision, decisionPending, requestDecision, useRequestDecision, type DecisionPhase } from '@/account/requestDecision';
-import { availableActions, confirmsWithdrawal, rememberWithdrawalReceipt, requestHint, requestStatus, SentRequestsContext, serviceRequestsKey, stillReviewable, stillReviewableNow, useServiceRequests, useWithdrawalReceipts, withdrawalConfirmationHint, withdrawalReceiptFor, withdrawalReceiptsKey } from '@/account/serviceRequests';
+import { availableActions, confirmsWithdrawal, rememberWithdrawalReceipt, requestHint, requestStatus, sameRequestDetails, SentRequestsContext, serviceRequestsKey, stillReviewable, stillReviewableNow, useServiceRequests, useWithdrawalReceipts, withdrawalConfirmationHint, withdrawalReceiptFor, withdrawalReceiptsKey } from '@/account/serviceRequests';
 import type { SentRequestState, ServiceRequestDirection, ServiceRequestTarget } from '@/account/serviceRequests';
 import { ConfirmDialog } from '@/components/domain/ConfirmDialog';
 import { Badge } from '@/components/ui/badge';
@@ -36,6 +38,12 @@ function employeeNameKey(row: ServiceRequestDto) {
   return visibleName(row.employeeName?.replace(/\p{Default_Ignorable_Code_Point}/gu, '')) || row.employeeId;
 }
 
+function canCheckPermission(row: ServiceRequestDto, accountId: string, now: number) {
+  // The approval and its activation share a deadline. Older inboxes omit the confirmation hint.
+  return normalizeAccountId(row.ownerId) === accountId && requestStatus(row, now) === 'approved'
+    && (row.confirmation == null || row.confirmation === 'confirmed');
+}
+
 /** One explicit refresh of the received queue for the account reviewing grants. */
 export type OwnerInboxRefresh = { accountId: string };
 
@@ -47,6 +55,7 @@ type ServiceRequestsProps = {
   onRequestsRefreshed?: () => void;
   onReviewStart?: () => void;
   ownerRefresh?: OwnerInboxRefresh;
+  reviewPermissions?: boolean;
   onWithdrawalSucceeded?: (request: ServiceRequestDto) => void;
 };
 
@@ -73,7 +82,7 @@ export function ServiceRequestsSection(props: ServiceRequestsProps) {
 
 function RequestsForAccount({
   accountId, direction, me, children, onContinue, continuing, onRequestsRefreshed, onReviewStart, ownerRefresh,
-  onWithdrawalSucceeded,
+  onWithdrawalSucceeded, reviewPermissions,
 }: ServiceRequestsProps & {
   accountId: string;
   me: ReturnType<typeof useMe>;
@@ -99,6 +108,7 @@ function RequestsForAccount({
   const running = useRef(false);
   const [seen, setSeen] = useState(false);
   const [confirmation, setConfirmation] = useState<ServiceRequestTarget>();
+  const [grantTarget, setGrantTarget] = useState<RequestGrantTarget>();
   const [localFeedback, setFeedback] = useState<Feedback>();
   const feedback: Feedback | undefined = decision.phase === 'writeFailed' || decision.phase === 'authRequired'
     ? { kind: 'blocked', message: decision.phase } : localFeedback;
@@ -125,6 +135,9 @@ function RequestsForAccount({
   const authRequired = isAuthError(me.error) || isAuthError(query.error) || feedback?.message === 'authRequired';
   const ready = !offline && !refreshing && !busy && !authRequired && feedback?.kind !== 'blocked'
     && me.isSuccess && query.isSuccess && query.isFetchedAfterMount;
+  const employeeReviewEnabled = direction === 'received' && reviewPermissions
+    && me.data?.employeeGrantReviewEnabled === true;
+  if (grantTarget && !employeeReviewEnabled) setGrantTarget(undefined);
   const availabilityStatus = statusOf(query.error);
   // A cached identity can fail to refresh before the first inbox read.
   // Preserve the generic outcome and its manual retry without showing rows.
@@ -314,6 +327,26 @@ function RequestsForAccount({
   const problem = offline ? 'offline' : busy || refreshing ? undefined : authRequired ? 'authRequired'
     : feedback?.kind === 'blocked' ? feedback.message : query.isError || me.isError ? 'loadFailed' : undefined;
 
+  function currentGrantRequest(target: RequestGrantTarget, time: number) {
+    const { request } = target;
+    return rows.some(row => row.id === request.id && row.version === request.version
+      && sameRequestDetails(row, request) && canCheckPermission(row, accountId, time));
+  }
+
+  function isGrantRequestCurrent(time: number) {
+    return Boolean(grantTarget && isCurrent() && queryClient.getQueryData<MeDto>(queryKeys.auth.me())?.employeeGrantReviewEnabled === true
+      && currentGrantRequest(grantTarget, time));
+  }
+
+  const grantReview: RequestGrantReview | undefined = employeeReviewEnabled && grantTarget ? {
+    target: grantTarget,
+    // A fresh account or inbox read must finish before the card can be checked again.
+    availability: !ready && !problem && !hidden ? 'checking'
+      : currentGrantRequest(grantTarget, now) ? 'ready' : 'unavailable',
+    isCurrent: isGrantRequestCurrent,
+    close: () => setGrantTarget(undefined),
+  } : undefined;
+
   const section = (!seen && !visible) || hidden ? null : (
     <section aria-labelledby={headingId} className="min-w-0 space-y-3" data-service-requests={direction}>
       <header className="flex flex-wrap items-center justify-between gap-2">
@@ -391,6 +424,15 @@ function RequestsForAccount({
                   <div className="space-y-3 border-t border-border px-3 py-3 sm:px-4">
                     <RequestFacts request={row} />
                     <div className="flex flex-wrap gap-2">
+                      {employeeReviewEnabled && canCheckPermission(row, accountId, now) && (
+                        <Button type="button" variant="outline" className="h-auto min-h-11 max-w-full whitespace-normal" onClick={() => {
+                          if (!isCurrent() || queryClient.getQueryData<MeDto>(queryKeys.auth.me())?.employeeGrantReviewEnabled !== true
+                            || !canCheckPermission(row, accountId, Date.now())) return;
+                          setGrantTarget({ kind: 'request', request: { ...row } });
+                        }}>
+                          {t.checkPermission}
+                        </Button>
+                      )}
                       {direction === 'sent' && onContinue && hint === 'employeeReturnToApp' && !query.data?.registrationChanged && (
                         <Button type="button" variant="outline" className="h-auto min-h-11 whitespace-normal"
                           disabled={continuing} onClick={() => {
@@ -443,7 +485,12 @@ function RequestsForAccount({
     </section>
   );
 
-  if (direction !== 'sent') return section;
+  if (direction !== 'sent') return (
+    <>
+      {section}
+      <RequestGrantReviewContext.Provider value={grantReview}>{children}</RequestGrantReviewContext.Provider>
+    </>
+  );
   const state: SentRequestState = hidden ? { kind: 'hidden' }
     : ready ? { kind: 'ready', rows, registrationChanged: query.data.registrationChanged === true }
       : problem ? { kind: 'unavailable' } : { kind: 'checking' };

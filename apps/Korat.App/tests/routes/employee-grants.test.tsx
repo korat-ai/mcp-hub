@@ -26,6 +26,8 @@ const replacementGrant = '11223344556677889900112233445588';
 const t = employeeGrantMessages.en;
 const inboxText = serviceRequestMessages.en;
 const inboxEndpoint = '/api/organization-sharing/service-requests';
+const checkPermission = 'Check permission';
+const otherRequestId = 'aa000000-1111-4111-a111-111111111222';
 
 function grant(overrides: Partial<EmployeeGrant> = {}): EmployeeGrant {
   return {
@@ -114,6 +116,8 @@ function renderReview(enabled: unknown = true) {
     const item = rows.find(row => row.activationId === activationId && row.grantId === grantId);
     return item ? HttpResponse.json({ ...envelope(account.id), grant: item }) : new HttpResponse(null, { status: 404 });
   });
+  const byRequest = vi.fn<(_account: string | null, requestId: string) => Response | Promise<Response>>(() =>
+    new HttpResponse(null, { status: 404 }));
   const actions = vi.fn<(_account: string | null, activationId: string, grantId: string | null, after: string | null) => Response | Promise<Response>>(() =>
     new HttpResponse(null, { status: 404 }));
   const search = vi.fn<(_account: string | null, activationId: string, grantId: string | null, body: unknown) => Response | Promise<Response>>(() =>
@@ -137,6 +141,11 @@ function renderReview(enabled: unknown = true) {
       const url = new URL(request.url);
       return lists(url.searchParams.get('accountId'), url.searchParams.get('after'));
     }),
+    http.get(`${endpoint}/by-request/:requestId`, ({ params, request }) => {
+      reads.push(request);
+      const url = new URL(request.url);
+      return byRequest(url.searchParams.get('accountId'), String(params.requestId));
+    }),
     http.get(`${endpoint}/:activationId`, ({ params, request }) => {
       reads.push(request);
       const url = new URL(request.url);
@@ -158,7 +167,7 @@ function renderReview(enabled: unknown = true) {
   const user = userEvent.setup();
   vi.stubGlobal('matchMedia', (media: string) => ({ matches: false, media, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
   render(<QueryClientProvider client={client}><ThemeProvider><RouterProvider router={router} /></ThemeProvider></QueryClientProvider>);
-  return { router, first, second, account, rows, lists, details, actions, search, reads, requests, inbox, inboxReads, decide, client, user };
+  return { router, first, second, account, rows, lists, details, byRequest, actions, search, reads, requests, inbox, inboxReads, decide, client, user };
 }
 
 async function region() {
@@ -167,6 +176,19 @@ async function region() {
 
 async function openButton(view: ReturnType<typeof within>, id: string) {
   return view.findByRole('button', { name: new RegExp(id) });
+}
+
+async function expandReceivedRequest(fixture: ReturnType<typeof renderReview>, request: ServiceRequestDto) {
+  const inbox = await screen.findByRole('region', { name: inboxText.received });
+  const disclosure = await waitFor(() => {
+    const element = inbox.querySelector<HTMLDetailsElement>(`details[data-request-id="${request.id}"]`);
+    expect(element).not.toBeNull();
+    return element!;
+  });
+  if (!disclosure.open) {
+    await fixture.user.click(within(disclosure).getByText(request.name, { selector: 'summary span' }));
+  }
+  return within(disclosure);
 }
 
 async function openOwnerDecision() {
@@ -213,6 +235,233 @@ afterEach(() => {
   document.cookie = '__Host-XSRF-TOKEN=; Max-Age=0; path=/; Secure';
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+describe('received request permission lookup on /grants', () => {
+  it('checks only the selected same-named approval and opens its exact action review by keyboard', async () => {
+    const fixture = renderReview();
+    const first = serviceRequest(fixture.first, { confirmation: 'confirmed' });
+    const second = serviceRequest(fixture.second, { id: otherRequestId, confirmation: undefined });
+    fixture.requests.push(first, second);
+    fixture.byRequest.mockImplementation((_account, requestId) => HttpResponse.json({
+      ...verifiedDetail(requestId === first.id ? fixture.first : fixture.second), requestId,
+    }));
+    fixture.actions.mockImplementation(() => HttpResponse.json({
+      ...verifiedDetail(fixture.second), comparison: firstActionPage(),
+    }));
+    const view = await region();
+    await openButton(view, firstGrant);
+    const firstRow = await expandReceivedRequest(fixture, first);
+    const row = await expandReceivedRequest(fixture, second);
+    expect(firstRow.getByRole('button', { name: checkPermission })).toBeVisible();
+    expect(fixture.byRequest).not.toHaveBeenCalled();
+    expect(fixture.details).not.toHaveBeenCalled();
+    expect(fixture.actions).not.toHaveBeenCalled();
+    expect(view.queryByText(fixture.second.executionBinding)).toBeNull();
+
+    const check = row.getByRole('button', { name: checkPermission });
+    check.focus();
+    await fixture.user.keyboard('{Enter}');
+    expect(await view.findByText(fixture.second.executionBinding)).toBeVisible();
+    expect(view.getByRole('heading', { name: t.title })).toHaveFocus();
+    expect(view.getByText(second.id)).toBeVisible();
+    expect(view.queryByText(first.id)).toBeNull();
+    expect(view.getByText(secondGrant)).toBeVisible();
+    expect(view.queryByText(firstGrant)).toBeNull();
+    expect(fixture.byRequest).toHaveBeenCalledExactlyOnceWith(owner, second.id);
+    expect(fixture.details).not.toHaveBeenCalled();
+    expect(fixture.actions).not.toHaveBeenCalled();
+    const lookup = fixture.reads.find(read => new URL(read.url).pathname.endsWith(`/by-request/${second.id}`))!;
+    expect(lookup.method).toBe('GET');
+    expect(lookup.cache).toBe('no-store');
+
+    await fixture.user.click(view.getByRole('button', { name: t.viewActions }));
+    expect(await view.findByText('changed-action')).toBeVisible();
+    expect(fixture.actions).toHaveBeenCalledExactlyOnceWith(owner, fixture.second.activationId, secondGrant, null);
+    fixture.byRequest.mockImplementationOnce(() => HttpResponse.json({
+      ...verifiedDetail({ ...fixture.second, grantId: replacementGrant, executionBinding: 'replacement' }),
+      requestId: second.id,
+    }));
+    await fixture.user.click(view.getByRole('button', { name: t.backToDetail }));
+    expect(await view.findByText(t.failed)).toBeVisible();
+    expect(view.queryByText('replacement')).toBeNull();
+    expect(view.queryByText(secondGrant)).toBeNull();
+    await fixture.user.click(view.getByRole('button', { name: t.back }));
+    expect(await openButton(view, firstGrant)).toBeVisible();
+    expect(await openButton(view, secondGrant)).toBeVisible();
+    expect(fixture.byRequest.mock.calls).toEqual([[owner, second.id], [owner, second.id]]);
+    expect(fixture.decide).not.toHaveBeenCalled();
+  });
+  it('localizes the check and limits it to current approvals eligible for activation', async () => {
+    const fixture = renderReview();
+    const approved = serviceRequest(fixture.first, { confirmation: 'confirmed' });
+    const ineligible = ([
+      { status: 'approved', confirmation: 'returnToApp' },
+      { status: 'approved', confirmation: 'otherConfirmed' },
+      { status: 'approved', confirmation: 'unavailable' },
+      { status: 'approved', confirmation: 'confirmed', expiresAt: new Date(Date.now() - 1).toISOString() },
+      { status: 'expired', confirmation: 'confirmed' },
+      { status: 'pending', confirmation: null },
+      { status: 'withdrawn', confirmation: null },
+    ] satisfies Partial<ServiceRequestDto>[]).map((fields, index) =>
+      serviceRequest(fixture.second, { ...fields, id: `aa000000-1111-4111-a111-11111111130${index}` }));
+    fixture.requests.push(approved, ...ineligible);
+    const row = await expandReceivedRequest(fixture, approved);
+    for (const request of ineligible) {
+      expect((await expandReceivedRequest(fixture, request)).queryByRole('button', { name: checkPermission })).toBeNull();
+    }
+    expect((await expandReceivedRequest(fixture, ineligible[3])).getByText(inboxText.expired)).toBeVisible();
+    for (const [locale, name] of [
+      ['en', checkPermission], ['ru', 'Проверить разрешение'], ['es', 'Comprobar permiso'],
+    ] as const) {
+      act(() => setLanguage(locale));
+      expect(row.getByRole('button', { name })).toBeVisible();
+      const inbox = within(screen.getByRole('region', { name: serviceRequestMessages[locale].received }));
+      expect(inbox.getAllByRole('button', { name })).toHaveLength(1);
+    }
+    expect(fixture.byRequest).not.toHaveBeenCalled();
+  });
+
+  it('hides the check when the employee grant review switch is off', async () => {
+    const fixture = renderReview(false);
+    const request = serviceRequest(fixture.first, { confirmation: 'confirmed' });
+    fixture.requests.push(request);
+    const row = await expandReceivedRequest(fixture, request);
+    expect(row.queryByRole('button', { name: checkPermission })).toBeNull();
+    expect(fixture.byRequest).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['requestId', { requestId: otherRequestId }],
+    ['employee', { grant: { employeeId: '11000000-1111-4111-a111-111111111222' } }],
+    ['client', { grant: { clientId: 'registered-editor-app-very-long-same-prefix-02' } }],
+    ['publication', { grant: { publicationId: '88000000-1111-4111-a111-111111111222' } }],
+    ['mode', { grant: { mode: 'anonymousHttp' } }],
+    ['grant deadline after the request deadline', { grant: { expiresAt: '2100-01-01T00:00:00.000Z' } }],
+  ] as const)('rejects a response with a mismatched %s', async (_field, mismatch) => {
+    const fixture = renderReview();
+    const request = serviceRequest(fixture.first, { confirmation: 'confirmed' });
+    fixture.requests.push(request);
+    fixture.byRequest.mockImplementationOnce(() => HttpResponse.json({
+      ...verifiedDetail(fixture.first), requestId: request.id,
+      ...('grant' in mismatch ? { grant: { ...fixture.first, ...mismatch.grant } } : mismatch),
+    }));
+    const row = await expandReceivedRequest(fixture, request);
+    await fixture.user.click(row.getByRole('button', { name: checkPermission }));
+    const view = await region();
+    expect(await view.findByText(t.failed)).toBeVisible();
+    expect(view.queryByText(fixture.first.executionBinding)).toBeNull();
+    expect(view.queryByRole('button', { name: t.viewActions })).toBeNull();
+    expect(fixture.details).not.toHaveBeenCalled();
+    expect(fixture.actions).not.toHaveBeenCalled();
+  });
+
+  it('clears a prior response during recheck and keeps it hidden after failure, revocation or a foreign account', async () => {
+    const fixture = renderReview();
+    const request = serviceRequest(fixture.first, { confirmation: 'confirmed' });
+    fixture.requests.push(request);
+    const detail = { ...verifiedDetail(fixture.first), requestId: request.id };
+    fixture.byRequest.mockImplementationOnce(() => HttpResponse.json(detail));
+    const row = await expandReceivedRequest(fixture, request);
+    const view = await region();
+    await fixture.user.click(row.getByRole('button', { name: checkPermission }));
+    expect(await view.findByText(fixture.first.executionBinding)).toBeVisible();
+    for (const [response, message] of [
+      [new HttpResponse(null, { status: 503 }), t.failed],
+      [new HttpResponse(null, { status: 404 }), t.requestUnavailable],
+      [HttpResponse.json({ ...detail, accountId: otherOwner }), t.accountChanged],
+    ] as const) {
+      const pending = deferred();
+      fixture.byRequest.mockImplementationOnce(async () => {
+        await pending.pending;
+        return response;
+      });
+      try {
+        await fixture.user.click(row.getByRole('button', { name: checkPermission }));
+        expect(view.getByText(t.checking)).toBeVisible();
+        expect(view.queryByText(fixture.first.executionBinding)).toBeNull();
+      } finally {
+        pending.release();
+      }
+      expect(await view.findByText(message)).toBeVisible();
+      expect(view.queryByText(firstGrant)).toBeNull();
+      expect(view.queryByRole('button', { name: t.viewActions })).toBeNull();
+    }
+    expect(fixture.byRequest.mock.calls).toEqual(Array.from({ length: 4 }, () => [owner, request.id]));
+  });
+
+  it('ignores a delayed response for a different request after selecting a newer row', async () => {
+    const fixture = renderReview();
+    const first = serviceRequest(fixture.first, { confirmation: 'confirmed' });
+    const second = serviceRequest(fixture.second, { id: otherRequestId, confirmation: 'confirmed' });
+    fixture.requests.push(first, second);
+    const firstRow = await expandReceivedRequest(fixture, first);
+    const secondRow = await expandReceivedRequest(fixture, second);
+    const view = await region();
+    const pending = deferred();
+    fixture.byRequest.mockImplementationOnce(async () => {
+      await pending.pending;
+      return HttpResponse.json({ ...verifiedDetail(fixture.first), requestId: first.id });
+    }).mockImplementationOnce(() => HttpResponse.json({ ...verifiedDetail(fixture.second), requestId: second.id }));
+    try {
+      await fixture.user.click(firstRow.getByRole('button', { name: checkPermission }));
+      await waitFor(() => expect(fixture.byRequest).toHaveBeenCalledExactlyOnceWith(owner, first.id));
+      const oldRead = fixture.reads.find(read => new URL(read.url).pathname.endsWith(`/by-request/${first.id}`))!;
+      await fixture.user.click(secondRow.getByRole('button', { name: checkPermission }));
+      expect(await view.findByText(fixture.second.executionBinding)).toBeVisible();
+      expect(oldRead.signal.aborted).toBe(true);
+    } finally {
+      await act(async () => pending.release());
+    }
+    expect(view.getByText(fixture.second.executionBinding)).toBeVisible();
+    expect(view.queryByText(fixture.first.executionBinding)).toBeNull();
+    expect(fixture.byRequest.mock.calls).toEqual([[owner, first.id], [owner, second.id]]);
+  });
+
+  it('drops an in-flight lookup when the signed-in account changes', async () => {
+    const fixture = renderReview();
+    const request = serviceRequest(fixture.first, { confirmation: 'confirmed' });
+    fixture.requests.push(request);
+    const row = await expandReceivedRequest(fixture, request);
+    const pending = deferred();
+    fixture.byRequest.mockImplementationOnce(async () => {
+      await pending.pending;
+      return HttpResponse.json({ ...verifiedDetail(fixture.first), requestId: request.id });
+    });
+    try {
+      await fixture.user.click(row.getByRole('button', { name: checkPermission }));
+      await waitFor(() => expect(fixture.byRequest).toHaveBeenCalledExactlyOnceWith(owner, request.id));
+      const oldRead = fixture.reads.find(read => new URL(read.url).pathname.endsWith(`/by-request/${request.id}`))!;
+      fixture.account.id = otherOwner;
+      fixture.rows.splice(0, 2, grant({ grantId: replacementGrant, employeeName: 'Other employee' }));
+      fixture.requests.splice(0);
+      await act(() => fixture.client.invalidateQueries({ queryKey: queryKeys.auth.me() }));
+      expect(await screen.findByText('Other employee')).toBeVisible();
+      expect(oldRead.signal.aborted).toBe(true);
+    } finally {
+      await act(async () => pending.release());
+    }
+    expect((await region()).queryByText(fixture.first.executionBinding)).toBeNull();
+    expect(screen.queryByRole('button', { name: checkPermission })).toBeNull();
+    expect(fixture.byRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it('removes the checked card and the request action when their shared deadline passes', async () => {
+    const fixture = renderReview();
+    const item = { ...fixture.first, expiresAt: new Date(Date.now() + 1_200).toISOString() };
+    const request = serviceRequest(item, { confirmation: 'confirmed' });
+    fixture.requests.push(request);
+    fixture.byRequest.mockImplementationOnce(() => HttpResponse.json({ ...verifiedDetail(item), requestId: request.id }));
+    const row = await expandReceivedRequest(fixture, request);
+    const view = await region();
+    await fixture.user.click(row.getByRole('button', { name: checkPermission }));
+    expect(await view.findByText(item.executionBinding)).toBeVisible();
+    await waitFor(() => expect(view.queryByText(item.executionBinding)).toBeNull(), { timeout: 3_000 });
+    expect(view.queryByRole('button', { name: t.viewActions })).toBeNull();
+    expect(await row.findByText(inboxText.expired, {}, { timeout: 3_000 })).toBeVisible();
+    expect(row.queryByRole('button', { name: checkPermission })).toBeNull();
+    expect(fixture.byRequest).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('employee grant review on /grants', () => {

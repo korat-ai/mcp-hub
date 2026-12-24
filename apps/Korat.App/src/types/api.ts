@@ -483,6 +483,10 @@ export interface EmployeeGrantDetails extends EmployeeGrantSnapshot {
   actionList?: EmployeeGrantActionList;
 }
 
+export interface EmployeeGrantByRequest extends EmployeeGrantDetails {
+  requestId: string;
+}
+
 export type EmployeeActionStatus = 'noBaseline' | 'added' | 'removed' | 'same' | 'sameAfterGap' | 'changed';
 export type EmployeeActionChange = 'inputSchema' | 'outputSchema' | 'titles' | 'annotations' | 'other';
 
