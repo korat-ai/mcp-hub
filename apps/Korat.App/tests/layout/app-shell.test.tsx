@@ -12,6 +12,7 @@ import {
 import { server } from '../setup';
 import { withQueryClient } from '../test-utils';
 import { AuthGate } from '@/components/layout/AuthGate';
+import type { MeDto } from '@/types/api';
 
 // ---------------------------------------------------------------------------
 // Minimal router harness so AuthGate can call useNavigate / useRouterState.
@@ -46,9 +47,21 @@ describe('AuthGate', () => {
     render(withQueryClient(<RouterProvider router={router} />))
     // After redirect, the signin stub should be visible.
     await waitFor(() => expect(screen.getByText('signin')).toBeInTheDocument())
+    expect(screen.queryByText('protected')).not.toBeInTheDocument();
   });
 
-  it('renders children when /api/space succeeds', async () => {
+  it('renders children when the Space and account profile match', async () => {
+    const userId = '0d6dc4f94b20457b946f3dccd64cec80';
+    server.use(
+      http.get('/api/space', () => HttpResponse.json({
+        id: { value: 'space-1' }, viewerId: userId, displayName: 'Test Space',
+        nodes: [], mcpServers: [], pendingAccessRequests: [],
+      })),
+      http.get('/api/auth/me', () => HttpResponse.json<MeDto>({
+        userId, displayName: 'Test User', primaryEmail: 'test@example.test',
+        providers: [], pendingEmailChange: null,
+      })),
+    );
     const router = makeRouter(() => <AuthGate><div>protected</div></AuthGate>)
     render(withQueryClient(<RouterProvider router={router} />))
     await waitFor(() => expect(screen.getByText('protected')).toBeInTheDocument());
