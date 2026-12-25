@@ -62,6 +62,15 @@ OWNER_REVOCATION_CASES = (
 # workflow selects only a subset of the web class and retains its narrower
 # pilot gate.
 PRODUCT_CASES = {
+    f"{AUTH_PROJECT}.OrganizationSharingWebTests": (
+        "MemberPauseIsScopedAndResumeRequiresFreshAssignments",
+        "MemberPauseRollsBackWithItsReceiptWhenAuditFails",
+        "MemberAccessRequiresCurrentAdminAndBrowserProof",
+        "MemberAccessRequiresUnambiguousIdentityAndFreshProfile",
+        "MemberAccessDecisionsAreVersionedAndIdempotent",
+        ("MemberAccessRespectsDirectoryState", 'unavailable: "stale"'),
+        ("MemberAccessRespectsDirectoryState", 'unavailable: "suspended"'),
+    ),
     PILOT_WEB_CLASS: (
         *PILOT_WEB_CASES,
         *MEMBER_PILOT_CASES,

@@ -71,6 +71,7 @@ internal static partial class OrganizationSharingEndpoints
         });
 
         var writes = group.MapGroup("").RequireAntiforgeryValidation();
+        MapMemberAccess(group, writes);
         MapServices(group, writes);
         MapMemberRequests(group, writes);
         MapEmployeeGrantReview(group);

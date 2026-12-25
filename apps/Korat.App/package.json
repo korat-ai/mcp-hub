@@ -13,7 +13,8 @@
     "test:dialogs": "node tests/browser/server-dialogs.mjs",
     "test:catalog": "node tests/browser/catalog-search.mjs",
     "test:coverage": "vitest run --coverage",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "test:employee-access": "node tests/browser/employee-access.mjs"
   },
   "dependencies": {
     "@fontsource-variable/geist": "^5.2.9",
