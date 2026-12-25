@@ -1,4 +1,5 @@
 using System.CommandLine;
+using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json.Nodes;
 using Korat.Cli.Auth;
@@ -109,39 +110,45 @@ public static class LoginCommand
             providerHttp, issuer: issuer, output: output, noBrowser: noBrowser);
         var creds = await deviceClient.LoginAsync(normalizedUrl, ct);
 
-        // ── Save credentials at mode 0600 ─────────────────────────────────────
-        await store.SaveAsync(creds, ct);
-
-        // ── Fetch account info via Bearer ─────────────────────────────────────
+        // ── Ask the hub whether it accepts the token ──────────────────────────
+        // Пропуск выдаёт провайдер, а принимает хаб. Спросить надо до сохранения: иначе
+        // отвергнутый пропуск затёр бы рабочий вход и отвечал бы 401 на каждой команде.
+        string? email = null;
+        var refused = false;
         try
         {
             using var meReq = new HttpRequestMessage(HttpMethod.Get, "/api/auth/me");
             meReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", creds.AccessToken);
             using var meResp = await cloudHttp.SendAsync(meReq, ct);
+            refused = meResp.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden;
             if (meResp.IsSuccessStatusCode)
             {
                 var me = (JsonObject?) await JsonNode.ParseAsync(
                     await meResp.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
-                var email = me?["email"]?.GetValue<string>();
-                if (!string.IsNullOrEmpty(email))
-                    await output.WriteLineAsync($"  Logged in as: {email}");
-            }
-            else if (meResp.StatusCode == System.Net.HttpStatusCode.Unauthorized)
-            {
-                // Пропуск настоящий, а вот человека за ним хаб пока не знает: связь между
-                // учётной записью провайдера и учётной записью хаба заводится один раз,
-                // входом в браузере. Промолчать здесь — значит отдать человеку рабочий на
-                // вид пропуск, который назавтра ответит 401 на каждой команде.
-                await output.WriteLineAsync(
-                    $"  Signed in, but {normalizedUrl} does not recognize this account yet.");
-                await output.WriteLineAsync(
-                    $"  Sign in once at {normalizedUrl} in a browser to link it, then re-run `korat login`.");
+                email = me?["email"]?.GetValue<string>();
             }
         }
         catch
         {
-            // Не смертельно — учётные данные уже сохранены.
+            // Не смертельно: недоступный хаб пропуск не отвергал.
         }
+
+        // Хаб отвечает одинаково, не доверяет ли он провайдеру или не знает этого человека,
+        // поэтому названы обе причины.
+        if (refused)
+            throw new InvalidOperationException(
+                $"{normalizedUrl} does not accept this sign-in, so the credentials were not saved.{Environment.NewLine}" +
+                $"  Most likely this hub is not configured to accept sign-ins from {issuer}. " +
+                $"Its operator sets that provider as Sso:Issuer.{Environment.NewLine}" +
+                $"  If it is, your account there is not linked to a Korat account yet: " +
+                $"sign in once at {normalizedUrl}/signin/korat in a browser, then run `korat login` again.");
+
+        // ── Save credentials at mode 0600 ─────────────────────────────────────
+        await store.SaveAsync(creds, ct);
+        await output.WriteLineAsync("  Authorized.");
+        await output.WriteLineAsync();
+        if (!string.IsNullOrEmpty(email))
+            await output.WriteLineAsync($"  Logged in as: {email}");
 
         // ── Stitch the cloud host into the local node config ──────────────────
         // login authenticates AND points this machine's node at the cloud it logged
