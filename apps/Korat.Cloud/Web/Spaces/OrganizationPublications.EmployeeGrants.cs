@@ -78,6 +78,7 @@ internal sealed partial class OrganizationPublications
         await using var db = await factory.CreateDbContextAsync(ct);
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
         await db.Database.ExecuteSqlRawAsync("SET LOCAL lock_timeout = '3s'", ct);
+        var startedTick = clock.GetTimestamp();
         var started = clock.GetUtcNow();
         await sharing.ValidatePublicationCallerAsync(db, caller, false, ct);
         var account = caller.Identity.User.Value;
@@ -141,17 +142,28 @@ internal sealed partial class OrganizationPublications
         // Never deliver a partial page in that case.
         await sharing.ValidatePublicationCallerAsync(db, caller, false, ct);
         if (exactRead && grants.Count != 1) throw new SharingRejected(Unavailable);
+        var reviewUntil = list?.ReviewUntil;
+        if (reviewUntil is { } deadline)
+        {
+            // Translate remaining database time conservatively to the application clock.
+            // Do not let a slow application clock extend the browser's display window.
+            var remaining = deadline - await ReviewNowAsync(db, ct);
+            if (remaining <= TimeSpan.Zero) throw new SharingRejected(Busy);
+            if (remaining < until - started) until = started + remaining;
+        }
         var checkedAt = started;
         if (check is not null)
         {
             if (started < check.StartedAt) throw new SharingRejected(Busy);
+            if (check.Candidate.Window is not null && started >= check.RecheckAt && list?.Status != "refreshRequired")
+                throw new SharingRejected(Busy);
             if (check.VerifiedAt is { } verifiedAt && verifiedAt <= started && check.Candidate == candidate)
             {
                 checkedAt = verifiedAt;
                 until = new[] { until, check.RecheckAt, verifiedAt.AddMinutes(1) }.Min();
                 list = new("verified", check.Candidate.LastCompletedAt);
             }
-            else list = new("unconfirmed", list?.LastCompletedAt);
+            else if (list?.Status != "refreshRequired") list = new("unconfirmed", list?.LastCompletedAt);
         }
         var page = new EmployeeGrantPage(checkedAt, until, grants,
             slice.Count > EmployeeGrantPageSize ? slice[EmployeeGrantPageSize - 1].Id : null, list);
@@ -184,6 +196,9 @@ internal sealed partial class OrganizationPublications
         CheckTime();
         await tx.CommitAsync(ct);
         foreach (var mirror in mirrors) mirror();
+        // The audit append can wait on another transaction. Recheck database time
+        // after it commits, including when the application's clock barely advanced.
+        if (reviewUntil is { } end && await ReviewNowAsync(db, ct) >= end) throw new SharingRejected(Busy);
         CheckTime();
         return (page, null);
 
@@ -192,7 +207,9 @@ internal sealed partial class OrganizationPublications
             ct.ThrowIfCancellationRequested();
             var now = clock.GetUtcNow();
             if (now >= caller.ProofExpiresAt) throw new SharingRejected(Unauthenticated);
-            if (now < started || now >= until) throw new SharingRejected(Busy);
+            if (now < started || now >= until ||
+                reviewUntil.HasValue && clock.GetElapsedTime(startedTick) >= until - started)
+                throw new SharingRejected(Busy);
         }
     }
 

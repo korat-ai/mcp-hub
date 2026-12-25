@@ -476,7 +476,7 @@ export interface EmployeeGrantPage extends EmployeeGrantSnapshot {
 
 /** Evidence available at the time of an exact owner permission check. */
 export interface EmployeeGrantActionList {
-  status: 'verified' | 'observed' | 'unconfirmed' | 'unsupported';
+  status: 'verified' | 'observed' | 'unconfirmed' | 'unsupported' | 'refreshRequired';
   lastCompletedAt: string | null;
 }
 

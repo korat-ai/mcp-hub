@@ -152,20 +152,65 @@ internal sealed partial class OrganizationPublications
             row.Stamp != scope.Pin.Stamp)
             return MemberToolReading.Unavailable;
 
-        var result = ApplyObservation(row, scope, operation, revision, definitions, connected);
+        var reviewLimit = ReviewLimit(organization);
+        var capturedAt = row.SnapshotCapturedAt;
+        var usableSnapshot = !reviewLimit.HasValue ||
+            ReviewDeadline(capturedAt, reviewLimit.Value, await ReviewNowAsync(db, ct)).HasValue;
+        // Only the exact complete attempt may replace retained evidence. In particular,
+        // failure, stream negotiation, old callbacks and denied scopes never clear slots.
+        var accepting = operation is MemberToolOperation.Complete or MemberToolOperation.CompleteDiscovery &&
+            definitions is not null && row.Status == "pending" && row.Revision == revision &&
+            row.ObserverId == scope.ObserverId && row.SessionId == scope.SessionId && row.StreamId == connected;
+        var inherited = accepting && usableSnapshot && row.CanCompare;
+        if (accepting && reviewLimit.HasValue) await tx.CreateSavepointAsync("before_acceptance", ct);
+
+        var result = ApplyObservation(row, scope, operation, revision, definitions, connected, usableSnapshot);
         if (!verified.Within()) return MemberToolReading.Unavailable;
         if (db.ChangeTracker.HasChanges())
         {
             row.UpdatedAt = clock.GetUtcNow();
             await db.SaveChangesAsync(ct);
         }
-        if (!verified.Within()) return MemberToolReading.Unavailable;
+        if (accepting && reviewLimit is { } limit)
+        {
+            // Saving can wait behind database work long enough to outlive the instance
+            // used for comparison. Replay this complete listing from the locked pending
+            // row, without inheriting its generations, under the same authority locks.
+            if (inherited && !ReviewDeadline(capturedAt, limit, await ReviewNowAsync(db, ct)).HasValue)
+            {
+                await tx.RollbackToSavepointAsync("before_acceptance", ct);
+                await db.Entry(row).ReloadAsync(ct);
+                result = ApplyObservation(row, scope, operation, revision, definitions, connected, false);
+                row.UpdatedAt = clock.GetUtcNow();
+                await db.SaveChangesAsync(ct);
+                inherited = false;
+            }
+            // Rotate first so the database can authenticate the new capture time.
+            // Then discard an unusable predecessor, atomically with that acceptance.
+            if (row.PreviousId.HasValue &&
+                !ReviewDeadline(row.PreviousCapturedAt, limit, await ReviewNowAsync(db, ct)).HasValue)
+            {
+                row.PreviousId = null;
+                row.Previous = null;
+                await db.SaveChangesAsync(ct);
+            }
+        }
+        if (!await ReviewableAsync() || !verified.Within()) return MemberToolReading.Unavailable;
         await tx.CommitAsync(ct);
-        return verified.Within() ? result : MemberToolReading.Unavailable;
+        return await ReviewableAsync() && verified.Within() ? result : MemberToolReading.Unavailable;
+
+        async Task<bool> ReviewableAsync()
+        {
+            if (reviewLimit is not { } limit || result.Status != MemberToolStatus.Current) return true;
+            var now = await ReviewNowAsync(db, ct);
+            return ReviewDeadline(row.SnapshotCapturedAt, limit, now).HasValue &&
+                (!inherited || ReviewDeadline(capturedAt, limit, now).HasValue);
+        }
     }
 
     private static MemberToolReading ApplyObservation(MemberToolObservation row, MemberToolScope scope,
-        MemberToolOperation operation, Guid revision, MemberToolDefinitions? definitions, Guid? connected)
+        MemberToolOperation operation, Guid revision, MemberToolDefinitions? definitions, Guid? connected,
+        bool usableSnapshot)
     {
         var sameStream = row.ObserverId == scope.ObserverId && row.SessionId == scope.SessionId;
         if (operation == MemberToolOperation.Change)
@@ -173,7 +218,7 @@ internal sealed partial class OrganizationPublications
             // Every live session of this exact grant can report a new change.
             // Only a continuous observation of the very same revision may
             // compare unchanged siblings on the next successful discovery.
-            var continuous = sameStream && connected.HasValue && connected == row.StreamId &&
+            var continuous = usableSnapshot && sameStream && connected.HasValue && connected == row.StreamId &&
                 row.Status == "current" && revision == row.Revision;
             row.CanCompare = false;
             row.Status = "unavailable";
@@ -184,7 +229,7 @@ internal sealed partial class OrganizationPublications
         {
             // A second start can always replace a crashed or abandoned read.
             // Overlap, failure and connection changes break continuity.
-            row.CanCompare = sameStream && connected.HasValue && row.StreamId == connected &&
+            row.CanCompare = usableSnapshot && sameStream && connected.HasValue && row.StreamId == connected &&
                 operation != MemberToolOperation.Restart && (row.Status == "current" ||
                 row.Status == "unavailable" && revision != Guid.Empty && revision == row.Revision &&
                 row.Snapshot is not null);
@@ -213,7 +258,7 @@ internal sealed partial class OrganizationPublications
         if (!sameStream || row.StreamId != connected)
             return MemberToolReading.Unavailable;
         if (operation == MemberToolOperation.Read)
-            return row.Status == "current" && row.Snapshot is { } bytes
+            return usableSnapshot && row.Status == "current" && row.Snapshot is { } bytes
                 ? new(MemberToolStatus.Current, row.Revision, row.SnapshotId, MemberToolSnapshot.Decode(bytes))
                 : MemberToolReading.Unavailable;
 
@@ -222,7 +267,7 @@ internal sealed partial class OrganizationPublications
         if (row.Revision != revision ||
             row.Status != "pending" && !(operation == MemberToolOperation.Invalidate && row.Status == "current"))
             return MemberToolReading.Unavailable;
-        var compare = row.CanCompare;
+        var compare = usableSnapshot && row.CanCompare;
         row.CanCompare = false;
         if (operation != MemberToolOperation.Complete || definitions is null)
         {

@@ -189,8 +189,64 @@ and schema before starting it. Returning the schema to the preceding
 migration removes both capture dates and the new trigger while preserving
 the bytes and last completion time. Reapplying it leaves those dates unknown.
 Restoring an older backup may likewise leave dates missing. A stored date
-confers no access and schedules no deletion. Enforcing a retention policy
-on reads, writes, restores and backups remains separate work.
+confers no access and schedules no deletion.
+
+## Optional review lifetime
+
+Set `Organizations:MemberToolReviewMaxAgeSeconds` on every host that reads
+or records employee observations. This setting is independent of the opt-in
+capture switch. It applies to saved instances in an authorized organization,
+including instances recorded before configuration. Example for a test installation:
+
+```json
+{
+  "Organizations": {
+    "MemberToolReviewMaxAgeSeconds": {
+      "Default": 3600,
+      "9abcde01-2345-4678-9000-000000000001": 600
+    }
+  }
+}
+```
+
+This example gives one organization ten minutes, all others one hour.
+Both kinds of entry are optional. Only listed organizations have a time limit
+when `Default` is absent. Omitting the section preserves existing behavior.
+The [startup reader](../../apps/Korat.Cloud/Web/Spaces/MemberToolReviewLimits.cs)
+accepts a nonzero hyphenated organization UUID or `Default` with a whole
+number of seconds from 1 to 2147483647. Malformed scalar values and unknown
+keys stop startup. With environment variables use double underscores between
+segments. The settings are fixed at startup.
+
+For a configured organization each slot expires at its capture instant plus
+the configured interval. At equality the slot is already unavailable. An
+unknown, future, infinite or unrepresentable date cannot establish eligibility.
+PostgreSQL timestamps accepted instances. The later of its current wall clock
+and the application clock limits remaining time, including after database
+waits. Keep both clocks synchronized. A fast clock can shorten the review.
+There is no persistent high-water mark to survive clock reversal.
+
+An ordinary observer read cannot return an expired list. A successful complete
+listing starts with fresh versions if the saved current instance has aged out,
+even on identical input. Under the same transaction and locks the writer can
+repeat the acceptance from a savepoint if saving outlasted the old instance.
+It first rotates the slots as required by the capture trigger, then unlinks
+an ineligible predecessor. Failed, superseded or unauthorized attempts cannot
+perform this replacement. On a continuous stream, repeating a still eligible
+list with the same instance ID preserves its original capture time. Without a
+stream, or after a gap, identical definitions may create a new instance.
+The [owner view](employee-grant-review.md#what-the-owner-can-confirm)
+checks the time independently. It does not wait for subsequent writes.
+
+Coordinate one version and policy across all hosts before serving requests.
+Drain older readers and writers and allow outstanding browser views to expire
+before relying on a shorter limit. Never treat the setting as a deletion
+guarantee. A longer interval, removing a key, rollback to an older reader,
+clock rollback or a restore can make retained data reviewable again. Before
+reopening a restored installation verify capture dates, clock alignment and
+the effective limits against the source installation. Keep affected routes
+closed if that cannot be established. Automated policy transitions, restore
+fencing, cleanup and backup retention remain open in [#288](https://github.com/korat-ai/mcp-hub/issues/288).
 
 ## Storage and operations
 
@@ -228,8 +284,8 @@ and grant scope. It omits completion time and all source metadata.
 
 Replacement rotates the two saved slots. Closing, expiring or revoking an activation
 removes live read authority but retains the evidence, including after session deletion.
-The foreign key restricts activation deletion while the evidence row exists. No TTL,
-per-tenant quota or supported per-activation deletion operation exists yet. The operator
+The foreign key restricts activation deletion while the evidence row exists.
+There is no scheduled deletion, per-tenant quota or supported per-activation deletion operation yet. The operator
 must account for retained rows and backups before enabling capture. A dedicated
 retention and deletion policy is still required.
 

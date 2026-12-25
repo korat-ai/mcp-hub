@@ -56,6 +56,8 @@ internal sealed class SpaceWebEntry
             throw new InvalidOperationException("Employee entry requires persistent storage, SSO, consent, requests and a signed HTTPS issuer.");
 
         builder.AddSpaceAuthorization(useInMemoryStore, signingCert, enableMemberEntry);
+        // Review of retained lists and recording new lists have independent lifetimes.
+        builder.Services.AddSingleton(MemberToolReviewLimits.Read(settings));
         // Capture owner-review evidence only on explicitly enabled employee
         // installations. Observation never changes a service grant.
         if (enableMemberEntry && settings.GetValue<bool>("Organizations:MemberToolObservationsEnabled"))

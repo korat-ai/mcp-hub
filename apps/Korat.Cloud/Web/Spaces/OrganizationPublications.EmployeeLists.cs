@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using Korat.Cloud.Mcp.Space;
 using Korat.Domain;
 using Korat.GrainInterfaces;
@@ -8,12 +9,24 @@ namespace Korat.Cloud.Web.Spaces;
 
 // The ordinary detail card contains no names. Only the separate actions
 // read can request a display projection after this check succeeds.
-internal sealed record EmployeeActionListDto(string Status, DateTimeOffset? LastCompletedAt);
+internal sealed record EmployeeActionListDto(string Status, DateTimeOffset? LastCompletedAt)
+{
+    // Also bound the time-only card when no live comparison can be made.
+    [JsonIgnore] internal DateTimeOffset? ReviewUntil { get; init; }
+}
 
 internal sealed partial class OrganizationPublications
 {
+    // Absolute dates keep the cursor stable between reads of the same eligible pair.
+    // Omitting an expired predecessor must invalidate paging even if its ID is unchanged.
+    private sealed record EmployeeReviewWindow(DateTimeOffset Current, DateTimeOffset? Previous)
+    {
+        internal DateTimeOffset Until => Previous is { } prior && prior < Current ? prior : Current;
+    }
+
     private sealed record EmployeeListCandidate(MemberToolWitnessKey Key, Guid Version, Guid Execution,
-        int ExecutionCount, DateTimeOffset LastCompletedAt, Guid? PreviousId)
+        int ExecutionCount, DateTimeOffset LastCompletedAt, Guid? PreviousId,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] EmployeeReviewWindow? Window)
     {
         public override string ToString() => nameof(EmployeeListCandidate);
     }
@@ -40,14 +53,23 @@ internal sealed partial class OrganizationPublications
                 o.SpaceId == pin.SpaceId && o.ServerId == pin.ServerId &&
                 o.SourceRevision == binding.SourceRevision && o.ExecutionBinding == binding.ExecutionBinding)
             .Select(o => new { o.Status, o.SessionId, o.ObserverId, o.StreamId, o.Revision, o.SnapshotId,
-                o.PreviousId, o.LastCompletedAt, Pending = db.Set<MemberToolReadHead>().Any(h => h.ActivationId == o.ActivationId) })
+                o.PreviousId, o.LastCompletedAt, o.SnapshotCapturedAt, o.PreviousCapturedAt,
+                Pending = db.Set<MemberToolReadHead>().Any(h => h.ActivationId == o.ActivationId) })
             .SingleOrDefaultAsync(ct);
 
         // A failed attempt can preserve the last complete observation. Neither
         // UpdatedAt nor the current card check supplies a missing completion time.
         var last = row?.LastCompletedAt;
+        EmployeeReviewWindow? window = null;
+        if (row?.SnapshotId is not null && ReviewLimit(organization) is { } limit)
+        {
+            var at = await ReviewNowAsync(db, ct);
+            if (ReviewDeadline(row.SnapshotCapturedAt, limit, at) is not { } current)
+                return (new("refreshRequired", null), null);
+            window = new(current, row.PreviousId.HasValue ? ReviewDeadline(row.PreviousCapturedAt, limit, at) : null);
+        }
         if (last < issuedAt || last > now) return (new("unconfirmed", null), null);
-        var unavailable = new EmployeeActionListDto("unconfirmed", last);
+        var unavailable = new EmployeeActionListDto("unconfirmed", last) { ReviewUntil = window?.Until };
         if (row is not { Status: "current", Pending: false, SnapshotId: { } snapshot } ||
             snapshot == Guid.Empty || row.ObserverId == Guid.Empty || row.Revision == Guid.Empty)
             return (unavailable, null);
@@ -57,7 +79,7 @@ internal sealed partial class OrganizationPublications
             return (unavailable, null);
         var stream = await db.Set<MemberToolStream>().AsNoTracking()
             .SingleOrDefaultAsync(s => s.SessionId == row.SessionId, ct);
-        if (row.StreamId is null && stream is null) return (new("observed", last), null);
+        if (row.StreamId is null && stream is null) return (unavailable with { Status = "observed" }, null);
         if (stream is not { Connected: true } || stream.StreamId != marker || marker == Guid.Empty || last is null)
             return (unavailable, null);
 
@@ -99,7 +121,7 @@ internal sealed partial class OrganizationPublications
 
         var key = new MemberToolWitnessKey(pin, consumer.Value, receiver.Handle, receiver.ReceiverId,
             row.SessionId, connection, row.ObserverId, row.Revision, snapshot, marker);
-        return (unavailable, new(key, binding.ActivationVersion, running.ExecutionId, count, last.Value, row.PreviousId));
+        return (unavailable, new(key, binding.ActivationVersion, running.ExecutionId, count, last.Value, row.PreviousId, window));
     }
 
     private async Task<EmployeeListCheck> CheckEmployeeListAsync(IClusterClient cluster, EmployeeListCandidate candidate,

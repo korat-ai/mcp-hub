@@ -12,6 +12,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 import xml.etree.ElementTree as ET
+from xml.sax.saxutils import quoteattr
 
 import yaml
 
@@ -494,6 +495,10 @@ esac""")
             "tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ToolWitness.cs",
             "tests/Korat.Auth.Tests/OrganizationPublicationWebTests.EmployeeListStatus.cs",
             "tests/Korat.Auth.Tests/OrganizationPublicationWebTests.EmployeeListStatusFixture.cs",
+            "tests/Korat.Auth.Tests/OrganizationPublicationWebTests.EmployeeReviewAge.cs",
+            "tests/Korat.Auth.Tests/OrganizationPublicationWebTests.EmployeeReviewLimits.cs",
+            "tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ToolObservationReviewAge.cs",
+            "apps/Korat.Cloud/Web/Spaces/MemberToolReviewLimits.cs",
             "tests/Korat.Auth.Tests/OrganizationPublicationWebTests.EmployeeListCommit.cs",
             "apps/Korat.Cloud/Web/Spaces/OrganizationPublications.ToolObservations.cs",
             "apps/Korat.Cloud/Web/Spaces/OrganizationPublications.EmployeeGrants.cs",
@@ -864,6 +869,31 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
             (web, "EmployeeListStatusCannotCommitWithAnUnresolvedSignOut"),
             (web, "EmployeeListStatusRetryCannotExtendTheOriginalDeadline"),
             (web, "EmployeeListStatusRetryCannotReuseProofAcrossAStreamGap"),
+            (web, "EmployeeReviewLimitsAreExplicitScopedAndFrozenAtStartup"),
+            (web, "EmployeeReviewLimitsRejectMalformedSettingsWithoutEnablingCapture"),
+            (web, "EmployeeReviewLimitsExcludeUnknownFutureInfiniteAndExpiredDates"),
+            (web, "EmployeeReviewLimitsApplyTheAuthorizedOrganizationsOverride(shorter: False)"),
+            (web, "EmployeeReviewLimitsApplyTheAuthorizedOrganizationsOverride(shorter: True)"),
+            (web, "EmployeeReviewLimitsSlowApplicationClockCannotExtendDatabaseLifetime"),
+            (web, "EmployeeReviewLimitsSeparateTwoOrganizationsOnOneHost"),
+            (web, "EmployeeReviewAgeDropsExpiredPredecessorAcrossSearchPages"),
+            (web, "EmployeeReviewAgeDropsUndatedPredecessorBeforeProjection"),
+            (web, 'EmployeeReviewAgeRefreshRequiredPreservesPermissionCard(loss: "expired")'),
+            (web, 'EmployeeReviewAgeRefreshRequiredPreservesPermissionCard(loss: "unknown")'),
+            (web, 'EmployeeReviewAgeRefreshRequiredPreservesPermissionCard(loss: "historical")'),
+            (web, "EmployeeReviewAgeRechecksAfterSecondWitness(previousOnly: False)"),
+            (web, "EmployeeReviewAgeRechecksAfterSecondWitness(previousOnly: True)"),
+            (web, "EmployeeReviewAgeRechecksAfterAuditWait(previousOnly: False)"),
+            (web, "EmployeeReviewAgeRechecksAfterAuditWait(previousOnly: True)"),
+            (web, "ToolObservationReviewAgeRepeatDoesNotExtendTheInstanceAndExpiryStartsFresh"),
+            (web, "ToolObservationReviewAgeCrossingBetweenBeginAndCompleteDropsInheritance(empty: False)"),
+            (web, "ToolObservationReviewAgeCrossingBetweenBeginAndCompleteDropsInheritance(empty: True)"),
+            (web, "ToolObservationReviewAgeFailedAndSupersededAttemptsKeepBothSlots"),
+            (web, "ToolObservationReviewAgeDeniedCompletionPreservesRetainedEvidence(withdrawn: False)"),
+            (web, "ToolObservationReviewAgeDeniedCompletionPreservesRetainedEvidence(withdrawn: True)"),
+            (web, "ToolObservationReviewAgeCrossingDuringAcceptanceReplaysWithoutInheritance"),
+            (web, "ToolObservationReviewAgeUnknownCaptureRequiresACompleteFreshInstance"),
+            (web, "ToolObservationReviewAgeRepeatDropsExpiredPreviousWithoutRenewingCurrent"),
             (web, "ToolWitnessContractsPreserveEachIdentityThroughOrleansSerialization"),
             (web, "ToolWitnessColdActivationsOnSeparateSilosCannotRestoreProofOrOpenAConnection"),
             (web, "ToolWitnessRequiresAFreshPairAfterStreamStartupAndBeforeSiblingDelivery"),
@@ -946,12 +976,12 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
 
         def verify(rows):
             definitions = "".join(
-                f'<UnitTest id="{i}" name="{name}.{label}">'
+                f'<UnitTest id="{i}" name={quoteattr(name + "." + label)}>'
                 f'<TestMethod className="{name}" name="{label.partition("(")[0]}" /></UnitTest>'
                 for i, (name, label, _) in enumerate(rows)
             )
             results = "".join(
-                f'<UnitTestResult testId="{i}" testName="{name}.{method}" outcome="{outcome}" />'
+                f'<UnitTestResult testId="{i}" testName={quoteattr(name + "." + method)} outcome="{outcome}" />'
                 for i, (name, method, outcome) in enumerate(rows)
             )
             report.write_text(f'<TestRun><TestDefinitions>{definitions}</TestDefinitions>'
@@ -971,7 +1001,7 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
                 remaining + [(wrong_class, method, "Passed")],
                 ordinary + cases + [cases[index]],
             ]:
-                with self.subTest(method=method, rows=rows), self.assertRaisesRegex(ValueError, method):
+                with self.subTest(method=method, rows=rows), self.assertRaisesRegex(ValueError, method.partition("(")[0]):
                     verify(rows)
             with self.subTest(method=method, outcome="NotExecuted"), self.assertRaisesRegex(ValueError, "NotExecuted"):
                 verify(remaining + [(name, method, "NotExecuted")])

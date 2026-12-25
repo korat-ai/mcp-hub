@@ -25,15 +25,15 @@ export type GrantReviewTarget =
   | { kind: 'details'; activationId: string; grantId: string }
   | ({ kind: 'actions'; query: string | null; changesOnly: boolean; after: string | null; offset: number; request?: ServiceRequestDto } & GrantReference);
 
-type Snapshot = {
+export type SnapshotLifetime = { deadline: number; monotonicDeadline: number };
+
+type Snapshot = SnapshotLifetime & {
   checkedAt: string;
   recheckAt: string;
   grants: EmployeeGrant[];
   actionList: EmployeeGrantActionList;
   comparison: EmployeeActionComparison | null;
   next: string | null;
-  deadline: number;
-  monotonicDeadline: number;
 };
 
 type SnapshotRead =
@@ -66,6 +66,10 @@ function actionListOf(value: unknown, grant: EmployeeGrant, checkedAt: string): 
     return unconfirmedActionList;
   }
   const { status, lastCompletedAt } = value;
+  if (status === 'refreshRequired') {
+    return grant.mode === 'anonymousHttp' && lastCompletedAt === null
+      ? { status, lastCompletedAt } : unconfirmedActionList;
+  }
   if (status !== 'verified' && status !== 'observed' && status !== 'unconfirmed' && status !== 'unsupported') {
     return unconfirmedActionList;
   }
@@ -222,12 +226,28 @@ function snapshotOf(
   };
 }
 
-function remainingLifetime(snapshot: Snapshot) {
+function remainingLifetime(snapshot: SnapshotLifetime) {
   return Math.min(snapshot.deadline - Date.now(), snapshot.monotonicDeadline - performance.now());
 }
 
-export function snapshotIsCurrent(snapshot: Snapshot) {
+export function snapshotIsCurrent(snapshot: SnapshotLifetime) {
   return remainingLifetime(snapshot) > 0;
+}
+
+export function watchSnapshotLifetime(snapshot: SnapshotLifetime, onExpired: () => void) {
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  let cancelled = false;
+  function check() {
+    if (cancelled) return;
+    const remaining = remainingLifetime(snapshot);
+    if (remaining <= 0) onExpired();
+    else timeout = setTimeout(check, Math.min(Math.ceil(remaining), 2_147_483_647));
+  }
+  check();
+  return () => {
+    cancelled = true;
+    clearTimeout(timeout);
+  };
 }
 
 function readEmployeeGrant(accountId: string, target: GrantReviewTarget, signal: AbortSignal) {
@@ -248,12 +268,7 @@ export function useEmployeeGrantSnapshot(accountId: string, target: GrantReviewT
   useEffect(() => {
     const abort = new AbortController();
     const { signal } = abort;
-    let timeout: ReturnType<typeof setTimeout> | undefined;
-    function expireAt(snapshot: Snapshot) {
-      const remaining = remainingLifetime(snapshot);
-      if (remaining <= 0) setState({ status: 'expired' });
-      else timeout = setTimeout(() => expireAt(snapshot), Math.min(Math.ceil(remaining), 2_147_483_647));
-    }
+    let cancelExpiry: (() => void) | undefined;
     async function read() {
       const startedAt = performance.now();
       try {
@@ -261,7 +276,7 @@ export function useEmployeeGrantSnapshot(accountId: string, target: GrantReviewT
         if (signal.aborted) return;
         const snapshot = snapshotOf(response, accountId, target, startedAt);
         if (snapshotIsCurrent(snapshot)) setState({ status: 'ready', snapshot });
-        expireAt(snapshot);
+        cancelExpiry = watchSnapshotLifetime(snapshot, () => setState({ status: 'expired' }));
       } catch (error) {
         if (!signal.aborted) setState({ status: 'failed', code: error instanceof ApiError ? error.status : undefined });
       }
@@ -269,7 +284,7 @@ export function useEmployeeGrantSnapshot(accountId: string, target: GrantReviewT
     void read();
     return () => {
       abort.abort();
-      clearTimeout(timeout);
+      cancelExpiry?.();
     };
   }, [accountId, target]);
   return state.status === 'ready' && !snapshotIsCurrent(state.snapshot) ? { status: 'expired' } : state;
