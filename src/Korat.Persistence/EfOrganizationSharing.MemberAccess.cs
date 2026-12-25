@@ -14,6 +14,9 @@ public sealed record OrganizationMemberAccess(Guid AccountId, Guid OrganizationI
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public MemberDirectoryPage? DirectoryMembership { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public MemberPublicationImpact? PublicationImpact { get; init; }
 }
 
 public sealed partial class EfOrganizationSharing
@@ -84,18 +87,47 @@ public sealed partial class EfOrganizationSharing
     }
 
     public async Task<OrganizationMemberAccess> ReadMemberAccessAsync(SharingActor caller, Guid organizationId,
-        Guid memberId, CancellationToken ct, int directoryOffset = 0)
+        Guid memberId, CancellationToken ct, int directoryOffset = 0, CurrentPublicationIds? current = null)
     {
         if (directoryOffset < 0 || directoryOffset % DirectoryPageSize != 0)
             throw new SharingRejected(Invalid);
+        // A canceled estimate can leave the transaction unusable. In that case
+        // start over and reauthorize the ordinary card without an estimate.
+        return await TryReadMemberAccessAsync(caller, organizationId, memberId, ct, directoryOffset, current)
+            ?? await TryReadMemberAccessAsync(caller, organizationId, memberId, ct, directoryOffset, null)
+            ?? throw new SharingRejected(Unavailable);
+    }
+
+    private async Task<OrganizationMemberAccess?> TryReadMemberAccessAsync(SharingActor caller, Guid organizationId,
+        Guid memberId, CancellationToken ct, int directoryOffset, CurrentPublicationIds? current)
+    {
         await using var db = await factory.CreateDbContextAsync(ct);
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
         var review = await ReviewMemberAsync(db, caller, organizationId, memberId, false, ct, directoryOffset);
+        MemberPublicationImpact? impact = null;
+        if (current is not null && directoryOffset == 0 && !review.View.Paused &&
+            review.View.DirectoryState is "local" or "current")
+        {
+            using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            budget.CancelAfter(TimeSpan.FromSeconds(3));
+            try
+            {
+                impact = await EstimateImpactAsync(db, review, current, budget.Token);
+            }
+            // The Npgsql execution strategy can wrap a transient timeout.
+            catch (Exception ex) when (!ct.IsCancellationRequested && (ex is NpgsqlException or JsonException or InvalidDataException
+                || ex.GetBaseException() is TimeoutException or OperationCanceledException or NpgsqlException))
+            {
+                return null;
+            }
+        }
         await ValidateCallerAsync(db, caller, false, ct);
         if (DirectoryCondition(review.Directory, review.Member, clock.GetUtcNow()) != review.View.DirectoryState)
             throw new SharingRejected(Conflict);
         await tx.CommitAsync(ct);
-        return review.View;
+        if (review.Directory.State.SnapshotRevision > 0 && !review.Directory.HasCurrentSnapshot(clock.GetUtcNow()))
+            impact = null;
+        return review.View with { PublicationImpact = impact };
     }
 
     public async Task SetMemberPauseAsync(SharingActor caller, Guid organizationId, Guid memberId,

@@ -16,6 +16,8 @@ const organizationName = 'Northern Workshop';
 const memberName = 'Synthetic Employee';
 const labels = {
   en: {
+    impact: 'Estimated impact on colleagues', unknown: 'Publication impact estimate unavailable.',
+    counts: ['Approved publications at risk', 'Other recipients of approved publications', 'Pending reviews'],
     membershipChanged: 'Directory membership changed. Check access again.',
     membership: 'Directory membership', more: 'Load more',
     sharing: 'Team sharing', heading: 'Employee access', org: 'Employee organization',
@@ -28,6 +30,8 @@ const labels = {
     resumeImpact: 'Previous assignments will not be restored.',
   },
   ru: {
+    impact: 'Оценка влияния на коллег', unknown: 'Оценка влияния на публикации недоступна.',
+    counts: ['Одобренные публикации', 'Коллеги с доступом к ним', 'Публикации на проверке'],
     membershipChanged: 'Данные об отделе и группах изменились. Проверьте доступ ещё раз.',
     membership: 'Отдел и группы', more: 'Показать ещё',
     sharing: 'Общий доступ', heading: 'Доступ сотрудника', org: 'Организация сотрудника',
@@ -40,6 +44,8 @@ const labels = {
     resumeImpact: 'Ранее выданный доступ не восстановится.',
   },
   es: {
+    impact: 'Impacto estimado en el equipo', unknown: 'Estimación del impacto en publicaciones no disponible.',
+    counts: ['Publicaciones aprobadas en riesgo', 'Otros destinatarios de publicaciones aprobadas', 'Revisiones pendientes'],
     membershipChanged: 'La pertenencia al directorio ha cambiado. Comprueba el acceso de nuevo.',
     membership: 'Pertenencia según el directorio', more: 'Cargar más',
     sharing: 'Acceso del equipo', heading: 'Acceso del empleado', org: 'Organización del empleado',
@@ -145,6 +151,7 @@ async function exercise(browser, locale, width) {
           if (path !== `${accessPath(organization)}/${action}`) continue;
           const current = state.get(organization);
           const body = request.postDataJSON();
+          assert.deepEqual(Object.keys(body).sort(), ['accountId', 'operationId', 'version']);
           assert.equal(body.accountId, owner);
           assert.equal(body.version, current.version);
           assert.match(body.operationId, /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i);
@@ -154,6 +161,7 @@ async function exercise(browser, locale, width) {
           operationIds.add(body.operationId);
           writes.push(action);
           current.paused = action === 'pause';
+          delete current.publicationImpact;
           current.version = (current.paused ? 'C' : 'D').repeat(64);
           nextRead = nextAfterWrite;
           nextAfterWrite = undefined;
@@ -193,7 +201,22 @@ async function exercise(browser, locale, width) {
     assert.equal(await status(t.unpaused).isVisible(), false);
     assert.equal(await status(t.paused).isVisible(), false);
   }
-  async function confirmAction(name, source) {
+  const impact = root => root.getByRole('region', { name: t.impact, exact: true });
+  async function checkImpact(root, expected) {
+    const region = impact(root);
+    await region.waitFor();
+    if (!expected) {
+      await region.getByText(t.unknown, { exact: true }).waitFor();
+      for (const label of t.counts) assert.equal(await region.getByText(label, { exact: true }).count(), 0);
+      return;
+    }
+    assert.equal(await region.getByText(t.unknown, { exact: true }).count(), 0);
+    for (const [index, label] of t.counts.entries()) {
+      const row = region.getByText(label, { exact: true }).locator('..');
+      assert.equal(await row.getByText(String(expected[index]), { exact: true }).count(), 1, label);
+    }
+  }
+  async function confirmAction(name, source, expected) {
     await press(button(name));
     await dialog.waitFor();
     const content = await dialog.innerText();
@@ -202,7 +225,13 @@ async function exercise(browser, locale, width) {
     assert.ok(content.includes(name === t.pause ? t.unpaused : t.paused), 'Missing local pause status');
     assert.ok(content.includes(source), 'Missing source status');
     assert.ok(content.includes(name === t.pause ? t.pauseImpact : t.resumeImpact), 'Confirmation omits the consequence of this action');
+    if (name === t.pause) await checkImpact(dialog, expected);
+    else assert.equal(await impact(dialog).count(), 0);
     await checkWidth();
+    if (expected && process.argv[3]) {
+      await impact(dialog).evaluate(node => node.scrollIntoView({ block: 'center' }));
+      await page.screenshot({ path: join(process.argv[3], `impact-dialog-${locale}-${width}.png`) });
+    }
     if (process.argv[3] && !showDirectory) await page.screenshot({ path: join(process.argv[3], `employee-${name === t.pause ? 'pause' : 'resume'}-${locale}-${width}.png`) });
     await press(dialog.getByRole('button', { name, exact: true }));
   }
@@ -223,6 +252,7 @@ async function exercise(browser, locale, width) {
     initial.release.resolve();
     await status(t.unpaused).waitFor();
     await status(mobile ? t.suspended : t.local).waitFor();
+    await checkImpact(page);
 
     // A changed version between check and confirmation must require a fresh decision.
     const priorReads = reads.length;
@@ -240,15 +270,30 @@ async function exercise(browser, locale, width) {
         observedAt, validUntil, offset: 0, departmentCount: 0, groupCount: 0, departments: [], groups: [],
       };
     }
+    const target = state.get(organization);
+    target.publicationImpact = { approvedPublications: 0, otherRecipients: 0, pendingReviews: 1 };
     await press(button(t.check));
     await status(t.unpaused).waitFor();
+    await checkImpact(page, [0, 0, 1]);
+    // A review completes without changing the selected employee's version.
+    target.publicationImpact = { approvedPublications: 3, otherRecipients: 2, pendingReviews: 1 };
+    await confirmAction(t.pause, mobile ? t.current : t.local, [0, 0, 1]);
+    await dialog.waitFor({ state: 'hidden' });
+    await status(t.changed).waitFor();
+    await checkImpact(page, [3, 2, 1]);
+    assert.deepEqual(writes, [], 'Changed exposure requires a new decision');
+    await checkWidth();
+    if (process.argv[3]) {
+      await impact(page).evaluate(node => node.scrollIntoView({ block: 'center' }));
+      await page.screenshot({ path: join(process.argv[3], `impact-${locale}-${width}.png`) });
+    }
 
     // A write acknowledgement is not an authoritative view of the updated status.
     for (const [action, result] of [[t.pause, t.paused], [t.resume, t.unpaused]]) {
       const before = reads.length;
       const verification = gate();
       nextAfterWrite = verification;
-      await confirmAction(action, mobile ? t.current : t.local);
+      await confirmAction(action, mobile ? t.current : t.local, action === t.pause ? [3, 2, 1] : undefined);
       await waitGate(verification);
       assert.ok(reads.length >= before + 2, 'Expected pre-write and post-write reads');
       await assertNoStatus();
@@ -256,10 +301,12 @@ async function exercise(browser, locale, width) {
       await status(result).waitFor();
       await checkWidth();
       if (action === t.pause) {
+        assert.equal(await impact(page).count(), 0);
         await page.getByLabel(t.org, { exact: true }).selectOption(otherOrganization);
         await page.getByLabel(t.employee, { exact: true }).selectOption(member);
         await press(button(t.check));
         await status(t.unpaused).waitFor();
+        await checkImpact(page);
         assert.equal(reads.at(-1).id, otherOrganization);
         await page.getByLabel(t.org, { exact: true }).selectOption(organization);
         await page.getByLabel(t.employee, { exact: true }).selectOption(member);

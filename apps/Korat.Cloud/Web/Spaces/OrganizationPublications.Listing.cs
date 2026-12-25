@@ -22,6 +22,25 @@ internal sealed record RecipientPublication(SpaceAssignment Assignment, Guid Log
 
 internal sealed partial class OrganizationPublications
 {
+    // A read-only estimate of publications which still qualify, independent of
+    // whether a recipient ever connected an application or used the service.
+    internal static async Task<IReadOnlySet<Guid>> CurrentForMemberImpactAsync(KoratDbContext db,
+        PublicationScope scope, IReadOnlyList<OrganizationPublication> candidates, TimeProvider clock, CancellationToken ct)
+    {
+        var ids = candidates.Select(p => p.ServerId).Distinct().ToArray();
+        var sources = await CatalogSourcesAsync(db, scope, ids, ct);
+        var current = new HashSet<Guid>();
+        foreach (var row in candidates)
+        {
+            ct.ThrowIfCancellationRequested();
+            var source = sources.GetValueOrDefault(row.ServerId);
+            var authority = PublicationAuthority.TryCreate(scope, row, source, clock);
+            if (authority is not null && await authority.CountsTowardImpactAsync(ct))
+                current.Add(row.Id);
+        }
+        return current;
+    }
+
     internal async Task<RecipientPublication?> ResolveRecipientAsync(SharingActor caller, Guid id, CancellationToken ct) =>
         (await ResolveListingAsync(caller, id, null, ct)).Resource;
 

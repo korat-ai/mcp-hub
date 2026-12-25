@@ -32,7 +32,8 @@ public sealed partial class OrganizationPublicationWebTests
     // Verify the wire contract independently of the server projection. Revision
     // and time identify the persisted decision, not the current source or read.
     private static async Task<Guid> AssertListingAsync(KoratDbContext db, Account recipient, Guid id,
-        SharingSpace space, string mode = "anonymousHttp", string organization = "Support", string? requestEndpoint = null)
+        SharingSpace space, string mode = "anonymousHttp", string organization = "Support", string? requestEndpoint = null,
+        string sourceName = SourceName)
     {
         var row = await db.Set<OrganizationPublication>().AsNoTracking().SingleAsync(p => p.Id == id);
         Assert.True(row.Approved);
@@ -53,7 +54,7 @@ public sealed partial class OrganizationPublicationWebTests
         Assert.Equal(fields.Order(), json.EnumerateObject().Select(p => p.Name).Order());
         Assert.Equal(recipient.Id, json.GetProperty("accountId").GetGuid());
         Assert.Equal(id, json.GetProperty("id").GetGuid());
-        Assert.Equal(SourceName, json.GetProperty("name").GetString());
+        Assert.Equal(sourceName, json.GetProperty("name").GetString());
         Assert.Equal(organization, json.GetProperty("organizationName").GetString());
         Assert.Equal(space.Name, json.GetProperty("spaceName").GetString());
         Assert.Equal(mode, json.GetProperty("mode").GetString());

@@ -88,7 +88,7 @@ public sealed partial class EfOrganizationSharing
     }
 
     private async Task<PublicationScope?> BuildPublicationScopeAsync(KoratDbContext db, SharingBinding b,
-        string issuer, bool forUpdate, OrganizationPublication? bound, CancellationToken ct)
+        string issuer, bool forUpdate, OrganizationPublication? bound, CancellationToken ct, Guid[]? impactAssignments = null)
     {
         if (forUpdate)
         {
@@ -111,6 +111,8 @@ public sealed partial class EfOrganizationSharing
         if (spaceName is null) return null;
         var accepted = db.Set<SharingInvitation>().AsNoTracking().Where(i =>
             i.BindingId == b.Id && i.ClosedAt == null && i.AcceptedAt != null);
+        if (impactAssignments is not null)
+            accepted = accepted.Where(i => impactAssignments.Contains(i.Id) && i.AcceptedAt < i.ExpiresAt);
         // The invitation deadline applied at acceptance. A valid assignment
         // must already have existed when the owner assigned the publication.
         if (bound is not null)

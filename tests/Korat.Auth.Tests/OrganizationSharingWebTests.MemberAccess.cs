@@ -35,6 +35,14 @@ public sealed partial class OrganizationSharingWebTests
         string[] properties = ["accountId", "directoryState", "memberId", "memberName", "organizationId",
             "organizationName", "paused", "version"];
         if (state == "current") properties = [.. properties, "directoryMembership"];
+        if (!paused && state is ("current" or "local") && directoryOffset.GetValueOrDefault() == 0)
+        {
+            properties = [.. properties, "publicationImpact"];
+            var impact = view.GetProperty("publicationImpact");
+            Assert.Equal(new[] { "approvedPublications", "otherRecipients", "pendingReviews" },
+                impact.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal));
+            Assert.All(impact.EnumerateObject(), p => Assert.Equal(0, p.Value.GetInt32()));
+        }
         Assert.Equal(properties.Order(StringComparer.Ordinal),
             view.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal));
         Assert.Equal(account, view.GetProperty("accountId").GetGuid());

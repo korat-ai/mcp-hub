@@ -16,7 +16,8 @@ internal static partial class OrganizationSharingEndpoints
             int? directoryOffset, EfOrganizationSharing store, CancellationToken ct) =>
         {
             var caller = MemberAccessCaller(ctx, accountId);
-            return Results.Ok(await store.ReadMemberAccessAsync(caller, organizationId, memberId, ct, directoryOffset ?? 0));
+            return Results.Ok(await store.ReadMemberAccessAsync(caller, organizationId, memberId, ct,
+                directoryOffset ?? 0, OrganizationPublications.CurrentForMemberImpactAsync));
         });
         writes.MapPost(access + "/pause", (HttpContext ctx, Guid organizationId, Guid memberId,
             MemberAccessDecision body) => DecideMemberAccessAsync(ctx, organizationId, memberId, body, true));
