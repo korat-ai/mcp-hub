@@ -556,7 +556,7 @@ function ActionReview({ grant, actionList, comparison, t, onNext, filtered, firs
 
 function ActionRow({ row, t, firstResult }: { row: EmployeeActionRow; t: Messages; firstResult?: RefObject<HTMLLIElement | null> }) {
   return <li data-employee-action-row data-action-status={row.status} ref={firstResult} tabIndex={firstResult ? -1 : undefined}
-    className={`min-w-0 space-y-2 p-3${firstResult ? ` scroll-mt-4 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-ring ${mobileFocusMargin}` : ''}`}>
+    className={`min-w-0 space-y-2 px-[min(0.75rem,4%)] py-3${firstResult ? ` scroll-mt-4 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-ring ${mobileFocusMargin}` : ''}`}>
     <div className="flex min-w-0 flex-wrap items-start justify-between gap-2">
       <bdi className="min-w-0 flex-1 basis-32 font-mono text-sm font-medium whitespace-pre-wrap wrap-anywhere">{row.name ?? t.nameUnavailable}</bdi>
       <span className="rounded-md bg-muted px-2 py-0.5 text-xs font-medium wrap-anywhere">{t[row.status]}</span>
@@ -585,9 +585,9 @@ function ActionSource({ label, source, missing, t }: { label: string; source: Em
     {source === null ? <p className="text-sm text-muted-foreground">{missing}</p> : <dl className="min-w-0 space-y-1.5">
       <Field label={t.sourceTitle}>{source.title === null ? t.unknown : <bdi className="whitespace-pre-wrap wrap-anywhere">{source.title}</bdi>}</Field>
       {(['readOnlyHint', 'destructiveHint', 'idempotentHint', 'openWorldHint'] as const).map(field =>
-        <div key={field} className="grid grid-cols-[minmax(0,3fr)_minmax(0,2fr)] items-baseline gap-2">
-          <dt className="text-xs text-muted-foreground wrap-anywhere">{t[field]}</dt>
-          <dd className="min-w-0 text-sm wrap-anywhere">{hint(source[field])}</dd>
+        <div key={field} className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+          <dt className="min-w-0 flex-[1_1_10ch] text-xs text-muted-foreground wrap-anywhere">{t[field]}</dt>
+          <dd className="max-w-full shrink-0 text-sm wrap-anywhere">{hint(source[field])}</dd>
         </div>)}
     </dl>}
   </div>;
