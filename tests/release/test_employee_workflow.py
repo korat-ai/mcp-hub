@@ -112,7 +112,6 @@ class EmployeeWorkflowTests(unittest.TestCase):
             "tests/release/test_publish_image.py",
             "tests/release/prepare-test-nats.sh",
             ".github/workflows/publish-image.yml",
-            ".github/workflows/product-tests.yml",
             "tests/release/auth_parts.py",
             "tests/release/auth_plan.py",
             # Neighbouring files must also trigger the gate when added.
@@ -257,9 +256,9 @@ if __name__ == "__main__":
 
     def test_pr_gate_depends_on_the_same_product_checks_as_release(self):
         pr_jobs = PR["jobs"]
-        product = "./.github/workflows/product-tests.yml"
-        self.assertEqual(pr_jobs["product_tests"]["uses"], product)
-        self.assertEqual(RELEASE["jobs"]["product_tests"]["uses"], product)
+        release_product = RELEASE["jobs"]["product_tests"].copy()
+        self.assertEqual(release_product.pop("needs"), "guard")
+        self.assertEqual(pr_jobs["product_tests"], release_product)
         self.assertIn("product_tests", RELEASE["jobs"]["publish"]["needs"])
         self.assertNotRegex(RELEASE["jobs"]["publish"].get("if", ""), r"\b(?:always|failure|cancelled)\s*\(")
         self.assertEqual(PR["permissions"], {"contents": "read"})

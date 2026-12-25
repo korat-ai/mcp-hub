@@ -6,6 +6,7 @@ import io
 from pathlib import Path
 import tempfile
 import unittest
+from uuid import uuid4
 import xml.etree.ElementTree as ET
 
 from auth_plan import make_plan
@@ -39,11 +40,16 @@ def report(rows):
     run = ET.Element("TestRun", xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010")
     definitions = ET.SubElement(run, "TestDefinitions")
     results = ET.SubElement(run, "Results")
+    entries = ET.SubElement(run, "TestEntries")
     for row in rows:
+        execution = str(uuid4())
         name, _, method = row["FullyQualifiedName"].rpartition(".")
         test = ET.SubElement(definitions, "UnitTest", id=row["Id"], name=row["DisplayName"])
+        ET.SubElement(test, "Execution", id=execution)
         ET.SubElement(test, "TestMethod", className=name, name=method)
-        ET.SubElement(results, "UnitTestResult", testId=row["Id"], testName=row["DisplayName"], outcome="Passed")
+        ET.SubElement(entries, "TestEntry", testId=row["Id"], executionId=execution)
+        ET.SubElement(results, "UnitTestResult", testId=row["Id"], executionId=execution,
+                      testName=row["DisplayName"], outcome="Passed")
     summary = ET.SubElement(run, "ResultSummary", outcome="Completed")
     size = str(len(rows))
     ET.SubElement(summary, "Counters", total=size, executed=size, passed=size, failed="0")
@@ -165,6 +171,70 @@ class AuthPlanTests(unittest.TestCase):
         ):
             with self.assertRaises(ValueError):
                 self.verify(self.web_part, report(changed))
+
+    def test_same_title_does_not_allow_reuse_of_an_execution_under_a_different_test_id(self):
+        for consistent in (False, True):
+            with self.subTest(consistent=consistent):
+                run = report(self.selected(self.web_part))
+                first, second, _ = [r for r in run.find("Results") if r.get("testName") == DUPLICATE_LABEL]
+                victim = second.get("testId")
+                second.attrib.update(first.attrib)
+                second.set("testId", victim)
+                if consistent:
+                    # Even a matching entry and definition cannot authorize
+                    # one execution to stand in for two different theory rows.
+                    execution = first.get("executionId")
+                    run.find(f"TestEntries/TestEntry[@testId='{victim}']").set("executionId", execution)
+                    run.find(f"TestDefinitions/UnitTest[@id='{victim}']/Execution").set("id", execution)
+                with self.assertRaises(ValueError):
+                    self.verify(self.web_part, run)
+
+    def test_each_execution_must_match_its_definition_result_and_entry_regardless_of_order(self):
+        rows = self.selected(self.web_part)
+        run = report(rows)
+        run.find("TestEntries")[:] = run.find("TestEntries")[::-1]
+        self.verify(self.web_part, run)
+        for section, attribute in (
+            ("TestDefinitions/UnitTest/Execution", "id"),
+            ("Results/UnitTestResult", "executionId"),
+            ("TestEntries/TestEntry", "executionId"),
+            ("TestEntries/TestEntry", "testId"),
+        ):
+            for mutation in ("missing", "empty", "swap"):
+                with self.subTest(section=section, attribute=attribute, mutation=mutation):
+                    run = report(rows)
+                    first, second = run.findall(section)[:2]
+                    if mutation == "missing":
+                        del first.attrib[attribute]
+                    elif mutation == "empty":
+                        first.set(attribute, "")
+                    else:
+                        first.attrib[attribute], second.attrib[attribute] = second.get(attribute), first.get(attribute)
+                    with self.assertRaises(ValueError):
+                        self.verify(self.web_part, run)
+
+    def test_matching_empty_or_invalid_execution_ids_fail_in_all_three_sections(self):
+        for execution in ("", "invalid", "00000000-0000-0000-0000-000000000000"):
+            with self.subTest(execution=execution):
+                run = report(self.selected(self.web_part))
+                run.find("TestDefinitions/UnitTest/Execution").set("id", execution)
+                run.find("TestEntries/TestEntry").set("executionId", execution)
+                run.find("Results/UnitTestResult").set("executionId", execution)
+                with self.assertRaises(ValueError):
+                    self.verify(self.web_part, run)
+
+    def test_missing_duplicate_and_unexpected_execution_records_fail(self):
+        for change in (
+            lambda run: run.remove(run.find("TestEntries")),
+            lambda run: run.find("TestEntries").remove(run.find("TestEntries/TestEntry")),
+            lambda run: run.find("TestEntries").append(run.find("TestEntries/TestEntry")),
+            lambda run: run.find("TestDefinitions/UnitTest").remove(run.find("TestDefinitions/UnitTest/Execution")),
+            lambda run: ET.SubElement(run.find("TestDefinitions/UnitTest"), "Execution", id="extra"),
+        ):
+            run = report(self.selected(self.web_part))
+            change(run)
+            with self.assertRaises(ValueError):
+                self.verify(self.web_part, run)
 
     def test_result_ids_outcomes_and_summary_are_checked_independently(self):
         rows = self.selected(self.web_part)

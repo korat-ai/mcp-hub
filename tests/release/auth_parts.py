@@ -1,9 +1,8 @@
-"""Run one assigned share of the Auth release tests in a private PostgreSQL instance."""
+"""Run the release Auth selection in parallel on one runner, with a database per part."""
 from __future__ import annotations
 
-import argparse
-from collections import defaultdict
-import hashlib
+from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -11,7 +10,7 @@ import subprocess
 import time
 import xml.etree.ElementTree as ET
 
-from auth_plan import Plan, WEB_PARTS, make_plan
+from auth_plan import Plan, make_plan
 from check_product_tests import AUTH_PROJECT, SUITES, auth_postgres
 
 PROJECT = f"tests/{AUTH_PROJECT}/{AUTH_PROJECT}.csproj"
@@ -38,60 +37,68 @@ def discover(directory: Path) -> Plan:
     return plan
 
 
-def fingerprint(plan: Plan, sha: str, run_id: str, attempt: str) -> str:
-    # Bind every worker to the full selection AND assignment, including theory
-    # rows with identical labels. Only this digest is passed between jobs.
-    parts = [[(key, *plan.cases[key]) for key in sorted(ids)] for ids in plan.parts]
-    payload = json.dumps([sha, run_id, attempt, parts], separators=(",", ":"))
-    return hashlib.sha256(payload.encode()).hexdigest()
-
-
-def print_durations(plan: Plan, report: Path) -> None:
-    # Durations can overlap. They help locate slow classes, not measure wall time.
-    totals: dict[str, float] = defaultdict(float)
-    for row in ET.parse(report).findall("./{*}Results/{*}UnitTestResult"):
-        method, _ = plan.cases[row.attrib["testId"]]
-        hours, minutes, seconds = row.attrib["duration"].split(":")
-        totals[method.rpartition(".")[0]] += int(hours) * 3600 + int(minutes) * 60 + float(seconds)
-    for name in sorted(totals, key=totals.get, reverse=True)[:5]:
-        print(f"{name} total case time {totals[name]:.1f}s")
-
-
-def run_part(directory: Path, part: int, postgres_bin: Path) -> None:
+def _run_part(directory: Path, plan: Plan, part: int, postgres_bin: Path) -> Path:
     started = time.monotonic()
-    directory.mkdir(mode=0o700, parents=True, exist_ok=False)
-    plan = discover(directory)
-    test_filter = plan.test_filter(part)
+    directory.mkdir(mode=0o700, exist_ok=False)
     report = directory / "auth.trx"
-    print(f"Running Auth part {part} with {len(plan.parts[part])} cases", flush=True)
+    print(f"Starting Auth part {part} with {len(plan.parts[part])} cases", flush=True)
     with auth_postgres(postgres_bin) as database:
         env = os.environ.copy()
         env.pop("KORAT_TEST_POSTGRES_SOCKET", None)
         env["KORAT_TEST_POSTGRES"] = database
-        # VSTest may include argument values in failure messages. Keep them
-        # private to this runner, including on errors.
+        # VSTest failures can contain argument values. Keep them in the job's
+        # private workspace. The caller sees the failing part and exit status.
         with (directory / "vstest.log").open("xb") as log:
             test = subprocess.run([
-                "dotnet", "test", PROJECT, "--no-build", "--filter", test_filter,
+                "dotnet", "test", PROJECT, "--no-build", "--filter", plan.test_filter(part),
                 "--logger", f"trx;LogFileName={report.name}", "--results-directory", directory,
             ], env=env, stdout=log, stderr=subprocess.STDOUT)
         if test.returncode:
             raise RuntimeError(f"Auth part {part} failed (VSTest exit {test.returncode})")
 
-    plan.verify(part, report)
-    print_durations(plan, report)
-    print(f"Verified Auth part {part}, {len(plan.parts[part])} cases in {time.monotonic() - started:.1f}s", flush=True)
-    if os.environ.get("GITHUB_ACTIONS") == "true":
-        result = fingerprint(plan, os.environ["GITHUB_SHA"], os.environ["GITHUB_RUN_ID"],
-                             os.environ["GITHUB_RUN_ATTEMPT"])
-        with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
-            output.write(f"part_{part}={result}\n")
+    print(f"Finished Auth part {part} in {time.monotonic() - started:.1f}s", flush=True)
+    return report
 
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("directory", type=Path)
-    parser.add_argument("--part", required=True, type=int, choices=range(WEB_PARTS + 1))
-    parser.add_argument("--auth-postgres-bin", required=True, type=Path)
-    args = parser.parse_args()
-    run_part(args.directory.resolve(), args.part, args.auth_postgres_bin)
+def verify_reports(plan: Plan, reports: list[Path]) -> None:
+    if len(reports) != len(plan.parts):
+        raise ValueError("Expected one report per Auth part")
+    executed: Counter[str] = Counter()
+    executions: set[str] = set()
+    totals: dict[str, float] = defaultdict(float)
+    for part, report in enumerate(reports):
+        plan.verify(part, report)
+        for row in ET.parse(report).findall("./{*}Results/{*}UnitTestResult"):
+            execution = row.attrib["executionId"]
+            if execution in executions:
+                raise ValueError("Auth parts share an execution ID")
+            executions.add(execution)
+            test_id = row.attrib["testId"]
+            executed[test_id] += 1
+            method, _ = plan.cases[test_id]
+            hours, minutes, seconds = row.attrib["duration"].split(":")
+            totals[method.rpartition(".")[0]] += int(hours) * 3600 + int(minutes) * 60 + float(seconds)
+        print(f"Verified Auth part {part} with {len(plan.parts[part])} cases")
+    if executed != Counter(plan.cases.keys()):
+        raise ValueError("Auth results do not cover the discovery exactly once")
+    # Durations can overlap. These identify slow classes, not elapsed wall time.
+    for name in sorted(totals, key=totals.get, reverse=True)[:5]:
+        print(f"{name} total case time {totals[name]:.1f}s")
+    print(f"Verified all {len(executed)} selected Auth cases exactly once", flush=True)
+
+
+def run_all(directory: Path, postgres_bin: Path) -> None:
+    broker = Path(os.environ.get("KORAT_TEST_NATS_SERVER", ""))
+    if not broker.is_absolute() or not broker.is_file():
+        raise ValueError("Partitioned Auth tests require an absolute path to the isolated NATS test executable")
+    directory.mkdir(mode=0o700, exist_ok=False)
+    plan = discover(directory)
+    # Build once, then share immutable inputs. Each process has an independent
+    # temporary cluster, its own output directory and test-local broker ports.
+    with ThreadPoolExecutor(max_workers=len(plan.parts)) as pool:
+        workers = [
+            pool.submit(_run_part, directory / f"part-{part}", plan, part, postgres_bin)
+            for part in range(len(plan.parts))
+        ]
+        reports = [worker.result() for worker in workers]
+    verify_reports(plan, reports)

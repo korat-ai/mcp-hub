@@ -26,15 +26,19 @@ A repository maintainer can publish a reviewed `main` revision of `korat-ai/mcp-
 
 ## Product checks
 
-The HTTP consumer pull request workflow and the publication workflow call
-[the same checks](../.github/workflows/product-tests.yml) from the checked-out revision.
-The PR runs these checks without publishing. A release still requires the reviewed
-main revision, the image checks and the original publication guard.
+The [HTTP consumer PR](../.github/workflows/test-http-consumer.yml) exercises
+the full product job without publishing an image. A [workflow test](../tests/release/test_employee_workflow.py)
+compares its definition with [publication](../.github/workflows/publish-image.yml).
+Only publication waits for the reviewed main revision guard. The downstream
+deployment check requires four successful jobs in one attempt (`guard`, `build`,
+`product_tests`, `publish`). Keep all five Auth processes inside `product_tests`.
 
-Five independent Linux jobs run the selected Auth cases alongside the other .NET
-projects and the frontend. Each Auth job creates its own PostgreSQL 16 cluster
-and uses a private test broker. Persistence has a separate PostgreSQL fixture.
-Every selected .NET class must appear in the TRX and every reported case must pass.
+This one Linux job has 50 minutes for setup, six .NET suites, the frontend build
+and the frontend suite. Only the Auth suite runs in five parallel parts. Each
+process has its own temporary PostgreSQL 16 cluster on a private Unix socket.
+Broker tests start their own instances on test-local ports. Persistence uses a
+separate PostgreSQL fixture. Every selected .NET class must appear in the TRX
+and every reported case must pass.
 
 * [Discovery](../tests/release/Discovery/Program.cs) uses the installed SDK's
   [VSTest translation layer](https://learn.microsoft.com/dotnet/core/testing/unit-testing-mstest-running-tests#programmatic-test-discovery-and-execution)
@@ -44,15 +48,21 @@ Every selected .NET class must appear in the TRX and every reported case must pa
   Parts 0–3 split the publication web class by whole method, assigning larger
   theories first. Part 4 covers the other selected classes. A partition may
   contain repeated display names. The [runner](../tests/release/auth_parts.py)
-  checks the IDs, methods, names and results against its full assigned set.
-* Jobs export [distinct matrix outputs](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#using-job-outputs-in-a-matrix-job)
-  after successful verification. All five must agree on the revision, run, attempt,
-  discovery and partition assignment. The aggregate also requires successful
-  backend and frontend jobs. If an Auth worker fails, fix the cause and rerun the
-  whole workflow so all workers report the same attempt.
-* Compare wall time in Actions with the reported totals per class. Test cases can
-  overlap, and the 50-minute limit applies to each worker including setup. Test
-  arguments, local discovery files and TRX reports stay on the worker.
+  checks test IDs, methods and labels against discovery. It matches each unique
+  execution to its definition, entry and result, then checks the combined set.
+* A failed process or incomplete report stops the product check. Publication
+  requires both product checks and the image build to succeed. Compare elapsed
+  time in Actions with the totals for the slowest classes. Case times can overlap.
+  Discovery, Auth console logs and TRX reports remain on the runner.
+
+To reproduce the Auth check from the repository root, set `KORAT_TEST_NATS_SERVER`
+to the absolute path of the test broker executable and `PG_BIN` to the PostgreSQL 16
+bin directory. Use a new output directory for each run.
+
+```sh
+python3 -B tests/release/check_product_tests.py "$(mktemp -d)/product-results" \
+  --partition-auth --project Korat.Auth.Tests --auth-postgres-bin "$PG_BIN"
+```
 
 ## Recovery and coverage
 
@@ -62,4 +72,4 @@ An image can exist in GHCR when signing, verification or recording fails. Requir
 
 A successful read by the publisher establishes image contents and provenance. Each deployment repository must separately confirm its own read access to the package. A deployment and a running service health check require the consuming environment. GitHub's run and artifact retention policies govern availability of the downloadable records.
 
-For local validation run `actionlint .github/workflows/publish-image.yml` and `python3 tests/release/test_publish_image.py -v` with Bash, jq, sha256sum and PyYAML available. The tests exercise the Bash image and publishing steps using real jq and checksums, fake registry, GitHub CLI and Docker commands, and synthetic TRX reports. A hosted run exercises the real Dockerfile, registry and signing services.
+For local validation run `actionlint .github/workflows/{test-http-consumer,publish-image}.yml` and `python3 -B -m unittest discover -s tests/release` with Bash, jq, sha256sum and PyYAML available. The tests exercise the Bash image and publishing steps using real jq and checksums, fake registry, GitHub CLI and Docker commands, and synthetic TRX reports. A hosted publication exercises the real Dockerfile, registry and signing services.

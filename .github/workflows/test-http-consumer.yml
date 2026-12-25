@@ -5,7 +5,6 @@ on:
     paths:
       - '.github/workflows/test-http-consumer.yml'
       - '.github/workflows/publish-image.yml'
-      - '.github/workflows/product-tests.yml'
       - 'global.json'
       - 'Directory.Build.props'
       - 'Directory.Packages.props'
@@ -122,7 +121,53 @@ jobs:
             --project Korat.Persistence.Tests --persistence-postgres-bin /usr/lib/postgresql/16/bin
 
   product_tests:
-    uses: ./.github/workflows/product-tests.yml
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    permissions:
+      contents: read
+    steps:
+      - name: Check out reviewed source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Install reviewed .NET SDK
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
+        with:
+          global-json-file: global.json
+
+      - name: Install Node 24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Prepare the test broker
+        run: bash tests/release/prepare-test-nats.sh "$RUNNER_TEMP/test-nats"
+
+      - name: Test sharing, catalog and persistence
+        env:
+          KORAT_TEST_NATS_SERVER: ${{ runner.temp }}/test-nats/nats-server
+        run: |
+          set -eu
+          test "$(dotnet --version)" = "$(jq -er .sdk.version global.json)"
+          python3 tests/release/check_product_tests.py "$RUNNER_TEMP/product-results" \
+            --partition-auth --auth-postgres-bin /usr/lib/postgresql/16/bin \
+            --persistence-postgres-bin /usr/lib/postgresql/16/bin
+
+      - name: Test frontend
+        working-directory: apps/Korat.App
+        run: |
+          set -eu
+          echo "Starting frontend"
+          SECONDS=0
+          trap 'printf "Finished frontend in %ss\n" "$SECONDS"' EXIT
+          npm ci
+          npm run build
+          npm test -- --maxWorkers 4 --passWithNoTests=false
 
   release_validation:
     runs-on: ubuntu-24.04

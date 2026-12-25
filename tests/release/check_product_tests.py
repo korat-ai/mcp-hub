@@ -350,7 +350,8 @@ def check_trx(
     if discovered is not None:
         if not discovered or root.tag.split("}")[-1] != "TestRun":
             raise ValueError(f"{path.name} requires a nonempty discovery and one test run")
-        for container, child in (("TestDefinitions", "UnitTest"), ("Results", "UnitTestResult")):
+        for container, child in (("TestDefinitions", "UnitTest"), ("Results", "UnitTestResult"),
+                                 ("TestEntries", "TestEntry")):
             nodes = root.findall(f"./{{*}}{container}")
             if (len(nodes) != 1 or len(nodes[0]) != len(discovered)
                     or len(root.findall(f".//{{*}}{child}")) != len(discovered)
@@ -368,9 +369,35 @@ def check_trx(
         definitions[test_id] = (method.get("className", "").split(",")[0], method.get("name"), test.get("name"))
 
     if discovered is not None:
+        from uuid import UUID
+
         actual = {key: (f"{name}.{method}", display) for key, (name, method, display) in definitions.items()}
         if actual != discovered:
             raise ValueError(f"{path.name} test definitions differ from discovery")
+        # Same-title theory rows can have distinct test IDs but share a
+        # copied result. Bind each test to a single, unique execution in
+        # all three sections, independently of their order in the report.
+        executions = {}
+        if len(root.findall(".//{*}Execution")) != len(discovered):
+            raise ValueError(f"{path.name} has unexpected execution records")
+        for test in root.findall("./{*}TestDefinitions/{*}UnitTest"):
+            records = test.findall("{*}Execution")
+            if len(records) != 1:
+                raise ValueError(f"{path.name} requires one execution per test")
+            execution = records[0].get("id", "")
+            try:
+                identifier = UUID(execution)
+            except ValueError:
+                raise ValueError(f"{path.name} has an invalid execution ID") from None
+            if not identifier.int or str(identifier) != execution:
+                raise ValueError(f"{path.name} has an invalid execution ID")
+            executions[test.get("id")] = execution
+        if len(set(executions.values())) != len(discovered):
+            raise ValueError(f"{path.name} reuses an execution for different tests")
+        for section in ("TestEntries", "Results"):
+            links = {row.get("testId"): row.get("executionId") for row in root.find(f"{{*}}{section}")}
+            if links != executions:
+                raise ValueError(f"{path.name} has inconsistent {section} execution IDs")
 
     passed = Counter()
     seen_ids = set()
@@ -529,9 +556,24 @@ def main(
     project: str | None = None,
     auth_postgres_bin: Path | None = None,
     persistence_postgres_bin: Path | None = None,
+    partition_auth: bool = False,
 ) -> None:
+    if partition_auth and (auth_postgres_bin is None or project not in (None, AUTH_PROJECT)):
+        raise ValueError("Partitioning requires Auth in the selection and a PostgreSQL 16 bin directory")
     directory.mkdir(parents=True, exist_ok=False)
     for suite in (project,) if project is not None else SUITES:
+        if partition_auth and suite == AUTH_PROJECT:
+            # Some workflows load only check_trx via runpy in isolated Python.
+            # Import the release-specific runner only for this invocation.
+            from auth_parts import run_all
+
+            print(f"Starting {suite}", flush=True)
+            started = time.monotonic()
+            try:
+                run_all(directory / "auth", auth_postgres_bin)
+            finally:
+                print(f"Finished {suite} in {time.monotonic() - started:.1f}s", flush=True)
+            continue
         run_suite(
             directory, suite, auth_postgres_bin=auth_postgres_bin,
             persistence_postgres_bin=persistence_postgres_bin,
@@ -542,6 +584,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     parser.add_argument("--project", choices=SUITES, help="Run a single product test project")
+    parser.add_argument("--partition-auth", action="store_true", help="Run Auth parts in separate test processes")
     parser.add_argument("--auth-postgres-bin", type=Path, help="PostgreSQL 16 bin directory for the Auth suite")
     parser.add_argument(
         "--persistence-postgres-bin", type=Path, help="PostgreSQL 16 bin directory for the Persistence suite",
@@ -549,5 +592,5 @@ if __name__ == "__main__":
     args = parser.parse_args()
     main(
         args.directory.resolve(), project=args.project, auth_postgres_bin=args.auth_postgres_bin,
-        persistence_postgres_bin=args.persistence_postgres_bin,
+        persistence_postgres_bin=args.persistence_postgres_bin, partition_auth=args.partition_auth,
     )
