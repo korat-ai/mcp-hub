@@ -92,7 +92,7 @@ export function requestStatus(row: ServiceRequestDto, now: number): ServiceReque
 }
 
 export function requestHint(row: ServiceRequestDto, direction: ServiceRequestDirection, now: number) {
-  if (requestStatus(row, now) !== 'approved') return;
+  if (requestStatus(row, now) !== 'approved' || row.withdrawalCheck != null) return;
   switch (row.confirmation) {
     case 'returnToApp': return direction === 'sent' ? 'employeeReturnToApp' : 'ownerReturnToApp';
     case 'confirmed': return 'confirmationRecorded';

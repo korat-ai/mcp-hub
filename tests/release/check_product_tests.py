@@ -22,7 +22,9 @@ PILOT_WEB_CASES = (
     "PilotWebAnOpenConfirmationSurvivesHostReplacementWithoutReissuingPeerAccess",
     "PilotWebOwnerSeesOneCompletionAfterMissedStopAndInterruptedConfirmation",
     "RequestAfterOwnerDenialNeedsANewRequestAndEmployeeConfirmation",
+    "WithdrawalCheckKeepsTheInboxReadableAcrossHistoryUpgradeAndRollback",
 )
+PILOT_WEB_ROWS = {f"{PILOT_WEB_CLASS}.{method}" for method in PILOT_WEB_CASES}
 QUEUED_REMOVAL_METHODS = (
     "QueuedRemovalWorkerStopsTheOriginalReceiverAndKeepsFreshApproval",
     "QueuedRemovalScheduledRecoveryKeepsPeerAndFreshApproval",
@@ -46,6 +48,9 @@ MEMBER_PILOT_CASES = {
     ),
     "MemberPilotIsOffByDefaultEvenWithAllSupportingServices": ("",),
     "MemberPilotWaitsForTheWholeMigrationHistoryBeforeSeeding": ("",),
+    "WithdrawalCheckUsesOnlyTheOriginalRequestAndStoredDecisionOnBothHosts": tuple(
+        f"(legacyExecution: {legacy_execution})" for legacy_execution in (False, True)
+    ),
 }
 MEMBER_PILOT_ROWS = {
     f"{PILOT_WEB_CLASS}.{method}{suffix}": method
@@ -145,10 +150,11 @@ def check_trx(path: Path, required: set[str]) -> None:
             test_id = test.attrib["id"]
             if test_id in definitions:
                 raise ValueError(f"{path.name} has a duplicate test definition")
-            definitions[test_id] = (method.attrib["className"].split(",")[0], method.get("name"))
+            definitions[test_id] = (method.attrib["className"].split(",")[0], method.get("name"), test.get("name"))
 
     passed = Counter()
     web_cases = Counter()
+    web_ids = set()
     queued_removal_ids = set()
     queued_removal_rows = set()
     member_pilot_ids = set()
@@ -158,13 +164,21 @@ def check_trx(path: Path, required: set[str]) -> None:
     login_rows = set()
     for result in root.findall("./{*}Results/{*}UnitTestResult"):
         test_id = result.attrib["testId"]
-        name, method = definitions.get(test_id, (None, None))
+        name, method, definition_name = definitions.get(test_id, (None, None, None))
         if name not in required or result.get("outcome") != "Passed":
             raise ValueError(f"{path.name} has an unexpected result for {name}: {result.get('outcome')}")
         passed[name] += 1
         if name == PILOT_WEB_CLASS:
             web_cases[method] += 1
         row = result.get("testName")
+        if PILOT_WEB_CLASS in required and (
+            (name == PILOT_WEB_CLASS and method in PILOT_WEB_CASES)
+            or row in PILOT_WEB_ROWS or definition_name in PILOT_WEB_ROWS
+        ):
+            if (not test_id or name != PILOT_WEB_CLASS or method not in PILOT_WEB_CASES
+                    or row != f"{name}.{method}" or definition_name != row):
+                raise ValueError(f"{path.name} has an inconsistent pilot test identity for {row}")
+            web_ids.add(test_id)
         if PILOT_WEB_CLASS in required and (
             (name == PILOT_WEB_CLASS and method in QUEUED_REMOVAL_METHODS)
             or row in QUEUED_REMOVAL_ROWS
@@ -178,9 +192,10 @@ def check_trx(path: Path, required: set[str]) -> None:
         if PILOT_WEB_CLASS in required and (
             (name == PILOT_WEB_CLASS and method in MEMBER_PILOT_CASES)
             or (row and row.partition("(")[0] in MEMBER_PILOT_NAMES)
+            or (definition_name and definition_name.partition("(")[0] in MEMBER_PILOT_NAMES)
         ):
             if (not test_id or name != PILOT_WEB_CLASS or row not in MEMBER_PILOT_ROWS
-                    or MEMBER_PILOT_ROWS[row] != method):
+                    or MEMBER_PILOT_ROWS[row] != method or definition_name != row):
                 raise ValueError(f"{path.name} has an inconsistent member pilot test identity for {row}")
             if test_id in member_pilot_ids or row in member_pilot_rows:
                 raise ValueError(f"{path.name} has a duplicate member pilot result for {row}")
@@ -215,18 +230,21 @@ def check_trx(path: Path, required: set[str]) -> None:
             count = expected.get(method, 0)
             if actual[method] != count:
                 raise ValueError(f"{path.name} expected {count} results for {name}.{method}, found {actual[method]}")
-    for test_id, (name, method) in definitions.items():
+    for test_id, (name, method, _) in definitions.items():
         if name in login_cases and test_id not in login_ids:
             raise ValueError(f"{path.name} has no result for {name}.{method}")
     if PILOT_WEB_CLASS in required:
         for case in PILOT_WEB_CASES:
             if web_cases[case] != 1:
                 raise ValueError(f"{path.name} expected one passing result for {case}, found {web_cases[case]}")
+        for test_id, (name, method, _) in definitions.items():
+            if name == PILOT_WEB_CLASS and method in PILOT_WEB_CASES and test_id not in web_ids:
+                raise ValueError(f"{path.name} has no result for {name}.{method}")
         print(f"Verified pilot scenarios: {', '.join(PILOT_WEB_CASES)}")
         for row in QUEUED_REMOVAL_ROWS:
             if row not in queued_removal_rows:
                 raise ValueError(f"{path.name} expected one passing result for {row}, found 0")
-        for test_id, (name, method) in definitions.items():
+        for test_id, (name, method, _) in definitions.items():
             if name == PILOT_WEB_CLASS and method in QUEUED_REMOVAL_METHODS and test_id not in queued_removal_ids:
                 raise ValueError(f"{path.name} has no result for {name}.{method}")
         print(f"Verified queued removal scenarios: {len(queued_removal_rows)} passing rows across "
@@ -234,7 +252,7 @@ def check_trx(path: Path, required: set[str]) -> None:
         for row in MEMBER_PILOT_ROWS:
             if row not in member_pilot_rows:
                 raise ValueError(f"{path.name} expected one passing result for {row}, found 0")
-        for test_id, (name, method) in definitions.items():
+        for test_id, (name, method, _) in definitions.items():
             if name == PILOT_WEB_CLASS and method in MEMBER_PILOT_CASES and test_id not in member_pilot_ids:
                 raise ValueError(f"{path.name} has no result for {name}.{method}")
         print(f"Verified member pilot scenarios: {len(member_pilot_rows)} passing rows across "

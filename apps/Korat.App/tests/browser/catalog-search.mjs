@@ -72,11 +72,15 @@ const requestLanguages = {
     details: 'Service details', listingStatus: 'Service listing', listingApprovedAt: 'Publication approved at',
     listingDescription: 'The listing itself does not grant access to tools. Permissions depend on your account and app.',
     firstStep: 'To request access, start in a registered app and choose this service.', requestGuide: 'How to request access',
+    work: 'Codex CLI (work profile)', firstProfile: /provided by IT/, sameProfile: /same Codex work profile/,
     reapply: 'How to request again', afterDenial: /If your reason for needing access has changed/,
     confirmed: 'Confirmation for this service was recorded.',
     check: 'Check whether the service works in that app. If it does, you don’t need a new request.',
     shared: 'Shared with you', listing: 'Requests for this service', sent: 'Your service requests', view: 'View request',
     denied: 'Denied', approved: 'Approved', withdrawn: 'Withdrawn',
+    received: 'Service access requests', checkLabel: 'Check after withdrawal',
+    pendingCheck: 'This permission no longer allows new calls. Hub is still checking earlier activity.',
+    completedCheck: 'Hub has completed its check for this request. The app may still have responses it already received.',
     refresh: 'Refresh requests', changed: 'The status of this request has changed.', reviewRequests: 'Review requests for this service',
     copyAddress: 'Copy address', reference: 'Request reference', deadline: 'Deadline',
     publication: 'Publication reference', client: 'Application registration', resume: 'Resume in this app',
@@ -87,11 +91,15 @@ const requestLanguages = {
     details: 'Сведения о сервисе', listingStatus: 'Карточка сервиса', listingApprovedAt: 'Публикация одобрена',
     listingDescription: 'Сама карточка не даёт доступа к инструментам. Права зависят от учётной записи и приложения.',
     firstStep: 'Чтобы запросить доступ, начните подключение в зарегистрированном приложении и выберите этот сервис.', requestGuide: 'Как запросить доступ',
+    work: 'Codex CLI (рабочий профиль)', firstProfile: /рабочий профиль от ИТ/, sameProfile: /тот же рабочий профиль Codex/,
     reapply: 'Как подать новую заявку', afterDenial: /Если причина запроса изменилась/,
     confirmed: 'Подтверждение этого сервиса зафиксировано.',
     check: 'Проверьте, работает ли сервис в этом приложении. Если работает, новая заявка не нужна.',
     shared: 'Поделились с вами', listing: 'Заявки на этот сервис', sent: 'Мои запросы к сервисам', view: 'К заявке',
     denied: 'Отклонено', approved: 'Одобрено', withdrawn: 'Отозвано',
+    received: 'Запросы доступа к сервисам', checkLabel: 'Проверка после отзыва',
+    pendingCheck: 'По этому разрешению нельзя начать новые вызовы. Hub ещё проверяет предыдущие действия.',
+    completedCheck: 'Hub завершил проверку по этой заявке. Уже полученные ответы могут остаться в приложении.',
     refresh: 'Обновить запросы', changed: 'Статус заявки изменился.', reviewRequests: 'Посмотреть заявки на этот сервис',
     copyAddress: 'Копировать адрес', reference: 'Идентификатор запроса', deadline: 'Срок действия',
     publication: 'Идентификатор публикации', client: 'Регистрация приложения', resume: 'Как продолжить в приложении',
@@ -102,11 +110,15 @@ const requestLanguages = {
     details: 'Detalles del servicio', listingStatus: 'Ficha del servicio', listingApprovedAt: 'Aprobación de la publicación',
     listingDescription: 'La ficha por sí sola no da acceso a las herramientas. Los permisos dependen de tu cuenta y de la aplicación.',
     firstStep: 'Para solicitar acceso, inicia la conexión en una aplicación registrada y elige este servicio.', requestGuide: 'Cómo solicitar acceso',
+    work: 'Codex CLI (perfil de trabajo)', firstProfile: /te dio TI/, sameProfile: /mismo perfil de trabajo de Codex/,
     reapply: 'Cómo volver a solicitar acceso', afterDenial: /Si ha cambiado el motivo por el que necesitas acceso/,
     confirmed: 'Se registró la confirmación de este servicio.',
     check: 'Comprueba si el servicio funciona en esa aplicación. Si funciona, no hace falta otra solicitud.',
     shared: 'Compartidos contigo', listing: 'Solicitudes para este servicio', sent: 'Tus solicitudes de acceso a servicios', view: 'Ver solicitud',
     denied: 'Rechazada', approved: 'Aprobada', withdrawn: 'Retirada',
+    received: 'Solicitudes de acceso a servicios', checkLabel: 'Comprobación tras la retirada',
+    pendingCheck: 'Este permiso ya no permite nuevas llamadas. Hub sigue comprobando la actividad anterior.',
+    completedCheck: 'Hub ha completado la comprobación de esta solicitud. La aplicación puede conservar las respuestas que ya recibió.',
     refresh: 'Actualizar solicitudes', changed: 'El estado de la solicitud ha cambiado.', reviewRequests: 'Ver solicitudes de este servicio',
     copyAddress: 'Copiar dirección', reference: 'Referencia de la solicitud', deadline: 'Fecha límite',
     publication: 'Referencia de la publicación', client: 'Registro de la aplicación', resume: 'Cómo continuar en la aplicación',
@@ -125,7 +137,7 @@ async function mockRequests(context, responses, expectedOrigin, requests, failur
           return route.fulfill({ json: await responses[path], headers: { 'cache-control': 'no-store' } });
         }
       }
-      if (path === '/app/catalog') return route.fulfill({ path: join(root, 'index.html') });
+      if (path === '/app/catalog' || path === '/app/grants') return route.fulfill({ path: join(root, 'index.html') });
       if (/^\/app\/(favicon\.svg|assets\/[\w.-]+)$/.test(path)) return route.fulfill({ path: join(root, path.slice(5)) });
     }
     failures.push(`Unexpected request: ${request.method()} ${request.url()}`);
@@ -238,14 +250,32 @@ async function exercise(browser, locale, width, scale) {
     await page.goto(catalogUrl);
     await checkRows(names);
     assert.equal(await page.locator('html').getAttribute('lang'), locale);
-    const rootScale = await page.evaluate(async value => {
+    const initialSize = await page.evaluate(value => {
       const initial = parseFloat(getComputedStyle(document.documentElement).fontSize);
       document.documentElement.style.fontSize = `${value}%`;
+      return initial;
+    }, scale);
+    const scaleError = finalSize => `Expected root font scale ${scale}% (initial ${initialSize}px, final ${finalSize}px, actual ${finalSize / initialSize * 100}%)`;
+    // Even reduced motion can leave a pending font-size transition on the root.
+    try {
+      await page.waitForFunction(({ initialSize, scale }) => {
+        const size = parseFloat(getComputedStyle(document.documentElement).fontSize);
+        return document.fonts.status === 'loaded' && Math.abs(size / initialSize * 100 - scale) < 0.1;
+      }, { initialSize, scale }, { timeout: 6000 });
+    } catch (error) {
+      if (error.name !== 'TimeoutError') throw error;
+      const { finalSize, fontStatus } = await page.evaluate(() => ({
+        finalSize: parseFloat(getComputedStyle(document.documentElement).fontSize),
+        fontStatus: document.fonts.status,
+      }));
+      throw new Error(`${scaleError(finalSize)}. Font status ${fontStatus} after 6000ms`, { cause: error });
+    }
+    const finalSize = await page.evaluate(async () => {
       await document.fonts.ready;
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-      return parseFloat(getComputedStyle(document.documentElement).fontSize) / initial * 100;
-    }, scale);
-    assert.ok(Math.abs(rootScale - scale) < 0.1);
+      return parseFloat(getComputedStyle(document.documentElement).fontSize);
+    });
+    assert.ok(Math.abs(finalSize / initialSize * 100 - scale) < 0.1, scaleError(finalSize));
     assert.deepEqual(await headerOverlaps(page.getByRole('banner')), [], 'Header text or icons collide');
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1), 'Page overflows');
     assert.ok(await field.getAttribute('placeholder'), 'Search hint is present');
@@ -397,7 +427,78 @@ async function checkRequestFacts(page, details, row, locale, labels, surface) {
     && document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1), 'Request detail must fit the viewport');
 }
 
-async function exerciseApprovedRequest(browser, locale, width) {
+async function checkWorkProfile(page, guide, requests, locale, width, phase) {
+  const labels = requestLanguages[locale];
+  const mobile = width === 320;
+  const details = guide.locator('details');
+  const summary = details.locator('summary');
+  const before = requests.length;
+  assert.equal(await details.count(), 1, 'Offer one optional work profile');
+  await checkReadableText(summary, labels.work, 'Work profile heading');
+  assert.ok(await details.locator('code').isHidden());
+  await activate(page, summary, mobile);
+  const setup = details.locator('p').first();
+  const instruction = await setup.innerText();
+  assert.match(instruction, phase === 'first' ? labels.firstProfile : labels.sameProfile);
+  await checkReadableText(setup, instruction, 'Work profile instruction');
+  await checkReadableText(details.locator('code'), 'codex mcp login <name>', 'Work profile command');
+  await checkReadableText(guide.getByText(listing.requestEndpoint, { exact: true }), listing.requestEndpoint, 'Shared address');
+  assert.equal(await guide.getByRole('button', { name: labels.copyAddress, exact: true }).count(), 1);
+  if (process.argv[3]) await guide.screenshot({ path: join(process.argv[3], `work-profile-${phase}-${locale}-${width}.png`) });
+  await activate(page, summary, mobile);
+  assert.ok(await details.locator('code').isHidden());
+  assert.deepEqual(requests.slice(before).filter(path => path !== '/api/space'), []);
+  if (!mobile) await page.keyboard.press('Shift+Tab');
+}
+
+async function exerciseWithdrawalCheck(browser, locale, width, owner) {
+  const mobile = width === 320;
+  const labels = requestLanguages[locale];
+  const actor = owner ? replacement.ownerId : accountId;
+  const expectedUrl = requestOrigin + (owner ? '/app/grants' : '/app/catalog');
+  const context = await browser.newContext({ locale, viewport: { width, height: 844 }, isMobile: mobile,
+    hasTouch: mobile, reducedMotion: 'reduce', serviceWorkers: 'block', timezoneId: 'Europe/Madrid' });
+  const failures = [], requests = [];
+  try {
+    const inboxPath = '/api/organization-sharing/service-requests';
+    const prior = { ...denial, status: 'withdrawn', withdrawalCheck: 'pending' };
+    const inbox = rows => ({ accountId: actor, sent: owner ? [] : rows, received: owner ? rows : [], registrationChanged: false });
+    const responses = { ...requestFixture,
+      '/api/auth/me': { ...fixture['/api/auth/me'], userId: actor, displayName: owner ? 'Marina' : 'Anna' },
+      '/api/organization-sharing': { ...fixture['/api/organization-sharing'], accountId: actor },
+      [inboxPath]: inbox([prior, replacement]),
+    };
+    await mockRequests(context, responses, requestOrigin, requests, failures);
+    const page = await context.newPage();
+    observePage(page, expectedUrl, failures);
+    await page.goto(expectedUrl);
+    const pane = page.getByRole('region', { name: owner ? labels.received : labels.sent, exact: true });
+    const details = pane.locator(`details[data-request-id="${prior.id}"]`);
+    const later = pane.locator(`details[data-request-id="${replacement.id}"]`);
+    const summary = details.locator('summary');
+    for (const phase of ['pending', 'completed']) {
+      if (phase === 'completed') {
+        responses[inboxPath] = inbox([replacement, { ...prior, withdrawalCheck: 'completed' }]);
+        await activate(page, pane.getByRole('button', { name: labels.refresh, exact: true }), mobile);
+        await details.getByText(labels.completedCheck, { exact: true }).waitFor({ state: 'attached' });
+      }
+      if (await details.getAttribute('open') === null) await activate(page, summary, mobile);
+      assert.ok(await summary.getByText(labels.withdrawn, { exact: true }).isVisible());
+      assert.ok(await later.locator('summary').getByText(labels.approved, { exact: true }).isVisible());
+      assert.equal(await later.getByText(labels.checkLabel, { exact: true }).count(), 0);
+      assert.equal(await details.getByText(labels.checkLabel, { exact: true }).count(), 1, 'Original request must show its own check');
+      assert.equal(await details.getByRole('button').count(), 0);
+      await checkRequestFacts(page, details, prior, locale, labels, 'withdrawal');
+      await checkReadableText(fact(details, labels.checkLabel), phase === 'pending' ? labels.pendingCheck : labels.completedCheck, phase);
+      if (process.argv[3]) await details.screenshot({ path: join(process.argv[3],
+        `withdrawal-check-${owner ? 'owner' : 'employee'}-${phase}-${locale}-${width}.png`) });
+    }
+    assert.equal(requests.filter(path => path === inboxPath).length, 2);
+    assert.deepEqual(failures, []);
+  } finally { await context.close(); }
+}
+
+async function exerciseServiceRequests(browser, locale, width, first = false) {
   const mobile = width === 320;
   const labels = requestLanguages[locale];
   const expectedUrl = requestOrigin + '/app/catalog';
@@ -406,6 +507,8 @@ async function exerciseApprovedRequest(browser, locale, width) {
   const failures = [], requests = [];
   try {
     const responses = { ...requestFixture };
+    const inboxPath = '/api/organization-sharing/service-requests';
+    if (first) responses[inboxPath] = { ...responses[inboxPath], sent: [] };
     await mockRequests(context, responses, requestOrigin, requests, failures);
     const page = await context.newPage();
     observePage(page, expectedUrl, failures);
@@ -417,6 +520,17 @@ async function exerciseApprovedRequest(browser, locale, width) {
     await activate(page, selectService, mobile);
 
     const listingRequests = page.getByRole('region', { name: labels.listing, exact: true });
+    if (first) {
+      const request = listingRequests.getByRole('button', { name: labels.requestGuide, exact: true });
+      await activate(page, request, mobile);
+      const guide = page.locator(`[id="${await request.getAttribute('aria-controls')}"]`);
+      await checkWorkProfile(page, guide, requests, locale, width, 'first');
+      await activate(page, request, mobile);
+      assert.ok(await guide.isHidden());
+      assert.equal(await listingRequests.getByRole('listitem').count(), 0);
+      assert.deepEqual(failures, []);
+      return;
+    }
     const row = id => listingRequests.getByRole('listitem').filter({ has: page.locator(`code[title="${id}"]`) });
     const prior = row(denial.id), next = row(replacement.id);
     await prior.getByText(labels.denied, { exact: true }).waitFor();
@@ -438,6 +552,7 @@ async function exerciseApprovedRequest(browser, locale, width) {
     assert.equal(await resume.getAttribute('aria-expanded'), 'true');
     assert.ok(await guide.isVisible(), 'Expanded resume guidance must be visible');
     assert.ok(await guide.getByText(labels.review).isVisible(), 'Request reference and UTC guidance must be visible');
+    await checkWorkProfile(page, guide, requests, locale, width, 'resume');
     await activate(page, resume, mobile);
     assert.equal(await resume.getAttribute('aria-expanded'), 'false');
     assert.ok(await guide.isHidden(), 'Collapsed resume guidance must be hidden');
@@ -478,7 +593,6 @@ async function exerciseApprovedRequest(browser, locale, width) {
     }
     await checkRequestFacts(page, oldDetails, denial, locale, labels, 'Opened request');
     assert.equal(await oldDetails.getByRole('button', { name: labels.continue, exact: true }).count(), 0);
-    const inboxPath = '/api/organization-sharing/service-requests';
     assert.ok(requests.includes(listingPath) && requests.includes(inboxPath));
 
     {
@@ -845,9 +959,18 @@ try {
     catch (error) { failed.push(`${locale} ${width}px ${scale}%: ${error.message}`); }
   }
   for (const locale of Object.keys(requestLanguages)) for (const width of [320, 1280]) {
+    console.log(`First work profile · ${locale} · ${width}px`);
+    try { await exerciseServiceRequests(browser, locale, width, true); }
+    catch (error) { failed.push(`First work profile ${locale} ${width}px: ${error.message}`); }
     console.log(`Approved replacement · ${locale} · ${width}px`);
-    try { await exerciseApprovedRequest(browser, locale, width); }
+    try { await exerciseServiceRequests(browser, locale, width); }
     catch (error) { failed.push(`Approved replacement ${locale} ${width}px: ${error.message}`); }
+    for (const owner of [false, true]) {
+      const title = `Withdrawal check · ${locale} · ${width}px · ${owner ? 'owner' : 'employee'}`;
+      console.log(title);
+      try { await exerciseWithdrawalCheck(browser, locale, width, owner); }
+      catch (error) { failed.push(`${title}: ${error.message}`); }
+    }
   }
 } finally { await browser.close(); }
 assert.deepEqual(failed, []);

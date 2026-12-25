@@ -512,26 +512,32 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
             "open": "PilotWebAnOpenConfirmationSurvivesHostReplacementWithoutReissuingPeerAccess",
             "close": "PilotWebOwnerSeesOneCompletionAfterMissedStopAndInterruptedConfirmation",
             "denial": "RequestAfterOwnerDenialNeedsANewRequestAndEmployeeConfirmation",
+            "withdrawal": "WithdrawalCheckKeepsTheInboxReadableAcrossHistoryUpgradeAndRollback",
         }
         queued = {f"queued-{index}": (row, method)
                   for index, (row, method) in enumerate(QUEUED_REMOVAL_ROWS.items())}
         member_pilot = {f"member-pilot-{index}": (row, method)
                         for index, (row, method) in enumerate(MEMBER_PILOT_ROWS.items())}
         reviewed_rows = {**queued, **member_pilot}
-        definitions = "".join(
-            f'<UnitTest id="{key}"><TestMethod className="{owner}, Example.Tests" name="{method}" /></UnitTest>'
-            for key, owner, method in [
-                *((key, publication, method) for key, method in cases.items()),
-                *((f"{key}-duplicate", publication, method) for key, method in cases.items()),
-                *((f"{key}-other", other, method) for key, method in cases.items()),
-                ("ordinary", publication, "AnotherPassingTest"),
-                ("other", other, "AnotherPassingTest"),
-                *((key, publication, method) for key, (_, method) in reviewed_rows.items()),
-            ]
-        )
+        definitions_data = [
+            *((key, publication, method) for key, method in cases.items()),
+            *((f"{key}-duplicate", publication, method) for key, method in cases.items()),
+            *((f"{key}-other", other, method) for key, method in cases.items()),
+            ("ordinary", publication, "AnotherPassingTest"),
+            ("other", other, "AnotherPassingTest"),
+            *((key, publication, method) for key, (_, method) in reviewed_rows.items()),
+        ]
+        display_names = {key: f"{owner}.{method}" for key, owner, method in definitions_data}
+        display_names.update({key: row for key, (row, _) in reviewed_rows.items()})
 
         def verify(keys):
-            rows = "".join(f'<UnitTestResult testId="{key}" outcome="Passed" />' for key in keys)
+            definitions = "".join(
+                f'<UnitTest id="{key}" name="{display_names[key]}">'
+                f'<TestMethod className="{owner}, Example.Tests" name="{method}" /></UnitTest>'
+                for key, owner, method in definitions_data if key in keys or key in reviewed_rows
+            )
+            rows = "".join(f'<UnitTestResult testId="{key}" testName="{display_names[key]}" outcome="Passed" />'
+                           for key in keys)
             rows += "".join(f'<UnitTestResult testId="{key}" testName="{row}" outcome="Passed" />'
                             for key, (row, _) in reviewed_rows.items())
             report.write_text(f'<TestRun><TestDefinitions>{definitions}</TestDefinitions>'

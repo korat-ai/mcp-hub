@@ -58,6 +58,13 @@ propio Espacio. Para usar Codex, pide al administrador la configuración de
 trabajo para este servicio con la dirección de retorno exacta que registró tu
 organización.
 
+Abre **Codex CLI (perfil de trabajo)**. Compara la dirección del perfil de
+trabajo que te dio TI con la de la ficha compartida. Si no coinciden, detente
+y consulta con TI. En el terminal de ese perfil ejecuta `codex mcp login <name>`
+sustituyendo `<name>` por el nombre de la conexión que te dio TI. Tras la
+aprobación, repite el comando en el mismo perfil y confirma la solicitud
+original. Conserva los ajustes de tu Espacio personal.
+
 Si tu organización ha habilitado la prueba, empieza en la aplicación
 registrada e inicia sesión con tu cuenta de trabajo. Comprueba la aplicación,
 el propietario del Espacio, la organización, la versión del servicio y los
@@ -92,6 +99,13 @@ solicitud para saber si el propietario ya respondió. Solo puedes enviar una
 nueva solicitud para una publicación sin solicitud activa. **Cancelar este
 intento** mantiene las solicitudes anteriores. Para retirar una de ellas,
 ve al catálogo.
+
+Tras retirar una solicitud, selecciona **Actualizar solicitudes** y abre
+la solicitud original. En **Comprobación tras la retirada**, el empleado
+y el propietario pueden ver si se concedió acceso y si Hub terminó de
+comprobar la actividad anterior. Si faltan datos o el campo no aparece,
+la finalización queda sin confirmar. El resultado solo se aplica a esa
+solicitud. La aplicación puede conservar las respuestas que ya recibió.
 
 El piloto de conexión para empleados está desactivado de forma predeterminada.
 Se aplica a un único servicio revisado y a una única aplicación en una
