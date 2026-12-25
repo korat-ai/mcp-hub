@@ -60,6 +60,8 @@ function SignInPage() {
   const [submittedEmail, setSubmittedEmail] = useState<string>()
 
   const errorMessage = getErrorMessage(error, t)
+  // Only the providers carry returnUrl through; the email link always opens the Overview.
+  const hasReturnPage = Boolean(returnUrl) && returnUrl !== '/app/' && returnUrl !== '/app'
 
   const magicLink = useMagicLinkRequest()
 
@@ -95,6 +97,7 @@ function SignInPage() {
             </li>
             <li>{t.spamBefore}{' '}<span className="font-medium text-foreground">{t.spamAction}</span>{t.spamAfter}</li>
             <li>{t.wrongAddress}</li>
+            {hasReturnPage && <li>{t.returnFromEmail}</li>}
           </ul>
           <button
             type="button"
@@ -208,7 +211,7 @@ function SignInPage() {
           )}
         </form>
 
-        {returnUrl && returnUrl !== '/app/' && returnUrl !== '/app' && (
+        {hasReturnPage && (
           <p className="signin-return">
             {t.returnAfter}{' '}
             <Link to="/" className="underline underline-offset-2 hover:text-foreground">
