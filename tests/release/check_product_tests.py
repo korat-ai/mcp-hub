@@ -57,6 +57,7 @@ PRODUCT_CASES = {
         *QUEUED_REMOVAL_CASES,
         *WITHDRAWAL_CASES,
         "WithdrawalCheckKeepsTheInboxReadableAcrossHistoryUpgradeAndRollback",
+        "ConnectionAttemptRecordsOnlyTheExactConfirmedRequestForBothInboxReaders",
         "RequestAfterOwnerDenialNeedsANewRequestAndEmployeeConfirmation",
         "RequestReferenceRemainsTheSameWhenApprovalBecomesReadyAndIsConsumed",
         "RequestReturnStopsShowingApprovalAtItsOriginalDeadlineWithoutExpiringTheRowOnGet",

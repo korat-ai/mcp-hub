@@ -30,7 +30,7 @@ public sealed partial class OrganizationPublicationWebTests
         Guid OwnerId, string? OwnerName, string ClientId, string ClientName, string OrganizationName, string SpaceName,
         Guid PublicationId, Guid Revision, string Name, string Mode, DateTimeOffset ApprovedAt, string Resource,
         bool OfflineAccess, DateTimeOffset SubmittedAt, DateTimeOffset ExpiresAt, int? CallbackNumber, string? Confirmation = null,
-        string? WithdrawalCheck = null);
+        string? WithdrawalCheck = null, bool? ConnectionAttemptRecorded = null);
 
     private static async Task<Inbox> ReadRequestsAsync(Account account)
     {
@@ -48,6 +48,12 @@ public sealed partial class OrganizationPublicationWebTests
         foreach (var row in document.RootElement.GetProperty("sent").EnumerateArray()
                      .Concat(document.RootElement.GetProperty("received").EnumerateArray()))
         {
+            if (row.TryGetProperty("connectionAttemptRecorded", out var attempt))
+            {
+                Assert.Equal(JsonValueKind.True, attempt.ValueKind);
+                Assert.Equal("approved", row.GetProperty("status").GetString());
+                Assert.Equal("confirmed", row.GetProperty("confirmation").GetString());
+            }
             if (row.GetProperty("status").GetString() != "withdrawn")
                 Assert.False(row.TryGetProperty("withdrawalCheck", out _));
             else if (row.TryGetProperty("withdrawalCheck", out var check))

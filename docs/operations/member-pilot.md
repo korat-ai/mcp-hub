@@ -226,6 +226,18 @@ again under the same name must require a new selection.
    app registration or publication revision. In those cases the notice
    must offer no shortcut, even if another service has the same name.
 
+   **Check for a connection attempt.** Refresh the same request in the
+   employee's sent requests and the owner's inbox. In the employee catalog,
+   also open the selected service. Confirmation and code exchange alone
+   must leave the attempt message absent. Once Hub records a matching
+   [opening](../architecture/member-opening-history.md#what-the-two-people-can-see-before-withdrawal),
+   both people should see that Hub recorded a connection attempt. A previous
+   attempt under the same approval can still be visible after an upgrade.
+   The message cannot identify an app instance or establish a successful
+   read. If it is missing, the outcome is unknown. On withdrawal, refresh
+   again. Check the withdrawal result separately. A new approval starts
+   without the previous attempt.
+
    If a callback is lost after confirmation or a session ends during an
    upgrade, try a permitted read in the original app. After an interruption
    reconnect with the same settings. Keep a working connection intact.

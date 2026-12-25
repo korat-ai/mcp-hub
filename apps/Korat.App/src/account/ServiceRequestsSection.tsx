@@ -8,7 +8,7 @@ import { RequestGrantReviewContext } from '@/account/employeeGrants';
 import type { RequestGrantReview, RequestGrantTarget } from '@/account/employeeGrants';
 import { normalizeAccountId } from '@/account/organizationSharing';
 import { advanceDecision, decisionPending, requestDecision, useRequestDecision, type DecisionPhase } from '@/account/requestDecision';
-import { availableActions, confirmsWithdrawal, rememberWithdrawalReceipt, requestHint, requestStatus, sameRequestDetails, SentRequestsContext, serviceNavigationHint, serviceRequestsKey, stillReviewable, stillReviewableNow, useServiceRequests, useWithdrawalReceipts, withdrawalConfirmationHint, withdrawalReceiptFor, withdrawalReceiptsKey } from '@/account/serviceRequests';
+import { availableActions, connectionAttemptHint, confirmsWithdrawal, rememberWithdrawalReceipt, requestHint, requestStatus, sameRequestDetails, SentRequestsContext, serviceNavigationHint, serviceRequestsKey, stillReviewable, stillReviewableNow, useServiceRequests, useWithdrawalReceipts, withdrawalConfirmationHint, withdrawalReceiptFor, withdrawalReceiptsKey } from '@/account/serviceRequests';
 import type { SentRequestState, ServiceRequestDirection, ServiceRequestTarget } from '@/account/serviceRequests';
 import { AccessReviewTime } from '@/components/domain/AccessReviewTime';
 import { ConfirmDialog } from '@/components/domain/ConfirmDialog';
@@ -32,8 +32,9 @@ type Feedback = { kind: 'notice' | 'blocked' | 'success'; message: keyof typeof 
 // Keep its native disclosure only for the same facts, regardless of field order.
 function sentRowKey(row: ServiceRequestDto) {
   const facts = { ...row, callbackNumber: row.callbackNumber ?? null, confirmation: row.confirmation ?? null };
-  // The check can progress independently of the request's reviewable facts.
+  // The check and the historical connection attempt can progress independently of the request's reviewable facts.
   delete facts.withdrawalCheck;
+  delete facts.connectionAttemptRecorded;
   return JSON.stringify(facts, Object.keys(facts).sort());
 }
 
@@ -570,6 +571,8 @@ function RequestsForAccount({
             const check = !query.data?.registrationChanged && (!receipt || confirmsWithdrawal(row, receipt))
               ? withdrawalCheckMessage(row) : undefined;
             const hint = receipt ? undefined : requestHint(row, direction, now);
+            const attempt = !receipt && !query.data?.registrationChanged
+              ? connectionAttemptHint(row, direction, accountId, now) : undefined;
             const hintMessage = direction === 'received' && hint === 'confirmationUnavailable'
               ? t.ownerConfirmationUnavailable : hint && t[hint];
             const nameKey = direction === 'received' ? employeeNameKey(row) : row.employeeId;
@@ -623,6 +626,9 @@ function RequestsForAccount({
                     )}
                     {hintMessage && (
                       <span className="min-w-0 basis-full text-sm text-muted-foreground wrap-anywhere">{hintMessage}</span>
+                    )}
+                    {attempt && (
+                      <span className="min-w-0 basis-full text-sm text-muted-foreground wrap-anywhere">{t[attempt]}</span>
                     )}
                     {direction === 'sent' && hint === 'confirmationRecorded' && (
                       <span className="min-w-0 basis-full text-sm text-muted-foreground wrap-anywhere">{catalog.confirmedAppCheck}</span>

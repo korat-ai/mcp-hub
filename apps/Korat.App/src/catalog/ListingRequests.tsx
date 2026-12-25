@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, type Ref } from 'react';
-import { canReviewChangedRequest, confirmsWithdrawal, requestHint, requestStatus, requestsForListing, sameRequestDetails, sameNavigationRequest, withdrawalReceiptFor } from '@/account/serviceRequests';
+import { canReviewChangedRequest, connectionAttemptHint, confirmsWithdrawal, requestHint, requestStatus, requestsForListing, sameRequestDetails, sameNavigationRequest, withdrawalReceiptFor } from '@/account/serviceRequests';
 import type { SentRequestState } from '@/account/serviceRequests';
 import { normalizeAccountId } from '@/account/organizationSharing';
 import { AccessReviewTime } from '@/components/domain/AccessReviewTime';
@@ -186,6 +186,8 @@ function ListingRequestRows({ rows, now, onOpen, listing, addressBlocked, verifi
         const status = requestStatus(row, now);
         const receipt = withdrawalReceiptFor(withdrawalReceipts, row);
         const hint = receipt ? undefined : requestHint(row, 'sent', now);
+        const attempt = !receipt && verifiedHistory && endpoint === row.resource
+          ? connectionAttemptHint(row, 'sent', listing.accountId, now) : undefined;
         const appDescriptionId = `${detailsPrefix}-${row.id}-app`;
         const requestDescriptionId = `${detailsPrefix}-${row.id}-request`;
         const describedBy = `${appDescriptionId} ${requestDescriptionId}`;
@@ -230,6 +232,7 @@ function ListingRequestRows({ rows, now, onOpen, listing, addressBlocked, verifi
               </div>
             </dl>
             {guidance && <p className="text-sm text-muted-foreground">{guidance}</p>}
+            {attempt && <p className="text-sm text-muted-foreground wrap-anywhere">{requests[attempt]}</p>}
             {hint === 'confirmationRecorded' && <p id={checkDescriptionId} className="text-sm text-muted-foreground">{t.confirmedAppCheck}</p>}
             {canCheckConfirmed && (
               <div className="space-y-2 text-sm text-muted-foreground">

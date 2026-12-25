@@ -76,6 +76,7 @@ const requestLanguages = {
     copyProfile: 'Copy work settings', compareProfile: 'Copy settings for comparison',
     reapply: 'How to request again', afterDenial: /If your reason for needing access has changed/,
     confirmed: 'Confirmation for this service was recorded.',
+    attempted: 'Hub recorded a connection attempt for this request.',
     check: 'Check whether the service works in that app. If it does, you don’t need a new request.',
     shared: 'Shared with you', listing: 'Requests for this service', sent: 'Your service requests', view: 'View request',
     denied: 'Denied', approved: 'Approved', withdrawn: 'Withdrawn',
@@ -96,6 +97,7 @@ const requestLanguages = {
     copyProfile: 'Копировать рабочие настройки', compareProfile: 'Копировать настройки для сверки',
     reapply: 'Как подать новую заявку', afterDenial: /Если причина запроса изменилась/,
     confirmed: 'Подтверждение этого сервиса зафиксировано.',
+    attempted: 'Hub зафиксировал попытку подключения по этому запросу.',
     check: 'Проверьте, работает ли сервис в этом приложении. Если работает, новая заявка не нужна.',
     shared: 'Поделились с вами', listing: 'Заявки на этот сервис', sent: 'Мои запросы к сервисам', view: 'К заявке',
     denied: 'Отклонено', approved: 'Одобрено', withdrawn: 'Отозвано',
@@ -116,6 +118,7 @@ const requestLanguages = {
     copyProfile: 'Copiar los ajustes de trabajo', compareProfile: 'Copiar los ajustes para comparar',
     reapply: 'Cómo volver a solicitar acceso', afterDenial: /Si ha cambiado el motivo por el que necesitas acceso/,
     confirmed: 'Se registró la confirmación de este servicio.',
+    attempted: 'Hub registró un intento de conexión para esta solicitud.',
     check: 'Comprueba si el servicio funciona en esa aplicación. Si funciona, no hace falta otra solicitud.',
     shared: 'Compartidos contigo', listing: 'Solicitudes para este servicio', sent: 'Tus solicitudes de acceso a servicios', view: 'Ver solicitud',
     denied: 'Rechazada', approved: 'Aprobada', withdrawn: 'Retirada',
@@ -909,6 +912,7 @@ async function exerciseServiceRequests(browser, locale, width, first = false, pr
     const service = { en: 'View service', es: 'Ver servicio', ru: 'К сервису' }[locale];
     assert.equal(await newDetails.getByRole('button', { name: labels.continue, exact: true }).count(), 0);
     const openService = newDetails.getByRole('button', { name: service, exact: true });
+    assert.equal(await newDetails.getByText(labels.attempted, { exact: true }).count(), 0);
     assert.ok(await openService.evaluate(el => el.getBoundingClientRect().bottom <=
       el.closest('details').querySelector('dl').getBoundingClientRect().top), 'Service shortcut precedes the request facts');
     const before = requests.length;
@@ -922,6 +926,7 @@ async function exerciseServiceRequests(browser, locale, width, first = false, pr
     }), 'The exact confirmed request has a focused, unobscured return action');
     const inspector = page.getByRole('region', { name: labels.details, exact: true });
     assert.ok(await next.getByText(labels.confirmed, { exact: true }).isVisible());
+    assert.equal(await next.getByText(labels.attempted, { exact: true }).count(), 0);
     assert.ok(await next.getByText(labels.check, { exact: true }).isVisible());
     assert.equal(await inspector.getByText(labels.returnToApp, { exact: true }).count(), 0);
     assert.ok(await inspector.getByText(labels.listingStatus, { exact: true }).isVisible());
@@ -952,12 +957,21 @@ async function exerciseServiceRequests(browser, locale, width, first = false, pr
     assert.equal(await searchBox.inputValue(), '');
     await selectService.waitFor({ state: 'visible' });
 
-    // Model another tab withdrawing the previously confirmed request. Refresh
-    // the actual queue without reloading this document or leaving the shortcut.
+    // Only the evidence changes. A fresh read for the same approval should
+    // update both views without changing the selected request.
+    responses[inboxPath] = { ...responses[inboxPath], sent: [denial,
+      { ...replacement, confirmation: 'confirmed', connectionAttemptRecorded: true }] };
     await activate(page, openService, mobile);
     await view.waitFor({ state: 'visible' });
     assert.equal(await listingRequests.getByRole('listitem').count(), 1);
     assert.ok(await next.getByText(labels.confirmed, { exact: true }).isVisible());
+    await checkReadableText(next.getByText(labels.attempted, { exact: true }), labels.attempted, 'Attempt in service history');
+    await checkReadableText(newDetails.getByText(labels.attempted, { exact: true }), labels.attempted, 'Attempt in sent requests');
+    assert.ok(await next.getByText(labels.check, { exact: true }).isVisible());
+    assert.ok(await view.evaluate(el => document.activeElement === el), 'The attempt keeps focus on the same request');
+
+    // Model another tab withdrawing the previously confirmed request. Refresh
+    // the actual queue without reloading this document or leaving the shortcut.
     await page.evaluate(() => {
       window.clipboardWrites = [];
       Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
@@ -975,6 +989,7 @@ async function exerciseServiceRequests(browser, locale, width, first = false, pr
     const changed = listingRequests.getByRole('alert').filter({ hasText: labels.changed });
     const reviewRequests = listingRequests.getByRole('button', { name: labels.reviewRequests, exact: true });
     await changed.waitFor({ state: 'visible' });
+    assert.equal(await page.getByText(labels.attempted, { exact: true }).count(), 0);
     await checkReadableText(changed, labels.changed, 'Changed request status');
     await reviewRequests.waitFor({ state: 'visible' });
     assert.equal(await listingRequests.getByRole('listitem').count(), 0, 'The shortcut does not retarget to another request');

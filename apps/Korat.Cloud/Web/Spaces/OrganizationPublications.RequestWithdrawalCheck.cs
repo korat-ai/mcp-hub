@@ -7,6 +7,13 @@ namespace Korat.Cloud.Web.Spaces;
 
 internal sealed partial class OrganizationPublications
 {
+    private static bool ValidReceiptPair(MemberConsentDecision original, MemberConsentDecision fresh,
+        MemberServiceRequest request, DateTimeOffset issuedAt) =>
+        ValidReceipt(original, request, request.SubmittedAt) && ValidReceipt(fresh, request, issuedAt) &&
+        original.AttemptId != fresh.AttemptId && original.Revision != fresh.Revision &&
+        fresh.RequestDigest.All(char.IsAsciiHexDigitUpper) &&
+        !string.Equals(original.RequestDigest, fresh.RequestDigest, StringComparison.OrdinalIgnoreCase);
+
     private static async Task<Dictionary<Guid, string>> WithdrawalChecksAsync(KoratDbContext db,
         Dictionary<Guid, MemberServiceRequest> withdrawn, CancellationToken ct)
     {
@@ -68,10 +75,7 @@ internal sealed partial class OrganizationPublications
             var request = withdrawn[row.RequestId];
             var consumer = SpaceMcpConsumerIdentity.DeriveOAuth(request.ClientId, new(request.EmployeeId), new(request.SpaceId));
             var reviewed = !row.Reused && row.Original is { } original && row.Fresh is { } fresh &&
-                ValidReceipt(original, request, request.SubmittedAt) && ValidReceipt(fresh, request, row.IssuedAt) &&
-                original.AttemptId != fresh.AttemptId && original.Revision != fresh.Revision &&
-                fresh.RequestDigest.All(char.IsAsciiHexDigitUpper) &&
-                !string.Equals(original.RequestDigest, fresh.RequestDigest, StringComparison.OrdinalIgnoreCase);
+                ValidReceiptPair(original, fresh, request, row.IssuedAt);
             // An earlier retirement may already have completed. A worker's
             // latest observation alone never establishes that result.
             checks[row.RequestId] = !row.Linked || !reviewed || !row.Covered || row.HistoryGap ||
