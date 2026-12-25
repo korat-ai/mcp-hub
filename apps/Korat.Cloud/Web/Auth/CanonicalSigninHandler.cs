@@ -226,7 +226,7 @@ public sealed class CanonicalSigninHandler(
         // Re-resolve the live session — the link target is the current session user, not
         // merely whatever the (signed) state claimed. Reject if it changed or expired.
         var identity = await authResolver.ResolveAsync(ctx, ct);
-        if (identity is null || identity.UserId.Value != expectedUserId)
+        if (identity is not { BrowserSession: true } || identity.UserId.Value != expectedUserId)
         {
             logger.LogWarning(
                 "Provider-link rejected — no live session or session/user mismatch (expected {Expected})", expectedUserId);

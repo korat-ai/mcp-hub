@@ -23,7 +23,14 @@ public enum BearerOutcome
 /// <summary>
 /// Result of <see cref="GrpcAuthHelper.TryResolveBearerAsync"/>.
 /// </summary>
-public readonly record struct GrpcBearerResult(BearerOutcome Outcome, Guid? UserId);
+public readonly record struct GrpcBearerResult(BearerOutcome Outcome, Guid? UserId)
+{
+    /// <summary>The CLI token that was presented, or null when the credential is not a CLI token.</summary>
+    public string? CliToken { get; init; }
+
+    /// <summary>The subject of the sign-in provider's token, or null for a CLI token.</summary>
+    public string? SsoSubject { get; init; }
+}
 
 /// <summary>
 /// Pure helper for resolving call-level authentication from gRPC call metadata.
@@ -90,9 +97,28 @@ public static class GrpcAuthHelper
         // anything else — the SAME path as an invalid/expired/revoked token — never falling
         // through to the legacy owner-token path.
         if (validated.Value.Scope is "full" or "bridge-only")
-            return new GrpcBearerResult(BearerOutcome.Valid, validated.Value.UserId);
+            return new GrpcBearerResult(BearerOutcome.Valid, validated.Value.UserId) { CliToken = token };
 
         return new GrpcBearerResult(BearerOutcome.Invalid, null);
+    }
+
+    /// <summary>
+    /// Whether a credential that opened a stream may still keep it open: the CLI token is neither
+    /// revoked nor expired, or the sign-in provider's subject still belongs to an active account.
+    /// The expiry of a sign-in provider token is deliberately not checked here: it is short-lived
+    /// and is presented again on every connection.
+    /// </summary>
+    public static async Task<bool> IsStillValidAsync(
+        GrpcBearerResult credential,
+        ICliTokenService cliTokens,
+        ISsoIdentityResolver ssoIdentities,
+        CancellationToken ct)
+    {
+        if (credential.CliToken is { } token)
+            return await cliTokens.ValidateWithScopeAsync(token, ct) is { } valid
+                && valid.UserId == credential.UserId;
+        return credential.SsoSubject is { } subject
+            && (await ssoIdentities.FindAsync(subject, ct))?.Value == credential.UserId;
     }
 
     /// <summary>
@@ -119,7 +145,8 @@ public static class GrpcAuthHelper
         if (principal is null) return new GrpcBearerResult(BearerOutcome.Invalid, null);
 
         var userId = await ssoIdentities.FindAsync(principal.Subject, ct);
-        if (userId is not null) return new GrpcBearerResult(BearerOutcome.Valid, userId.Value.Value);
+        if (userId is not null)
+            return new GrpcBearerResult(BearerOutcome.Valid, userId.Value.Value) { SsoSubject = principal.Subject };
 
         // Said out loud on purpose. This path fails closed, so an unlinked subject looks
         // exactly like a bad token from the outside — and the fix is entirely different:

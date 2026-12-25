@@ -85,6 +85,8 @@ public sealed class NodeGatewayService(
     ISessionAdmission admission,
     SessionTerminator sessionTerminator,
     Korat.Cloud.Security.Audit.IAuditLog auditLog,
+    NodeStreamCredentials streamCredentials,
+    IServiceScopeFactory scopes,
     ILogger<NodeGatewayService> logger)
     : Relay.V1.NodeGatewayService.NodeGatewayServiceBase
 {
@@ -93,6 +95,10 @@ public sealed class NodeGatewayService(
     // property backed by configuration rather than a field so it is re-read per request if needed).
     private GatewayId StableGatewayId =>
         new(configuration["Korat:Cloud:GatewayId"] ?? Environment.MachineName);
+
+    /// <summary>How often an open stream has its credential checked again.</summary>
+    private TimeSpan CredentialRecheckInterval => TimeSpan.FromSeconds(
+        configuration.GetValue("Korat:Cloud:CredentialRecheckSeconds", 30d));
 
     internal static bool SupportsPublisherChecks(ConnectionContext conn, NodeHello hello,
         IMemberPublisherAuthority authority) =>
@@ -180,15 +186,25 @@ public sealed class NodeGatewayService(
         conn.BearerUserId = bearerResult.UserId;
         conn.BearerPresentButInvalid = bearerResult.Outcome == BearerOutcome.Invalid;
 
+        // The stream outlives the check above by days, so it ends when its credential does.
+        using var credentialLost = new CancellationTokenSource();
+        using var streamLifetime = CancellationTokenSource.CreateLinkedTokenSource(
+            context.CancellationToken, credentialLost.Token);
+        var streamToken = streamLifetime.Token;
+        using var tracked = await TrackCredentialAsync(bearerResult, credentialLost, streamToken);
+        var recheck = bearerResult.Outcome == BearerOutcome.Valid
+            ? RecheckCredentialAsync(bearerResult, credentialLost, streamToken)
+            : Task.CompletedTask;
+
         try
         {
             // G3: wrap the loop so we can clean up on disconnect or exception.
-            await foreach (var message in requestStream.ReadAllAsync(context.CancellationToken))
+            await foreach (var message in requestStream.ReadAllAsync(streamToken))
             {
                 // G5: reject any message before Hello (except Hello itself).
                 if (!conn.HelloReceived && message.PayloadCase != NodeToGatewayMessage.PayloadOneofCase.Hello)
                 {
-                    await DenyAsync(responseStream, "Handshake required", cancellationToken: context.CancellationToken);
+                    await DenyAsync(responseStream, "Handshake required", cancellationToken: streamToken);
                     continue;
                 }
 
@@ -203,10 +219,10 @@ public sealed class NodeGatewayService(
                         // unregisters the CURRENT ConnectionId). Real clients send exactly one Hello.
                         if (conn.HelloReceived)
                         {
-                            await DenyAsync(responseStream, "Duplicate Hello", cancellationToken: context.CancellationToken);
+                            await DenyAsync(responseStream, "Duplicate Hello", cancellationToken: streamToken);
                             continue;
                         }
-                        var helloAccepted = await HandleHelloAsync(message.Hello, conn, responseStream, context.CancellationToken);
+                        var helloAccepted = await HandleHelloAsync(message.Hello, conn, responseStream, streamToken);
                         // 005-mvp-relay-minimal: register this stream so relayed frames can be
                         // delivered to this node. Registered after HandleHelloAsync sets conn.NodeId
                         // and conn.NodeKind (022).
@@ -220,7 +236,7 @@ public sealed class NodeGatewayService(
                             // Publisher streams → keyed by NodeId with epoch (unchanged).
                             if (conn.NodeKind == NodeKind.Agent)
                             {
-                                await routingTable.RegisterAgentStreamAsync(conn.ConnectionId, responseStream, context.CancellationToken);
+                                await routingTable.RegisterAgentStreamAsync(conn.ConnectionId, responseStream, streamToken);
                                 // streamEpoch stays Guid.Empty for agents (epoch-free path, LOCKED #7).
                             }
                             else
@@ -240,12 +256,12 @@ public sealed class NodeGatewayService(
                                         () => presence.IsCurrentAsync(connection));
                                 }
                                 streamEpoch = await routingTable.RegisterStreamAsync(conn.NodeId, responseStream,
-                                    context.CancellationToken, registration);
+                                    streamToken, registration);
                                 if (registration is not null)
                                     memberInbox = new MemberPublisherInbox(routingTable, conn.NodeId, streamEpoch, registration,
                                         (notice, ct) => HandleCloseSessionAsync(notice, conn, routingTable,
                                             id => clusterClient.GetGrain<ISessionGrain>(id), logger, ct),
-                                        logger, context.CancellationToken);
+                                        logger, streamToken);
                             }
                         }
                         else
@@ -268,25 +284,25 @@ public sealed class NodeGatewayService(
                     case NodeToGatewayMessage.PayloadOneofCase.Heartbeat:
                         // ARCH-HIGH-1: bind heartbeat attribution to the Hello-authenticated
                         // NodeId on this stream — ignore whatever the wire payload claims.
-                        await HandleHeartbeatAsync(message.Heartbeat, conn, responseStream, context.CancellationToken);
+                        await HandleHeartbeatAsync(message.Heartbeat, conn, responseStream, streamToken);
                         break;
                     case NodeToGatewayMessage.PayloadOneofCase.PublishMcpServer:
                         // cloud-m3: publisher-only message — reject if this stream is an agent.
                         if (conn.NodeKind == NodeKind.Agent)
                         {
-                            await RejectWrongRoleAsync(responseStream, "PublishMcpServer", conn.NodeId, "agent", "publisher-only message", cancellationToken: context.CancellationToken);
+                            await RejectWrongRoleAsync(responseStream, "PublishMcpServer", conn.NodeId, "agent", "publisher-only message", cancellationToken: streamToken);
                             break;
                         }
-                        await HandlePublishAsync(message.PublishMcpServer, conn, responseStream, context.CancellationToken);
+                        await HandlePublishAsync(message.PublishMcpServer, conn, responseStream, streamToken);
                         break;
                     case NodeToGatewayMessage.PayloadOneofCase.UnpublishMcpServer:
                         // cloud-m3: publisher-only message — reject if this stream is an agent.
                         if (conn.NodeKind == NodeKind.Agent)
                         {
-                            await RejectWrongRoleAsync(responseStream, "UnpublishMcpServer", conn.NodeId, "agent", "publisher-only message", cancellationToken: context.CancellationToken);
+                            await RejectWrongRoleAsync(responseStream, "UnpublishMcpServer", conn.NodeId, "agent", "publisher-only message", cancellationToken: streamToken);
                             break;
                         }
-                        await HandleUnpublishAsync(message.UnpublishMcpServer, conn, context.CancellationToken);
+                        await HandleUnpublishAsync(message.UnpublishMcpServer, conn, streamToken);
                         break;
                     case NodeToGatewayMessage.PayloadOneofCase.SyncMcpServers:
                         // 021 (Layer 1): node declares its complete server set on (re)connect.
@@ -294,19 +310,19 @@ public sealed class NodeGatewayService(
                         // cloud-m3: publisher-only message — reject if this stream is an agent.
                         if (conn.NodeKind == NodeKind.Agent)
                         {
-                            await RejectWrongRoleAsync(responseStream, "SyncMcpServers", conn.NodeId, "agent", "publisher-only message", cancellationToken: context.CancellationToken);
+                            await RejectWrongRoleAsync(responseStream, "SyncMcpServers", conn.NodeId, "agent", "publisher-only message", cancellationToken: streamToken);
                             break;
                         }
-                        await HandleSyncMcpServersAsync(message.SyncMcpServers, conn, responseStream, context.CancellationToken);
+                        await HandleSyncMcpServersAsync(message.SyncMcpServers, conn, responseStream, streamToken);
                         break;
                     case NodeToGatewayMessage.PayloadOneofCase.RequestSession:
                         // cloud-m3: agent-only message — reject if this stream is a publisher.
                         if (conn.NodeKind == NodeKind.Publisher)
                         {
-                            await RejectWrongRoleAsync(responseStream, "RequestSession", conn.NodeId, "publisher", "agent-only message", message.RequestSession.RequestId, context.CancellationToken);
+                            await RejectWrongRoleAsync(responseStream, "RequestSession", conn.NodeId, "publisher", "agent-only message", message.RequestSession.RequestId, streamToken);
                             break;
                         }
-                        await HandleRequestSessionAsync(message.RequestSession, conn, responseStream, context.CancellationToken);
+                        await HandleRequestSessionAsync(message.RequestSession, conn, responseStream, streamToken);
                         break;
                     case NodeToGatewayMessage.PayloadOneofCase.Frame:
                         // 005-mvp-relay-minimal: forward the frame to the opposite end of the
@@ -318,7 +334,7 @@ public sealed class NodeGatewayService(
                         var delivered = await routingTable.ForwardFrameAsync(
                             conn.NodeId,
                             message.Frame,
-                            context.CancellationToken);
+                            streamToken);
                         if (!delivered)
                         {
                             logger.LogWarning(
@@ -336,7 +352,7 @@ public sealed class NodeGatewayService(
                         if (conn.NodeKind == NodeKind.Publisher)
                             routingTable.CancelPublisherOffer(conn.NodeId, message.CloseSession.SessionId, streamEpoch);
                         await HandleCloseSessionAsync(message.CloseSession, conn, routingTable,
-                            id => clusterClient.GetGrain<ISessionGrain>(id), logger, context.CancellationToken);
+                            id => clusterClient.GetGrain<ISessionGrain>(id), logger, streamToken);
                         break;
                     // 031: E2E key exchange — relay-mediated ECDH. The cloud validates that the sender
                     // is a participant of the session and forwards the message to the peer unchanged.
@@ -347,15 +363,15 @@ public sealed class NodeGatewayService(
                     // is a DOCUMENTED RESIDUAL — see CRYPTO.md §2.
                     case NodeToGatewayMessage.PayloadOneofCase.E2EKeyOffer:
                         if (!string.IsNullOrEmpty(message.E2EKeyOffer.SessionId))
-                            await HandleE2eKeyOfferAsync(message.E2EKeyOffer, conn, context.CancellationToken);
+                            await HandleE2eKeyOfferAsync(message.E2EKeyOffer, conn, streamToken);
                         break;
                     case NodeToGatewayMessage.PayloadOneofCase.E2EKeyAnswer:
                         if (!string.IsNullOrEmpty(message.E2EKeyAnswer.SessionId))
-                            await HandleE2eKeyAnswerAsync(message.E2EKeyAnswer, conn, context.CancellationToken);
+                            await HandleE2eKeyAnswerAsync(message.E2EKeyAnswer, conn, streamToken);
                         break;
                     case NodeToGatewayMessage.PayloadOneofCase.E2EKeyConfirm:
                         if (!string.IsNullOrEmpty(message.E2EKeyConfirm.SessionId))
-                            await HandleE2eKeyConfirmAsync(message.E2EKeyConfirm, conn, context.CancellationToken);
+                            await HandleE2eKeyConfirmAsync(message.E2EKeyConfirm, conn, streamToken);
                         break;
 
                     case NodeToGatewayMessage.PayloadOneofCase.RegisterPushToken:
@@ -363,7 +379,7 @@ public sealed class NodeGatewayService(
                         // cloud can wake it when an agent requests a session while the node is
                         // offline. Attribution mirrors Heartbeat: the Hello-bound NodeId is used;
                         // the advisory wire field node_id is validated but not trusted for authz.
-                        await HandleRegisterPushTokenAsync(message.RegisterPushToken, conn, context.CancellationToken);
+                        await HandleRegisterPushTokenAsync(message.RegisterPushToken, conn, streamToken);
                         break;
                 }
             }
@@ -388,6 +404,9 @@ public sealed class NodeGatewayService(
         }
         finally
         {
+            // Also stops the credential recheck.
+            await streamLifetime.CancelAsync();
+            await recheck;
             if (memberInbox is not null) await memberInbox.DisposeAsync();
             // G3: ensure node is cleaned up whenever this stream ends.
             if (conn.HelloReceived)
@@ -504,6 +523,64 @@ public sealed class NodeGatewayService(
                     }
                 }
             }
+        }
+
+        if (credentialLost.IsCancellationRequested && !context.CancellationToken.IsCancellationRequested)
+            throw new RpcException(new Status(StatusCode.Unauthenticated, "Invalid node auth token"));
+    }
+
+    /// <summary>
+    /// Lists the stream under its CLI token so that revoking the token ends it at once. A stream
+    /// opened with a sign-in provider token has no token of ours to revoke.
+    /// </summary>
+    private async Task<IDisposable?> TrackCredentialAsync(
+        GrpcBearerResult credential, CancellationTokenSource credentialLost, CancellationToken ct)
+    {
+        if (credential is not { CliToken: { } token, UserId: { } userId }) return null;
+        if (await cliTokens.GetTokenIdAsync(token, ct) is { } tokenId)
+            return streamCredentials.Track(userId, tokenId, credentialLost);
+        // Revoked between the check and this lookup.
+        await credentialLost.CancelAsync();
+        return null;
+    }
+
+    /// <summary>
+    /// Checks the credential right after the stream is listed, which closes the gap between the
+    /// first check and the listing, and then at every interval: the token can be revoked on another
+    /// instance, expire, or belong to an account that was suspended.
+    /// </summary>
+    private async Task RecheckCredentialAsync(
+        GrpcBearerResult credential, CancellationTokenSource credentialLost, CancellationToken ct)
+    {
+        try
+        {
+            while (true)
+            {
+                try
+                {
+                    // The stream's own scope holds one DbContext, which the read loop is using.
+                    await using var scope = scopes.CreateAsyncScope();
+                    if (!await GrpcAuthHelper.IsStillValidAsync(credential,
+                            scope.ServiceProvider.GetRequiredService<ICliTokenService>(),
+                            scope.ServiceProvider.GetRequiredService<ISsoIdentityResolver>(), ct))
+                    {
+                        logger.LogInformation(
+                            "Node stream closed: its credential is no longer valid user={UserId}", credential.UserId);
+                        await credentialLost.CancelAsync();
+                        return;
+                    }
+                }
+                catch (Exception ex) when (!ct.IsCancellationRequested)
+                {
+                    // An unreachable database is not a revocation. Ask again next time.
+                    logger.LogWarning("Credential recheck failed errorType={ErrorType}", ex.GetType().Name);
+                }
+                await Task.Delay(CredentialRecheckInterval, ct);
+            }
+        }
+        catch (Exception) when (ct.IsCancellationRequested)
+        {
+            // The stream ended. Whatever a cancelled query throws, teardown must still run.
         }
     }
 

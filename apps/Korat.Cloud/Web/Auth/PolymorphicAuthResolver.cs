@@ -10,8 +10,11 @@ namespace Korat.Cloud.Web.Auth;
 ///   <item><c>"full"</c> — cookie session or a full-scope CLI token (admin and developer surfaces allowed).</item>
 ///   <item><c>"bridge-only"</c> — CLI token issued for relay agents (admin and developer surfaces REJECTED with 403).</item>
 /// </list>
+/// <paramref name="BrowserSession"/> is true only for the cookie session. A CLI or SSO token has
+/// the same "full" scope, but must not be able to turn itself into a credential that outlives it:
+/// another token, another sign-in method, another account address.
 /// </summary>
-public sealed record ResolvedIdentity(UserId UserId, string Scope = "full");
+public sealed record ResolvedIdentity(UserId UserId, string Scope = "full", bool BrowserSession = false);
 
 public interface IAuthResolver
 {
@@ -34,7 +37,7 @@ public sealed class PolymorphicAuthResolver(
             var bumped = await sessions.ValidateAndBumpAsync(sessionId, ct);
             if (bumped is not null)
             {
-                return new ResolvedIdentity(bumped.UserId);
+                return new ResolvedIdentity(bumped.UserId, BrowserSession: true);
             }
             // Invalid session — clear cookie to prevent zombie state. The __Host- prefix
             // requires Secure + Path=/ + no Domain on the Set-Cookie itself (browsers reject

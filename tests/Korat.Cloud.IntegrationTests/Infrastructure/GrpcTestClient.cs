@@ -1,12 +1,13 @@
 using Grpc.Core;
 using Grpc.Net.Client;
 using Korat.Relay.V1;
+using Microsoft.AspNetCore.Mvc.Testing;
 
 namespace Korat.Cloud.IntegrationTests;
 
 public static class GrpcTestClient
 {
-    public static NodeGatewayService.NodeGatewayServiceClient Create(KoratTestHost factory)
+    public static NodeGatewayService.NodeGatewayServiceClient Create(WebApplicationFactory<Program> factory)
     {
         var channel = GrpcChannel.ForAddress(factory.Server.BaseAddress, new GrpcChannelOptions
         {

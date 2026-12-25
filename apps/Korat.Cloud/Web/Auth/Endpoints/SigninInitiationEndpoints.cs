@@ -21,7 +21,7 @@ public static class SigninInitiationEndpoints
             if (isLink)
             {
                 var identity = await resolver.ResolveAsync(ctx, ct);
-                if (identity is not null) linkUserId = identity.UserId.Value;
+                if (identity is { BrowserSession: true }) linkUserId = identity.UserId.Value;
             }
 
             var defaultReturn = linkUserId is not null ? "/app/account/profile" : "/app/";

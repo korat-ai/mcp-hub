@@ -108,7 +108,9 @@ public static class AuthApiEndpoints
             var list = await sessions.ListActiveAsync(userId, ct);
             return Results.Ok(list.Select(s => new
             {
-                id = s.Id,
+                // Not s.Id: that is the cookie value itself, and anyone who can read this list
+                // could then sign in with it.
+                id = SessionHandle.For(s.Id),
                 userAgent = s.UserAgent,
                 createdFromIp = s.CreatedFromIp,
                 createdAt = s.CreatedAt,
@@ -123,9 +125,10 @@ public static class AuthApiEndpoints
             async (Guid id, HttpContext ctx, ISessionService sessions, Korat.Persistence.KoratDbContext db, CancellationToken ct) =>
         {
             var userId = (Korat.Domain.Auth.UserId)ctx.Items[KoratHttpContextItems.UserIdKey]!;
-            var owns = await db.AuthSessions.AnyAsync(s => s.Id == id && s.UserId == userId, ct);
-            if (!owns) return Results.NotFound();  // cloaked-403 → 404
-            await sessions.RevokeAsync(id, ct);
+            var own = await db.AuthSessions.Where(s => s.UserId == userId).Select(s => s.Id).ToListAsync(ct);
+            var sessionId = own.FirstOrDefault(s => SessionHandle.For(s) == id);
+            if (sessionId == Guid.Empty) return Results.NotFound();  // cloaked-403 → 404
+            await sessions.RevokeAsync(sessionId, ct);
             return Results.NoContent();
         }).RequireFullScope()
           .RequireRateLimiting(RateLimiterRegistration.AuthDefaultPolicy)
@@ -179,7 +182,7 @@ public static class AuthApiEndpoints
             await grain.UpdatePrimaryEmailAsync(result.NewEmail!);
 
             return Results.Ok(new { email = result.NewEmail });
-        }).RequireFullScope()
+        }).RequireBrowserSession()
           .RequireRateLimiting(RateLimiterRegistration.AuthDefaultPolicy)
           .RequireAntiforgeryValidation();
 
@@ -254,7 +257,7 @@ public static class AuthApiEndpoints
                         statusCode: StatusCodes.Status429TooManyRequests),
                 _ => Results.Accepted(),
             };
-        }).RequireFullScope()
+        }).RequireBrowserSession()
           .RequireRateLimiting(RateLimiterRegistration.EmailChangeRequestPolicy)
           .RequireAntiforgeryValidation();
 
