@@ -119,36 +119,59 @@ detail keep their previous contracts.
 ### Reading both titles
 
 The [owner screen](../../apps/Korat.App/src/account/EmployeeGrantsSection.tsx)
-sends `X-Korat-Action-View: 2` on the comparison GET and search POST, including
-refresh and continuation. The owner can compare both service titles even
-when only the annotation changed. Removed rows refer to the previous list.
+sends `X-Korat-Action-View: 2` and `X-Korat-Action-Fields: 1` on the comparison
+GET and search POST, including refresh and continuation. The owner can
+compare both service titles even when only the annotation changed.
+Removed rows refer to the previous list.
 
-| Request | Fields in a present source | Positions per page |
-| --- | --- | --- |
-| Header absent | `title` is a single display label of unspecified origin. | 20 |
-| One header with value `2` | `title` and `annotationTitle` are independent nullable fields. | 10 |
+| Action headers | Comparison projection | Display | Positions per page |
+| --- | --- | --- | --- |
+| Neither | Omitted | `title` is a single display label of unspecified origin. | 20 |
+| View 2 only | `separateTitles` | `title` and `annotationTitle` are independent nullable fields. | 10 |
+| View 2 and Fields 1 | `fieldChanges` | Both titles and eligible input and output changes. | 10 |
 
-Version 2 marks every available comparison, including one with zero rows,
-with `projection: "separateTitles"`, `hintPolicy: "asReported"` and
+Both extended views mark every available comparison, including one with
+zero rows, with the selected `projection`, `hintPolicy: "asReported"` and
 `callScope: "service"`. These describe the current catalog and grant.
 There are no decisions on individual actions. The four source flags retain
 explicit false and unknown values. The catalog passes through valid flags
 and omits unknown ones. This check cannot confirm delivery to a client or
 an action call. A null comparison makes no claims about the view.
 
-An older server can ignore the header. The browser labels its single
-display field accordingly and limits the search explanation to that field
-and the routing name. It rejects partial markers, mixed source shapes and
-a switch of view during a search or continuation. After an invalid response
+An older server can ignore one or both headers. The browser accepts either
+earlier view on a fresh first page and explains search using the available
+titles and routing name. It rejects partial markers, mixed shapes and a
+switch of view during a search or continuation. After an invalid response
 the browser clears the applied filter and continuation as well as the draft.
 Reconnecting or checking the same account again must never repeat a discarded
 search. A fresh unfiltered first page can establish the view again.
-The server rejects other header values,
-duplicate values and cursors protected for the other view with 400.
-The smaller page leaves space for four escaped titles per row within the
-same 96 KiB response budget. The [contract tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.EmployeeActionTitles.cs)
-and [paging tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.EmployeeActionTitlesPaging.cs)
-exercise the two views through the ordinary owner endpoints.
+The server returns 400 for duplicate or unsupported values, Fields without
+View 2 or a cursor protected for a different view. Each view uses a distinct
+cursor purpose even when the page sizes match. See the
+[title contract tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.EmployeeActionTitles.cs)
+and [paging tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.EmployeeActionTitlesPaging.cs).
+
+### Inspecting field changes
+
+In [#318](https://github.com/korat-ai/mcp-hub/issues/318), Marina can tell a
+new required input from a removed output on Anna's billing action. Only use
+this pilot with services whose field names can be disclosed to the Space
+owner. An ordinary identifier can itself contain sensitive information.
+
+The `fieldChanges` projection enriches only rows selected for the response
+after filtering and paging. A `changed` row with a visible action name and
+an eligible baseline includes `inputFields` for `inputSchema` and
+`outputFields` for `outputSchema`, each only when its change label is present.
+Other rows omit these keys, including rows with suppressed action names.
+The [summary and limits](member-tool-comparison.md#input-and-output-fields)
+distinguish unavailable detail, omitted names and other schema changes.
+Field names never affect search, ordering, counts or permission.
+
+The summaries share the existing 96 KiB response budget, authorization,
+review deadline and audit event. No additional read from the service is
+needed. The browser clears the details with the page on recheck, expiry,
+failed validation or account change. See the
+[owner endpoint tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.EmployeeActionFields.cs).
 
 ### Finding an action
 
@@ -202,7 +225,7 @@ retain their response shape and behavior.
 Compare the full bounded union before filtering and paging. Include only
 `added`, `changed` and `removed`, in the existing order, even when the name
 is suppressed. An optional text query narrows these rows using only the
-existing displayed fields. Suppressed names and titles cannot match it.
+displayed action name and titles. Suppressed names and titles cannot match it.
 `same` and `sameAfterGap` remain in the full view. This filter does not
 establish a return, change time, uninterrupted access or an action call.
 

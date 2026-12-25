@@ -502,11 +502,11 @@ export interface EmployeeGrantByRequest extends EmployeeGrantDetails {
 export type EmployeeActionStatus = 'noBaseline' | 'added' | 'removed' | 'same' | 'sameAfterGap' | 'changed';
 export type EmployeeActionChange = 'inputSchema' | 'outputSchema' | 'titles' | 'annotations' | 'other';
 
-export type EmployeeActionProjection = 'legacy' | 'separateTitles';
+export type EmployeeActionProjection = 'legacy' | 'separateTitles' | 'fieldChanges';
 
 export interface EmployeeActionSource {
   title: string | null;
-  /** Present only with the separateTitles projection. */
+  /** Present only with the extended projections. */
   annotationTitle?: string | null;
   readOnlyHint: boolean | null;
   destructiveHint: boolean | null;
@@ -514,17 +514,30 @@ export interface EmployeeActionSource {
   openWorldHint: boolean | null;
 }
 
+export interface EmployeeActionFieldChange {
+  name: string;
+  previousRequired: boolean | null;
+  currentRequired: boolean | null;
+  definitionChanged: boolean;
+}
+
+export type EmployeeActionFieldSummary =
+  | { unavailable: true }
+  | { items: EmployeeActionFieldChange[]; omittedCount: number; otherChanges: boolean };
+
 export interface EmployeeActionRow {
   name: string | null;
   status: EmployeeActionStatus;
   changes: EmployeeActionChange[];
   current: EmployeeActionSource | null;
   previous: EmployeeActionSource | null;
+  inputFields?: EmployeeActionFieldSummary;
+  outputFields?: EmployeeActionFieldSummary;
 }
 
 export interface EmployeeActionComparison {
   /** All three fields are present together only in the extended projection. */
-  projection?: 'separateTitles';
+  projection?: 'separateTitles' | 'fieldChanges';
   hintPolicy?: 'asReported';
   callScope?: 'service';
   offset: number;

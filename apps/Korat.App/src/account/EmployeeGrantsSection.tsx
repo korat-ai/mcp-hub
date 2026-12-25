@@ -9,7 +9,7 @@ import { employeeGrantMessages } from '@/i18n/employeeGrants';
 import { serviceRequestMessages } from '@/i18n/serviceRequests';
 import { ApiError } from '@/lib/api';
 import { visibleName } from '@/lib/format';
-import type { EmployeeActionComparison, EmployeeActionProjection, EmployeeActionRow, EmployeeActionSource, EmployeeGrant, EmployeeGrantActionList } from '@/types/api';
+import type { EmployeeActionComparison, EmployeeActionFieldChange, EmployeeActionFieldSummary, EmployeeActionProjection, EmployeeActionRow, EmployeeActionSource, EmployeeGrant, EmployeeGrantActionList } from '@/types/api';
 import { useMe } from './hooks';
 import { normalizeAccountId } from './organizationSharing';
 import { RequestGrantReviewContext, snapshotIsCurrent, useEmployeeGrantSnapshot, watchSnapshotLifetime } from './employeeGrants';
@@ -205,14 +205,14 @@ function ReviewForAccount({ accountId, me, onRefreshRequests, decisionAccountId 
   function moveActionPage(after: string | null, offset: number) {
     if (actionLifetime === null || !snapshotIsCurrent(actionLifetime)) return;
     setDetail(current => current?.kind === 'actions' ? { ...current, after, offset,
-      expectedProjection: after !== null || current.query !== null || current.changesOnly ? actionProjection : undefined } : current);
+      expectedProjection: actionProjection } : current);
     setRevision(current => current + 1);
     heading.current?.focus();
   }
   function applyActionSearch(query: string | null, changesOnly: boolean) {
     if (actionLifetime === null || !snapshotIsCurrent(actionLifetime)) return;
     setDetail(current => current?.kind === 'actions' ? { ...current, query, changesOnly, after: null, offset: 0,
-      expectedProjection: query !== null || changesOnly ? actionProjection : undefined } : current);
+      expectedProjection: actionProjection } : current);
     setRevision(current => current + 1);
   }
   function back() {
@@ -312,8 +312,8 @@ function ActionSearch({ draft, query, changesOnly, hasBaseline, projection, onDr
         onApply(query, !changesOnly);
         if (changesOnly && !hasBaseline) input.current?.focus({ preventScroll: true });
       }}>{t.actionChangesOnly}</Button>}
-    <label htmlFor={id} className="block text-sm font-medium">{projection === 'separateTitles' ? t.actionSearchLabelSeparate : t.actionSearchLabel}</label>
-    <p id={`${id}-scope`} className="text-xs text-muted-foreground">{projection === 'separateTitles' ? t.separateSearchScope : t.legacySearchScope}</p>
+    <label htmlFor={id} className="block text-sm font-medium">{projection !== 'legacy' ? t.actionSearchLabelSeparate : t.actionSearchLabel}</label>
+    <p id={`${id}-scope`} className="text-xs text-muted-foreground">{projection !== 'legacy' ? t.separateSearchScope : t.legacySearchScope}</p>
     <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-center">
       <input id={id} ref={input} type="text" dir="auto" autoComplete="off" autoCapitalize="none" spellCheck={false}
         value={draft} onChange={event => onDraftChange(event.target.value)} aria-invalid={tooLong} aria-describedby={tooLong ? `${id}-scope ${id}-error` : `${id}-scope`}
@@ -641,9 +641,11 @@ function ActionReview({ grant, actionList, comparison, t, onNext, filtered, firs
         <p className="text-sm">{comparison.hasBaseline ? t.actionBaseline : t.actionNoBaseline}</p>
         {!filtered && <p role="status" className="text-sm text-muted-foreground">{comparisonStatus(comparison, t)}</p>}
       </div>
-      {projection === 'separateTitles' && <p data-employee-action-hint-policy className="text-xs text-muted-foreground">{t.hintPolicyAsReported}</p>}
+      {projection !== 'legacy' && <p data-employee-action-hint-policy className="text-xs text-muted-foreground">{t.hintPolicyAsReported}</p>}
       {comparison.rows.length > 0 && <>
         <p className="text-xs text-muted-foreground">{t.metadataCaveat}</p>
+        {comparison.rows.some(row => row.inputFields || row.outputFields) &&
+          <p className="text-xs text-muted-foreground">{t.fieldScope}</p>}
         <ul className="min-w-0 divide-y divide-border rounded-lg border border-border">
           {comparison.rows.map((row, index) => <ActionRow key={`${locale}:${projection}:${comparison.offset + index}`} row={row} projection={projection} t={t}
             firstResult={filtered && index === 0 ? firstResult : undefined} />)}
@@ -670,6 +672,10 @@ function ActionRow({ row, projection, t, firstResult }: { row: EmployeeActionRow
     {row.changes.length > 0 && <dl>
       <Field label={t.changedFields}>{row.changes.map(change => t[change]).join(', ')}</Field>
     </dl>}
+    {(row.inputFields || row.outputFields) && <div className="grid min-w-0 items-start gap-x-4 gap-y-2 md:grid-cols-2">
+      {row.inputFields && <ActionFieldSummary direction="input" value={row.inputFields} t={t} />}
+      {row.outputFields && <ActionFieldSummary direction="output" value={row.outputFields} t={t} />}
+    </div>}
     <details className="group">
       <summary className={summaryClass}>
         <ChevronRight className="size-4 shrink-0 group-open:rotate-90" aria-hidden="true" /> {t.actionMetadata}
@@ -680,6 +686,42 @@ function ActionRow({ row, projection, t, firstResult }: { row: EmployeeActionRow
       </div>
     </details>
   </li>;
+}
+
+function fieldChangeLabels(item: EmployeeActionFieldChange, t: Messages): string[] {
+  if (item.previousRequired === null) return [item.currentRequired ? t.fieldAddedRequired : t.fieldAddedOptional];
+  if (item.currentRequired === null) return [item.previousRequired ? t.fieldRemovedRequired : t.fieldRemovedOptional];
+  const labels: string[] = [];
+  if (item.previousRequired !== item.currentRequired) {
+    labels.push(item.currentRequired ? t.fieldNowRequired : t.fieldNowOptional);
+  }
+  if (item.definitionChanged) labels.push(t.fieldDefinitionChanged);
+  return labels;
+}
+
+function ActionFieldSummary({ direction, value, t }: {
+  direction: 'input' | 'output';
+  value: EmployeeActionFieldSummary;
+  t: Messages;
+}) {
+  return <details data-employee-action-fields={direction} className="group min-w-0">
+    <summary className={summaryClass}>
+      <ChevronRight className="size-4 shrink-0 group-open:rotate-90" aria-hidden="true" />
+      {direction === 'input' ? t.inputFieldChanges : t.outputFieldChanges}
+    </summary>
+    <div className="min-w-0 space-y-2 rounded-md bg-muted/30 p-3">
+      {'unavailable' in value ? <p data-employee-action-fields-unavailable className="text-sm text-muted-foreground">{t.fieldDetailsUnavailable}</p> : <>
+        {value.items.length > 0 && <ul className="min-w-0 divide-y divide-border">
+          {value.items.map(item => <li key={item.name} data-employee-action-field-item className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-3 gap-y-1 py-2 first:pt-0 last:pb-0">
+            <bdi data-employee-action-field-name className="min-w-0 max-w-full font-mono text-sm font-medium wrap-anywhere">{item.name}</bdi>
+            <span className="min-w-0 text-sm wrap-anywhere">{fieldChangeLabels(item, t).join(' · ')}</span>
+          </li>)}
+        </ul>}
+        {value.omittedCount > 0 && <p data-employee-action-fields-omitted className="text-sm text-muted-foreground">{formatMessage(t.fieldOmitted, { count: value.omittedCount })}</p>}
+        {value.otherChanges && <p data-employee-action-fields-other className="text-sm text-muted-foreground">{t.fieldOtherChanges}</p>}
+      </>}
+    </div>
+  </details>;
 }
 
 function ActionSource({ version, projection, label, source, missing, t }: {
@@ -697,7 +739,7 @@ function ActionSource({ version, projection, label, source, missing, t }: {
   return <div data-employee-action-source={version} className="min-w-0 space-y-2">
     <h5 className="text-sm font-medium wrap-anywhere">{label}</h5>
     {source === null ? <p className="text-sm text-muted-foreground">{missing}</p> : <dl className="min-w-0 space-y-1.5">
-      {projection === 'separateTitles' ? <>
+      {projection !== 'legacy' ? <>
         {title('title', t.sourceTitleSeparate, source.title)}
         {title('annotationTitle', t.sourceAnnotationTitle, source.annotationTitle ?? null)}
       </> : title('legacy', t.sourceLegacyLabel, source.title)}

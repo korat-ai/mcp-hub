@@ -1040,10 +1040,69 @@ async function exerciseServiceRequests(browser, locale, width, first = false, pr
   } finally { await context.close(); }
 }
 
+const fieldLabels = {
+  en: ['Input fields', 'Output fields', 'Now required', 'Added · Required', 'Removed · Previously optional', 'Definition changed'],
+  ru: ['Входные поля', 'Поля ответа', 'Стало обязательным', 'Добавлено · Обязательное', 'Удалено · Было необязательным', 'Определение изменилось'],
+  es: ['Campos de entrada', 'Campos de salida', 'Ahora obligatorio', 'Añadido · Obligatorio', 'Eliminado · Antes opcional', 'Definición modificada'],
+};
+
+function fieldRows(previous, current) {
+  const inputFields = { items: [
+    { name: 'account', previousRequired: false, currentRequired: true, definitionChanged: false },
+    { name: 'costCenter', previousRequired: null, currentRequired: true, definitionChanged: false },
+    { name: 'invoiceReconciliationReferenceId', previousRequired: null, currentRequired: false, definitionChanged: false },
+  ], omittedCount: 2, otherChanges: true };
+  const outputFields = { items: [
+    { name: 'receiptUrl', previousRequired: false, currentRequired: null, definitionChanged: false },
+    { name: 'status', previousRequired: false, currentRequired: false, definitionChanged: true },
+  ], omittedCount: 0, otherChanges: false };
+  return [
+    { name: 'invoice', status: 'changed', changes: ['inputSchema', 'outputSchema'], previous, current, inputFields, outputFields },
+    { name: 'lookup', status: 'changed', changes: ['outputSchema'], previous, current, outputFields: { unavailable: true } },
+  ];
+}
+
+async function checkFieldDetails(page, section, locale, width, scale) {
+  const view = section.locator('[data-employee-action-view="fieldChanges"]');
+  const rows = view.locator('[data-employee-action-row]');
+  await rows.first().waitFor();
+  assert.equal(await rows.count(), 2);
+  const input = rows.first().locator('[data-employee-action-fields="input"]');
+  const output = rows.first().locator('[data-employee-action-fields="output"]');
+  const [inputs, outputs, required, added, removed, changed] = fieldLabels[locale];
+  for (const [panel, title] of [[input, inputs], [output, outputs]]) {
+    const summary = panel.locator('summary');
+    await checkReadableText(summary, title, 'Field group');
+    await activate(page, summary, false);
+    assert.ok(await summary.evaluate(el => el.parentElement.open && el === document.activeElement));
+  }
+  assert.equal(await page.locator('html').getAttribute('lang'), locale);
+  await page.evaluate(async () => { await document.fonts.ready; });
+  for (const [group, index, name, label] of [
+    [input, 0, 'account', required], [input, 1, 'costCenter', added],
+    [output, 0, 'receiptUrl', removed], [output, 1, 'status', changed],
+  ]) {
+    const item = group.locator('[data-employee-action-field-item]').nth(index);
+    await checkReadableText(item.locator('bdi'), name, 'Declared field name');
+    await checkReadableText(item.locator('span'), label, 'Field change');
+  }
+  await checkReadableText(input.locator('bdi').last(), 'invoiceReconciliationReferenceId', 'Maximum field length');
+  assert.match(await input.locator('[data-employee-action-fields-omitted]').innerText(), /\b2\b/);
+  assert.ok(await input.locator('[data-employee-action-fields-other]').isVisible());
+  assert.equal(await output.locator('[data-employee-action-fields-other]').count(), 0);
+  if (process.argv[3]) await rows.first().screenshot({ path: join(process.argv[3], `fields-${locale}-${width}-${scale}.png`) });
+  const second = rows.last().locator('[data-employee-action-fields]');
+  await activate(page, second.locator('summary'), width < 600);
+  assert.ok(await second.locator('[data-employee-action-fields-unavailable]').isVisible());
+  assert.equal(await second.locator('bdi').count(), 0);
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1),
+    'Field changes must not cause horizontal scrolling');
+}
+
 // Exercise the unfiltered owner review through its normal page and both saved
 // versions. All three hint values are present alongside a long service title.
-async function exerciseActionMetadata(browser, width, scale, separateTitles) {
-  const context = await browser.newContext({ locale: 'es', viewport: { width, height: 844 },
+async function exerciseActionMetadata(browser, width, scale, separateTitles, fieldLocale) {
+  const context = await browser.newContext({ locale: fieldLocale ?? 'es', viewport: { width, height: 844 },
     isMobile: width < 600, hasTouch: width < 600, reducedMotion: 'reduce', serviceWorkers: 'block' });
   const failures = [], requests = [];
   try {
@@ -1068,16 +1127,20 @@ async function exerciseActionMetadata(browser, width, scale, separateTitles) {
     const listUrl = `${path}?accountId=${accountId}`;
     const detailUrl = `${path}/${grant.activationId}?accountId=${accountId}&grantId=${grant.grantId}`;
     const actionsUrl = `${path}/${grant.activationId}/actions?accountId=${accountId}&grantId=${grant.grantId}`;
-    const views = [];
+    const views = [], fieldRequests = [];
     context.on('request', request => {
       if (request.url() === origin + actionsUrl) views.push(request.headers()['x-korat-action-view']);
+      if (request.headers()['x-korat-action-fields'] !== undefined)
+        fieldRequests.push([request.url(), request.headers()['x-korat-action-fields']]);
     });
+    const rows = fieldLocale ? fieldRows(previous, current)
+      : [{ name: 'read-release-notes', status: 'changed', changes: ['titles', 'annotations'], previous, current }];
     await mockRequests(context, {
       ...fixture, '/api/auth/me': { ...fixture['/api/auth/me'], employeeGrantReviewEnabled: true },
       [listUrl]: { ...check, grants: [grant], next: null }, [detailUrl]: detail,
-      [actionsUrl]: { ...detail, comparison: { offset: 0, totalCount: 1, hasBaseline: true, next: null,
-        ...(separateTitles ? { projection: 'separateTitles', callScope: 'service', hintPolicy: 'asReported' } : {}),
-        rows: [{ name: 'read-release-notes', status: 'changed', changes: ['titles', 'annotations'], previous, current }] } },
+      [actionsUrl]: { ...detail, comparison: { offset: 0, totalCount: rows.length, hasBaseline: true, next: null,
+        ...(separateTitles ? { projection: fieldLocale ? 'fieldChanges' : 'separateTitles', callScope: 'service', hintPolicy: 'asReported' } : {}),
+        rows } },
     }, origin, requests, failures);
     const page = await context.newPage();
     const grantsUrl = `${origin}/app/grants`;
@@ -1091,18 +1154,26 @@ async function exerciseActionMetadata(browser, width, scale, separateTitles) {
     const section = page.locator('[data-employee-grants]');
     await activate(page, section.locator('[data-employee-grant-open]'), width < 600);
     await activate(page, section.locator('[data-employee-action-open]'), width < 600);
+    await page.waitForFunction(({ initialSize, scale }) => {
+      const size = parseFloat(getComputedStyle(document.documentElement).fontSize);
+      return document.fonts.status === 'loaded' && Math.abs(size / initialSize * 100 - scale) < 0.1;
+    }, { initialSize, scale });
+    if (fieldLocale) {
+      await checkFieldDetails(page, section, fieldLocale, width, scale);
+      assert.deepEqual(views, ['2']);
+      assert.deepEqual(fieldRequests, [[origin + actionsUrl, '1']]);
+      assert.deepEqual(failures, []);
+      return;
+    }
     const row = section.locator('[data-action-status="changed"]');
     const summary = row.locator('summary');
     await activate(page, summary, false);
     assert.equal(await page.locator('html').getAttribute('lang'), 'es');
     assert.ok(await summary.evaluate(element => element.parentElement.open && document.activeElement === element));
-    await page.waitForFunction(({ initialSize, scale }) => {
-      const size = parseFloat(getComputedStyle(document.documentElement).fontSize);
-      return document.fonts.status === 'loaded' && Math.abs(size / initialSize * 100 - scale) < 0.1;
-    }, { initialSize, scale });
     await page.evaluate(async () => { await document.fonts.ready; });
     // An older server can ignore the opt-in. The UI must use the actual response shape.
     assert.deepEqual(views, ['2']);
+    assert.deepEqual(fieldRequests, [[origin + actionsUrl, '1']]);
     await section.getByText('El permiso abarca todo el servicio. No hay decisiones registradas por acción. El servicio aporta las descripciones. Esta vista no confirma las llamadas.', { exact: true }).waitFor();
     const searchLabel = separateTitles ? 'Buscar por nombre o cualquiera de los títulos de la acción' : 'Buscar por nombre o título de la acción';
     assert.ok(await section.getByRole('textbox', { name: searchLabel, exact: true }).isVisible());
@@ -1158,6 +1229,12 @@ async function exerciseActionMetadata(browser, width, scale, separateTitles) {
 const browser = await chromium.launch({ channel: 'chrome', args: ['--disable-background-networking', '--host-resolver-rules=MAP * ~NOTFOUND'] });
 const failed = [];
 try {
+  for (const locale of Object.keys(fieldLabels)) for (const [width, scale] of [[320, 200], [390, 100], [1280, 100]]) {
+    const title = `Action fields · ${locale} · ${width}px · ${scale}% root font`;
+    console.log(title);
+    try { await exerciseActionMetadata(browser, width, scale, true, locale); }
+    catch (error) { failed.push(`${title}: ${error.message}`); }
+  }
   for (const view of ['legacy', 'separateTitles']) {
     for (const [width, scale] of [[320, 100], [320, 200], [390, 100], [1280, 100]]) {
       const title = `Action metadata · es · ${width}px · ${scale}% root font · ${view}`;

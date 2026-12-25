@@ -110,6 +110,39 @@ function separateRow(name: string, overrides: Partial<EmployeeActionRow> = {}): 
   return actionRow(name, { current: separateSource(), previous: separateSource(), ...overrides });
 }
 
+const fieldProjection = { ...separateProjection, projection: 'fieldChanges' } as const;
+
+function fieldRow(): EmployeeActionRow {
+  return separateRow('field-review', {
+    status: 'changed', changes: ['inputSchema', 'outputSchema'],
+    inputFields: {
+      items: [
+        { name: 'accountId', previousRequired: null, currentRequired: true, definitionChanged: false },
+        { name: 'quantity', previousRequired: false, currentRequired: true, definitionChanged: true },
+        { name: 'поле٣', previousRequired: true, currentRequired: false, definitionChanged: false },
+      ], omittedCount: 2, otherChanges: true,
+    },
+    outputFields: {
+      items: [
+        { name: 'receipt', previousRequired: true, currentRequired: null, definitionChanged: false },
+        { name: 'status', previousRequired: false, currentRequired: false, definitionChanged: true },
+        { name: '𐐀', previousRequired: null, currentRequired: false, definitionChanged: false },
+      ], omittedCount: 0, otherChanges: false,
+    },
+  });
+}
+
+function fieldFirstPage(): EmployeeActionComparison {
+  return { ...fieldProjection, offset: 0, totalCount: 11, hasBaseline: true, rows: [
+    fieldRow(),
+    separateRow('unavailable-review', { status: 'changed', changes: ['inputSchema'], inputFields: { unavailable: true } }),
+    separateRow('other-review', { status: 'changed', changes: ['outputSchema'], outputFields: { items: [], omittedCount: 0, otherChanges: true } }),
+    separateRow('suppressed-review', { name: null, status: 'changed', changes: ['inputSchema', 'outputSchema'] }),
+    separateRow('unrelated-review', { status: 'changed', changes: ['titles'] }),
+    ...Array.from({ length: 5 }, (_, i) => separateRow(`same-field-${i}`)),
+  ], next: actionCursor };
+}
+
 const oldAnnotationTitle = 'Guía anterior · Откат релиза';
 const newAnnotationTitle = 'Guía actual · Откат релиза';
 const longTitle = 'Жá中'.repeat(53) + 'ñ';
@@ -881,27 +914,121 @@ describe('employee grant review on /grants', () => {
       ]);
       const actionReads = fixture.reads.filter(read => new URL(read.url).pathname.endsWith('/actions'));
       expect(actionReads).toHaveLength(2);
-      for (const read of actionReads) expect(read.headers.get('X-Korat-Action-View')).toBe('2');
+      for (const read of actionReads) {
+        expect(read.headers.get('X-Korat-Action-View')).toBe('2');
+        expect(read.headers.get('X-Korat-Action-Fields')).toBe('1');
+      }
       for (const read of fixture.reads.filter(read => !new URL(read.url).pathname.endsWith('/actions'))) {
         expect(read.headers.get('X-Korat-Action-View')).toBeNull();
+        expect(read.headers.get('X-Korat-Action-Fields')).toBeNull();
       }
       expect(fixture.decide).not.toHaveBeenCalled();
     },
   );
 
-  it('keeps the extended search projection across changes-only and subsequent pages', async () => {
+  it.each(['en', 'ru', 'es'] as const)('displays only bounded declared field changes separately (%s)', async locale => {
+    act(() => setLanguage(locale));
+    const m = employeeGrantMessages[locale];
     const fixture = renderReview();
     fixture.details.mockImplementation(() => HttpResponse.json(verifiedDetail(fixture.second)));
-    fixture.actions.mockImplementation(() => HttpResponse.json({ ...verifiedDetail(fixture.second), comparison: separateFirstPage() }));
+    fixture.actions.mockImplementation((_account, _activation, _grant, after) => HttpResponse.json({
+      ...verifiedDetail(fixture.second), comparison: after === null ? fieldFirstPage() : {
+        ...fieldProjection, offset: 10, totalCount: 11, hasBaseline: true, rows: [separateRow('last-field')], next: null,
+      },
+    }));
+    const view = within(await screen.findByRole('region', { name: m.title }));
+    await fixture.user.click(await openButton(view, secondGrant));
+    await fixture.user.click(await view.findByRole('button', { name: m.viewActions }));
+    const row = (await view.findByText('field-review')).closest('li')!;
+    expect(row.closest('[data-employee-action-view]')).toHaveAttribute('data-employee-action-view', 'fieldChanges');
+    const input = within(row.querySelector('[data-employee-action-fields="input"]')!);
+    const output = within(row.querySelector('[data-employee-action-fields="output"]')!);
+    const summary = input.getByText(m.inputFieldChanges);
+    summary.focus();
+    expect(summary).toHaveFocus();
+    await fixture.user.click(summary);
+    await fixture.user.click(output.getByText(m.outputFieldChanges));
+    const field = (name: string) => within(row).getByText(name).closest('[data-employee-action-field-item]')!;
+    expect(field('accountId')).toHaveTextContent(m.fieldAddedRequired);
+    expect(field('quantity')).toHaveTextContent(m.fieldNowRequired + ' · ' + m.fieldDefinitionChanged);
+    expect(field('поле٣')).toHaveTextContent(m.fieldNowOptional);
+    expect(field('receipt')).toHaveTextContent(m.fieldRemovedRequired);
+    expect(field('status')).toHaveTextContent(m.fieldDefinitionChanged);
+    expect(field('𐐀')).toHaveTextContent(m.fieldAddedOptional);
+    expect(input.getByText(m.fieldOmitted.replace('{count}', '2'))).toBeVisible();
+    expect(input.getByText(m.fieldOtherChanges)).toBeVisible();
+    expect(output.queryByText(m.fieldOtherChanges)).toBeNull();
+    const unavailable = within(view.getByText('unavailable-review').closest('li')!);
+    await fixture.user.click(unavailable.getByText(m.inputFieldChanges));
+    expect(unavailable.getByText(m.fieldDetailsUnavailable)).toBeVisible();
+    const other = within(view.getByText('other-review').closest('li')!);
+    await fixture.user.click(other.getByText(m.outputFieldChanges));
+    expect(other.getByText(m.fieldOtherChanges)).toBeVisible();
+    expect(view.getByText(m.nameUnavailable).closest('li')!.querySelector('[data-employee-action-fields]')).toBeNull();
+    expect(view.getByText('unrelated-review').closest('li')!.querySelector('[data-employee-action-fields]')).toBeNull();
+    expect(view.getByText(m.separateSearchScope)).toBeVisible();
+    expect(view.getByText(m.actionScope)).toBeVisible();
+    await fixture.user.click(view.getByRole('button', { name: m.next }));
+    expect(view.queryByText('accountId')).toBeNull();
+    expect(await view.findByText('last-field')).toBeVisible();
+    expect(fixture.decide).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['missing eligible key', (row: EmployeeActionRow) => { delete row.inputFields; }],
+    ['wrong-side key', (row: EmployeeActionRow) => { row.changes = ['outputSchema']; }],
+    ['suppressed name', (row: EmployeeActionRow) => { row.name = null; }],
+    ['unavailable with payload', (row: EmployeeActionRow) => { Object.assign(row.inputFields!, { unavailable: true }); }],
+    ['null summary', (row: EmployeeActionRow) => { Object.assign(row, { inputFields: null }); }],
+    ['empty diff', (row: EmployeeActionRow) => { row.inputFields = { items: [], omittedCount: 0, otherChanges: false }; }],
+    ['over limit', (row: EmployeeActionRow) => { Object.assign(row.inputFields!, { omittedCount: 510 }); }],
+    ['invalid count', (row: EmployeeActionRow) => { Object.assign(row.inputFields!, { omittedCount: 1.5 }); }],
+    ['invalid otherChanges', (row: EmployeeActionRow) => { Object.assign(row.inputFields!, { otherChanges: 'true' }); }],
+    ...[
+      { name: 'nested.path' }, { name: '9digit' }, { name: 'a²' }, { name: 'á' },
+      { name: '\u115f' }, { name: 'x\u200b' }, { name: 'a'.repeat(33) },
+      { previousRequired: null, currentRequired: null },
+      { previousRequired: null, currentRequired: true, definitionChanged: true },
+      { previousRequired: true, currentRequired: true, definitionChanged: false },
+      { previousRequired: 'false' }, { definitionChanged: 1 }, { description: 'excluded' },
+    ].map(overrides => [JSON.stringify(overrides), (row: EmployeeActionRow) => {
+      if (row.inputFields && 'items' in row.inputFields) Object.assign(row.inputFields.items[0], overrides);
+    }] as const),
+    ['duplicate', (row: EmployeeActionRow) => {
+      if (row.inputFields && 'items' in row.inputFields) row.inputFields.items[1].name = row.inputFields.items[0].name;
+    }],
+    ['non-ordinal', (row: EmployeeActionRow) => {
+      if (row.inputFields && 'items' in row.inputFields) row.inputFields.items.reverse();
+    }],
+    ['too many items', (row: EmployeeActionRow) => {
+      if (row.inputFields && 'items' in row.inputFields) row.inputFields.items.push({ ...row.inputFields.items[0], name: '𐐀' });
+    }],
+  ] as const)('rejects an invalid field projection (%s)', async (_problem, mutate) => {
+    const item = grant({ mode: 'anonymousHttp' });
+    const comparison = fieldFirstPage();
+    mutate(comparison.rows[0]);
+    server.use(http.get(`${endpoint}/:activationId/actions`, () => HttpResponse.json({ ...verifiedDetail(item), comparison })));
+    const target: GrantReviewTarget = { kind: 'actions', activationId: item.activationId, grantId: item.grantId,
+      query: null, changesOnly: false, after: null, offset: 0 };
+    const hook = renderHook(() => useEmployeeGrantSnapshot(owner, target));
+    await waitFor(() => expect(hook.result.current.status).toBe('failed'));
+    expect(JSON.stringify(hook.result.current)).not.toContain('accountId');
+  });
+
+  it.each(['separateTitles', 'fieldChanges'] as const)('keeps the extended search projection across changes-only and subsequent pages (%s)', async projection => {
+    const fixture = renderReview();
+    fixture.details.mockImplementation(() => HttpResponse.json(verifiedDetail(fixture.second)));
+    fixture.actions.mockImplementation(() => HttpResponse.json({ ...verifiedDetail(fixture.second), comparison: projection === 'fieldChanges' ? fieldFirstPage() : separateFirstPage() }));
     const matches = Array.from({ length: 11 }, (_, index) => separateRow(`match-${index}`, {
-      status: 'changed', changes: ['titles', 'annotations'],
+      status: 'changed', changes: projection === 'fieldChanges' ? ['titles', 'annotations', 'inputSchema'] : ['titles', 'annotations'],
+      ...(projection === 'fieldChanges' ? { inputFields: fieldRow().inputFields } : {}),
       current: separateSource({ title: 'Unchanged', annotationTitle: 'New annotation' }),
       previous: separateSource({ title: 'Unchanged', annotationTitle: oldAnnotationTitle }),
     }));
     fixture.search.mockImplementation((_account, _activation, _grant, body) => {
       const after = (body as { after?: string }).after;
       return HttpResponse.json({ ...verifiedDetail(fixture.second), comparison: {
-        ...separateProjection, offset: after ? 10 : 0, totalCount: 11, unfilteredTotalCount: 40,
+        ...separateProjection, projection, offset: after ? 10 : 0, totalCount: 11, unfilteredTotalCount: 40,
         hasBaseline: true, next: after ? null : actionCursor, changesOnly: true,
         rows: after ? matches.slice(10) : matches.slice(0, 10),
       } });
@@ -909,7 +1036,7 @@ describe('employee grant review on /grants', () => {
     const view = await region();
     await fixture.user.click(await openButton(view, secondGrant));
     await fixture.user.click(await view.findByRole('button', { name: t.viewActions }));
-    expect(await view.findByText('only-annotation-changed')).toBeVisible();
+    expect(await view.findByText(projection === 'fieldChanges' ? 'field-review' : 'only-annotation-changed')).toBeVisible();
     await fixture.user.click(view.getByRole('button', { name: t.actionChangesOnly }));
     expect(await view.findByText('match-0')).toBeVisible();
     const input = view.getByRole('textbox', { name: t.actionSearchLabelSeparate });
@@ -921,6 +1048,10 @@ describe('employee grant review on /grants', () => {
     const row = within(view.getByText('match-0').closest('li')!);
     await fixture.user.click(row.getByText(t.actionMetadata));
     expect(row.getByText(oldAnnotationTitle)).toBeVisible();
+    if (projection === 'fieldChanges') {
+      await fixture.user.click(row.getByText(t.inputFieldChanges));
+      expect(row.getByText('accountId')).toBeVisible();
+    }
     await fixture.user.click(view.getByRole('button', { name: t.next }));
     expect(view.queryByText('match-0')).toBeNull();
     expect((await view.findByText('match-10')).closest('li')!.querySelector('details')).not.toHaveAttribute('open');
@@ -929,7 +1060,7 @@ describe('employee grant review on /grants', () => {
       { query: oldAnnotationTitle, changesOnly: true, after: actionCursor });
     const posts = fixture.reads.filter(read => read.method === 'POST');
     expect(posts).toHaveLength(3);
-    expect(posts.every(read => read.headers.get('X-Korat-Action-View') === '2')).toBe(true);
+    expect(posts.every(read => read.headers.get('X-Korat-Action-View') === '2' && read.headers.get('X-Korat-Action-Fields') === '1')).toBe(true);
     expect(posts.every(read => read.cache === 'no-store' && read.redirect === 'error')).toBe(true);
   });
 
@@ -971,13 +1102,17 @@ describe('employee grant review on /grants', () => {
     ['separateTitles', 'legacy', 'search'],
     ['legacy', 'separateTitles', 'next'],
     ['separateTitles', 'legacy', 'next'],
+    ['fieldChanges', 'separateTitles', 'search'],
+    ['separateTitles', 'fieldChanges', 'search'],
+    ['fieldChanges', 'legacy', 'next'],
+    ['legacy', 'fieldChanges', 'next'],
   ] as const)('locks the comparison on a mixed-version response (%s to %s, %s)', async (initial, next, mode) => {
     const fixture = renderReview();
     fixture.details.mockImplementation(() => HttpResponse.json(verifiedDetail(fixture.second)));
-    const initialPage = initial === 'legacy' ? firstActionPage() : separateFirstPage();
+    const initialPage = initial === 'legacy' ? firstActionPage() : initial === 'fieldChanges' ? fieldFirstPage() : separateFirstPage();
     const row = next === 'legacy' ? actionRow('mixed-row') : separateRow('mixed-row');
     const offset = mode === 'search' ? 0 : initialPage.rows.length;
-    const mixed = { ...(next === 'legacy' ? {} : separateProjection), offset, totalCount: offset + 1,
+    const mixed = { ...(next === 'legacy' ? {} : next === 'fieldChanges' ? fieldProjection : separateProjection), offset, totalCount: offset + 1,
       ...(mode === 'search' ? { unfilteredTotalCount: 40 } : {}), hasBaseline: true, rows: [row], next: null };
     fixture.actions.mockImplementation((_account, _activation, _grant, after) => HttpResponse.json({
       ...verifiedDetail(fixture.second), comparison: after === null ? initialPage : mixed,
@@ -1215,25 +1350,27 @@ describe('employee grant review on /grants', () => {
     expect(view.queryByRole('textbox')).toBeNull();
   });
 
-  it('drops the extended continuation on account change and starts a fresh legacy review for the next owner', async () => {
+  it.each(['separateTitles', 'fieldChanges'] as const)('drops the extended continuation on account change and starts a fresh legacy review for the next owner (%s)', async projection => {
     const fixture = renderReview();
     const pending = deferred();
     const replacement = grant({ mode: 'anonymousHttp', grantId: replacementGrant, employeeName: 'Next owner employee' });
     fixture.details.mockImplementation((_account, _activation, id) => HttpResponse.json({
       ...verifiedDetail(id === secondGrant ? fixture.second : replacement), accountId: fixture.account.id,
     }));
-    fixture.actions.mockImplementationOnce(() => HttpResponse.json({ ...verifiedDetail(fixture.second), comparison: separateFirstPage() }))
+    fixture.actions.mockImplementationOnce(() => HttpResponse.json({ ...verifiedDetail(fixture.second), comparison: projection === 'fieldChanges' ? fieldFirstPage() : separateFirstPage() }))
       .mockImplementationOnce(async () => {
         await pending.pending;
-        return HttpResponse.json({ ...verifiedDetail(fixture.second), comparison: separateLastPage() });
+        return HttpResponse.json({ ...verifiedDetail(fixture.second), comparison: projection === 'fieldChanges' ? { ...separateLastPage(), ...fieldProjection } : separateLastPage() });
       })
       .mockImplementation(() => HttpResponse.json({ ...verifiedDetail(replacement), accountId: otherOwner, comparison: firstActionPage() }));
     const view = await region();
     await fixture.user.click(await openButton(view, secondGrant));
     await fixture.user.click(await view.findByRole('button', { name: t.viewActions }));
-    const initialRow = within((await view.findByText('only-annotation-changed')).closest('li')!);
-    await fixture.user.click(initialRow.getByText(t.actionMetadata));
-    expect(initialRow.getByText(oldAnnotationTitle)).toBeVisible();
+    const name = projection === 'fieldChanges' ? 'field-review' : 'only-annotation-changed';
+    const evidence = projection === 'fieldChanges' ? 'accountId' : oldAnnotationTitle;
+    const initialRow = within((await view.findByText(name)).closest('li')!);
+    await fixture.user.click(initialRow.getByText(projection === 'fieldChanges' ? t.inputFieldChanges : t.actionMetadata));
+    expect(initialRow.getByText(evidence)).toBeVisible();
     await fixture.user.click(view.getByRole('button', { name: t.next }));
     await waitFor(() => expect(fixture.actions).toHaveBeenLastCalledWith(owner, fixture.second.activationId, secondGrant, actionCursor));
     try {
@@ -1241,7 +1378,7 @@ describe('employee grant review on /grants', () => {
       fixture.rows.splice(0, 2, replacement);
       await act(() => fixture.client.invalidateQueries({ queryKey: queryKeys.auth.me() }));
       expect(await screen.findByText('Next owner employee')).toBeVisible();
-      expect(screen.queryByText(oldAnnotationTitle)).toBeNull();
+      expect(screen.queryByText(evidence)).toBeNull();
     } finally {
       pending.release();
     }
@@ -1251,13 +1388,13 @@ describe('employee grant review on /grants', () => {
     const legacy = (await fresh.findByText('changed-action')).closest('li')!;
     expect(legacy.closest('[data-employee-action-view]')).toHaveAttribute('data-employee-action-view', 'legacy');
     expect(fresh.queryByText(longName)).toBeNull();
-    expect(fresh.queryByText(oldAnnotationTitle)).toBeNull();
+    expect(fresh.queryByText(evidence)).toBeNull();
     expect(fixture.actions).toHaveBeenLastCalledWith(otherOwner, replacement.activationId, replacementGrant, null);
   });
 
-  it.each(['legacy', 'separateTitles'] as const)('keeps only permitted snapshot fields (%s)', async projection => {
+  it.each(['legacy', 'separateTitles', 'fieldChanges'] as const)('keeps only permitted snapshot fields (%s)', async projection => {
     const item = grant({ mode: 'anonymousHttp' });
-    const comparison = projection === 'legacy' ? firstActionPage() : separateFirstPage();
+    const comparison = projection === 'legacy' ? firstActionPage() : projection === 'fieldChanges' ? fieldFirstPage() : separateFirstPage();
     const sentinel = 'synthetic excluded field';
     const extended = {
       ...comparison,
@@ -2526,11 +2663,11 @@ describe('employee grant review on /grants', () => {
     },
   );
 
-  it('expires an action comparison with open metadata and continuation without another read', async () => {
+  it.each(['legacy', 'fieldChanges'] as const)('expires an action comparison with open metadata and continuation without another read (%s)', async projection => {
     const fixture = renderReview();
     fixture.details.mockImplementation(() => HttpResponse.json(verifiedDetail(fixture.second)));
     fixture.actions.mockImplementation(() => HttpResponse.json({
-      ...verifiedDetail(fixture.second), ...envelope(owner, 30_000), comparison: firstActionPage(),
+      ...verifiedDetail(fixture.second), ...envelope(owner, 30_000), comparison: projection === 'fieldChanges' ? fieldFirstPage() : firstActionPage(),
     }));
     const view = await region();
     await fixture.user.click(await openButton(view, secondGrant));
@@ -2541,15 +2678,16 @@ describe('employee grant review on /grants', () => {
         fireEvent.click(openActions);
         await vi.advanceTimersByTimeAsync(0);
       });
-      expect(view.getByText('changed-action')).toBeVisible();
-      const row = within(view.getByText('changed-action').closest('li')!);
-      fireEvent.click(row.getByText(t.actionMetadata));
-      expect(row.getByText('Previous title')).toBeVisible();
+      const name = projection === 'fieldChanges' ? 'field-review' : 'changed-action';
+      const evidence = projection === 'fieldChanges' ? 'accountId' : 'Previous title';
+      const row = within(view.getByText(name).closest('li')!);
+      fireEvent.click(row.getByText(projection === 'fieldChanges' ? t.inputFieldChanges : t.actionMetadata));
+      expect(row.getByText(evidence)).toBeVisible();
       expect(view.getByRole('button', { name: t.next })).toBeVisible();
       act(() => vi.advanceTimersByTime(30_001));
       expect(view.getByText(t.expired)).toBeVisible();
-      expect(view.queryByText('changed-action')).toBeNull();
-      expect(view.queryByText('Previous title')).toBeNull();
+      expect(view.queryByText(name)).toBeNull();
+      expect(view.queryByText(evidence)).toBeNull();
       expect(view.queryByText(t.actionListVerified)).toBeNull();
       expect(view.queryByRole('button', { name: t.next })).toBeNull();
       expect(fixture.actions).toHaveBeenCalledExactlyOnceWith(owner, fixture.second.activationId, secondGrant, null);

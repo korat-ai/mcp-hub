@@ -467,6 +467,7 @@ esac""")
         self.assertIn("SpaceMcp.MemberToolSnapshotTests", SUITES[AUTH_PROJECT])
         self.assertIn("SpaceMcp.MemberToolComparisonTests", SUITES[AUTH_PROJECT])
         self.assertIn("SpaceMcp.EmployeeActionComparisonTests", SUITES[AUTH_PROJECT])
+        self.assertIn("SpaceMcp.EmployeeActionFieldsTests", SUITES[AUTH_PROJECT])
         self.assertIn("SpaceMcp.MemberToolWitnessTests", SUITES[AUTH_PROJECT])
         self.assertIn("MemberToolWorkerTests", SUITES[AUTH_PROJECT])
         self.assertIn("SpaceMcp.MemberCatalogTests", SUITES[AUTH_PROJECT])
@@ -549,9 +550,11 @@ esac""")
             "tests/Korat.Auth.Tests/OrganizationPublicationWebTests.EmployeeActionSearch.cs",
             "tests/Korat.Auth.Tests/OrganizationPublicationWebTests.EmployeeActionTitles.cs",
             "tests/Korat.Auth.Tests/OrganizationPublicationWebTests.EmployeeActionTitlesPaging.cs",
+            "tests/Korat.Auth.Tests/OrganizationPublicationWebTests.EmployeeActionFields.cs",
             "tests/Korat.Auth.Tests/OrganizationPublicationWebTests.EmployeeGrantRequest.cs",
             "apps/Korat.Cloud/Observability/SentryScrub.cs",
             "tests/Korat.Auth.Tests/SpaceMcp/EmployeeActionComparisonTests.cs",
+            "tests/Korat.Auth.Tests/SpaceMcp/EmployeeActionFieldsTests.cs",
             "apps/Korat.Cloud/Web/Spaces/OrganizationPublications.LiveBinding.cs",
             "apps/Korat.Cloud/Web/Spaces/OrganizationSharingEndpoints.EmployeeGrants.cs",
             "apps/Korat.Cloud/Web/Auth/Endpoints/AuthApiEndpoints.cs",
@@ -866,8 +869,9 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
         witness = f"{AUTH_PROJECT}.SpaceMcp.MemberToolWitnessTests"
         comparison = f"{AUTH_PROJECT}.SpaceMcp.MemberToolComparisonTests"
         display = f"{AUTH_PROJECT}.SpaceMcp.EmployeeActionComparisonTests"
+        fields = f"{AUTH_PROJECT}.SpaceMcp.EmployeeActionFieldsTests"
         overview = f"{INTEGRATION_PROJECT}.SpaceOverviewTests"
-        required = {web, snapshot, storage, worker, witness, comparison, display, overview}
+        required = {web, snapshot, storage, worker, witness, comparison, display, fields, overview}
         critical = [
             (overview, "Get_ReturnsOnlyTheCallersOwnSpaceContents"),
             (overview, "Get_CarriesThePresenceContract_TheConsoleComputesFrom"),
@@ -916,6 +920,17 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
             (web, "EmployeeActionTitlesRejectInvalidNegotiationOnGetAndSearch"),
             (web, "EmployeeActionTitlesBoundActualEscapedPagesAndKeepContinuationsSeparate"),
             (web, "EmployeeActionTitlesSearchBothVersionsBeforePagingAndExcludeHiddenText"),
+            (web, "EmployeeActionFieldsCompareBothSidesWithoutChangingSearchOrAudit"),
+            (web, "EmployeeActionFieldsRequireUnambiguousHeadersAndTwoEligibleVersions"),
+            (web, "EmployeeActionFieldsBoundEscapedPagesAndRejectReusedOrStalePositions"),
+            (fields, "ReportsAddedRemovedAndDefinitionChangesWithExactWireShape"),
+            (fields, "CountsOmittedChangesAndKeepsOnlyOrdinalDisplayableIdentifiers"),
+            (fields, "ReportsRequiredMembershipAndIndependentOtherChanges"),
+            (fields, "ComparesImmediateDefinitionsAndExternalConstraintsWithoutExposingTheirContents"),
+            (fields, "MalformedOrMissingEvidenceReturnsOnlyUnavailable"),
+            (fields, "AcceptsExactly256PropertiesAndRequiredEntries"),
+            (fields, "NumericComparisonFailureAfterParentShortCircuitIsLocallyUnavailable"),
+            (fields, "SupportsSupplementaryIdentifiersAndExactUtf16Limit"),
             (display, "ProjectsStatusesChangesAndOnlyPresentSources"),
             (display, "DistinguishesEmptyBaselineFromNoBaseline"),
             (display, "PagePositionsIncludeSuppressedNamesAndRejectInvalidOffsets"),
