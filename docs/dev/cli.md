@@ -725,10 +725,10 @@ The script:
 6. Adds the install directory to the user-scope `Path` registry entry (persisted; no admin required).
 7. Prints next steps.
 
-To use the `--dev` pre-release channel:
+To use the `-Dev` pre-release channel:
 
 ```powershell
-& ([scriptblock]::Create((irm https://get.korat.ai/install.ps1))) --dev
+& ([scriptblock]::Create((irm https://get.korat.ai/install.ps1))) -Dev
 ```
 
 Environment overrides: `$env:KORAT_VERSION` (default `latest`), `$env:KORAT_INSTALL_DIR` (default `%LOCALAPPDATA%\Programs\korat`), `$env:KORAT_CHANNEL` (`stable` | `dev`).
