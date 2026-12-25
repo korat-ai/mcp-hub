@@ -4,12 +4,12 @@ import { onlineManager } from '@tanstack/react-query';
 import { ArrowDown, ArrowLeft, ArrowRight, ChevronRight, RefreshCw } from 'lucide-react';
 import { AccessReviewTime } from '@/components/domain/AccessReviewTime';
 import { Button } from '@/components/ui/button';
-import { formatMessage, useMessages } from '@/i18n';
+import { formatMessage, useLocale, useMessages } from '@/i18n';
 import { employeeGrantMessages } from '@/i18n/employeeGrants';
 import { serviceRequestMessages } from '@/i18n/serviceRequests';
 import { ApiError } from '@/lib/api';
 import { visibleName } from '@/lib/format';
-import type { EmployeeActionComparison, EmployeeActionRow, EmployeeActionSource, EmployeeGrant, EmployeeGrantActionList } from '@/types/api';
+import type { EmployeeActionComparison, EmployeeActionProjection, EmployeeActionRow, EmployeeActionSource, EmployeeGrant, EmployeeGrantActionList } from '@/types/api';
 import { useMe } from './hooks';
 import { normalizeAccountId } from './organizationSharing';
 import { RequestGrantReviewContext, snapshotIsCurrent, useEmployeeGrantSnapshot, watchSnapshotLifetime } from './employeeGrants';
@@ -17,13 +17,13 @@ import type { GrantReference, GrantReviewTarget, SnapshotLifetime } from './empl
 
 type Messages = typeof employeeGrantMessages.en;
 type ActionReadOutcome =
-  | { status: 'ready'; hasBaseline: boolean; lifetime: SnapshotLifetime }
-  | { status: 'expired' | 'unavailable' | 'unauthorized' | 'gone' };
+  | { status: 'ready'; hasBaseline: boolean; projection: EmployeeActionProjection; lifetime: SnapshotLifetime }
+  | { status: 'expired' | 'unavailable' | 'unauthorized' | 'gone' | 'invalid' };
 const firstPage = { kind: 'page', after: null } satisfies GrantReviewTarget;
 const idClass = 'block min-w-0 font-mono text-xs text-muted-foreground wrap-anywhere';
 const mobileFocusMargin = 'max-[720px]:scroll-mb-[calc(5rem+env(safe-area-inset-bottom))] max-[720px]:scroll-mt-4';
-const buttonClass = `h-auto min-h-10 max-w-full whitespace-normal max-sm:min-h-11 ${mobileFocusMargin}`;
-const summaryClass = `flex min-h-11 cursor-pointer list-none items-center gap-1 rounded-sm text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden ${mobileFocusMargin}`;
+const buttonClass = `h-auto min-h-10 max-w-full whitespace-normal wrap-anywhere max-sm:min-h-11 ${mobileFocusMargin}`;
+const summaryClass = `flex min-h-11 cursor-pointer list-none items-center gap-1 rounded-sm text-sm font-medium wrap-anywhere outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden ${mobileFocusMargin}`;
 const subscribeOnline = (notify: () => void) => onlineManager.subscribe(notify);
 const isOnline = () => onlineManager.isOnline();
 
@@ -63,7 +63,8 @@ function ReviewForAccount({ accountId, me, onRefreshRequests, decisionAccountId 
   const [previousRequest, setPreviousRequest] = useState(requestTarget);
   const [searchDraft, setSearchDraft] = useState('');
   const [hasActionBaseline, setHasActionBaseline] = useState(false);
-  const [actionSearchState, setActionSearchState] = useState<'active' | 'checking' | 'unavailable' | 'expired' | 'unauthorized' | 'gone'>('checking');
+  const [actionProjection, setActionProjection] = useState<EmployeeActionProjection>();
+  const [actionSearchState, setActionSearchState] = useState<'active' | 'checking' | 'unavailable' | 'expired' | 'unauthorized' | 'gone' | 'invalid'>('checking');
   // Keep only the two deadlines across page and search reads. The previous
   // rows remain owned by the child that is replaced on every new request.
   const [actionLifetime, setActionLifetime] = useState<SnapshotLifetime | null>(null);
@@ -79,6 +80,7 @@ function ReviewForAccount({ accountId, me, onRefreshRequests, decisionAccountId 
     setDetail(null);
     setSearchDraft('');
     setHasActionBaseline(false);
+    setActionProjection(undefined);
     setActionSearchState('checking');
     setActionLifetime(null);
     setRevision(current => current + 1);
@@ -91,9 +93,10 @@ function ReviewForAccount({ accountId, me, onRefreshRequests, decisionAccountId 
   const clearActionSearch = useCallback(() => {
     setActionLifetime(null);
     setHasActionBaseline(false);
+    setActionProjection(undefined);
     setSearchDraft('');
     setDetail(current => current?.kind === 'actions'
-      ? { ...current, query: null, changesOnly: false, after: null, offset: 0 } : current);
+      ? { ...current, query: null, changesOnly: false, after: null, offset: 0, expectedProjection: undefined } : current);
   }, []);
 
   const expireActionSearch = useCallback(() => {
@@ -105,20 +108,24 @@ function ReviewForAccount({ accountId, me, onRefreshRequests, decisionAccountId 
     if (actionLifetime) return watchSnapshotLifetime(actionLifetime, expireActionSearch);
   }, [actionLifetime, expireActionSearch]);
 
-  const actionAccessLost = actionSearchState === 'unauthorized' || actionSearchState === 'gone';
+  const actionReadBlocked = actionSearchState === 'unauthorized' || actionSearchState === 'gone' || actionSearchState === 'invalid';
   const refresh = useCallback((foreground = false) => {
-    const resetSearch = actionAccessLost || actionSearchState === 'unavailable' || actionSearchState === 'expired'
+    const resetSearch = actionReadBlocked || actionSearchState === 'unavailable' || actionSearchState === 'expired'
       || (actionLifetime !== null && !snapshotIsCurrent(actionLifetime));
     if (resetSearch) {
       setSearchDraft('');
       setActionLifetime(null);
       setHasActionBaseline(false);
+      setActionProjection(undefined);
       setActionSearchState('checking');
     } else if (foreground) setActionSearchState(state => state === 'active' ? 'checking' : state);
     setDetail(current => {
       if (current?.kind !== 'actions') return current;
       if (resetSearch) {
-        return { ...current, query: null, changesOnly: false, after: null, offset: 0 };
+        return { ...current, query: null, changesOnly: false, after: null, offset: 0, expectedProjection: undefined };
+      }
+      if (current.query === null && !current.changesOnly) {
+        return { ...current, after: null, offset: 0, expectedProjection: undefined };
       }
       return current.after !== null ? { ...current, after: null, offset: 0 } : current;
     });
@@ -130,7 +137,7 @@ function ReviewForAccount({ accountId, me, onRefreshRequests, decisionAccountId 
       if (refreshEpoch.current === epoch) setRefreshingAccount(false);
     }
     void refetchAccount({ cancelRefetch: false }).then(finish, finish);
-  }, [actionAccessLost, actionLifetime, actionSearchState, refetchAccount]);
+  }, [actionReadBlocked, actionLifetime, actionSearchState, refetchAccount]);
 
   useEffect(() => {
     function visibilityChanged() {
@@ -169,6 +176,7 @@ function ReviewForAccount({ accountId, me, onRefreshRequests, decisionAccountId 
     if (requestReview && !requestReview.isCurrent(Date.now())) return;
     setSearchDraft('');
     setHasActionBaseline(false);
+    setActionProjection(undefined);
     setActionSearchState('checking');
     setActionLifetime(null);
     setDetail({ kind: 'actions', activationId, grantId, request: requestTarget?.request, query: null, changesOnly: false, after: null, offset: 0 });
@@ -176,7 +184,9 @@ function ReviewForAccount({ accountId, me, onRefreshRequests, decisionAccountId 
     heading.current?.focus();
   }
   const onActionRead = useCallback((outcome: ActionReadOutcome) => {
-    if (outcome.status === 'expired' || outcome.status === 'unauthorized' || outcome.status === 'gone') {
+    if (outcome.status === 'expired' || outcome.status === 'unauthorized' || outcome.status === 'gone' || outcome.status === 'invalid') {
+      // The target also contains the applied filter and cursor. Discard it
+      // before a connectivity or account recheck can remount the reader.
       setActionSearchState(outcome.status);
       clearActionSearch();
       return;
@@ -184,29 +194,31 @@ function ReviewForAccount({ accountId, me, onRefreshRequests, decisionAccountId 
     if (outcome.status === 'ready') {
       setActionLifetime(outcome.lifetime);
       setHasActionBaseline(outcome.hasBaseline);
+      setActionProjection(outcome.projection);
       setActionSearchState('active');
     } else {
-      setActionLifetime(null);
-      setHasActionBaseline(false);
       setActionSearchState('unavailable');
-      setSearchDraft('');
+      clearActionSearch();
     }
   }, [clearActionSearch]);
 
   function moveActionPage(after: string | null, offset: number) {
     if (actionLifetime === null || !snapshotIsCurrent(actionLifetime)) return;
-    setDetail(current => current?.kind === 'actions' ? { ...current, after, offset } : current);
+    setDetail(current => current?.kind === 'actions' ? { ...current, after, offset,
+      expectedProjection: after !== null || current.query !== null || current.changesOnly ? actionProjection : undefined } : current);
     setRevision(current => current + 1);
     heading.current?.focus();
   }
   function applyActionSearch(query: string | null, changesOnly: boolean) {
     if (actionLifetime === null || !snapshotIsCurrent(actionLifetime)) return;
-    setDetail(current => current?.kind === 'actions' ? { ...current, query, changesOnly, after: null, offset: 0 } : current);
+    setDetail(current => current?.kind === 'actions' ? { ...current, query, changesOnly, after: null, offset: 0,
+      expectedProjection: query !== null || changesOnly ? actionProjection : undefined } : current);
     setRevision(current => current + 1);
   }
   function back() {
     setSearchDraft('');
     setHasActionBaseline(false);
+    setActionProjection(undefined);
     setActionLifetime(null);
     setActionSearchState('checking');
     if (detail?.kind === 'actions') {
@@ -252,9 +264,10 @@ function ReviewForAccount({ accountId, me, onRefreshRequests, decisionAccountId 
         : requestReview?.availability === 'unavailable' ? <p role="alert" className="text-sm text-destructive">{t.requestUnavailable}</p>
         : me.isSuccess && <>
           {target.kind === 'actions' && !actionSearchExpired && actionSearchState === 'active' && <ActionSearch draft={searchDraft} query={target.query} changesOnly={target.changesOnly} hasBaseline={hasActionBaseline}
+            projection={actionProjection ?? 'legacy'}
             onDraftChange={setSearchDraft} onApply={applyActionSearch} t={t} />}
-          {target.kind === 'actions' && actionAccessLost ? <p role="alert" className="text-sm text-destructive">
-            {actionSearchState === 'unauthorized' ? t.auth : t.actionUnavailable}
+          {target.kind === 'actions' && actionReadBlocked ? <p role="alert" className="text-sm text-destructive">
+            {actionSearchState === 'invalid' ? t.failed : actionSearchState === 'unauthorized' ? t.auth : t.actionUnavailable}
           </p> : target.kind === 'actions' && actionSearchExpired ? <p role="status" className="text-sm">{t.expired}</p>
             : <ReviewRead key={revision} heading={heading} accountId={accountId} target={target} onOpen={openDetail} onPage={moveToPage}
             onOpenActions={openActions} onActionPage={moveActionPage} onActionRead={onActionRead} />}
@@ -264,7 +277,7 @@ function ReviewForAccount({ accountId, me, onRefreshRequests, decisionAccountId 
           <ArrowLeft aria-hidden="true" /> {t.first}
         </Button>
       )}
-      {target.kind === 'actions' && !actionAccessLost && !actionSearchExpired && actionSearchState !== 'unavailable' && target.after !== null && (!requestReview || requestReview.availability === 'ready') && (
+      {target.kind === 'actions' && !actionReadBlocked && !actionSearchExpired && actionSearchState !== 'unavailable' && target.after !== null && (!requestReview || requestReview.availability === 'ready') && (
         <Button type="button" variant="outline" className={buttonClass} onClick={() => moveActionPage(null, 0)}>
           <ArrowLeft aria-hidden="true" /> {t.first}
         </Button>
@@ -273,11 +286,12 @@ function ReviewForAccount({ accountId, me, onRefreshRequests, decisionAccountId 
   );
 }
 
-function ActionSearch({ draft, query, changesOnly, hasBaseline, onDraftChange, onApply, t }: {
+function ActionSearch({ draft, query, changesOnly, hasBaseline, projection, onDraftChange, onApply, t }: {
   draft: string;
   query: string | null;
   changesOnly: boolean;
   hasBaseline: boolean;
+  projection: EmployeeActionProjection;
   onDraftChange: (value: string) => void;
   onApply: (query: string | null, changesOnly: boolean) => void;
   t: Messages;
@@ -298,12 +312,13 @@ function ActionSearch({ draft, query, changesOnly, hasBaseline, onDraftChange, o
         onApply(query, !changesOnly);
         if (changesOnly && !hasBaseline) input.current?.focus({ preventScroll: true });
       }}>{t.actionChangesOnly}</Button>}
-    <label htmlFor={id} className="block text-sm font-medium">{t.actionSearchLabel}</label>
+    <label htmlFor={id} className="block text-sm font-medium">{projection === 'separateTitles' ? t.actionSearchLabelSeparate : t.actionSearchLabel}</label>
+    <p id={`${id}-scope`} className="text-xs text-muted-foreground">{projection === 'separateTitles' ? t.separateSearchScope : t.legacySearchScope}</p>
     <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-center">
       <input id={id} ref={input} type="text" dir="auto" autoComplete="off" autoCapitalize="none" spellCheck={false}
-        value={draft} onChange={event => onDraftChange(event.target.value)} aria-invalid={tooLong} aria-describedby={tooLong ? `${id}-error` : undefined}
+        value={draft} onChange={event => onDraftChange(event.target.value)} aria-invalid={tooLong} aria-describedby={tooLong ? `${id}-scope ${id}-error` : `${id}-scope`}
         className={`min-h-11 w-full min-w-0 rounded-md border border-input bg-background px-3 py-2 text-base focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:text-sm ${mobileFocusMargin}`} />
-      <div className="grid min-w-0 grid-cols-2 gap-2 sm:flex sm:shrink-0">
+      <div className="grid min-w-0 grid-cols-[repeat(auto-fit,minmax(min(100%,7rem),1fr))] gap-2 sm:flex sm:shrink-0">
         <Button type="submit" variant="outline" className={buttonClass} disabled={(!trimmed && !changesOnly) || tooLong}>{t.actionSearch}</Button>
         <Button type="button" variant="ghost" className={buttonClass} disabled={query === null && !draft} onClick={() => {
           onDraftChange('');
@@ -331,7 +346,7 @@ function nameOf(name: string | null, id: string) {
   return name && visibleName(name) ? name : id;
 }
 
-function ReviewRead({ accountId, target, heading, onOpen, onPage, onOpenActions, onActionPage, onActionRead }: {
+function ReviewRead({ accountId, target: initialTarget, heading, onOpen, onPage, onOpenActions, onActionPage, onActionRead }: {
   heading: RefObject<HTMLHeadingElement | null>;
   accountId: string;
   target: GrantReviewTarget;
@@ -342,6 +357,9 @@ function ReviewRead({ accountId, target, heading, onOpen, onPage, onOpenActions,
   onActionRead: (outcome: ActionReadOutcome) => void;
 }) {
   const t = useMessages(employeeGrantMessages);
+  // Each revision owns a single read. A valid but unavailable comparison
+  // clears the next target while this mounted reader still shows its grant.
+  const [target] = useState(initialTarget);
   const read = useEmployeeGrantSnapshot(accountId, target);
   const firstResult = useRef<HTMLLIElement>(null);
   useLayoutEffect(() => {
@@ -350,10 +368,11 @@ function ReviewRead({ accountId, target, heading, onOpen, onPage, onOpenActions,
     else if (read.status === 'ready') {
       const { comparison, deadline, monotonicDeadline } = read.snapshot;
       onActionRead(comparison === null ? { status: 'unavailable' }
-        : { status: 'ready', hasBaseline: comparison.hasBaseline, lifetime: { deadline, monotonicDeadline } });
+        : { status: 'ready', hasBaseline: comparison.hasBaseline, projection: comparison.projection ?? 'legacy', lifetime: { deadline, monotonicDeadline } });
     } else if (read.status === 'failed') {
       if (read.code === 401 || read.code === 403) onActionRead({ status: 'unauthorized' });
       else if (read.code === 404) onActionRead({ status: 'gone' });
+      else if (read.code === undefined) onActionRead({ status: 'invalid' });
     }
   }, [onActionRead, read, target.kind]);
   useEffect(() => {
@@ -599,11 +618,13 @@ function ActionReview({ grant, actionList, comparison, t, onNext, filtered, firs
   filtered: boolean;
   firstResult: RefObject<HTMLLIElement | null>;
 }) {
-  return <article className="min-w-0 space-y-4 rounded-xl border border-border bg-card p-3 sm:p-4">
+  const locale = useLocale();
+  const projection = comparison?.projection ?? 'legacy';
+  return <article data-employee-action-view={comparison === null ? undefined : projection} className="min-w-0 space-y-4 rounded-xl border border-border bg-card p-3 sm:p-4">
     <h4 className="font-semibold">{t.actionComparison}</h4>
     <GrantContext grant={grant} t={t} />
     <dl><Field label={t.grantId}><Reference value={grant.grantId} /></Field></dl>
-    <details className="group">
+    <details key={locale} className="group">
       <summary className={summaryClass}><ChevronRight className="size-4 shrink-0 group-open:rotate-90" aria-hidden="true" /> {t.identifiers}</summary>
       <div className="min-w-0 space-y-3 rounded-md bg-muted/30 p-3">
         <dl className="grid min-w-0 gap-x-6 gap-y-2 sm:grid-cols-2">
@@ -620,10 +641,11 @@ function ActionReview({ grant, actionList, comparison, t, onNext, filtered, firs
         <p className="text-sm">{comparison.hasBaseline ? t.actionBaseline : t.actionNoBaseline}</p>
         {!filtered && <p role="status" className="text-sm text-muted-foreground">{comparisonStatus(comparison, t)}</p>}
       </div>
+      {projection === 'separateTitles' && <p data-employee-action-hint-policy className="text-xs text-muted-foreground">{t.hintPolicyAsReported}</p>}
       {comparison.rows.length > 0 && <>
         <p className="text-xs text-muted-foreground">{t.metadataCaveat}</p>
         <ul className="min-w-0 divide-y divide-border rounded-lg border border-border">
-          {comparison.rows.map((row, index) => <ActionRow key={comparison.offset + index} row={row} t={t}
+          {comparison.rows.map((row, index) => <ActionRow key={`${locale}:${projection}:${comparison.offset + index}`} row={row} projection={projection} t={t}
             firstResult={filtered && index === 0 ? firstResult : undefined} />)}
         </ul>
       </>}
@@ -634,13 +656,17 @@ function ActionReview({ grant, actionList, comparison, t, onNext, filtered, firs
   </article>;
 }
 
-function ActionRow({ row, t, firstResult }: { row: EmployeeActionRow; t: Messages; firstResult?: RefObject<HTMLLIElement | null> }) {
+function ActionRow({ row, projection, t, firstResult }: { row: EmployeeActionRow; projection: EmployeeActionProjection; t: Messages; firstResult?: RefObject<HTMLLIElement | null> }) {
   return <li data-employee-action-row data-action-status={row.status} ref={firstResult} tabIndex={firstResult ? -1 : undefined}
     className={`min-w-0 space-y-2 px-[min(0.75rem,4%)] py-3${firstResult ? ` scroll-mt-4 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-ring ${mobileFocusMargin}` : ''}`}>
     <div className="flex min-w-0 flex-wrap items-start justify-between gap-2">
-      <bdi className="min-w-0 flex-1 basis-32 font-mono text-sm font-medium whitespace-pre-wrap wrap-anywhere">{row.name ?? t.nameUnavailable}</bdi>
+      <div className="min-w-0 flex-1 basis-32 space-y-0.5">
+        <p className="text-xs text-muted-foreground">{t.sourceRoutingName}</p>
+        <bdi data-employee-action-name className="block min-w-0 font-mono text-sm font-medium whitespace-pre-wrap wrap-anywhere">{row.name ?? t.nameUnavailable}</bdi>
+      </div>
       <span className="rounded-md bg-muted px-2 py-0.5 text-xs font-medium wrap-anywhere">{t[row.status]}</span>
     </div>
+    {row.status === 'removed' && <p className="text-xs text-muted-foreground">{t.removedHistorical}</p>}
     {row.changes.length > 0 && <dl>
       <Field label={t.changedFields}>{row.changes.map(change => t[change]).join(', ')}</Field>
     </dl>}
@@ -649,23 +675,34 @@ function ActionRow({ row, t, firstResult }: { row: EmployeeActionRow; t: Message
         <ChevronRight className="size-4 shrink-0 group-open:rotate-90" aria-hidden="true" /> {t.actionMetadata}
       </summary>
       <div className="grid min-w-0 gap-3 rounded-md bg-muted/30 p-3 sm:grid-cols-2">
-        <ActionSource label={t.previousSource} source={row.previous} missing={row.status === 'noBaseline' ? t.noPreviousSource : t.absentSource} t={t} />
-        <ActionSource label={t.currentSource} source={row.current} missing={t.absentSource} t={t} />
+        <ActionSource version="previous" projection={projection} label={t.previousSource} source={row.previous} missing={row.status === 'noBaseline' ? t.noPreviousSource : t.absentSource} t={t} />
+        <ActionSource version="current" projection={projection} label={t.currentSource} source={row.current} missing={t.absentSource} t={t} />
       </div>
     </details>
   </li>;
 }
 
-function ActionSource({ label, source, missing, t }: { label: string; source: EmployeeActionSource | null; missing: string; t: Messages }) {
+function ActionSource({ version, projection, label, source, missing, t }: {
+  version: 'previous' | 'current'; projection: EmployeeActionProjection; label: string;
+  source: EmployeeActionSource | null; missing: string; t: Messages;
+}) {
   function hint(value: boolean | null) {
     return value === null ? t.unknown : value ? t.hintYes : t.hintNo;
   }
-  return <div className="min-w-0 space-y-2">
-    <h5 className="text-sm font-medium">{label}</h5>
+  const title = (field: 'title' | 'annotationTitle' | 'legacy', name: string, value: string | null) =>
+    <div data-employee-action-title={field} className="min-w-0">
+      <dt className="text-xs text-muted-foreground wrap-anywhere">{name}</dt>
+      <dd className="min-w-0 text-sm wrap-anywhere">{value === null ? t.unknown : <bdi className="whitespace-pre-wrap wrap-anywhere">{value}</bdi>}</dd>
+    </div>;
+  return <div data-employee-action-source={version} className="min-w-0 space-y-2">
+    <h5 className="text-sm font-medium wrap-anywhere">{label}</h5>
     {source === null ? <p className="text-sm text-muted-foreground">{missing}</p> : <dl className="min-w-0 space-y-1.5">
-      <Field label={t.sourceTitle}>{source.title === null ? t.unknown : <bdi className="whitespace-pre-wrap wrap-anywhere">{source.title}</bdi>}</Field>
+      {projection === 'separateTitles' ? <>
+        {title('title', t.sourceTitleSeparate, source.title)}
+        {title('annotationTitle', t.sourceAnnotationTitle, source.annotationTitle ?? null)}
+      </> : title('legacy', t.sourceLegacyLabel, source.title)}
       {(['readOnlyHint', 'destructiveHint', 'idempotentHint', 'openWorldHint'] as const).map(field =>
-        <div key={field} className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+        <div key={field} data-employee-action-hint={field} className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
           <dt className="min-w-0 flex-[1_1_10ch] text-xs text-muted-foreground wrap-anywhere">{t[field]}</dt>
           <dd className="max-w-full shrink-0 text-sm wrap-anywhere">{hint(source[field])}</dd>
         </div>)}

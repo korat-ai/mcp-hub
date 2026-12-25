@@ -140,12 +140,15 @@ service-wide grant and execution context, even when the app is disconnected.
 The detail card also shows the [list verification status and last complete
 read time](employee-grant-review.md#what-the-owner-can-confirm).
 A verified owner can now [compare two saved versions](employee-grant-review.md#comparing-actions)
-in the read-only pilot. The screen shows one title per source and the
-reported hints. The [MCP annotation contract](https://modelcontextprotocol.io/specification/2025-11-25/schema#toolannotations)
+in the read-only pilot. The [extended view](employee-grant-review.md#reading-both-titles)
+shows the routing name, both display titles on each side, the reported
+hints and how the catalog treats them today. A service-wide permission
+still applies. An older server supplies a single display label per version.
+The [MCP annotation contract](https://modelcontextprotocol.io/specification/2025-11-25/schema#toolannotations)
 limits destructive and repeat-effect hints to modifying actions. Future
 controls below would add explicit decisions and effective overrides.
 
-The Space owner opens **Access → Permissions**, selects the exact grant and
+In the proposed decision flow the Space owner opens **Access → Permissions**, selects the exact grant and
 checks the Space, caller, client, server, approved revision and upstream
 execution identity. Show the original tool name beside its display title.
 Keep three values distinct in English, Russian and Spanish.

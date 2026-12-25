@@ -2,7 +2,7 @@ import { createContext, useEffect, useState } from 'react';
 import { api, ApiError } from '@/lib/api';
 import { utcTimestamp } from '@/lib/time';
 import type {
-  EmployeeActionChange, EmployeeActionComparison, EmployeeActionRow, EmployeeActionSource,
+  EmployeeActionChange, EmployeeActionComparison, EmployeeActionProjection, EmployeeActionRow, EmployeeActionSource,
   EmployeeGrant, EmployeeGrantActionList, EmployeeGrantActions, EmployeeGrantByRequest, EmployeeGrantDetails,
   EmployeeGrantPage, ServiceRequestDto,
 } from '@/types/api';
@@ -23,7 +23,7 @@ export type GrantReviewTarget =
   | { kind: 'page'; after: string | null }
   | RequestGrantTarget
   | { kind: 'details'; activationId: string; grantId: string }
-  | ({ kind: 'actions'; query: string | null; changesOnly: boolean; after: string | null; offset: number; request?: ServiceRequestDto } & GrantReference);
+  | ({ kind: 'actions'; query: string | null; changesOnly: boolean; after: string | null; offset: number; expectedProjection?: EmployeeActionProjection; request?: ServiceRequestDto } & GrantReference);
 
 export type SnapshotLifetime = { deadline: number; monotonicDeadline: number };
 
@@ -57,6 +57,19 @@ function validGrant(grant: EmployeeGrant): boolean {
     && (grant.mode === 'anonymousHttp' || grant.mode === 'localProfile')
     && Number.isFinite(Date.parse(grant.issuedAt))
     && Date.parse(grant.expiresAt) > Date.parse(grant.issuedAt);
+}
+
+function copyGrant(value: EmployeeGrant): EmployeeGrant {
+  const {
+    activationId, grantId, employeeId, employeeName, clientId, clientName, organizationId,
+    organizationName, spaceId, spaceName, serverId, serviceName, publicationId,
+    executionBinding, mode, issuedAt, expiresAt,
+  } = value;
+  return {
+    activationId, grantId, employeeId, employeeName, clientId, clientName, organizationId,
+    organizationName, spaceId, spaceName, serverId, serviceName, publicationId,
+    executionBinding, mode, issuedAt, expiresAt,
+  };
 }
 
 const unconfirmedActionList: EmployeeGrantActionList = { status: 'unconfirmed', lastCompletedAt: null };
@@ -100,30 +113,63 @@ function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function validSource(value: unknown, name: string | null): value is EmployeeActionSource {
+// Check the display envelope before keeping any text from a comparison row.
+const hiddenDisplayCharacters = /[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Cn}\p{Zl}\p{Zp}\u115f\u1160\u2800\u3164\uffa0\ufffd]|\u034f|\u17b4|\u17b5|[\u180b-\u180f]|[\ufe00-\ufe0f]|[\u{e0100}-\u{e01ef}]/u;
+
+function validDisplayText(value: unknown, limit: number): value is string {
+  return typeof value === 'string' && value.length <= limit && value.trim() !== ''
+    && !hiddenDisplayCharacters.test(value) && !/[^\S ]/u.test(value);
+}
+
+function validSource(value: unknown, name: string | null, projection: EmployeeActionProjection): value is EmployeeActionSource {
+  const validTitle = (title: unknown) => title === null || (name !== null && validDisplayText(title, 160));
   return record(value)
-    && (value.title === null || (name !== null && typeof value.title === 'string' && value.title.length <= 160 && value.title.trim() !== ''))
+    && validTitle(value.title)
+    && (projection === 'separateTitles' ? validTitle(value.annotationTitle) : !('annotationTitle' in value))
     && hintFields.every(field => value[field] === null || typeof value[field] === 'boolean');
 }
 
-function validRow(value: unknown, hasBaseline: boolean): value is EmployeeActionRow {
-  if (!record(value) || (value.name !== null && (typeof value.name !== 'string' || value.name.length > 256 || value.name.trim() === ''))
+function validRow(value: unknown, hasBaseline: boolean, projection: EmployeeActionProjection): value is EmployeeActionRow {
+  if (!record(value) || (value.name !== null && !validDisplayText(value.name, 256))
     || !Array.isArray(value.changes) || value.changes.some(change => !actionChanges.has(change))
     || new Set(value.changes).size !== value.changes.length
     || (value.status === 'changed' ? value.changes.length === 0 : value.changes.length !== 0)) return false;
-  const name = value.name;
-  if (!hasBaseline) return value.status === 'noBaseline' && validSource(value.current, name) && value.previous === null;
+  const source = (source: unknown) => validSource(source, value.name as string | null, projection);
+  if (!hasBaseline) return value.status === 'noBaseline' && source(value.current) && value.previous === null;
   switch (value.status) {
-    case 'added': return validSource(value.current, name) && value.previous === null;
-    case 'removed': return value.current === null && validSource(value.previous, name);
+    case 'added': return source(value.current) && value.previous === null;
+    case 'removed': return value.current === null && source(value.previous);
     case 'same':
     case 'sameAfterGap':
-    case 'changed': return validSource(value.current, name) && validSource(value.previous, name);
+    case 'changed': return source(value.current) && source(value.previous);
     default: return false;
   }
 }
 
-const actionPageSize = 20;
+function copySource(value: EmployeeActionSource | null, projection: EmployeeActionProjection): EmployeeActionSource | null {
+  if (value === null) return null;
+  const { title, annotationTitle, readOnlyHint, destructiveHint, idempotentHint, openWorldHint } = value;
+  return {
+    title, readOnlyHint, destructiveHint, idempotentHint, openWorldHint,
+    ...(projection === 'separateTitles' ? { annotationTitle: annotationTitle ?? null } : {}),
+  };
+}
+
+function copyRow(value: EmployeeActionRow, projection: EmployeeActionProjection): EmployeeActionRow {
+  return {
+    name: value.name, status: value.status, changes: [...value.changes],
+    current: copySource(value.current, projection),
+    previous: copySource(value.previous, projection),
+  };
+}
+
+function comparisonProjection(value: Record<string, unknown>): EmployeeActionProjection {
+  if (!('projection' in value) && !('hintPolicy' in value) && !('callScope' in value)) return 'legacy';
+  if (value.projection === 'separateTitles' && value.hintPolicy === 'asReported' && value.callScope === 'service') {
+    return 'separateTitles';
+  }
+  throw new Error('Invalid action comparison projection');
+}
 
 function comparisonOf(
   value: unknown,
@@ -132,12 +178,17 @@ function comparisonOf(
 ): EmployeeActionComparison | null {
   if (value === null) return null;
   if (actionList.status !== 'verified' || !record(value)) throw new Error('Invalid action comparison');
+  const projection = comparisonProjection(value);
+  if (target.expectedProjection !== undefined && target.expectedProjection !== projection) {
+    throw new Error('Action comparison projection changed');
+  }
+  const actionPageSize = projection === 'separateTitles' ? 10 : 20;
   const { offset, totalCount, unfilteredTotalCount, hasBaseline, rows, next } = value;
-  if (offset !== target.offset || typeof totalCount !== 'number' || !Number.isInteger(totalCount)
+  if (target.offset % actionPageSize !== 0 || offset !== target.offset || typeof totalCount !== 'number' || !Number.isInteger(totalCount)
     || totalCount < 0 || totalCount > 20_000 || (target.offset > 0 && target.offset >= totalCount)
     || typeof hasBaseline !== 'boolean' || !Array.isArray(rows)
     || rows.length !== Math.min(actionPageSize, totalCount - target.offset)
-    || !rows.every(row => validRow(row, hasBaseline))) throw new Error('Invalid action comparison page');
+    || !rows.every(row => validRow(row, hasBaseline, projection))) throw new Error('Invalid action comparison page');
   if (target.changesOnly ? value.changesOnly !== true : 'changesOnly' in value) {
     throw new Error('Invalid action comparison mode');
   }
@@ -156,7 +207,9 @@ function comparisonOf(
     throw new Error('Invalid action comparison continuation');
   }
   return {
-    offset: target.offset, totalCount, hasBaseline, rows, next: hasMore ? next as string : null,
+    offset: target.offset, totalCount, hasBaseline, rows: rows.map(row => copyRow(row, projection)),
+    next: hasMore ? next as string : null,
+    ...(projection === 'separateTitles' ? { projection, hintPolicy: 'asReported' as const, callScope: 'service' as const } : {}),
     ...(filtered ? { unfilteredTotalCount: unfilteredTotalCount as number } : {}),
     ...(target.changesOnly ? { changesOnly: true as const } : {}),
   };
@@ -219,7 +272,7 @@ function snapshotOf(
     ? comparisonOf('comparison' in response ? response.comparison : undefined, target, actionList)
     : null;
   return {
-    checkedAt: response.checkedAt, recheckAt: response.recheckAt, grants, next, deadline, actionList, comparison,
+    checkedAt: response.checkedAt, recheckAt: response.recheckAt, grants: grants.map(copyGrant), next, deadline, actionList, comparison,
     // Start the lifetime bound before sending the request. Neither a slow reply
     // nor a wall clock set backwards should extend the server's snapshot horizon.
     monotonicDeadline: startedAt + Math.max(0, deadline - checkedAt),

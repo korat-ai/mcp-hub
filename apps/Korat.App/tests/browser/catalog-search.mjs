@@ -957,7 +957,7 @@ async function exerciseServiceRequests(browser, locale, width, first = false) {
 
 // Exercise the unfiltered owner review through its normal page and both saved
 // versions. All three hint values are present alongside a long service title.
-async function exerciseActionMetadata(browser, width, scale) {
+async function exerciseActionMetadata(browser, width, scale, separateTitles) {
   const context = await browser.newContext({ locale: 'es', viewport: { width, height: 844 },
     isMobile: width < 600, hasTouch: width < 600, reducedMotion: 'reduce', serviceWorkers: 'block' });
   const failures = [], requests = [];
@@ -975,14 +975,23 @@ async function exerciseActionMetadata(browser, width, scale) {
     const detail = { ...check, grant, actionList: { status: 'verified', lastCompletedAt: check.checkedAt } };
     const previous = { title: 'T'.repeat(150), readOnlyHint: true, destructiveHint: false, idempotentHint: null, openWorldHint: null };
     const current = { ...previous, title: 'U'.repeat(150), readOnlyHint: false, destructiveHint: true };
+    if (separateTitles) {
+      previous.annotationTitle = 'A'.repeat(160);
+      current.annotationTitle = 'B'.repeat(160);
+    }
     const path = '/api/organization-sharing/employee-grants';
     const listUrl = `${path}?accountId=${accountId}`;
     const detailUrl = `${path}/${grant.activationId}?accountId=${accountId}&grantId=${grant.grantId}`;
     const actionsUrl = `${path}/${grant.activationId}/actions?accountId=${accountId}&grantId=${grant.grantId}`;
+    const views = [];
+    context.on('request', request => {
+      if (request.url() === origin + actionsUrl) views.push(request.headers()['x-korat-action-view']);
+    });
     await mockRequests(context, {
       ...fixture, '/api/auth/me': { ...fixture['/api/auth/me'], employeeGrantReviewEnabled: true },
       [listUrl]: { ...check, grants: [grant], next: null }, [detailUrl]: detail,
       [actionsUrl]: { ...detail, comparison: { offset: 0, totalCount: 1, hasBaseline: true, next: null,
+        ...(separateTitles ? { projection: 'separateTitles', callScope: 'service', hintPolicy: 'asReported' } : {}),
         rows: [{ name: 'read-release-notes', status: 'changed', changes: ['titles', 'annotations'], previous, current }] } },
     }, origin, requests, failures);
     const page = await context.newPage();
@@ -1007,18 +1016,30 @@ async function exerciseActionMetadata(browser, width, scale) {
       return document.fonts.status === 'loaded' && Math.abs(size / initialSize * 100 - scale) < 0.1;
     }, { initialSize, scale });
     await page.evaluate(async () => { await document.fonts.ready; });
-    await section.getByText('El permiso abarca todo el servicio. Hub aún no establece permisos separados para cada acción. El servicio proporciona las descripciones y aquí no se verifican las llamadas.', { exact: true }).waitFor();
-    const labels = ['Título', 'Solo lectura', 'Puede sobrescribir o borrar datos', 'Sin efectos adicionales con los mismos datos', 'Recursos externos'];
-    for (const [heading, title, values] of [
-      ['Versión guardada anterior', previous.title, ['Sí', 'No', 'Desconocido', 'Desconocido']],
-      ['Lista actual', current.title, ['No', 'Sí', 'Desconocido', 'Desconocido']],
+    // An older server can ignore the opt-in. The UI must use the actual response shape.
+    assert.deepEqual(views, ['2']);
+    await section.getByText('El permiso abarca todo el servicio. No hay decisiones registradas por acción. El servicio aporta las descripciones. Esta vista no confirma las llamadas.', { exact: true }).waitFor();
+    const searchLabel = separateTitles ? 'Buscar por nombre o cualquiera de los títulos de la acción' : 'Buscar por nombre o título de la acción';
+    assert.ok(await section.getByRole('textbox', { name: searchLabel, exact: true }).isVisible());
+    await checkReadableText(section.getByRole('button', { name: 'Borrar búsqueda', exact: true }), 'Borrar búsqueda', 'Clear action search');
+    await checkReadableText(section.locator('summary').filter({ hasText: 'Identificadores' }), 'Identificadores', 'Grant identifiers');
+    const policy = 'El catálogo conserva los valores «Sí» y «No» del servicio. Omite los indicadores ausentes o no válidos.';
+    const policyText = section.getByText(policy, { exact: true });
+    if (separateTitles) await checkReadableText(policyText, policy, 'Catalog policy');
+    else assert.equal(await policyText.count(), 0);
+    const titleLabels = separateTitles ? ['Título (title)', 'Título de anotación (annotations.title)'] : ['Etiqueta visible'];
+    const labels = [...titleLabels, 'Solo lectura', 'Puede sobrescribir o borrar datos', 'Sin efectos adicionales con los mismos datos', 'Recursos externos'];
+    for (const [heading, version, values] of [
+      ['Versión guardada anterior', previous, ['Sí', 'No', 'Desconocido', 'Desconocido']],
+      ['Lista actual', current, ['No', 'Sí', 'Desconocido', 'Desconocido']],
     ]) {
       const source = row.getByRole('heading', { name: heading, exact: true }).locator('..');
       const terms = source.locator('dt');
       assert.deepEqual(await terms.allTextContents(), labels);
       const fields = source.locator('dd');
       assert.equal(await fields.count(), labels.length);
-      for (const [index, value] of [title, ...values].entries()) {
+      const titles = separateTitles ? [version.title, version.annotationTitle] : [version.title];
+      for (const [index, value] of [...titles, ...values].entries()) {
         const field = fields.nth(index);
         await checkReadableText(terms.nth(index), labels[index], `${heading}: label ${labels[index]}`);
         await checkReadableText(field, value, `${heading}: ${labels[index]}`);
@@ -1037,7 +1058,7 @@ async function exerciseActionMetadata(browser, width, scale) {
           const belowLabel = element.getBoundingClientRect().top >= element.previousElementSibling.getBoundingClientRect().bottom - 1;
           return { lines, fits, belowLabel };
         });
-        if (index === 0) assert.ok(lines > 1, `${heading}: long titles must wrap`);
+        if (index < titleLabels.length) assert.ok(lines > 1, `${heading}: long titles must wrap`);
         else if (fits) assert.equal(lines, 1, `${heading}: ${value} should stay on one line`);
         else assert.ok(belowLabel, `${heading}: ${value} needs a full row at this text size`);
       }
@@ -1052,10 +1073,13 @@ async function exerciseActionMetadata(browser, width, scale) {
 const browser = await chromium.launch({ channel: 'chrome', args: ['--disable-background-networking', '--host-resolver-rules=MAP * ~NOTFOUND'] });
 const failed = [];
 try {
-  for (const [width, scale] of [[320, 100], [320, 200], [390, 100], [1280, 100]]) {
-    console.log(`Action metadata · es · ${width}px · ${scale}% root font`);
-    try { await exerciseActionMetadata(browser, width, scale); }
-    catch (error) { failed.push(`Action metadata es ${width}px ${scale}%: ${error.message}`); }
+  for (const view of ['legacy', 'separateTitles']) {
+    for (const [width, scale] of [[320, 100], [320, 200], [390, 100], [1280, 100]]) {
+      const title = `Action metadata · es · ${width}px · ${scale}% root font · ${view}`;
+      console.log(title);
+      try { await exerciseActionMetadata(browser, width, scale, view === 'separateTitles'); }
+      catch (error) { failed.push(`${title}: ${error.message}`); }
+    }
   }
   for (const locale of Object.keys(languages)) for (const [width, scale] of [[320, 100], [320, 125], [320, 200], [390, 200], [1280, 100]]) {
     console.log(`Catalog search · ${locale} · ${width}px · ${scale}% root font`);

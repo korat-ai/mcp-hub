@@ -11,24 +11,33 @@ namespace Korat.Cloud.Web.Spaces;
 // A cursor only records a position and a fingerprint. It cannot select
 // an observation or substitute for authorization or a new live check.
 internal sealed record EmployeeActionRequest(IDataProtector Protector, EmployeeActionRequest.Cursor? After, string? Query = null,
-    bool ChangesOnly = false)
+    bool ChangesOnly = false, bool SeparateTitles = false)
 {
     internal const int MaxBytes = 96 * 1024;
     private const int MaxSearchRequestBytes = 8 * 1024;
     internal sealed record Cursor(string Scope, int Offset);
 
-    internal static EmployeeActionRequest Parse(IDataProtectionProvider provider, string? after)
+    internal static bool ReadSeparateTitlesHeader(HttpRequest request)
     {
-        var protector = provider.CreateProtector("Korat.OrganizationSharing.EmployeeActions.v1");
-        if (after is null) return new(protector, null);
+        if (!request.Headers.TryGetValue("X-Korat-Action-View", out var view)) return false;
+        if (view.Count != 1 || view[0] != "2") throw new SharingRejected(Invalid);
+        return true;
+    }
+
+    internal static EmployeeActionRequest Parse(IDataProtectionProvider provider, string? after, bool separateTitles)
+    {
+        var protector = provider.CreateProtector(separateTitles
+            ? "Korat.OrganizationSharing.EmployeeActions.v2"
+            : "Korat.OrganizationSharing.EmployeeActions.v1");
+        if (after is null) return new(protector, null, SeparateTitles: separateTitles);
         if (after.Length is 0 or > 1024) throw new SharingRejected(Invalid);
         try
         {
             var cursor = JsonSerializer.Deserialize<Cursor>(protector.Unprotect(after));
             if (cursor is not { Scope.Length: 64, Offset: > 0 and < 20_000 } ||
-                cursor.Offset % EmployeeActionComparisonDto.PageSize != 0)
+                cursor.Offset % EmployeeActionComparisonDto.GetPageSize(separateTitles) != 0)
                 throw new SharingRejected(Invalid);
-            return new(protector, cursor);
+            return new(protector, cursor, SeparateTitles: separateTitles);
         }
         catch (Exception ex) when (ex is CryptographicException or JsonException)
         {
@@ -37,7 +46,7 @@ internal sealed record EmployeeActionRequest(IDataProtector Protector, EmployeeA
     }
 
     internal static async Task<EmployeeActionRequest> ParseSearchAsync(HttpRequest request, IDataProtectionProvider provider,
-        CancellationToken ct)
+        bool separateTitles, CancellationToken ct)
     {
         if (!request.HasJsonContentType() || request.ContentLength > MaxSearchRequestBytes)
             throw new SharingRejected(Invalid);
@@ -76,7 +85,7 @@ internal sealed record EmployeeActionRequest(IDataProtector Protector, EmployeeA
                 }
             }
             if ((query is null && !changesOnly) || query is { Length: 0 or > 256 }) throw new SharingRejected(Invalid);
-            return Parse(provider, after) with { Query = query, ChangesOnly = changesOnly };
+            return Parse(provider, after, separateTitles) with { Query = query, ChangesOnly = changesOnly };
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException)
         {
@@ -142,7 +151,7 @@ internal sealed partial class OrganizationPublications
             var current = MemberToolSnapshot.Decode(slots.Snapshot);
             var previous = slots.Previous is null ? null : MemberToolSnapshot.Decode(slots.Previous);
             return EmployeeActionComparisonDto.Create(current, previous, request.After?.Offset ?? 0,
-                offset => request.Next(scope, offset), request.Query, request.ChangesOnly);
+                offset => request.Next(scope, offset), request.Query, request.ChangesOnly, request.SeparateTitles);
         }
         catch (Exception ex) when (ex is InvalidOperationException or InvalidDataException or JsonException)
         {

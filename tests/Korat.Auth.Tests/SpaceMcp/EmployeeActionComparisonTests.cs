@@ -204,6 +204,15 @@ public sealed class EmployeeActionComparisonTests
         Assert.Null(filtered.Next);
         Assert.Throws<InvalidDataException>(() =>
             EmployeeActionComparisonDto.Create(latestSnapshot, previousSnapshot, 20_000, _ => "cursor", changesOnly: true));
+
+        var extendedLast = Page(latestSnapshot, previousSnapshot, offset: 19_990, separateTitles: true);
+        Assert.Equal(20_000, extendedLast.TotalCount);
+        Assert.Equal(19_990, extendedLast.Offset);
+        Assert.Equal(10, extendedLast.Rows.Count);
+        Assert.Equal("tool-19990", extendedLast.Rows[0].Name);
+        Assert.Equal("tool-19999", extendedLast.Rows[^1].Name);
+        Assert.Null(extendedLast.Next);
+        Assert.Throws<InvalidDataException>(() => Page(latestSnapshot, previousSnapshot, offset: 20_000, separateTitles: true));
     }
 
     [Fact]
@@ -331,8 +340,204 @@ public sealed class EmployeeActionComparisonTests
             EmployeeActionComparisonDto.Create(changed, baseline, 0, _ => throw new Exception("Unexpected continuation."), changesOnly: true));
     }
 
+    [Fact]
+    public void SeparateTitlesWireShapeIncludesBothNullableTitlesAndMetadata()
+    {
+        var baseline = Snapshot("""
+            [{"name":"changed","title":"old tool title","annotations":{"title":"old annotation title"}},
+             {"name":"removed","title":"previous only"}]
+            """);
+        var current = Snapshot("""
+            [{"name":"changed","title":"new tool title","annotations":{"title":"new annotation title",
+                "readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}},
+             {"name":"added"}]
+            """, baseline);
+        var page = Page(current, baseline, separateTitles: true);
+        var json = JsonSerializer.SerializeToElement(page, JsonSerializerOptions.Web);
+        Assert.Equal(new[] { "callScope", "hasBaseline", "hintPolicy", "next", "offset", "projection", "rows", "totalCount" },
+            json.EnumerateObject().Select(property => property.Name).Order(StringComparer.Ordinal));
+        Assert.Equal("separateTitles", json.GetProperty("projection").GetString());
+        Assert.Equal("service", json.GetProperty("callScope").GetString());
+        Assert.Equal("asReported", json.GetProperty("hintPolicy").GetString());
+        var rows = json.GetProperty("rows");
+        var added = rows[0];
+        var changed = rows[1];
+        var removed = rows[2];
+        Assert.Equal(JsonValueKind.Null, added.GetProperty("previous").ValueKind);
+        Assert.Equal(JsonValueKind.Null, removed.GetProperty("current").ValueKind);
+        Assert.Equal(JsonValueKind.Null, added.GetProperty("current").GetProperty("title").ValueKind);
+        Assert.Equal(JsonValueKind.Null, added.GetProperty("current").GetProperty("annotationTitle").ValueKind);
+        Assert.Equal(JsonValueKind.Null, removed.GetProperty("previous").GetProperty("annotationTitle").ValueKind);
+        Assert.Equal("new tool title", changed.GetProperty("current").GetProperty("title").GetString());
+        Assert.Equal("new annotation title", changed.GetProperty("current").GetProperty("annotationTitle").GetString());
+        Assert.Equal("old tool title", changed.GetProperty("previous").GetProperty("title").GetString());
+        Assert.Equal("old annotation title", changed.GetProperty("previous").GetProperty("annotationTitle").GetString());
+        var currentSource = changed.GetProperty("current");
+        Assert.True(currentSource.GetProperty("readOnlyHint").GetBoolean());
+        Assert.False(currentSource.GetProperty("destructiveHint").GetBoolean());
+        Assert.True(currentSource.GetProperty("idempotentHint").GetBoolean());
+        Assert.False(currentSource.GetProperty("openWorldHint").GetBoolean());
+        foreach (var row in rows.EnumerateArray())
+        {
+            Assert.Equal(new[] { "changes", "current", "name", "previous", "status" },
+                row.EnumerateObject().Select(property => property.Name).Order(StringComparer.Ordinal));
+            foreach (var source in new[] { row.GetProperty("current"), row.GetProperty("previous") })
+            {
+                if (source.ValueKind == JsonValueKind.Null) continue;
+                Assert.Equal(new[] { "annotationTitle", "destructiveHint", "idempotentHint", "openWorldHint", "readOnlyHint", "title" },
+                    source.EnumerateObject().Select(property => property.Name).Order(StringComparer.Ordinal));
+            }
+        }
+
+        var empty = Snapshot("[]");
+        foreach (var emptyPage in new[] { Page(empty, separateTitles: true),
+                     EmployeeActionComparisonDto.Create(current, baseline, 0, _ => "cursor", "no-match", separateTitles: true) })
+        {
+            var emptyJson = JsonSerializer.SerializeToElement(emptyPage, JsonSerializerOptions.Web);
+            Assert.Equal("separateTitles", emptyJson.GetProperty("projection").GetString());
+            Assert.Equal("service", emptyJson.GetProperty("callScope").GetString());
+            Assert.Equal("asReported", emptyJson.GetProperty("hintPolicy").GetString());
+            Assert.Equal(0, emptyJson.GetProperty("rows").GetArrayLength());
+        }
+    }
+
+    [Fact]
+    public void SeparateTitlesValidateIndependentlyAndLegacyKeepsOriginalPrecedence()
+    {
+        var snapshot = Snapshot("""
+            [{"name":"both","title":"visible top","annotations":{"title":"visible annotation"}},
+             {"name":"missing","annotations":{"title":"fallback legacy"}},
+             {"name":"null-top","title":null,"annotations":{"title":"valid after null"}},
+             {"name":"wrong-top","title":{},"annotations":{"title":"valid after object"}},
+             {"name":"unsafe-top","title":"hidden unsafe top\u202e","annotations":{"title":"valid after unsafe"}},
+             {"name":"unsafe-annotation","title":"valid before unsafe","annotations":{"title":"hidden unsafe annotation\u200b"}},
+             {"name":"wrong-annotation","title":"valid before object","annotations":{"title":[]}},
+             {"name":"suppressed\u200b","title":"hidden name top","annotations":{"title":"hidden name annotation","readOnlyHint":true}},
+             {"name":"null-annotation","title":"valid before null","annotations":{"title":null}}]
+            """);
+        var legacy = Page(snapshot);
+        var extended = Page(snapshot, separateTitles: true);
+        Assert.Collection(extended.Rows.Select(row => Assert.IsType<EmployeeActionSeparateTitlesSourceDto>(row.Current)),
+            source => Assert.Equal(("visible top", "visible annotation"), (source.Title, source.AnnotationTitle)),
+            source => Assert.Equal((null, "fallback legacy"), (source.Title, source.AnnotationTitle)),
+            source => Assert.Equal(("valid before null", null), (source.Title, source.AnnotationTitle)),
+            source => Assert.Equal((null, "valid after null"), (source.Title, source.AnnotationTitle)),
+            source =>
+            {
+                Assert.Null(source.Title);
+                Assert.Null(source.AnnotationTitle);
+                Assert.True(source.ReadOnlyHint);
+            },
+            source => Assert.Equal(("valid before unsafe", null), (source.Title, source.AnnotationTitle)),
+            source => Assert.Equal((null, "valid after unsafe"), (source.Title, source.AnnotationTitle)),
+            source => Assert.Equal(("valid before object", null), (source.Title, source.AnnotationTitle)),
+            source => Assert.Equal((null, "valid after object"), (source.Title, source.AnnotationTitle)));
+        Assert.Equal(new[] { "visible top", "fallback legacy", "valid before null", null, null,
+            "valid before unsafe", null, "valid before object", null }, legacy.Rows.Select(row => row.Current!.Title));
+        Assert.DoesNotContain("annotationTitle", JsonSerializer.Serialize(legacy, JsonSerializerOptions.Web));
+        Assert.DoesNotContain("hidden", JsonSerializer.Serialize(extended, JsonSerializerOptions.Web));
+        foreach (var row in extended.Rows)
+            Assert.DoesNotContain("visible annotation", row.Current!.ToString());
+    }
+
+    [Fact]
+    public void SeparateTitlesKeepExactUnicodeLimitsAndSuppressEachOverLimitField()
+    {
+        var exactTitle = new string('t', 158) + "😀";
+        var exactAnnotation = new string('a', 158) + "😀";
+        var snapshot = Snapshot(new JsonArray(
+            new JsonObject { ["name"] = "exact", ["title"] = exactTitle,
+                ["annotations"] = new JsonObject { ["title"] = exactAnnotation } },
+            new JsonObject { ["name"] = "top-over-limit", ["title"] = "secret" + exactTitle,
+                ["annotations"] = new JsonObject { ["title"] = exactAnnotation } },
+            new JsonObject { ["name"] = "annotation-over-limit", ["title"] = exactTitle,
+                ["annotations"] = new JsonObject { ["title"] = "secret" + exactAnnotation } }).ToJsonString());
+        var page = Page(snapshot, separateTitles: true);
+        var exact = Assert.IsType<EmployeeActionSeparateTitlesSourceDto>(page.Rows.Single(row => row.Name == "exact").Current);
+        Assert.Equal(exactTitle, exact.Title);
+        Assert.Equal(exactAnnotation, exact.AnnotationTitle);
+        var top = Assert.IsType<EmployeeActionSeparateTitlesSourceDto>(page.Rows.Single(row => row.Name == "top-over-limit").Current);
+        Assert.Null(top.Title);
+        Assert.Equal(exactAnnotation, top.AnnotationTitle);
+        var annotation = Assert.IsType<EmployeeActionSeparateTitlesSourceDto>(page.Rows.Single(row => row.Name == "annotation-over-limit").Current);
+        Assert.Equal(exactTitle, annotation.Title);
+        Assert.Null(annotation.AnnotationTitle);
+        Assert.Empty(EmployeeActionComparisonDto.Create(snapshot, null, 0, _ => "cursor", "secret", separateTitles: true).Rows);
+        Assert.Null(Page(snapshot).Rows.Single(row => row.Name == "top-over-limit").Current!.Title);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SearchesOnlyTitlesVisibleInThatProjectionAndPreservesChangesFilter(bool separateTitles)
+    {
+        var baseline = Snapshot("""
+            [{"name":"removed","title":"old top","annotations":{"title":"old secondary"}},
+             {"name":"changed","title":"before","annotations":{"title":"before secondary"}},
+             {"name":"same","title":"common text","annotations":{"title":"same secondary"}}]
+            """);
+        var current = Snapshot("""
+            [{"name":"added","title":"current top","annotations":{"title":"new secondary"},"description":"hidden description"},
+             {"name":"changed","title":"common text","annotations":{"title":"after secondary"}},
+             {"name":"fallback","annotations":{"title":"fallback label"}},
+             {"name":"invalid-top","title":"hidden unsafe\u200b","annotations":{"title":"safe sibling"}},
+             {"name":"invalid-annotation","title":"safe primary","annotations":{"title":"hidden annotation\u202e"}},
+             {"name":"hidden routing\u200b","title":"hidden top","annotations":{"title":"hidden for both"}},
+             {"name":"same","title":"common text","annotations":{"title":"same secondary"}}]
+            """, baseline);
+        string?[] Match(string query, bool changesOnly = false) => EmployeeActionComparisonDto.Create(current, baseline, 0,
+            _ => "cursor", query, changesOnly, separateTitles).Rows.Select(row => row.Name).ToArray();
+        Assert.Equal(new[] { "added" }, Match("CURRENT TOP"));
+        Assert.Equal(new[] { "removed" }, Match("old top"));
+        Assert.Equal(new[] { "fallback" }, Match("fallback label"));
+        Assert.Equal(new[] { "invalid-annotation" }, Match("safe primary"));
+        Assert.Equal(new[] { "changed", "same" }, Match("common text"));
+        Assert.Equal(new[] { "changed" }, Match("common text", changesOnly: true));
+        Assert.Equal(new[] { "changed" }, Match("changed"));
+        Assert.Empty(Match("hidden"));
+        Assert.Equal(separateTitles ? new[] { "added" } : Array.Empty<string>(), Match("new secondary"));
+        Assert.Equal(separateTitles ? new[] { "removed" } : Array.Empty<string>(), Match("old secondary"));
+        Assert.Equal(separateTitles ? new[] { "changed" } : Array.Empty<string>(), Match("before secondary"));
+        Assert.Equal(separateTitles ? new[] { "invalid-top" } : Array.Empty<string>(), Match("safe sibling"));
+        Assert.Empty(Match("same secondary", changesOnly: true));
+    }
+
+    [Theory]
+    [InlineData(false, 20)]
+    [InlineData(true, 10)]
+    public void PositionAndSearchPageBoundariesDependOnTheProjection(bool separateTitles, int pageSize)
+    {
+        var snapshot = Snapshot(new JsonArray(Enumerable.Range(0, 21).Select(i => new JsonObject
+        {
+            ["name"] = $"tool-{i:D2}", ["title"] = "matched title"
+        }).ToArray()).ToJsonString());
+        foreach (var query in new[] { null, "matched" })
+        {
+            var offsets = new List<int>();
+            EmployeeActionComparisonDto Read(int offset) => EmployeeActionComparisonDto.Create(snapshot, null, offset,
+                position => { offsets.Add(position); return $"cursor-{position}"; }, query, separateTitles: separateTitles);
+            var expectedNames = Enumerable.Range(0, 21).Select(i => $"tool-{i:D2}").ToArray();
+            var names = new List<string?>();
+            for (var offset = 0; offset <= 20; offset += pageSize)
+            {
+                var page = Read(offset);
+                Assert.Equal(offset, page.Offset);
+                Assert.Equal(21, page.TotalCount);
+                Assert.Equal(offset == 20 ? null : $"cursor-{offset + pageSize}", page.Next);
+                Assert.Equal(Math.Min(pageSize, 21 - offset), page.Rows.Count);
+                names.AddRange(page.Rows.Select(row => row.Name));
+            }
+            Assert.Equal(expectedNames, names);
+            Assert.Equal(Enumerable.Range(1, 20 / pageSize).Select(i => i * pageSize), offsets);
+            Assert.Throws<InvalidDataException>(() => Read(-pageSize));
+            Assert.Throws<InvalidDataException>(() => Read(pageSize - 1));
+            Assert.Throws<InvalidDataException>(() => Read(20 + pageSize));
+        }
+    }
+
     private static EmployeeActionComparisonDto Page(MemberToolSnapshot current, MemberToolSnapshot? previous = null,
-        int offset = 0) => EmployeeActionComparisonDto.Create(current, previous, offset, _ => "cursor");
+        int offset = 0, bool separateTitles = false) =>
+        EmployeeActionComparisonDto.Create(current, previous, offset, _ => "cursor", separateTitles: separateTitles);
 
     private static MemberToolSnapshot Snapshot(string json, MemberToolSnapshot? previous = null) =>
         MemberToolSnapshot.Create(MemberToolDefinitions.Capture(JsonNode.Parse(json)!.AsArray()), previous);

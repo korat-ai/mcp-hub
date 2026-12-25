@@ -492,8 +492,12 @@ export interface EmployeeGrantByRequest extends EmployeeGrantDetails {
 export type EmployeeActionStatus = 'noBaseline' | 'added' | 'removed' | 'same' | 'sameAfterGap' | 'changed';
 export type EmployeeActionChange = 'inputSchema' | 'outputSchema' | 'titles' | 'annotations' | 'other';
 
+export type EmployeeActionProjection = 'legacy' | 'separateTitles';
+
 export interface EmployeeActionSource {
   title: string | null;
+  /** Present only with the separateTitles projection. */
+  annotationTitle?: string | null;
   readOnlyHint: boolean | null;
   destructiveHint: boolean | null;
   idempotentHint: boolean | null;
@@ -509,6 +513,10 @@ export interface EmployeeActionRow {
 }
 
 export interface EmployeeActionComparison {
+  /** All three fields are present together only in the extended projection. */
+  projection?: 'separateTitles';
+  hintPolicy?: 'asReported';
+  callScope?: 'service';
   offset: number;
   totalCount: number;
   unfilteredTotalCount?: number;

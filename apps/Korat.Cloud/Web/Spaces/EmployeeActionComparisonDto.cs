@@ -15,39 +15,57 @@ internal sealed record EmployeeActionComparisonDto(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? UnfilteredTotalCount = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool ChangesOnly = false)
 {
-    internal const int PageSize = 20;
+    private const int LegacyPageSize = 20;
+    private const int SeparateTitlesPageSize = 10;
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Projection { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? CallScope { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? HintPolicy { get; init; }
+
+    internal static int GetPageSize(bool separateTitles) => separateTitles ? SeparateTitlesPageSize : LegacyPageSize;
 
     internal static EmployeeActionComparisonDto Create(
         MemberToolSnapshot current, MemberToolSnapshot? previous, int offset, Func<int, string> continuation,
-        string? query = null, bool changesOnly = false)
+        string? query = null, bool changesOnly = false, bool separateTitles = false)
     {
-        if (offset < 0 || offset % PageSize != 0)
+        var pageSize = GetPageSize(separateTitles);
+        if (offset < 0 || offset % pageSize != 0)
             throw new InvalidDataException("Invalid action comparison offset.");
 
         // Construction compares the entire bounded union before any page can escape.
         var comparison = new MemberToolComparison(current, previous);
+        EmployeeActionComparisonDto result;
         if (query is not null || changesOnly)
-            return Search(comparison, current, previous, offset, continuation, query, changesOnly);
+        {
+            result = Search(comparison, current, previous, offset, continuation, query, changesOnly, separateTitles);
+        }
+        else
+        {
+            var page = comparison.GetPage(pageSize);
+            if (offset != 0 && offset >= page.TotalCount)
+                throw new InvalidDataException("Invalid action comparison offset.");
 
-        var page = comparison.GetPage(PageSize);
-        if (offset != 0 && offset >= page.TotalCount)
-            throw new InvalidDataException("Invalid action comparison offset.");
+            for (var start = 0; start < offset; start += pageSize)
+                page = comparison.GetPage(pageSize, page.Next);
 
-        for (var start = 0; start < offset; start += PageSize)
-            page = comparison.GetPage(PageSize, page.Next);
+            var rows = page.Rows.Select(row => EmployeeActionRowDto.Create(row, current, previous, separateTitles)).ToArray();
+            result = new(offset, page.TotalCount, page.HasBaseline, rows,
+                page.Next is null ? null : continuation(offset + pageSize));
+        }
 
-        var rows = page.Rows.Select(row => EmployeeActionRowDto.Create(row, current, previous)).ToArray();
-        return new(offset, page.TotalCount, page.HasBaseline, rows,
-            page.Next is null ? null : continuation(offset + PageSize));
+        return separateTitles
+            ? result with { Projection = "separateTitles", CallScope = "service", HintPolicy = "asReported" }
+            : result;
     }
 
     private static EmployeeActionComparisonDto Search(MemberToolComparison comparison,
         MemberToolSnapshot current, MemberToolSnapshot? previous, int offset, Func<int, string> continuation,
-        string? query, bool changesOnly)
+        string? query, bool changesOnly, bool separateTitles)
     {
+        var pageSize = GetPageSize(separateTitles);
         // Match only the final display projection, including its suppression rules.
         // Count the entire ordered union, but retain only the requested result page.
-        var rows = new List<EmployeeActionRowDto>(PageSize);
+        var rows = new List<EmployeeActionRowDto>(pageSize);
         var matchedCount = 0;
         var page = comparison.GetPage(MemberToolComparison.MaxPageSize);
         while (true)
@@ -56,9 +74,9 @@ internal sealed record EmployeeActionComparisonDto(
             {
                 if (changesOnly && candidate.Status is not (MemberToolComparisonStatus.Added or
                     MemberToolComparisonStatus.ChangedDefinition or MemberToolComparisonStatus.Removed)) continue;
-                var row = EmployeeActionRowDto.Create(candidate, current, previous);
-                if (query is not null && !Matches(row.Name) && !Matches(row.Current?.Title) && !Matches(row.Previous?.Title)) continue;
-                if (matchedCount >= offset && rows.Count < PageSize) rows.Add(row);
+                var row = EmployeeActionRowDto.Create(candidate, current, previous, separateTitles);
+                if (query is not null && !Matches(row.Name) && !MatchesSource(row.Current) && !MatchesSource(row.Previous)) continue;
+                if (matchedCount >= offset && rows.Count < pageSize) rows.Add(row);
                 matchedCount++;
             }
             if (page.Next is null) break;
@@ -68,7 +86,10 @@ internal sealed record EmployeeActionComparisonDto(
             throw new InvalidDataException("Invalid action comparison offset.");
 
         return new(offset, matchedCount, page.HasBaseline, rows,
-            offset + PageSize < matchedCount ? continuation(offset + PageSize) : null, page.TotalCount, changesOnly);
+            offset + pageSize < matchedCount ? continuation(offset + pageSize) : null, page.TotalCount, changesOnly);
+
+        bool MatchesSource(EmployeeActionSourceDto? source) =>
+            Matches(source?.Title) || source is EmployeeActionSeparateTitlesSourceDto extended && Matches(extended.AnnotationTitle);
 
         bool Matches(string? text) => query is not null && text?.Contains(query, StringComparison.OrdinalIgnoreCase) == true;
     }
@@ -85,7 +106,7 @@ internal sealed record EmployeeActionRowDto(
     EmployeeActionSourceDto? Previous)
 {
     internal static EmployeeActionRowDto Create(
-        MemberToolComparisonRow row, MemberToolSnapshot current, MemberToolSnapshot? previous)
+        MemberToolComparisonRow row, MemberToolSnapshot current, MemberToolSnapshot? previous, bool separateTitles)
     {
         var name = EmployeeActionSourceDto.DisplayText(row.Name, MemberToolComparison.MaxNameLength);
         var status = row.Status switch
@@ -110,15 +131,16 @@ internal sealed record EmployeeActionRowDto(
         }
 
         return new(name, status, changes,
-            EmployeeActionSourceDto.Create(row.CurrentHints, name is null ? null : current.DefinitionOf(name)),
-            EmployeeActionSourceDto.Create(row.BaselineHints, name is null ? null : previous?.DefinitionOf(name)));
+            EmployeeActionSourceDto.Create(row.CurrentHints, name is null ? null : current.DefinitionOf(name), separateTitles),
+            EmployeeActionSourceDto.Create(row.BaselineHints, name is null ? null : previous?.DefinitionOf(name), separateTitles));
     }
 
     public override string ToString() =>
         $"{nameof(EmployeeActionRowDto)} {{ NameIsSuppressed = {Name is null}, Status = {Status} }}";
 }
 
-internal sealed record EmployeeActionSourceDto(
+[JsonDerivedType(typeof(EmployeeActionSeparateTitlesSourceDto))]
+internal record EmployeeActionSourceDto(
     string? Title,
     bool? ReadOnlyHint,
     bool? DestructiveHint,
@@ -127,16 +149,24 @@ internal sealed record EmployeeActionSourceDto(
 {
     private const int MaxTitleLength = 160;
 
-    internal static EmployeeActionSourceDto? Create(MemberToolSourceHints? hints, JsonElement? definition)
+    internal static EmployeeActionSourceDto? Create(MemberToolSourceHints? hints, JsonElement? definition, bool separateTitles)
     {
         if (hints is not { } source) return null;
 
-        var title = PropertyOf(definition, "title") ?? PropertyOf(PropertyOf(definition, "annotations"), "title");
-        return new(title is { ValueKind: JsonValueKind.String } value
-                ? DisplayText(value.GetString(), MaxTitleLength)
-                : null,
+        var title = PropertyOf(definition, "title");
+        var annotationTitle = PropertyOf(PropertyOf(definition, "annotations"), "title");
+        if (separateTitles)
+            return new EmployeeActionSeparateTitlesSourceDto(TitleText(title), TitleText(annotationTitle),
+                source.ReadOnlyHint, source.DestructiveHint, source.IdempotentHint, source.OpenWorldHint);
+
+        // Preserve the legacy precedence, including a present but invalid top-level title.
+        return new(TitleText(title ?? annotationTitle),
             source.ReadOnlyHint, source.DestructiveHint, source.IdempotentHint, source.OpenWorldHint);
     }
+
+    private static string? TitleText(JsonElement? title) => title is { ValueKind: JsonValueKind.String } value
+        ? DisplayText(value.GetString(), MaxTitleLength)
+        : null;
 
     private static JsonElement? PropertyOf(JsonElement? parent, string name) =>
         parent is { ValueKind: JsonValueKind.Object } obj && obj.TryGetProperty(name, out var property)
@@ -168,4 +198,16 @@ internal sealed record EmployeeActionSourceDto(
     }
 
     public override string ToString() => $"{nameof(EmployeeActionSourceDto)} {{ TitleIsSuppressed = {Title is null} }}";
+}
+
+internal sealed record EmployeeActionSeparateTitlesSourceDto(
+    string? Title,
+    string? AnnotationTitle,
+    bool? ReadOnlyHint,
+    bool? DestructiveHint,
+    bool? IdempotentHint,
+    bool? OpenWorldHint)
+    : EmployeeActionSourceDto(Title, ReadOnlyHint, DestructiveHint, IdempotentHint, OpenWorldHint)
+{
+    public override string ToString() => base.ToString();
 }

@@ -305,12 +305,14 @@ export const api = {
         const params = new URLSearchParams({ accountId, grantId });
         if (after !== null) params.set('after', after);
         return request<EmployeeGrantActions>(`${ORGANIZATION_SHARING_PATH}/employee-grants/${encodeURIComponent(activationId)}/actions?${params}`, {
+          headers: { 'X-Korat-Action-View': '2' },
           cache: 'no-store', redirect: 'error', expectedStatus: 200, signal,
         });
       },
       searchActions: (accountId: string, activationId: string, grantId: string, query: string | null, changesOnly: boolean, after: string | null, signal: AbortSignal) => {
         const params = new URLSearchParams({ accountId, grantId });
         return request<EmployeeGrantActions>(`${ORGANIZATION_SHARING_PATH}/employee-grants/${encodeURIComponent(activationId)}/actions/search?${params}`, {
+          headers: { 'X-Korat-Action-View': '2' },
           method: 'POST', json: {
             ...(query === null ? {} : { query }), ...(changesOnly ? { changesOnly: true } : {}),
             ...(after === null ? {} : { after }),
