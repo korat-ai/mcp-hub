@@ -19,10 +19,11 @@
  *
  * "Auto-detect auth mode" feature: on the Remote URL field's onBlur, probes POST
  * /api/mcp-servers/detect-auth and — on a conclusive `none`/`oauth` result — auto-selects the Auth
- * dropdown. Never blocks submit, never re-probes the same URL twice, and never clobbers a mode the
- * owner picked manually while a probe was still in flight (see authModeEditGenRef below).
+ * dropdown. A result counts only for the URL still in the field, and never replaces a mode the
+ * owner picked. Submit waits for the probe, because a server registered with the wrong mode does
+ * not work; an inconclusive result stops that one submit so the owner can pick the mode.
  */
-import { useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useMessages } from '@/i18n';
 import { serversMessages } from '@/i18n/servers';
 import { Globe, Loader2Icon } from 'lucide-react';
@@ -31,7 +32,7 @@ import { Button } from '@/components/ui/button';
 import { SecretInput } from '@/components/domain/SecretInput';
 import { useCreateHttpMcpServer } from '@/hooks/useCreateHttpMcpServer';
 import { api, ApiError } from '@/lib/api';
-import type { CreateHttpMcpServerRequest, McpServerAuthMode } from '@/types/mcpServers';
+import type { CreateHttpMcpServerRequest, DetectAuthModeResponse, McpServerAuthMode } from '@/types/mcpServers';
 
 const INPUT_CLASS =
   'w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-50';
@@ -126,6 +127,19 @@ function looksLikeAbsoluteHttpsUrl(value: string): boolean {
   }
 }
 
+interface Probe {
+  url: string;
+  result: Promise<DetectAuthModeResponse['authMode']>;
+}
+
+async function probeAuthMode(url: string): Promise<DetectAuthModeResponse['authMode']> {
+  try {
+    return (await api.mcpServers.detectAuth(url)).authMode;
+  } catch {
+    return 'unknown';
+  }
+}
+
 interface Props {
   onCreated: (serverId: string) => void;
 }
@@ -137,51 +151,61 @@ export function McpServerCreateForm({ onCreated }: Props) {
   const create = useCreateHttpMcpServer();
 
   // "Auto-detect auth mode" feature state — kept separate from FormState since none of it is
-  // submitted, it only drives the detect-on-blur UX.
+  // submitted. `failedUrl` is the URL whose mode the owner was already asked to pick.
   const [detecting, setDetecting] = useState(false);
-  const [detectFailed, setDetectFailed] = useState(false);
-  const [lastDetectedUrl, setLastDetectedUrl] = useState<string | null>(null);
-  // Bumped on every MANUAL Auth-dropdown change. A detect call captures this value when it
-  // starts; if it has changed by the time the call resolves, the owner picked a mode themselves
-  // while the probe was in flight and the (now-stale) detected result must not clobber it.
-  const authModeEditGenRef = useRef(0);
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  const probeRef = useRef<Probe | null>(null);
+  const modePickedRef = useRef(false);
 
+  // A submit that waits for the probe holds the current number. Editing the form or closing it
+  // changes the number, so the wait cannot end in creating something the owner did not submit.
+  const [waiting, setWaiting] = useState(false);
+  const submitRef = useRef(0);
+  useEffect(() => () => { submitRef.current += 1; }, []);
+
+  const url = form.remoteUrl.trim();
+  const busy = waiting || create.isPending;
   const validationError = validate(form);
+
+  function edit(patch: Partial<FormState>) {
+    submitRef.current += 1;
+    setWaiting(false);
+    setForm((f) => ({ ...f, ...patch }));
+  }
 
   function handleAuthModeChange(next: string) {
     if (next === 'none' || next === 'bearer' || next === 'header' || next === 'oauth') {
-      authModeEditGenRef.current += 1;
-      setForm((f) => ({ ...f, authMode: next }));
+      modePickedRef.current = true;
+      edit({ authMode: next });
     }
   }
 
-  async function handleRemoteUrlBlur() {
-    const url = form.remoteUrl.trim();
-    if (!url || !looksLikeAbsoluteHttpsUrl(url) || url === lastDetectedUrl) return;
-
-    setLastDetectedUrl(url);
-    setDetecting(true);
-    setDetectFailed(false);
-    const genAtRequest = authModeEditGenRef.current;
-    try {
-      const result = await api.mcpServers.detectAuth(url);
-      // The owner manually picked a mode while this probe was in flight — leave it alone.
-      if (authModeEditGenRef.current !== genAtRequest) return;
-      if (result.authMode === 'none' || result.authMode === 'oauth') {
-        setForm((f) => ({ ...f, authMode: result.authMode as McpServerAuthMode }));
-      } else {
-        setDetectFailed(true);
-      }
-    } catch {
-      if (authModeEditGenRef.current !== genAtRequest) return;
-      setDetectFailed(true);
-    } finally {
-      setDetecting(false);
+  /** Settles the auth mode for the URL in the field; one URL is probed once. */
+  async function detectAuthMode(): Promise<DetectAuthModeResponse['authMode']> {
+    if (probeRef.current?.url !== url) {
+      probeRef.current = { url, result: probeAuthMode(url) };
+      setFailedUrl(null);
+      setDetecting(true);
     }
+    const probe = probeRef.current;
+    const result = await probe.result;
+    // A later URL has its own probe; this result says nothing about it.
+    if (probeRef.current !== probe) return result;
+    setDetecting(false);
+    if (!modePickedRef.current) {
+      setForm((f) => f.remoteUrl.trim() === url ? { ...f, authMode: result === 'oauth' ? 'oauth' : 'none' } : f);
+      setFailedUrl(result === 'unknown' ? url : null);
+    }
+    return result;
   }
 
-  function handleSubmit(e: React.FormEvent) {
+  function handleRemoteUrlBlur() {
+    if (!modePickedRef.current && looksLikeAbsoluteHttpsUrl(url)) void detectAuthMode();
+  }
+
+  async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (busy) return;
     setSubmitError(null);
     const err = validate(form);
     if (err) {
@@ -189,14 +213,25 @@ export function McpServerCreateForm({ onCreated }: Props) {
       return;
     }
 
+    let authMode = form.authMode;
+    if (!modePickedRef.current && looksLikeAbsoluteHttpsUrl(url) && failedUrl !== url) {
+      const submit = ++submitRef.current;
+      setWaiting(true);
+      const detected = await detectAuthMode();
+      if (submitRef.current !== submit) return;
+      setWaiting(false);
+      if (detected === 'unknown') return;
+      authMode = detected;
+    }
+
     // M4-style trim discipline (mirrors ByokTab/ByoEndpointTab): send trimmed values, only
     // include authHeaderName/secret when the auth mode actually needs them.
     const body: CreateHttpMcpServerRequest = {
       displayName: form.displayName.trim(),
-      remoteUrl: form.remoteUrl.trim(),
-      authMode: form.authMode,
-      ...(form.authMode === 'header' ? { authHeaderName: form.authHeaderName.trim() } : {}),
-      ...(form.authMode === 'bearer' || form.authMode === 'header' ? { secret: form.secret.trim() } : {}),
+      remoteUrl: url,
+      authMode,
+      ...(authMode === 'header' ? { authHeaderName: form.authHeaderName.trim() } : {}),
+      ...(authMode === 'bearer' || authMode === 'header' ? { secret: form.secret.trim() } : {}),
     };
 
     create.mutate(body, {
@@ -228,7 +263,7 @@ export function McpServerCreateForm({ onCreated }: Props) {
             id="mcp-http-name"
             type="text"
             value={form.displayName}
-            onChange={(e) => setForm((f) => ({ ...f, displayName: e.target.value }))}
+            onChange={(e) => edit({ displayName: e.target.value })}
             placeholder="my-remote-server"
             maxLength={64}
             autoComplete="off"
@@ -241,7 +276,7 @@ export function McpServerCreateForm({ onCreated }: Props) {
             id="mcp-http-url"
             type="url"
             value={form.remoteUrl}
-            onChange={(e) => setForm((f) => ({ ...f, remoteUrl: e.target.value }))}
+            onChange={(e) => edit({ remoteUrl: e.target.value })}
             onBlur={handleRemoteUrlBlur}
             onInvalid={(event) => {
               event.preventDefault();
@@ -274,7 +309,7 @@ export function McpServerCreateForm({ onCreated }: Props) {
               {t.detecting}
             </p>
           )}
-          {!detecting && detectFailed && <p className="text-xs text-muted-foreground">{t.detectFailed}</p>}
+          {!detecting && failedUrl === url && <p role="status" className="text-xs text-muted-foreground">{t.detectFailed}</p>}
         </Field>
 
         {form.authMode === 'header' && (
@@ -283,7 +318,7 @@ export function McpServerCreateForm({ onCreated }: Props) {
               id="mcp-http-header-name"
               type="text"
               value={form.authHeaderName}
-              onChange={(e) => setForm((f) => ({ ...f, authHeaderName: e.target.value }))}
+              onChange={(e) => edit({ authHeaderName: e.target.value })}
               placeholder="X-Api-Key"
               autoComplete="off"
               className={INPUT_CLASS}
@@ -296,7 +331,7 @@ export function McpServerCreateForm({ onCreated }: Props) {
             <SecretInput
               id="mcp-http-secret"
               value={form.secret}
-              onChange={(v) => setForm((f) => ({ ...f, secret: v }))}
+              onChange={(v) => edit({ secret: v })}
               placeholder={form.authMode === 'bearer' ? t.bearerValue : t.headerValue}
             />
           </Field>
@@ -312,8 +347,8 @@ export function McpServerCreateForm({ onCreated }: Props) {
         )}
 
         <div className="flex justify-end">
-          <Button type="submit" className="h-auto min-h-10 w-full whitespace-normal py-1.5 text-center sm:min-h-8 sm:w-auto" disabled={!!validationError || create.isPending}>
-            {create.isPending ? t.creating : t.addHttp}
+          <Button type="submit" className="h-auto min-h-10 w-full whitespace-normal py-1.5 text-center sm:min-h-8 sm:w-auto" disabled={!!validationError || busy}>
+            {busy ? t.creating : t.addHttp}
           </Button>
         </div>
       </form>
