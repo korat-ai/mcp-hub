@@ -9,6 +9,7 @@ internal sealed record MemberEntryPilot(Guid OrganizationId, string SpaceId, str
     Guid SourceRevision, string ClientId, string RedirectDigest)
 {
     private const string Prefix = "Organizations:MemberPilot:";
+    internal CodexProfileTarget? CodexProfile { get; init; }
 
     internal static MemberEntryPilot? Read(WebApplicationBuilder builder, SpaceMcpOAuthOptions client)
     {
@@ -43,7 +44,11 @@ internal sealed record MemberEntryPilot(Guid OrganizationId, string SpaceId, str
             !SpaceMcpOAuthClientSeeder.BuildDescriptor(client).RedirectUris.Any(u => u.OriginalString == callback))
             throw new InvalidOperationException("The employee pilot requires an exact pre-registered client and callback.");
         return new(Identifier("OrganizationId"), Required("SpaceId", 64), Required("ServerId", 64),
-            Identifier("SourceRevision"), clientId, MemberRequestCallback.Digest(callback));
+            Identifier("SourceRevision"), clientId, MemberRequestCallback.Digest(callback))
+        {
+            CodexProfile = CodexProfileTarget.Read(config[Prefix + "CodexCliVersion"],
+                config["Korat:Cli:PublicOrigin"], clientId, callback)
+        };
     }
 
     internal bool Includes(MemberServiceRequest request) =>

@@ -7,6 +7,7 @@ import { serviceRequestMessages } from '@/i18n/serviceRequests';
 import { cn } from '@/lib/utils';
 import type { SharedServiceListing } from '@/types/api';
 import { verifiedRequestEndpoint } from './requestGuideEndpoint';
+import { codexWorkSettings } from './codexWorkProfile';
 import type { GuideAction } from './catalog';
 
 type GuideHandler = (action: GuideAction) => boolean;
@@ -23,13 +24,14 @@ export function RequestGuide({ listing, onGuideAction, newRequest }: {
     return newRequest ? null : <p className="text-sm text-muted-foreground">{t.listingRequestsFirstStep}</p>;
   }
   const reference = listing.id.replaceAll('-', '').toLowerCase();
+  const settings = newRequest ? undefined : codexWorkSettings(listing);
 
   return (
     <GuideDisclosure title={newRequest ? t.newRequestGuideTitle : t.requestGuideTitle} onOpen={() => onGuideAction('request')}>
       {newRequest && <p>{t.newRequestReview}</p>}
       <p>{t.requestGuideOpenApp}</p>
-      <p>{t.requestGuideCodex}</p>
-      <CodexWorkGuide />
+      {!settings && <p>{t.requestGuideCodex}</p>}
+      <CodexWorkGuide settings={settings} onCopy={() => onGuideAction('copy')} />
       <GuideAddress endpoint={endpoint} onCopy={() => onGuideAction('copy')} />
       <p>{t.requestGuideChooseService}</p>
       <dl className="space-y-1 text-xs">
@@ -44,19 +46,20 @@ export function RequestGuide({ listing, onGuideAction, newRequest }: {
   );
 }
 
-export function ResumeGuide({ endpoint, describedBy, expiresAt, onGuideAction, buttonRef }: {
+export function ResumeGuide({ endpoint, describedBy, expiresAt, onGuideAction, buttonRef, settings }: {
   endpoint: string;
   describedBy: string;
   expiresAt: number;
   onGuideAction: GuideHandler;
   buttonRef?: Ref<HTMLButtonElement>;
+  settings?: string;
 }) {
   const t = useMessages(catalogMessages);
   return (
     <GuideDisclosure title={t.resumeGuideTitle} describedBy={describedBy} expiresAt={expiresAt}
       onOpen={() => onGuideAction('resume')} buttonRef={buttonRef}>
       <p>{t.resumeGuideOpenApp}</p>
-      <CodexWorkGuide resume />
+      <CodexWorkGuide resume settings={settings} expiresAt={expiresAt} describedBy={describedBy} onCopy={() => onGuideAction('copy')} />
       <GuideAddress endpoint={endpoint} describedBy={describedBy} expiresAt={expiresAt} onCopy={() => onGuideAction('copy')} />
       <p>{t.resumeGuideReview}</p>
       <p>{t.resumeGuideConfirm}</p>
@@ -80,7 +83,13 @@ export function ConfirmedGuide({ describedBy, expiresAt, onGuideAction }: {
   );
 }
 
-function CodexWorkGuide({ resume = false }: { resume?: boolean }) {
+function CodexWorkGuide({ resume = false, settings, onCopy, describedBy, expiresAt }: {
+  resume?: boolean;
+  settings?: string;
+  onCopy: () => boolean;
+  describedBy?: string;
+  expiresAt?: number;
+}) {
   const t = useMessages(catalogMessages);
   return (
     <details className="min-w-0 rounded-lg border border-border px-3">
@@ -88,12 +97,60 @@ function CodexWorkGuide({ resume = false }: { resume?: boolean }) {
         {t.codexWorkGuideTitle}
       </summary>
       <div className="space-y-2 pb-3">
-        <p>{resume ? t.codexWorkResumeSetup : t.codexWorkRequestSetup}</p>
-        <p>{t.codexWorkCheckAddress}</p>
-        <p>{t.codexWorkLogin}</p>
-        <code className="block wrap-anywhere text-[0.8125rem]"><bdi>codex mcp login &lt;name&gt;</bdi></code>
+        {settings ? (
+          <>
+            <p>{resume ? t.codexProfileResume : t.codexProfileStart}</p>
+            <GuideSettings key={settings} settings={settings} resume={resume} onCopy={onCopy}
+              describedBy={describedBy} expiresAt={expiresAt} />
+            <p>{t.codexProfileCheck}</p>
+            <p>{resume ? t.codexProfileResumeLogin : t.codexProfileStartLogin}</p>
+            <code className="block wrap-anywhere text-[0.8125rem]"><bdi>codex mcp login work_catalog</bdi></code>
+          </>
+        ) : (
+          <>
+            <p>{resume ? t.codexWorkResumeSetup : t.codexWorkRequestSetup}</p>
+            <p>{t.codexWorkCheckAddress}</p>
+            <p>{t.codexWorkLogin}</p>
+            <code className="block wrap-anywhere text-[0.8125rem]"><bdi>codex mcp login &lt;name&gt;</bdi></code>
+          </>
+        )}
       </div>
     </details>
+  );
+}
+
+function GuideSettings({ settings, resume, describedBy, expiresAt, onCopy }: {
+  settings: string;
+  resume: boolean;
+  describedBy?: string;
+  expiresAt?: number;
+  onCopy: () => boolean;
+}) {
+  const t = useMessages(catalogMessages);
+  const [copyStatus, setCopyStatus] = useState<'copied' | 'failed'>();
+
+  async function copySettings() {
+    if (expiresAt !== undefined && Date.now() >= expiresAt) return;
+    if (!onCopy()) return;
+    try {
+      await navigator.clipboard.writeText(settings);
+      setCopyStatus('copied');
+    } catch {
+      setCopyStatus('failed');
+    }
+  }
+
+  return (
+    <div className="min-w-0 space-y-2 rounded-lg border border-border bg-muted/35 p-3">
+      <pre dir="ltr" className="select-all whitespace-pre-wrap wrap-anywhere text-[0.8125rem] leading-5"><code>{settings}</code></pre>
+      <Button type="button" variant="outline" className="h-auto min-h-11 max-w-full whitespace-normal"
+        aria-describedby={describedBy} onClick={() => void copySettings()}>
+        <Copy aria-hidden="true" /> {resume ? t.codexProfileCopyComparison : t.codexProfileCopy}
+      </Button>
+      <p role="status" className="text-xs">
+        {copyStatus === 'copied' ? t.copied : copyStatus === 'failed' ? t.codexProfileCopyFallback : ''}
+      </p>
+    </div>
   );
 }
 

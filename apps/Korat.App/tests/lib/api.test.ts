@@ -4,14 +4,15 @@ import { server } from '../setup';
 import { ApiError, api, getIdValue } from '@/lib/api';
 
 describe('api wrapper', () => {
-  it('opts in to the request guide only on the selected shared listing', async () => {
-    const header = 'X-Korat-Request-Guide';
+  it('opts in to the request guide and Codex profile only on the selected shared listing', async () => {
+    const guideHeader = 'X-Korat-Request-Guide';
+    const profileHeader = 'X-Korat-Codex-Profile';
     const id = '66110000-1111-4111-a111-111111111111';
     const services = '/api/organization-sharing/services';
-    const calls: Array<[string, string | null]> = [];
+    const calls: Array<[string, string | null, string | null]> = [];
     server.use(...['/api/catalog', services, `${services}/${id}/listing`, '/api/organization-sharing/service-requests']
       .map(path => http.get(path, ({ request }) => {
-        calls.push([path, request.headers.get(header)]);
+        calls.push([path, request.headers.get(guideHeader), request.headers.get(profileHeader)]);
         return HttpResponse.json({});
       })));
     const signal = new AbortController().signal;
@@ -20,10 +21,10 @@ describe('api wrapper', () => {
     await api.organizationSharing.services.listing(id, signal);
     await api.organizationSharing.serviceRequests.list(signal);
     expect(calls).toEqual([
-      ['/api/catalog', null],
-      [services, null],
-      [`${services}/${id}/listing`, '1'],
-      ['/api/organization-sharing/service-requests', null],
+      ['/api/catalog', null, null],
+      [services, null, null],
+      [`${services}/${id}/listing`, '1', '1'],
+      ['/api/organization-sharing/service-requests', null, null],
     ]);
   });
 

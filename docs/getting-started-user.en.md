@@ -47,17 +47,24 @@ If prompted, use **Continue with SSO** to verify your account.
 
 ## Ask the Space owner about one service
 
-If you see **How to request access** on a shared listing, open it to copy
-the shared MCP address. The URL under **Your services** connects your own
-Space. For Codex, ask your administrator for the work configuration for
-this service with the exact return address your organization registered.
+Open **How to request access** on the shared listing for the team address.
+The address under **Your services** connects your own Space. For Codex,
+expand **Codex CLI (work profile)**.
 
-Open **Codex CLI (work profile)**. Compare the address in the work profile
-from IT with the shared listing. If they differ, stop and contact IT.
-In a terminal using that profile, run `codex mcp login <name>`, replacing
-`<name>` with the entry name from IT. After approval, repeat the command
-in the same profile and confirm the original request. Leave your personal
-Space settings unchanged.
+- **First connection.** If IT offers **Copy work settings** and you use
+  Codex CLI 0.144.5, paste the whole block into an empty `config.toml` in a
+  separate work directory (`CODEX_HOME`). The port applies to the whole
+  configuration. In a terminal using that directory, run
+  `codex mcp login work_catalog`.
+- **Existing configuration or no copy option.** Use the profile supplied by
+  IT. Run `codex mcp login <name>` with the original entry name.
+- **After approval.** Return to the same entry and repeat the command.
+  If you see **Copy settings for comparison**, compare the address, public
+  client ID and port. Keep your existing settings. Confirm the original
+  request in the app.
+
+Leave personal settings untouched. If a value differs, the port is busy
+or you need a work profile, contact IT before continuing.
 
 If your organization has enabled the trial, start in the registered app and
 sign in with your work account. Check the app, Space owner, organization,

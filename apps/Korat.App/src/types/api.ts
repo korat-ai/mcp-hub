@@ -350,12 +350,21 @@ export interface SharedServiceSummary {
   mode: SharedServiceMode;
 }
 
+export interface CodexWorkProfile {
+  cliVersion: '0.144.5';
+  clientId: string;
+  callbackPort: number;
+  requestId?: string;
+  requestVersion?: string;
+}
+
 export interface SharedServiceListing extends SharedServiceSummary {
   accountId: string;
   organizationName: string;
   revision: string;
   approvedAt: string;
   requestEndpoint?: string;
+  codexWorkProfile?: CodexWorkProfile;
 }
 
 export interface CatalogService {

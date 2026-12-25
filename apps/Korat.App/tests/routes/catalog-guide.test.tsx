@@ -158,6 +158,257 @@ describe.each(['first', 'again', 'resume'] as const)('Codex work instructions fo
   });
 });
 
+describe('IT-approved Codex settings', () => {
+  const profile = { cliVersion: '0.144.5', clientId: 'release-console', callbackPort: 45127 } as const;
+  const expectedToml = 'mcp_oauth_callback_port = 45127\n\n[mcp_servers.work_catalog]\nurl = "https://localhost/mcp"\n'
+    + 'scopes = ["korat:mcp"]\n\n[mcp_servers.work_catalog.oauth]\nclient_id = "release-console"\n';
+  const approvedProfile = (row: ServiceRequestDto) => ({ ...profile, requestId: row.id, requestVersion: row.version });
+
+  it.each(['setup', 'pending'] as const)('rechecks the selected service on a manual inbox refresh from %s', async stage => {
+    const approved = request('approved');
+    const pending = request('pending', { version: revision });
+    let refreshed = false;
+    let release!: () => void;
+    const waitForListing = new Promise<void>(resolve => { release = resolve; });
+    const nextListing = vi.fn();
+    server.use(http.get(listingPath, async () => {
+      if (!refreshed) return HttpResponse.json(stage === 'setup' ? { ...listing, codexWorkProfile: profile } : listing);
+      nextListing();
+      await waitForListing;
+      return HttpResponse.json(stage === 'setup' ? listing : { ...listing, codexWorkProfile: approvedProfile(approved) });
+    }), http.get(requestsPath, () => inbox(stage === 'setup' ? [] : [refreshed ? approved : pending])));
+    const { user } = renderCatalog();
+    const hints = await selectListing(user);
+    const write = vi.spyOn(navigator.clipboard, 'writeText');
+    let copy: HTMLElement | undefined;
+    if (stage === 'setup') {
+      await user.click(await hints.findByRole('button', { name: t.requestGuideTitle }));
+      await user.click(hints.getByText(t.codexWorkGuideTitle, { selector: 'summary' }));
+      copy = hints.getByRole('button', { name: t.codexProfileCopy });
+    } else expect(await hints.findByText(requests.pending)).toBeVisible();
+    refreshed = true;
+    try {
+      const sent = within(screen.getByRole('region', { name: requests.sent }));
+      await user.click(sent.getByRole('button', { name: requests.refresh }));
+      await waitFor(() => expect(nextListing).toHaveBeenCalled());
+      expect(screen.queryByText(/mcp_oauth_callback_port/)).toBeNull();
+      act(() => { copy?.click(); });
+      expect(write).not.toHaveBeenCalled();
+    } finally {
+      release();
+    }
+    await user.click(await screen.findByRole('button', { name: stage === 'setup' ? t.requestGuideTitle : t.resumeGuideTitle }));
+    await user.click(screen.getByText(t.codexWorkGuideTitle, { selector: 'summary' }));
+    if (stage === 'setup') {
+      expect(screen.getByText('codex mcp login <name>')).toBeVisible();
+      expect(screen.queryByText(/mcp_oauth_callback_port/)).toBeNull();
+      expect(screen.queryByRole('button', { name: t.codexProfileCopy })).toBeNull();
+    } else {
+      await user.click(screen.getByRole('button', { name: t.codexProfileCopyComparison }));
+      expect(write).toHaveBeenCalledExactlyOnceWith(expectedToml);
+    }
+  });
+
+  it.each(['setup', 'approved'] as const)('keeps generic guidance on contradictory revisions during %s', async stage => {
+    const approved = request('approved');
+    const other = request('pending', { id: '44d00000-1111-4111-a111-111111111111', revision: publicationId });
+    const setup = stage === 'setup';
+    server.use(http.get(listingPath, () => HttpResponse.json({
+      ...listing, codexWorkProfile: setup ? profile : approvedProfile(approved),
+    })), http.get(requestsPath, () => inbox(setup ? [other] : [approved, other])));
+    const { user } = renderCatalog();
+    const hints = await selectListing(user);
+    await user.click(await hints.findByRole('button', { name: setup ? t.requestGuideTitle : t.resumeGuideTitle }));
+    await user.click(hints.getByText(t.codexWorkGuideTitle, { selector: 'summary' }));
+    expect(hints.queryByText(/mcp_oauth_callback_port/)).toBeNull();
+    expect(hints.getByText('codex mcp login <name>')).toBeVisible();
+  });
+
+  it.each(['en', 'ru', 'es'] as const)('offers the exact standalone settings and comparison in %s', async locale => {
+    const approved = request('approved', { callbackNumber: 2 });
+    let resumed = false;
+    server.use(http.get(listingPath, () => HttpResponse.json({
+      ...listing, codexWorkProfile: resumed ? approvedProfile(approved) : profile,
+    })), http.get(requestsPath, () => inbox(resumed ? [approved] : [])));
+    const { user } = renderCatalog(locale !== 'en');
+    const hints = await selectListing(user);
+    await hints.findByRole('button', { name: t.requestGuideTitle });
+    act(() => setLanguage(locale));
+    const messages = catalogMessages[locale];
+    const network = vi.fn();
+    server.events.on('request:start', ({ request }) => network(request.method, request.url));
+    const write = vi.spyOn(navigator.clipboard, 'writeText');
+    await user.click(hints.getByRole('button', { name: messages.requestGuideTitle }));
+    expect(hints.queryByText(messages.requestGuideCodex)).toBeNull();
+    await user.click(hints.getByText(messages.codexWorkGuideTitle, { selector: 'summary' }));
+    expect(hints.getByText(messages.codexProfileStart)).toBeVisible();
+    expect(hints.getByText('codex mcp login work_catalog')).toBeVisible();
+    expect(hints.queryByText('codex mcp login <name>')).toBeNull();
+    expect(screen.getByText(/mcp_oauth_callback_port/).textContent).toBe(expectedToml);
+    expect(write).not.toHaveBeenCalled();
+    await user.click(hints.getByRole('button', { name: messages.codexProfileCopy }));
+    expect(write).toHaveBeenLastCalledWith(expectedToml);
+    expect(await navigator.clipboard.readText()).toBe(expectedToml);
+    expect(network).not.toHaveBeenCalled();
+    expect(window.sessionStorage.getItem('korat:catalog-return')).not.toContain(profile.clientId);
+    expect(window.sessionStorage.getItem('korat:catalog-return')).not.toContain('45127');
+
+    resumed = true;
+    act(() => window.dispatchEvent(new Event('focus')));
+    const resume = await screen.findByRole('button', { name: messages.resumeGuideTitle });
+    await user.click(resume);
+    await user.click(screen.getByText(messages.codexWorkGuideTitle, { selector: 'summary' }));
+    expect(screen.getByText(messages.codexProfileResume)).toBeVisible();
+    expect(screen.getByText(messages.codexProfileResumeLogin)).toBeVisible();
+    expect(screen.queryByText(messages.codexProfileStart)).toBeNull();
+    expect(screen.queryByRole('button', { name: messages.codexProfileCopy })).toBeNull();
+    await user.click(screen.getByRole('button', { name: messages.codexProfileCopyComparison }));
+    expect(write).toHaveBeenLastCalledWith(expectedToml);
+  });
+
+  it('keeps the original IT instructions and excludes unexpected extension fields from the listing cache', async () => {
+    server.use(http.get(listingPath, () => HttpResponse.json({ ...listing, codexWorkProfile: { ...profile, unexpected: 'synthetic' } })));
+    const { user, query } = renderCatalog();
+    const hints = await selectListing(user);
+    await user.click(await hints.findByRole('button', { name: t.requestGuideTitle }));
+    await user.click(hints.getByText(t.codexWorkGuideTitle, { selector: 'summary' }));
+    expect(hints.getByText(t.requestGuideCodex)).toBeVisible();
+    expect(hints.getByText('codex mcp login <name>')).toBeVisible();
+    expect(hints.queryByRole('button', { name: t.codexProfileCopy })).toBeNull();
+    const key = query.getQueryCache().findAll({ queryKey: ['shared-service-listing', employee], type: 'active' })[0]?.queryKey;
+    expect(key).toBeDefined();
+    expect(query.getQueryData(key!)).toEqual(listing);
+  });
+
+  it.each([
+    { label: 'setup-only', overrides: {}, changes: {}, setupOnly: true },
+    { label: 'different request', overrides: { requestId: publicationId }, changes: {} },
+    { label: 'different approval version', overrides: { requestVersion: revision }, changes: {} },
+    { label: 'different public client', overrides: {}, changes: { clientId: 'other-console' } },
+    { label: 'offline scope', overrides: {}, changes: { offlineAccess: true } },
+  ])('preserves generic resume instructions for $label', async ({ overrides, changes, setupOnly }) => {
+    const approved = request('approved', changes);
+    const extension = setupOnly ? profile : { ...approvedProfile(approved), ...overrides };
+    server.use(http.get(listingPath, () => HttpResponse.json({ ...listing, codexWorkProfile: extension })),
+      http.get(requestsPath, () => inbox([approved])));
+    const { user } = renderCatalog();
+    const hints = await selectListing(user);
+    await user.click(await hints.findByRole('button', { name: t.resumeGuideTitle }));
+    await user.click(hints.getByText(t.codexWorkGuideTitle, { selector: 'summary' }));
+    expect(hints.getByText('codex mcp login <name>')).toBeVisible();
+    expect(hints.queryByRole('button', { name: t.codexProfileCopyComparison })).toBeNull();
+    expect(hints.queryByText(/mcp_oauth_callback_port/)).toBeNull();
+  });
+
+  it.each(['expired', 'withdrawn'] as const)('withholds stale setup settings in %s history', async status => {
+    server.use(http.get(listingPath, () => HttpResponse.json({ ...listing, codexWorkProfile: profile })),
+      http.get(requestsPath, () => inbox([request(status)])));
+    const { user } = renderCatalog();
+    const hints = await selectListing(user);
+    await user.click(await hints.findByRole('button', { name: t.newRequestGuideTitle }));
+    await user.click(hints.getByText(t.codexWorkGuideTitle, { selector: 'summary' }));
+    expect(hints.getByText('codex mcp login <name>')).toBeVisible();
+    expect(hints.queryByText(/mcp_oauth_callback_port/)).toBeNull();
+  });
+
+  it.each(['pending', 'approved'] as const)('withholds stale approval settings when a second request is %s', async status => {
+    const approved = request('approved');
+    const other = request(status, { id: '44b00000-1111-4111-a111-111111111111', clientId: 'other-console' });
+    server.use(http.get(listingPath, () => HttpResponse.json({ ...listing, codexWorkProfile: approvedProfile(approved) })),
+      http.get(requestsPath, () => inbox([approved, other])));
+    const { user } = renderCatalog();
+    const hints = await selectListing(user);
+    const first = (await hints.findAllByRole('button', { name: t.resumeGuideTitle }))[0];
+    await user.click(first);
+    await user.click(hints.getByText(t.codexWorkGuideTitle, { selector: 'summary' }));
+    expect(hints.getByText('codex mcp login <name>')).toBeVisible();
+    expect(hints.queryByText(/mcp_oauth_callback_port/)).toBeNull();
+  });
+
+  it('keeps the sole active eligible approval distinct from terminal history', async () => {
+    const approved = request('approved');
+    const withdrawn = request('withdrawn', { id: '44b00000-1111-4111-a111-111111111111', clientId: 'former-console' });
+    server.use(http.get(listingPath, () => HttpResponse.json({ ...listing, codexWorkProfile: approvedProfile(approved) })),
+      http.get(requestsPath, () => inbox([withdrawn, approved])));
+    const { user } = renderCatalog();
+    const hints = await selectListing(user);
+    await user.click(await hints.findByRole('button', { name: t.resumeGuideTitle }));
+    await user.click(hints.getByText(t.codexWorkGuideTitle, { selector: 'summary' }));
+    expect(hints.getByRole('button', { name: t.codexProfileCopyComparison })).toBeVisible();
+    expect(hints.getByText(/mcp_oauth_callback_port/).textContent).toBe(expectedToml);
+  });
+
+  it('reports copy failures and leaves settings selectable', async () => {
+    server.use(http.get(listingPath, () => HttpResponse.json({ ...listing, codexWorkProfile: profile })));
+    const { user } = renderCatalog();
+    const hints = await selectListing(user);
+    await user.click(await hints.findByRole('button', { name: t.requestGuideTitle }));
+    await user.click(hints.getByText(t.codexWorkGuideTitle, { selector: 'summary' }));
+    vi.spyOn(navigator.clipboard, 'writeText').mockRejectedValue(new Error('Copy failed'));
+    await user.click(hints.getByRole('button', { name: t.codexProfileCopy }));
+    expect(await hints.findByText(t.codexProfileCopyFallback)).toBeVisible();
+    expect(hints.getByText(/mcp_oauth_callback_port/).textContent).toBe(expectedToml);
+  });
+
+  it('does not expose a stale approved pair as initial settings after expiration', async () => {
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    const approved = request('approved', { expiresAt: new Date(now + 60_000).toISOString() });
+    server.use(http.get(listingPath, () => HttpResponse.json({ ...listing, codexWorkProfile: approvedProfile(approved) })),
+      http.get(requestsPath, () => inbox([approved])));
+    const { user } = renderCatalog();
+    const hints = await selectListing(user);
+    await user.click(await hints.findByRole('button', { name: t.resumeGuideTitle }));
+    await user.click(hints.getByText(t.codexWorkGuideTitle, { selector: 'summary' }));
+    const write = vi.spyOn(navigator.clipboard, 'writeText');
+    clock.mockReturnValue(now + 61_000);
+    act(() => hints.getByRole('button', { name: t.codexProfileCopyComparison }).click());
+    expect(write).not.toHaveBeenCalled();
+    await user.click(await hints.findByRole('button', { name: t.newRequestGuideTitle }, { timeout: 2_500 }));
+    await user.click(hints.getByText(t.codexWorkGuideTitle, { selector: 'summary' }));
+    expect(hints.getByText('codex mcp login <name>')).toBeVisible();
+    expect(hints.queryByText(/mcp_oauth_callback_port/)).toBeNull();
+  });
+
+  it.each(['confirmed', 'withdrawn'] as const)('hides settings throughout refresh and after %s', async outcome => {
+    const approved = request('approved');
+    server.use(http.get(listingPath, () => HttpResponse.json({ ...listing, codexWorkProfile: approvedProfile(approved) })),
+      http.get(requestsPath, () => inbox([approved])));
+    const { user, query } = renderCatalog();
+    const hints = await selectListing(user);
+    await user.click(await hints.findByRole('button', { name: t.resumeGuideTitle }));
+    await user.click(hints.getByText(t.codexWorkGuideTitle, { selector: 'summary' }));
+    const copy = hints.getByRole('button', { name: t.codexProfileCopyComparison });
+    const write = vi.spyOn(navigator.clipboard, 'writeText');
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const changed: ServiceRequestDto = outcome === 'withdrawn'
+      ? { ...approved, status: 'withdrawn', confirmation: null, version: revision }
+      : { ...approved, confirmation: 'confirmed' };
+    server.use(http.get(requestsPath, async () => { await pending; return inbox([changed]); }));
+    let refresh!: Promise<void>;
+    try {
+      act(() => {
+        refresh = query.invalidateQueries({ queryKey: serviceRequestsKey(employee), exact: true });
+        expect(copy).toBeInTheDocument();
+        copy.click();
+      });
+      expect(write).not.toHaveBeenCalled();
+      await waitFor(() => expect(hints.queryByText(/mcp_oauth_callback_port/)).toBeNull());
+    } finally {
+      release();
+      await act(async () => { await refresh; });
+    }
+    if (outcome === 'withdrawn') {
+      await user.click(await hints.findByRole('button', { name: t.newRequestGuideTitle }));
+      await user.click(hints.getByText(t.codexWorkGuideTitle, { selector: 'summary' }));
+      expect(hints.getByText('codex mcp login <name>')).toBeVisible();
+    } else expect(await hints.findByRole('button', { name: t.confirmedGuideTitle })).toBeVisible();
+    expect(hints.queryByText(/mcp_oauth_callback_port/)).toBeNull();
+    expect(write).not.toHaveBeenCalled();
+  });
+});
+
 describe('Starting a request for a shared service', () => {
   it.each(['empty', 'filtered'] as const)('helps a Space owner when shared results are %s', async reason => {
     const owned = {
@@ -844,9 +1095,10 @@ describe('Returning to the registered app after approval', () => {
     server.use(http.get(requestsPath, () => inbox([{ ...approved, revision: publicationId }])));
     const queue = within(screen.getByRole('region', { name: requests.sent }));
     await user.click(queue.getByRole('button', { name: requests.refresh }));
-    await hints.findByRole('button', { name: t.requestGuideTitle });
-    expect(hints.queryByRole('button', { name: t.resumeGuideTitle })).toBeNull();
-    expect(hints.queryByText(endpoint)).toBeNull();
+    await screen.findByRole('button', { name: t.requestGuideTitle });
+    const updated = within(screen.getByRole('region', { name: t.listingRequests }));
+    expect(updated.queryByRole('button', { name: t.resumeGuideTitle })).toBeNull();
+    expect(updated.queryByText(endpoint)).toBeNull();
   });
 
   it('removes an open resume on expiry without a network refresh and retains the expired row', async () => {

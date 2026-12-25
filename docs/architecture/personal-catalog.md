@@ -84,9 +84,19 @@ includes the shared address for this installation. Check the exact browser
 origin and the path `/mcp` before offering Copy. Keep the ordinary
 instructions when the address is absent or unsuitable. The employee opens
 a registered app, enters that address and checks the organization, Space,
-service and publication reference before submitting. The guide neither
-selects a client nor checks that its callback is configured. Opening it
-and copying the address make no request to the server.
+service and publication reference before submitting. Opening the guide and
+copying either the address or a configuration make no request to the server.
+
+The ordinary guide leaves client setup to IT. With the
+[optional profile](../operations/member-pilot.md#offer-settings-in-the-employee-catalog)
+the guide can show one standalone Codex CLI 0.144.5 configuration. Use the
+selected listing and fresh sent history together. Show setup on first use.
+For a return, show comparison only for the exact unexpired approval, version,
+public client, resource and scope with a current `returnToApp` hint. Check
+again at copy time. Suppress settings for conflicting revisions, ambiguous
+active requests or an unresolved withdrawal. Refresh the selected listing
+after the employee refreshes sent requests, even if the inbox looks identical.
+Keep the configuration out of reminders, URLs and persistent storage.
 
 Opening a guide to submit a request starts a 30-minute return window. Keep only the
 account, publication and reviewed revision IDs and an expiry time in tab

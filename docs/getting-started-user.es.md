@@ -52,18 +52,24 @@ para cargar la lista de nuevo. Si tienes que confirmar tu cuenta, elige
 
 ## Solicita acceso a un servicio al propietario del Espacio
 
-Si la ficha compartida ofrece **Cómo solicitar acceso**, abre las instrucciones
-para copiar la dirección MCP compartida. La URL de **Tus servicios** conecta tu
-propio Espacio. Para usar Codex, pide al administrador la configuración de
-trabajo para este servicio con la dirección de retorno exacta que registró tu
-organización.
+Abre **Cómo solicitar acceso** en la ficha compartida para ver la dirección
+del equipo. La URL de **Tus servicios** conecta tu propio Espacio.
+Para Codex, abre **Codex CLI (perfil de trabajo)**.
 
-Abre **Codex CLI (perfil de trabajo)**. Compara la dirección del perfil de
-trabajo que te dio TI con la de la ficha compartida. Si no coinciden, detente
-y consulta con TI. En el terminal de ese perfil ejecuta `codex mcp login <name>`
-sustituyendo `<name>` por el nombre de la conexión que te dio TI. Tras la
-aprobación, repite el comando en el mismo perfil y confirma la solicitud
-original. Conserva los ajustes de tu Espacio personal.
+- **Primera conexión.** Si ves **Copiar los ajustes de trabajo** y usas
+  Codex CLI 0.144.5, pega el bloque completo en un archivo `config.toml`
+  vacío en un directorio de trabajo independiente (`CODEX_HOME`). El puerto
+  se aplica a toda la configuración. En un terminal que use ese directorio,
+  ejecuta `codex mcp login work_catalog`.
+- **Si ya tienes un perfil o no aparece el botón**, usa el perfil de TI.
+  Ejecuta `codex mcp login <name>` con el nombre original de la conexión.
+- **Tras la aprobación**, vuelve a la misma conexión y repite el comando.
+  Si ves **Copiar los ajustes para comparar**, comprueba la dirección,
+  el ID público del cliente y el puerto. Conserva la configuración actual.
+  Confirma la solicitud original en la aplicación.
+
+Deja intacto tu perfil personal. Si hay diferencias, el puerto está ocupado
+o necesitas un perfil de trabajo, consulta con TI antes de continuar.
 
 Si tu organización ha habilitado la prueba, empieza en la aplicación
 registrada e inicia sesión con tu cuenta de trabajo. Comprueba la aplicación,

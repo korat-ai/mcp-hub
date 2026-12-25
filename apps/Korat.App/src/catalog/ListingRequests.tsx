@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, type Ref } from 'react';
 import { canReviewChangedRequest, confirmsWithdrawal, requestHint, requestStatus, requestsForListing, sameRequestDetails, sameNavigationRequest, withdrawalReceiptFor } from '@/account/serviceRequests';
 import type { SentRequestState } from '@/account/serviceRequests';
+import { normalizeAccountId } from '@/account/organizationSharing';
 import { AccessReviewTime } from '@/components/domain/AccessReviewTime';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -11,6 +12,7 @@ import type { ServiceRequestDto, SharedServiceListing } from '@/types/api';
 import { ConfirmedGuide, RequestGuide, ResumeGuide } from './RequestGuide';
 import { InstructionsUnavailable } from './InstructionsUnavailable';
 import { verifiedRequestEndpoint } from './requestGuideEndpoint';
+import { codexWorkSettings } from './codexWorkProfile';
 import type { GuideAction } from './catalog';
 
 export type RequestShortcut = {
@@ -72,6 +74,12 @@ export function ListingRequests({ state, now, onOpen, listing, onGuideAction, sh
       return acknowledged && !confirmsWithdrawal(row, acknowledged);
     });
   const verifiedHistory = verifiedListing && !unresolvedWithdrawal;
+  // Keep ordinary instructions for older revisions. Only offer settings when
+  // every row for this publication refers to the selected revision.
+  const conflictingRevision = listing.codexWorkProfile && state.kind === 'ready' && state.rows.some(row =>
+    normalizeAccountId(row.publicationId) === normalizeAccountId(listing.id)
+    && normalizeAccountId(row.revision) !== normalizeAccountId(listing.revision));
+  const guideListing = conflictingRevision ? { ...listing, codexWorkProfile: undefined } : listing;
   const changedRequest = instructionsTarget && !shortcut?.localWithdrawal && !receipt && verifiedHistory && endpoint
     ? rows.find(row => row.resource === endpoint && canReviewChangedRequest(row, instructionsTarget, now, shortcut?.observed))
     : undefined;
@@ -109,17 +117,17 @@ export function ListingRequests({ state, now, onOpen, listing, onGuideAction, sh
           {state.registrationChanged && <p role="status" className="text-sm">{t.listingRequestsRegistrationChanged}</p>}
           {(inconsistent || unresolvedWithdrawal) && <p role="status" className="text-sm">{t.listingRequestsChanged}</p>}
           {rows.length > 0 && (
-            <ListingRequestRows rows={rows} now={now} onOpen={onOpen} listing={listing}
+            <ListingRequestRows rows={rows} now={now} onOpen={onOpen} listing={guideListing}
               target={target} targetButton={target ? targetButton : undefined}
               showConfirmedGuide={!instructionsTarget && verifiedHistory}
-              addressBlocked={state.registrationChanged || inconsistent} withdrawalReceipts={withdrawalReceipts} onGuideAction={onGuideAction} />
+              verifiedHistory={verifiedHistory} addressBlocked={state.registrationChanged || inconsistent} withdrawalReceipts={withdrawalReceipts} onGuideAction={onGuideAction} />
           )}
           {canExplainNextStep && hasDenial && endpoint && rows.every(row => row.resource === endpoint) && (
             <p className="text-sm text-muted-foreground">{t.afterDenial}</p>
           )}
           {canExplainNextStep && !hasDenial && (
             <RequestGuide key={JSON.stringify([...listingKey, rows.map(row => [row.id, row.version, row.expiresAt])])}
-              listing={listing} onGuideAction={onGuideAction} newRequest={rows.length > 0} />
+              listing={guideListing} onGuideAction={onGuideAction} newRequest={rows.length > 0} />
           )}
           {!inconsistent && state.registrationChanged && rows.length === 0 && (
             <p className="text-sm text-muted-foreground">{t.listingRequestsContinueInApp}</p>
@@ -148,12 +156,13 @@ function compactReferences(ids: readonly string[]) {
   };
 }
 
-function ListingRequestRows({ rows, now, onOpen, listing, addressBlocked, showConfirmedGuide, onGuideAction, withdrawalReceipts, target, targetButton }: {
+function ListingRequestRows({ rows, now, onOpen, listing, addressBlocked, verifiedHistory, showConfirmedGuide, onGuideAction, withdrawalReceipts, target, targetButton }: {
   rows: readonly ServiceRequestDto[];
   now: number;
   onOpen: (request: ServiceRequestDto) => void;
   listing: SharedServiceListing;
   addressBlocked: boolean;
+  verifiedHistory: boolean;
   showConfirmedGuide: boolean;
   withdrawalReceipts: readonly ServiceRequestDto[];
   onGuideAction: (action: GuideAction) => boolean;
@@ -166,6 +175,10 @@ function ListingRequestRows({ rows, now, onOpen, listing, addressBlocked, showCo
   const clientReference = compactReferences(rows.map(row => row.clientId));
   const requestReference = compactReferences(rows.map(row => row.id));
   const endpoint = verifiedRequestEndpoint(listing);
+  const onlyActiveRequest = rows.filter(row => {
+    const status = requestStatus(row, now);
+    return status === 'pending' || status === 'approved';
+  }).length === 1;
 
   return (
     <ul role="list" className="divide-y divide-border">
@@ -177,6 +190,7 @@ function ListingRequestRows({ rows, now, onOpen, listing, addressBlocked, showCo
         const requestDescriptionId = `${detailsPrefix}-${row.id}-request`;
         const describedBy = `${appDescriptionId} ${requestDescriptionId}`;
         const canResume = hint === 'employeeReturnToApp' && endpoint && endpoint === row.resource && !addressBlocked;
+        const settings = canResume && verifiedHistory && onlyActiveRequest ? codexWorkSettings(listing, { now, row }) : undefined;
         const canCheckConfirmed = target && hint === 'confirmationRecorded' && endpoint === row.resource && !addressBlocked;
         const canExpandConfirmed = showConfirmedGuide && hint === 'confirmationRecorded' && endpoint && endpoint === row.resource;
         const checkDescriptionId = `${detailsPrefix}-${row.id}-check`;
@@ -231,7 +245,7 @@ function ListingRequestRows({ rows, now, onOpen, listing, addressBlocked, showCo
             {canResume && (
               <ResumeGuide key={JSON.stringify([listing.accountId, listing.id, listing.revision, row.id, row.version,
                 row.clientId, endpoint, row.expiresAt])} endpoint={endpoint} describedBy={describedBy}
-                onGuideAction={onGuideAction} expiresAt={Date.parse(row.expiresAt)} buttonRef={targetButton} />
+                onGuideAction={onGuideAction} expiresAt={Date.parse(row.expiresAt)} buttonRef={targetButton} settings={settings} />
             )}
             <Button ref={canCheckConfirmed ? targetButton : undefined} type="button" variant="outline" size="sm" className="h-auto min-h-11 whitespace-normal"
               aria-describedby={canCheckConfirmed ? `${describedBy} ${checkDescriptionId} ${readDescriptionId} ${recoveryDescriptionId}` : describedBy}
