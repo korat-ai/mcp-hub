@@ -10,7 +10,7 @@
  *
  * Network is mocked at the api module boundary (vi.mock) so no MSW/fetch.
  */
-import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -48,6 +48,7 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
   return { ...original, useNavigate: () => mockNavigate };
 });
 
+import { setLanguage } from '@/i18n';
 import { api } from '@/lib/api';
 import { CliTokenList } from '@/account/CliTokenList';
 import { CliTokensSection } from '@/account/CliTokensSection';
@@ -244,6 +245,8 @@ describe('CliTokenList', () => {
 // ---------------------------------------------------------------------------
 
 describe('CliTokensSection', () => {
+  afterEach(() => act(() => setLanguage('auto')));
+
   it('renders the CLI tokens card with token list', async () => {
     (api.cli.tokens.list as ReturnType<typeof vi.fn>).mockResolvedValue(tokens);
 
@@ -263,5 +266,17 @@ describe('CliTokensSection', () => {
     render(<CliTokensSection accountId="synthetic-account" />, { wrapper });
 
     expect(await screen.findByText(/no cli tokens/i)).toBeInTheDocument();
+  });
+
+  it.each([
+    ['en', /Only tokens issued by this Hub are listed.*korat login.*sign-in provider/],
+    ['ru', /только токены, выданные этим Hub.*korat login.*у провайдера входа/],
+    ['es', /solo aparecen los tokens emitidos por este Hub.*korat login.*proveedor de identidad/],
+  ] as const)('says where a korat login session is managed (%s)', async (locale, scope) => {
+    act(() => setLanguage(locale));
+    (api.cli.tokens.list as ReturnType<typeof vi.fn>).mockResolvedValue([]);
+    const { wrapper } = makeWrapper();
+    render(<CliTokensSection accountId="synthetic-account" />, { wrapper });
+    expect(await screen.findByText(scope)).toBeInTheDocument();
   });
 });
