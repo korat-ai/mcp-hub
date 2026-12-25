@@ -130,12 +130,17 @@ const requestLanguages = {
 async function mockRequests(context, responses, expectedOrigin, requests, failures) {
   await context.route('**/*', async route => {
     const request = route.request(), url = new URL(request.url()), path = url.pathname;
-    if (url.origin === expectedOrigin && request.method() === 'GET' && !url.search && !request.postData()) {
-      if (Object.hasOwn(responses, path)) {
+    if (url.origin === expectedOrigin && request.method() === 'GET' && !request.postData()) {
+      const key = path + url.search;
+      if (Object.hasOwn(responses, key)) {
         if (path !== listingPath || request.headers()['x-korat-request-guide'] === '1') {
-          requests.push(path);
-          return route.fulfill({ json: await responses[path], headers: { 'cache-control': 'no-store' } });
+          requests.push(key);
+          return route.fulfill({ json: await responses[key], headers: { 'cache-control': 'no-store' } });
         }
+      }
+      if (url.search) {
+        failures.push(`Unexpected query: ${request.url()}`);
+        return route.abort();
       }
       if (path === '/app/catalog' || path === '/app/grants') return route.fulfill({ path: join(root, 'index.html') });
       if (/^\/app\/(favicon\.svg|assets\/[\w.-]+)$/.test(path)) return route.fulfill({ path: join(root, path.slice(5)) });
@@ -950,9 +955,108 @@ async function exerciseServiceRequests(browser, locale, width, first = false) {
   } finally { await context.close(); }
 }
 
+// Exercise the unfiltered owner review through its normal page and both saved
+// versions. All three hint values are present alongside a long service title.
+async function exerciseActionMetadata(browser, width, scale) {
+  const context = await browser.newContext({ locale: 'es', viewport: { width, height: 844 },
+    isMobile: width < 600, hasTouch: width < 600, reducedMotion: 'reduce', serviceWorkers: 'block' });
+  const failures = [], requests = [];
+  try {
+    const now = Date.now();
+    const grant = {
+      activationId: '11000000-1111-4111-a111-111111111111', grantId: 'a'.repeat(32),
+      employeeId: replacement.employeeId, employeeName: 'Employee example', clientId: replacement.clientId,
+      clientName: replacement.clientName, serviceName: 'Release notes', serverId: 'release-notes',
+      organizationId: 'example-organization', organizationName: 'Release Engineering', spaceId: 'example-space',
+      spaceName: 'Operación Mistral', publicationId: listing.id, executionBinding: 'example-binding',
+      mode: 'anonymousHttp', issuedAt: new Date(now - 120000).toISOString(), expiresAt: new Date(now + 600000).toISOString(),
+    };
+    const check = { accountId, checkedAt: new Date(now).toISOString(), recheckAt: new Date(now + 300000).toISOString() };
+    const detail = { ...check, grant, actionList: { status: 'verified', lastCompletedAt: check.checkedAt } };
+    const previous = { title: 'T'.repeat(150), readOnlyHint: true, destructiveHint: false, idempotentHint: null, openWorldHint: null };
+    const current = { ...previous, title: 'U'.repeat(150), readOnlyHint: false, destructiveHint: true };
+    const path = '/api/organization-sharing/employee-grants';
+    const listUrl = `${path}?accountId=${accountId}`;
+    const detailUrl = `${path}/${grant.activationId}?accountId=${accountId}&grantId=${grant.grantId}`;
+    const actionsUrl = `${path}/${grant.activationId}/actions?accountId=${accountId}&grantId=${grant.grantId}`;
+    await mockRequests(context, {
+      ...fixture, '/api/auth/me': { ...fixture['/api/auth/me'], employeeGrantReviewEnabled: true },
+      [listUrl]: { ...check, grants: [grant], next: null }, [detailUrl]: detail,
+      [actionsUrl]: { ...detail, comparison: { offset: 0, totalCount: 1, hasBaseline: true, next: null,
+        rows: [{ name: 'read-release-notes', status: 'changed', changes: ['titles', 'annotations'], previous, current }] } },
+    }, origin, requests, failures);
+    const page = await context.newPage();
+    const grantsUrl = `${origin}/app/grants`;
+    observePage(page, grantsUrl, failures);
+    await page.goto(grantsUrl);
+    const initialSize = await page.evaluate(scale => {
+      const initialSize = parseFloat(getComputedStyle(document.documentElement).fontSize);
+      document.documentElement.style.fontSize = `${scale}%`;
+      return initialSize;
+    }, scale);
+    const section = page.locator('[data-employee-grants]');
+    await activate(page, section.locator('[data-employee-grant-open]'), width < 600);
+    await activate(page, section.locator('[data-employee-action-open]'), width < 600);
+    const row = section.locator('[data-action-status="changed"]');
+    const summary = row.locator('summary');
+    await activate(page, summary, false);
+    assert.equal(await page.locator('html').getAttribute('lang'), 'es');
+    assert.ok(await summary.evaluate(element => element.parentElement.open && document.activeElement === element));
+    await page.waitForFunction(({ initialSize, scale }) => {
+      const size = parseFloat(getComputedStyle(document.documentElement).fontSize);
+      return document.fonts.status === 'loaded' && Math.abs(size / initialSize * 100 - scale) < 0.1;
+    }, { initialSize, scale });
+    await page.evaluate(async () => { await document.fonts.ready; });
+    await section.getByText('El permiso abarca todo el servicio. Hub aún no establece permisos separados para cada acción. El servicio proporciona las descripciones y aquí no se verifican las llamadas.', { exact: true }).waitFor();
+    const labels = ['Título', 'Solo lectura', 'Puede sobrescribir o borrar datos', 'Sin efectos adicionales con los mismos datos', 'Recursos externos'];
+    for (const [heading, title, values] of [
+      ['Versión guardada anterior', previous.title, ['Sí', 'No', 'Desconocido', 'Desconocido']],
+      ['Lista actual', current.title, ['No', 'Sí', 'Desconocido', 'Desconocido']],
+    ]) {
+      const source = row.getByRole('heading', { name: heading, exact: true }).locator('..');
+      const terms = source.locator('dt');
+      assert.deepEqual(await terms.allTextContents(), labels);
+      const fields = source.locator('dd');
+      assert.equal(await fields.count(), labels.length);
+      for (const [index, value] of [title, ...values].entries()) {
+        const field = fields.nth(index);
+        await checkReadableText(terms.nth(index), labels[index], `${heading}: label ${labels[index]}`);
+        await checkReadableText(field, value, `${heading}: ${labels[index]}`);
+        assert.equal(await field.evaluate(element => element.previousElementSibling?.tagName), 'DT');
+        const { lines, fits, belowLabel } = await field.evaluate(element => {
+          const range = document.createRange();
+          range.selectNodeContents(element);
+          const lines = new Set(Array.from(range.getClientRects()).filter(rect => rect.width > 0).map(rect => rect.top)).size;
+          // Measure the value with wrapping disabled to tell apart a cramped
+          // column and a value genuinely wider than the entire row.
+          const measure = element.cloneNode(true);
+          Object.assign(measure.style, { position: 'absolute', width: 'max-content', maxWidth: 'none', whiteSpace: 'nowrap', visibility: 'hidden' });
+          element.parentElement.append(measure);
+          const fits = measure.getBoundingClientRect().width <= element.parentElement.clientWidth + 1;
+          measure.remove();
+          const belowLabel = element.getBoundingClientRect().top >= element.previousElementSibling.getBoundingClientRect().bottom - 1;
+          return { lines, fits, belowLabel };
+        });
+        if (index === 0) assert.ok(lines > 1, `${heading}: long titles must wrap`);
+        else if (fits) assert.equal(lines, 1, `${heading}: ${value} should stay on one line`);
+        else assert.ok(belowLabel, `${heading}: ${value} needs a full row at this text size`);
+      }
+    }
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1),
+      'The permission page has no horizontal overflow');
+    assert.ok(requests.includes(listUrl) && requests.includes(detailUrl) && requests.includes(actionsUrl));
+    assert.deepEqual(failures, []);
+  } finally { await context.close(); }
+}
+
 const browser = await chromium.launch({ channel: 'chrome', args: ['--disable-background-networking', '--host-resolver-rules=MAP * ~NOTFOUND'] });
 const failed = [];
 try {
+  for (const [width, scale] of [[320, 100], [320, 200], [390, 100], [1280, 100]]) {
+    console.log(`Action metadata · es · ${width}px · ${scale}% root font`);
+    try { await exerciseActionMetadata(browser, width, scale); }
+    catch (error) { failed.push(`Action metadata es ${width}px ${scale}%: ${error.message}`); }
+  }
   for (const locale of Object.keys(languages)) for (const [width, scale] of [[320, 100], [320, 125], [320, 200], [390, 200], [1280, 100]]) {
     console.log(`Catalog search · ${locale} · ${width}px · ${scale}% root font`);
     try { await exercise(browser, locale, width, scale); }
