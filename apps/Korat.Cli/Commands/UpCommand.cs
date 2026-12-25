@@ -228,9 +228,9 @@ public static class UpCommand
             {
                 return;
             }
-            catch (GatewayDisconnectedException)
+            catch (GatewayDisconnectedException ex)
             {
-                Console.Error.WriteLine("Lost connection to cloud gateway.");
+                Console.Error.WriteLine($"Lost connection to cloud gateway: {ex.Message}");
                 return; // triggers reconnect via Task.WhenAny → iterCts.Cancel()
             }
             catch (RpcException ex)

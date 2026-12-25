@@ -5,6 +5,7 @@ using Grpc.Net.Client;
 using Korat.Cli.Auth;
 using Korat.Cli.Commands;
 using Korat.Cli.Mcp;
+using Korat.Domain;
 using Korat.Domain.Persistence;
 using Korat.Protocol;
 using Korat.Relay.V1;
@@ -16,6 +17,25 @@ public sealed class GatewayDisconnectedException : Exception
 {
     public GatewayDisconnectedException(string message) : base(message) { }
     public GatewayDisconnectedException(string message, Exception inner) : base(message, inner) { }
+}
+
+/// <summary>How long the CLI waits before it treats the gateway as gone and reconnects.</summary>
+/// <param name="Hello">Connecting and exchanging hellos.</param>
+/// <param name="Heartbeat">
+///   One heartbeat, from sending to ack. The ack queues behind every frame already on its way to
+///   this runtime, so a tight limit would cut off a busy session on a slow link.
+/// </param>
+/// <param name="PingDelay">Silence on the connection before an HTTP/2 ping.</param>
+/// <param name="PingTimeout">Silence after that ping before the connection is dropped.</param>
+internal sealed record GatewayTimeouts(TimeSpan Hello, TimeSpan Heartbeat, TimeSpan PingDelay, TimeSpan PingTimeout)
+{
+    public static readonly GatewayTimeouts Default = new(
+        Hello: TimeSpan.FromSeconds(30),
+        // The cloud shows a runtime as offline after the same silence, so by then waiting
+        // longer keeps nothing alive.
+        Heartbeat: NodePresenceRules.StaleThreshold,
+        PingDelay: TimeSpan.FromSeconds(30),
+        PingTimeout: TimeSpan.FromSeconds(15));
 }
 
 /// <summary>
@@ -36,6 +56,11 @@ internal sealed class NodeGatewayConnection : IAsyncDisposable, Korat.Cli.Mcp.Ag
     private readonly AsyncDuplexStreamingCall<NodeToGatewayMessage, GatewayToNodeMessage> _call;
     private readonly LocalIdentity _identity;
     private readonly string _displayName;
+    private readonly GatewayTimeouts _timeouts;
+
+    // The cloud relays payloads up to this policy limit. gRPC's own default is 4 MB, and one
+    // message above it fails the whole stream, so leave room for the envelope as well.
+    private const int MaxMessageBytes = (int)Korat.Domain.Entities.PayloadLimitPolicy.DefaultPerMessageBytes + 64 * 1024;
 
     private readonly Channel<GatewayToNodeMessage> _heartbeatAcks =
         Channel.CreateUnbounded<GatewayToNodeMessage>(new UnboundedChannelOptions { SingleReader = true });
@@ -54,13 +79,15 @@ internal sealed class NodeGatewayConnection : IAsyncDisposable, Korat.Cli.Mcp.Ag
         AsyncDuplexStreamingCall<NodeToGatewayMessage, GatewayToNodeMessage> call,
         LocalIdentity identity,
         string displayName,
-        GatewayHello gatewayHello)
+        GatewayHello gatewayHello,
+        GatewayTimeouts timeouts)
     {
         _channel = channel;
         _call = call;
         _identity = identity;
         _displayName = displayName;
         GatewayHello = gatewayHello;
+        _timeouts = timeouts;
 
         _readLoopTask = Task.Run(ReadLoopAsync);
     }
@@ -83,15 +110,30 @@ internal sealed class NodeGatewayConnection : IAsyncDisposable, Korat.Cli.Mcp.Ag
         CliCredentials? cliCredentials = null,
         string? nodeIdOverride = null,
         string nodeKind = "publisher",
-        string? agentIdHint = null)
+        string? agentIdHint = null,
+        GatewayTimeouts? timeouts = null)
     {
+        timeouts ??= GatewayTimeouts.Default;
         // 006-cli-stdio-bridge: gRPC needs the HTTP/2-only port, which is separate
         // from the REST port in the dev cloud. Fall back to CloudUrl when GrpcUrl
         // is unset for backwards compatibility with pre-006 configs.
         var grpcUrl = string.IsNullOrWhiteSpace(identity.CloudGrpcUrl)
             ? identity.CloudUrl
             : identity.CloudGrpcUrl;
-        var channel = GrpcChannel.ForAddress(grpcUrl);
+        var channel = GrpcChannel.ForAddress(grpcUrl, new GrpcChannelOptions
+        {
+            MaxReceiveMessageSize = MaxMessageBytes,
+            MaxSendMessageSize = MaxMessageBytes,
+            HttpHandler = new SocketsHttpHandler
+            {
+                EnableMultipleHttp2Connections = true,
+                // A laptop that slept or a NAT that forgot the connection leaves a socket that
+                // looks open. Pings end it, and the reconnect loop takes over.
+                KeepAlivePingDelay = timeouts.PingDelay,
+                KeepAlivePingTimeout = timeouts.PingTimeout,
+            },
+            DisposeHttpClient = true,
+        });
         var client = new NodeGatewayService.NodeGatewayServiceClient(channel);
 
         // SP4: pass CliCredentials as call-level gRPC metadata (Authorization: Bearer)
@@ -156,6 +198,32 @@ internal sealed class NodeGatewayConnection : IAsyncDisposable, Korat.Cli.Mcp.Ag
         if (members)
             hello.Capabilities.Add(MemberDispatchProtocol.Capability);
 
+        try
+        {
+            var gatewayHello = await ExchangeHelloAsync(call, hello, cancellationToken)
+                .WaitAsync(timeouts.Hello, cancellationToken);
+            return new NodeGatewayConnection(channel, call, identity, displayName, gatewayHello, timeouts)
+            {
+                MemberDispatchEnabled = members
+            };
+        }
+        catch (Exception ex)
+        {
+            // Disposing the call also ends an exchange that is still waiting.
+            call.Dispose();
+            channel.Dispose();
+            if (ex is TimeoutException)
+                throw new GatewayDisconnectedException(
+                    $"The gateway at {grpcUrl} did not answer within {timeouts.Hello.TotalSeconds:F0}s.", ex);
+            throw;
+        }
+    }
+
+    private static async Task<GatewayHello> ExchangeHelloAsync(
+        AsyncDuplexStreamingCall<NodeToGatewayMessage, GatewayToNodeMessage> call,
+        NodeHello hello,
+        CancellationToken cancellationToken)
+    {
         await call.RequestStream.WriteAsync(new NodeToGatewayMessage { Hello = hello });
 
         if (!await call.ResponseStream.MoveNext(cancellationToken))
@@ -164,36 +232,39 @@ internal sealed class NodeGatewayConnection : IAsyncDisposable, Korat.Cli.Mcp.Ag
         if (call.ResponseStream.Current.PayloadCase != GatewayToNodeMessage.PayloadOneofCase.Hello)
             throw new InvalidOperationException($"Expected GatewayHello, got {call.ResponseStream.Current.PayloadCase}.");
 
-        return new NodeGatewayConnection(
-            channel,
-            call,
-            identity,
-            displayName,
-            call.ResponseStream.Current.Hello) { MemberDispatchEnabled = members };
+        return call.ResponseStream.Current.Hello;
     }
 
     /// <summary>
-    /// Sends a heartbeat and waits up to <paramref name="timeout"/> for the matching ack.
-    /// Throws <see cref="GatewayDisconnectedException"/> if the stream dies first.
+    /// Sends a heartbeat and waits for the gateway's ack. Throws
+    /// <see cref="GatewayDisconnectedException"/> when the stream dies first, or when no ack
+    /// arrives within <see cref="GatewayTimeouts.Heartbeat"/>.
     /// </summary>
     public async Task SendHeartbeatAsync(CancellationToken cancellationToken = default)
     {
-        await WriteAsync(new NodeToGatewayMessage
-        {
-            Heartbeat = new Heartbeat
-            {
-                NodeId = _identity.NodeId,
-                SentAtUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
-            }
-        }, cancellationToken);
-
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(_timeouts.Heartbeat);
         try
         {
-            await _heartbeatAcks.Reader.ReadAsync(cancellationToken);
+            await WriteAsync(new NodeToGatewayMessage
+            {
+                Heartbeat = new Heartbeat
+                {
+                    NodeId = _identity.NodeId,
+                    SentAtUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+                }
+            }, deadline.Token);
+            await _heartbeatAcks.Reader.ReadAsync(deadline.Token);
         }
         catch (ChannelClosedException ex)
         {
             throw new GatewayDisconnectedException("Gateway closed the stream during heartbeat.", ex);
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or RpcException &&
+            deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            throw new GatewayDisconnectedException(
+                $"The gateway did not answer a heartbeat within {_timeouts.Heartbeat.TotalSeconds:F0}s.", ex);
         }
     }
 
