@@ -231,6 +231,51 @@ public sealed class HttpMcpProxyGrainTests(KoratIntegrationFixture fixture) : IC
     }
 
     [Fact]
+    public async Task GetSse_EndingAfterLastingStreams_KeepsTheSession()
+    {
+        var gets = 0;
+        using var stub = await StartStubMcpServerAsync(async ctx =>
+        {
+            var request = await JsonSerializer.DeserializeAsync<JsonElement>(ctx.Request.Body);
+            if (!request.TryGetProperty("id", out _)) { ctx.Response.StatusCode = 202; return; }
+            ctx.Response.ContentType = "application/json";
+            await ctx.Response.WriteAsync("""{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"resources":{"subscribe":true}}}}""");
+        }, async ctx =>
+        {
+            ctx.Response.ContentType = "text/event-stream";
+            if (Interlocked.Increment(ref gets) < 5) { await ctx.Response.StartAsync(); return; }
+            await ctx.Response.WriteAsync("data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/resources/updated\",\"params\":{\"uri\":\"test://still-here\"}}\n\n");
+            await ctx.Response.Body.FlushAsync();
+            try { await Task.Delay(Timeout.InfiniteTimeSpan, ctx.RequestAborted); }
+            catch (OperationCanceledException) { }
+        });
+        var (server, session, connection, writer) = await SetUpConsumerSessionAsync(stub.Url, McpServerAuthModes.None, null);
+        var proxy = fixture.ClusterClient.GetGrain<IHttpMcpProxyGrain>(server.Id.Value);
+        try
+        {
+            await proxy.DispatchFrameAsync(Encoding.UTF8.GetBytes("""{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"""), connection, session, default);
+            await writer.ReadNextAsync(PushTimeout);
+            typeof(Korat.Cloud.Gateways.HttpMcpProxyGrain)
+                .GetProperty("NotificationClock", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .SetValue(FindHttpActivation(proxy).Context.GrainInstance, new MinutePerReadingClock());
+            await proxy.DispatchFrameAsync(Encoding.UTF8.GetBytes("""{"jsonrpc":"2.0","method":"notifications/initialized"}"""), connection, session, default);
+
+            var pushed = await writer.ReadNextAsync(TimeSpan.FromSeconds(30));
+
+            Assert.Equal(GatewayToNodeMessage.PayloadOneofCase.Frame, pushed.PayloadCase);
+            Assert.Contains("test://still-here", pushed.Frame.Ciphertext.ToStringUtf8());
+        }
+        finally { await proxy.CloseConsumerSessionAsync(session); }
+    }
+
+    /// <summary>Every stream seems to last a minute: the clock is read once when it opens and once when it ends.</summary>
+    private sealed class MinutePerReadingClock : TimeProvider
+    {
+        private long _timestamp;
+        public override long GetTimestamp() => Interlocked.Add(ref _timestamp, TimestampFrequency * 60);
+    }
+
+    [Fact]
     public async Task PostSse_InterimNotificationUsesConsumerRelayRoute()
     {
         using var stub = await StartStubMcpServerAsync(async ctx =>
@@ -1117,6 +1162,9 @@ public sealed class HttpMcpProxyGrainTests(KoratIntegrationFixture fixture) : IC
             _channel.Writer.TryWrite(message);
             return Task.CompletedTask;
         }
+
+        // The interface's own version refuses every token that can be cancelled.
+        public Task WriteAsync(GatewayToNodeMessage message, CancellationToken cancellationToken) => WriteAsync(message);
 
         public async Task<GatewayToNodeMessage> ReadNextAsync(TimeSpan timeout)
         {

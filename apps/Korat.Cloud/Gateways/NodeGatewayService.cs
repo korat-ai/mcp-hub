@@ -160,7 +160,14 @@ public sealed class NodeGatewayService(
         // gRPC allows one write at a time per stream. Replies written here (Hello, heartbeat,
         // publish and session acks) and frames written by the routing table share this lock; two
         // writes at once fail the stream and drop every session on it.
-        var writer = new PublisherWriter(responseStream);
+        using var peerStalled = new CancellationTokenSource();
+        var writer = new PublisherWriter(responseStream, () =>
+        {
+            logger.LogWarning("Peer stopped reading; ending its stream node={NodeId}", conn.NodeId.Value);
+            // The writer still holds its locks here, so the teardown must not run on this thread.
+            try { _ = peerStalled.CancelAsync(); }
+            catch (ObjectDisposedException) { } // the stream has ended by itself meanwhile
+        });
         responseStream = writer;
 
         // Reconnect safety (fix #1/#2): each accepted Hello issues a unique epoch from
@@ -189,7 +196,7 @@ public sealed class NodeGatewayService(
         // The stream outlives the check above by days, so it ends when its credential does.
         using var credentialLost = new CancellationTokenSource();
         using var streamLifetime = CancellationTokenSource.CreateLinkedTokenSource(
-            context.CancellationToken, credentialLost.Token);
+            context.CancellationToken, credentialLost.Token, peerStalled.Token);
         var streamToken = streamLifetime.Token;
         using var tracked = await TrackCredentialAsync(bearerResult, credentialLost, streamToken);
         var recheck = bearerResult.Outcome == BearerOutcome.Valid
@@ -527,6 +534,9 @@ public sealed class NodeGatewayService(
 
         if (credentialLost.IsCancellationRequested && !context.CancellationToken.IsCancellationRequested)
             throw new RpcException(new Status(StatusCode.Unauthenticated, "Invalid node auth token"));
+        // Trailers would wait behind the data the peer does not read. A reset does not.
+        if (peerStalled.IsCancellationRequested)
+            context.GetHttpContext().Abort();
     }
 
     /// <summary>

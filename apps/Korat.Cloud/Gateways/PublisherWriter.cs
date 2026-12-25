@@ -4,10 +4,19 @@ using Korat.Relay.V1;
 
 namespace Korat.Cloud.Gateways;
 
-// One physical write lock for offers, decisions, heartbeats and ordinary replies.
-internal sealed class PublisherWriter(IServerStreamWriter<GatewayToNodeMessage> inner)
+/// <summary>
+/// One physical write lock for offers, decisions, heartbeats and ordinary replies.
+///
+/// A peer that stops reading leaves a write waiting for as long as its connection stays up, and
+/// whoever relays to it waits too: one stuck agent would stop its publisher's stream, and with it
+/// every other session of that publisher. After <paramref name="stallLimit"/> the write fails and
+/// <paramref name="onStalled"/> ends the stream.
+/// </summary>
+internal sealed class PublisherWriter(IServerStreamWriter<GatewayToNodeMessage> inner,
+    Action? onStalled = null, TimeSpan? stallLimit = null)
     : IServerStreamWriter<GatewayToNodeMessage>
 {
+    private static readonly TimeSpan DefaultStallLimit = TimeSpan.FromSeconds(20);
     private readonly SemaphoreSlim _gate = new(1, 1);
     public WriteOptions? WriteOptions { get => inner.WriteOptions; set => inner.WriteOptions = value; }
 
@@ -16,7 +25,7 @@ internal sealed class PublisherWriter(IServerStreamWriter<GatewayToNodeMessage> 
     public async Task WriteAsync(GatewayToNodeMessage message, CancellationToken ct)
     {
         await _gate.WaitAsync(ct);
-        try { await inner.WriteAsync(message, ct); }
+        try { await WriteOrFailAsync(message, ct); }
         finally { _gate.Release(); }
     }
 
@@ -27,10 +36,26 @@ internal sealed class PublisherWriter(IServerStreamWriter<GatewayToNodeMessage> 
         {
             if (!current()) return false;
             // Cancelling a single member wait must not cancel the gRPC call.
-            await inner.WriteAsync(message);
+            await WriteOrFailAsync(message, default);
             return true;
         }
         finally { _gate.Release(); }
+    }
+
+    private async Task WriteOrFailAsync(GatewayToNodeMessage message, CancellationToken ct)
+    {
+        var write = inner.WriteAsync(message, ct);
+        try
+        {
+            await write.WaitAsync(stallLimit ?? DefaultStallLimit, CancellationToken.None);
+        }
+        catch (TimeoutException) when (!write.IsCompleted)
+        {
+            // Ending the stream fails the write that is still waiting; nobody else will observe it.
+            _ = write.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+            onStalled?.Invoke();
+            throw;
+        }
     }
 
     internal Task<bool> DecideAsync(MemberDispatchDecision decision, ByteString payload,
@@ -67,7 +92,7 @@ internal sealed class PublisherWriter(IServerStreamWriter<GatewayToNodeMessage> 
             try
             {
                 if (!current() || !valid()) break;
-                await inner.WriteAsync(reply(true));
+                await WriteOrFailAsync(reply(true), default);
                 return true;
             }
             finally { _gate.Release(); }
