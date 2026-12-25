@@ -25,6 +25,39 @@ when the caller loses the commit response. It says nothing about device
 receipt. Ordinary direct edits, deletion and truncation are rejected by the
 database. These checks assume the installed schema and trusted schema owners.
 
+## What the two people can see before withdrawal
+
+In the [inbox](../../apps/Korat.Cloud/Web/Spaces/OrganizationPublications.RequestInbox.cs)
+the employee and the Space owner already see the confirmation of the
+same request. If Hub has also reserved an opening under that approval,
+the response can include `connectionAttemptRecorded: true`. This records
+an attempt at some point during the approval. Reconnecting the same app
+does not reset it. The signal carries no times, counts, credentials or
+connection identifiers. An absent field is inconclusive.
+
+The [lookup](../../apps/Korat.Cloud/Web/Spaces/OrganizationPublications.RequestAttempts.cs)
+uses the inbox's repeatable-read snapshot. It starts with visible,
+confirmed approvals within this installation's pilot. It matches the
+original submission and confirmation, assignment, active grant, employee
+and registered application. It rebuilds each approved binding and pairs
+the activation with its own expected stamp in a single batch. A positive
+result requires a committed opening with that stamp, grant, consumer and
+activation version between issuance and the snapshot cutoff. The lookup
+reads no list of handles into the application. A count, a session for the
+same service or an opening for another approval is insufficient.
+
+The inbox rechecks the request and path deadlines before returning this
+signal. A later change requires a fresh read. The UI hides it during a
+refresh, at the request deadline or when the decision is no longer confirmed.
+Older clients can ignore the optional field. Older servers omit it. On a
+schema that predates opening records, the field stays absent. A missing
+table after its migration remains a storage error.
+
+The [two-host test](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ConnectionAttempt.cs)
+separates confirmation, code exchange, opening, withdrawal and reissue.
+It checks two employees on the same service, including mismatched opening
+records and a deadline passing before the expiry worker runs.
+
 ## Checking a retired approval
 
 At the end of a session scan the [worker](../../apps/Korat.Cloud/Mcp/Space/MemberSessionInvalidation.cs)

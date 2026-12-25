@@ -101,6 +101,13 @@ export function requestHint(row: ServiceRequestDto, direction: ServiceRequestDir
   }
 }
 
+export function connectionAttemptHint(row: ServiceRequestDto, direction: ServiceRequestDirection, accountId: string, now: number) {
+  if (row.connectionAttemptRecorded === true && validRequest(row, direction, guid(accountId) ?? '')
+    && requestHint(row, direction, now) === 'confirmationRecorded') {
+    return direction === 'sent' ? 'employeeConnectionAttemptRecorded' : 'ownerConnectionAttemptRecorded';
+  }
+}
+
 export function withdrawalConfirmationHint(row: ServiceRequestDto, now: number) {
   const hint = requestHint(row, 'sent', now);
   return hint === 'employeeReturnToApp' ? 'confirmationNotRecorded' : hint;

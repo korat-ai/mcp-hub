@@ -1836,6 +1836,48 @@ describe('Sent request disclosures across automatic Catalog revalidation (#272)'
     await waitFor(() => expect(query.isFetching()).toBe(0));
   }
 
+  it('updates the current attempt in both views without transferring it or resetting the selected summary', async () => {
+    const confirmed = request('approved', { confirmation: 'confirmed' });
+    const other = request('approved', { confirmation: 'confirmed', id: '44b00000-1111-4111-a111-111111111111' });
+    const wrongResource = request('approved', { confirmation: 'confirmed', id: '44c00000-1111-4111-a111-111111111111',
+      resource: 'https://other.example.test/mcp', connectionAttemptRecorded: true });
+    server.use(http.get(requestsPath, () => inbox([confirmed, other, wrongResource])));
+    const { query, user } = renderCatalog(true);
+    const hints = await selectListing(user);
+    const message = requests.employeeConnectionAttemptRecorded;
+    await hints.findAllByText(requests.confirmationRecorded);
+    expect(hints.queryByText(message)).toBeNull();
+    await waitFor(() => expect(query.isFetching()).toBe(0));
+    const initial = detailsOf(confirmed)!;
+    const selected = initial.querySelector('summary')!;
+    await user.click(selected);
+    selected.focus();
+    expect(initial.open).toBe(true);
+    const attempted = { ...confirmed, connectionAttemptRecorded: true as const };
+    await refreshHistory(query, () => inbox([attempted, other, wrongResource]), () => {
+      expect(screen.queryByText(message)).toBeNull();
+    });
+    await waitFor(() => expect(within(detailsOf(confirmed)!).getByText(message)).toBeVisible());
+    expect(detailsOf(confirmed)?.open).toBe(true);
+    expect(detailsOf(confirmed)?.querySelector('summary')).toHaveFocus();
+    for (const locale of ['en', 'ru', 'es'] as const) {
+      act(() => setLanguage(locale));
+      const localized = serviceRequestMessages[locale].employeeConnectionAttemptRecorded;
+      const listing = within(screen.getByRole('region', { name: catalogMessages[locale].listingRequests }));
+      const queueRow = document.querySelector<HTMLDetailsElement>(`details[data-request-id="${confirmed.id}"]`)!;
+      expect(within(queueRow).getByText(localized)).toBeVisible();
+      expect(within(listing.getByTitle(confirmed.id).closest('li')!).getByText(localized)).toBeVisible();
+      expect(listing.getAllByText(localized)).toHaveLength(1);
+      act(() => setLanguage('en'));
+    }
+    const replacement = { ...confirmed, version: '55b00000-1111-4111-a111-111111111111' };
+    await refreshHistory(query, () => inbox([replacement, other]), () => {
+      expect(screen.queryByText(message)).toBeNull();
+    });
+    await waitFor(() => expect(detailsOf(replacement)).toBeInTheDocument());
+    expect(screen.queryByText(message)).toBeNull();
+  });
+
   it('restores both open requests and exact summary focus after an unchanged held refresh', async () => {
     const { query, approved, prior, closed } = await openHistory();
     const newcomer = request('denied', { id: '44d00000-1111-4111-a111-111111111111' });

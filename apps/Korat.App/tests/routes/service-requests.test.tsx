@@ -180,6 +180,126 @@ afterEach(() => {
   document.cookie = '__Host-XSRF-TOKEN=; Max-Age=0; path=/; Secure';
 });
 
+describe('recorded connection attempt in the request inbox', () => {
+  it.each(['sent', 'received'] as const)('shows only positive evidence for the exact confirmed %s request in all languages', async role => {
+    const positive = request({ status: 'approved', confirmation: 'confirmed', connectionAttemptRecorded: true });
+    const cases = [
+      { connectionAttemptRecorded: undefined }, { connectionAttemptRecorded: null },
+      { connectionAttemptRecorded: false }, { connectionAttemptRecorded: 'true' },
+      { status: 'pending' }, { status: 'denied' }, { status: 'withdrawn' }, { status: 'expired' },
+      { expiresAt: new Date(Date.now() - 1_000).toISOString() },
+      { confirmation: 'returnToApp' }, { confirmation: 'otherConfirmed' }, { confirmation: 'unavailable' },
+      { confirmation: null }, { withdrawalCheck: 'pending' },
+    ];
+    const heading = role === 'sent' ? sentHeading : receivedHeading;
+    const messageKey = role === 'sent' ? 'employeeConnectionAttemptRecorded' : 'ownerConnectionAttemptRecorded';
+    const fixture = renderRequests(role, [positive]);
+    const others = cases.map((fields, index) => ({
+      ...positive, id: `44000000-1111-4111-a111-${String(111111111120 + index)}`, ...fields,
+    }));
+    // Include unknown field values as a future or malformed server response.
+    fixture.reads.mockImplementation(() => HttpResponse.json({ ...fixture.response, [role]: [positive, ...others] }));
+    const card = await summary(heading, positive.id);
+    expect(within(card).getByText(confirmationRecorded)).toBeVisible();
+    for (const locale of ['en', 'ru', 'es'] as const) {
+      act(() => setLanguage(locale));
+      const messages = serviceRequestMessages[locale];
+      expect(within(card).getByText(messages[messageKey])).toBeVisible();
+      expect(screen.getAllByText(messages[messageKey])).toHaveLength(1);
+      expect(within(card).getByText(messages.confirmationRecorded)).toBeVisible();
+    }
+    expect(fixture.calls).toEqual([]);
+  });
+
+  it.each(['sent', 'received'] as const)('hides %s evidence while checking, on registration change, and for a replaced approval', async role => {
+    const row = request({ status: 'approved', confirmation: 'confirmed', connectionAttemptRecorded: true });
+    const fixture = renderRequests(role, [row]);
+    const heading = role === 'sent' ? sentHeading : receivedHeading;
+    const message = serviceRequestMessages.en[role === 'sent' ? 'employeeConnectionAttemptRecorded' : 'ownerConnectionAttemptRecorded'];
+    expect(within(await summary(heading, row.id)).getByText(message)).toBeVisible();
+    const held = deferred();
+    fixture.reads.mockImplementation(async () => {
+      await held.pending;
+      return HttpResponse.json(fixture.response);
+    });
+    await fixture.user.click(screen.getByRole('button', { name: 'Refresh requests' }));
+    expect(await screen.findByText('Checking service requests…')).toBeVisible();
+    expect(screen.queryByText(message)).toBeNull();
+    fixture.response.registrationChanged = true;
+    held.release();
+    expect(await summary(heading, row.id)).toHaveTextContent('Approved');
+    expect(screen.queryByText(message)).toBeNull();
+    fixture.response.registrationChanged = false;
+    fixture.response[role] = [{ ...row, version: '55000000-1111-4111-a111-111111111112', connectionAttemptRecorded: undefined }];
+    await fixture.user.click(screen.getByRole('button', { name: 'Refresh requests' }));
+    expect(await summary(heading, row.id)).toHaveTextContent(confirmationRecorded);
+    expect(screen.queryByText(message)).toBeNull();
+    fixture.response[role] = [{ ...row, [role === 'sent' ? 'employeeId' : 'ownerId']: otherAccount }];
+    await fixture.user.click(screen.getByRole('button', { name: 'Refresh requests' }));
+    expect(await screen.findByText('Could not verify service requests. Refresh to check again.')).toBeVisible();
+    expect(screen.queryByText(message)).toBeNull();
+    expect(fixture.calls).toEqual([]);
+  });
+
+  it('requires a new inbox read before showing a cached owner attempt on return to Access', async () => {
+    const row = request({ status: 'approved', confirmation: 'confirmed', connectionAttemptRecorded: true });
+    const fixture = renderRequests('received', [row]);
+    const message = serviceRequestMessages.en.ownerConnectionAttemptRecorded;
+    expect(within(await summary(receivedHeading, row.id)).getByText(message)).toBeVisible();
+    const navigation = within(screen.getByRole('navigation', { name: 'Main' }));
+    await fixture.user.click(navigation.getByRole('link', { name: 'Activity' }));
+    await waitFor(() => expect(screen.queryByRole('region', { name: receivedHeading })).toBeNull());
+    fixture.client.setQueryData(serviceRequestsKey(owner), { ...fixture.response });
+    fixture.response.received = [{ ...row, connectionAttemptRecorded: undefined }];
+    const held = deferred();
+    fixture.reads.mockImplementation(async () => {
+      await held.pending;
+      return HttpResponse.json(fixture.response);
+    });
+    await fixture.user.click(navigation.getByRole('link', { name: 'Access' }));
+    await waitFor(() => expect(fixture.client.isFetching({ queryKey: serviceRequestsKey(owner) })).toBeGreaterThan(0));
+    expect(fixture.client.getQueryData<ServiceRequestsDto>(serviceRequestsKey(owner))?.received[0].connectionAttemptRecorded).toBe(true);
+    expect(screen.queryByText(message)).toBeNull();
+    held.release();
+    expect(await summary(receivedHeading, row.id)).toHaveTextContent(confirmationRecorded);
+    expect(screen.queryByText(message)).toBeNull();
+  });
+
+  it('removes recorded evidence as the request deadline passes without another inbox read', async () => {
+    const row = request({ status: 'approved', confirmation: 'confirmed', connectionAttemptRecorded: true });
+    const fixture = renderRequests('sent', [row]);
+    const message = serviceRequestMessages.en.employeeConnectionAttemptRecorded;
+    const card = await summary(sentHeading, row.id);
+    expect(within(card).getByText(message)).toBeVisible();
+    const reads = fixture.reads.mock.calls.length;
+    vi.spyOn(Date, 'now').mockReturnValue(Date.parse(row.expiresAt));
+    await waitFor(() => expect(card).toHaveTextContent('Expired'), { timeout: 2_000 });
+    expect(screen.queryByText(message)).toBeNull();
+    expect(fixture.reads).toHaveBeenCalledTimes(reads);
+  });
+
+  it('suppresses the sent attempt after withdrawal even if the inbox returns the old approval', async () => {
+    const row = request({ status: 'approved', confirmation: 'confirmed', connectionAttemptRecorded: true });
+    const fixture = renderRequests('sent', [row]);
+    const message = serviceRequestMessages.en.employeeConnectionAttemptRecorded;
+    expect(within(await summary(sentHeading, row.id)).getByText(message)).toBeVisible();
+    fixture.decision.mockImplementation(() => new HttpResponse(null, { status: 204 }));
+    const dialog = within(await openDialog(fixture, row.id, sentHeading, 'Withdraw request'));
+    await fixture.user.click(dialog.getByRole('button', { name: 'Withdraw request' }));
+    expect(await screen.findByText('Request withdrawn.')).toBeVisible();
+    expect(await screen.findByText(serviceRequestMessages.en.changed)).toBeVisible();
+    expect(screen.queryByText(message)).toBeNull();
+    fixture.response.sent = [{ ...row, status: 'withdrawn', version: '55000000-1111-4111-a111-111111111112',
+      confirmation: null, withdrawalCheck: 'completed' }];
+    await fixture.user.click(screen.getByRole('button', { name: 'Refresh requests' }));
+    const closed = await summary(sentHeading, row.id);
+    expect(closed).toHaveTextContent('Withdrawn');
+    expect(screen.queryByText(message)).toBeNull();
+    await fixture.user.click(closed);
+    expect(within(closed.parentElement!).getByText(serviceRequestMessages.en.withdrawalCompleted)).toBeVisible();
+  });
+});
+
 describe('withdrawal check in the original request details', () => {
   it.each(['sent', 'received'] as const)('shows each check independently in the %s history across languages', async role => {
     const checks = ['no_grants', 'pending', 'incomplete', 'completed'] as const;

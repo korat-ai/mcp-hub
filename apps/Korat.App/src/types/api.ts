@@ -316,6 +316,7 @@ export interface ServiceRequestDto {
   status: ServiceRequestStatus;
   withdrawalCheck?: string;
   confirmation?: 'returnToApp' | 'confirmed' | 'otherConfirmed' | 'unavailable' | null;
+  connectionAttemptRecorded?: true | null;
   employeeId: string;
   employeeName: string | null;
   ownerId: string;
