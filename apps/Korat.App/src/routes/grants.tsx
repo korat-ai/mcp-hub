@@ -18,6 +18,7 @@ import { ActiveFilterChip } from '@/components/domain/ActiveFilterChip';
 import { AccessSection } from '@/components/domain/AccessNav';
 import { Badge } from '@/components/ui/badge';
 import { useGrants } from '@/hooks/useGrants';
+import { useSpace } from '@/hooks/useSpace';
 import { unfinishedRevoke, useRevokeGrant } from '@/hooks/useRevokeGrant';
 import { formatTimestamp, relativeFromNow } from '@/lib/time';
 import { getIdValue } from '@/lib/api';
@@ -66,6 +67,7 @@ function GrantsTable({ grants }: { grants: ReturnType<typeof useGrants> }) {
   const [target, setTarget] = useState<GrantDto | null>(null);
   /** Revoked permissions whose sessions may still be open, with the server's explanation. */
   const [unfinished, setUnfinished] = useState<Record<string, string>>({});
+  const space = useSpace();
   const { server, agent } = Route.useSearch();
   const navigate = Route.useNavigate();
 
@@ -110,9 +112,11 @@ function GrantsTable({ grants }: { grants: ReturnType<typeof useGrants> }) {
   const consumerLabel = (id: string, name?: string) =>
     name && sameNames.has(name) ? `${name} (${shortId(id)})` : name ?? shortId(id);
 
-  // Resolve chip label from first match in full list, fallback to shortId.
+  // A server without a permission is only in the Space.
   const chipLabel = server
-    ? (grants.data.find((g) => getIdValue(g.mcpServerId) === server)?.serverName ?? shortId(server))
+    ? (grants.data.find((g) => getIdValue(g.mcpServerId) === server)?.serverName
+      ?? space.data?.mcpServers.find((s) => getIdValue(s.id) === server)?.displayName
+      ?? shortId(server))
     : agent
       ? consumerLabel(agent, grants.data.find((g) => getIdValue(g.consumerId) === agent)?.agentName)
       : '';

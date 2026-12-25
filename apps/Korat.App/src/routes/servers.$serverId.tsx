@@ -205,9 +205,10 @@ function ServerDetailPage() {
               // link to (there is none).
               <Badge
                 variant="outline"
+                className="h-auto shrink whitespace-normal"
                 title={t.cloudTerminatedHint}
               >
-{t.cloudTerminated}
+                {t.cloudTerminated}
               </Badge>
             ) : (
               <EntityLink
