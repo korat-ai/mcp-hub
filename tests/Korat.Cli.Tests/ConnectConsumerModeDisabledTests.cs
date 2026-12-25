@@ -44,4 +44,33 @@ public sealed class ConnectConsumerModeDisabledTests
         // and it must keep working.
         Assert.False(ConnectCommand.IsConsumerMode(bridge: false, space: false, send: null, waitResponse: false));
     }
+
+    // The next two start the real executable: the exit code and the help text are the contract.
+    [Theory]
+    [InlineData("connect", "files", "--e2e=require")]
+    [InlineData("connect", "--server-id", "id", "--e2e", "require")]
+    public async Task RequiredEncryption_FailsInsteadOfBeingIgnored(params string[] arguments)
+    {
+        await using var home = new KoratHome();
+
+        var run = await home.RunAsync(arguments);
+
+        Assert.Equal(1, run.ExitCode);
+        Assert.Contains("--e2e=require cannot be met", run.Error);
+    }
+
+    [Fact]
+    public async Task Help_DoesNotPromiseEncryption()
+    {
+        await using var home = new KoratHome();
+
+        var help = string.Join(' ', (await home.RunAsync("connect", "--help")).Output
+            .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+
+        Assert.Contains("--e2e", help);
+        Assert.Contains("`require` fails", help);
+        Assert.DoesNotContain("fail-closed", help);
+        Assert.DoesNotContain("handshake", help);
+        Assert.DoesNotContain("korat agent", help);
+    }
 }
