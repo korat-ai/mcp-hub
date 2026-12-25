@@ -340,6 +340,21 @@ public static class ServiceCommand
                             : null);
                     var host = new NodeServiceHost(connection, bridge, identity.NodeId);
 
+                    // ── Config watcher (phase 2: live reconcile) ──────────────────────
+                    // Reconcile requests are serialized via a channel so they run on the same
+                    // task that owns the bridge, avoiding concurrent mutations.
+                    // Watch before the sync reads the file: a change made while the sync waits for
+                    // its acks would otherwise go unnoticed until the next one.
+                    var reconcileChannel = System.Threading.Channels.Channel.CreateUnbounded<LocalIdentity>(
+                        new System.Threading.Channels.UnboundedChannelOptions { SingleReader = true });
+
+                    using var configWatcher = new ConfigWatcher(configPath);
+                    configWatcher.Changed += newIdentity =>
+                    {
+                        Console.WriteLine("[service] config.json changed — scheduling reconcile.");
+                        reconcileChannel.Writer.TryWrite(newIdentity);
+                    };
+
                     // ── 021 (Layer 1): declarative sync on (re)connect (#13 ghost fix) ──────
                     // Replace the old PublishMcpServer-per-server bootstrap with ONE
                     // SyncMcpServers carrying the full set. The cloud upserts all declared
@@ -448,19 +463,6 @@ public static class ServiceCommand
                         // genuinely serving at this point. Calling it before publish would
                         // wrongly reset backoff on a connect-then-publish-fail hot-loop.
                         backoff.OnConnected();
-
-                        // ── Config watcher (phase 2: live reconcile) ──────────────────────
-                        // Reconcile requests are serialized via a channel so they run on the same
-                        // task that owns the bridge, avoiding concurrent mutations.
-                        var reconcileChannel = System.Threading.Channels.Channel.CreateUnbounded<LocalIdentity>(
-                            new System.Threading.Channels.UnboundedChannelOptions { SingleReader = true });
-
-                        using var configWatcher = new ConfigWatcher(configPath);
-                        configWatcher.Changed += newIdentity =>
-                        {
-                            Console.WriteLine("[service] config.json changed — scheduling reconcile.");
-                            reconcileChannel.Writer.TryWrite(newIdentity);
-                        };
 
                         // C2: per-iteration linked CTS so frame/heartbeat tasks can be
                         // cancelled independently of the outer cts on stream loss.

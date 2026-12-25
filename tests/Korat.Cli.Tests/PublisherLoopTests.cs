@@ -80,4 +80,25 @@ public sealed class PublisherLoopTests
         Assert.Equal("Bearer expired", (await hub.NextConnectionAsync()).Authorization);
         Assert.False(korat.Process.HasExited);
     }
+
+    [Fact]
+    public async Task A_server_added_during_the_first_sync_is_published()
+    {
+        await using var hub = await FakeHub.StartAsync();
+        await using var home = new KoratHome();
+        await hub.SignInAsync(home);
+        hub.Answer = message =>
+        {
+            if (message.PayloadCase == Kind.SyncMcpServers)
+                home.Config.Save(hub.Identity(Notes));
+            return null;
+        };
+        home.Start("service", "run");
+
+        var connection = await hub.NextConnectionAsync();
+
+        Assert.Equal("notes", (await connection.NextAsync(Kind.PublishMcpServer)).PublishMcpServer.DisplayName);
+    }
+
+    private static LocalMcpServer Notes => new() { DisplayName = "notes", LaunchCommand = "cat" };
 }
