@@ -113,12 +113,13 @@ internal sealed partial class OrganizationPublications
         var candidate = check.Candidate;
         var key = candidate.Key;
         var prior = candidate.PreviousId;
+        var includePrevious = prior.HasValue && (candidate.Window is null || candidate.Window.Previous.HasValue);
         var slots = await db.Set<MemberToolObservation>().AsNoTracking()
             .Where(o => o.ActivationId == key.Pin.ActivationId && o.GrantId == key.Pin.GrantId &&
                 o.Revision == key.Revision && o.Status == "current" && o.SnapshotId == key.SnapshotId &&
                 o.PreviousId == prior)
-            .Select(o => new { o.Snapshot, o.Previous }).SingleOrDefaultAsync(ct);
-        if (slots?.Snapshot is null || prior.HasValue != (slots.Previous is not null) ||
+            .Select(o => new { o.Snapshot, Previous = includePrevious ? o.Previous : null }).SingleOrDefaultAsync(ct);
+        if (slots?.Snapshot is null || includePrevious != (slots.Previous is not null) ||
             prior == Guid.Empty || prior == key.SnapshotId || check.ChangeVersion is null) return null;
 
         // Also bind the bytes. A changed slot under an old ID must not shift

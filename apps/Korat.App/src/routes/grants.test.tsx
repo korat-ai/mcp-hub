@@ -640,6 +640,7 @@ describe('GrantsPage — employee action list evidence', () => {
   const observedMessage = 'Observed previously. No live stream was available at the check.';
   const unconfirmedMessage = 'Action list could not be confirmed.';
   const unsupportedMessage = 'Action list verification is unavailable for local profiles.';
+  const refreshRequiredMessage = 'The action list’s review period has expired or its completion time is unconfirmed. The app needs to send a new complete list. The service permission is still active.';
   const timestamp = (offset = 0) => new Date(Date.now() + offset).toISOString();
   const grantOf = (changes: Partial<EmployeeGrant> = {}): EmployeeGrant => ({
     activationId: 'aa000000-2222-4222-a222-222222222222',
@@ -720,6 +721,7 @@ describe('GrantsPage — employee action list evidence', () => {
     ['observed', observedMessage, true],
     ['unconfirmed', unconfirmedMessage, true],
     ['unsupported', unsupportedMessage, false],
+    ['refreshRequired', refreshRequiredMessage, false],
   ] as const)('shows a distinct %s status and only the supplied historical time', async (status, message, hasTime) => {
     const grant = grantOf(status === 'unsupported' ? { mode: 'localProfile' } : {});
     const lastCompletedAt = hasTime ? timestamp(-1_000) : null;
@@ -749,6 +751,7 @@ describe('GrantsPage — employee action list evidence', () => {
     ['future time', { status: 'verified', lastCompletedAt: timestamp(60_000) }],
     ['non-UTC time', { status: 'observed', lastCompletedAt: timestamp(3_599_000).replace('Z', '+01:00') }],
     ['unsupported for HTTP', { status: 'unsupported', lastCompletedAt: null }],
+    ['refresh required with a supplied completion time', { status: 'refreshRequired', lastCompletedAt: timestamp(-1_000) }],
   ])('keeps the card usable with %s', async (_name, actionList) => {
     await openWith(detailOf(grantOf(), actionList as EmployeeGrantDetails['actionList']));
     expect(await screen.findByText(unconfirmedMessage)).toBeInTheDocument();
@@ -769,6 +772,13 @@ describe('GrantsPage — employee action list evidence', () => {
     await openWith(detailOf(grantOf({ mode: 'localProfile' }), { status: 'verified', lastCompletedAt: timestamp(-1_000) }));
     expect(await screen.findByText(unconfirmedMessage)).toBeInTheDocument();
     expect(screen.queryByText(verifiedMessage)).toBeNull();
+  });
+
+  it('does not show a refresh-required status for a local profile', async () => {
+    await openWith(detailOf(grantOf({ mode: 'localProfile' }), { status: 'refreshRequired', lastCompletedAt: null }));
+    expect(await screen.findByText(unconfirmedMessage)).toBeInTheDocument();
+    expect(screen.queryByText(refreshRequiredMessage)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'View actions' })).toBeNull();
   });
 
   it('discards invalid calendar dates even inside the otherwise valid grant period', async () => {

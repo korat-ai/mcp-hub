@@ -13,9 +13,10 @@ display projection. The storage format is unchanged.
 
 The caller must authorize the exact employee grant and select the current
 and previous slots of that observation together. Verify that the current
-list is complete and confirmed. Decode both with the existing strict decoder.
-Only a known absent previous slot can be passed as null. An unavailable
-current list, a corrupt prior slot, mismatched IDs or a partial upstream read
+list is complete and confirmed. Apply the [organization review lifetime](member-tool-observations.md#optional-review-lifetime)
+before decoding. A missing or time-ineligible predecessor is passed as null.
+Decode eligible slots with the existing strict decoder. An unavailable
+current list, a corrupt eligible prior slot, mismatched IDs or a partial upstream read
 must suppress the comparison. The model cannot check provenance or freshness
 from definition bytes. A complete empty list is valid evidence.
 
@@ -101,7 +102,7 @@ whose names and titles are suitable for their Space owner.
 Each new page repeats the bounded comparison. At maximum size this can
 read 20 MiB of snapshot bytes before decoding. The output limit does not
 bound the total cost of browsing all pages. Concurrent workload measurement,
-retention and per-organization capacity controls remain rollout work.
+physical deletion and per-organization capacity controls remain rollout work.
 
 [Focused tests](../../tests/Korat.Auth.Tests/SpaceMcp/MemberToolComparisonTests.cs)
 cover complete and missing evidence, changed definitions, long names and

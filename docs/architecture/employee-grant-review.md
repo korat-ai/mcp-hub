@@ -216,7 +216,24 @@ answer or called an action.
 | `verified` | The same complete read and live stream were confirmed at the check. A valid completion time is required. |
 | `observed` | A complete historical read exists without a notification stream. Older records can lack a completion time. |
 | `unconfirmed` | Evidence is missing, changing or inconclusive. The time of a previous complete read can remain available for the same authorized grant. |
+| `refreshRequired` | The saved list is outside the organization's review period or its capture time cannot be established. The time and comparison are null. The permission remains visible. The app must supply a fresh complete list. |
 | `unsupported` | Local execution profiles have no supported verification path. The time is null. |
+
+An [optional organization limit](member-tool-observations.md#optional-review-lifetime)
+ages the two versions separately. If only the previous one expires, the
+current list can still be verified. The reader excludes the prior payload
+before decoding, searching, counting or paging. There is no baseline. A
+changes-only view cannot establish that nothing changed. The cursor binds
+the effective time window as well as the slots so a continuation of the old
+comparison gets 409 even if both IDs remain unchanged in storage.
+
+The earliest applicable deadline caps `recheckAt`, including for a
+historical card. The server checks again across live validation and the
+audit commit. If a response outlives the check, it can return an empty
+retryable 503. The review event may already be committed. It proves a
+server decision, never delivery. The browser accounts for elapsed request
+time and hides the results at expiry. A fresh read can show the current
+list alone or the reason a new complete listing is required.
 
 The [HTTP check](../../apps/Korat.Cloud/Web/Spaces/OrganizationPublications.EmployeeLists.cs)
 binds one activation and version, grant, publication, receiver, session,
@@ -245,7 +262,8 @@ authorization, grant and deadlines. Labels come from that verification.
 After any remote check, even a timeout, a second transaction repeats the
 authorization and metadata read. Both candidates must match, including the
 completion time. Losing access withholds the entire card. A changed candidate
-with an authorized grant yields `unconfirmed`. Inventory and details without
+with an authorized grant normally yields `unconfirmed`. An expired review
+can instead require a new listing or a retry. Inventory and details without
 a live candidate need only one transaction.
 
 For each Space with disclosed rows, the reader appends one
@@ -294,8 +312,9 @@ use independent web hosts and PostgreSQL with controlled Orleans replies.
 The [component tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ToolWitness.cs)
 exercise worker changes and cold activations on separate silos. A successful
 end-to-end check against both live endpoints still needs verification.
-A history of returns, metadata retention and organization capacity limits
-remain open under [#143](https://github.com/korat-ai/mcp-hub/issues/143).
+A history of returns remains open under [#143](https://github.com/korat-ai/mcp-hub/issues/143).
+Physical retention and organization capacity limits are tracked in
+[#288](https://github.com/korat-ai/mcp-hub/issues/288).
 [Per-action decisions](tool-permissions.md) and call enforcement under
 [#9](https://github.com/korat-ai/mcp-hub/issues/9) are outside this read contract.
 The changes filter adds no storage, dispatch, approval, permission, schema

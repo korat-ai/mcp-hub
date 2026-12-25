@@ -19,8 +19,11 @@ public sealed partial class OrganizationPublicationWebTests
 
     private static Task WithEmployeeListStatusAsync(Func<EmployeeListCard, Task> run, bool stream = true,
         PauseBeforeReviewAppend? pause = null, string initial = EmployeeListDefinition, string? latest = null,
-        ConsentLog? log = null, bool secondGrant = false) =>
-        WithRegisteredDeploymentAsync(async (start, clock) =>
+        ConsentLog? log = null, bool secondGrant = false, int? reviewSeconds = null, int? ownerReviewSeconds = null,
+        TimeSpan captureGap = default)
+    {
+        Guid? readerOrganization = null;
+        return WithRegisteredDeploymentAsync(async (start, clock) =>
         {
             await using var writer = await start(true);
             using var owner = await SignInAsync(writer, "owner");
@@ -77,6 +80,9 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Equal(MemberToolStatus.Current, current.Status);
             if (latest is not null)
             {
+                // Only the multi-page test needs room for real work between the
+                // two database deadlines while the application clock is frozen.
+                if (captureGap > TimeSpan.Zero) await Task.Delay(captureGap);
                 pending = await observer.BeginAsync(scope, default);
                 Assert.Equal(MemberToolStatus.Pending, pending.Status);
                 current = await observer.CompleteAsync(scope, pending.Revision, ObserveDefinitions(latest), default);
@@ -90,6 +96,7 @@ public sealed partial class OrganizationPublicationWebTests
                 sessionId.Value, session.AgentConnectionId.Value, scope.ObserverId, current.Revision,
                 current.SnapshotId!.Value, streamId);
             var reads = new EmployeeListReads(key, new(execution, streamId, reservation.Binding.ActivationVersion, Guid.NewGuid()));
+            readerOrganization = row.OrganizationId;
             await using var reader = await start(true, reads.Cluster(), pause);
             if (log is not null)
             {
@@ -106,7 +113,17 @@ public sealed partial class OrganizationPublicationWebTests
             AssertNoClusterCalls(writer);
             Assert.Empty(reads.Unexpected);
         }, dcr: false, memberHttpCoverage: true,
-            configureStartup: settings => settings["Organizations:MemberToolObservationsEnabled"] = "true");
+            configureStartup: settings =>
+            {
+                settings["Organizations:MemberToolObservationsEnabled"] = "true";
+                if (reviewSeconds is { } seconds)
+                    settings["Organizations:MemberToolReviewMaxAgeSeconds:Default"] =
+                        seconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                if (ownerReviewSeconds is { } perOrganization && readerOrganization is { } id)
+                    settings[$"Organizations:MemberToolReviewMaxAgeSeconds:{id:D}"] =
+                        perOrganization.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            });
+    }
 
     private sealed class EmployeeListReads(MemberToolWitnessKey key, MemberToolWorkerStamp stamp)
     {

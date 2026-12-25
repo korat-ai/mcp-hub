@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { FocusEvent, ReactNode, RefObject } from 'react';
 import { onlineManager } from '@tanstack/react-query';
 import { ArrowDown, ArrowLeft, ArrowRight, ChevronRight, RefreshCw } from 'lucide-react';
@@ -12,8 +12,8 @@ import { visibleName } from '@/lib/format';
 import type { EmployeeActionComparison, EmployeeActionRow, EmployeeActionSource, EmployeeGrant, EmployeeGrantActionList } from '@/types/api';
 import { useMe } from './hooks';
 import { normalizeAccountId } from './organizationSharing';
-import { RequestGrantReviewContext, snapshotIsCurrent, useEmployeeGrantSnapshot } from './employeeGrants';
-import type { GrantReference, GrantReviewTarget } from './employeeGrants';
+import { RequestGrantReviewContext, snapshotIsCurrent, useEmployeeGrantSnapshot, watchSnapshotLifetime } from './employeeGrants';
+import type { GrantReference, GrantReviewTarget, SnapshotLifetime } from './employeeGrants';
 
 type Messages = typeof employeeGrantMessages.en;
 const firstPage = { kind: 'page', after: null } satisfies GrantReviewTarget;
@@ -60,6 +60,10 @@ function ReviewForAccount({ accountId, me, onRefreshRequests, decisionAccountId 
   const [previousRequest, setPreviousRequest] = useState(requestTarget);
   const [searchDraft, setSearchDraft] = useState('');
   const [hasActionBaseline, setHasActionBaseline] = useState(false);
+  const [actionSearchState, setActionSearchState] = useState<'active' | 'checking' | 'unavailable' | 'expired'>('checking');
+  // Keep only the two deadlines across page and search reads. The previous
+  // rows remain owned by the child that is replaced on every new request.
+  const [actionLifetime, setActionLifetime] = useState<SnapshotLifetime | null>(null);
   const [revision, setRevision] = useState(0);
   const [refreshingAccount, setRefreshingAccount] = useState(false);
   const refreshEpoch = useRef(0);
@@ -72,6 +76,8 @@ function ReviewForAccount({ accountId, me, onRefreshRequests, decisionAccountId 
     setDetail(null);
     setSearchDraft('');
     setHasActionBaseline(false);
+    setActionSearchState('checking');
+    setActionLifetime(null);
     setRevision(current => current + 1);
   }
 
@@ -79,9 +85,35 @@ function ReviewForAccount({ accountId, me, onRefreshRequests, decisionAccountId 
     if (requestTarget) heading.current?.focus();
   }, [requestTarget]);
 
-  const refresh = useCallback(() => {
-    setDetail(current => current?.kind === 'actions' && current.after !== null
-      ? { ...current, after: null, offset: 0 } : current);
+  const expireActionSearch = useCallback(() => {
+    setActionSearchState('expired');
+    setActionLifetime(null);
+    setHasActionBaseline(false);
+    setSearchDraft('');
+    setDetail(current => current?.kind === 'actions'
+      ? { ...current, query: null, changesOnly: false, after: null, offset: 0 } : current);
+  }, []);
+
+  useLayoutEffect(() => {
+    if (actionLifetime) return watchSnapshotLifetime(actionLifetime, expireActionSearch);
+  }, [actionLifetime, expireActionSearch]);
+
+  const refresh = useCallback((foreground = false) => {
+    const resetSearch = actionSearchState === 'unavailable' || actionSearchState === 'expired'
+      || (actionLifetime !== null && !snapshotIsCurrent(actionLifetime));
+    if (resetSearch) {
+      setSearchDraft('');
+      setActionLifetime(null);
+      setHasActionBaseline(false);
+      setActionSearchState('checking');
+    } else if (foreground) setActionSearchState(state => state === 'active' ? 'checking' : state);
+    setDetail(current => {
+      if (current?.kind !== 'actions') return current;
+      if (resetSearch) {
+        return { ...current, query: null, changesOnly: false, after: null, offset: 0 };
+      }
+      return current.after !== null ? { ...current, after: null, offset: 0 } : current;
+    });
     setRevision(current => current + 1);
     if (!isOnline()) return;
     const epoch = ++refreshEpoch.current;
@@ -90,23 +122,26 @@ function ReviewForAccount({ accountId, me, onRefreshRequests, decisionAccountId 
       if (refreshEpoch.current === epoch) setRefreshingAccount(false);
     }
     void refetchAccount({ cancelRefetch: false }).then(finish, finish);
-  }, [refetchAccount]);
+  }, [actionLifetime, actionSearchState, refetchAccount]);
 
   useEffect(() => {
     function visibilityChanged() {
       const foreground = document.visibilityState !== 'hidden';
       setVisible(foreground);
-      if (foreground) refresh();
+      if (foreground) refresh(true);
+    }
+    function focused() {
+      refresh(true);
     }
     function restored(event: PageTransitionEvent) {
-      if (event.persisted) refresh();
+      if (event.persisted) refresh(true);
     }
     document.addEventListener('visibilitychange', visibilityChanged);
-    window.addEventListener('focus', refresh);
+    window.addEventListener('focus', focused);
     window.addEventListener('pageshow', restored);
     return () => {
       document.removeEventListener('visibilitychange', visibilityChanged);
-      window.removeEventListener('focus', refresh);
+      window.removeEventListener('focus', focused);
       window.removeEventListener('pageshow', restored);
     };
   }, [refresh]);
@@ -126,22 +161,39 @@ function ReviewForAccount({ accountId, me, onRefreshRequests, decisionAccountId 
     if (requestReview && !requestReview.isCurrent(Date.now())) return;
     setSearchDraft('');
     setHasActionBaseline(false);
+    setActionSearchState('checking');
+    setActionLifetime(null);
     setDetail({ kind: 'actions', activationId, grantId, request: requestTarget?.request, query: null, changesOnly: false, after: null, offset: 0 });
     setRevision(current => current + 1);
     heading.current?.focus();
   }
+  const onActionRead = useCallback((comparison: EmployeeActionComparison | null, lifetime: SnapshotLifetime | null) => {
+    if (lifetime === null) {
+      expireActionSearch();
+      return;
+    }
+    setActionLifetime(comparison === null ? null : lifetime);
+    setHasActionBaseline(comparison?.hasBaseline === true);
+    setActionSearchState(comparison === null ? 'unavailable' : 'active');
+    if (comparison === null) setSearchDraft('');
+  }, [expireActionSearch]);
+
   function moveActionPage(after: string | null, offset: number) {
+    if (actionLifetime === null || !snapshotIsCurrent(actionLifetime)) return;
     setDetail(current => current?.kind === 'actions' ? { ...current, after, offset } : current);
     setRevision(current => current + 1);
     heading.current?.focus();
   }
   function applyActionSearch(query: string | null, changesOnly: boolean) {
+    if (actionLifetime === null || !snapshotIsCurrent(actionLifetime)) return;
     setDetail(current => current?.kind === 'actions' ? { ...current, query, changesOnly, after: null, offset: 0 } : current);
     setRevision(current => current + 1);
   }
   function back() {
     setSearchDraft('');
     setHasActionBaseline(false);
+    setActionLifetime(null);
+    setActionSearchState('checking');
     if (detail?.kind === 'actions') {
       const { activationId, grantId } = detail;
       setDetail(requestTarget ? { ...requestTarget, expected: { activationId, grantId } }
@@ -155,6 +207,8 @@ function ReviewForAccount({ accountId, me, onRefreshRequests, decisionAccountId 
   }
 
   const target = detail ?? requestTarget ?? page;
+  const actionSearchExpired = actionSearchState === 'expired'
+    || (actionLifetime !== null && !snapshotIsCurrent(actionLifetime));
   const accountChecking = refreshingAccount || me.isFetching || me.isPending;
   const offline = !online || me.isPaused;
   const accountError = me.isError && !accountChecking;
@@ -182,17 +236,18 @@ function ReviewForAccount({ accountId, me, onRefreshRequests, decisionAccountId 
         : !visible || accountChecking || requestReview?.availability === 'checking' ? <p role="status" className="text-sm text-muted-foreground">{t.checking}</p>
         : requestReview?.availability === 'unavailable' ? <p role="alert" className="text-sm text-destructive">{t.requestUnavailable}</p>
         : me.isSuccess && <>
-          {target.kind === 'actions' && <ActionSearch draft={searchDraft} query={target.query} changesOnly={target.changesOnly} hasBaseline={hasActionBaseline}
+          {target.kind === 'actions' && !actionSearchExpired && actionSearchState === 'active' && <ActionSearch draft={searchDraft} query={target.query} changesOnly={target.changesOnly} hasBaseline={hasActionBaseline}
             onDraftChange={setSearchDraft} onApply={applyActionSearch} t={t} />}
-          <ReviewRead key={revision} heading={heading} accountId={accountId} target={target} onOpen={openDetail} onPage={moveToPage}
-            onOpenActions={openActions} onActionPage={moveActionPage} onActionBaseline={setHasActionBaseline} />
+          {target.kind === 'actions' && actionSearchExpired ? <p role="status" className="text-sm">{t.expired}</p>
+            : <ReviewRead key={revision} heading={heading} accountId={accountId} target={target} onOpen={openDetail} onPage={moveToPage}
+            onOpenActions={openActions} onActionPage={moveActionPage} onActionRead={onActionRead} />}
         </>}
       {target.kind === 'page' && page.after !== null && (
         <Button type="button" variant="outline" className={buttonClass} onClick={() => moveToPage(null)}>
           <ArrowLeft aria-hidden="true" /> {t.first}
         </Button>
       )}
-      {target.kind === 'actions' && target.after !== null && (!requestReview || requestReview.availability === 'ready') && (
+      {target.kind === 'actions' && !actionSearchExpired && actionSearchState !== 'unavailable' && target.after !== null && (!requestReview || requestReview.availability === 'ready') && (
         <Button type="button" variant="outline" className={buttonClass} onClick={() => moveActionPage(null, 0)}>
           <ArrowLeft aria-hidden="true" /> {t.first}
         </Button>
@@ -259,7 +314,7 @@ function nameOf(name: string | null, id: string) {
   return name && visibleName(name) ? name : id;
 }
 
-function ReviewRead({ accountId, target, heading, onOpen, onPage, onOpenActions, onActionPage, onActionBaseline }: {
+function ReviewRead({ accountId, target, heading, onOpen, onPage, onOpenActions, onActionPage, onActionRead }: {
   heading: RefObject<HTMLHeadingElement | null>;
   accountId: string;
   target: GrantReviewTarget;
@@ -267,16 +322,19 @@ function ReviewRead({ accountId, target, heading, onOpen, onPage, onOpenActions,
   onPage: (after: string) => void;
   onOpenActions: (grant: GrantReference) => void;
   onActionPage: (after: string, offset: number) => void;
-  onActionBaseline: (hasBaseline: boolean) => void;
+  onActionRead: (comparison: EmployeeActionComparison | null, lifetime: SnapshotLifetime | null) => void;
 }) {
   const t = useMessages(employeeGrantMessages);
   const read = useEmployeeGrantSnapshot(accountId, target);
   const firstResult = useRef<HTMLLIElement>(null);
-  useEffect(() => {
-    if (target.kind === 'actions' && read.status === 'ready') {
-      onActionBaseline(read.snapshot.comparison?.hasBaseline === true);
+  useLayoutEffect(() => {
+    if (target.kind !== 'actions') return;
+    if (read.status === 'expired') onActionRead(null, null);
+    else if (read.status === 'ready') {
+      const { comparison, deadline, monotonicDeadline } = read.snapshot;
+      onActionRead(comparison, { deadline, monotonicDeadline });
     }
-  }, [onActionBaseline, read, target.kind]);
+  }, [onActionRead, read, target.kind]);
   useEffect(() => {
     // The short loading state may have left the heading at the bottom of the phone.
     // Leave the viewport alone if the owner has already moved to another control.
@@ -424,6 +482,7 @@ function ActionListEvidence({ actionList, t }: { actionList: EmployeeGrantAction
     verified: t.actionListVerified,
     observed: t.actionListObserved,
     unconfirmed: t.actionListUnconfirmed,
+    refreshRequired: t.actionListRefreshRequired,
     unsupported: t.actionListUnsupported,
   };
   return (
