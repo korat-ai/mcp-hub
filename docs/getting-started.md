@@ -43,8 +43,10 @@ Cloud serves the REST API and console at <http://localhost:5191> and the local
 plaintext gRPC gateway at <http://localhost:5192>.
 
 Open <http://localhost:5191/app/signin> and sign in with the configured email.
-OAuth works when its provider credentials are configured. In Development, a
-magic-link URL is written to the Cloud log when no Resend API key is present.
+OAuth works when its provider credentials are configured. In Development and
+without a Resend API key, Cloud prints the sign-in link in the terminal it runs in,
+for `localhost` only. Use a Chromium-based browser or Firefox: Safari may
+reject the console's secure cookies over plain HTTP.
 The matching bootstrap email creates the first administrator without an invite.
 
 Leave Cloud running.

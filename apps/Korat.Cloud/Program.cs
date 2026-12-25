@@ -422,7 +422,10 @@ var spaceWebEntry = SpaceWebEntry.Register(builder, useInMemoryStore,
 
 builder.Services.AddScoped<IDeviceCodeStore, GrainDeviceCodeStore>();
 builder.Services.AddScoped<IMagicLinkService, MagicLinkService>();
-builder.Services.AddHttpClient<IEmailSender, ResendEmailSender>();
+if (builder.Environment.IsDevelopment() && string.IsNullOrEmpty(builder.Configuration["Resend:ApiKey"]))
+    builder.Services.AddSingleton<IEmailSender>(new LocalSignInLinkSender());
+else
+    builder.Services.AddHttpClient<IEmailSender, ResendEmailSender>();
 builder.Services.AddHttpClient<IEmailChangeEmailSender, ResendEmailChangeEmailSender>();
 builder.Services.AddScoped<IEmailChangeService, EmailChangeService>();
 builder.Services.Configure<ResendOptions>(
