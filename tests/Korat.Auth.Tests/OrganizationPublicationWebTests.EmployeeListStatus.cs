@@ -1,9 +1,11 @@
 using System.Text.Json;
 using Korat.Cloud.Mcp.Space;
 using Korat.Cloud.Security.Audit;
+using Korat.Cloud.Web.Spaces;
 using Korat.GrainInterfaces;
 using Korat.Persistence;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using static System.Net.HttpStatusCode;
 
 namespace Korat.Auth.Tests;
@@ -176,8 +178,11 @@ public sealed partial class OrganizationPublicationWebTests
 
     private sealed record EmployeeListCard(Account Owner, Guid ViewerSession, string Path, KoratDbContext Db,
         DateTimeOffset CompletedAt, EmployeeListReads Reads, Func<Task> Withdraw,
-        MemberToolObserver Observer, MemberToolScope Scope, ReviewClock Clock, string? OtherPath = null)
+        MemberToolObserver Observer, MemberToolScope Scope, ReviewClock Clock, IServiceProvider WriterServices, string? OtherPath = null)
     {
+        internal MemberToolRetirement Retirement => WriterServices.GetRequiredService<MemberToolRetirement>();
+        internal MemberToolMaintenanceGate MaintenanceGate => WriterServices.GetRequiredService<MemberToolMaintenanceGate>();
+
         internal Task<HttpResponseMessage> GetAsync() => Owner.Client.GetAsync(Path);
 
         internal async Task<HttpResponseMessage> WhileSuspendedAsync(Func<Task> change)
