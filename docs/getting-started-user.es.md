@@ -100,6 +100,13 @@ nueva solicitud para una publicación sin solicitud activa. **Cancelar este
 intento** mantiene las solicitudes anteriores. Para retirar una de ellas,
 ve al catálogo.
 
+Tras retirar una solicitud, selecciona **Actualizar solicitudes** y abre
+la solicitud original. En **Comprobación tras la retirada**, el empleado
+y el propietario pueden ver si se concedió acceso y si Hub terminó de
+comprobar la actividad anterior. Si faltan datos o el campo no aparece,
+la finalización queda sin confirmar. El resultado solo se aplica a esa
+solicitud. La aplicación puede conservar las respuestas que ya recibió.
+
 El piloto de conexión para empleados está desactivado de forma predeterminada.
 Se aplica a un único servicio revisado y a una única aplicación en una
 instalación separada. Tras la aprobación de una solicitud del piloto, tanto

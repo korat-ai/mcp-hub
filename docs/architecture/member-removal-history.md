@@ -62,6 +62,29 @@ In [the queued reply tests](../../tests/Korat.Auth.Tests/OrganizationPublication
 
 Run both paths with direct and scheduled recovery, each with a finished and an interrupted write. The eight cases use synthetic markers and signed-in test accounts. They verify the recorded decision, the withheld second marker, and delivery to the surviving and newly approved test receivers. What an installed employee app displays needs a separate check.
 
+## Employee withdrawal
+
+The existing service request inbox shows an optional `withdrawalCheck` on each
+visible withdrawn request. Read the original activation by unique request ID
+in one batch in the inbox's repeatable-read transaction. Keep the existing
+account, login, membership, registration and publication checks. For an
+issuance, reconcile the original submission and the separate confirmation
+against the same request. The two receipts must have distinct roles even
+when they share a timestamp. A read never starts recovery. This projection
+needs no migration.
+
+| Value | Evidence for this request |
+| --- | --- |
+| `no_grants` | No activation consumed the request. An owner approval on its own issues no access. |
+| `pending` | The original permission was revoked. Hub has no recorded completion or known gap yet. |
+| `incomplete` | The activation, consent, grant or coverage cannot be reconciled, or a saved check reports missing history without a later completion. |
+| `completed` | The matching revoked activation has a valid stored `InvalidationCompletedAt`. A worker observation, a closed session or a replacement approval alone cannot establish this. |
+
+Both people can refresh and expand the original request. An absent field
+means the result is unavailable. Keep prior responses in the app outside
+this decision. Compare [both hosts and roles](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.WithdrawalCheck.cs)
+with [the rendered request details](../../apps/Korat.App/tests/browser/catalog-search.mjs).
+
 ## Verification and rollout
 
 The [migration](../../src/Korat.Persistence/Migrations/20261216115400_AddMemberRemovalHistory.cs) adds an empty observation table and lookup indexes. Plan for index creation on populated tables. A downgrade requires a read-committed transaction and an empty observation table under lock. Preserve a populated database and use a verified, compatible recovery procedure. The tests exercise [rollback under concurrent writes](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.RemovalHistoryMigration.cs), [21 issuances in one assignment](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.RemovalIssuances.Paging.cs) and [the sharing page](../../apps/Korat.App/tests/routes/account-sharing.test.tsx).

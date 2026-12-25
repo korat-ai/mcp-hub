@@ -46,6 +46,9 @@ public sealed partial class OrganizationPublicationWebTests
             using var reviewer = await SignInAsync(writer, "reviewer");
             using var employee = await SignInAsync(writer, "employee");
             using var colleague = await SignInAsync(writer, "colleague");
+            using var ownerOnReader = owner with { Client = ConsentBrowser(reader, owner) };
+            using var employeeOnReader = employee with { Client = ConsentBrowser(reader, employee) };
+            using var colleagueOnReader = colleague with { Client = ConsentBrowser(reader, colleague) };
             using var client = CreateRenewalClient(reader);
             var accounts = await OpenQueuedRemovalAccountsAsync(writer, reader, client, owner, reviewer,
                 employee, colleague, clock, self);
@@ -144,7 +147,14 @@ public sealed partial class OrganizationPublicationWebTests
             var progress = db.Set<MemberInvalidationProgress>().AsNoTracking();
             var activations = db.Set<MemberActivation>().AsNoTracking();
             var activationId = opening.Pin.ActivationId;
+            var requestId = await activations.Where(a => a.Id == activationId).Select(a => a.RequestId).SingleAsync(ct);
             SavedCheck? previousCheck = null;
+
+            async Task CheckWithdrawalAsync(string expected)
+            {
+                var row = await AssertWithdrawalCheckAsync(owner, employee, requestId, expected);
+                Assert.Equal(row, await AssertWithdrawalCheckAsync(ownerOnReader, employeeOnReader, requestId, expected));
+            }
 
             async Task<bool> RecoverAsync(bool firstPass = false)
             {
@@ -210,6 +220,7 @@ public sealed partial class OrganizationPublicationWebTests
                 {
                     Assert.Null(closedAt);
                     Assert.Empty(list.Items);
+                    await CheckWithdrawalAsync(completed ? "completed" : "pending");
                     return;
                 }
 
@@ -268,6 +279,7 @@ public sealed partial class OrganizationPublicationWebTests
                     Assert.Equal(SessionStatus.Active, active.Status);
                 }
                 await accounts.Revoke();
+                if (self) await CheckWithdrawalAsync("pending");
                 if (!scheduled) Assert.True(original.Route.IsActive);
                 Assert.False(await RecoverAsync(firstPass: true));
                 Assert.False(original.Route.IsActive);
@@ -332,6 +344,22 @@ public sealed partial class OrganizationPublicationWebTests
                 Assert.True(await accounts.Peer.Principal.CanDeliverAsync(ct));
                 Assert.True(await approved.Principal.CanDeliverAsync(ct));
                 await accounts.CheckReapproved();
+                if (self)
+                {
+                    var current = (await ReadRequestsAsync(employeeOnReader)).Sent;
+                    var ownerHistory = (await ReadRequestsAsync(ownerOnReader)).Received;
+                    var replacement = Assert.Single(current, row => row.Status == "approved");
+                    var withdrawn = Assert.Single(current, row => row.Id == requestId);
+                    Assert.Equal(withdrawn.PublicationId, replacement.PublicationId);
+                    Assert.NotEqual(withdrawn.Id, replacement.Id);
+                    Assert.Null(replacement.WithdrawalCheck);
+                    Assert.Equal(replacement, Assert.Single(ownerHistory, row => row.Id == replacement.Id));
+                    var colleagueHistory = Assert.Single((await ReadRequestsAsync(colleagueOnReader)).Sent);
+                    Assert.Equal("approved", colleagueHistory.Status);
+                    Assert.Null(colleagueHistory.WithdrawalCheck);
+                    Assert.Equal(colleagueHistory, Assert.Single(ownerHistory, row => row.Id == colleagueHistory.Id));
+                    await CheckWithdrawalAsync(interrupted ? "pending" : "completed");
+                }
                 await AssertAdmissionOwnerAsync(reader, owner, ownerSession.Access!);
                 await CheckCallbackAsync(peer, 0x43);
                 await CheckCallbackAsync(fresh, 0x51);

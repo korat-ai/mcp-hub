@@ -180,6 +180,123 @@ afterEach(() => {
   document.cookie = '__Host-XSRF-TOKEN=; Max-Age=0; path=/; Secure';
 });
 
+describe('withdrawal check in the original request details', () => {
+  it.each(['sent', 'received'] as const)('shows each check independently in the %s history across languages', async role => {
+    const checks = ['no_grants', 'pending', 'incomplete', 'completed'] as const;
+    const messages = ['withdrawalNoGrants', 'withdrawalPending', 'withdrawalIncomplete', 'withdrawalCompleted'] as const;
+    const rows = checks.map((withdrawalCheck, index) => request({
+      id: `44000000-1111-4111-a111-11111111111${index}`, status: 'withdrawn', withdrawalCheck,
+    }));
+    const later = request({ id: '44000000-1111-4111-a111-111111111119', status: 'approved' });
+    const fixture = renderRequests(role, [...rows, later]);
+    const heading = role === 'sent' ? sentHeading : receivedHeading;
+    for (const [index, row] of rows.entries()) {
+      const disclosure = await summary(heading, row.id);
+      const details = within(disclosure.parentElement!);
+      expect(disclosure).toHaveTextContent('Withdrawn');
+      expect(disclosure).not.toHaveTextContent('Check after withdrawal');
+      expect(details.getByText('Check after withdrawal')).not.toBeVisible();
+      await fixture.user.click(disclosure);
+      for (const locale of ['en', 'ru', 'es'] as const) {
+        act(() => setLanguage(locale));
+        const text = serviceRequestMessages[locale];
+        expect(details.getByText(text.withdrawalCheck)).toBeVisible();
+        expect(details.getByText(text[messages[index]])).toBeVisible();
+        expect(disclosure).toHaveTextContent(text.withdrawn);
+      }
+      act(() => setLanguage('en'));
+    }
+    const laterSummary = await summary(heading, later.id);
+    await fixture.user.click(laterSummary);
+    expect(within(laterSummary.parentElement!).queryByText('Check after withdrawal')).toBeNull();
+    expect(fixture.calls).toEqual([]);
+  });
+
+  it.each(['sent', 'received'] as const)('ignores old or contradictory %s responses without hiding request history', async role => {
+    const cases: Partial<ServiceRequestDto>[] = [
+      { status: 'withdrawn' },
+      { status: 'withdrawn', withdrawalCheck: 'unknown' },
+      { status: 'withdrawn', withdrawalCheck: 'constructor' },
+      { status: 'withdrawn', withdrawalCheck: 'completed', confirmation: 'confirmed' },
+      { status: 'approved', withdrawalCheck: 'completed' },
+      { status: 'approved', withdrawalCheck: 'completed', confirmation: 'returnToApp' },
+      { status: 'approved', withdrawalCheck: 'pending', confirmation: 'confirmed' },
+    ];
+    const rows = cases.map((fields, index) => request({
+      id: `44000000-1111-4111-a111-11111111111${index}`, ...fields,
+    }));
+    const fixture = renderRequests(role, rows);
+    for (const row of rows) {
+      const disclosure = await summary(role === 'sent' ? sentHeading : receivedHeading, row.id);
+      await fixture.user.click(disclosure);
+      const details = within(disclosure.parentElement!);
+      expect(details.queryByText('Check after withdrawal')).toBeNull();
+      expect(details.queryByText(serviceRequestMessages.en.employeeReturnToApp)).toBeNull();
+      expect(details.queryByText(serviceRequestMessages.en.ownerReturnToApp)).toBeNull();
+      expect(details.queryByText(serviceRequestMessages.en.confirmationRecorded)).toBeNull();
+    }
+    expect(fixture.calls).toEqual([]);
+  });
+
+  it.each(['sent', 'received'] as const)('does not reuse a %s check after switching accounts', async role => {
+    const row = request({ status: 'withdrawn', withdrawalCheck: 'completed' });
+    const fixture = renderRequests(role, [row]);
+    const heading = role === 'sent' ? sentHeading : receivedHeading;
+    await fixture.user.click(await summary(heading, row.id));
+    expect(screen.getByText('Hub has completed its check for this request. The app may still have responses it already received.')).toBeVisible();
+    fixture.changeAccount(otherAccount);
+    fixture.response.accountId = otherAccount;
+    fixture.response[role] = [request({
+      ...row, [role === 'sent' ? 'employeeId' : 'ownerId']: otherAccount,
+      withdrawalCheck: undefined,
+    })];
+    await act(() => fixture.client.invalidateQueries({ queryKey: queryKeys.auth.me() }));
+    const disclosure = await summary(heading, row.id);
+    await fixture.user.click(disclosure);
+    expect(screen.queryByText('Check after withdrawal')).toBeNull();
+    expect(fixture.calls).toEqual([]);
+  });
+
+  it('suppresses conflicting receipt evidence for the sent request', async () => {
+    const row = request({ status: 'approved' });
+    const withdrawn = { ...row, status: 'withdrawn' as const, withdrawalCheck: 'completed' };
+    const fixture = renderRequests('sent', [withdrawn]);
+    await act(async () => {
+      fixture.client.setQueryData(withdrawalReceiptsKey(employee), [row]);
+    });
+    const disclosure = await summary(sentHeading, withdrawn.id);
+    await fixture.user.click(disclosure);
+    expect(disclosure).toHaveTextContent('Withdrawn');
+    expect(screen.queryByText('Check after withdrawal')).toBeNull();
+  });
+
+  it.each(['sent', 'received'] as const)('hides %s results during refresh and when registration or inbox verification fails', async role => {
+    const row = request({ status: 'withdrawn', withdrawalCheck: 'completed' });
+    const fixture = renderRequests(role, [row]);
+    const heading = role === 'sent' ? sentHeading : receivedHeading;
+    const disclosure = await summary(heading, row.id);
+    await fixture.user.click(disclosure);
+    expect(screen.getByText('Hub has completed its check for this request. The app may still have responses it already received.')).toBeVisible();
+    const read = deferred();
+    fixture.reads.mockImplementation(async () => {
+      await read.pending;
+      return HttpResponse.json(fixture.response);
+    });
+    await fixture.user.click(screen.getByRole('button', { name: 'Refresh requests' }));
+    expect(await screen.findByText('Checking service requests…')).toBeVisible();
+    expect(screen.queryByText('Check after withdrawal')).toBeNull();
+    fixture.response.registrationChanged = true;
+    read.release();
+    await fixture.user.click(await summary(heading, row.id));
+    expect(screen.queryByText('Check after withdrawal')).toBeNull();
+    fixture.reads.mockImplementation(() => new HttpResponse(null, { status: 503 }));
+    await fixture.user.click(screen.getByRole('button', { name: 'Refresh requests' }));
+    expect(await screen.findByText('Could not verify service requests. Refresh to check again.')).toBeVisible();
+    expect(screen.queryByText('Check after withdrawal')).toBeNull();
+    expect(fixture.calls).toEqual([]);
+  });
+});
+
 describe('employee and owner service requests', () => {
   it.each([
     ['sent', sentHeading, false],
