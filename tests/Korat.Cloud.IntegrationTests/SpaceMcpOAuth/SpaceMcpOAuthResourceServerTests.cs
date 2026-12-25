@@ -1,6 +1,11 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
+using Korat.Domain;
+using Korat.Domain.Auth;
+using Korat.Persistence;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Korat.Cloud.IntegrationTests.SpaceMcpOAuth;
 
@@ -49,6 +54,25 @@ public sealed class SpaceMcpOAuthResourceServerTests(KoratIntegrationFixture fix
         var response = await fixture.Factory.CreateClient().SendAsync(McpInitialize(spaceId, accessToken));
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.True(response.Headers.Contains("Mcp-Session-Id"));
+    }
+
+    [Fact]
+    public async Task OAuthToken_OfSuspendedOwner_IsRejected()
+    {
+        var (spaceId, _, accessToken) = await IssueForNewOwnerAsync();
+        using (var scope = fixture.Factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<KoratDbContext>();
+            var space = await db.Spaces.AsNoTracking().SingleAsync(s => s.Id == spaceId);
+            var owner = new UserId(Guid.Parse(space.OwnerUserId));
+            var user = await db.Users.SingleAsync(u => u.Id == owner);
+            db.Entry(user).CurrentValues.SetValues(user with { Status = UserStatus.Suspended });
+            await db.SaveChangesAsync();
+        }
+
+        var response = await fixture.Factory.CreateClient().SendAsync(McpInitialize(spaceId, accessToken));
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
     }
 
     /// <summary>
