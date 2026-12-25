@@ -600,6 +600,12 @@ async function exerciseOwnerRevocation(browser, locale, width) {
     assert.equal(await dialog.getByText(peer.employeeId, { exact: true }).count(), 0);
     assert.equal(posts.length, 0);
     assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'Dialog fits the viewport');
+    if (mobile) {
+      const choices = dialog.locator('[data-slot="dialog-footer"] button');
+      assert.equal(await choices.count(), 2);
+      assert.ok(await choices.evaluateAll(buttons => buttons.every(button => button.getBoundingClientRect().height >= 44)),
+        'Both cancel and revoke need a full touch target');
+    }
     if (process.argv[3]) await page.screenshot({ path: join(process.argv[3], `owner-approval-${locale}-${width}.png`) });
     responses[path] = inbox([original, peer]);
     await activate(page, revoke(dialog), mobile);

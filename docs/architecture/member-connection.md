@@ -391,8 +391,14 @@ The received queue can include `canRevokeApproval: true` for a current,
 approved request. The action stays hidden on an older server. Confirmation
 in the employee's app can change without changing the approved version.
 Refresh the exact choice before submitting. If its confirmation, scope,
-registration, participants or version changed, review the new facts first.
-After an uncertain response, read again without automatically resending.
+registration, participants, displayed names or version changed, review
+the new facts first. After submitting, match a receipt by the original
+request, participants, registration, service revision, scope and timing.
+Allow display names to change while waiting. After 204, require the
+matching withdrawn row with a changed version before showing its result.
+After 404 or 409, a fresh matching approval can clear the outstanding
+attempt even if an older replica omits the action. Read again after an
+uncertain response. Never resend the choice automatically.
 
 The [decision](../../apps/Korat.Cloud/Web/Spaces/OrganizationPublications.Requests.cs)
 requires the owner's own current SSO identity, current authority over

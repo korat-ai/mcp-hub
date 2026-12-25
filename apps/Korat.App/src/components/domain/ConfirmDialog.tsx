@@ -69,6 +69,7 @@ export function ConfirmDialog({
         <DialogFooter>
           <Button
             variant="outline"
+            className="max-sm:min-h-11 max-sm:h-auto max-sm:whitespace-normal max-sm:wrap-anywhere"
             onClick={() => onOpenChange(false)}
             // Cancel stays enabled — user can always back out of a stuck mutation.
             // Callers reacting to a long-running confirm should treat
@@ -78,6 +79,7 @@ export function ConfirmDialog({
           </Button>
           <Button
             variant={destructive ? 'destructive' : 'default'}
+            className="max-sm:min-h-11 max-sm:h-auto max-sm:whitespace-normal max-sm:wrap-anywhere"
             onClick={onConfirm}
             disabled={isPending}
           >

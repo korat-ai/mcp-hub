@@ -263,7 +263,8 @@ describe('Space owner approval revocation', () => {
 
   it.each([
     { version: newerVersion }, { canRevokeApproval: undefined }, { offlineAccess: true }, { clientId: 'changed-app' },
-    { employeeId: otherAccount }, { confirmation: 'returnToApp' }, { status: 'withdrawn' }, { expiresAt: new Date(Date.now() - 1_000).toISOString() },
+    { employeeId: otherAccount }, { employeeName: 'Sam Renamed' }, { spaceName: 'Operations Renamed' },
+    { confirmation: 'returnToApp' }, { status: 'withdrawn' }, { expiresAt: new Date(Date.now() - 1_000).toISOString() },
   ] satisfies Partial<ServiceRequestDto>[])('revalidates the selected approval before posting (%j)', async fields => {
     const row = approved();
     const fixture = renderRequests('received', [row]);
@@ -293,10 +294,18 @@ describe('Space owner approval revocation', () => {
     expect(result).toHaveTextContent(serviceRequestMessages.en.revocationAwaitingRead);
     expect(result).not.toHaveTextContent('Substitute');
     expect(result).not.toHaveTextContent('Withdrawn');
-    fixture.response.received = [revoked(row), approved({ id: '44000000-1111-4111-a111-111111111113' })];
+    fixture.response.received = [
+      { ...revoked(row), employeeName: 'Sam Renamed', spaceName: 'Operations Renamed' },
+      approved({ id: '44000000-1111-4111-a111-111111111113' }),
+    ];
     await fixture.user.click(screen.getByRole('button', { name: serviceRequestMessages.en.refresh }));
-    result = await summary(receivedHeading, row.id);
-    expect(result).toHaveTextContent('Withdrawn');
+    result = await waitFor(async () => {
+      const current = await summary(receivedHeading, row.id);
+      expect(current).toHaveTextContent('Withdrawn');
+      expect(current).toHaveTextContent('Sam Renamed');
+      expect(current).toHaveTextContent('Operations Renamed');
+      return current;
+    });
     await fixture.user.click(result);
     expect(within(result.parentElement!).getByText(serviceRequestMessages.en.withdrawalPending)).toBeVisible();
     expect(fixture.calls).toHaveLength(1);
@@ -322,10 +331,15 @@ describe('Space owner approval revocation', () => {
     expect(result).toHaveTextContent(serviceRequestMessages.en.revocationAwaitingRead);
     expect(result).not.toHaveTextContent('Substitute');
     expect(result).not.toHaveTextContent('Withdrawn');
-    fixture.response.received = [revoked(row)];
+    fixture.response.received = [{ ...revoked(row), employeeName: 'Sam Renamed', spaceName: 'Operations Renamed' }];
     await fixture.user.click(queue.getByRole('button', { name: serviceRequestMessages.en.refresh }));
-    result = await summary(receivedHeading, row.id);
-    expect(result).toHaveTextContent('Withdrawn');
+    result = await waitFor(async () => {
+      const current = await summary(receivedHeading, row.id);
+      expect(current).toHaveTextContent('Withdrawn');
+      expect(current).toHaveTextContent('Sam Renamed');
+      expect(current).toHaveTextContent('Operations Renamed');
+      return current;
+    });
     await fixture.user.click(result);
     expect(within(result.parentElement!).getByText(serviceRequestMessages.en.withdrawalPending)).toBeVisible();
     expect(fixture.calls).toHaveLength(1);

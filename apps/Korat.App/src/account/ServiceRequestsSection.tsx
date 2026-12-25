@@ -8,7 +8,7 @@ import { RequestGrantReviewContext } from '@/account/employeeGrants';
 import type { RequestGrantReview, RequestGrantTarget } from '@/account/employeeGrants';
 import { normalizeAccountId } from '@/account/organizationSharing';
 import { advanceDecision, decisionPending, requestDecision, useRequestDecision, type DecisionPhase } from '@/account/requestDecision';
-import { availableActions, connectionAttemptHint, confirmsOwnerRevocation, confirmsWithdrawal, forgetOwnerRevocationAttempt, ownerRevocationAttemptsKey, OwnerRevocationCheckingContext, reconcileOwnerRevocationAttempts, rememberOwnerRevocationAttempt, rememberWithdrawalReceipt, requestHint, requestStatus, sameRequestDetails, SentRequestsContext, serviceNavigationHint, serviceRequestsKey, stillReviewable, stillReviewableNow, useOwnerRevocationAttempts, useServiceRequests, useWithdrawalReceipts, withdrawalConfirmationHint, withdrawalReceiptFor, withdrawalReceiptsKey } from '@/account/serviceRequests';
+import { availableActions, connectionAttemptHint, confirmsOwnerRevocation, confirmsWithdrawal, forgetOwnerRevocationAttempt, markOwnerRevocationRejected, ownerRevocationAttemptsKey, OwnerRevocationCheckingContext, reconcileOwnerRevocationAttempts, rememberOwnerRevocationAttempt, rememberWithdrawalReceipt, requestHint, requestStatus, sameRequestDetails, SentRequestsContext, serviceNavigationHint, serviceRequestsKey, stillReviewable, stillReviewableNow, useOwnerRevocationAttempts, useServiceRequests, useWithdrawalReceipts, withdrawalConfirmationHint, withdrawalReceiptFor, withdrawalReceiptsKey } from '@/account/serviceRequests';
 import type { SentRequestState, ServiceRequestDirection, ServiceRequestTarget } from '@/account/serviceRequests';
 import { AccessReviewTime } from '@/components/domain/AccessReviewTime';
 import { ConfirmDialog } from '@/components/domain/ConfirmDialog';
@@ -450,7 +450,12 @@ function RequestsForAccount({
     } catch (error) {
       const status = statusOf(error);
       if (isAuthError(error)) outcome = 'authRequired';
-      else if (posting && (status === 404 || status === 409)) outcome = 'checking';
+      else if (posting && (status === 404 || status === 409)) {
+        outcome = 'checking';
+        if (target?.action === 'revoke' && requestDecision(queryClient, accountId, direction) === operation) {
+          markOwnerRevocationRejected(queryClient, accountId, target.request);
+        }
+      }
       if (!current()) return;
       if (isAuthError(error)) {
         setFeedback({ kind: 'blocked', message: 'authRequired' });

@@ -186,8 +186,18 @@ public sealed partial class OrganizationPublicationWebTests
             using var employeeOnReader = employee with { Client = ConsentBrowser(reader, employee) };
             using var browser = ConsentBrowser(writer, employee);
             using var exchange = CreateRenewalClient(reader);
-            var approval = await ApproveConfirmationAsync(writer, owner, employee, browser,
-                BeginRenewalAuthorization(ConsentOrigin + "/mcp", offline: true).Url);
+            using var publisher = await SignInAsync(writer, "publisher");
+            using var reviewer = await SignInAsync(writer, "reviewer");
+            var space = await EnableAsync(owner);
+            var author = await InviteAsync(owner, space, publisher);
+            var review = await InviteAsync(owner, space, reviewer);
+            var recipient = await InviteAsync(owner, space, employee);
+            await AddSourceAsync(writer, space.SpaceId);
+            var publication = await SubmitAsync(owner, publisher, await AssignmentAsync(owner, review, recipient, author));
+            Assert.Equal(NoContent, await ActAsync(reviewer, publication, "approve"));
+            var approval = await RequestRenewalApprovalAsync(browser, owner, employee, publication, offline: true);
+            Assert.Empty((await ReadRequestsAsync(publisher)).Received);
+            Assert.Equal(NotFound, await ActOnRequestAsync(publisher, approval, "revoke"));
             var form = await ConfirmationFormAsync(browser, BeginRenewalAuthorization(approval.Resource, offline: true).Url);
             await using var db = Database(reader);
             var requests = db.Set<MemberServiceRequest>().AsNoTracking();

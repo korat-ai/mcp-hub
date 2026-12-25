@@ -300,7 +300,9 @@ async function expandReceivedRequest(fixture: ReturnType<typeof renderReview>, r
 }
 
 describe('approved request revocation and permission review', () => {
-  it.each([204, 'lost'] as const)('hides an earlier grant snapshot and restores other permissions after a fresh read (%s)', async outcome => {
+  it.each([
+    [204, 'removed'], ['lost', 'removed'], [204, 'renamed'], ['lost', 'renamed'],
+  ] as const)('hides an earlier grant snapshot and restores other permissions after a fresh read (%s, %s)', async (outcome, finalRead) => {
     const fixture = renderReview();
     const request = serviceRequest(fixture.first, { confirmation: 'confirmed', canRevokeApproval: true });
     fixture.requests.push(request);
@@ -324,16 +326,63 @@ describe('approved request revocation and permission review', () => {
       await act(async () => delayed.release());
       expect(await queue.findByText(outcome === 204 ? inboxText.approvalRevoked : inboxText.writeFailed)).toBeVisible();
       expect(view.queryByRole('button', { name: new RegExp(firstGrant) })).toBeNull();
-      // Ownership or visibility changes can remove the old request from the inbox.
-      fixture.requests.splice(0, 1);
+      if (finalRead === 'removed') {
+        // Ownership or visibility changes can remove the old request from the inbox.
+        fixture.requests.splice(0, 1);
+      } else {
+        fixture.requests[0] = {
+          ...request, status: 'withdrawn', version: 'ee000000-1111-4111-a111-111111111111',
+          confirmation: null, canRevokeApproval: undefined, withdrawalCheck: 'pending',
+          employeeName: 'Anna Renamed', spaceName: 'Payments Renamed',
+        };
+      }
       fixture.rows.splice(0, 1);
       await fixture.user.click(queue.getByRole('button', { name: inboxText.refresh }));
       expect(await openButton(view, secondGrant)).toBeVisible();
       expect(view.queryByRole('button', { name: new RegExp(firstGrant) })).toBeNull();
+      if (finalRead === 'renamed') {
+        expect(await queue.findByText(inboxText.withdrawn)).toBeVisible();
+        const receipt = await expandReceivedRequest(fixture, request);
+        expect(receipt.getByText(inboxText.withdrawalPending)).toBeVisible();
+      }
       expect(fixture.decide).toHaveBeenCalledExactlyOnceWith(request.id, 'revoke', { accountId: owner, version: request.version });
     } finally {
       delayed.release();
     }
+  });
+
+  it.each([404, 409] as const)('reconciles an explicit rejection against a fresh older-server approval (%s)', async status => {
+    const fixture = renderReview();
+    const request = serviceRequest(fixture.first, { confirmation: 'confirmed', canRevokeApproval: true });
+    fixture.requests.push(request);
+    const view = await region();
+    expect(await openButton(view, firstGrant)).toBeVisible();
+    const queue = within(await screen.findByRole('region', { name: inboxText.received }));
+    const disclosure = await expandReceivedRequest(fixture, request);
+    await fixture.user.click(disclosure.getByRole('button', { name: inboxText.revoke }));
+    const modal = within(await screen.findByRole('dialog'));
+    fixture.decide.mockImplementationOnce(() => {
+      // The write has a definitive rejection. The next replica cannot advertise revoke.
+      fixture.requests[0] = { ...request, canRevokeApproval: undefined };
+      // The rejected outcome also has to survive a failed first result read.
+      if (status === 409) fixture.inbox.mockImplementationOnce(() => new HttpResponse(null, { status: 503 }));
+      return new HttpResponse(null, { status });
+    });
+    await fixture.user.click(modal.getByRole('button', { name: inboxText.revoke }));
+    if (status === 409) {
+      expect(await queue.findByText(inboxText.loadFailed)).toBeVisible();
+      await fixture.user.click(queue.getByRole('button', { name: inboxText.refresh }));
+    } else {
+      expect(await queue.findByText(inboxText.changed)).toBeVisible();
+    }
+    expect(await openButton(view, firstGrant)).toBeVisible();
+    expect(await openButton(view, secondGrant)).toBeVisible();
+    expect(queue.queryByText(inboxText.revocationAwaitingRead)).toBeNull();
+    const observed = await expandReceivedRequest(fixture, request);
+    expect(observed.getByRole('button', { name: checkPermission })).toBeVisible();
+    expect(observed.queryByRole('button', { name: inboxText.revoke })).toBeNull();
+    expect(queue.queryByText(inboxText.approvalRevoked)).toBeNull();
+    expect(fixture.decide).toHaveBeenCalledExactlyOnceWith(request.id, 'revoke', { accountId: owner, version: request.version });
   });
 });
 

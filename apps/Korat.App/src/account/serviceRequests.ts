@@ -62,40 +62,51 @@ export function confirmsWithdrawal(row: ServiceRequestDto, receipt: ServiceReque
 }
 
 export function confirmsOwnerRevocation(row: ServiceRequestDto, receipt: ServiceRequestDto) {
-  return confirmsWithdrawal(row, receipt) && row.confirmation == null && row.canRevokeApproval !== true;
+  return row.status === 'withdrawn' && guid(row.version) !== guid(receipt.version)
+    && guid(row.id) === guid(receipt.id) && sameRequestBinding(row, receipt)
+    && row.confirmation == null && row.canRevokeApproval !== true;
 }
 
 export const ownerRevocationAttemptsKey = (accountId: string) => ['owner-revocation-attempts', accountId] as const;
+type OwnerRevocationAttempt = ServiceRequestDto & { rejected?: true };
 
 // Keep the exact selection across navigation while a write may have committed.
 // A subsequent read is the only way to resolve an attempt with no reply.
 export function useOwnerRevocationAttempts(accountId: string) {
-  return useQuery<readonly ServiceRequestDto[]>({
+  return useQuery<readonly OwnerRevocationAttempt[]>({
     queryKey: ownerRevocationAttemptsKey(accountId), queryFn: skipToken,
     initialData: [], gcTime: Infinity, staleTime: Infinity,
   });
 }
 
 export function rememberOwnerRevocationAttempt(client: QueryClient, accountId: string, request: ServiceRequestDto) {
-  client.setQueryData<readonly ServiceRequestDto[]>(ownerRevocationAttemptsKey(accountId), previous =>
+  client.setQueryData<readonly OwnerRevocationAttempt[]>(ownerRevocationAttemptsKey(accountId), previous =>
     withdrawalReceiptFor(previous, request, 'received') ? previous : [...(previous ?? []), request]);
 }
 
+export function markOwnerRevocationRejected(client: QueryClient, accountId: string, request: ServiceRequestDto) {
+  client.setQueryData<readonly OwnerRevocationAttempt[]>(ownerRevocationAttemptsKey(accountId), previous =>
+    previous?.map(attempt => attempt.id === request.id && attempt.version === request.version
+      ? { ...attempt, rejected: true as const } : attempt));
+}
+
 export function forgetOwnerRevocationAttempt(client: QueryClient, accountId: string, request: ServiceRequestDto) {
-  client.setQueryData<readonly ServiceRequestDto[]>(ownerRevocationAttemptsKey(accountId), previous =>
+  client.setQueryData<readonly OwnerRevocationAttempt[]>(ownerRevocationAttemptsKey(accountId), previous =>
     previous?.filter(receipt => receipt !== request && receipt.id !== request.id));
 }
 
 export function reconcileOwnerRevocationAttempts(client: QueryClient, accountId: string, rows: readonly ServiceRequestDto[]) {
-  for (const attempt of client.getQueryData<readonly ServiceRequestDto[]>(ownerRevocationAttemptsKey(accountId)) ?? []) {
+  for (const attempt of client.getQueryData<readonly OwnerRevocationAttempt[]>(ownerRevocationAttemptsKey(accountId)) ?? []) {
     const observed = rows.find(row => guid(row.id) === guid(attempt.id));
-    if (!observed || !sameRequestDetails(observed, attempt)) continue;
+    if (!observed || !sameRequestBinding(observed, attempt)) continue;
     if (confirmsOwnerRevocation(observed, attempt)) {
       rememberWithdrawalReceipt(client, accountId, attempt, 'received');
       forgetOwnerRevocationAttempt(client, accountId, attempt);
-    } else if (availableActions(observed, 'received', Date.now()).includes('revoke')
+    } else if ((attempt.rejected && requestStatus(observed, Date.now()) === 'approved' && observed.withdrawalCheck == null)
+      || availableActions(observed, 'received', Date.now()).includes('revoke')
       || requestStatus(observed, Date.now()) === 'expired') {
       // A fresh approval can only be acted on with a new explicit selection.
+      // An older server may omit the capability after an explicit rejection.
       forgetOwnerRevocationAttempt(client, accountId, attempt);
     }
   }
@@ -220,15 +231,21 @@ export function stillReviewableNow(rows: readonly ServiceRequestDto[], direction
   return stillReviewable(rows, direction, target, Date.now(), allowConcurrentApproval);
 }
 
-export function sameRequestDetails(row: ServiceRequestDto, expected: ServiceRequestDto) {
+// A later receipt can display updated names for the same request and issuance.
+// Keep the stable binding separate from the names reviewed before a decision.
+function sameRequestBinding(row: ServiceRequestDto, expected: ServiceRequestDto) {
   return row.employeeId === expected.employeeId && row.ownerId === expected.ownerId && row.clientId === expected.clientId
-    && row.employeeName === expected.employeeName && row.ownerName === expected.ownerName
-    && row.name === expected.name && row.clientName === expected.clientName
     && (row.callbackNumber ?? null) === (expected.callbackNumber ?? null)
-    && row.organizationName === expected.organizationName && row.spaceName === expected.spaceName
     && row.publicationId === expected.publicationId && row.revision === expected.revision && row.mode === expected.mode
     && row.resource === expected.resource && row.offlineAccess === expected.offlineAccess
     && row.approvedAt === expected.approvedAt && row.submittedAt === expected.submittedAt && row.expiresAt === expected.expiresAt;
+}
+
+export function sameRequestDetails(row: ServiceRequestDto, expected: ServiceRequestDto) {
+  return sameRequestBinding(row, expected)
+    && row.employeeName === expected.employeeName && row.ownerName === expected.ownerName
+    && row.name === expected.name && row.clientName === expected.clientName
+    && row.organizationName === expected.organizationName && row.spaceName === expected.spaceName;
 }
 
 export function serviceNavigationHint(row: ServiceRequestDto, now: number) {
