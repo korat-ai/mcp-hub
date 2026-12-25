@@ -122,6 +122,27 @@ or unsuitable label stays empty. Incoming invitations have no such label.
 Revoke the selected invitation by its ID. If someone has joined again, the
 replacement has its own ID and requires a new decision.
 
+## Check one employee's directory membership
+
+Open **Account → Team sharing → Employee access** as the local administrator.
+Choose the organization and one employee, then **Check access**. For a current
+import, **Directory membership** shows when the source was observed, the
+exclusive validity deadline in UTC, the department path from root to leaf
+and the directly assigned groups. Use **Show IDs** to distinguish matching
+names. Entries with no label always show their internal ID. **Load more** continues long lists. A local pause
+leaves the current source information visible. A department or group by
+itself gives no access to a Space or service.
+
+**No departments** or **No direct groups** means the latest accepted export
+explicitly showed none. Local-only accounts, stale snapshots and directory
+suspensions have no membership view. A removed employee is unavailable.
+An older server may supply the current status alone. The updated screen
+keeps that result read-only until a fresh check returns a full review.
+Update servers before clients and refresh older tabs. With an old client
+and server, the decision version does not cover a directory export. Refresh after an import
+or a transfer. An open tab reads on demand and hides the details at expiry
+using its clock. A new decision always rechecks the server.
+
 ## Pause one employee in one organization
 
 Only a current local administrator can make this change. Open **Team sharing**
@@ -221,6 +242,16 @@ an optional safe member name, an opaque version, `paused` and `directoryState`
 (`local`, `current`, `stale` or `suspended`). Recheck this view before a decision
 and after the write. The server checks the reviewed version independently.
 Only local or current memberships are eligible for resume.
+
+For a current imported employee the additive `directoryMembership` object
+holds `observedAt`, `validUntil`, `departmentCount`, `groupCount`, `offset`
+and the lists `departments` and `groups`. Each item has an internal `id`
+and a nullable `name`. Groups are ordered by internal ID. For the next
+page append `&directoryOffset=32`, then 64 and so on while the offset is
+below the larger count. Both lists use the same offset and return at most
+32 items each. Discard all pages on a scope or version change, a failed
+read or expiry. Recheck from the beginning. Even an identical new export
+advances this review version. An exact replay leaves it unchanged.
 
 Each new pause or resume commits the directory policy, the employee's
 membership, a `DirectoryReceipts` row with pending invalidation and one

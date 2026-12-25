@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Text.Json.Serialization;
 using Korat.Domain.Auth;
 
 namespace Korat.Domain.Organizations;
@@ -15,7 +16,11 @@ public sealed record DirectoryConfiguration(DirectorySource Source, string Issue
 public sealed record LinkedIdentity(UserId User, string Issuer, string Subject);
 public sealed record OrganizationSession(OrganizationId Organization, UserId User, long Generation);
 
-public sealed record Department(OrganizationId Organization, Guid Id, Guid? Parent);
+public sealed record Department(OrganizationId Organization, Guid Id, Guid? Parent)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? DisplayName { get; init; }
+}
 public sealed record DirectoryGroup(OrganizationId Organization, Guid Id, string Name);
 public sealed record DirectoryPerson(
     string ObjectId, LinkedIdentity Identity, Guid? Department, ImmutableArray<Guid> Groups, bool Active);

@@ -1,4 +1,6 @@
 using System.Collections.Immutable;
+using System.Security.Cryptography;
+using System.Text.Json;
 using Korat.Domain.Organizations;
 using Korat.Persistence.DirectoryImport;
 using Microsoft.EntityFrameworkCore;
@@ -115,6 +117,128 @@ public sealed partial class ScimDirectoryImportTests
             Assert.Equal("Invalid directory export size.", rejection.Message);
         }
     }
+
+    [Fact]
+    public async Task ExplicitDepartmentDisplayNamesMustBeShortAndSafeBeforeDatabaseAccess()
+    {
+        var importer = UnconnectedImporter();
+        var read = ApprovedRead();
+        var departments = read.Manifest.Departments;
+        foreach (var invalid in new[] { "", "   ", new string('x', 81), "Dept\nName", "Dept\u0085Name",
+                     "Dept\u202eName", "Dept\u200bName", "Dept\u2028Name", "Dept\u2029Name", "Dept\ufffdName",
+                     "Dept\ud800Name" })
+        {
+            var changed = departments.SetItem(0, departments[0] with { DisplayName = invalid });
+            await Assert.ThrowsAsync<InvalidDataException>(() => ApplyAsync(importer, Guid.NewGuid(),
+                read with { Manifest = read.Manifest with { Departments = changed } }));
+
+            var directory = OrganizationDirectory.Create(Configuration(_sourceA), _ownerA);
+            var snapshot = new ReconcileDirectory(_sourceA, 1, InitialTime,
+                [new Department(_sourceA.Organization, departments[0].Id, null) { DisplayName = invalid }], [],
+                [new(_sourceA, 1, 1, 1, [])]);
+            Assert.Throws<ArgumentException>(() => directory.Apply(snapshot, InitialTime));
+            Assert.Empty(directory.Departments);
+        }
+    }
+
+    // Preserve the old records independently so a new property cannot accidentally affect both
+    // the expected and actual serialized bytes or the two replay digests.
+    private sealed record LegacyScimDepartment(string Value, Guid Id, Guid? Parent);
+    private sealed record LegacyDepartment(OrganizationId Organization, Guid Id, Guid? Parent);
+    private abstract record LegacyDirectoryChange(OrganizationId Organization);
+    private sealed record LegacyReconcileDirectory(
+        DirectorySource Source, long Revision, DateTimeOffset ObservedAt,
+        LegacyDepartment[] Departments, DirectoryGroup[] Groups, DirectoryPage[] Pages)
+        : LegacyDirectoryChange(Source.Organization);
+
+    private static string LegacyDigest(object value) => Convert.ToHexString(
+        SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(value, value.GetType())));
+
+    [SkippableFact]
+    public Task LegacyDepartmentSnapshotAndReceiptReplayAndExplicitRenamePreserveMembership() => WithPostgresAsync(async factory =>
+    {
+        var clock = new Clock(InitialTime);
+        var repository = new EfOrganizationDirectory(factory, clock);
+        await SeedAccountsAsync(factory);
+        var importer = await CreateAsync(repository, _sourceA, _ownerA);
+        var departments = DepartmentTree();
+        var employee = new ExportUser(EmployeeId, _employee, "engineering");
+        var groups = new ExportGroup[] { new("everyone", [EmployeeId]) };
+        var read = ExportFor(_sourceA, 1, clock.GetUtcNow(), [employee], departments, groups);
+        var m = read.Manifest;
+        var legacyManifest = new
+        {
+            m.Source, m.Revision, m.ObservedAt, m.UserPageSha256, m.GroupPageSha256, m.Accounts,
+            Departments = departments.Select(d => new LegacyScimDepartment(d.Value, d.Id, d.Parent)).ToArray(),
+            m.GroupIds, m.RemovedObjectIds
+        };
+        var oldManifestJson = JsonSerializer.Serialize(legacyManifest);
+        Assert.Equal(oldManifestJson, JsonSerializer.Serialize(m));
+        read = read with { Manifest = JsonSerializer.Deserialize<ScimExportManifest>(oldManifestJson)! };
+
+        var group = ScimDirectoryImporter.GroupId(_sourceA, "everyone");
+        var legacySnapshot = new LegacyReconcileDirectory(_sourceA, 1, InitialTime,
+            departments.OrderBy(d => d.Id).Select(d => new LegacyDepartment(_sourceA.Organization, d.Id, d.Parent)).ToArray(),
+            [new(_sourceA.Organization, group, "everyone")],
+            [new(_sourceA, 1, 1, 1, [new(EmployeeId, _employee, departments[1].Id, [group], true)])]);
+        var operation = Guid.NewGuid();
+        Assert.Equal(2, await ApplyAsync(importer, operation, read));
+        await using (var db = factory.CreateDbContext())
+        {
+            var row = await db.Set<OrganizationRecord>().SingleAsync(o => o.Id == _sourceA.Organization.Value);
+            using var state = JsonDocument.Parse(row.StateJson);
+            Assert.Equal(LegacyDigest(legacySnapshot), state.RootElement.GetProperty("SnapshotDigest").GetString());
+            Assert.All(state.RootElement.GetProperty("Departments").EnumerateArray(),
+                d => Assert.False(d.TryGetProperty("DisplayName", out _)));
+            Assert.All(EfOrganizationDirectory.Restore(row).Departments, d => Assert.Null(d.DisplayName));
+            var receipt = await db.Set<DirectoryReceipt>().SingleAsync(r => r.OperationId == operation);
+            Assert.Equal(LegacyDigest(new { configuration = Configuration(_sourceA), change = (object)legacySnapshot,
+                approvedRemovals = Array.Empty<string>() }), receipt.IntentDigest);
+        }
+        var evidence = await CaptureAsync(factory, _sourceA);
+        clock.Advance(TimeSpan.FromMinutes(1));
+        Assert.Equal(2, await ApplyAsync(importer, operation, read));
+        Assert.Equal(evidence, await CaptureAsync(factory, _sourceA));
+        Assert.Equal(2, await ApplyAsync(importer, Guid.NewGuid(), read));
+        Assert.Single(await repository.PendingAsync(_sourceA.Organization));
+
+        var session = Assert.IsType<OrganizationSession>(await repository.SignInAsync(_sourceA.Organization, _employee));
+        var prior = Assert.IsType<OrganizationMember>(await repository.ResolveAsync(session));
+        var named = new[] { departments[0] with { DisplayName = new string('R', 80) },
+            departments[1] with { DisplayName = departments[1].Value }, departments[2] };
+        var namedRead = ExportFor(_sourceA, 2, clock.GetUtcNow(), [employee], named, groups);
+        Assert.Equal(3, await ApplyAsync(importer, Guid.NewGuid(), namedRead));
+        await using (var db = factory.CreateDbContext())
+        {
+            var row = await db.Set<OrganizationRecord>().SingleAsync(o => o.Id == _sourceA.Organization.Value);
+            var stored = EfOrganizationDirectory.Restore(row).Departments;
+            foreach (var d in named)
+                Assert.Equal(d.DisplayName, Assert.Single(stored, item => item.Id == d.Id).DisplayName);
+        }
+        var conflicting = namedRead with { Manifest = namedRead.Manifest with
+            { Departments = namedRead.Manifest.Departments.SetItem(1, named[1] with { DisplayName = "Engineering" }) } };
+        evidence = await CaptureAsync(factory, _sourceA);
+        await Assert.ThrowsAsync<ArgumentException>(() => ApplyAsync(importer, Guid.NewGuid(), conflicting));
+        Assert.Equal(evidence, await CaptureAsync(factory, _sourceA));
+
+        clock.Advance(TimeSpan.FromMinutes(1));
+        named[1] = named[1] with { DisplayName = "Инженерная служба" };
+        var renamed = ExportFor(_sourceA, 3, clock.GetUtcNow(), [employee], named, groups);
+        Assert.Equal(4, await ApplyAsync(importer, Guid.NewGuid(), renamed));
+        await using (var db = factory.CreateDbContext())
+        {
+            var row = await db.Set<OrganizationRecord>().SingleAsync(o => o.Id == _sourceA.Organization.Value);
+            var restored = EfOrganizationDirectory.Restore(row);
+            Assert.Equal(named[1].DisplayName, Assert.Single(restored.Departments, d => d.Id == named[1].Id).DisplayName);
+        }
+        var after = Assert.IsType<OrganizationMember>(await repository.ResolveAsync(session));
+        Assert.Equal(prior.Department, after.Department);
+        Assert.Equal(prior.DepartmentGeneration, after.DepartmentGeneration);
+        Assert.Equal(prior.Generation, after.Generation);
+        Assert.Equal(prior.GroupGenerations.OrderBy(e => e.Key), after.GroupGenerations.OrderBy(e => e.Key));
+        Assert.Equal(prior.Administrator, after.Administrator);
+        await AssertPersonalAccountAsync(factory);
+    });
 
     [Fact]
     public void GroupIdentityIsScopedToTheOrganizationAndItsConnector()

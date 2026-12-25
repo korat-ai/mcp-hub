@@ -13,10 +13,10 @@ internal static partial class OrganizationSharingEndpoints
     {
         const string access = "/organizations/{organizationId:guid}/members/{memberId:guid}/access";
         group.MapGet(access, async (HttpContext ctx, Guid organizationId, Guid memberId, Guid accountId,
-            EfOrganizationSharing store, CancellationToken ct) =>
+            int? directoryOffset, EfOrganizationSharing store, CancellationToken ct) =>
         {
             var caller = MemberAccessCaller(ctx, accountId);
-            return Results.Ok(await store.ReadMemberAccessAsync(caller, organizationId, memberId, ct));
+            return Results.Ok(await store.ReadMemberAccessAsync(caller, organizationId, memberId, ct, directoryOffset ?? 0));
         });
         writes.MapPost(access + "/pause", (HttpContext ctx, Guid organizationId, Guid memberId,
             MemberAccessDecision body) => DecideMemberAccessAsync(ctx, organizationId, memberId, body, true));

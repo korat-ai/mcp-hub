@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json.Serialization;
 using Korat.Domain.Auth;
 using Korat.Domain.Organizations;
 
@@ -8,7 +9,12 @@ namespace Korat.Persistence.DirectoryImport;
 
 /// <summary>An organization-scoped link established outside the SCIM payload by a trusted identity adapter.</summary>
 public sealed record ScimAccountLink(string ObjectId, LinkedIdentity Identity);
-public sealed record ScimDepartment(string Value, Guid Id, Guid? Parent);
+public sealed record ScimDepartment(string Value, Guid Id, Guid? Parent)
+{
+    // A separately approved human-readable name. Value remains the connector's matching key.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? DisplayName { get; init; }
+}
 
 /// <summary>
 /// Approval for a single frozen read. Construct this in a trusted connector independently of the
@@ -130,7 +136,9 @@ public sealed class ScimDirectoryImporter
 
         var departments = new Dictionary<string, Guid>(StringComparer.Ordinal);
         foreach (var department in manifest.Departments)
-            Require(department is not null && ValidKey(department.Value) && departments.TryAdd(department.Value, department.Id),
+            Require(department is not null && ValidKey(department.Value)
+                && OrganizationDirectory.ValidDepartmentDisplayName(department.DisplayName)
+                && departments.TryAdd(department.Value, department.Id),
                 "Invalid department mapping.");
 
         var expectedGroups = new HashSet<string>(StringComparer.Ordinal);
@@ -175,7 +183,8 @@ public sealed class ScimDirectoryImporter
         // The domain compares snapshot digests for replays. A different page boundary or order
         // must not turn identical membership into a conflicting revision.
         return new(source, manifest.Revision, manifest.ObservedAt.ToUniversalTime(),
-            [.. manifest.Departments.OrderBy(d => d.Id).Select(d => new Department(organization, d.Id, d.Parent))],
+            [.. manifest.Departments.OrderBy(d => d.Id).Select(d => new Department(organization, d.Id, d.Parent)
+                { DisplayName = d.DisplayName })],
             [.. directoryGroups.OrderBy(g => g.Id)],
             [new DirectoryPage(source, manifest.Revision, 1, 1, [.. people.OrderBy(p => p.ObjectId, StringComparer.Ordinal)])]);
     }

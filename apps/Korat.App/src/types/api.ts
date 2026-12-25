@@ -270,12 +270,28 @@ export interface EmployeeAccessScope {
   memberId: string;
 }
 
+export interface DirectoryMembershipEntry {
+  id: string;
+  name: string | null;
+}
+
+export interface DirectoryMembershipPage {
+  observedAt: string;
+  validUntil: string;
+  departmentCount: number;
+  groupCount: number;
+  offset: number;
+  departments: DirectoryMembershipEntry[];
+  groups: DirectoryMembershipEntry[];
+}
+
 export interface EmployeeAccessDto extends EmployeeAccessScope {
   organizationName: string;
   memberName: string | null;
   version: string;
   paused: boolean;
   directoryState: 'local' | 'current' | 'stale' | 'suspended';
+  directoryMembership?: DirectoryMembershipPage;
 }
 
 export interface SharingOperationIdentity {

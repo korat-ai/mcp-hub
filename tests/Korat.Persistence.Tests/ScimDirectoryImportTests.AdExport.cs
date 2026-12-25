@@ -20,13 +20,14 @@ public sealed partial class ScimDirectoryImportTests
         var approval = new AdLdifApproval(Guid.NewGuid(), _sourceA, 1, InitialTime,
             "bb098824bc1e4d06c0fd3909366adf2872a9eeaeef76d13f02b37de472ae2536",
             [new(anna, _employee, true), new(beatriz, _colleague, false)],
-            [new("Operación", department, null)], [new(group, 2)], []);
+            [new("Operación", department, null) { DisplayName = "Operación" }], [new(group, 2)], []);
         var source = new AdLdifExportSource(_sourceA, _ => Task.FromResult<AdLdifApproval?>(approval),
             (_, _) => Task.FromResult(typeof(ScimDirectoryImportTests).Assembly
                 .GetManifestResourceStream("DirectoryFixture.approved-ad.ldif")!));
         var export = Assert.IsType<ApprovedDirectoryExport>(await source.ReadAsync(_sourceA, default));
         Assert.Equal(approval.OperationId, export.OperationId);
         Assert.Equal(InitialTime, export.Manifest.ObservedAt);
+        Assert.Equal("Operación", Assert.Single(export.Manifest.Departments).DisplayName);
         Assert.Equal(new[] { anna.ToString("D"), beatriz.ToString("D") },
             Assert.Single(ScimPageReader.ReadGroups(export.GroupPages, default)).Members);
         foreach (var page in export.UserPages.Concat(export.GroupPages))
@@ -45,6 +46,11 @@ public sealed partial class ScimDirectoryImportTests
         var member = Assert.IsType<OrganizationMember>(await directory.ResolveAsync(session));
         Assert.Equal(anna.ToString("D"), member.ObjectId);
         Assert.Equal(department, member.Department);
+        await using (var db = factory.CreateDbContext())
+        {
+            var row = await db.Set<OrganizationRecord>().SingleAsync(o => o.Id == _sourceA.Organization.Value);
+            Assert.Equal("Operación", Assert.Single(EfOrganizationDirectory.Restore(row).Departments).DisplayName);
+        }
         Assert.Equal(ScimDirectoryImporter.GroupId(_sourceA, group.ToString("D")), Assert.Single(member.GroupGenerations).Key);
         Assert.False(member.Administrator);
         Assert.Null(await directory.SignInAsync(_sourceA.Organization, _colleague));

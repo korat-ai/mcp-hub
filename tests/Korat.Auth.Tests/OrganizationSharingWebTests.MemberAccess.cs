@@ -19,12 +19,24 @@ public sealed partial class OrganizationSharingWebTests
     private static async Task<string> ReadAccess(HttpClient admin, Guid account, Guid organization, Guid member,
         bool paused, string state = "local", string? expectedName = null)
     {
-        using var response = await admin.GetAsync($"{Access(organization, member)}?accountId={account}");
+        var view = await ReadAccessView(admin, account, organization, member, paused, state, expectedName);
+        return view.GetProperty("version").GetString()!;
+    }
+
+    private static async Task<JsonElement> ReadAccessView(HttpClient admin, Guid account, Guid organization, Guid member,
+        bool paused, string state = "local", string? expectedName = null, int? directoryOffset = null)
+    {
+        var query = $"{Access(organization, member)}?accountId={account}";
+        if (directoryOffset is { } offset) query += $"&directoryOffset={offset}";
+        using var response = await admin.GetAsync(query);
         Assert.Equal(OK, response.StatusCode);
         Assert.True(response.Headers.CacheControl?.NoStore);
         var view = await response.Content.ReadFromJsonAsync<JsonElement>();
-        Assert.Equal(new[] { "accountId", "directoryState", "memberId", "memberName", "organizationId",
-            "organizationName", "paused", "version" }, view.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal));
+        string[] properties = ["accountId", "directoryState", "memberId", "memberName", "organizationId",
+            "organizationName", "paused", "version"];
+        if (state == "current") properties = [.. properties, "directoryMembership"];
+        Assert.Equal(properties.Order(StringComparer.Ordinal),
+            view.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal));
         Assert.Equal(account, view.GetProperty("accountId").GetGuid());
         Assert.Equal(organization, view.GetProperty("organizationId").GetGuid());
         Assert.Equal("Support", view.GetProperty("organizationName").GetString());
@@ -34,7 +46,7 @@ public sealed partial class OrganizationSharingWebTests
         Assert.Equal(state, view.GetProperty("directoryState").GetString());
         var version = view.GetProperty("version").GetString();
         Assert.False(string.IsNullOrWhiteSpace(version));
-        return version;
+        return view;
     }
 
     private static async Task<SpaceAssignment> Assign(EfOrganizationSharing store,
@@ -341,10 +353,7 @@ public sealed partial class OrganizationSharingWebTests
         var factory = Factory(app);
         var directory = new EfOrganizationDirectory(factory, clock);
         await using var db = factory.CreateDbContext();
-        var json = await db.Database.SqlQuery<string>($"""
-            SELECT ("StateJson" -> 'Configuration')::text AS "Value" FROM "Organizations" WHERE "Id" = {organization}
-            """).SingleAsync();
-        var config = JsonSerializer.Deserialize<DirectoryConfiguration>(json)!;
+        var config = await DirectoryConfig(db, organization);
         var source = config.Source;
         var person = new DirectoryPerson("staff-1", actor.Identity, null, [], true);
         Task Snapshot(long revision, DateTimeOffset observed, params DirectoryPerson[] people) =>
@@ -355,7 +364,9 @@ public sealed partial class OrganizationSharingWebTests
         await Snapshot(1, clock.Now - config.MaximumAge + TimeSpan.FromMinutes(1), person);
         var store = new EfOrganizationSharing(factory, clock);
         await Assign(store, owner, manager.AccountId, space, employee, actor);
-        await ReadAccess(owner, manager.AccountId, organization, member, false, "current");
+        var empty = await ReadAccessView(owner, manager.AccountId, organization, member, false, "current");
+        AssertDirectoryPage(empty, clock.Now - config.MaximumAge + TimeSpan.FromMinutes(1),
+            clock.Now + TimeSpan.FromMinutes(1), 0, [], []);
         if (unavailable == "stale")
             clock.Now += TimeSpan.FromMinutes(1);
         else
@@ -369,7 +380,9 @@ public sealed partial class OrganizationSharingWebTests
         Assert.Equal(Conflict, await Send(owner, path + "/resume",
             new { manager.AccountId, operationId = Guid.NewGuid(), version = paused }));
         await Snapshot(3, clock.Now, person);
-        var current = await ReadAccess(owner, manager.AccountId, organization, member, true, "current");
+        var restored = await ReadAccessView(owner, manager.AccountId, organization, member, true, "current");
+        AssertDirectoryPage(restored, clock.Now, clock.Now + config.MaximumAge, 0, [], []);
+        var current = restored.GetProperty("version").GetString();
         Assert.Null(await directory.SignInAsync(new(organization), actor.Identity));
         Assert.Equal(NoContent, await Send(owner, path + "/resume",
             new { manager.AccountId, operationId = Guid.NewGuid(), version = current }));

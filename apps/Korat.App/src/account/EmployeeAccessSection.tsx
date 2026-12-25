@@ -1,17 +1,73 @@
-import { useId, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useId, useLayoutEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
 import { ConfirmDialog } from '@/components/domain/ConfirmDialog';
 import { useMessages } from '@/i18n';
 import { employeeAccessMessages } from '@/i18n/employeeAccess';
 import { api, ApiError } from '@/lib/api';
-import type { EmployeeAccessDto, EmployeeAccessScope, OrganizationSharingDto } from '@/types/api';
+import type { DirectoryMembershipEntry, DirectoryMembershipPage, EmployeeAccessDto, EmployeeAccessScope, OrganizationSharingDto } from '@/types/api';
 import { normalizeAccountId } from './organizationSharing';
+import { EmployeeDirectoryMembership } from './EmployeeDirectoryMembership';
 
 const inputClass = 'w-full min-w-0 rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50';
 
-type Feedback = 'unavailable' | 'changed' | 'rejected' | 'uncertain' | 'updated';
+type Feedback = 'unavailable' | 'changed' | 'rejected' | 'uncertain' | 'updated' | 'membershipExpired' | 'membershipChanged';
 type ActionRun = { controller: AbortController; phase: 'read' | 'preflight' | 'write' };
+
+const directoryPageSize = 32;
+
+function utcInstant(value: unknown): number {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,7})?(?:Z|\+00:00)$/.test(value)) return NaN;
+  const timestamp = Date.parse(value);
+  // Date.parse accepts some impossible calendar dates; require a real UTC instant.
+  return Number.isFinite(timestamp) && new Date(timestamp).toISOString().slice(0, 19) === value.slice(0, 19)
+    ? timestamp : NaN;
+}
+
+function validPageEntries(entries: DirectoryMembershipEntry[], count: number, offset: number) {
+  return Number.isSafeInteger(count) && count >= 0 && Array.isArray(entries)
+    && entries.length === Math.min(directoryPageSize, Math.max(0, count - offset))
+    && entries.every(entry => entry && typeof entry.id === 'string' && normalizeAccountId(entry.id) === entry.id
+      && entry.id !== '00000000-0000-0000-0000-000000000000'
+      && (entry.name === null || (typeof entry.name === 'string' && Boolean(entry.name.trim()))))
+    && new Set(entries.map(entry => entry.id)).size === entries.length;
+}
+
+function validDirectoryPage(details: EmployeeAccessDto, offset: number) {
+  const page = details.directoryMembership;
+  if (page === undefined) return offset === 0;
+  if (!page || details.directoryState !== 'current' || page.offset !== offset) return false;
+  const observedAt = utcInstant(page.observedAt);
+  const validUntil = utcInstant(page.validUntil);
+  return Number.isFinite(observedAt) && validUntil > observedAt && validUntil > Date.now()
+    && validPageEntries(page.departments, page.departmentCount, offset)
+    && validPageEntries(page.groups, page.groupCount, offset)
+    && (offset === 0 || offset < Math.max(page.departmentCount, page.groupCount));
+}
+
+function sameDirectorySnapshot(first: DirectoryMembershipPage, second: DirectoryMembershipPage) {
+  return first.observedAt === second.observedAt && first.validUntil === second.validUntil
+    && first.departmentCount === second.departmentCount && first.groupCount === second.groupCount;
+}
+
+function sameDirectoryFirstPage(first: EmployeeAccessDto, latest: EmployeeAccessDto) {
+  const a = first.directoryMembership;
+  const b = latest.directoryMembership;
+  if (!a || !b) return a === b;
+  return sameDirectorySnapshot(a, b)
+    && a.departments.every((entry, i) => entry.id === b.departments[i]?.id && entry.name === b.departments[i]?.name)
+    && a.groups.every((entry, i) => entry.id === b.groups[i]?.id && entry.name === b.groups[i]?.name);
+}
+
+function hasMoreMembership(page: DirectoryMembershipPage, pageCount: number) {
+  return pageCount * directoryPageSize < Math.max(page.departmentCount, page.groupCount);
+}
+
+// Older servers cannot bind a decision about a current member to an export.
+// An absent review is distinct from a verified empty department and group list.
+function missingDirectoryReview(details: EmployeeAccessDto) {
+  return details.directoryState === 'current' && !details.directoryMembership;
+}
 
 function canResume(details: EmployeeAccessDto) {
   return details.directoryState === 'local' || details.directoryState === 'current';
@@ -23,15 +79,17 @@ function sameScope(details: EmployeeAccessDto, scope: EmployeeAccessScope) {
     && normalizeAccountId(details.memberId) === scope.memberId;
 }
 
-async function readAccess(scope: EmployeeAccessScope, signal: AbortSignal) {
-  const details = await api.organizationSharing.employeeAccess.read(scope, signal);
+async function readAccess(scope: EmployeeAccessScope, signal: AbortSignal, offset = 0) {
+  const details = offset === 0 ? await api.organizationSharing.employeeAccess.read(scope, signal)
+    : await api.organizationSharing.employeeAccess.read(scope, signal, offset);
   if (!details || typeof details.accountId !== 'string' || typeof details.organizationId !== 'string'
     || typeof details.memberId !== 'string' || !sameScope(details, scope)
     || typeof details.organizationName !== 'string' || !details.organizationName.trim()
     || (details.memberName !== null && typeof details.memberName !== 'string')
     || typeof details.version !== 'string' || !details.version
     || typeof details.paused !== 'boolean'
-    || !['local', 'current', 'stale', 'suspended'].includes(details.directoryState)) {
+    || !['local', 'current', 'stale', 'suspended'].includes(details.directoryState)
+    || !validDirectoryPage(details, offset)) {
     throw new Error('Invalid employee access response');
   }
   return details;
@@ -89,6 +147,7 @@ function EmployeeAccessControl({ overview, visible, refresh, onSignInRequired }:
   const [organizationId, setOrganizationId] = useState(organizations.length === 1 ? organizations[0].id : '');
   const [memberInput, setMemberInput] = useState('');
   const [details, setDetails] = useState<EmployeeAccessDto>();
+  const [directoryPages, setDirectoryPages] = useState<DirectoryMembershipPage[]>([]);
   const [confirmation, setConfirmation] = useState<EmployeeAccessDto>();
   const [busy, setBusy] = useState<'checking' | 'updating'>();
   const [feedback, setFeedback] = useState<Feedback>();
@@ -101,14 +160,15 @@ function EmployeeAccessControl({ overview, visible, refresh, onSignInRequired }:
     ? { accountId, organizationId: normalizedOrgId, memberId }
     : undefined;
 
-  function clearTarget() {
+  const clearTarget = useCallback(() => {
     active.current?.controller.abort();
     active.current = undefined;
     setDetails(undefined);
+    setDirectoryPages([]);
     setConfirmation(undefined);
     setFeedback(undefined);
     setBusy(undefined);
-  }
+  }, []);
 
   const [previousContext, setPreviousContext] = useState({ overview, visible });
   const contextChanged = previousContext.overview !== overview || previousContext.visible !== visible;
@@ -119,6 +179,7 @@ function EmployeeAccessControl({ overview, visible, refresh, onSignInRequired }:
     if (contextChanged) setPreviousContext({ overview, visible });
     if (organizationRemoved || ((!visible || previousContext.overview !== overview) && busy !== 'updating')) {
       setDetails(undefined);
+      setDirectoryPages([]);
       setConfirmation(undefined);
       setFeedback(undefined);
       setBusy(undefined);
@@ -146,6 +207,34 @@ function EmployeeAccessControl({ overview, visible, refresh, onSignInRequired }:
     active.current = undefined;
   }, []);
 
+  const expireMembership = useCallback(() => {
+    clearTarget();
+    setFeedback('membershipExpired');
+  }, [clearTarget]);
+
+  const validUntil = details?.directoryMembership?.validUntil;
+  useLayoutEffect(() => {
+    if (!validUntil) return;
+    let timeout: ReturnType<typeof setTimeout>;
+    const deadline = Date.parse(validUntil);
+    function checkExpiry() {
+      clearTimeout(timeout);
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) expireMembership();
+      else timeout = setTimeout(checkExpiry, Math.min(remaining, 2_147_483_647));
+    }
+    checkExpiry();
+    document.addEventListener('visibilitychange', checkExpiry);
+    window.addEventListener('focus', checkExpiry);
+    window.addEventListener('pageshow', checkExpiry);
+    return () => {
+      clearTimeout(timeout);
+      document.removeEventListener('visibilitychange', checkExpiry);
+      window.removeEventListener('focus', checkExpiry);
+      window.removeEventListener('pageshow', checkExpiry);
+    };
+  }, [validUntil, expireMembership]);
+
   function reportAuthFailure(error: unknown) {
     if (!(error instanceof ApiError) || (error.status !== 401 && error.status !== 403)) return false;
     onSignInRequired(error.status);
@@ -171,19 +260,71 @@ function EmployeeAccessControl({ overview, visible, refresh, onSignInRequired }:
     }
   }
 
+  async function loadMoreDirectory() {
+    const first = details?.directoryMembership;
+    if (!scope || !visible || active.current || confirmation || !details || !first
+      || !hasMoreMembership(first, directoryPages.length + 1)) return;
+    if (Date.parse(first.validUntil) <= Date.now()) {
+      expireMembership();
+      return;
+    }
+    const run: ActionRun = { controller: new AbortController(), phase: 'read' };
+    active.current = run;
+    setBusy('checking');
+    setFeedback(undefined);
+    try {
+      const latest = await readAccess(scope, run.controller.signal, (directoryPages.length + 1) * directoryPageSize);
+      if (active.current !== run) return;
+      const next = latest.directoryMembership!; // Later pages are required by readAccess.
+      const knownPages = [first, ...directoryPages];
+      const overlaps = knownPages.some(page =>
+        page.departments.some(entry => next.departments.some(candidate => candidate.id === entry.id))
+        || page.groups.some(entry => next.groups.some(candidate => candidate.id === entry.id)));
+      if (!sameDecision(details, latest) || !sameDirectorySnapshot(first, next) || overlaps) {
+        clearTarget();
+        setFeedback('membershipChanged');
+        return;
+      }
+      setDirectoryPages(pages => [...pages, next]);
+    } catch (error) {
+      if (active.current === run) {
+        clearTarget();
+        if (!reportAuthFailure(error)) setFeedback('unavailable');
+      }
+    } finally {
+      if (active.current === run) {
+        active.current = undefined;
+        setBusy(undefined);
+      }
+    }
+  }
+
   async function confirm() {
-    if (!visible || !scope || !confirmation || active.current || (confirmation.paused && !canResume(confirmation))) return;
+    if (!visible || !scope || !confirmation || active.current || missingDirectoryReview(confirmation)
+      || (confirmation.paused && !canResume(confirmation))) return;
+    if (confirmation.directoryMembership && Date.parse(confirmation.directoryMembership.validUntil) <= Date.now()) {
+      expireMembership();
+      return;
+    }
     const run: ActionRun = { controller: new AbortController(), phase: 'preflight' };
     active.current = run;
     const original = confirmation;
     const action = original.paused ? 'resume' : 'pause';
     setConfirmation(undefined);
     setDetails(undefined);
+    setDirectoryPages([]);
     setFeedback(undefined);
     setBusy('checking');
     try {
       const latest = await readAccess(scope, run.controller.signal);
       if (active.current !== run) return;
+      // A later page can change while the visible first page and both
+      // timestamps stay the same. Require a fresh check of the new export.
+      if (!sameDirectoryFirstPage(original, latest) || (original.directoryMembership
+        && (original.version !== latest.version || Date.parse(original.directoryMembership.validUntil) <= Date.now()))) {
+        setFeedback('membershipChanged');
+        return;
+      }
       if (!sameDecision(original, latest)) {
         setDetails(latest);
         setFeedback('changed');
@@ -242,7 +383,7 @@ function EmployeeAccessControl({ overview, visible, refresh, onSignInRequired }:
   }
 
   const updating = busy === 'updating';
-  const actionBlocked = Boolean(details?.paused && !canResume(details));
+  const resumeBlocked = Boolean(details?.paused && !canResume(details));
 
   return (
     <Card className="min-w-0">
@@ -298,14 +439,26 @@ function EmployeeAccessControl({ overview, visible, refresh, onSignInRequired }:
           <div className="min-w-0 space-y-2 rounded-md border border-border p-3">
             <TargetDetails details={details} />
             <AccessState details={details} />
-            {actionBlocked && <p className="text-muted-foreground">{t.resumeBlocked}</p>}
+            <EmployeeDirectoryMembership details={details} pages={directoryPages}
+              loadMore={() => void loadMoreDirectory()}
+              more={Boolean(details.directoryMembership && hasMoreMembership(details.directoryMembership, directoryPages.length + 1))}
+              disabled={Boolean(busy) || Boolean(confirmation)} />
+            {resumeBlocked && <p className="text-muted-foreground">{t.resumeBlocked}</p>}
             <Button type="button" size="sm" variant={details.paused ? 'outline' : 'destructive'}
-              className="h-auto min-h-10 whitespace-normal" disabled={actionBlocked || Boolean(busy)}
-              onClick={() => setConfirmation(details)}>{details.paused ? t.resume : t.pause}</Button>
+              className="h-auto min-h-10 whitespace-normal" disabled={resumeBlocked || missingDirectoryReview(details) || Boolean(busy)}
+              onClick={() => {
+                if (details.directoryMembership && Date.parse(details.directoryMembership.validUntil) <= Date.now()) expireMembership();
+                else setConfirmation(details);
+              }}>{details.paused ? t.resume : t.pause}</Button>
           </div>
         )}
         {confirmation && (
-          <ConfirmDialog open onOpenChange={(open) => { if (!open) setConfirmation(undefined); }}
+          <ConfirmDialog open onOpenChange={(open) => {
+            if (!open) {
+              if (confirmation.directoryMembership) clearTarget();
+              else setConfirmation(undefined);
+            }
+          }}
             title={confirmation.paused ? t.confirmResume : t.confirmPause}
             destructive={!confirmation.paused}
             focusTitleOnOpen

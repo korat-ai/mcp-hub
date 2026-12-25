@@ -18,6 +18,7 @@ on:
       - 'apps/Korat.Cloud/Web/Spaces/OrganizationSharingEndpoints*.cs'
       - 'apps/Korat.App/src/account/DirectoryStatusSection.tsx'
       - 'apps/Korat.App/src/account/EmployeeAccessSection.tsx'
+      - 'apps/Korat.App/src/account/EmployeeDirectoryMembership.tsx'
       - 'apps/Korat.App/src/account/EmployeeAccessSection.test.tsx'
       - 'apps/Korat.App/src/i18n/employeeAccess.ts'
       - 'apps/Korat.App/src/account/OrganizationSharingSection.tsx'
@@ -147,6 +148,8 @@ jobs:
               reader + ".DepartmentMustBelongToDeclaredEnterpriseSchema",
               store + ".Postgres_MigrationRollbackAndConcurrentWritesPreservePersonalOwner",
               importer + ".SourceAndIdentityMappingsAreExplicitAndOneToOne",
+              importer + ".LegacyDepartmentSnapshotAndReceiptReplayAndExplicitRenamePreserveMembership",
+              importer + ".ExplicitDepartmentDisplayNamesMustBeShortAndSafeBeforeDatabaseAccess",
               importer + ".DepartmentAndGroupChangesAndRejoinAreScopedToOneOrganization",
               importer + ".InterruptedAndRepeatedImportsDoNotExtendFreshnessOrWritePartialState",
               importer + ".ReconciliationRechecksOmissionsOnCompareAndSwapAndReceiptsAreIdempotent",

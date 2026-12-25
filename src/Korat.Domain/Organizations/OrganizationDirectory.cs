@@ -1,5 +1,7 @@
 using System.Collections.Immutable;
+using System.Globalization;
 using System.Runtime.CompilerServices;
+using System.Text;
 using Korat.Domain.Auth;
 
 [assembly: InternalsVisibleTo("Korat.Persistence")]
@@ -272,7 +274,8 @@ public sealed class OrganizationDirectory
     {
         var parents = new Dictionary<Guid, Guid?>();
         foreach (var dept in departments)
-            Require(dept.Organization == organization && dept.Id != Guid.Empty && parents.TryAdd(dept.Id, dept.Parent),
+            Require(dept.Organization == organization && dept.Id != Guid.Empty && ValidDepartmentDisplayName(dept.DisplayName)
+                && parents.TryAdd(dept.Id, dept.Parent),
                 "Invalid department.");
         var done = new HashSet<Guid>();
         foreach (var id in parents.Keys)
@@ -294,6 +297,12 @@ public sealed class OrganizationDirectory
         }
         return true;
     }
+
+    internal static bool ValidDepartmentDisplayName(string? value) =>
+        value is null || (!string.IsNullOrWhiteSpace(value) && value.Length <= 80
+            && value.EnumerateRunes().All(r => r != Rune.ReplacementChar && Rune.GetUnicodeCategory(r)
+                is not (UnicodeCategory.Control or UnicodeCategory.Format or UnicodeCategory.LineSeparator
+                    or UnicodeCategory.ParagraphSeparator)));
 
     private static bool ValidId(string value) =>
         !string.IsNullOrWhiteSpace(value) && value.Length <= 256 && !value.Any(char.IsControl);
