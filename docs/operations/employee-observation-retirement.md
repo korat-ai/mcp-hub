@@ -34,10 +34,11 @@ separate processes with independent service providers and connection pools
 of up to eight connections each. The recorder uses an additional unpooled
 connection for each coordinated call. The test controls concurrency itself.
 The pair has five minutes to finish. Both named tests must pass exactly once.
-Require all three success lines on standard error and one validated
+Require all four success lines on standard error and one validated
 [discovery summary](#measure-employee-discovery) on standard output.
 
 ```text
+Verified both organizations during overlapping reservations
 Verified both employee maintenance processes
 Verified both organization budget orders and both shared table controls
 Verified both observation workers, four capacity orders and stopped worker recovery
@@ -133,6 +134,14 @@ python3 -B tests/release/check_employee_processes.py --postgres-bin "$PG_BIN" --
 ```
 
 Require exit code zero and a single JSON object with `rounds` equal to 64.
+Both modes first run a [controlled reservation check](../../tests/release/EmployeeProcesses/ReservationOrder.cs)
+on a separate database. With two different employees and no outstanding tickets,
+pause one serializable transaction just before the ticket insert. The second
+organization must finish a fresh listing and confirm its saved revision before
+the first transaction resumes. The first must then save its own revision without
+changing the second. This step is outside all timings. Require `Verified both
+organizations during overlapping reservations` on standard error.
+
 The recorder checks each case on one host, first with collection disabled
 (`off`), then enabled (`on`) in a separate database. Both runs use the same
 two organizations, three distinct approvals and one optional slot per organization.
