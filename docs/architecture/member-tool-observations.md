@@ -155,6 +155,43 @@ See [comparing two saved versions](member-tool-comparison.md) for the
 distinction between a repeated reading, a changed definition and a change
 of generation after an interruption.
 
+## Age of the retained lists
+
+Suppose an employee app reads A on Monday, sees A again on Tuesday and
+receives B on Wednesday. After a repeat of B on Thursday the last complete
+read is Thursday. The current instance of B dates from Wednesday and the
+previous instance of A still dates from Monday.
+
+[`SnapshotCapturedAt` and `PreviousCapturedAt`](../../src/Korat.Persistence/Migrations/20261225083948_AddMemberToolCaptureTimes.cs)
+follow the ID of each retained instance. A newly accepted current ID gets
+the database time of that completion. The displaced current ID carries its
+own time into the previous slot, including an unknown time. This applies to
+complete empty lists too. A failed attempt, invalidation or identical repeat
+with unchanged IDs cannot renew either date. After a gap the writer can
+store identical definitions under a new ID. Its new time measures the age
+of that instance. A → B → A also creates a new instance of A. Two slots
+cannot establish the first appearance of an individual action or its full history.
+
+PostgreSQL [runs row triggers of the same kind in name order](https://www.postgresql.org/docs/16/trigger-definition.html).
+Keep `record_member_tool_completion` before `record_member_tool_snapshot_times`.
+The first validates the binding and pending attempt and supplies one acceptance
+time. The second ignores caller-supplied dates. It assigns a fresh date only
+on a matching completion with a new ID and the expected predecessor. A
+direct insert, incompatible completion or changed binding has unknown dates.
+Both triggers rely on the writer's immutable snapshot ID contract above.
+
+Apply the capture migration before using the new reader or inventory. Keep
+existing slots undated, even if a last completion time exists. Earlier writers
+can still write their original columns. This alone does not allow mixed
+pilot hosts. [Pilot startup](../../apps/Korat.Cloud/Web/SpaceWebEntry.cs)
+requires an exact migration history. Coordinate the application version
+and schema before starting it. Returning the schema to the preceding
+migration removes both capture dates and the new trigger while preserving
+the bytes and last completion time. Reapplying it leaves those dates unknown.
+Restoring an older backup may likewise leave dates missing. A stored date
+confers no access and schedules no deletion. Enforcing a retention policy
+on reads, writes, restores and backups remains separate work.
+
 ## Storage and operations
 
 [MemberToolObservation](../../src/Korat.Persistence/MemberToolObservation.cs) has
@@ -207,8 +244,9 @@ to discovery and service access continues independently of its success. Disable 
 startup flag on all serving replicas to stop collection and keep existing evidence for recovery.
 Re-enable with compatible code and migration history, fresh observers and fresh discovery.
 Apply the completion migration before deploying a reader that selects the
-new column. If reverting only the application, the preceding writer can keep
-using the new schema. Reverting the completion migration after returning to
+new column. The preceding writer's SQL remains compatible with the added
+column. For a pilot application rollback, also match the migration history
+to the target release as described above. Reverting the completion migration after returning to
 compatible code removes its trigger, function and timestamps. Reapplying it
 leaves saved listings with unknown completion times until a new full write.
 The earlier [observation migration](../../src/Korat.Persistence/Migrations/20261222033840_AddMemberToolObservations.cs)
@@ -220,7 +258,7 @@ and treat schema downgrade as evidence deletion.
 
 A hosted or self-hosted database operator can run the
 [observation inventory](../../operations/employee/observation-inventory.sql)
-on a migrated PostgreSQL 16 database with the observation tables in `public`.
+on a PostgreSQL 16 database with the capture migration and tables in `public`.
 Use a fresh [psql](https://www.postgresql.org/docs/16/app-psql.html) session
 with an existing restricted read-only connection to the intended database.
 The operator needs access to sensitive columns to measure their length.
@@ -242,7 +280,8 @@ The read-only transaction takes all counts from one statement. It returns a CSV
 header and at most one data row, without the input UUID or any names or payloads.
 
 * **No data row** means a nil UUID or no matching organization or activation
-  history. Check the target. An existing empty organization returns a row of zeros.
+  history. Check the target. An existing empty organization returns zero counts
+  and bytes with both oldest dates empty.
   `organization_present=false` means that only historical activations identify
   the organization. Confirm the history before interpreting those totals.
 * **Check `scope_mismatches` first.** Each activation belongs to the organization
@@ -265,6 +304,14 @@ header and at most one data row, without the input UUID or any names or payloads
   `stream_markers` and `stream_gaps` count rows linked to receipts, including
   sealed receipts, disconnected streams and gaps before a first stream. These
   three counts are independent of observation rows and live sessions.
+* The last six columns give the oldest known capture and the unmeasured
+  portion of each slot's total. Compare `oldest_current_capture_at` and
+  `oldest_previous_capture_at` to `as_of`. They may come from different
+  activations. A blank timestamp means no occupied slot of that kind has
+  a usable date. `undated_current_count`, `undated_current_bytes`,
+  `undated_previous_count` and `undated_previous_bytes` include missing,
+  non-finite and future dates on occupied slots. If any count is positive,
+  the oldest known date cannot bound the age of all stored lists.
 
 Run this report on demand. It looks up observations by the selected activation's
 primary key to avoid buffering other organizations' lists in a large join.
@@ -306,6 +353,11 @@ not reserve capacity, enforce a retention period or change collection.
   cover identical and empty lists, a retry and overlapping sessions.
   [Completion migration tests](../../tests/Korat.Persistence.Tests/MemberToolCompletionMigrationTests.cs)
   exercise upgrade, earlier writer behavior, rollback and incompatible updates.
+- [Capture migration tests](../../tests/Korat.Persistence.Tests/MemberToolCaptureMigrationTests.cs)
+  exercise transfer, re-observation, old writers and rollback.
+  [Inventory tests](../../tests/Korat.Persistence.Tests/MemberToolInventoryTests.cs)
+  check the actual report against multiple organizations and a mix of
+  dated, undated and absent payloads.
 - [Migration tests](../../tests/Korat.Persistence.Tests/MemberToolObservationMigrationTests.cs)
   cover constraints, preserved grants and reapplication. The [product gate](../../tests/release/check_product_tests.py)
   checks passing results for selected observation and migration scenarios.

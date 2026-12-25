@@ -74,7 +74,8 @@ public sealed partial class MemberActivationStorageTests
 
             Assert.Equal(new Inventory(true, ObservationRows: 9, CurrentCount: 7, CurrentBytes: 42,
                 PreviousCount: 6, PreviousBytes: 17, EndedRows: 6, EndedCurrentCount: 5, EndedCurrentBytes: 35,
-                EndedPreviousCount: 4, EndedPreviousBytes: 14),
+                EndedPreviousCount: 4, EndedPreviousBytes: 14, UndatedCurrentCount: 7, UndatedCurrentBytes: 42,
+                UndatedPreviousCount: 6, UndatedPreviousBytes: 17),
                 await ReadInventoryAsync(db, organization));
         });
 
@@ -111,18 +112,119 @@ public sealed partial class MemberActivationStorageTests
                 """));
 
             Assert.Equal(new Inventory(true, ScopeMismatches: 1, ObservationRows: 1, CurrentCount: 1,
-                CurrentBytes: 2, EndedRows: 1, EndedCurrentCount: 1, EndedCurrentBytes: 2, ReadHeads: 1),
+                CurrentBytes: 2, EndedRows: 1, EndedCurrentCount: 1, EndedCurrentBytes: 2, ReadHeads: 1,
+                UndatedCurrentCount: 1, UndatedCurrentBytes: 2),
                 await ReadInventoryAsync(db, owner));
             Assert.Equal(new Inventory(true, ObservationRows: 1, CurrentCount: 1, CurrentBytes: 3,
-                EndedRows: 1, EndedCurrentCount: 1, EndedCurrentBytes: 3), await ReadInventoryAsync(db, copied));
+                EndedRows: 1, EndedCurrentCount: 1, EndedCurrentBytes: 3,
+                UndatedCurrentCount: 1, UndatedCurrentBytes: 3), await ReadInventoryAsync(db, copied));
             Assert.Equal(new Inventory(true), await ReadInventoryAsync(db, empty));
             Assert.Equal(new Inventory(false, ObservationRows: 1, CurrentCount: 1, CurrentBytes: 4,
                 PreviousCount: 1, PreviousBytes: 1, EndedRows: 1, EndedCurrentCount: 1, EndedCurrentBytes: 4,
-                EndedPreviousCount: 1, EndedPreviousBytes: 1),
+                EndedPreviousCount: 1, EndedPreviousBytes: 1, UndatedCurrentCount: 1, UndatedCurrentBytes: 4,
+                UndatedPreviousCount: 1, UndatedPreviousBytes: 1),
                 await ReadInventoryAsync(db, history));
             Assert.Equal(new Inventory(false), await ReadInventoryAsync(db, historyWithoutEvidence));
             Assert.Null(await ReadInventoryAsync(db, Guid.NewGuid()));
             Assert.Null(await ReadInventoryAsync(db, Guid.Empty));
+        });
+
+    [SkippableFact]
+    public Task MemberToolInventoryTracksIndependentSlotAgesAcrossReadsAndScopes() =>
+        WithPostgresAsync(async factory =>
+        {
+            await using var db = factory.CreateDbContext();
+            await db.Database.MigrateAsync();
+            var organization = Guid.NewGuid();
+            var other = Guid.NewGuid();
+            AddInventoryOrganization(db, organization);
+            AddInventoryOrganization(db, other);
+            var firstScope = AddActivation(db, "first", revoked: true, organizationId: organization);
+            var secondScope = AddActivation(db, "second", revoked: true, organizationId: organization);
+            var legacyScope = AddActivation(db, "legacy", revoked: true, organizationId: organization);
+            var mixedScope = AddActivation(db, "mixed", revoked: true, organizationId: organization);
+            var emptyScope = AddActivation(db, "empty", revoked: true, organizationId: organization);
+            var mismatchScope = AddActivation(db, "mismatch", revoked: true, organizationId: organization);
+            var foreignScope = AddActivation(db, "foreign", revoked: true, organizationId: other);
+            await db.SaveChangesAsync();
+
+            var first = InventoryObservation(firstScope, "pending");
+            var second = InventoryObservation(secondScope, "pending");
+            var mixed = InventoryObservation(mixedScope, "current", current: 6, previous: 1);
+            var mismatch = InventoryObservation(mismatchScope, "pending");
+            var foreign = InventoryObservation(foreignScope, "pending");
+            db.AddRange(first, second, mixed, mismatch, foreign,
+                InventoryObservation(legacyScope, "current", current: 11, previous: 4),
+                InventoryObservation(emptyScope, "pending"));
+            await db.SaveChangesAsync();
+
+            // Neither foreign nor mismatched payloads should determine the owner's oldest date.
+            var foreignPrevious = await ReplaceAsync(foreign, 17);
+            var foreignCurrent = await ReplaceAsync(foreign, 19);
+            // The report must exclude a mismatched row even if its local capture metadata looks valid.
+            db.Entry(mismatch).Property(o => o.OrganizationId).CurrentValue = other;
+            await db.SaveChangesAsync();
+            await ReplaceAsync(mismatch, 23);
+            await ReplaceAsync(mismatch, 29);
+
+            // Reverse the replacement order. Compute the minima separately even if wall-clock readings tie.
+            var firstPrevious = await ReplaceAsync(first, 2);
+            var secondPrevious = await ReplaceAsync(second, 3);
+            var secondCurrent = await ReplaceAsync(second, 7);
+            var firstCurrent = await ReplaceAsync(first, 5);
+            var mixedCurrent = await ReplaceAsync(mixed, 13);
+            var oldestPrevious = new[] { firstPrevious, secondPrevious }.Min();
+            var oldestCurrent = new[] { firstCurrent, secondCurrent, mixedCurrent }.Min();
+
+            await BeginAsync(first);
+            var beforeRepeat = await CompletionDatabaseClockAsync(db);
+            first.Status = "current";
+            first.CanCompare = false;
+            await db.SaveChangesAsync();
+            AssertCompletionInstant(first, beforeRepeat, await CompletionDatabaseClockAsync(db));
+            Assert.Equal(firstCurrent, first.SnapshotCapturedAt);
+            Assert.Equal(firstPrevious, first.PreviousCapturedAt);
+            first.Status = "unavailable";
+            first.Revision = Guid.NewGuid();
+            await db.SaveChangesAsync();
+            await BeginAsync(second);
+
+            Assert.Equal(new Inventory(true, ScopeMismatches: 1, ObservationRows: 5,
+                CurrentCount: 4, CurrentBytes: 36, PreviousCount: 4, PreviousBytes: 15,
+                EndedRows: 5, EndedCurrentCount: 4, EndedCurrentBytes: 36,
+                EndedPreviousCount: 4, EndedPreviousBytes: 15,
+                OldestCurrentCaptureAt: oldestCurrent, UndatedCurrentCount: 1, UndatedCurrentBytes: 11,
+                OldestPreviousCaptureAt: oldestPrevious, UndatedPreviousCount: 2, UndatedPreviousBytes: 10),
+                await ReadInventoryAsync(db, organization));
+            Assert.Equal(new Inventory(true, ObservationRows: 1, CurrentCount: 1, CurrentBytes: 19,
+                PreviousCount: 1, PreviousBytes: 17, EndedRows: 1, EndedCurrentCount: 1, EndedCurrentBytes: 19,
+                EndedPreviousCount: 1, EndedPreviousBytes: 17, OldestCurrentCaptureAt: foreignCurrent,
+                OldestPreviousCaptureAt: foreignPrevious), await ReadInventoryAsync(db, other));
+
+            async Task BeginAsync(MemberToolObservation row)
+            {
+                row.Status = "pending";
+                row.CanCompare = row.Snapshot is not null;
+                row.Revision = Guid.NewGuid();
+                await db.SaveChangesAsync();
+            }
+
+            async Task<DateTimeOffset> ReplaceAsync(MemberToolObservation row, int bytes)
+            {
+                if (row.Status != "pending")
+                    await BeginAsync(row);
+                row.PreviousId = row.SnapshotId;
+                row.Previous = row.Snapshot;
+                row.SnapshotId = Guid.NewGuid();
+                row.Snapshot = new byte[bytes];
+                row.Status = "current";
+                row.CanCompare = false;
+                var before = await CompletionDatabaseClockAsync(db);
+                await db.SaveChangesAsync();
+                var capturedAt = Assert.IsType<DateTimeOffset>(row.SnapshotCapturedAt);
+                Assert.InRange(capturedAt, before, await CompletionDatabaseClockAsync(db));
+                return capturedAt;
+            }
         });
 
     [SkippableFact]
@@ -178,7 +280,8 @@ public sealed partial class MemberActivationStorageTests
             Assert.False(await db.Sessions.AnyAsync());
 
             Assert.Equal(new Inventory(true, ObservationRows: 1, CurrentCount: 1, CurrentBytes: 2,
-                EndedRows: 1, EndedCurrentCount: 1, EndedCurrentBytes: 2, ReadHeads: 2, StreamMarkers: 2, StreamGaps: 4),
+                EndedRows: 1, EndedCurrentCount: 1, EndedCurrentBytes: 2, ReadHeads: 2, StreamMarkers: 2, StreamGaps: 4,
+                UndatedCurrentCount: 1, UndatedCurrentBytes: 2),
                 await ReadInventoryAsync(db, organization));
             Assert.Equal(new Inventory(true, ReadHeads: 1, StreamMarkers: 1, StreamGaps: 1), await ReadInventoryAsync(db, other));
         });
@@ -230,19 +333,29 @@ public sealed partial class MemberActivationStorageTests
             Assert.Equal(new[] { "as_of", "organization_present", "scope_mismatches", "observation_rows",
                 "current_count", "current_bytes", "previous_count", "previous_bytes", "ended_rows", "ended_current_count",
                 "ended_current_bytes", "ended_previous_count", "ended_previous_bytes", "read_heads", "stream_markers",
-                "stream_gaps" },
+                "stream_gaps", "oldest_current_capture_at", "undated_current_count", "undated_current_bytes",
+                "oldest_previous_capture_at", "undated_previous_count", "undated_previous_bytes" },
                 Enumerable.Range(0, reader.FieldCount).Select(reader.GetName));
             Assert.Equal("timestamp with time zone", reader.GetDataTypeName(0));
             Assert.Equal(typeof(bool), reader.GetFieldType(1));
             for (var i = 2; i < reader.FieldCount; i++)
-                Assert.Equal(typeof(long), reader.GetFieldType(i));
+            {
+                if (i is 16 or 19)
+                    Assert.Equal("timestamp with time zone", reader.GetDataTypeName(i));
+                else
+                    Assert.Equal(typeof(long), reader.GetFieldType(i));
+            }
             if (await reader.ReadAsync())
             {
                 asOf = reader.GetFieldValue<DateTimeOffset>(0);
                 result = new Inventory(reader.GetBoolean(1), reader.GetInt64(2), reader.GetInt64(3), reader.GetInt64(4),
                     reader.GetInt64(5), reader.GetInt64(6), reader.GetInt64(7), reader.GetInt64(8), reader.GetInt64(9),
                     reader.GetInt64(10), reader.GetInt64(11), reader.GetInt64(12), reader.GetInt64(13),
-                    reader.GetInt64(14), reader.GetInt64(15));
+                    reader.GetInt64(14), reader.GetInt64(15),
+                    reader.IsDBNull(16) ? null : reader.GetFieldValue<DateTimeOffset>(16),
+                    reader.GetInt64(17), reader.GetInt64(18),
+                    reader.IsDBNull(19) ? null : reader.GetFieldValue<DateTimeOffset>(19),
+                    reader.GetInt64(20), reader.GetInt64(21));
                 Assert.False(await reader.ReadAsync());
             }
             Assert.False(await reader.NextResultAsync());
@@ -260,5 +373,7 @@ public sealed partial class MemberActivationStorageTests
         long CurrentCount = 0, long CurrentBytes = 0, long PreviousCount = 0, long PreviousBytes = 0,
         long EndedRows = 0, long EndedCurrentCount = 0, long EndedCurrentBytes = 0,
         long EndedPreviousCount = 0, long EndedPreviousBytes = 0,
-        long ReadHeads = 0, long StreamMarkers = 0, long StreamGaps = 0);
+        long ReadHeads = 0, long StreamMarkers = 0, long StreamGaps = 0,
+        DateTimeOffset? OldestCurrentCaptureAt = null, long UndatedCurrentCount = 0, long UndatedCurrentBytes = 0,
+        DateTimeOffset? OldestPreviousCaptureAt = null, long UndatedPreviousCount = 0, long UndatedPreviousBytes = 0);
 }

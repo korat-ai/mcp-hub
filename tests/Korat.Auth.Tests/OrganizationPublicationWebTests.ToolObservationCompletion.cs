@@ -38,6 +38,8 @@ public sealed partial class OrganizationPublicationWebTests
             }
 
             var first = await Complete(original);
+            Assert.Equal(first.LastCompletedAt, first.SnapshotCapturedAt);
+            Assert.Null(first.PreviousCapturedAt);
             opening.Clock.Now = opening.Clock.Now.AddSeconds(1);
             var read = await observer.ReadAsync(scope, default);
             Assert.Equal(MemberToolStatus.Current, read.Status);
@@ -47,10 +49,16 @@ public sealed partial class OrganizationPublicationWebTests
 
             var repeated = await Complete(original);
             Assert.Equal(first.SnapshotId, repeated.SnapshotId);
+            Assert.Equal(first.SnapshotCapturedAt, repeated.SnapshotCapturedAt);
+            Assert.Null(repeated.PreviousCapturedAt);
             var revised = await Complete(changed);
             Assert.NotEqual(repeated.SnapshotId, revised.SnapshotId);
+            Assert.Equal(first.SnapshotCapturedAt, revised.PreviousCapturedAt);
+            Assert.Equal(revised.LastCompletedAt, revised.SnapshotCapturedAt);
             var completedEmpty = await Complete(empty);
             Assert.NotEqual(revised.SnapshotId, completedEmpty.SnapshotId);
+            Assert.Equal(revised.SnapshotCapturedAt, completedEmpty.PreviousCapturedAt);
+            Assert.Equal(completedEmpty.LastCompletedAt, completedEmpty.SnapshotCapturedAt);
             Assert.Equal(0, (await observer.ReadAsync(scope, default)).Snapshot!.Count);
 
             opening.Clock.Now = opening.Clock.Now.AddSeconds(1);
@@ -72,8 +80,12 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Equal("unavailable", failed.Status);
             Assert.Equal(completedEmpty.LastCompletedAt, failed.LastCompletedAt);
             Assert.Equal(completedEmpty.SnapshotId, failed.SnapshotId);
+            Assert.Equal(completedEmpty.SnapshotCapturedAt, failed.SnapshotCapturedAt);
+            Assert.Equal(completedEmpty.PreviousCapturedAt, failed.PreviousCapturedAt);
             var recovered = await Complete(original);
             Assert.NotEqual(completedEmpty.SnapshotId, recovered.SnapshotId);
+            Assert.Equal(completedEmpty.SnapshotCapturedAt, recovered.PreviousCapturedAt);
+            Assert.Equal(recovered.LastCompletedAt, recovered.SnapshotCapturedAt);
         });
 
     [Fact]
@@ -102,6 +114,8 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Equal("pending", reserved.Status);
             Assert.Equal(retry.Revision, reserved.Revision);
             Assert.Null(reserved.LastCompletedAt);
+            Assert.Null(reserved.SnapshotCapturedAt);
+            Assert.Null(reserved.PreviousCapturedAt);
             Assert.Equal(MemberToolStatus.Unavailable, (await observer.ReadAsync(scope, default)).Status);
             Assert.Equal(MemberToolStatus.Unavailable,
                 (await observer.CompleteAsync(scope, start.Revision, old, default)).Status);
@@ -123,6 +137,10 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Equal(accepted.LastCompletedAt, (await ReadToolObservationCompletionAsync(db, scope)).LastCompletedAt);
             var restored = await AssertToolObservationCompletionAsync(db, observer, scope, recovered.Revision, fresh);
             Assert.True(restored.LastCompletedAt > accepted.LastCompletedAt);
+            // The same definition after a stream gap starts a new retained instance.
+            Assert.NotEqual(accepted.SnapshotId, restored.SnapshotId);
+            Assert.Equal(accepted.LastCompletedAt, restored.PreviousCapturedAt);
+            Assert.Equal(restored.LastCompletedAt, restored.SnapshotCapturedAt);
         });
 
     [Fact]
@@ -158,6 +176,8 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Equal(MemberToolStatus.Unavailable,
                 (await writer.CompleteAsync(b, second.Revision, fresh, default)).Status);
             var durable = await ReadToolObservationCompletionAsync(db, b);
+            Assert.Equal(accepted.LastCompletedAt, durable.SnapshotCapturedAt);
+            Assert.Equal(initial.LastCompletedAt, durable.PreviousCapturedAt);
             Assert.Equal((accepted.LastCompletedAt, accepted.SnapshotId, accepted.Revision, accepted.SessionId),
                 (durable.LastCompletedAt, durable.SnapshotId, durable.Revision, durable.SessionId));
             Assert.Equal(MemberToolStatus.Current, (await writer.ReadAsync(b, default)).Status);
@@ -178,9 +198,16 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Equal(replacement.Pin.GrantId, pendingRow.GrantId);
             Assert.Null(pendingRow.LastCompletedAt);
             Assert.Null(pendingRow.SnapshotId);
+            Assert.Null(pendingRow.SnapshotCapturedAt);
+            Assert.Null(pendingRow.PreviousCapturedAt);
             var replacementComplete = await AssertToolObservationCompletionAsync(db, writer, next, pending.Revision, fresh);
             Assert.True(replacementComplete.LastCompletedAt > accepted.LastCompletedAt);
-            Assert.Equal(accepted.LastCompletedAt, (await ReadToolObservationCompletionAsync(db, b)).LastCompletedAt);
+            Assert.Equal(replacementComplete.LastCompletedAt, replacementComplete.SnapshotCapturedAt);
+            Assert.Null(replacementComplete.PreviousCapturedAt);
+            var retired = await ReadToolObservationCompletionAsync(db, b);
+            Assert.Equal(accepted.LastCompletedAt, retired.LastCompletedAt);
+            Assert.Equal(durable.SnapshotCapturedAt, retired.SnapshotCapturedAt);
+            Assert.Equal(durable.PreviousCapturedAt, retired.PreviousCapturedAt);
         });
 
     private static Task<MemberToolObservation> ReadToolObservationCompletionAsync(KoratDbContext db, MemberToolScope scope) =>

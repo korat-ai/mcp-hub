@@ -10,6 +10,7 @@ public sealed partial class MemberActivationStorageTests
     private const string ObservationBaseline = "20261216115400_AddMemberRemovalHistory";
     private const string ObservationMigration = "20261222033840_AddMemberToolObservations";
     private const string CompletionMigration = "20261223062304_AddMemberToolObservationCompletionTime";
+    private const string CaptureMigration = "20261225083948_AddMemberToolCaptureTimes";
 
     [SkippableFact]
     public Task MemberToolObservationMigrationDropsOnlyReviewEvidenceAndCanBeReapplied() =>
@@ -27,7 +28,7 @@ public sealed partial class MemberActivationStorageTests
             await db.SaveChangesAsync();
 
             await migrator.MigrateAsync(CompletionMigration);
-            Assert.Empty(await db.Set<MemberToolObservation>().ToListAsync());
+            Assert.Equal(0, await db.Set<MemberToolObservation>().CountAsync());
             Assert.Empty(await db.Set<MemberToolReadHead>().ToListAsync());
             Assert.Empty(await db.Set<MemberToolStream>().ToListAsync());
             Assert.Empty(await db.Set<MemberToolStreamGap>().ToListAsync());
@@ -40,7 +41,8 @@ public sealed partial class MemberActivationStorageTests
             observation.Status = "current";
             observation.SnapshotId = Guid.NewGuid();
             observation.Snapshot = [1];
-            db.AddRange(observation, new MemberToolReadHead
+            await InsertLegacyObservationAsync(db, observation);
+            db.AddRange(new MemberToolReadHead
                 { ActivationId = admitted.Activation.Id, GrantId = admitted.Grant.Id, Revision = observation.Revision },
                 stream, new MemberToolStreamGap { SessionId = sessionId, StreamId = Guid.Empty },
                 new MemberToolStreamGap { SessionId = sessionId, StreamId = stream.StreamId });
@@ -77,7 +79,7 @@ public sealed partial class MemberActivationStorageTests
             Assert.Equal(CompletionMigration, (await db.Database.GetAppliedMigrationsAsync()).Last());
             Assert.False(db.Database.HasPendingModelChanges());
             await using var check = factory.CreateDbContext();
-            Assert.Empty(await check.Set<MemberToolObservation>().ToListAsync());
+            Assert.Equal(0, await check.Set<MemberToolObservation>().CountAsync());
             Assert.Empty(await check.Set<MemberToolReadHead>().ToListAsync());
             Assert.Empty(await check.Set<MemberToolStream>().ToListAsync());
             Assert.Empty(await check.Set<MemberToolStreamGap>().ToListAsync());
@@ -110,7 +112,7 @@ public sealed partial class MemberActivationStorageTests
         WithPostgresAsync(async factory =>
         {
             await using var db = factory.CreateDbContext();
-            await db.Database.MigrateAsync(CompletionMigration);
+            await db.Database.MigrateAsync(CaptureMigration);
             var first = AddActivation(db, "release-runbooks");
             var second = AddActivation(db, "another-runbook");
             var observation = ToolObservation(first);
@@ -258,7 +260,7 @@ public sealed partial class MemberActivationStorageTests
         WithPostgresAsync(async factory =>
         {
             await using var db = factory.CreateDbContext();
-            await db.Database.MigrateAsync(CompletionMigration);
+            await db.Database.MigrateAsync(CaptureMigration);
             var first = AddActivation(db, "release-runbooks");
             var second = AddActivation(db, "another-runbook");
             await db.SaveChangesAsync();
@@ -374,7 +376,7 @@ public sealed partial class MemberActivationStorageTests
         WithPostgresAsync(async factory =>
         {
             await using var db = factory.CreateDbContext();
-            await db.Database.MigrateAsync(CompletionMigration);
+            await db.Database.MigrateAsync(CaptureMigration);
             var admitted = AddActivation(db, "release-runbooks");
             var handle = HandleIntent(admitted.Activation, 'A');
             var sessionId = SessionId.New().Value;

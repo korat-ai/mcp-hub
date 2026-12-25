@@ -218,8 +218,13 @@ PRODUCT_CASES = {
         "MemberToolCompletionMigrationPreservesLegacyEvidenceAndAcceptsOldWriter",
         "MemberToolCompletionRecordsAcceptedAttemptsAndRollback",
         "MemberToolCompletionPreservesOnlyCompatibleHistory",
+        "MemberToolCaptureMigrationPreservesLegacyEvidenceAndRollback",
+        "MemberToolCaptureMigrationDatesInstancesIndependentlyOfRepeatsAndFailures",
+        "MemberToolCaptureMigrationRejectsUnprovenTransfersAndAttempts",
+        "MemberToolCaptureMigrationDoesNotDateDirectInsertOrWriterSuppliedTimes",
         "MemberToolInventoryCountsSlotsAndEndedActivations",
         "MemberToolInventoryScopesMismatchesAndDistinguishesEmptyFromUnknown",
+        "MemberToolInventoryTracksIndependentSlotAgesAcrossReadsAndScopes",
         "MemberToolInventoryCountsIndependentDurableKeys",
     ),
 }
