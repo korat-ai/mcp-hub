@@ -232,8 +232,10 @@ even on identical input. Under the same transaction and locks the writer can
 repeat the acceptance from a savepoint if saving outlasted the old instance.
 It first rotates the slots as required by the capture trigger, then unlinks
 an ineligible predecessor. Failed, superseded or unauthorized attempts cannot
-perform this replacement. Repeating a still eligible complete list preserves
-its original capture time. The [owner view](employee-grant-review.md#what-the-owner-can-confirm)
+perform this replacement. On a continuous stream, repeating a still eligible
+list with the same instance ID preserves its original capture time. Without a
+stream, or after a gap, identical definitions may create a new instance.
+The [owner view](employee-grant-review.md#what-the-owner-can-confirm)
 checks the time independently. It does not wait for subsequent writes.
 
 Coordinate one version and policy across all hosts before serving requests.

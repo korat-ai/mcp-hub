@@ -1313,6 +1313,14 @@ describe('employee grant review on /grants', () => {
     await fixture.user.click(view.getByRole('button', { name: t.refresh }));
     expect(await view.findByText(t.actionUnavailable)).toBeVisible();
     expect(view.queryByText('private-new')).toBeNull();
+    expect(view.queryByRole('textbox', { name: t.actionSearchLabel })).toBeNull();
+
+    // Establish a new comparison before entering another search. The rejected
+    // filter must never be reused when the owner asks for a fresh read.
+    await fixture.user.click(view.getByRole('button', { name: t.refresh }));
+    expect(await view.findByText('changed-action')).toBeVisible();
+    expect(view.getByRole('textbox', { name: t.actionSearchLabel })).toHaveValue('');
+    expect(fixture.actions).toHaveBeenLastCalledWith(owner, fixture.second.activationId, secondGrant, null);
 
     const pending = deferred();
     fixture.search.mockImplementationOnce(async () => {
@@ -1322,7 +1330,7 @@ describe('employee grant review on /grants', () => {
       } });
     });
     try {
-      await fixture.user.click(view.getByRole('button', { name: t.actionSearch }));
+      await fixture.user.type(view.getByRole('textbox', { name: t.actionSearchLabel }), 'private{Enter}');
       await waitFor(() => expect(fixture.search).toHaveBeenCalledTimes(5));
       const read = fixture.reads.at(-1)!;
       fixture.account.id = otherOwner;
@@ -1338,6 +1346,79 @@ describe('employee grant review on /grants', () => {
       await act(async () => pending.release());
       expect(next.queryByText('private-previous-account')).toBeNull();
       expect(fixture.actions).toHaveBeenLastCalledWith(otherOwner, fixture.second.activationId, secondGrant, null);
+    } finally {
+      pending.release();
+    }
+  });
+
+  it.each([
+    [401, 'continuation', 'focus', 'en'],
+    [403, 'search', 'refresh', 'ru'],
+    [404, 'refresh', 'focus', 'es'],
+  ] as const)('removes the search after HTTP %i during %s and recovers from a fresh %s (%s)', async (status, trigger, recover, locale) => {
+    act(() => setLanguage(locale));
+    const m = employeeGrantMessages[locale];
+    const fixture = renderReview();
+    fixture.details.mockImplementation(() => HttpResponse.json(verifiedDetail(fixture.second)));
+    const pending = deferred();
+    fixture.actions.mockImplementationOnce(() => HttpResponse.json({
+      ...verifiedDetail(fixture.second), comparison: firstActionPage(),
+    })).mockImplementationOnce(async () => {
+      await pending.pending;
+      return HttpResponse.json({ ...verifiedDetail(fixture.second), comparison: {
+        offset: 0, totalCount: 1, hasBaseline: false, next: null,
+        rows: [actionRow('fresh-action', { status: 'noBaseline', previous: null })],
+      } });
+    });
+    fixture.search.mockImplementationOnce(() => HttpResponse.json({
+      ...verifiedDetail(fixture.second), comparison: {
+        ...firstActionPage(), unfilteredTotalCount: 31,
+        rows: Array.from({ length: 20 }, (_, i) => actionRow(`old-match-${i}`)),
+      },
+    })).mockImplementationOnce(() => new HttpResponse(null, { status }));
+    const view = within(await screen.findByRole('region', { name: m.title }));
+    await fixture.user.click(await openButton(view, secondGrant));
+    await fixture.user.click(await view.findByRole('button', { name: m.viewActions }));
+    expect(await view.findByText('changed-action')).toBeVisible();
+    await fixture.user.type(view.getByRole('textbox', { name: m.actionSearchLabel }), 'Previous title{Enter}');
+    const counts = m.actionMatchRange.replace('{total}', '21').replace('{all}', '31').replace('{position}', '1–20');
+    expect(await view.findByText(counts)).toBeVisible();
+    expect(view.getByRole('button', { name: m.actionChangesOnly })).toBeVisible();
+    await fixture.user.click(view.getByRole('button', {
+      name: trigger === 'continuation' ? m.next : trigger === 'search' ? m.actionSearch : m.refresh,
+    }));
+    const message = status === 404 ? m.actionUnavailable : m.auth;
+    expect(await view.findByText(message)).toHaveAttribute('role', 'alert');
+    expect(view.queryByRole('textbox', { name: m.actionSearchLabel })).toBeNull();
+    expect(view.queryByRole('button', { name: m.actionChangesOnly })).toBeNull();
+    expect(view.queryByText(m.actionAppliedSearch, { exact: false })).toBeNull();
+    expect(view.queryByText('Previous title')).toBeNull();
+    expect(view.queryByText('old-match-0')).toBeNull();
+    expect(view.queryByText(counts)).toBeNull();
+    expect(view.queryByRole('button', { name: m.first })).toBeNull();
+    expect(view.getByRole('button', { name: m.backToDetail })).toBeVisible();
+
+    // Same-account revalidation may unmount and recreate the read area. It
+    // must neither resubmit the rejected filter nor restore the search form.
+    await act(() => fixture.client.invalidateQueries({ queryKey: queryKeys.auth.me() }));
+    expect(await view.findByText(message)).toBeVisible();
+    expect(view.queryByRole('textbox', { name: m.actionSearchLabel })).toBeNull();
+    expect(fixture.actions).toHaveBeenCalledTimes(1);
+    expect(fixture.search).toHaveBeenCalledTimes(2);
+    try {
+      if (recover === 'focus') act(() => window.dispatchEvent(new Event('focus')));
+      else await fixture.user.click(view.getByRole('button', { name: m.refresh }));
+      await waitFor(() => expect(fixture.actions).toHaveBeenCalledTimes(2));
+      expect(fixture.actions).toHaveBeenLastCalledWith(owner, fixture.second.activationId, secondGrant, null);
+      expect(view.queryByRole('textbox', { name: m.actionSearchLabel })).toBeNull();
+      expect(view.queryByRole('button', { name: m.first })).toBeNull();
+      expect(view.queryByText('old-match-0')).toBeNull();
+      pending.release();
+      expect(await view.findByText('fresh-action')).toBeVisible();
+      expect(view.getByRole('textbox', { name: m.actionSearchLabel })).toHaveValue('');
+      expect(view.queryByRole('button', { name: m.actionChangesOnly })).toBeNull();
+      expect(view.queryByText(m.actionAppliedSearch, { exact: false })).toBeNull();
+      expect(fixture.search).toHaveBeenCalledTimes(2);
     } finally {
       pending.release();
     }

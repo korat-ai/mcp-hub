@@ -16,6 +16,9 @@ import { RequestGrantReviewContext, snapshotIsCurrent, useEmployeeGrantSnapshot,
 import type { GrantReference, GrantReviewTarget, SnapshotLifetime } from './employeeGrants';
 
 type Messages = typeof employeeGrantMessages.en;
+type ActionReadOutcome =
+  | { status: 'ready'; hasBaseline: boolean; lifetime: SnapshotLifetime }
+  | { status: 'expired' | 'unavailable' | 'unauthorized' | 'gone' };
 const firstPage = { kind: 'page', after: null } satisfies GrantReviewTarget;
 const idClass = 'block min-w-0 font-mono text-xs text-muted-foreground wrap-anywhere';
 const mobileFocusMargin = 'max-[720px]:scroll-mb-[calc(5rem+env(safe-area-inset-bottom))] max-[720px]:scroll-mt-4';
@@ -60,7 +63,7 @@ function ReviewForAccount({ accountId, me, onRefreshRequests, decisionAccountId 
   const [previousRequest, setPreviousRequest] = useState(requestTarget);
   const [searchDraft, setSearchDraft] = useState('');
   const [hasActionBaseline, setHasActionBaseline] = useState(false);
-  const [actionSearchState, setActionSearchState] = useState<'active' | 'checking' | 'unavailable' | 'expired'>('checking');
+  const [actionSearchState, setActionSearchState] = useState<'active' | 'checking' | 'unavailable' | 'expired' | 'unauthorized' | 'gone'>('checking');
   // Keep only the two deadlines across page and search reads. The previous
   // rows remain owned by the child that is replaced on every new request.
   const [actionLifetime, setActionLifetime] = useState<SnapshotLifetime | null>(null);
@@ -85,8 +88,7 @@ function ReviewForAccount({ accountId, me, onRefreshRequests, decisionAccountId 
     if (requestTarget) heading.current?.focus();
   }, [requestTarget]);
 
-  const expireActionSearch = useCallback(() => {
-    setActionSearchState('expired');
+  const clearActionSearch = useCallback(() => {
     setActionLifetime(null);
     setHasActionBaseline(false);
     setSearchDraft('');
@@ -94,12 +96,18 @@ function ReviewForAccount({ accountId, me, onRefreshRequests, decisionAccountId 
       ? { ...current, query: null, changesOnly: false, after: null, offset: 0 } : current);
   }, []);
 
+  const expireActionSearch = useCallback(() => {
+    setActionSearchState('expired');
+    clearActionSearch();
+  }, [clearActionSearch]);
+
   useLayoutEffect(() => {
     if (actionLifetime) return watchSnapshotLifetime(actionLifetime, expireActionSearch);
   }, [actionLifetime, expireActionSearch]);
 
+  const actionAccessLost = actionSearchState === 'unauthorized' || actionSearchState === 'gone';
   const refresh = useCallback((foreground = false) => {
-    const resetSearch = actionSearchState === 'unavailable' || actionSearchState === 'expired'
+    const resetSearch = actionAccessLost || actionSearchState === 'unavailable' || actionSearchState === 'expired'
       || (actionLifetime !== null && !snapshotIsCurrent(actionLifetime));
     if (resetSearch) {
       setSearchDraft('');
@@ -122,7 +130,7 @@ function ReviewForAccount({ accountId, me, onRefreshRequests, decisionAccountId 
       if (refreshEpoch.current === epoch) setRefreshingAccount(false);
     }
     void refetchAccount({ cancelRefetch: false }).then(finish, finish);
-  }, [actionLifetime, actionSearchState, refetchAccount]);
+  }, [actionAccessLost, actionLifetime, actionSearchState, refetchAccount]);
 
   useEffect(() => {
     function visibilityChanged() {
@@ -167,16 +175,23 @@ function ReviewForAccount({ accountId, me, onRefreshRequests, decisionAccountId 
     setRevision(current => current + 1);
     heading.current?.focus();
   }
-  const onActionRead = useCallback((comparison: EmployeeActionComparison | null, lifetime: SnapshotLifetime | null) => {
-    if (lifetime === null) {
-      expireActionSearch();
+  const onActionRead = useCallback((outcome: ActionReadOutcome) => {
+    if (outcome.status === 'expired' || outcome.status === 'unauthorized' || outcome.status === 'gone') {
+      setActionSearchState(outcome.status);
+      clearActionSearch();
       return;
     }
-    setActionLifetime(comparison === null ? null : lifetime);
-    setHasActionBaseline(comparison?.hasBaseline === true);
-    setActionSearchState(comparison === null ? 'unavailable' : 'active');
-    if (comparison === null) setSearchDraft('');
-  }, [expireActionSearch]);
+    if (outcome.status === 'ready') {
+      setActionLifetime(outcome.lifetime);
+      setHasActionBaseline(outcome.hasBaseline);
+      setActionSearchState('active');
+    } else {
+      setActionLifetime(null);
+      setHasActionBaseline(false);
+      setActionSearchState('unavailable');
+      setSearchDraft('');
+    }
+  }, [clearActionSearch]);
 
   function moveActionPage(after: string | null, offset: number) {
     if (actionLifetime === null || !snapshotIsCurrent(actionLifetime)) return;
@@ -238,7 +253,9 @@ function ReviewForAccount({ accountId, me, onRefreshRequests, decisionAccountId 
         : me.isSuccess && <>
           {target.kind === 'actions' && !actionSearchExpired && actionSearchState === 'active' && <ActionSearch draft={searchDraft} query={target.query} changesOnly={target.changesOnly} hasBaseline={hasActionBaseline}
             onDraftChange={setSearchDraft} onApply={applyActionSearch} t={t} />}
-          {target.kind === 'actions' && actionSearchExpired ? <p role="status" className="text-sm">{t.expired}</p>
+          {target.kind === 'actions' && actionAccessLost ? <p role="alert" className="text-sm text-destructive">
+            {actionSearchState === 'unauthorized' ? t.auth : t.actionUnavailable}
+          </p> : target.kind === 'actions' && actionSearchExpired ? <p role="status" className="text-sm">{t.expired}</p>
             : <ReviewRead key={revision} heading={heading} accountId={accountId} target={target} onOpen={openDetail} onPage={moveToPage}
             onOpenActions={openActions} onActionPage={moveActionPage} onActionRead={onActionRead} />}
         </>}
@@ -247,7 +264,7 @@ function ReviewForAccount({ accountId, me, onRefreshRequests, decisionAccountId 
           <ArrowLeft aria-hidden="true" /> {t.first}
         </Button>
       )}
-      {target.kind === 'actions' && !actionSearchExpired && actionSearchState !== 'unavailable' && target.after !== null && (!requestReview || requestReview.availability === 'ready') && (
+      {target.kind === 'actions' && !actionAccessLost && !actionSearchExpired && actionSearchState !== 'unavailable' && target.after !== null && (!requestReview || requestReview.availability === 'ready') && (
         <Button type="button" variant="outline" className={buttonClass} onClick={() => moveActionPage(null, 0)}>
           <ArrowLeft aria-hidden="true" /> {t.first}
         </Button>
@@ -322,17 +339,21 @@ function ReviewRead({ accountId, target, heading, onOpen, onPage, onOpenActions,
   onPage: (after: string) => void;
   onOpenActions: (grant: GrantReference) => void;
   onActionPage: (after: string, offset: number) => void;
-  onActionRead: (comparison: EmployeeActionComparison | null, lifetime: SnapshotLifetime | null) => void;
+  onActionRead: (outcome: ActionReadOutcome) => void;
 }) {
   const t = useMessages(employeeGrantMessages);
   const read = useEmployeeGrantSnapshot(accountId, target);
   const firstResult = useRef<HTMLLIElement>(null);
   useLayoutEffect(() => {
     if (target.kind !== 'actions') return;
-    if (read.status === 'expired') onActionRead(null, null);
+    if (read.status === 'expired') onActionRead({ status: 'expired' });
     else if (read.status === 'ready') {
       const { comparison, deadline, monotonicDeadline } = read.snapshot;
-      onActionRead(comparison, { deadline, monotonicDeadline });
+      onActionRead(comparison === null ? { status: 'unavailable' }
+        : { status: 'ready', hasBaseline: comparison.hasBaseline, lifetime: { deadline, monotonicDeadline } });
+    } else if (read.status === 'failed') {
+      if (read.code === 401 || read.code === 403) onActionRead({ status: 'unauthorized' });
+      else if (read.code === 404) onActionRead({ status: 'gone' });
     }
   }, [onActionRead, read, target.kind]);
   useEffect(() => {

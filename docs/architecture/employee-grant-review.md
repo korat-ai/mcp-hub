@@ -292,7 +292,11 @@ Failures leave no partial page. The check belongs to the
 snapshot time. A change committed later can require a fresh request.
 The [browser](../../apps/Korat.App/src/account/employeeGrants.ts) keeps only
 the mounted view and bounds it by the earliest grant, directory, session or SSO
-deadline and one minute from the check. A slow response consumes that budget.
+deadline, the review limit of the eligible versions and one minute from the
+check. A slow response consumes that budget. Search state shares the original
+deadline even while the next page is pending. On a 401, 403 or 404 the browser
+discards the search and continuation. A manual refresh starts from the
+unfiltered first page and repeats the permission check.
 The card clears on expiry, failed verification or changed account. Returning
 to the foreground revalidates it. There is no polling or push guarantee.
 

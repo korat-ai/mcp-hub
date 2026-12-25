@@ -120,14 +120,14 @@ public sealed partial class OrganizationPublicationWebTests
             card.Clock.Now = captured.AddSeconds(59);
             var pending = await card.Observer.BeginAsync(card.Scope, default);
             Assert.True((await ReadToolObservationCompletionAsync(card.Db, card.Scope)).CanCompare);
-            var lockKey = Random.Shared.Next(1, int.MaxValue);
             // Synthetic acceptance gate in this test's private database. The trigger
-            // runs after the normal capture triggers and exposes a real save wait.
-            await card.Db.Database.ExecuteSqlRawAsync($"""
+            // runs after the normal capture triggers. Both sides use the same
+            // relation OID as their database-local lock key.
+            await card.Db.Database.ExecuteSqlRawAsync("""
                 CREATE FUNCTION pause_review_age_acceptance() RETURNS trigger LANGUAGE plpgsql AS $pause$
                 BEGIN
                     IF OLD."Status" = 'pending' AND NEW."Status" = 'current' THEN
-                        PERFORM pg_advisory_xact_lock({lockKey});
+                        PERFORM pg_advisory_xact_lock(TG_RELID::bigint);
                     END IF;
                     RETURN NEW;
                 END
@@ -140,13 +140,18 @@ public sealed partial class OrganizationPublicationWebTests
             {
                 await using (var blocker = await card.Db.Database.BeginTransactionAsync())
                 {
-                    await card.Db.Database.ExecuteSqlAsync($"SELECT pg_advisory_xact_lock({lockKey})");
+                    await card.Db.Database.ExecuteSqlRawAsync("""
+                        SELECT pg_advisory_xact_lock('"MemberToolObservations"'::regclass::oid::bigint)
+                        """);
                     completing = card.Observer.CompleteAsync(card.Scope, pending.Revision,
                         ObserveDefinitions(EmployeeListDefinition), default);
                     using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-                    while (!await card.Db.Database.SqlQuery<bool>($"""
+                    while (!await card.Db.Database.SqlQueryRaw<bool>("""
                         SELECT EXISTS(SELECT 1 FROM pg_locks
-                            WHERE locktype = 'advisory' AND objid = {lockKey}::oid AND NOT granted) AS "Value"
+                            WHERE locktype = 'advisory' AND NOT granted
+                              AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+                              AND classid = 0 AND objid = '"MemberToolObservations"'::regclass::oid
+                              AND objsubid = 1) AS "Value"
                         """).SingleAsync(timeout.Token))
                     {
                         Assert.False(completing.IsCompleted);
