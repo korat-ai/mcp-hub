@@ -11,11 +11,16 @@ public sealed partial class OrganizationPublicationWebTests
 
     [Fact]
     public Task EmployeeMaintenancePolicyIsAbsentOnOrdinaryCaptureHosts() =>
-        WithEmployeeListStatusAsync(card =>
+        WithEmployeeListStatusAsync(async card =>
         {
             Assert.Null(card.WriterServices.GetService<MemberToolMaintenanceGate>());
             Assert.Null(card.WriterServices.GetService<MemberToolRetirement>());
-            return Task.CompletedTask;
+            Assert.Null(card.WriterServices.GetService<MemberToolObservationCapacity>());
+            Assert.True(await card.Db.Database.SqlQueryRaw<bool>("""
+                SELECT to_regclass('public."SyntheticEmployeeObservationSlots"') IS NULL
+                   AND to_regclass('public."SyntheticEmployeeObservationWorkers"') IS NULL AS "Value"
+                """).SingleAsync());
+            await ReadActionsAsync(card);
         }, reviewSeconds: 5);
 
     [Fact]

@@ -34,8 +34,14 @@ separate processes with independent service providers and connection pools
 of up to eight connections each. The recorder uses an additional unpooled
 connection for each coordinated call. The test controls concurrency itself.
 The pair has five minutes to finish. Both named tests must pass exactly once.
-Success prints `Verified both employee maintenance processes` and
-`Verified both organization budget orders and both shared table controls`.
+Require all three success lines.
+
+```text
+Verified both employee maintenance processes
+Verified both organization budget orders and both shared table controls
+Verified both observation workers, four capacity orders and stopped worker recovery
+```
+
 The extra entry point and process tests exist only in this temporary build.
 
 The pair observes actual database waits in both arrival orders for starting
@@ -78,6 +84,42 @@ This scenario proves the specified interleavings on a small private dataset.
 It provides no default allowance, production capacity estimate or guarantee
 for a saturated installation. The fixed marker permits retirement only
 for A. Both organizations have independent recording limits.
+
+## Read the capacity checks
+
+The [optional observation limit](../architecture/member-tool-observations.md#rehearse-one-active-observation-per-organization)
+uses the same two commands. The first checks employee listings, owner
+comparisons, stream changes and retry, cancellation, lost storage replies,
+shutdown and an unavailable slot table. A control keeps a reader between
+pages after a change has cleared all pending rows and read heads. The
+ordinary host must still serve the verified comparison without either
+capacity table. Five delayed worker stamp cases cover both sides of the
+first listing and its one retry, including late success, fault and cancellation.
+Another case withdraws the employee's grant between two pages. The normal
+access check must stop the second page and leave the stored lists intact.
+
+The second command requires eight additional confirmations. Each writer
+must finish. Each of the four [arrival orders](../../tests/release/EmployeeProcesses/CapacityOrders.cs)
+must finish independently. Use two sessions of the same grant or two
+employees separately approved for the same source, with each host going
+first. A callback in the running reader signals the start
+of optional work independently of PostgreSQL. While that reader waits for
+page two, A's second session gets both authorized pages without starting
+another observation. The test publishes the tools into the in-memory
+aggregate catalog, resolves the guide and explicitly requests one synthetic
+read. Discovery alone must issue zero reads. B saves and rereads its own list.
+The checks sample both writers for open transactions and advisory locks
+during page waits. Idle pooled connections are expected. After release, the
+skipped session must refresh successfully. The checks include the stored
+byte totals, access records and audit.
+
+The last two confirmations cover a separate [child process](../../tests/release/EmployeeProcesses/CapacityExit.cs)
+and its supervisor. The occupied row must survive process exit until the
+supervisor confirms the PID has exited and retires that worker. The surviving
+worker must then record a fresh authorized list. A missing confirmation or
+unexpected value fails the run. Never clear an occupied slot based on age.
+The test uses scripted pages and a private database. It does not establish
+production throughput or prove an installed client can connect.
 
 ## What the two operations do
 

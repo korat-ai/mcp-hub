@@ -59,6 +59,10 @@ public sealed partial class OrganizationPublicationWebTests
         await WithDueObservationAsync(CheckWorkerExitAsync, RehearsalSeconds, TimeSpan.FromSeconds(7));
         foreach (var race in BudgetRaces) await RunBudgetRaceAsync(race);
         Signal("budget.recorder", "verified");
+        foreach (var order in CapacityOrders) await RunCapacityOrderAsync(order);
+        Signal("capacity.recorder", "verified");
+        await WithEmployeeListStatusAsync(CheckCapacityExitAsync, reviewSeconds: CapacityExitReviewSeconds,
+            maintenance: true, budget: true, capacity: true);
     }
 
     private static async Task CheckOrderingAsync(string name, EmployeeListCard card, MemberToolObservation before)

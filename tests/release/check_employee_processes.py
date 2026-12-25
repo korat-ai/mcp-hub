@@ -163,6 +163,25 @@ def verify_budget(pair: Path) -> None:
         raise RuntimeError("Missing employee budget confirmation") from None
 
 
+def verify_capacity(pair: Path) -> None:
+    receipts = {
+        "recorder": b"verified",
+        "operator": b"verified",
+        "same-recorder": b"isolated-fresh",
+        "same-operator": b"isolated-fresh",
+        "distinct-recorder": b"isolated-fresh",
+        "distinct-operator": b"isolated-fresh",
+        "exit-child": b"stopped",
+        "exit-recorder": b"fenced-fresh",
+    }
+    try:
+        for name, expected in receipts.items():
+            if (pair / f"capacity.{name}").read_bytes() != expected:
+                raise RuntimeError(f"Unexpected observation confirmation for {name}")
+    except OSError:
+        raise RuntimeError(f"Missing observation confirmation for {name}") from None
+
+
 def rehearse(postgres_bin: Path) -> None:
     validate_postgres(postgres_bin)
     if os.geteuid() == 0:
@@ -188,8 +207,10 @@ def rehearse(postgres_bin: Path) -> None:
             env.update(KORAT_TEST_POSTGRES=database, LOCAL_PAIR_DIR=str(pair))
             run_tests(folder, env, properties)
             verify_budget(pair)
+            verify_capacity(pair)
     print("Verified both employee maintenance processes")
     print("Verified both organization budget orders and both shared table controls")
+    print("Verified both observation workers, four capacity orders and stopped worker recovery")
 
 
 if __name__ == "__main__":

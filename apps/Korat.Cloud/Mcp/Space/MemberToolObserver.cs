@@ -68,6 +68,7 @@ internal enum MemberToolOperation { Begin, Restart, Complete, CompleteDiscovery,
 internal sealed record MemberToolReading(MemberToolStatus Status, Guid Revision = default,
     Guid? SnapshotId = null, MemberToolSnapshot? Snapshot = null)
 {
+    internal MemberToolObservationCapacity.Admission? Admission { get; init; }
     internal static readonly MemberToolReading Unavailable = new(MemberToolStatus.Unavailable);
     internal static readonly MemberToolReading Unsupported = new(MemberToolStatus.Unsupported);
     public override string ToString() => Status.ToString();
@@ -110,6 +111,10 @@ internal sealed class MemberToolObserver(IServiceScopeFactory scopes)
         return ExecuteAsync(scope, MemberToolOperation.Fail, revision, null, ct);
     }
 
+    internal Task FinishObservationAsync(MemberToolScope scope, MemberToolReading attempt) =>
+        attempt.Admission is { } permit && attempt.Revision == permit.Attempt && permit.Matches(scope)
+            ? permit.FinishAsync() : Task.CompletedTask;
+
     internal Task<MemberToolReading> InvalidateAsync(MemberToolScope scope, Guid revision, CancellationToken ct)
     {
         scope.Forget(revision);
@@ -135,14 +140,16 @@ internal sealed class MemberToolObserver(IServiceScopeFactory scopes)
             string.IsNullOrWhiteSpace(scope.SessionId)) return MemberToolReading.Unavailable;
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
         limit.CancelAfter(TimeSpan.FromSeconds(5));
+        MemberToolReading? reading = null;
         try
         {
             await using var request = scopes.CreateAsyncScope();
             var publications = request.ServiceProvider.GetRequiredService<OrganizationPublications>();
-            return await publications.ObserveMemberToolsAsync(scope, operation, revision, definitions, limit.Token);
+            return reading = await publications.ObserveMemberToolsAsync(scope, operation, revision, definitions, limit.Token);
         }
         catch (Exception)
         {
+            if (reading?.Admission is { } unreturned) await unreturned.FinishAsync();
             // A serialization conflict, incomplete installation or unrepresentable
             // definition supplies no evidence. Don't retry an older observation
             // over a newer one, or put the payload in a diagnostic.

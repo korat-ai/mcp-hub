@@ -307,7 +307,8 @@ public sealed class MemberToolDefinitionTests
 
     internal static async Task<SpaceBackendSession> CreateBackendAsync(Func<JsonRpcMessage, string> listingReply,
         MemberToolWatch? watch = null, string serverId = "source", string sessionId = "session",
-        Func<string?, JsonObject?, CancellationToken, Task<bool>>? authorize = null)
+        Func<string?, JsonObject?, CancellationToken, Task<bool>>? authorize = null,
+        Func<JsonRpcMessage, string>? readOnlyReply = null)
     {
         var backend = new SpaceBackendSession(null!, NodeId.New(), serverId, "docs", sessionId,
             authorize ?? ((_, _, _) => Task.FromResult(true))) { ToolWatch = watch };
@@ -319,6 +320,7 @@ public sealed class MemberToolDefinitionTests
             {
                 "initialize" => ResultEnvelope(request, """{"capabilities":{"tools":{}}}"""),
                 "tools/list" => listingReply(request),
+                "tools/call" when readOnlyReply is not null => readOnlyReply(request),
                 _ => throw new InvalidOperationException("Unexpected synthetic backend operation.")
             };
             await ReplyAsync(backend, reply, ct);

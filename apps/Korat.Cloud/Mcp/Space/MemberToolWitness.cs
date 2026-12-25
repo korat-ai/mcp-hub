@@ -1,3 +1,4 @@
+using Korat.Cloud.Web.Spaces;
 using Korat.GrainInterfaces;
 using Korat.Mcp;
 
@@ -38,14 +39,16 @@ internal sealed record MemberToolWitness(MemberToolScope Scope, Guid Revision, G
     // Cancellation of a grain call is cooperative. Bound the wait itself as
     // well, so an unavailable witness cannot hold up ordinary discovery.
     internal static async Task<MemberToolWorkerStamp?> ReadStampAsync(
-        Func<CancellationToken, Task<MemberToolWorkerStamp?>>? read, CancellationToken ct)
+        Func<CancellationToken, Task<MemberToolWorkerStamp?>>? read, CancellationToken ct,
+        MemberToolObservationCapacity.Admission? admission = null)
     {
         if (read is null || ct.IsCancellationRequested) return null;
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
         limit.CancelAfter(StampBudget);
         try
         {
-            var stamp = await read(limit.Token).WaitAsync(limit.Token);
+            var actual = admission is null ? read(limit.Token) : admission.StartStamp(read, limit.Token);
+            var stamp = await actual.WaitAsync(limit.Token);
             return limit.IsCancellationRequested ? null : stamp;
         }
         catch (Exception)

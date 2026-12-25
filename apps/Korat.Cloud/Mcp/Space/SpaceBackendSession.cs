@@ -435,6 +435,12 @@ internal sealed class SpaceBackendSession
             await ToolWatch.FailAsync(attempt);
             throw;
         }
+        finally
+        {
+            // A change or close can retire evidence while these pages are still
+            // running. Only the end of the listing finishes this physical attempt.
+            await ToolWatch.FinishObservationAsync(attempt);
+        }
     }
 
     private async Task<MemberToolListing> ReadListingCoreAsync(

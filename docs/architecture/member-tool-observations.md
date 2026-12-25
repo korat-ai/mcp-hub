@@ -445,10 +445,74 @@ its previous behavior and has no budget table or configuration switch.
    A repeated callback cannot restore an older result even if space becomes
    available. Recovery requires a fresh listing.
 
-All participants must use the same provisioning. This fixture does not
-implement live budget edits, backfill, repair, rolling upgrades, fair
-scheduling or limits on in-flight work. Track those separately in
-[#288](https://github.com/korat-ai/mcp-hub/issues/288).
+All participants must use the same provisioning. The byte limit alone
+cannot bound concurrent observations. A superseding read can replace
+the pending row while an older reader still has pages outstanding.
+
+## Rehearse one active observation per organization
+
+The [capacity exercise](../operations/employee-observation-retirement.md#read-the-capacity-checks)
+adds one preallocated slot per organization and two worker positions to a
+disposable installation. Every writer opts in before the first observation.
+No migration, deployment switch or normal host registration enables it.
+
+1. **Admit an observation.** The writer commits the usual read head first.
+   In the second transaction it revalidates the active session and resolves
+   the organization from the approved binding. The [allocator](../../apps/Korat.Cloud/Web/Spaces/MemberToolObservationCapacity.cs)
+   checks the activation, original request and fixed installation mapping.
+   It locks a registered worker and a free slot using
+   [PostgreSQL row locks with SKIP LOCKED](https://www.postgresql.org/docs/16/sql-select.html#SQL-FOR-UPDATE-SHARE).
+   The worker, activation, attempt, initial revision and database start time
+   commit with the pending observation. All locks, transactions and connections
+   for those writes end before the first page.
+2. **Keep serving the employee.** A busy slot, stopped worker or unavailable
+   slot store prevents optional capture. The committed read head still
+   blocks the older comparison even if the physical history is intact.
+   The owner sees an unconfirmed list and cannot continue an old cursor.
+   A failure before even the read head can be written still depends on the
+   existing observation and live-witness rules. This exercise assumes a
+   working authority store. It cannot invalidate durable data in an
+   unreachable database.
+3. **Keep one attempt through a retry.** Both completion paths require the
+   registered worker and the exact revision for that activation. If the first
+   notification stream opens during discovery, the transition and the new
+   revision commit together on the same slot. A failed retry leaves the
+   employee's first valid definitions usable. Change and close can invalidate
+   evidence immediately. They never wait for a slot or free another reader's
+   work. The [reader](../../apps/Korat.Cloud/Mcp/Space/SpaceBackendSession.cs)
+   finishes the original attempt only after the page callback returns, even
+   on cancellation or error. Each optional worker stamp still has a 250 ms
+   wait budget. If the underlying task outlives that wait, the employee can
+   receive the catalog without a witness. The slot stays occupied. A retry
+   skips another stamp while the first is outstanding. The recovery loop
+   rechecks that one task without a database connection before releasing the
+   slot. This covers the local task lifetime. It cannot prove that a remote
+   worker stopped after a network partition.
+4. **Resolve missing replies.** The host remembers a claim before sending
+   the admission commit. On an ambiguous result it finishes that exact claim.
+   Cleanup locks the fixed row first, then rechecks the worker, activation
+   and original attempt in a fresh [Read Committed statement](https://www.postgresql.org/docs/16/transaction-iso.html#XACT-READ-COMMITTED).
+   This waits for a pending commit even when the previous row looked free.
+   Once the stamp has settled, each storage attempt has a one-second
+   cancellation budget. At most two run immediately on the caller. One
+   loop per host retries finished claims every two seconds while needed,
+   with at most one record per fixed slot. A delayed cleanup cannot release
+   a replacement. Async host shutdown joins the loop.
+5. **Retire a stopped worker.** A deadline or a missed response does not
+   prove that a callback has stopped. PostgreSQL records time for diagnosis.
+   There is no automatic expiry. After the supervisor observes the specific
+   process exit, it marks that worker stopped and clears only its slots in
+   one transaction with a five-second cancellation budget. An unresolved
+   failure can keep a slot unavailable. A fresh read is required to restore
+   the comparison.
+
+The limit covers optional observations only. An authorized listing still
+uses page requests, definition parsing, version reconciliation, memory and
+the original access checks. No additional tool call is made on refusal.
+Internal and customer-facing execution capacity stays separate under
+[#23](https://github.com/korat-ai/mcp-hub/issues/23). Keep sustained load,
+fairness, metadata and memory budgets, fleet supervision, sizing, migration,
+mixed versions and restore in [#288](https://github.com/korat-ai/mcp-hub/issues/288).
 
 ## Test coverage
 

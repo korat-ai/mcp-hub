@@ -86,30 +86,39 @@ public sealed partial class OrganizationPublicationWebTests
         }
     }
 
-    private static async Task RunBudgetOperatorAsync(BudgetRace race)
+    private static ServiceProvider ConnectObservationHost(BudgetPlan plan, int seconds, string application,
+        Guid? worker = null, IInterceptor? pause = null)
     {
-        var plan = JsonSerializer.Deserialize<BudgetPlan>(await AwaitSignalAsync(race.Name + ".plan", 65))!;
         Assert.NotEqual(Environment.ProcessId, plan.RecorderPid);
         Assert.Matches("^korat_orleans_[0-9a-f]{32}$", plan.Database);
         var address = new NpgsqlConnectionStringBuilder(RequireProcessFixture()) { Database = plan.Database };
-        var pause = new PauseBudgetWriter(race);
         var settings = new ConfigurationBuilder().AddInMemoryCollection().Build();
-        settings[$"{MemberToolReviewLimits.Section}:Default"] = RehearsalSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        settings[$"{MemberToolReviewLimits.Section}:Default"] = seconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddHttpContextAccessor();
         services.AddSingleton<IConfiguration>(settings);
         services.AddSingleton<IAuditLog, AuditLogger>();
         services.AddSingleton<TimeProvider>(new ReviewClock { Now = plan.Now });
-        services.AddSingleton(_ => CreateMaintenancePool(address.ConnectionString, "employee-operator"));
+        services.AddSingleton(_ => CreateMaintenancePool(address.ConnectionString, application));
         services.AddDbContextFactory<KoratDbContext>((provider, options) =>
-            options.UseNpgsql(provider.GetRequiredService<NpgsqlDataSource>()).AddInterceptors(pause));
+        {
+            options.UseNpgsql(provider.GetRequiredService<NpgsqlDataSource>());
+            if (pause is not null) options.AddInterceptors(pause);
+        });
         services.AddSingleton(MemberToolReviewLimits.Read(settings));
-        services.AddSingleton(new MemberToolMaintenanceGate(plan.Installation, budget: true));
+        services.AddSingleton(_ => new MemberToolMaintenanceGate(plan.Installation, budget: true, observationWorkerId: worker));
         services.AddScoped<EfOrganizationSharing>();
         services.AddScoped<OrganizationPublications>();
         services.AddSingleton<MemberToolObserver>();
-        await using var host = services.BuildServiceProvider();
+        return services.BuildServiceProvider();
+    }
+
+    private static async Task RunBudgetOperatorAsync(BudgetRace race)
+    {
+        var plan = JsonSerializer.Deserialize<BudgetPlan>(await AwaitSignalAsync(race.Name + ".plan", 65))!;
+        var pause = new PauseBudgetWriter(race);
+        await using var host = ConnectObservationHost(plan, RehearsalSeconds, "employee-operator", pause: pause);
         var scope = new MemberToolScope(plan.Pin, plan.Consumer, plan.Session, Guid.NewGuid());
         var pending = await host.GetRequiredService<MemberToolObserver>().BeginAsync(scope, default);
         Assert.Equal(MemberToolStatus.Pending, pending.Status);
