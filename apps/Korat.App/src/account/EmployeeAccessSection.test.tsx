@@ -27,7 +27,7 @@ const access: EmployeeAccessDto = {
 const path = (org = organizationId, member = memberId) =>
   `/api/organization-sharing/organizations/${org}/members/${member}/access`;
 
-function mount(data = overview, refresh = vi.fn(async () => undefined)) {
+function mount(data = overview, refresh: () => Promise<unknown> = vi.fn(async () => undefined)) {
   setLanguage('en');
   return { ...render(<OrganizationSharingContent overview={data} visible refresh={refresh} />), refresh };
 }
