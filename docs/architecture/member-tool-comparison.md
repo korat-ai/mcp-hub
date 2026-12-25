@@ -53,7 +53,9 @@ identity. Compare complete JSON definitions using `JsonElement.DeepEquals`.
 Property order is immaterial, while a missing property differs from JSON null.
 Changes are grouped by input schema, output schema, titles, annotations and
 other properties. A changed annotation title counts under both annotations
-and titles. Multiple flags may be set. Only the flags leave the comparison.
+and titles. Multiple flags may be set. The comparison records these flags.
+The owner projection can separately inspect the two saved definitions for
+[field changes](#input-and-output-fields) on the requested page.
 
 Each side has four nullable source hints. An absent side has no hint record.
 Missing and non-boolean values are unknown. A hint is a claim from the source.
@@ -64,7 +66,7 @@ Permission still covers the service.
 
 Two snapshots of up to 10,000 entries yield at most 20,000 distinct names.
 Build the entire comparison before page one. Validly encoded JSON can still
-contain a number that the runtime cannot compare. If any comparison fails,
+contain a number that the runtime cannot compare. If the union comparison fails,
 discard every row and report unavailable evidence with no definition details.
 Only the derived rows are retained after construction.
 Each page contains 1–200 requested positions, capped by the remaining rows.
@@ -93,15 +95,16 @@ contents, arguments or results are copied.
 Each source has four nullable boolean hints. The [requested view](employee-grant-review.md#reading-both-titles)
 determines which text is visible. The original view uses `title` if that
 key is present, even when its value is invalid. Only an absent key allows
-fallback to `annotations.title`. The extended view validates the two fields
-independently and returns them as `title` and `annotationTitle`. A missing,
+fallback to `annotations.title`. Both extended views validate the two fields
+independently and return them as `title` and `annotationTitle`. A missing,
 invalid or overlong title becomes null. Each limit is 160 UTF-16 units.
 Suppress all titles on both sides if the
 name is suppressed. Controls, formatting and selected invisible characters
 are excluded. Render text literally with isolated direction and preserve
 spaces. This cannot recognize sensitive text embedded in a valid label or
 distinguish all visually similar glyphs. Restrict this pilot to sources
-whose names and titles are suitable for their Space owner.
+whose action names, titles and input and output field names are suitable
+for disclosure to their Space owner.
 
 Each new page repeats the bounded comparison. At maximum size this can
 read 20 MiB of snapshot bytes before decoding. The output limit does not
@@ -112,3 +115,49 @@ physical deletion and per-organization capacity controls remain rollout work.
 cover complete and missing evidence, changed definitions, long names and
 the maximum disjoint union. They do not exercise the owner UI or delivery
 to an employee application.
+
+## Input and output fields
+
+In [#318](https://github.com/korat-ai/mcp-hub/issues/318), the
+[field projection](../../apps/Korat.Cloud/Web/Spaces/EmployeeActionFieldsDto.cs)
+compares input and output independently. It describes what the service wrote
+in two saved schemas. It never resolves references, infers a return after a
+gap, assesses compatibility or grants permission on a field.
+
+For each changed schema, both versions must be objects with an explicit
+`properties` object. The schema's `type` may be absent or equal to `"object"`.
+An empty `properties` object is evidence of zero explicit keys. A missing one
+does not establish that every field was added or removed. Each version allows
+up to 256 keys on the schema itself, 256 properties and 256 entries in
+`required`. If present, `required` must
+be an array of distinct strings naming properties in that version. Missing,
+unsupported, malformed, excessive or incomparable evidence for a changed
+schema gives only `{ unavailable: true }` for that schema. The action's change
+category remains visible.
+
+Otherwise the summary contains `items`, `omittedCount` and `otherChanges`.
+Compare immediate property names by ordinal equality. Each item has `name`,
+`previousRequired`, `currentRequired` and `definitionChanged`.
+
+| Explicit property | Required flags | Definition change |
+| --- | --- | --- |
+| Added | Previous is null. Current records membership in `required`. | False |
+| Removed | Previous records membership. Current is null. | False |
+| Present in both | Each flag records membership in that version. | True if the two property definitions differ under `JsonElement.DeepEquals`. |
+
+An absent `required` list declares no required keys. For a property present
+in both versions, report a change in membership, definition or both. A nested
+edit can change the enclosing property's definition. Never copy nested paths,
+schema values, examples, descriptions, defaults or extension data.
+`otherChanges` indicates differences outside the explicit property comparisons,
+such as a changed constraint on the enclosing object. It can be true alongside
+named changes or with no named changes.
+
+Take names only from `properties`. In addition to the action display checks,
+require at most 32 UTF-16 units, starting with a Unicode letter or underscore
+and continuing with letters, decimal digits, underscores or hyphens. Show up
+to three eligible changed names per schema in ordinal order. Count every
+other changed key, including an undisplayable one, in `omittedCount`.
+Never truncate a name or derive one from a reference or a `required` entry.
+See the [field tests](../../tests/Korat.Auth.Tests/SpaceMcp/EmployeeActionFieldsTests.cs)
+and the [owner read contract](employee-grant-review.md#reading-both-titles).

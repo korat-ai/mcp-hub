@@ -64,10 +64,10 @@ internal static partial class OrganizationSharingEndpoints
             if (actions)
             {
                 var dataProtection = ctx.RequestServices.GetRequiredService<IDataProtectionProvider>();
-                var separateTitles = EmployeeActionRequest.ReadSeparateTitlesHeader(ctx.Request);
+                var view = EmployeeActionRequest.ReadView(ctx.Request);
                 request = search
-                    ? await EmployeeActionRequest.ParseSearchAsync(ctx.Request, dataProtection, separateTitles, ct)
-                    : EmployeeActionRequest.Parse(dataProtection, hasCursor ? query["after"].ToString() : null, separateTitles);
+                    ? await EmployeeActionRequest.ParseSearchAsync(ctx.Request, dataProtection, view, ct)
+                    : EmployeeActionRequest.Parse(dataProtection, hasCursor ? query["after"].ToString() : null, view);
             }
             var detail = await publications.ReviewEmployeeGrantsAsync(caller, null, id, grantId, ct,
                 ctx.RequestServices.GetService<IClusterClient>(), request);

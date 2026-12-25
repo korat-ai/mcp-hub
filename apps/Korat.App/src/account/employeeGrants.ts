@@ -2,7 +2,7 @@ import { createContext, useEffect, useState } from 'react';
 import { api, ApiError } from '@/lib/api';
 import { utcTimestamp } from '@/lib/time';
 import type {
-  EmployeeActionChange, EmployeeActionComparison, EmployeeActionProjection, EmployeeActionRow, EmployeeActionSource,
+  EmployeeActionChange, EmployeeActionComparison, EmployeeActionFieldChange, EmployeeActionFieldSummary, EmployeeActionProjection, EmployeeActionRow, EmployeeActionSource,
   EmployeeGrant, EmployeeGrantActionList, EmployeeGrantActions, EmployeeGrantByRequest, EmployeeGrantDetails,
   EmployeeGrantPage, ServiceRequestDto,
 } from '@/types/api';
@@ -125,8 +125,46 @@ function validSource(value: unknown, name: string | null, projection: EmployeeAc
   const validTitle = (title: unknown) => title === null || (name !== null && validDisplayText(title, 160));
   return record(value)
     && validTitle(value.title)
-    && (projection === 'separateTitles' ? validTitle(value.annotationTitle) : !('annotationTitle' in value))
+    && (projection !== 'legacy' ? validTitle(value.annotationTitle) : !('annotationTitle' in value))
     && hintFields.every(field => value[field] === null || typeof value[field] === 'boolean');
+}
+
+const fieldNamePattern = /^[\p{L}_][\p{L}\p{Nd}_-]*$/u;
+
+function hasExactKeys(value: Record<string, unknown>, keys: string[]): boolean {
+  return Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
+}
+
+function validFieldChange(value: unknown): value is EmployeeActionFieldChange {
+  if (!record(value) || !hasExactKeys(value, ['name', 'previousRequired', 'currentRequired', 'definitionChanged'])) return false;
+  const { name, previousRequired, currentRequired, definitionChanged } = value;
+  const requiredFlag = (flag: unknown) => flag === null || typeof flag === 'boolean';
+  if (!validDisplayText(name, 32) || !fieldNamePattern.test(name)
+    || !requiredFlag(previousRequired) || !requiredFlag(currentRequired) || typeof definitionChanged !== 'boolean') return false;
+  if (previousRequired === null || currentRequired === null) {
+    return previousRequired !== currentRequired && !definitionChanged;
+  }
+  return previousRequired !== currentRequired || definitionChanged;
+}
+
+function validFieldSummary(value: unknown): value is EmployeeActionFieldSummary {
+  if (!record(value)) return false;
+  if ('unavailable' in value) return hasExactKeys(value, ['unavailable']) && value.unavailable === true;
+  if (!hasExactKeys(value, ['items', 'omittedCount', 'otherChanges'])) return false;
+  const { items, omittedCount, otherChanges } = value;
+  if (!Array.isArray(items) || items.length > 3 || !items.every(validFieldChange)
+    || typeof omittedCount !== 'number' || !Number.isInteger(omittedCount) || omittedCount < 0
+    || omittedCount + items.length > 512 || typeof otherChanges !== 'boolean') return false;
+  // The service uses ordinal UTF-16 order. Strict order also excludes duplicate names.
+  return items.every((item, index) => index === 0 || items[index - 1].name < item.name)
+    && (items.length > 0 || omittedCount > 0 || otherChanges);
+}
+
+function validFieldPresence(row: Record<string, unknown>, projection: EmployeeActionProjection, hasBaseline: boolean): boolean {
+  const eligible = projection === 'fieldChanges' && hasBaseline && row.name !== null && row.status === 'changed';
+  const changes = row.changes as EmployeeActionChange[];
+  return ([['inputFields', 'inputSchema'], ['outputFields', 'outputSchema']] as const).every(([key, flag]) =>
+    eligible && changes.includes(flag) ? Object.hasOwn(row, key) && validFieldSummary(row[key]) : !Object.hasOwn(row, key));
 }
 
 function validRow(value: unknown, hasBaseline: boolean, projection: EmployeeActionProjection): value is EmployeeActionRow {
@@ -134,6 +172,7 @@ function validRow(value: unknown, hasBaseline: boolean, projection: EmployeeActi
     || !Array.isArray(value.changes) || value.changes.some(change => !actionChanges.has(change))
     || new Set(value.changes).size !== value.changes.length
     || (value.status === 'changed' ? value.changes.length === 0 : value.changes.length !== 0)) return false;
+  if (!validFieldPresence(value, projection, hasBaseline)) return false;
   const source = (source: unknown) => validSource(source, value.name as string | null, projection);
   if (!hasBaseline) return value.status === 'noBaseline' && source(value.current) && value.previous === null;
   switch (value.status) {
@@ -151,7 +190,16 @@ function copySource(value: EmployeeActionSource | null, projection: EmployeeActi
   const { title, annotationTitle, readOnlyHint, destructiveHint, idempotentHint, openWorldHint } = value;
   return {
     title, readOnlyHint, destructiveHint, idempotentHint, openWorldHint,
-    ...(projection === 'separateTitles' ? { annotationTitle: annotationTitle ?? null } : {}),
+    ...(projection !== 'legacy' ? { annotationTitle: annotationTitle ?? null } : {}),
+  };
+}
+
+function copyFieldSummary(value: EmployeeActionFieldSummary): EmployeeActionFieldSummary {
+  if ('unavailable' in value) return { unavailable: true };
+  return {
+    items: value.items.map(({ name, previousRequired, currentRequired, definitionChanged }) =>
+      ({ name, previousRequired, currentRequired, definitionChanged })),
+    omittedCount: value.omittedCount, otherChanges: value.otherChanges,
   };
 }
 
@@ -160,13 +208,16 @@ function copyRow(value: EmployeeActionRow, projection: EmployeeActionProjection)
     name: value.name, status: value.status, changes: [...value.changes],
     current: copySource(value.current, projection),
     previous: copySource(value.previous, projection),
+    ...(value.inputFields === undefined ? {} : { inputFields: copyFieldSummary(value.inputFields) }),
+    ...(value.outputFields === undefined ? {} : { outputFields: copyFieldSummary(value.outputFields) }),
   };
 }
 
 function comparisonProjection(value: Record<string, unknown>): EmployeeActionProjection {
   if (!('projection' in value) && !('hintPolicy' in value) && !('callScope' in value)) return 'legacy';
-  if (value.projection === 'separateTitles' && value.hintPolicy === 'asReported' && value.callScope === 'service') {
-    return 'separateTitles';
+  if ((value.projection === 'fieldChanges' || value.projection === 'separateTitles')
+    && value.hintPolicy === 'asReported' && value.callScope === 'service') {
+    return value.projection;
   }
   throw new Error('Invalid action comparison projection');
 }
@@ -182,7 +233,7 @@ function comparisonOf(
   if (target.expectedProjection !== undefined && target.expectedProjection !== projection) {
     throw new Error('Action comparison projection changed');
   }
-  const actionPageSize = projection === 'separateTitles' ? 10 : 20;
+  const actionPageSize = projection !== 'legacy' ? 10 : 20;
   const { offset, totalCount, unfilteredTotalCount, hasBaseline, rows, next } = value;
   if (target.offset % actionPageSize !== 0 || offset !== target.offset || typeof totalCount !== 'number' || !Number.isInteger(totalCount)
     || totalCount < 0 || totalCount > 20_000 || (target.offset > 0 && target.offset >= totalCount)
@@ -209,7 +260,7 @@ function comparisonOf(
   return {
     offset: target.offset, totalCount, hasBaseline, rows: rows.map(row => copyRow(row, projection)),
     next: hasMore ? next as string : null,
-    ...(projection === 'separateTitles' ? { projection, hintPolicy: 'asReported' as const, callScope: 'service' as const } : {}),
+    ...(projection !== 'legacy' ? { projection, hintPolicy: 'asReported' as const, callScope: 'service' as const } : {}),
     ...(filtered ? { unfilteredTotalCount: unfilteredTotalCount as number } : {}),
     ...(target.changesOnly ? { changesOnly: true as const } : {}),
   };

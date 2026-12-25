@@ -58,6 +58,31 @@ internal sealed record EmployeeActionComparisonDto(
             : result;
     }
 
+    // Only the returned page can acquire field labels. Schema content never
+    // participates in matches, offsets, totals, or the changes-only filter.
+    internal EmployeeActionComparisonDto WithFields(MemberToolSnapshot current, MemberToolSnapshot? previous)
+    {
+        if (Projection != "separateTitles") throw new InvalidDataException("Invalid action projection.");
+        return this with
+        {
+            Projection = "fieldChanges",
+            Rows = Rows.Select(row =>
+            {
+                if (row.Name is null || row.Status != "changed") return row;
+                var input = row.Changes.Contains("inputSchema");
+                var output = row.Changes.Contains("outputSchema");
+                if (!input && !output) return row;
+                if (current.DefinitionOf(row.Name) is not { } latest || previous?.DefinitionOf(row.Name) is not { } prior)
+                    throw new InvalidDataException("Missing action evidence.");
+                return row with
+                {
+                    InputFields = input ? EmployeeActionFieldsDto.Create(latest, prior, "inputSchema") : null,
+                    OutputFields = output ? EmployeeActionFieldsDto.Create(latest, prior, "outputSchema") : null
+                };
+            }).ToArray()
+        };
+    }
+
     private static EmployeeActionComparisonDto Search(MemberToolComparison comparison,
         MemberToolSnapshot current, MemberToolSnapshot? previous, int offset, Func<int, string> continuation,
         string? query, bool changesOnly, bool separateTitles)
@@ -105,6 +130,9 @@ internal sealed record EmployeeActionRowDto(
     EmployeeActionSourceDto? Current,
     EmployeeActionSourceDto? Previous)
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public EmployeeActionFieldsDto? InputFields { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public EmployeeActionFieldsDto? OutputFields { get; init; }
+
     internal static EmployeeActionRowDto Create(
         MemberToolComparisonRow row, MemberToolSnapshot current, MemberToolSnapshot? previous, bool separateTitles)
     {

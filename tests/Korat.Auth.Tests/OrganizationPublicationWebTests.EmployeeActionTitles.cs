@@ -16,7 +16,7 @@ public sealed partial class OrganizationPublicationWebTests
 
     private static Task<HttpResponseMessage> RequestActionTitlesAsync(EmployeeListCard card,
         bool separateTitles = true, bool search = false, string? query = null, string? after = null,
-        bool changesOnly = false, string[]? headers = null)
+        bool changesOnly = false, string[]? headers = null, string[]? fieldHeaders = null)
     {
         card.Reads.Calls.Clear();
         var path = search ? ActionSearchPath(card.Path) : ActionPath(card.Path);
@@ -33,6 +33,8 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.True(request.Headers.TryAddWithoutValidation(ActionTitlesHeader, headers));
         else if (separateTitles)
             request.Headers.Add(ActionTitlesHeader, "2");
+        if (fieldHeaders is not null)
+            Assert.True(request.Headers.TryAddWithoutValidation("X-Korat-Action-Fields", fieldHeaders));
         return SendAsync();
 
         async Task<HttpResponseMessage> SendAsync()
@@ -42,10 +44,10 @@ public sealed partial class OrganizationPublicationWebTests
     }
 
     private static async Task<JsonElement> ReadActionTitlesAsync(EmployeeListCard card, bool search = false,
-        string? query = null, string? after = null, bool changesOnly = false)
+        string? query = null, string? after = null, bool changesOnly = false, bool fields = false)
     {
         using var response = await RequestActionTitlesAsync(card, search: search, query: query, after: after,
-            changesOnly: changesOnly);
+            changesOnly: changesOnly, fieldHeaders: fields ? ["1"] : null);
         Assert.Equal(OK, response.StatusCode);
         AssertPrivateEmployeeGrantResponse(response);
         Assert.Equal("application/json", response.Content.Headers.ContentType?.MediaType);
@@ -75,13 +77,21 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.True(page.GetProperty("changesOnly").GetBoolean());
         }
         AssertEmployeeGrantProperties(page, properties.ToArray());
-        Assert.Equal("separateTitles", page.GetProperty("projection").GetString());
+        Assert.Equal(fields ? "fieldChanges" : "separateTitles", page.GetProperty("projection").GetString());
         Assert.Equal("service", page.GetProperty("callScope").GetString());
         Assert.Equal("asReported", page.GetProperty("hintPolicy").GetString());
 
         foreach (var row in page.GetProperty("rows").EnumerateArray())
         {
-            AssertEmployeeGrantProperties(row, "name", "status", "changes", "current", "previous");
+            var keys = new List<string> { "name", "status", "changes", "current", "previous" };
+            if (fields && row.GetProperty("name").ValueKind == JsonValueKind.String &&
+                row.GetProperty("status").GetString() == "changed")
+            {
+                foreach (var change in row.GetProperty("changes").EnumerateArray())
+                    if (change.ValueEquals("inputSchema")) keys.Add("inputFields");
+                    else if (change.ValueEquals("outputSchema")) keys.Add("outputFields");
+            }
+            AssertEmployeeGrantProperties(row, keys.ToArray());
             foreach (var source in new[] { row.GetProperty("current"), row.GetProperty("previous") })
                 if (source.ValueKind != JsonValueKind.Null)
                     AssertEmployeeGrantProperties(source, "title", "annotationTitle", "readOnlyHint",
