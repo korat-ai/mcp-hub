@@ -89,6 +89,13 @@ You can send a new request only for a listing without an active request.
 **Cancel this attempt** leaves earlier requests in place. To withdraw one,
 use the catalog.
 
+After withdrawing a request, select **Refresh requests** and expand the
+original request. Under **Check after withdrawal**, the employee and owner
+can see whether access was issued and whether Hub finished checking earlier
+activity. If evidence is incomplete or the field is missing, completion is
+unconfirmed. The result applies only to this request. The app may still
+have responses it already received.
+
 The employee connection pilot is off by default and applies to one reviewed
 service and app on a separate installation. For a request in that pilot,
 both accounts see that the employee needs to return to the app after approval.

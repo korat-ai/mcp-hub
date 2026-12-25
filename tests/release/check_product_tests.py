@@ -41,6 +41,10 @@ QUEUED_REMOVAL_CASES = tuple(
     )
     for self_removal in (False, True) for interrupted in (False, True)
 )
+WITHDRAWAL_CASES = tuple(
+    ("WithdrawalCheckUsesOnlyTheOriginalRequestAndStoredDecisionOnBothHosts", f"legacyExecution: {legacy}")
+    for legacy in (False, True)
+)
 # The full product gate must require these individual scenarios even when the
 # other tests in their partial classes still pass. Theory entries pair the
 # method name with the exact VSTest argument display. The publication review
@@ -51,6 +55,8 @@ PRODUCT_CASES = {
         *PILOT_WEB_CASES,
         *MEMBER_PILOT_CASES,
         *QUEUED_REMOVAL_CASES,
+        *WITHDRAWAL_CASES,
+        "WithdrawalCheckKeepsTheInboxReadableAcrossHistoryUpgradeAndRollback",
         "RequestAfterOwnerDenialNeedsANewRequestAndEmployeeConfirmation",
         "RequestReferenceRemainsTheSameWhenApprovalBecomesReadyAndIsConsumed",
         "RequestReturnStopsShowingApprovalAtItsOriginalDeadlineWithoutExpiringTheRowOnGet",

@@ -17,7 +17,7 @@ import yaml
 
 from check_product_tests import (
     AUTH_PROJECT, INTEGRATION_PROJECT, PERSISTENCE_PROJECT, PILOT_WEB_CASES, PILOT_WEB_CLASS,
-    MEMBER_PILOT_CASES, PRODUCT_CASES, QUEUED_REMOVAL_CASES, SUITES, check_trx, main,
+    MEMBER_PILOT_CASES, PRODUCT_CASES, QUEUED_REMOVAL_CASES, WITHDRAWAL_CASES, SUITES, check_trx, main,
 )
 
 
@@ -801,6 +801,7 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
             (web, "PilotWebAnOpenConfirmationSurvivesHostReplacementWithoutReissuingPeerAccess"),
             (web, "PilotWebOwnerSeesOneCompletionAfterMissedStopAndInterruptedConfirmation"),
             (web, "RequestAfterOwnerDenialNeedsANewRequestAndEmployeeConfirmation"),
+            (web, "WithdrawalCheckKeepsTheInboxReadableAcrossHistoryUpgradeAndRollback"),
             (web, "RequestReferenceRemainsTheSameWhenApprovalBecomesReadyAndIsConsumed"),
             (web, "RequestReturnStopsShowingApprovalAtItsOriginalDeadlineWithoutExpiringTheRowOnGet"),
             (web, "EmployeeGrantReviewKeepsIndependentAppsWithoutAnOpenSessionAndClosesExactOldCards"),
@@ -915,8 +916,8 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
             (storage, "MemberToolCompletionPreservesOnlyCompatibleHistory"),
         ]
         ordinary = [(name, "OtherPassingTest", "Passed") for name in sorted(required - {overview})]
-        # The employee report tests exercise the individual pilot and queued-removal rows separately.
-        for case in (*MEMBER_PILOT_CASES, *QUEUED_REMOVAL_CASES):
+        # The employee report tests exercise the individual theory rows separately.
+        for case in (*MEMBER_PILOT_CASES, *QUEUED_REMOVAL_CASES, *WITHDRAWAL_CASES):
             label = f"{case[0]}({case[1]})" if isinstance(case, tuple) else case
             ordinary.append((web, label, "Passed"))
         cases = [(name, method, "Passed") for name, method in critical]

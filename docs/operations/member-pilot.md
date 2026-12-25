@@ -218,6 +218,15 @@ again under the same name must require a new selection.
    Use a separate test identity for this recovery check so the
    original connected employee can continue to step 4.
 
+   **After an employee withdraws a request.** In the employee's catalog
+   and the owner's service access requests, refresh and expand the same
+   original reference. Check **Withdrawn** and **Check after withdrawal**.
+   Repeat once before confirmation and once after access has been issued.
+   The first should show no issued access. For the second, compare with
+   the [saved Hub decision](../architecture/member-removal-history.md#employee-withdrawal).
+   A later approval has its own reference. Record any result in the app
+   separately. Keep missing or incomplete checks open.
+
    **After a denial.** With a separate employee, decline a pending request.
    Verify that the listing keeps the denial and explains how to start again
    if the business need changes. It should offer no address or resume action

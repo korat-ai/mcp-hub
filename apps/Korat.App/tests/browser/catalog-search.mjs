@@ -78,6 +78,9 @@ const requestLanguages = {
     check: 'Check whether the service works in that app. If it does, you don’t need a new request.',
     shared: 'Shared with you', listing: 'Requests for this service', sent: 'Your service requests', view: 'View request',
     denied: 'Denied', approved: 'Approved', withdrawn: 'Withdrawn',
+    received: 'Service access requests', checkLabel: 'Check after withdrawal',
+    pendingCheck: 'This permission no longer allows new calls. Hub is still checking earlier activity.',
+    completedCheck: 'Hub has completed its check for this request. The app may still have responses it already received.',
     refresh: 'Refresh requests', changed: 'The status of this request has changed.', reviewRequests: 'Review requests for this service',
     copyAddress: 'Copy address', reference: 'Request reference', deadline: 'Deadline',
     publication: 'Publication reference', client: 'Application registration', resume: 'Resume in this app',
@@ -94,6 +97,9 @@ const requestLanguages = {
     check: 'Проверьте, работает ли сервис в этом приложении. Если работает, новая заявка не нужна.',
     shared: 'Поделились с вами', listing: 'Заявки на этот сервис', sent: 'Мои запросы к сервисам', view: 'К заявке',
     denied: 'Отклонено', approved: 'Одобрено', withdrawn: 'Отозвано',
+    received: 'Запросы доступа к сервисам', checkLabel: 'Проверка после отзыва',
+    pendingCheck: 'По этому разрешению нельзя начать новые вызовы. Hub ещё проверяет предыдущие действия.',
+    completedCheck: 'Hub завершил проверку по этой заявке. Уже полученные ответы могут остаться в приложении.',
     refresh: 'Обновить запросы', changed: 'Статус заявки изменился.', reviewRequests: 'Посмотреть заявки на этот сервис',
     copyAddress: 'Копировать адрес', reference: 'Идентификатор запроса', deadline: 'Срок действия',
     publication: 'Идентификатор публикации', client: 'Регистрация приложения', resume: 'Как продолжить в приложении',
@@ -110,6 +116,9 @@ const requestLanguages = {
     check: 'Comprueba si el servicio funciona en esa aplicación. Si funciona, no hace falta otra solicitud.',
     shared: 'Compartidos contigo', listing: 'Solicitudes para este servicio', sent: 'Tus solicitudes de acceso a servicios', view: 'Ver solicitud',
     denied: 'Rechazada', approved: 'Aprobada', withdrawn: 'Retirada',
+    received: 'Solicitudes de acceso a servicios', checkLabel: 'Comprobación tras la retirada',
+    pendingCheck: 'Este permiso ya no permite nuevas llamadas. Hub sigue comprobando la actividad anterior.',
+    completedCheck: 'Hub ha completado la comprobación de esta solicitud. La aplicación puede conservar las respuestas que ya recibió.',
     refresh: 'Actualizar solicitudes', changed: 'El estado de la solicitud ha cambiado.', reviewRequests: 'Ver solicitudes de este servicio',
     copyAddress: 'Copiar dirección', reference: 'Referencia de la solicitud', deadline: 'Fecha límite',
     publication: 'Referencia de la publicación', client: 'Registro de la aplicación', resume: 'Cómo continuar en la aplicación',
@@ -128,7 +137,7 @@ async function mockRequests(context, responses, expectedOrigin, requests, failur
           return route.fulfill({ json: await responses[path], headers: { 'cache-control': 'no-store' } });
         }
       }
-      if (path === '/app/catalog') return route.fulfill({ path: join(root, 'index.html') });
+      if (path === '/app/catalog' || path === '/app/grants') return route.fulfill({ path: join(root, 'index.html') });
       if (/^\/app\/(favicon\.svg|assets\/[\w.-]+)$/.test(path)) return route.fulfill({ path: join(root, path.slice(5)) });
     }
     failures.push(`Unexpected request: ${request.method()} ${request.url()}`);
@@ -440,6 +449,53 @@ async function checkWorkProfile(page, guide, requests, locale, width, phase) {
   assert.ok(await details.locator('code').isHidden());
   assert.deepEqual(requests.slice(before).filter(path => path !== '/api/space'), []);
   if (!mobile) await page.keyboard.press('Shift+Tab');
+}
+
+async function exerciseWithdrawalCheck(browser, locale, width, owner) {
+  const mobile = width === 320;
+  const labels = requestLanguages[locale];
+  const actor = owner ? replacement.ownerId : accountId;
+  const expectedUrl = requestOrigin + (owner ? '/app/grants' : '/app/catalog');
+  const context = await browser.newContext({ locale, viewport: { width, height: 844 }, isMobile: mobile,
+    hasTouch: mobile, reducedMotion: 'reduce', serviceWorkers: 'block', timezoneId: 'Europe/Madrid' });
+  const failures = [], requests = [];
+  try {
+    const inboxPath = '/api/organization-sharing/service-requests';
+    const prior = { ...denial, status: 'withdrawn', withdrawalCheck: 'pending' };
+    const inbox = rows => ({ accountId: actor, sent: owner ? [] : rows, received: owner ? rows : [], registrationChanged: false });
+    const responses = { ...requestFixture,
+      '/api/auth/me': { ...fixture['/api/auth/me'], userId: actor, displayName: owner ? 'Marina' : 'Anna' },
+      '/api/organization-sharing': { ...fixture['/api/organization-sharing'], accountId: actor },
+      [inboxPath]: inbox([prior, replacement]),
+    };
+    await mockRequests(context, responses, requestOrigin, requests, failures);
+    const page = await context.newPage();
+    observePage(page, expectedUrl, failures);
+    await page.goto(expectedUrl);
+    const pane = page.getByRole('region', { name: owner ? labels.received : labels.sent, exact: true });
+    const details = pane.locator(`details[data-request-id="${prior.id}"]`);
+    const later = pane.locator(`details[data-request-id="${replacement.id}"]`);
+    const summary = details.locator('summary');
+    for (const phase of ['pending', 'completed']) {
+      if (phase === 'completed') {
+        responses[inboxPath] = inbox([replacement, { ...prior, withdrawalCheck: 'completed' }]);
+        await activate(page, pane.getByRole('button', { name: labels.refresh, exact: true }), mobile);
+        await details.getByText(labels.completedCheck, { exact: true }).waitFor({ state: 'attached' });
+      }
+      if (await details.getAttribute('open') === null) await activate(page, summary, mobile);
+      assert.ok(await summary.getByText(labels.withdrawn, { exact: true }).isVisible());
+      assert.ok(await later.locator('summary').getByText(labels.approved, { exact: true }).isVisible());
+      assert.equal(await later.getByText(labels.checkLabel, { exact: true }).count(), 0);
+      assert.equal(await details.getByText(labels.checkLabel, { exact: true }).count(), 1, 'Original request must show its own check');
+      assert.equal(await details.getByRole('button').count(), 0);
+      await checkRequestFacts(page, details, prior, locale, labels, 'withdrawal');
+      await checkReadableText(fact(details, labels.checkLabel), phase === 'pending' ? labels.pendingCheck : labels.completedCheck, phase);
+      if (process.argv[3]) await details.screenshot({ path: join(process.argv[3],
+        `withdrawal-check-${owner ? 'owner' : 'employee'}-${phase}-${locale}-${width}.png`) });
+    }
+    assert.equal(requests.filter(path => path === inboxPath).length, 2);
+    assert.deepEqual(failures, []);
+  } finally { await context.close(); }
 }
 
 async function exerciseServiceRequests(browser, locale, width, first = false) {
@@ -909,6 +965,12 @@ try {
     console.log(`Approved replacement · ${locale} · ${width}px`);
     try { await exerciseServiceRequests(browser, locale, width); }
     catch (error) { failed.push(`Approved replacement ${locale} ${width}px: ${error.message}`); }
+    for (const owner of [false, true]) {
+      const title = `Withdrawal check · ${locale} · ${width}px · ${owner ? 'owner' : 'employee'}`;
+      console.log(title);
+      try { await exerciseWithdrawalCheck(browser, locale, width, owner); }
+      catch (error) { failed.push(`${title}: ${error.message}`); }
+    }
   }
 } finally { await browser.close(); }
 assert.deepEqual(failed, []);
