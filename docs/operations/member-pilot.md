@@ -59,6 +59,59 @@ exchange or runtime. The existing publication, employee assignment and app
 registration must also remain valid. Ordinary consent and request review can
 still be available outside the configured pilot scope.
 
+## Prepare a Codex CLI work profile offline
+
+For an employee using **Codex CLI 0.144.5**, prepare a separate work
+configuration before registering the app. The
+[callback implementation in that version](https://github.com/openai/codex/blob/rust-v0.144.5/codex-rs/rmcp-client/src/perform_oauth_login.rs#L419-L552)
+uses a suffix derived from the server URL. Check other versions and desktop
+apps separately. The callback number on a request identifies a registration
+entry. Choose the actual local port separately.
+
+From the repository root with Python 3.11+, calculate the full address.
+Replace the sample values with the CLI version, the exact shared address
+from the listing and an available port on the employee's machine.
+
+```sh
+python3 -IB operations/employee/codex_profile.py callback \
+  --codex-version 0.144.5 --endpoint https://team.example.test/mcp --port 45127
+```
+
+For this example the result is `http://127.0.0.1:45127/callback/UsePy6Zzu6rj`.
+Check the complete string against both `Korat:Cloud:SpaceMcpOAuth:RedirectUris`
+and `Organizations:MemberPilot:RedirectUri`, and the public client ID against
+both client ID settings above. Keep the registration stable across requests.
+A registration change invalidates prior approvals. Supply the address from
+the actual registration for the second step.
+
+```sh
+python3 -IB operations/employee/codex_profile.py profile \
+  --codex-version 0.144.5 --endpoint https://team.example.test/mcp --port 45127 \
+  --client-id public-example \
+  --registered-callback http://127.0.0.1:45127/callback/UsePy6Zzu6rj
+```
+
+The utility checks the supplied strings locally and prints TOML only on a
+match. It cannot inspect a registration, check port availability or change
+client settings. Use canonical lowercase HTTPS DNS names or IPv4 addresses
+with the exact `/mcp` path. Omit the default HTTPS port. Use a loopback port
+from 1024 to 65535. Supply only a public ID, never a client secret.
+
+Give the employee a dedicated work configuration with this single entry.
+Keep `mcp_oauth_callback_port` at the top level as it affects the entire
+configuration. Leave personal settings untouched. Keep the default callback
+URL and let resource discovery supply the shared resource once. Do not add
+identity scopes, a callback override or another resource parameter.
+If the port is busy or the address differs, resolve this with IT before
+starting a request.
+
+In a terminal using this work configuration, the
+[Codex CLI login command](https://developers.openai.com/codex/mcp/)
+for the generated entry is `codex mcp login work_catalog`. Start it again
+with the same configuration after approval. Follow the
+[two-role check](#verify-both-roles-and-the-mcp-result) below.
+Preparing a profile alone cannot establish authorization or a successful read.
+
 ## Check owner access on the pilot build
 
 For stage 7, the owner may connect the app again after an upgrade or a

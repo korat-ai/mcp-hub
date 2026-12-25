@@ -29,6 +29,7 @@ export function RequestGuide({ listing, onGuideAction, newRequest }: {
       {newRequest && <p>{t.newRequestReview}</p>}
       <p>{t.requestGuideOpenApp}</p>
       <p>{t.requestGuideCodex}</p>
+      <CodexWorkGuide />
       <GuideAddress endpoint={endpoint} onCopy={() => onGuideAction('copy')} />
       <p>{t.requestGuideChooseService}</p>
       <dl className="space-y-1 text-xs">
@@ -55,6 +56,7 @@ export function ResumeGuide({ endpoint, describedBy, expiresAt, onGuideAction, b
     <GuideDisclosure title={t.resumeGuideTitle} describedBy={describedBy} expiresAt={expiresAt}
       onOpen={() => onGuideAction('resume')} buttonRef={buttonRef}>
       <p>{t.resumeGuideOpenApp}</p>
+      <CodexWorkGuide resume />
       <GuideAddress endpoint={endpoint} describedBy={describedBy} expiresAt={expiresAt} onCopy={() => onGuideAction('copy')} />
       <p>{t.resumeGuideReview}</p>
       <p>{t.resumeGuideConfirm}</p>
@@ -75,6 +77,23 @@ export function ConfirmedGuide({ describedBy, expiresAt, onGuideAction }: {
       <p>{t.confirmedAppRead}</p>
       <p>{t.confirmedAppRecovery}</p>
     </GuideDisclosure>
+  );
+}
+
+function CodexWorkGuide({ resume = false }: { resume?: boolean }) {
+  const t = useMessages(catalogMessages);
+  return (
+    <details className="min-w-0 rounded-lg border border-border px-3">
+      <summary tabIndex={0} className="cursor-pointer py-3 font-medium focus-visible:outline-2 focus-visible:outline-offset-2">
+        {t.codexWorkGuideTitle}
+      </summary>
+      <div className="space-y-2 pb-3">
+        <p>{resume ? t.codexWorkResumeSetup : t.codexWorkRequestSetup}</p>
+        <p>{t.codexWorkCheckAddress}</p>
+        <p>{t.codexWorkLogin}</p>
+        <code className="block wrap-anywhere text-[0.8125rem]"><bdi>codex mcp login &lt;name&gt;</bdi></code>
+      </div>
+    </details>
   );
 }
 

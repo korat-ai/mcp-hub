@@ -72,6 +72,7 @@ const requestLanguages = {
     details: 'Service details', listingStatus: 'Service listing', listingApprovedAt: 'Publication approved at',
     listingDescription: 'The listing itself does not grant access to tools. Permissions depend on your account and app.',
     firstStep: 'To request access, start in a registered app and choose this service.', requestGuide: 'How to request access',
+    work: 'Codex CLI (work profile)', firstProfile: /provided by IT/, sameProfile: /same Codex work profile/,
     reapply: 'How to request again', afterDenial: /If your reason for needing access has changed/,
     confirmed: 'Confirmation for this service was recorded.',
     check: 'Check whether the service works in that app. If it does, you don’t need a new request.',
@@ -87,6 +88,7 @@ const requestLanguages = {
     details: 'Сведения о сервисе', listingStatus: 'Карточка сервиса', listingApprovedAt: 'Публикация одобрена',
     listingDescription: 'Сама карточка не даёт доступа к инструментам. Права зависят от учётной записи и приложения.',
     firstStep: 'Чтобы запросить доступ, начните подключение в зарегистрированном приложении и выберите этот сервис.', requestGuide: 'Как запросить доступ',
+    work: 'Codex CLI (рабочий профиль)', firstProfile: /рабочий профиль от ИТ/, sameProfile: /тот же рабочий профиль Codex/,
     reapply: 'Как подать новую заявку', afterDenial: /Если причина запроса изменилась/,
     confirmed: 'Подтверждение этого сервиса зафиксировано.',
     check: 'Проверьте, работает ли сервис в этом приложении. Если работает, новая заявка не нужна.',
@@ -102,6 +104,7 @@ const requestLanguages = {
     details: 'Detalles del servicio', listingStatus: 'Ficha del servicio', listingApprovedAt: 'Aprobación de la publicación',
     listingDescription: 'La ficha por sí sola no da acceso a las herramientas. Los permisos dependen de tu cuenta y de la aplicación.',
     firstStep: 'Para solicitar acceso, inicia la conexión en una aplicación registrada y elige este servicio.', requestGuide: 'Cómo solicitar acceso',
+    work: 'Codex CLI (perfil de trabajo)', firstProfile: /te dio TI/, sameProfile: /mismo perfil de trabajo de Codex/,
     reapply: 'Cómo volver a solicitar acceso', afterDenial: /Si ha cambiado el motivo por el que necesitas acceso/,
     confirmed: 'Se registró la confirmación de este servicio.',
     check: 'Comprueba si el servicio funciona en esa aplicación. Si funciona, no hace falta otra solicitud.',
@@ -415,7 +418,31 @@ async function checkRequestFacts(page, details, row, locale, labels, surface) {
     && document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1), 'Request detail must fit the viewport');
 }
 
-async function exerciseApprovedRequest(browser, locale, width) {
+async function checkWorkProfile(page, guide, requests, locale, width, phase) {
+  const labels = requestLanguages[locale];
+  const mobile = width === 320;
+  const details = guide.locator('details');
+  const summary = details.locator('summary');
+  const before = requests.length;
+  assert.equal(await details.count(), 1, 'Offer one optional work profile');
+  await checkReadableText(summary, labels.work, 'Work profile heading');
+  assert.ok(await details.locator('code').isHidden());
+  await activate(page, summary, mobile);
+  const setup = details.locator('p').first();
+  const instruction = await setup.innerText();
+  assert.match(instruction, phase === 'first' ? labels.firstProfile : labels.sameProfile);
+  await checkReadableText(setup, instruction, 'Work profile instruction');
+  await checkReadableText(details.locator('code'), 'codex mcp login <name>', 'Work profile command');
+  await checkReadableText(guide.getByText(listing.requestEndpoint, { exact: true }), listing.requestEndpoint, 'Shared address');
+  assert.equal(await guide.getByRole('button', { name: labels.copyAddress, exact: true }).count(), 1);
+  if (process.argv[3]) await guide.screenshot({ path: join(process.argv[3], `work-profile-${phase}-${locale}-${width}.png`) });
+  await activate(page, summary, mobile);
+  assert.ok(await details.locator('code').isHidden());
+  assert.deepEqual(requests.slice(before).filter(path => path !== '/api/space'), []);
+  if (!mobile) await page.keyboard.press('Shift+Tab');
+}
+
+async function exerciseServiceRequests(browser, locale, width, first = false) {
   const mobile = width === 320;
   const labels = requestLanguages[locale];
   const expectedUrl = requestOrigin + '/app/catalog';
@@ -424,6 +451,8 @@ async function exerciseApprovedRequest(browser, locale, width) {
   const failures = [], requests = [];
   try {
     const responses = { ...requestFixture };
+    const inboxPath = '/api/organization-sharing/service-requests';
+    if (first) responses[inboxPath] = { ...responses[inboxPath], sent: [] };
     await mockRequests(context, responses, requestOrigin, requests, failures);
     const page = await context.newPage();
     observePage(page, expectedUrl, failures);
@@ -435,6 +464,17 @@ async function exerciseApprovedRequest(browser, locale, width) {
     await activate(page, selectService, mobile);
 
     const listingRequests = page.getByRole('region', { name: labels.listing, exact: true });
+    if (first) {
+      const request = listingRequests.getByRole('button', { name: labels.requestGuide, exact: true });
+      await activate(page, request, mobile);
+      const guide = page.locator(`[id="${await request.getAttribute('aria-controls')}"]`);
+      await checkWorkProfile(page, guide, requests, locale, width, 'first');
+      await activate(page, request, mobile);
+      assert.ok(await guide.isHidden());
+      assert.equal(await listingRequests.getByRole('listitem').count(), 0);
+      assert.deepEqual(failures, []);
+      return;
+    }
     const row = id => listingRequests.getByRole('listitem').filter({ has: page.locator(`code[title="${id}"]`) });
     const prior = row(denial.id), next = row(replacement.id);
     await prior.getByText(labels.denied, { exact: true }).waitFor();
@@ -456,6 +496,7 @@ async function exerciseApprovedRequest(browser, locale, width) {
     assert.equal(await resume.getAttribute('aria-expanded'), 'true');
     assert.ok(await guide.isVisible(), 'Expanded resume guidance must be visible');
     assert.ok(await guide.getByText(labels.review).isVisible(), 'Request reference and UTC guidance must be visible');
+    await checkWorkProfile(page, guide, requests, locale, width, 'resume');
     await activate(page, resume, mobile);
     assert.equal(await resume.getAttribute('aria-expanded'), 'false');
     assert.ok(await guide.isHidden(), 'Collapsed resume guidance must be hidden');
@@ -496,7 +537,6 @@ async function exerciseApprovedRequest(browser, locale, width) {
     }
     await checkRequestFacts(page, oldDetails, denial, locale, labels, 'Opened request');
     assert.equal(await oldDetails.getByRole('button', { name: labels.continue, exact: true }).count(), 0);
-    const inboxPath = '/api/organization-sharing/service-requests';
     assert.ok(requests.includes(listingPath) && requests.includes(inboxPath));
 
     {
@@ -863,8 +903,11 @@ try {
     catch (error) { failed.push(`${locale} ${width}px ${scale}%: ${error.message}`); }
   }
   for (const locale of Object.keys(requestLanguages)) for (const width of [320, 1280]) {
+    console.log(`First work profile · ${locale} · ${width}px`);
+    try { await exerciseServiceRequests(browser, locale, width, true); }
+    catch (error) { failed.push(`First work profile ${locale} ${width}px: ${error.message}`); }
     console.log(`Approved replacement · ${locale} · ${width}px`);
-    try { await exerciseApprovedRequest(browser, locale, width); }
+    try { await exerciseServiceRequests(browser, locale, width); }
     catch (error) { failed.push(`Approved replacement ${locale} ${width}px: ${error.message}`); }
   }
 } finally { await browser.close(); }
