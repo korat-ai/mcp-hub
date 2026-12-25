@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Korat.Cli.Auth;
 using Korat.Cli.Config;
 using Korat.Domain;
 using Korat.Cli;
@@ -91,6 +92,19 @@ public sealed class LocalIdentityStore
         return current.NodeId == connected.NodeId && current.SpaceId == connected.SpaceId &&
                current.CloudUrl == connected.CloudUrl && current.CloudGrpcUrl == connected.CloudGrpcUrl
             ? current.McpServers : [];
+    }
+
+    /// <summary>
+    /// The identity a running publisher connects with next. `korat login` for another hub writes
+    /// both the credentials and config.json, and once both name the same hub the publisher moves
+    /// there, as a restart would. Neither file alone moves it.
+    /// </summary>
+    internal LocalIdentity FollowSignIn(LocalIdentity connected, CliCredentials? credentials)
+    {
+        if (credentials is null || CloudOrigin.Same(credentials.CloudUrl, connected.CloudUrl))
+            return connected;
+        var current = LoadAuthoritative();
+        return CloudOrigin.Same(credentials.CloudUrl, current.CloudUrl) ? current : connected;
     }
 
     public LocalIdentity Save(LocalIdentity identity)

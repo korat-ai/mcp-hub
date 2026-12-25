@@ -78,6 +78,20 @@ public sealed class GatewayConnectionTests
     }
 
     [Fact]
+    public async Task A_token_is_not_sent_to_a_hub_it_was_not_issued_for()
+    {
+        await using var hub = await FakeHub.StartAsync();
+        await using var other = await FakeHub.StartAsync();
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => NodeGatewayConnection.ConnectAsync(hub.Identity(), "runtime", default, other.Credentials()));
+
+        Assert.Contains(other.CloudUrl, error.Message);
+        Assert.Contains($"korat login --cloud {hub.CloudUrl}", error.Message);
+        Assert.Empty(hub.Authorizations);
+    }
+
+    [Fact]
     public async Task A_network_path_that_goes_silent_ends_the_connection()
     {
         await using var hub = await FakeHub.StartAsync();

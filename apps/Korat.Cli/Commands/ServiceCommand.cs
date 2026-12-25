@@ -293,6 +293,7 @@ public static class ServiceCommand
                 // офлайн до перезапуска руками. Чтение заодно обновляет истёкший
                 // (см. CredentialStore.LoadAsync).
                 cliCreds = await credStore.LoadAsync(cts.Token) ?? cliCreds;
+                identity = identityStore.FollowSignIn(identity, cliCreds);
                 RefreshPublisherProfiles(identityStore, identity);
                 connection = await NodeGatewayConnection.ConnectAsync(
                     identity, nodeName, cts.Token, cliCreds, nodeKind: "publisher");
@@ -472,7 +473,8 @@ public static class ServiceCommand
 
                         // ── Frame dispatch + reconcile loop ───────────────────────────────
                         var frameTask = Task.Run(() =>
-                            FrameDispatchLoopAsync(connection, bridge, host, identity, buffered!, reconcileChannel.Reader, iterCts.Token));
+                            FrameDispatchLoopAsync(connection, bridge, host, identity, buffered!, reconcileChannel.Reader,
+                                latest => SignedInElsewhereAsync(credStore, identity, latest, iterCts.Token), iterCts.Token));
 
                         var heartbeatTask = Task.Run(() => HeartbeatLoopAsync(connection, iterCts.Token));
 
@@ -522,6 +524,12 @@ public static class ServiceCommand
         Console.WriteLine("[service] Publisher runtime stopped.");
     }
 
+    /// <summary>Did `korat login` switch this machine to a hub other than the connected one?</summary>
+    private static async Task<bool> SignedInElsewhereAsync(
+        CredentialStore credentials, LocalIdentity connected, LocalIdentity latest, CancellationToken ct) =>
+        !CloudOrigin.Same(connected.CloudUrl, latest.CloudUrl) &&
+        CloudOrigin.Same((await credentials.LoadAsync(ct))?.CloudUrl, latest.CloudUrl);
+
     // ─────────────────────────────────────────────────────────────────────────
     // Heartbeat loop (identical pattern to UpCommand)
     // ─────────────────────────────────────────────────────────────────────────
@@ -566,6 +574,7 @@ public static class ServiceCommand
         LocalIdentity identity,
         IReadOnlyList<GatewayToNodeMessage> bufferedMessages,
         System.Threading.Channels.ChannelReader<LocalIdentity> reconcileRequests,
+        Func<LocalIdentity, Task<bool>> signedInElsewhere,
         CancellationToken ct)
     {
         // Track current identity so E2E handshakes use the latest NodeId even after reconcile.
@@ -602,6 +611,11 @@ public static class ServiceCommand
                         latest = req;
                     if (latest is not null)
                     {
+                        if (await signedInElsewhere(latest))
+                        {
+                            Console.WriteLine($"[service] Signed in to {latest.CloudUrl} — moving there.");
+                            return; // the reconnect loop follows
+                        }
                         currentIdentity = latest;
                         try
                         {

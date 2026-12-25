@@ -80,8 +80,13 @@ internal sealed class FakeHub : IAsyncDisposable
         McpServers = [.. servers],
     };
 
-    public CliCredentials Credentials(string token = "token") =>
-        new(token, "openid", DateTimeOffset.UtcNow.AddHours(1), CloudUrl);
+    public string Token { get; } = Guid.NewGuid().ToString("N");
+
+    /// <summary>The Authorization header of every stream that was opened, accepted or not.</summary>
+    public ConcurrentQueue<string?> Authorizations { get; } = new();
+
+    public CliCredentials Credentials() =>
+        new(Token, "openid", DateTimeOffset.UtcNow.AddHours(1), CloudUrl);
 
     /// <summary>Signs <paramref name="home"/> in to this hub, as <c>korat login</c> would.</summary>
     public async Task SignInAsync(KoratHome home, params LocalMcpServer[] servers)
@@ -133,6 +138,7 @@ internal sealed class FakeHub : IAsyncDisposable
             IServerStreamWriter<GatewayToNodeMessage> responses, ServerCallContext context)
         {
             HubConnection? connection = null;
+            hub.Authorizations.Enqueue(context.RequestHeaders.GetValue("authorization"));
             using var ended = CancellationTokenSource.CreateLinkedTokenSource(context.CancellationToken);
             var status = StatusCode.OK;
             try

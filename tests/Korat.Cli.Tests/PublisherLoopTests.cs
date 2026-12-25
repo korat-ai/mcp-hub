@@ -100,5 +100,67 @@ public sealed class PublisherLoopTests
         Assert.Equal("notes", (await connection.NextAsync(Kind.PublishMcpServer)).PublishMcpServer.DisplayName);
     }
 
+    [Fact]
+    public async Task The_daemon_moves_to_the_hub_that_korat_login_switched_to()
+    {
+        await using var first = await FakeHub.StartAsync();
+        await using var second = await FakeHub.StartAsync();
+        await using var home = new KoratHome();
+        await first.SignInAsync(home, Notes);
+        home.Start("service", "run");
+        var before = await first.NextConnectionAsync();
+        await before.NextAsync(Kind.SyncMcpServers);
+
+        await second.SignInAsync(home, Notes);
+
+        var after = await second.NextConnectionAsync();
+        Assert.Equal("Bearer " + second.Token, after.Authorization);
+        Assert.Equal(before.Hello.NodeId, after.Hello.NodeId);
+        Assert.Equal("notes", Assert.Single((await after.NextAsync(Kind.SyncMcpServers)).SyncMcpServers.Servers).DisplayName);
+        await before.Ended;
+    }
+
+    [Theory]
+    [InlineData("service", "run")]
+    [InlineData("up")]
+    public async Task A_reconnect_never_shows_one_hub_the_token_of_another(params string[] command)
+    {
+        await using var first = await FakeHub.StartAsync();
+        await using var second = await FakeHub.StartAsync();
+        await using var home = new KoratHome();
+        await first.SignInAsync(home, Notes);
+        var korat = home.Start(command);
+        var connection = await first.NextConnectionAsync();
+
+        // Half of a sign-in: the credentials are for the second hub, config.json is not.
+        await new CredentialStore(home.KoratDirectory).SaveAsync(second.Credentials());
+        connection.Drop();
+        await korat.SaysAsync("signed in to " + second.CloudUrl);
+        home.Config.Save(second.Identity(Notes));
+
+        Assert.Equal("Bearer " + second.Token, (await second.NextConnectionAsync()).Authorization);
+        Assert.Equal(["Bearer " + first.Token], first.Authorizations);
+    }
+
+    [Fact]
+    public async Task Editing_config_json_alone_does_not_move_the_daemon()
+    {
+        await using var first = await FakeHub.StartAsync();
+        await using var second = await FakeHub.StartAsync();
+        await using var home = new KoratHome();
+        await first.SignInAsync(home);
+        home.Start("service", "run");
+        var connection = await first.NextConnectionAsync();
+        await connection.NextAsync(Kind.SyncMcpServers);
+
+        // The new server still reaches the connected hub, so the daemon has read the change.
+        home.Config.Save(second.Identity(Notes));
+        Assert.Equal("notes", (await connection.NextAsync(Kind.PublishMcpServer)).PublishMcpServer.DisplayName);
+        connection.Drop();
+
+        Assert.Equal("Bearer " + first.Token, (await first.NextConnectionAsync()).Authorization);
+        Assert.Empty(second.Authorizations);
+    }
+
     private static LocalMcpServer Notes => new() { DisplayName = "notes", LaunchCommand = "cat" };
 }

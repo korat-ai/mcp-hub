@@ -114,6 +114,11 @@ internal sealed class NodeGatewayConnection : IAsyncDisposable, Korat.Cli.Mcp.Ag
         GatewayTimeouts? timeouts = null)
     {
         timeouts ??= GatewayTimeouts.Default;
+        // A token must reach only the hub that it was issued for.
+        if (cliCredentials is not null && !CloudOrigin.Same(cliCredentials.CloudUrl, identity.CloudUrl))
+            throw new InvalidOperationException(
+                $"this machine is signed in to {cliCredentials.CloudUrl}, but config.json names {identity.CloudUrl}. " +
+                $"Run `korat login --cloud {identity.CloudUrl}` to use that hub.");
         // 006-cli-stdio-bridge: gRPC needs the HTTP/2-only port, which is separate
         // from the REST port in the dev cloud. Fall back to CloudUrl when GrpcUrl
         // is unset for backwards compatibility with pre-006 configs.

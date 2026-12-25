@@ -101,6 +101,7 @@ public static class UpCommand
                 // же переподключение после истечения ушло бы к шлюзу с мёртвым пропуском.
                 // Чтение заодно обновляет истёкший (см. CredentialStore.LoadAsync).
                 cliCreds = await credStore.LoadAsync(cts.Token) ?? cliCreds;
+                identity = store.FollowSignIn(identity, cliCreds);
                 connection = await NodeGatewayConnection.ConnectAsync(
                     identity, nodeName, cts.Token, cliCreds, nodeKind: "publisher");
             }
