@@ -11,15 +11,14 @@ message shapes; this document covers semantics the proto comments cannot express
 3. `NodeHello.node_kind`: `"publisher"` (hosts MCP servers) or `"agent"` (consumes one).
    Empty ⇒ publisher (back-compat). A phone is always `"publisher"`.
 
-### Authentication — two paths
+### Authentication
 
-- **Primary (Bearer):** send `Authorization: Bearer <token>` as call-level gRPC metadata.
-  The token comes from the device-code login flow (§5). When the cloud resolves the Bearer
-  to a user, `NodeHello.node_auth_token` is ignored. **This is what the CLI and the mobile
-  apps use.**
-- **Fallback (HMAC):** `node_auth_token = base64(HMAC-SHA256(key=utf8(owner_token),
-  msg=utf8(node_id)))`. Used when no Bearer is presented. See `CRYPTO.md`.
-- On failure the cloud sends `AccessDenied("Invalid node auth token")` and closes.
+- Send `Authorization: Bearer <token>` as call-level gRPC metadata. The token comes from a
+  device-code login (§5). `NodeHello.node_auth_token` is ignored.
+- Without a valid token the cloud sends `AccessDenied("Invalid node auth token")` and closes.
+- The cloud checks the token again while the stream is open. When it has been revoked or has
+  expired, the stream ends with the gRPC status `Unauthenticated`. Do not reconnect with the
+  same token.
 
 ## 2. Heartbeat & presence
 
@@ -57,20 +56,25 @@ message shapes; this document covers semantics the proto comments cannot express
      session/direction), `direction`, `ciphertext` (opaque payload), and `mcp_server_id`
      (stamped by the cloud ONLY on frames relayed TO the publisher node, so a multi-server
      node routes to the right local server; empty toward the agent and on node-sent frames).
-   - The payload bytes carry MCP JSON-RPC. The cloud never inspects them.
+   - The payload bytes carry MCP JSON-RPC. The cloud neither stores nor logs them.
 4. `CloseSession { session_id, reason }` from either side ends it.
 
 ## 5. Enrollment (device-code login)
 
-Mobile apps obtain their Bearer token exactly like `korat login`:
+The cloud accepts two kinds of token:
 
-- `POST /api/auth/cli/device-code` → `{ device_code, user_code, verification_uri,
-  verification_uri_complete?, interval, expires_in }`.
-- Show `user_code` + `verification_uri` to the user; they approve in a browser at
-  `my.korat.dev`.
-- Poll `POST /api/auth/cli/token` with `{ device_code }` until it returns the CLI token
-  (or `authorization_pending` / `slow_down` / `expired_token`).
-- Store the token in platform secure storage; send it as `Authorization: Bearer` on Connect.
+- **A token of the sign-in provider.** `korat login` runs the device flow against the OpenID
+  Connect provider, and the cloud verifies the signature. The cloud must be configured to trust
+  the provider and the client (`Sso:Issuer`, `Sso:AllowedClients`), and the provider account must
+  be linked to a Korat account by one browser sign-in.
+- **A token of the cloud itself**, from its own device-code endpoints:
+  - `POST /api/auth/cli/device-code` → `{ device_code, user_code, verification_uri,
+    verification_uri_complete?, interval, expires_in }`.
+  - Show `user_code` + `verification_uri` to the user; they approve in a browser
+    that is signed in to the cloud.
+  - Poll `POST /api/auth/cli/token` with `{ device_code }` until it returns the CLI token
+    (or `authorization_pending` / `slow_down` / `expired_token`).
+  - Store the token in platform secure storage; send it as `Authorization: Bearer` on Connect.
 
 The pending login attempt is in-memory cloud-side (not persisted) — if the cloud restarts
 mid-login the app retries from `device-code`. Only the issued token is durable.
@@ -89,4 +93,4 @@ limit rather than relying on the cloud to cut them off.
   their own app version here.
 - `GatewayHello.current_cli_version` / `min_supported_cli_version` — what the cloud
   considers latest / oldest-served. Clients below the minimum should surface an upgrade
-  prompt. Same backward-compat-window policy as the CLI (see `docs/RELEASING.md`).
+  prompt.

@@ -49,7 +49,39 @@ The matching bootstrap email creates the first administrator without an invite.
 
 Leave Cloud running.
 
-## 2. Authenticate the CLI
+## 2. Connect the sign-in provider
+
+`korat login` does not sign in at your Cloud. It signs in at an OpenID Connect
+provider, `https://id.korat.dev/` by default, and your Cloud accepts the result
+only when it is configured to trust that provider. Without this step the Cloud
+refuses every CLI request with `401`.
+
+Stop Cloud and start it again with the provider settings:
+
+```bash
+Bootstrap__AdminEmail=you@example.com \
+Sso__Issuer=https://id.example.com/ \
+Sso__AllowedClients__0=korat-cli \
+Sso__ClientId=your-hub-client \
+Sso__ClientSecret=your-hub-client-secret \
+  dotnet run --project apps/Korat.Cloud
+```
+
+| Setting | Meaning |
+|---|---|
+| `Sso__Issuer` | The provider that issues the tokens. |
+| `Sso__AllowedClients__0` | The public client the CLI signs in with. It must support the device flow. |
+| `Sso__ClientId`, `Sso__ClientSecret` | A confidential client of your Cloud, used for the browser sign-in. Its redirect URL is `http://localhost:5191/signin/korat/callback`. |
+
+Then open <http://localhost:5191/signin/korat> once and sign in with the same
+person you will use in the CLI. This links the provider account to your Korat
+account. The CLI cannot create that link.
+
+For a provider other than the default, set `KORAT_SSO_ISSUER`, and
+`KORAT_SSO_CLIENT_ID` when its client is not called `korat-cli`, before you run
+the CLI.
+
+## 3. Authenticate the CLI
 
 In a second terminal, run the device flow:
 
@@ -59,11 +91,11 @@ dotnet run --project apps/Korat.Cli -- login \
   --grpc http://localhost:5192
 ```
 
-The CLI opens an approval page in the signed-in browser. After approval it
-stores the CLI token separately from the browser session and points the local
-runtime at this Cloud.
+The CLI opens the provider's approval page in the browser. After approval it
+stores the token separately from the browser session and points the local runtime
+at this Cloud.
 
-## 3. Publish a real MCP server
+## 4. Publish a real MCP server
 
 Register the MCP reference server and run the publisher in the foreground:
 
@@ -82,7 +114,7 @@ For an installed `korat` binary, `korat service install` can run the publisher
 as a background service. During repository development, use `dotnet run ... up`
 so the service does not capture a transient `dotnet run` command.
 
-## 4. Connect an MCP client and approve access
+## 5. Connect an MCP client and approve access
 
 On **MCP servers**, copy your Space endpoint from **Connect an MCP client to
 this Space**. Add it to a client that supports Streamable HTTP and MCP OAuth.
@@ -107,6 +139,8 @@ korat mcp list --json
   `5432` is free.
 - If the CLI reports `HTTP_1_1_REQUIRED`, its gateway URL points to the REST
   port. Local gRPC must use `http://localhost:5192`.
+- If the CLI is refused with `401` right after `korat login`, the Cloud does not
+  trust the provider, or the provider account is not linked. See step 2.
 - If access stays pending, open the printed approval URL or use **Access** in the
   console.
 - If a server is unavailable, keep its publisher `korat up` process running and

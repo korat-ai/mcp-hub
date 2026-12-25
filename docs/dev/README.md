@@ -31,11 +31,11 @@ Every project in the solution (`Korat.slnx`), with a one-line purpose:
 | `src/Korat.Grains` | Orleans grain implementations — the live control-plane state, write-through/read-through over Postgres. |
 | `src/Korat.Mcp` | MCP protocol plumbing (currently a thin placeholder — `McpPlaceholder.cs`). |
 | `src/Korat.Persistence` | EF Core: `KoratDbContext`, `EfMetadataRepository` (`IMetadataRepository`), entity↔record mapping, PostgreSQL migrations. |
-| `src/Korat.Protocol` | The gRPC/protobuf relay contract (`Protos/node-gateway.proto`, package `korat.relay.v1`) plus payload-limit / E2E-cipher / frame-metadata helpers. |
+| `src/Korat.Protocol` | The gRPC/protobuf relay contract (`protocol/node-gateway.proto`, package `korat.relay.v1`) plus payload-limit / E2E-cipher / frame-metadata helpers. |
 | `apps/Korat.Cloud` | The server: ASP.NET Core host, REST API, custom `/signin/*` auth + cookie sessions + CLI device flow, SPA host, Orleans silo, gRPC `NodeGatewayService`, NATS relay backplane, OpenTelemetry. |
 | `apps/Korat.App` | The browser console (SPA): React 19 + TanStack Router/Query + Vite + Tailwind. Built into `Korat.Cloud/wwwroot/app`, served under `/app`. |
 | `apps/Korat.Cli` | The `korat` operator CLI: REST + gRPC client, device-flow `login`, `up` (foreground debug node), `connect` (consume an MCP server), `mcp add/remove/list`, `service install/uninstall/status/run` (always-on daemon), `status`. |
-| `apps/Korat.Demo.EchoMcp` | The smallest possible "real" MCP server (echoes stdin) — used by the end-to-end test instead of a slow `npx` server. |
+| `apps/Korat.Demo.EchoMcp` | The smallest possible "real" MCP server (echoes stdin) — a stand-in for a slow `npx` server. |
 | `tests/Korat.Domain.Tests` | Unit tests for domain rules (state transitions, display-name rules, node presence, `KoratError`). |
 | `tests/Korat.Protocol.Tests` | Relay-contract tests: payload limits, **payload privacy** (no frame bytes leak into metadata), E2E cipher. |
 | `tests/Korat.Persistence.Tests` | EF + Postgres repository tests and DB-enforced invariants — **uses Testcontainers (Docker)**. |
@@ -43,7 +43,6 @@ Every project in the solution (`Korat.slnx`), with a one-line purpose:
 | `tests/Korat.Cli.Tests` | CLI unit tests: device-flow client, credential store, bridge auth, `connect` URL resolution. |
 | `tests/Korat.Cloud.ContractTests` | HTTP/contract tests over the Cloud host (`WebApplicationFactory`): approve page, CLI config/publish contracts. |
 | `tests/Korat.Cloud.IntegrationTests` | In-process integration over an Orleans `TestCluster` + Cloud host: access-request approval, device-code grain, relay session lifecycle. |
-| `tests/Korat.EndToEnd.Tests` | The full relay regression (`MvpDemoEndToEndTests`) — agent → cloud → publisher → EchoMcp and back. Gated by `KORAT_E2E_RUN=1`. |
 
 `Korat.slnx` includes all current .NET test projects. The SPA remains a
 separate npm build that the Cloud's release build invokes.
@@ -149,14 +148,13 @@ dotnet run --project apps/Korat.Cli -- status
 dotnet run --project apps/Korat.Cli -- mcp add echo --command "..." 
 dotnet run --project apps/Korat.Cli -- up                   # foreground debug node (all registered servers)
 dotnet run --project apps/Korat.Cli -- service install      # install always-on background service
-dotnet run --project apps/Korat.Cli -- connect <server>     # consume as an agent
 ```
 
-Subcommands (registered in `apps/Korat.Cli/Program.cs`): `login`, `logout`, `up`, `connect`, `mcp add`, `mcp remove`, `mcp list`, `service install`, `service uninstall`, `service status`, `service run`, `status`, `version`, `upgrade`.
+Subcommands (registered in `apps/Korat.Cli/Program.cs`): `login`, `logout`, `up`, `connect`, `mcp add`, `mcp remove`, `mcp list`, `mcp add-http`, `service install`, `service uninstall`, `service reinstall`, `service status`, `service run`, `status`, `runtimes`, `runtimes prune`, `runtime note`, `doctor`, `version`, `upgrade`. An MCP client connects to `/mcp/<space>` over HTTPS with OAuth; `connect` can no longer act as one.
 
 ### 6. Wire the CLI to your local Cloud
 
-`korat login` runs the OAuth 2.0 **device flow** against the Cloud, stores a bearer **CLI token** in the credential store, and stitches the cloud host into the node's local `config.json` so subsequent `up`/`connect` dial the right place:
+`korat login` runs the OAuth 2.0 **device flow** against the sign-in provider, not the Cloud. The Cloud must be configured to trust that provider first; see [Connect the sign-in provider](../getting-started.md#2-connect-the-sign-in-provider). The command then stores the token in the credential store and stitches the cloud host into the node's local `config.json` so subsequent `up`/`connect` dial the right place:
 
 ```bash
 dotnet run --project apps/Korat.Cli -- login --cloud http://localhost:5191 --grpc http://localhost:5192
@@ -195,7 +193,7 @@ In local dev everything is on one machine. The browser and the CLI's REST calls 
 
 ## Testing
 
-Eight test projects (run individually with `dotnet test tests/<Project>`):
+Seven test projects (run individually with `dotnet test tests/<Project>`):
 
 | Project | Covers | Needs Docker? |
 |---|---|---|
@@ -206,7 +204,6 @@ Eight test projects (run individually with `dotnet test tests/<Project>`):
 | `Korat.Auth.Tests` | Invites, sessions, CLI tokens, admin bootstrap, DP-in-Postgres, SpaceResolver. | **Yes (Testcontainers)** |
 | `Korat.Cloud.ContractTests` | HTTP contracts over `WebApplicationFactory` (approve page, CLI config, dev-API audit/absence). | No (in-memory DB) |
 | `Korat.Cloud.IntegrationTests` | In-process Orleans `TestCluster` + Cloud host (approval flow, device code, invite races). | No (in-memory DB) |
-| `Korat.EndToEnd.Tests` | Full relay regression agent→cloud→publisher→EchoMcp. | No, but gated by `KORAT_E2E_RUN=1` |
 
 Run the whole suite:
 
@@ -214,20 +211,17 @@ Run the whole suite:
 dotnet test Korat.slnx
 ```
 
-Run one project, or the e2e regression explicitly:
+Run one project:
 
 ```bash
 dotnet test tests/Korat.Persistence.Tests        # starts Docker Postgres via Testcontainers
-KORAT_E2E_RUN=1 dotnet test tests/Korat.EndToEnd.Tests
 ```
 
 > If Docker is not running, `Korat.Persistence.Tests` and `Korat.Auth.Tests` will fail to provision their containers — start Docker first. The `Cloud.ContractTests` / `Cloud.IntegrationTests` projects use the EF **InMemory** provider (no Docker) by running the host in the `Testing` environment.
 
 ## Branch model
 
-- **`dev`** is the integration branch: feature branches merge into `dev`, and deploys/PRs target it.
-- **`master`** is the release branch.
-- The agent (Claude Code) merges feature → `dev`; a human merges `dev` → `master`.
+Feature branches target **`main`**.
 
 ## Where to go next
 
@@ -237,4 +231,4 @@ KORAT_E2E_RUN=1 dotnet test tests/Korat.EndToEnd.Tests
 - [cli.md](cli.md) — the `korat` CLI command-by-command reference (when present).
 
 For current context and rationale: the root `ARCHITECTURE.md`,
-`docs/decision-log.md`, and `docs/deployment-fly.md`.
+and `docs/decision-log.md`.
