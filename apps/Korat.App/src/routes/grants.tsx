@@ -18,7 +18,7 @@ import { ActiveFilterChip } from '@/components/domain/ActiveFilterChip';
 import { AccessSection } from '@/components/domain/AccessNav';
 import { Badge } from '@/components/ui/badge';
 import { useGrants } from '@/hooks/useGrants';
-import { useRevokeGrant } from '@/hooks/useRevokeGrant';
+import { unfinishedRevoke, useRevokeGrant } from '@/hooks/useRevokeGrant';
 import { formatTimestamp, relativeFromNow } from '@/lib/time';
 import { getIdValue } from '@/lib/api';
 import { shortId } from '@/lib/format';
@@ -64,12 +64,19 @@ function GrantsTable({ grants }: { grants: ReturnType<typeof useGrants> }) {
   const locale = useLocale();
   const revoke = useRevokeGrant();
   const [target, setTarget] = useState<GrantDto | null>(null);
+  /** Revoked permissions whose sessions may still be open, with the server's explanation. */
+  const [unfinished, setUnfinished] = useState<Record<string, string>>({});
   const { server, agent } = Route.useSearch();
   const navigate = Route.useNavigate();
 
+  // The permission itself is already revoked while its sessions are still being closed.
+  const isRevoking = (id: string) => revoke.isPending && revoke.variables?.grantId === id;
+  const canRevokeGrant = (g: GrantDto) =>
+    canRevoke(g.status) || isRevoking(getIdValue(g.id)) || getIdValue(g.id) in unfinished;
+
   // A language change keeps the confirmation, a lost or changed target cancels it.
   if (target && (grants.isPaused || grants.isError ||
-    !grants.data?.some(g => getIdValue(g.id) === getIdValue(target.id) && canRevoke(g.status)
+    !grants.data?.some(g => getIdValue(g.id) === getIdValue(target.id) && canRevokeGrant(g)
       && getIdValue(g.consumerId) === getIdValue(target.consumerId) && getIdValue(g.mcpServerId) === getIdValue(target.mcpServerId)))) {
     setTarget(null);
   }
@@ -106,6 +113,7 @@ function GrantsTable({ grants }: { grants: ReturnType<typeof useGrants> }) {
   const targetAgentId = target ? getIdValue(target.consumerId) : '';
   const targetServerId = target ? getIdValue(target.mcpServerId) : '';
   const targetAgentName = target?.agentName ?? (targetAgentId ? shortId(targetAgentId) : '');
+  const targetProblem = target ? unfinished[getIdValue(target.id)] : undefined;
   const targetServerName = target?.serverName ?? (targetServerId ? shortId(targetServerId) : '');
 
   return (
@@ -181,15 +189,15 @@ function GrantsTable({ grants }: { grants: ReturnType<typeof useGrants> }) {
                     {relativeFromNow(g.approvedAt)}
                   </TableCell>
                   <TableCell role="cell" className="text-right">
-                    {canRevoke(g.status) ? (
+                    {canRevokeGrant(g) ? (
                       <Button
                         variant="destructive"
                         size="xs"
-                        disabled={revoke.isPending && revoke.variables?.grantId === grantId}
+                        disabled={isRevoking(grantId)}
                         onClick={() => setTarget(g)}
                       >
                         <Ban />
-                        {revoke.isPending && revoke.variables?.grantId === grantId ? '…' : t.revoke}
+                        {isRevoking(grantId) ? '…' : grantId in unfinished ? t.retry : t.revoke}
                       </Button>
                     ) : (
                       <span className="text-muted-foreground">—</span>
@@ -207,7 +215,7 @@ function GrantsTable({ grants }: { grants: ReturnType<typeof useGrants> }) {
         onOpenChange={(open) => { if (!open) setTarget(null); }}
         title={target ? formatMessage(t.revokeTitle, { agent: targetAgentName, server: targetServerName }) : ''}
         description={t.revokeHint}
-        confirmLabel={t.revoke}
+        confirmLabel={targetProblem !== undefined ? t.retry : t.revoke}
         destructive
         isPending={revoke.isPending}
         onConfirm={() => {
@@ -215,10 +223,26 @@ function GrantsTable({ grants }: { grants: ReturnType<typeof useGrants> }) {
           const grantId = getIdValue(target.id);
           revoke.mutate(
             { grantId, agentName: targetAgentName, serverName: targetServerName },
-            { onSuccess: () => setTarget(null) },
+            {
+              onSuccess: () => {
+                setTarget(null);
+                setUnfinished((all) => Object.fromEntries(Object.entries(all).filter(([id]) => id !== grantId)));
+              },
+              onError: (error) => {
+                const problem = unfinishedRevoke(error);
+                if (problem !== undefined) setUnfinished((all) => ({ ...all, [grantId]: problem }));
+              },
+            },
           );
         }}
-      />
+      >
+        {targetProblem !== undefined && !revoke.isPending && (
+          <div role="alert" className="space-y-1 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm wrap-anywhere">
+            <p className="font-semibold text-destructive">{t.revokeUnfinished}</p>
+            {targetProblem && <p>{targetProblem}</p>}
+          </div>
+        )}
+      </ConfirmDialog>
     </>
   );
 }
