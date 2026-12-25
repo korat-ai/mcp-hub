@@ -84,7 +84,7 @@ jobs:
           set -eu
           test "$(dotnet --version)" = "$(jq -er .sdk.version global.json)"
           python3 tests/release/check_product_tests.py "$RUNNER_TEMP/product-results" \
-            --auth-postgres-bin /usr/lib/postgresql/16/bin \
+            --partition-auth --auth-postgres-bin /usr/lib/postgresql/16/bin \
             --persistence-postgres-bin /usr/lib/postgresql/16/bin
 
       - name: Test frontend

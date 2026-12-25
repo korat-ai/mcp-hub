@@ -439,6 +439,7 @@ esac""")
                 config["config"][key] = expected
 
     def test_product_tests_gate_the_publisher(self):
+        self.assertEqual(set(JOBS), {"guard", "product_tests", "build", "publish"})
         self.assertEqual(set(JOBS["publish"]["needs"]), {"build", "product_tests"})
         for job in ["build", "product_tests"]:
             self.assertEqual(JOBS[job]["needs"], "guard")
@@ -451,6 +452,7 @@ esac""")
         self.assertEqual(product["runs-on"], "ubuntu-24.04")
         self.assertEqual(product["timeout-minutes"], 50)
         backend = next(s["run"] for s in product["steps"] if s["name"] == "Test sharing, catalog and persistence")
+        self.assertIn("--partition-auth", backend)
         self.assertIn("--auth-postgres-bin /usr/lib/postgresql/16/bin", backend)
         self.assertIn("MemberPublisherDispatchTests", SUITES["Korat.Cli.Tests"])
         self.assertIn("SessionBridgeRoutingTests", SUITES["Korat.Cli.Tests"])
@@ -535,26 +537,28 @@ esac""")
         paths = workflow[True]["pull_request"]["paths"]
         for change in ["apps/Korat.Cloud/Web/Endpoints.cs", "tests/Korat.Cloud.IntegrationTests/SpaceOverviewTests.cs"]:
             self.assertTrue(any(fnmatchcase(change, pattern) for pattern in paths))
-        job = workflow["jobs"]["http_consumer"]
-        step, = [s for s in job["steps"] if f"--project {INTEGRATION_PROJECT}" in s.get("run", "")]
+        # PR will run the same unscoped product checker as release, including integration.
+        job = workflow["jobs"]["product_tests"]
+        step = next(s for s in job["steps"] if s.get("name") == "Test sharing, catalog and persistence")
         self.assertFalse(job.get("continue-on-error") or step.get("continue-on-error"))
         self.fake("dotnet", 'test "$*" = "--version"\necho 10.0.100')
         (self.root / "global.json").write_text('{"sdk":{"version":"10.0.100"}}')
         self.fake("python3", 'echo "$*" > "$RUNNER_TEMP/calls"\nexit 9')
         result = subprocess.run(["bash", "-c", step["run"]], env=self.env, cwd=self.root)
         self.assertEqual(result.returncode, 9)
-        self.assertEqual((self.root / "calls").read_text().split(),
-                         ["tests/release/check_product_tests.py", str(self.root / "space-overview-results"),
-                          "--project", INTEGRATION_PROJECT])
+        self.assertEqual((self.root / "calls").read_text().split(), [
+            "tests/release/check_product_tests.py", str(self.root / "product-results"), "--partition-auth",
+            "--auth-postgres-bin", "/usr/lib/postgresql/16/bin",
+            "--persistence-postgres-bin", "/usr/lib/postgresql/16/bin",
+        ])
+        self.assertIn(INTEGRATION_PROJECT, SUITES)
 
     def test_pr_runs_release_validation_and_propagates_setup_and_test_failures(self):
         workflow = yaml.safe_load(WORKFLOW.with_name("test-http-consumer.yml").read_text())
-        steps = workflow["jobs"]["http_consumer"]["steps"]
+        steps = workflow["jobs"]["release_validation"]["steps"]
         prepare = next(s for s in steps if s.get("name") == "Prepare release test environment")
         validation = next(s for s in steps if s.get("name") == "Test release report validation")
-        integration = next(s for s in steps if f"--project {INTEGRATION_PROJECT}" in s.get("run", ""))
         self.assertLess(steps.index(prepare), steps.index(validation))
-        self.assertLess(steps.index(validation), steps.index(integration))
         for step in (prepare, validation):
             self.assertNotIn("if", step)
             self.assertFalse(step.get("continue-on-error"))
@@ -612,7 +616,7 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
                 f"--project Korat.Persistence.Tests {storage}",
             ]),
             (JOBS["product_tests"], "Test sharing, catalog and persistence", [
-                f"--auth-postgres-bin /usr/lib/postgresql/16/bin {storage}",
+                f"--partition-auth --auth-postgres-bin /usr/lib/postgresql/16/bin {storage}",
             ]),
         ]:
             with self.subTest(step=step_name):
@@ -625,7 +629,7 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
 
     def test_linux_auth_jobs_prepare_their_own_test_broker(self):
         checks = yaml.safe_load(WORKFLOW.with_name("test-http-consumer.yml").read_text())
-        for job in [checks["jobs"]["http_consumer"], JOBS["product_tests"]]:
+        for job in [checks["jobs"]["product_tests"], JOBS["product_tests"]]:
             steps = job["steps"]
             prepare = next(i for i, s in enumerate(steps) if "prepare-test-nats.sh" in s.get("run", ""))
             test = next(i for i, s in enumerate(steps) if "--auth-postgres-bin" in s.get("run", ""))

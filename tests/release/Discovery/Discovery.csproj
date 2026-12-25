@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Use the same VSTest version as the selected SDK, without another test runner. -->
+    <Reference Include="Microsoft.TestPlatform.VsTestConsole.TranslationLayer" HintPath="$(MSBuildToolsPath)/Microsoft.TestPlatform.VsTestConsole.TranslationLayer.dll" />
+    <Reference Include="Microsoft.VisualStudio.TestPlatform.ObjectModel" HintPath="$(MSBuildToolsPath)/Microsoft.VisualStudio.TestPlatform.ObjectModel.dll" />
+  </ItemGroup>
+</Project>

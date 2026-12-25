@@ -175,8 +175,12 @@ class EmployeeReportTests(unittest.TestCase):
             if project == AUTH_PROJECT:
                 self.assertIn(f"{PROFILE} passed 56 cases", report)
                 self.assertIn(f"{PROVISION} passed 21 cases", report)
-                for label in EMPLOYEE_ROWS:
-                    self.assertIn(label, report)
+                expected = {row if isinstance(row, str) else f"{row[0]}({row[1]})"
+                            for row in PRODUCT_CASES[PUBLICATION]}
+                self.assertTrue(set(EMPLOYEE_ROWS) <= expected)
+                self.assertIn(f"{PUBLICATION} verified {len(expected)} required cases", report)
+                self.assertNotIn("legacyExecution:", report)
+                self.assertNotIn("interrupted:", report)
             else:
                 for name, methods in INTEGRATION_LOGIN_EXPECTED.items():
                     self.assertIn(f"{name} passed {len(methods)} cases", report)
