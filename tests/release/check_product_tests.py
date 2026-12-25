@@ -328,6 +328,7 @@ SUITES = {
 
 def check_trx(
     path: Path, required: set[str], *, required_cases: dict[str, tuple[str | tuple[str, str], ...]] | None = None,
+    discovered: dict[str, tuple[str, str]] | None = None,
 ) -> None:
     if required_cases is None:
         required_cases = {PILOT_WEB_CLASS: PILOT_WEB_CASES}
@@ -344,8 +345,17 @@ def check_trx(
             label = method if arguments is None else f"{method}({arguments})"
             expected.setdefault(f"{name}.{method}", set()).add(f"{name}.{label}")
             verified[name].append(label)
-    check_details = bool(expected)
+    check_details = bool(expected) or discovered is not None
     root = ET.parse(path).getroot()
+    if discovered is not None:
+        if not discovered or root.tag.split("}")[-1] != "TestRun":
+            raise ValueError(f"{path.name} requires a nonempty discovery and one test run")
+        for container, child in (("TestDefinitions", "UnitTest"), ("Results", "UnitTestResult")):
+            nodes = root.findall(f"./{{*}}{container}")
+            if (len(nodes) != 1 or len(nodes[0]) != len(discovered)
+                    or len(root.findall(f".//{{*}}{child}")) != len(discovered)
+                    or any(row.tag.split("}")[-1] != child for row in nodes[0])):
+                raise ValueError(f"{path.name} has an incomplete or unexpected {container} section")
     definitions = {}
     for test in root.findall("./{*}TestDefinitions/{*}UnitTest"):
         test_id = test.get("id", "")
@@ -356,6 +366,11 @@ def check_trx(
             raise ValueError(f"{path.name} has a duplicate test definition")
         method = methods[0]
         definitions[test_id] = (method.get("className", "").split(",")[0], method.get("name"), test.get("name"))
+
+    if discovered is not None:
+        actual = {key: (f"{name}.{method}", display) for key, (name, method, display) in definitions.items()}
+        if actual != discovered:
+            raise ValueError(f"{path.name} test definitions differ from discovery")
 
     passed = Counter()
     seen_ids = set()
@@ -408,9 +423,11 @@ def check_trx(
         if rows - seen_rows:
             raise ValueError(f"{path.name} expected one passing result for each case of {method}")
     for name, labels in verified.items():
-        if name in LOGIN_CASES and name != SPACE_OVERVIEW_CLASS:
-            continue
-        print(f"Verified scenarios in {name}: {', '.join(labels)}")
+        if name.startswith(AUTH_PROJECT + "."):
+            print(f"{name} verified {len(labels)} required cases")
+        elif name not in LOGIN_CASES or name == SPACE_OVERVIEW_CLASS:
+            methods = sorted({label.partition("(")[0] for label in labels})
+            print(f"Verified scenarios in {name}: {', '.join(methods)}")
     for name, count in sorted(passed.items()):
         print(f"{name} passed {count} cases")
 

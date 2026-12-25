@@ -23,6 +23,7 @@ from check_product_tests import (
 
 WORKFLOW = Path(__file__).resolve().parents[2] / ".github/workflows/publish-image.yml"
 JOBS = yaml.safe_load(WORKFLOW.read_text())["jobs"]
+PRODUCT_JOBS = yaml.safe_load(WORKFLOW.with_name("product-tests.yml").read_text())["jobs"]
 SHA = "0123456789abcdef0123456789abcdef01234567"
 IMAGE = "ghcr.io/korat-ai/mcp-hub"
 MANIFEST = b'{"schemaVersion":2}'
@@ -443,14 +444,16 @@ esac""")
         for job in ["build", "product_tests"]:
             self.assertEqual(JOBS[job]["needs"], "guard")
             self.assertEqual(JOBS[job]["permissions"], {"contents": "read"})
-            checkout = next(s for s in JOBS[job]["steps"] if s.get("uses", "").startswith("actions/checkout@"))
-            self.assertEqual(checkout["with"]["ref"], "${{ github.sha }}")
-        self.assertFalse(JOBS["product_tests"].get("continue-on-error"))
-        self.assertFalse(any(s.get("continue-on-error") for s in JOBS["product_tests"]["steps"]))
+        checkout = next(s for s in JOBS["build"]["steps"] if s.get("uses", "").startswith("actions/checkout@"))
+        self.assertEqual(checkout["with"]["ref"], "${{ github.sha }}")
         product = JOBS["product_tests"]
-        self.assertEqual(product["runs-on"], "ubuntu-24.04")
-        self.assertEqual(product["timeout-minutes"], 50)
-        backend = next(s["run"] for s in product["steps"] if s["name"] == "Test sharing, catalog and persistence")
+        self.assertEqual(product["uses"], "./.github/workflows/product-tests.yml")
+        self.assertFalse(product.get("continue-on-error"))
+        self.assertNotIn("if", product)
+        auth = PRODUCT_JOBS["auth"]
+        self.assertEqual(auth["runs-on"], "ubuntu-24.04")
+        self.assertEqual(auth["timeout-minutes"], 50)
+        backend = next(s["run"] for s in auth["steps"] if s["name"] == "Test Auth part")
         self.assertIn("--auth-postgres-bin /usr/lib/postgresql/16/bin", backend)
         self.assertIn("MemberPublisherDispatchTests", SUITES["Korat.Cli.Tests"])
         self.assertIn("SessionBridgeRoutingTests", SUITES["Korat.Cli.Tests"])
@@ -535,26 +538,27 @@ esac""")
         paths = workflow[True]["pull_request"]["paths"]
         for change in ["apps/Korat.Cloud/Web/Endpoints.cs", "tests/Korat.Cloud.IntegrationTests/SpaceOverviewTests.cs"]:
             self.assertTrue(any(fnmatchcase(change, pattern) for pattern in paths))
-        job = workflow["jobs"]["http_consumer"]
-        step, = [s for s in job["steps"] if f"--project {INTEGRATION_PROJECT}" in s.get("run", "")]
+        job = workflow["jobs"]["product_tests"]
+        self.assertEqual(job["uses"], "./.github/workflows/product-tests.yml")
+        step = next(s for s in PRODUCT_JOBS["other_projects"]["steps"] if s.get("name") == "Test product projects")
         self.assertFalse(job.get("continue-on-error") or step.get("continue-on-error"))
         self.fake("dotnet", 'test "$*" = "--version"\necho 10.0.100')
         (self.root / "global.json").write_text('{"sdk":{"version":"10.0.100"}}')
-        self.fake("python3", 'echo "$*" > "$RUNNER_TEMP/calls"\nexit 9')
+        self.fake("python3", '''printf '%s\n' "$*" >> "$RUNNER_TEMP/calls"
+if [ "$4" = Korat.Cloud.IntegrationTests ]; then exit 9; fi
+''')
         result = subprocess.run(["bash", "-c", step["run"]], env=self.env, cwd=self.root)
         self.assertEqual(result.returncode, 9)
-        self.assertEqual((self.root / "calls").read_text().split(),
-                         ["tests/release/check_product_tests.py", str(self.root / "space-overview-results"),
-                          "--project", INTEGRATION_PROJECT])
+        self.assertTrue((self.root / "calls").read_text().splitlines()[-1].endswith(
+            f"--project {INTEGRATION_PROJECT}",
+        ))
 
     def test_pr_runs_release_validation_and_propagates_setup_and_test_failures(self):
         workflow = yaml.safe_load(WORKFLOW.with_name("test-http-consumer.yml").read_text())
-        steps = workflow["jobs"]["http_consumer"]["steps"]
+        steps = workflow["jobs"]["release_validation"]["steps"]
         prepare = next(s for s in steps if s.get("name") == "Prepare release test environment")
         validation = next(s for s in steps if s.get("name") == "Test release report validation")
-        integration = next(s for s in steps if f"--project {INTEGRATION_PROJECT}" in s.get("run", ""))
         self.assertLess(steps.index(prepare), steps.index(validation))
-        self.assertLess(steps.index(validation), steps.index(integration))
         for step in (prepare, validation):
             self.assertNotIn("if", step)
             self.assertFalse(step.get("continue-on-error"))
@@ -611,8 +615,12 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
                 "--project Korat.Cloud.ContractTests",
                 f"--project Korat.Persistence.Tests {storage}",
             ]),
-            (JOBS["product_tests"], "Test sharing, catalog and persistence", [
-                f"--auth-postgres-bin /usr/lib/postgresql/16/bin {storage}",
+            (PRODUCT_JOBS["other_projects"], "Test product projects", [
+                "--project Korat.Cli.Tests",
+                "--project Korat.Protocol.Tests",
+                "--project Korat.Cloud.ContractTests",
+                "--project Korat.Cloud.IntegrationTests",
+                f"--project Korat.Persistence.Tests {storage}",
             ]),
         ]:
             with self.subTest(step=step_name):
@@ -624,16 +632,14 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
                 self.assertEqual(calls.read_text().splitlines(), expected)
 
     def test_linux_auth_jobs_prepare_their_own_test_broker(self):
-        checks = yaml.safe_load(WORKFLOW.with_name("test-http-consumer.yml").read_text())
-        for job in [checks["jobs"]["http_consumer"], JOBS["product_tests"]]:
-            steps = job["steps"]
-            prepare = next(i for i, s in enumerate(steps) if "prepare-test-nats.sh" in s.get("run", ""))
-            test = next(i for i, s in enumerate(steps) if "--auth-postgres-bin" in s.get("run", ""))
-            self.assertLess(prepare, test)
-            self.assertFalse(steps[prepare].get("continue-on-error"))
-            self.assertEqual(steps[prepare]["run"], 'bash tests/release/prepare-test-nats.sh "$RUNNER_TEMP/test-nats"')
-            self.assertEqual(steps[test]["env"]["KORAT_TEST_NATS_SERVER"],
-                             "${{ runner.temp }}/test-nats/nats-server")
+        steps = PRODUCT_JOBS["auth"]["steps"]
+        prepare = next(i for i, s in enumerate(steps) if "prepare-test-nats.sh" in s.get("run", ""))
+        test = next(i for i, s in enumerate(steps) if "--auth-postgres-bin" in s.get("run", ""))
+        self.assertLess(prepare, test)
+        self.assertFalse(steps[prepare].get("continue-on-error"))
+        self.assertEqual(steps[prepare]["run"], 'bash tests/release/prepare-test-nats.sh "$RUNNER_TEMP/test-nats"')
+        self.assertEqual(steps[test]["env"]["KORAT_TEST_NATS_SERVER"],
+                         "${{ runner.temp }}/test-nats/nats-server")
 
     def test_bad_broker_archive_stops_before_extraction(self):
         self.fake("curl", 'printf "incomplete"')
