@@ -359,8 +359,8 @@ internal sealed class NodeServiceHost
 
     /// <summary>
     /// Computes the diff between <paramref name="newServers"/> and the currently-published
-    /// set. Publishes added servers (waits for their acks), unpublishes removed servers, and
-    /// updates the bridge routing map.
+    /// set. Publishes added servers and servers whose launch command changed (waits for their
+    /// acks), unpublishes removed servers, and updates the bridge routing map.
     ///
     /// Also reconciles inference points: newly-added points in <paramref name="newPoints"/>
     /// that are not yet published are sent via <see cref="PublishAllInferencePointsAsync"/>.
@@ -368,8 +368,8 @@ internal sealed class NodeServiceHost
     /// <c>korat agent add</c> (which writes config.json) causes the running daemon to publish
     /// the new inference point without requiring a full restart.
     ///
-    /// Unchanged servers (same display_name, already published) are left alone — their
-    /// sessions remain live.
+    /// Unchanged servers (same display_name and launch command, already published) are left
+    /// alone — their sessions remain live.
     ///
     /// Returns any Frame/CloseSession messages that arrived while waiting for publish acks
     /// so the caller (<see cref="ServiceCommand.FrameDispatchLoopAsync"/>) can replay them
@@ -406,9 +406,14 @@ internal sealed class NodeServiceHost
             }
         }
 
-        // ── Publish added servers ────────────────────────────────────────────────
+        // ── Publish added and changed servers ────────────────────────────────────
+        // The cloud keeps the id of a server that is published again under the same name. The old
+        // command stays in the routing map until the ack, so a denial leaves the server as it was
+        // and the next config change tries again.
         var toAdd = newServers
-            .Where(s => !_publishedByName.ContainsKey(s.DisplayName))
+            .Where(s => !_publishedByName.TryGetValue(s.DisplayName, out var id) ||
+                (_routingMap.TryGetValue(id, out var running) &&
+                 (running.LaunchCommand != s.LaunchCommand || running.LaunchArguments != s.LaunchArguments)))
             .ToList();
 
         var buffered = new List<GatewayToNodeMessage>();

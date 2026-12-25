@@ -60,13 +60,50 @@ public sealed class NodeServiceHostSyncTests
         Assert.Equal(["a", "b", "b"], buffered.Select(message => message.Frame.SessionId));
     }
 
+    [Fact]
+    public async Task A_changed_launch_command_is_published_again()
+    {
+        await using var runtime = await Runtime.StartAsync(_ => null);
+        await runtime.SyncAsync(Server("files", "old"), Server("notes"));
+
+        await runtime.ReconcileAsync(Server("files", "new"), Server("notes")).WaitAsync(FakeHub.Deadline);
+
+        var published = (await runtime.Connection.NextAsync(Kind.PublishMcpServer)).PublishMcpServer;
+        Assert.Equal(("files", "new"), (published.DisplayName, published.Command));
+        Assert.Equal("new", runtime.Host.RoutingMap["id-files"].LaunchCommand);
+
+        // Nothing changed since, so nothing is sent: the next publish is the one for "mail".
+        await runtime.ReconcileAsync(Server("files", "new"), Server("notes")).WaitAsync(FakeHub.Deadline);
+        await runtime.ReconcileAsync(Server("files", "new"), Server("notes"), Server("mail")).WaitAsync(FakeHub.Deadline);
+        Assert.Equal("mail", (await runtime.Connection.NextAsync(Kind.PublishMcpServer)).PublishMcpServer.DisplayName);
+    }
+
+    [Fact]
+    public async Task A_change_the_hub_denies_keeps_the_running_command_and_is_tried_again()
+    {
+        var denied = true;
+        await using var runtime = await Runtime.StartAsync(message =>
+            message.PayloadCase == Kind.PublishMcpServer && denied
+                ? [FakeHub.Deny("Not now.", message.PublishMcpServer.RequestId)]
+                : null);
+        await runtime.SyncAsync(Server("files", "old"));
+
+        await runtime.ReconcileAsync(Server("files", "new")).WaitAsync(FakeHub.Deadline);
+        Assert.Equal("old", runtime.Host.RoutingMap["id-files"].LaunchCommand);
+
+        denied = false;
+        await runtime.ReconcileAsync(Server("files", "new")).WaitAsync(FakeHub.Deadline);
+        Assert.Equal("new", runtime.Host.RoutingMap["id-files"].LaunchCommand);
+    }
+
     private static LocalMcpServer Server(string name, string command = "cat") =>
         new() { DisplayName = name, LaunchCommand = command };
 
-    private sealed class Runtime(FakeHub hub, NodeGatewayConnection gateway, SessionBridge bridge)
+    private sealed class Runtime(FakeHub hub, NodeGatewayConnection gateway, SessionBridge bridge, HubConnection connection)
         : IAsyncDisposable
     {
         public NodeServiceHost Host { get; } = new(gateway, bridge, "node-1");
+        public HubConnection Connection { get; } = connection;
 
         public static async Task<Runtime> StartAsync(
             Func<NodeToGatewayMessage, IEnumerable<GatewayToNodeMessage>?> answer)
@@ -75,11 +112,14 @@ public sealed class NodeServiceHostSyncTests
             hub.Answer = answer;
             var gateway = await NodeGatewayConnection.ConnectAsync(hub.Identity(), "runtime", default, hub.Credentials());
             var bridge = new SessionBridge(gateway, new Dictionary<string, McpServerSpec>());
-            return new Runtime(hub, gateway, bridge);
+            return new Runtime(hub, gateway, bridge, await hub.NextConnectionAsync());
         }
 
         public Task<IReadOnlyList<GatewayToNodeMessage>> SyncAsync(params LocalMcpServer[] servers) =>
             Host.SyncAllAsync(servers, gateway.IncomingMessages, default);
+
+        public Task<IReadOnlyList<GatewayToNodeMessage>> ReconcileAsync(params LocalMcpServer[] servers) =>
+            Host.ReconcileAsync(servers, gateway.IncomingMessages, default);
 
         public async ValueTask DisposeAsync()
         {
