@@ -18,6 +18,9 @@ export default defineConfig({
     // csrf.test.ts which sets __Secure-korat_xsrf cookies via document.cookie).
     environmentOptions: { jsdom: { url: 'https://localhost/' } },
     globals: true,
+    // The first render of a file imports the whole route tree. On a busy machine that takes longer
+    // than the defaults: 5 s for a test, and 1 s in tests/setup.ts for one query.
+    testTimeout: 20_000,
     setupFiles: ['./tests/setup.ts'],
     css: false,
     coverage: {
