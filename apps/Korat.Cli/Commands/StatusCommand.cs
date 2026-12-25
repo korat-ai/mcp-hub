@@ -55,6 +55,7 @@ public static class StatusCommand
         if (creds is null)
         {
             await errOut.WriteLineAsync("Not authenticated. Run `korat login` first.");
+            Environment.ExitCode = 1;
             return;
         }
 

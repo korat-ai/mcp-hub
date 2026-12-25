@@ -58,6 +58,7 @@ public sealed class LocalConfigTests
     [Theory]
     [InlineData("mcp", "add", "notes", "--command", "echo hi")]
     [InlineData("mcp", "remove", "files")]
+    [InlineData("login", "--cloud", "http://127.0.0.1:1", "--issuer", "http://127.0.0.1:1", "--no-browser")]
     public async Task A_command_that_needs_a_broken_config_fails_and_changes_nothing(params string[] arguments)
     {
         await using var home = new KoratHome();

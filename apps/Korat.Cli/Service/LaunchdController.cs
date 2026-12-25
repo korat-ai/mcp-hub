@@ -130,14 +130,23 @@ internal sealed class LaunchdController : IServiceController
                 err.Contains("already", StringComparison.OrdinalIgnoreCase))
             {
                 await ShellHelper.RunAsync("launchctl", $"bootout gui/{uid}/{PlistLabel}", ct);
-                await ShellHelper.RunAsync("launchctl", $"bootstrap gui/{uid} \"{plistPath}\"", ct);
-                Console.WriteLine("Service reinstalled via launchctl bootstrap.");
-                return;
+                var (retry, _, _) = await ShellHelper.RunAsync(
+                    "launchctl", $"bootstrap gui/{uid} \"{plistPath}\"", ct);
+                if (retry == 0)
+                {
+                    Console.WriteLine("Service reinstalled via launchctl bootstrap.");
+                    return;
+                }
             }
         }
 
         // Legacy fallback.
-        await ShellHelper.RunAsync("launchctl", $"load -w \"{plistPath}\"", ct);
+        var (loaded, _, loadError) = await ShellHelper.RunAsync(
+            "launchctl", $"load -w \"{plistPath}\"", ct);
+        // launchctl load reports most failures only on stderr and still exits 0.
+        if (loaded != 0 || loadError.Contains("failed", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException(
+                $"launchd did not start {PlistLabel}: {loadError.Trim()} The plist is in place.");
         Console.WriteLine("Service loaded via launchctl load.");
     }
 

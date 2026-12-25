@@ -149,4 +149,6 @@ catch (Exception ex)
 // Flush before exit so events are not lost on a short-lived CLI run.
 await SentrySdk.FlushAsync(TimeSpan.FromSeconds(3));
 
-return exitCode;
+// Commands report failure through Environment.ExitCode, which the runtime ignores when the entry
+// point returns a value of its own.
+return exitCode != 0 ? exitCode : Environment.ExitCode;

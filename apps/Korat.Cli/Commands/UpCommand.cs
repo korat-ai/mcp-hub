@@ -261,7 +261,6 @@ public static class UpCommand
         {
             Console.Error.WriteLine(
                 $"Frame dispatch failed errorType={ex.GetType().Name}: {ex.Message}");
-            Environment.ExitCode = 1;
         }
     }
 

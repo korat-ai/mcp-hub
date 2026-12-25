@@ -534,15 +534,13 @@ public static class ServiceCommand
             }
             catch (GatewayDisconnectedException)
             {
-                Console.Error.WriteLine("[service] Lost connection to cloud gateway — exiting.");
-                Environment.ExitCode = 1;
-                return;
+                Console.Error.WriteLine("[service] Lost connection to cloud gateway.");
+                return; // triggers reconnect via Task.WhenAny → iterCts.Cancel()
             }
             catch (RpcException ex)
             {
                 Console.Error.WriteLine(
                     $"[service] Lost connection to cloud gateway: {ex.Status.Detail}");
-                Environment.ExitCode = 1;
                 return;
             }
         }
@@ -630,7 +628,6 @@ public static class ServiceCommand
         {
             Console.Error.WriteLine(
                 $"[service] Frame dispatch failed errorType={ex.GetType().Name}: {ex.Message}");
-            Environment.ExitCode = 1;
         }
     }
 

@@ -66,6 +66,7 @@ public static class McpListCommand
         if (creds is null)
         {
             await output.WriteLineAsync("Not authenticated. Run `korat login` first.");
+            Environment.ExitCode = 1;
             return;
         }
 

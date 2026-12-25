@@ -87,9 +87,9 @@ WantedBy=default.target
         var (rc2, _, err2) = await ShellHelper.RunAsync(
             "systemctl", "--user enable --now korat-node.service", ct);
         if (rc2 != 0)
-            Console.Error.WriteLine($"enable --now failed: {err2}");
-        else
-            Console.WriteLine("Service enabled and started.");
+            throw new InvalidOperationException(
+                $"systemd did not start {UnitName}: {err2.Trim()} The unit file is in place.");
+        Console.WriteLine("Service enabled and started.");
     }
 
     public async Task UninstallAsync(CancellationToken ct = default)
