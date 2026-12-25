@@ -22,6 +22,7 @@ public static class AuditActions
     public const string AccessRequestApprove = "access_request.approve";
     public const string AccessRequestDeny    = "access_request.deny";
     public const string OrganizationSharing = "organization.sharing";
+    public const string OrganizationMemberAccess = "organization.member_access";
     public const string OrganizationPublication = "organization.publication";
     public const string MemberServiceRequest = "organization.member_service_request";
     public const string MemberConsentDecision = "organization.member_consent_decision";

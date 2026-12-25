@@ -17,6 +17,9 @@ on:
       - 'src/Korat.Persistence/SharingDirectoryStatus.cs'
       - 'apps/Korat.Cloud/Web/Spaces/OrganizationSharingEndpoints*.cs'
       - 'apps/Korat.App/src/account/DirectoryStatusSection.tsx'
+      - 'apps/Korat.App/src/account/EmployeeAccessSection.tsx'
+      - 'apps/Korat.App/src/account/EmployeeAccessSection.test.tsx'
+      - 'apps/Korat.App/src/i18n/employeeAccess.ts'
       - 'apps/Korat.App/src/account/OrganizationSharingSection.tsx'
       - 'apps/Korat.App/src/account/SharingSpaceCard.tsx'
       - 'apps/Korat.App/src/account/organizationSharing.ts'
@@ -76,7 +79,7 @@ jobs:
           set -eu
           npm ci
           npm run build
-          npm test -- tests/routes/account-sharing.test.tsx --passWithNoTests=false
+          npm test -- tests/routes/account-sharing.test.tsx src/account/EmployeeAccessSection.test.tsx --passWithNoTests=false
 
   directory:
     name: Directory reconciliation (PostgreSQL 16)
@@ -128,7 +131,8 @@ jobs:
           import sys
           import xml.etree.ElementTree as ET
 
-          check = runpy.run_path("tests/release/check_product_tests.py")["check_trx"]
+          checks = runpy.run_path("tests/release/check_product_tests.py")
+          check = checks["check_trx"]
           work = Path(sys.argv[1])
           domain = "Korat.Domain.Tests.Organizations.OrganizationDirectoryTests"
           importer = "Korat.Persistence.Tests.ScimDirectoryImportTests"
@@ -137,7 +141,7 @@ jobs:
           sharing = "Korat.Auth.Tests.OrganizationSharingWebTests"
           check(work / "Domain.trx", {domain})
           check(work / "Persistence.trx", {store, reader, importer})
-          check(work / "Sharing.trx", {sharing})
+          check(work / "Sharing.trx", {sharing}, required_cases={sharing: checks["PRODUCT_CASES"][sharing]})
           required = {
               domain + ".ContinuousMembershipKeepsTheCurrentAdministrationEpochAcrossDirectoryRefreshes",
               reader + ".DepartmentMustBelongToDeclaredEnterpriseSchema",

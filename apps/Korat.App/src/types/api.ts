@@ -264,6 +264,20 @@ export interface OrganizationSharingDto {
   received: SharingInvitationDto[];
 }
 
+export interface EmployeeAccessScope {
+  accountId: string;
+  organizationId: string;
+  memberId: string;
+}
+
+export interface EmployeeAccessDto extends EmployeeAccessScope {
+  organizationName: string;
+  memberName: string | null;
+  version: string;
+  paused: boolean;
+  directoryState: 'local' | 'current' | 'stale' | 'suspended';
+}
+
 export interface SharingOperationIdentity {
   operationId: string;
   accountId: string;

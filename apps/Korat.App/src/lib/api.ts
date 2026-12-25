@@ -4,6 +4,8 @@ import type {
   CatalogDto,
   CliTokenDto,
   GrantDto,
+  EmployeeAccessDto,
+  EmployeeAccessScope,
   EmployeeGrantPage,
   EmployeeGrantByRequest,
   EmployeeGrantDetails,
@@ -281,6 +283,14 @@ export const api = {
       details: (scope: SharingRemovalScope, assignmentId: string, after: string | null, signal: AbortSignal) =>
         readSharingRemovals<SharingRemovalDetailsPage>(scope, assignmentId, after, signal),
     },
+    employeeAccess: {
+      read: (scope: EmployeeAccessScope, signal: AbortSignal) =>
+        request<EmployeeAccessDto>(`${ORGANIZATION_SHARING_PATH}${employeeAccessPath(scope)}?${new URLSearchParams({ accountId: scope.accountId })}`, {
+          signal, cache: 'no-store', redirect: 'error', expectedStatus: 200,
+        }),
+      update: (scope: EmployeeAccessScope, action: 'pause' | 'resume', body: SharingOperationIdentity & { version: string }) =>
+        postSharingCommand(`${employeeAccessPath(scope)}/${action}`, body),
+    },
     employeeGrants: {
       list: (accountId: string, after: string | null, signal: AbortSignal) => {
         const params = new URLSearchParams({ accountId });
@@ -357,6 +367,10 @@ export const api = {
     },
   },
 };
+
+function employeeAccessPath({ organizationId, memberId }: EmployeeAccessScope) {
+  return `/organizations/${encodeURIComponent(organizationId)}/members/${encodeURIComponent(memberId)}/access`;
+}
 
 function postSharingCommand(path: string, json: SharingOperationIdentity) {
   return request<void>(`${ORGANIZATION_SHARING_PATH}${path}`, {

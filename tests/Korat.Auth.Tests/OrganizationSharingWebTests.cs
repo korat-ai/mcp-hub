@@ -24,7 +24,7 @@ namespace Korat.Auth.Tests;
 
 // All requests go through the real browser sign-in and sharing endpoints on
 // TestServer. The IdP is synthetic. No live gateway or tool is involved.
-public sealed class OrganizationSharingWebTests
+public sealed partial class OrganizationSharingWebTests
 {
     private const string Api = "/api/organization-sharing";
     private const string Prior = "20261214061447_AddOrganizationDirectory";

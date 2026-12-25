@@ -122,6 +122,36 @@ or unsuitable label stays empty. Incoming invitations have no such label.
 Revoke the selected invitation by its ID. If someone has joined again, the
 replacement has its own ID and requires a new decision.
 
+## Pause one employee in one organization
+
+Only a current local administrator can make this change. Open **Team sharing**
+and find **Employee access**. Select the organization and choose the employee
+from its invitations or paste their account ID. An invitation can help find an
+account even if its original assignment no longer works. A pending invitation
+alone does not establish membership.
+
+1. Choose **Check access**. Verify both IDs, especially when names coincide.
+   The check excludes administrators, the signed-in operator, removed members
+   and accounts without a unique active SSO link matching the directory.
+2. Confirm **Pause access** to stop the employee's access across this
+   organization at the next membership check. Personal Spaces and other
+   organizations stay independent. Services that require this person as a
+   reviewer or publisher can become unavailable to others.
+3. Check the returned status. After a lost response, check again before
+   deciding what to do. A changed account, membership or operator role
+   can require a new review. A pause and the directory's own status are
+   separate. An import cannot clear the local pause.
+4. Choose **Resume access** only when the employee should be eligible
+   again. An imported employee also needs an active membership in a fresh
+   snapshot. Close obsolete assignments and issue fresh invitations in
+   each required Space as described below.
+
+The pause and resume each advance the employee's membership generation.
+Old assignments cannot come back to life, including invitations tied to an
+earlier generation. A pause leaves the invitation history intact. Confirmation
+does not certify physical session cleanup, drain in-flight deliveries or
+free a client slot.
+
 ## When a colleague returns
 
 **Accepted** records a past decision. In **Team sharing**, find the correct
@@ -183,6 +213,20 @@ guard and a new UUID `operationId` for each distinct action.
 | `/spaces/{spaceId}/invite` | `organizationId`, `bindingId`, `recipientId` |
 | `/spaces/{spaceId}/disable` | `organizationId`, `bindingId` |
 | `/invitations/{id}/accept`, `/decline` or `/revoke` under the same invitation | No extra fields |
+| `/organizations/{organizationId}/members/{memberId}/access/pause` or `/resume` under the same path | `version` from the reviewed status |
+
+For employee access, first GET the path ending in `/access?accountId={accountId}`.
+Its private response includes both account IDs, the organization ID and name,
+an optional safe member name, an opaque version, `paused` and `directoryState`
+(`local`, `current`, `stale` or `suspended`). Recheck this view before a decision
+and after the write. The server checks the reviewed version independently.
+Only local or current memberships are eligible for resume.
+
+Each new pause or resume commits the directory policy, the employee's
+membership, a `DirectoryReceipts` row with pending invalidation and one
+`organization.member_access` audit event together. A matching retry requires
+current authority and returns the original acknowledgement without another
+transition. Check the current state even if the retry succeeds.
 
 On 204 reload the view. On 401 or 403 renew the session or SSO proof. Check
 the issuer configuration if this repeats. On 400 check the input and CSRF
@@ -191,7 +235,7 @@ After an ambiguous network or server failure retry the original operation with
 the same account, link, ID and body. A successful retry confirms the original
 change even if someone has since revoked the assignment.
 
-Each committed mutation stores one receipt in `OrganizationSharingChanges` in
+Each committed Space or invitation change stores one receipt in `OrganizationSharingChanges` in
 the same serializable transaction. Concurrent transactions may be retried with
 fresh authority checks. The separate required `organization.sharing` audit
 event follows the commit. It includes the actor, Space, binding, action,

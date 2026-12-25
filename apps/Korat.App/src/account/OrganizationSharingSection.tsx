@@ -17,6 +17,7 @@ import { InvitationDetails, SharingSpaceCard, SpaceIdLabel } from './SharingSpac
 import type { SharingAction } from './SharingSpaceCard';
 import { SharingSignIn } from './SharingSignIn';
 import { DirectoryStatusSection } from './DirectoryStatusSection';
+import { EmployeeAccessSection } from './EmployeeAccessSection';
 
 const CONFIRMATION_LABELS = {
   decline: 'declineInvitation',
@@ -56,10 +57,25 @@ export function OrganizationSharingSection() {
         : loading ? <p role="status" className="text-sm text-muted-foreground">{t.loading}</p>
           : error && <SharingLoadError error={error} refresh={refresh} />}
       {data && (
-        <SharingOverview key={data.accountId} overview={data} visible={showingData}
+        <OrganizationSharingContent key={data.accountId} overview={data} visible={showingData}
           refresh={() => refresh({ cancelRefetch: true })} />
       )}
     </section>
+  );
+}
+
+export function OrganizationSharingContent({ overview, visible, refresh }: {
+  overview: OrganizationSharingDto;
+  visible: boolean;
+  refresh: () => Promise<unknown>;
+}) {
+  const [signInStatus, setSignInStatus] = useState<401 | 403>();
+  if (signInStatus) return visible ? <SharingSignIn workAccount={signInStatus === 403} /> : null;
+  return (
+    <>
+      <EmployeeAccessSection overview={overview} visible={visible} refresh={refresh} onSignInRequired={setSignInStatus} />
+      <SharingOverview overview={overview} visible={visible} refresh={refresh} onSignInRequired={setSignInStatus} />
+    </>
   );
 }
 
@@ -125,10 +141,11 @@ function focusFeedback(element: HTMLDivElement | null) {
   element?.scrollIntoView?.({ block: 'center' });
 }
 
-function SharingOverview({ overview, refresh, visible }: {
+function SharingOverview({ overview, refresh, visible, onSignInRequired }: {
   overview: OrganizationSharingDto;
   refresh: () => Promise<unknown>;
   visible: boolean;
+  onSignInRequired: (status: 401 | 403) => void;
 }) {
   const t = useMessages(sharingMessages);
   const { accountId, organizations, ownedSpaces, sent, received } = overview;
@@ -141,7 +158,6 @@ function SharingOverview({ overview, refresh, visible }: {
   const [busy, setBusy] = useState(false);
   const [pendingConfirmation, setPendingConfirmation] = useState<PendingConfirmation>();
   const [retryOperation, setRetryOperation] = useState<Operation>();
-  const [signInStatus, setSignInStatus] = useState<401 | 403>();
   const [failure, setFailure] = useState<SharingMessageKey>();
   const [success, setSuccess] = useState<SharingMessageKey>();
   const [openHistory, setOpenHistory] = useState<string | null>(null);
@@ -206,7 +222,7 @@ function SharingOverview({ overview, refresh, visible }: {
     } catch (error) {
       const status = statusOf(error);
       if (status === 401 || status === 403) {
-        setSignInStatus(status);
+        onSignInRequired(status);
       } else if (status === 404 || status === 409) {
         setFailure('itemChanged');
         await refresh();
@@ -244,7 +260,6 @@ function SharingOverview({ overview, refresh, visible }: {
   }
 
   if (!visible) return null;
-  if (signInStatus) return <SharingSignIn workAccount={signInStatus === 403} />;
 
   const actionsDisabled = busy || Boolean(retryOperation);
   const recipient = confirmation && 'recipient' in confirmation ? confirmation.recipient : undefined;

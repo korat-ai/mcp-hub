@@ -203,6 +203,25 @@ class EmployeeReportTests(unittest.TestCase):
                 for name, methods in INTEGRATION_LOGIN_EXPECTED.items():
                     self.assertIn(f"{name} passed {len(methods)} cases", report)
 
+    def test_missing_directory_state_or_member_decision_cannot_pass_on_other_sharing_tests(self):
+        name = f"{AUTH_PROJECT}.OrganizationSharingWebTests"
+        rows = [
+            "MemberPauseIsScopedAndResumeRequiresFreshAssignments",
+            "MemberPauseRollsBackWithItsReceiptWhenAuditFails",
+            "MemberAccessRequiresCurrentAdminAndBrowserProof",
+            "MemberAccessRequiresUnambiguousIdentityAndFreshProfile",
+            "MemberAccessDecisionsAreVersionedAndIdempotent",
+            'MemberAccessRespectsDirectoryState(unavailable: "stale")',
+            'MemberAccessRespectsDirectoryState(unavailable: "suspended")',
+        ]
+        self.report(name)
+        self.assertIn(f"{name} verified {len(rows)} required cases", self.verify())
+        for missing in rows:
+            with self.subTest(missing=missing):
+                self.report(name, selected=[label for label in product_rows(name) if label != missing])
+                with self.assertRaises(ValueError):
+                    self.verify()
+
     def test_only_an_extra_theory_can_have_an_abbreviated_definition_in_a_combined_run(self):
         page = "Korat.Auth.Tests.MemberConsentPageTests"
         method = "AllExistingRequestsShowOriginalDeadlinesAndOnlyAllowCancelingTheAttempt"

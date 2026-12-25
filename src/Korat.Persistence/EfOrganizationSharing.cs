@@ -187,12 +187,14 @@ public sealed partial class EfOrganizationSharing(IDbContextFactory<KoratDbConte
         return binding;
     }
 
-    private static async Task<ExternalLogin> GetLoginAsync(KoratDbContext db, Guid id, CancellationToken ct, Guid? linkId = null)
+    private static async Task<ExternalLogin> GetLoginAsync(KoratDbContext db, Guid id, CancellationToken ct,
+        Guid? linkId = null, bool lockRows = true)
     {
-        await db.Database.ExecuteSqlAsync($"""
-            SELECT u."Id" FROM "User" AS u JOIN "ExternalLogin" AS l ON l."UserId" = u."Id"
-            WHERE u."Id" = {id} AND l."Provider" = 'KoratSso' FOR SHARE OF u, l
-            """, ct);
+        if (lockRows)
+            await db.Database.ExecuteSqlAsync($"""
+                SELECT u."Id" FROM "User" AS u JOIN "ExternalLogin" AS l ON l."UserId" = u."Id"
+                WHERE u."Id" = {id} AND l."Provider" = 'KoratSso' FOR SHARE OF u, l
+                """, ct);
         var user = new UserId(id);
         var links = await db.ExternalLogins.AsNoTracking().Where(l => l.UserId == user && l.Provider == LoginProvider.KoratSso
             && (!linkId.HasValue || l.Id == linkId) && db.Users.Any(u => u.Id == l.UserId && u.Status == UserStatus.Active)).Take(2).ToListAsync(ct);
