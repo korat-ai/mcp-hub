@@ -80,6 +80,8 @@ class EmployeeWorkflowTests(unittest.TestCase):
             "tests/Korat.Cloud.IntegrationTests/SpaceOverviewTests.cs",
             "tests/Korat.Cloud.IntegrationTests/Korat.Cloud.IntegrationTests.csproj",
             "tests/release/check_product_tests.py",
+            "tests/release/auth_parts.py",
+            "tests/release/auth_plan.py",
             "tests/release/test_employee_reports.py",
             "tests/release/test_employee_workflow.py",
             "tests/release/test_publish_image.py",
@@ -126,13 +128,16 @@ class EmployeeWorkflowTests(unittest.TestCase):
                 self.assertTrue(matches and matches[-1], path)
 
     def test_pr_runs_all_release_validation_suites_and_propagates_failure(self):
-        job = PR["jobs"]["http_consumer"]
+        job = PR["jobs"]["release_validation"]
         steps = job["steps"]
+        self.assertNotIn("if", job)
+        self.assertFalse(job.get("continue-on-error"))
+        self.assertEqual(job["timeout-minutes"], 10)
         step = next(step for step in steps if step.get("name") == "Test employee report validation")
         self.assertNotIn("if", step)
         self.assertFalse(step.get("continue-on-error"))
 
-        suites = ("test_employee_reports", "test_employee_workflow", "test_publish_image")
+        suites = tuple(sorted(path.stem for path in (ROOT / "tests/release").glob("test_*.py")))
         for failing in (None, *suites):
             with self.subTest(failing=failing), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
@@ -167,7 +172,7 @@ if __name__ == "__main__":
                 self.assertCountEqual([path.stem for path in root.glob("*.ran")], suites)
 
     def test_pr_prepares_release_test_environment_before_validation(self):
-        steps = PR["jobs"]["http_consumer"]["steps"]
+        steps = PR["jobs"]["release_validation"]["steps"]
         prepare = next(step for step in steps if step.get("name") == "Prepare release test environment")
         validation = next(step for step in steps if step.get("name") == "Test employee report validation")
         self.assertLess(steps.index(prepare), steps.index(validation))
@@ -199,53 +204,42 @@ if __name__ == "__main__":
                     self.assertIn("--only-binary=:all:", args)
                     self.assertRegex(args[-1], r"^PyYAML==\d+\.\d+\.\d+$")
 
-    def test_pr_and_release_steps_run_the_checker_and_propagate_failure(self):
-        pr_job = PR["jobs"]["http_consumer"]
-        release_job = RELEASE["jobs"]["product_tests"]
-        publish = RELEASE["jobs"]["publish"]
-        self.assertIn("product_tests", publish["needs"])
-        self.assertNotRegex(publish.get("if", ""), r"\b(?:always|failure|cancelled)\s*\(")
+    def test_pr_gate_depends_on_the_same_product_checks_as_release(self):
+        pr_jobs = PR["jobs"]
+        release_product = RELEASE["jobs"]["product_tests"].copy()
+        self.assertEqual(release_product.pop("needs"), "guard")
+        self.assertEqual(pr_jobs["product_tests"], release_product)
+        self.assertIn("product_tests", RELEASE["jobs"]["publish"]["needs"])
+        self.assertNotRegex(RELEASE["jobs"]["publish"].get("if", ""), r"\b(?:always|failure|cancelled)\s*\(")
         self.assertEqual(PR["permissions"], {"contents": "read"})
-        self.assertEqual(pr_job["timeout-minutes"], release_job["timeout-minutes"])
-
-        for job, name, result_directory, arguments in (
-            (pr_job, "Test HTTP consumer and Auth", "http-consumer-results", [
-                "--project", AUTH_PROJECT, "--auth-postgres-bin", "/usr/lib/postgresql/16/bin",
-            ]),
-            (pr_job, "Test sign-in, account linking and owner consent", "authorization-consent-results", [
-                "--project", INTEGRATION_PROJECT,
-            ]),
-            (release_job, "Test sharing, catalog and persistence", "product-results", [
-                "--auth-postgres-bin", "/usr/lib/postgresql/16/bin",
-                "--persistence-postgres-bin", "/usr/lib/postgresql/16/bin",
-            ]),
-        ):
-            step = next(step for step in job["steps"] if step.get("name") == name)
-            self.assertNotIn("if", job)
-            self.assertFalse(job.get("continue-on-error"))
-            self.assertFalse(step.get("continue-on-error"))
-            self.assertNotIn("if", step)
-            if result_directory == "authorization-consent-results":
-                self.assertNotIn("env", step)
-
-            for exit_code in (0, 7):
-                with self.subTest(step=name, checker_exit=exit_code), tempfile.TemporaryDirectory() as temporary:
-                    root = Path(temporary)
-                    for command, script in {
-                        "dotnet": 'test "$*" = "--version" && printf "10.0.100\\n"',
-                        "jq": 'test "$*" = "-er .sdk.version global.json" && printf "10.0.100\\n"',
-                        "python3": 'printf "%s\\n" "$@" >> "$RUNNER_TEMP/calls"\nexit "$CHECK_EXIT"',
-                    }.items():
-                        executable = root / command
-                        executable.write_text("#!/bin/sh\n" + script + "\n")
-                        executable.chmod(0o700)
-                    result = subprocess.run(["/bin/bash", "-c", step["run"]], cwd=root, env={
-                        "PATH": os.fspath(root), "RUNNER_TEMP": os.fspath(root), "CHECK_EXIT": str(exit_code),
-                    }, capture_output=True, text=True)
-                    self.assertEqual(result.returncode, exit_code, result.stderr)
-                    self.assertEqual((root / "calls").read_text().splitlines(), [
-                        "tests/release/check_product_tests.py", str(root / result_directory), *arguments,
-                    ])
+        gate = pr_jobs["http_consumer"]
+        self.assertEqual(set(gate["needs"]), {"product_tests", "publisher_contracts", "release_validation"})
+        self.assertEqual(gate["if"], "always()")
+        self.assertFalse(gate.get("continue-on-error"))
+        step, = gate["steps"]
+        self.assertNotIn("if", step)
+        self.assertFalse(step.get("continue-on-error"))
+        self.assertEqual(step["env"], {
+            "PRODUCT_TESTS": "${{ needs.product_tests.result }}",
+            "PUBLISHER_CONTRACTS": "${{ needs.publisher_contracts.result }}",
+            "RELEASE_VALIDATION": "${{ needs.release_validation.result }}",
+        })
+        success = dict.fromkeys(step["env"], "success")
+        for key, bad_status in [(None, None), *(
+            (key, status) for key in success for status in ("failure", "cancelled", "skipped", "")
+        )]:
+            with self.subTest(key=key, status=bad_status):
+                env = success.copy()
+                if key is not None:
+                    env[key] = bad_status
+                result = subprocess.run(["/bin/bash", "-c", step["run"]], env=env, capture_output=True)
+                self.assertEqual(result.returncode, 0 if key is None else 1, result.stderr)
+        for key in success:
+            with self.subTest(missing=key):
+                env = success.copy()
+                del env[key]
+                result = subprocess.run(["/bin/bash", "-c", step["run"]], env=env, capture_output=True)
+                self.assertNotEqual(result.returncode, 0, result.stderr)
 
 
 if __name__ == "__main__":

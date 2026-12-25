@@ -405,6 +405,7 @@ esac""")
                 config["config"][key] = expected
 
     def test_product_tests_gate_the_publisher(self):
+        self.assertEqual(set(JOBS), {"guard", "product_tests", "build", "publish"})
         self.assertEqual(set(JOBS["publish"]["needs"]), {"build", "product_tests"})
         for job in ["build", "product_tests"]:
             self.assertEqual(JOBS[job]["needs"], "guard")
@@ -417,6 +418,7 @@ esac""")
         self.assertEqual(product["runs-on"], "ubuntu-24.04")
         self.assertEqual(product["timeout-minutes"], 50)
         backend = next(s["run"] for s in product["steps"] if s["name"] == "Test sharing, catalog and persistence")
+        self.assertIn("--partition-auth", backend)
         self.assertIn("--auth-postgres-bin /usr/lib/postgresql/16/bin", backend)
         self.assertIn("MemberPublisherDispatchTests", SUITES["Korat.Cli.Tests"])
         self.assertIn("SessionBridgeRoutingTests", SUITES["Korat.Cli.Tests"])
@@ -446,7 +448,7 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
                 f"--project Korat.Persistence.Tests {storage}",
             ]),
             (JOBS["product_tests"], "Test sharing, catalog and persistence", [
-                f"--auth-postgres-bin /usr/lib/postgresql/16/bin {storage}",
+                f"--partition-auth --auth-postgres-bin /usr/lib/postgresql/16/bin {storage}",
             ]),
         ]:
             with self.subTest(step=step_name):
@@ -459,7 +461,7 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
 
     def test_linux_auth_jobs_prepare_their_own_test_broker(self):
         checks = yaml.safe_load(WORKFLOW.with_name("test-http-consumer.yml").read_text())
-        for job in [checks["jobs"]["http_consumer"], JOBS["product_tests"]]:
+        for job in [checks["jobs"]["product_tests"], JOBS["product_tests"]]:
             steps = job["steps"]
             prepare = next(i for i, s in enumerate(steps) if "prepare-test-nats.sh" in s.get("run", ""))
             test = next(i for i, s in enumerate(steps) if "--auth-postgres-bin" in s.get("run", ""))

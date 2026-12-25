@@ -141,16 +141,74 @@ SUITES = {
 }
 
 
-def check_trx(path: Path, required: set[str]) -> None:
+def _check_discovered_run(
+    path: Path, root: ET.Element, definitions: dict, discovered: dict[str, tuple[str, str]],
+) -> None:
+    from uuid import UUID
+
+    if not discovered or root.tag.split("}")[-1] != "TestRun":
+        raise ValueError(f"{path.name} requires a nonempty discovery and one test run")
+    for container, child in (("TestDefinitions", "UnitTest"), ("Results", "UnitTestResult"),
+                             ("TestEntries", "TestEntry")):
+        nodes = root.findall(f"./{{*}}{container}")
+        if (len(nodes) != 1 or len(nodes[0]) != len(discovered)
+                or len(root.findall(f".//{{*}}{child}")) != len(discovered)
+                or any(row.tag.split("}")[-1] != child for row in nodes[0])):
+            raise ValueError(f"{path.name} has an incomplete or unexpected {container} section")
+
+    actual = {key: (f"{name}.{method}", display) for key, (name, method, display) in definitions.items()}
+    if actual != discovered:
+        raise ValueError(f"{path.name} test definitions differ from discovery")
+    # Same-title theory rows can have distinct test IDs but share a
+    # copied result. Bind each test to a single, unique execution in
+    # all three sections, independently of their order in the report.
+    executions = {}
+    if len(root.findall(".//{*}Execution")) != len(discovered):
+        raise ValueError(f"{path.name} has unexpected execution records")
+    for test in root.findall("./{*}TestDefinitions/{*}UnitTest"):
+        records = test.findall("{*}Execution")
+        if len(records) != 1:
+            raise ValueError(f"{path.name} requires one execution per test")
+        execution = records[0].get("id", "")
+        try:
+            identifier = UUID(execution)
+        except ValueError:
+            raise ValueError(f"{path.name} has an invalid execution ID") from None
+        if not identifier.int or str(identifier) != execution:
+            raise ValueError(f"{path.name} has an invalid execution ID")
+        executions[test.get("id")] = execution
+    if len(set(executions.values())) != len(discovered):
+        raise ValueError(f"{path.name} reuses an execution for different tests")
+    for section in ("TestEntries", "Results"):
+        links = {row.get("testId"): row.get("executionId") for row in root.find(f"{{*}}{section}")}
+        if links != executions:
+            raise ValueError(f"{path.name} has inconsistent {section} execution IDs")
+
+
+def check_trx(
+    path: Path, required: set[str], *, discovered: dict[str, tuple[str, str]] | None = None,
+) -> None:
     root = ET.parse(path).getroot()
     definitions = {}
     for test in root.findall("./{*}TestDefinitions/{*}UnitTest"):
-        method = test.find("{*}TestMethod")
-        if method is not None:
-            test_id = test.attrib["id"]
-            if test_id in definitions:
-                raise ValueError(f"{path.name} has a duplicate test definition")
-            definitions[test_id] = (method.attrib["className"].split(",")[0], method.get("name"), test.get("name"))
+        test_id = test.get("id", "")
+        methods = test.findall("{*}TestMethod")
+        if not test_id.strip() or len(methods) != 1:
+            raise ValueError(f"{path.name} has an incomplete test definition")
+        if test_id in definitions:
+            raise ValueError(f"{path.name} has a duplicate test definition")
+        method = methods[0]
+        definitions[test_id] = (method.get("className", "").split(",")[0], method.get("name"), test.get("name"))
+
+    if discovered is not None:
+        _check_discovered_run(path, root, definitions, discovered)
+
+    # Publication methods stay whole when split. Require every row of the
+    # assigned methods. Discovery has already checked the full manifest.
+    assigned = None if discovered is None else {fqn for fqn, _ in discovered.values()}
+
+    def includes(method: str) -> bool:
+        return assigned is None or f"{PILOT_WEB_CLASS}.{method}" in assigned
 
     passed = Counter()
     web_cases = Counter()
@@ -171,22 +229,33 @@ def check_trx(path: Path, required: set[str]) -> None:
         if name == PILOT_WEB_CLASS:
             web_cases[method] += 1
         row = result.get("testName")
+        if discovered is not None:
+            # xUnit can truncate a long definition while keeping the result
+            # name in full. Only non-mandatory rows admit that representation.
+            key = f"{name}.{method}"
+            shortened = (
+                name not in LOGIN_CASES and definition_name and row
+                and definition_name.endswith("···") and 447 <= len(definition_name) < len(row)
+                and definition_name.startswith(key + "(") and row.startswith(definition_name[:-3])
+            )
+            if not row or (row != definition_name and not shortened) or row.partition("(")[0] != key:
+                raise ValueError(f"{path.name} has an inconsistent discovered test identity")
         if PILOT_WEB_CLASS in required and (
             (name == PILOT_WEB_CLASS and method in PILOT_WEB_CASES)
             or row in PILOT_WEB_ROWS or definition_name in PILOT_WEB_ROWS
         ):
             if (not test_id or name != PILOT_WEB_CLASS or method not in PILOT_WEB_CASES
                     or row != f"{name}.{method}" or definition_name != row):
-                raise ValueError(f"{path.name} has an inconsistent pilot test identity for {row}")
+                raise ValueError(f"{path.name} has an inconsistent pilot test identity")
             web_ids.add(test_id)
         if PILOT_WEB_CLASS in required and (
             (name == PILOT_WEB_CLASS and method in QUEUED_REMOVAL_METHODS)
             or row in QUEUED_REMOVAL_ROWS
         ):
             if not test_id or name != PILOT_WEB_CLASS or QUEUED_REMOVAL_ROWS.get(row) != method:
-                raise ValueError(f"{path.name} has an inconsistent queued removal test identity for {row}")
+                raise ValueError(f"{path.name} has an inconsistent queued removal test identity")
             if test_id in queued_removal_ids or row in queued_removal_rows:
-                raise ValueError(f"{path.name} has a duplicate queued removal result for {row}")
+                raise ValueError(f"{path.name} has a duplicate queued removal result")
             queued_removal_ids.add(test_id)
             queued_removal_rows.add(row)
         if PILOT_WEB_CLASS in required and (
@@ -196,9 +265,9 @@ def check_trx(path: Path, required: set[str]) -> None:
         ):
             if (not test_id or name != PILOT_WEB_CLASS or row not in MEMBER_PILOT_ROWS
                     or MEMBER_PILOT_ROWS[row] != method or definition_name != row):
-                raise ValueError(f"{path.name} has an inconsistent member pilot test identity for {row}")
+                raise ValueError(f"{path.name} has an inconsistent member pilot test identity")
             if test_id in member_pilot_ids or row in member_pilot_rows:
-                raise ValueError(f"{path.name} has a duplicate member pilot result for {row}")
+                raise ValueError(f"{path.name} has a duplicate member pilot result")
             member_pilot_ids.add(test_id)
             member_pilot_rows.add(row)
         if name in login_cases:
@@ -215,14 +284,14 @@ def check_trx(path: Path, required: set[str]) -> None:
     missing = required.difference(passed)
     if missing:
         raise ValueError(f"{path.name} lacks passing results for {', '.join(sorted(missing))}")
-    if login_cases:
-        summary = root.find("./{*}ResultSummary")
-        counts = root.find("./{*}ResultSummary/{*}Counters")
+    if login_cases or discovered is not None:
+        summaries = root.findall("./{*}ResultSummary")
+        counters = root.findall("./{*}ResultSummary/{*}Counters")
         total = str(sum(passed.values()))
         expected_counts = {"total", "executed", "passed"}
-        if (summary is None or summary.get("outcome") not in {"Completed", "Passed"} or counts is None
-                or any(counts.get(key) != total for key in expected_counts)
-                or any(value != "0" for key, value in counts.attrib.items() if key not in expected_counts)):
+        if (len(summaries) != 1 or summaries[0].get("outcome") not in {"Completed", "Passed"}
+                or len(counters) != 1 or any(counters[0].get(key) != total for key in expected_counts)
+                or any(value != "0" for key, value in counters[0].attrib.items() if key not in expected_counts)):
             raise ValueError(f"{path.name} has an incomplete or inconsistent run summary")
     for name, actual in login_cases.items():
         expected = LOGIN_CASES[name]
@@ -235,28 +304,34 @@ def check_trx(path: Path, required: set[str]) -> None:
             raise ValueError(f"{path.name} has no result for {name}.{method}")
     if PILOT_WEB_CLASS in required:
         for case in PILOT_WEB_CASES:
-            if web_cases[case] != 1:
+            if includes(case) and web_cases[case] != 1:
                 raise ValueError(f"{path.name} expected one passing result for {case}, found {web_cases[case]}")
         for test_id, (name, method, _) in definitions.items():
             if name == PILOT_WEB_CLASS and method in PILOT_WEB_CASES and test_id not in web_ids:
                 raise ValueError(f"{path.name} has no result for {name}.{method}")
-        print(f"Verified pilot scenarios: {', '.join(PILOT_WEB_CASES)}")
-        for row in QUEUED_REMOVAL_ROWS:
-            if row not in queued_removal_rows:
-                raise ValueError(f"{path.name} expected one passing result for {row}, found 0")
+
+        for row, method in QUEUED_REMOVAL_ROWS.items():
+            if includes(method) and row not in queued_removal_rows:
+                raise ValueError(f"{path.name} expected one passing result for {method}, found 0")
         for test_id, (name, method, _) in definitions.items():
             if name == PILOT_WEB_CLASS and method in QUEUED_REMOVAL_METHODS and test_id not in queued_removal_ids:
                 raise ValueError(f"{path.name} has no result for {name}.{method}")
-        print(f"Verified queued removal scenarios: {len(queued_removal_rows)} passing rows across "
-              f"{', '.join(QUEUED_REMOVAL_METHODS)}")
-        for row in MEMBER_PILOT_ROWS:
-            if row not in member_pilot_rows:
-                raise ValueError(f"{path.name} expected one passing result for {row}, found 0")
+
+        for row, method in MEMBER_PILOT_ROWS.items():
+            if includes(method) and row not in member_pilot_rows:
+                raise ValueError(f"{path.name} expected one passing result for {method}, found 0")
         for test_id, (name, method, _) in definitions.items():
             if name == PILOT_WEB_CLASS and method in MEMBER_PILOT_CASES and test_id not in member_pilot_ids:
                 raise ValueError(f"{path.name} has no result for {name}.{method}")
-        print(f"Verified member pilot scenarios: {len(member_pilot_rows)} passing rows across "
-              f"{', '.join(MEMBER_PILOT_CASES)}")
+        if discovered is None:
+            print(f"Verified pilot scenarios: {', '.join(PILOT_WEB_CASES)}")
+            print(f"Verified queued removal scenarios: {len(queued_removal_rows)} passing rows across "
+                  f"{', '.join(QUEUED_REMOVAL_METHODS)}")
+            print(f"Verified member pilot scenarios: {len(member_pilot_rows)} passing rows across "
+                  f"{', '.join(MEMBER_PILOT_CASES)}")
+        else:
+            print(f"Verified publication cases in part: facts={len(web_ids)}, "
+                  f"queued={len(queued_removal_rows)}, member={len(member_pilot_rows)}")
     for name, count in sorted(passed.items()):
         print(f"{name} passed {count} cases")
 
@@ -358,9 +433,23 @@ def main(
     project: str | None = None,
     auth_postgres_bin: Path | None = None,
     persistence_postgres_bin: Path | None = None,
+    partition_auth: bool = False,
 ) -> None:
+    if partition_auth and (auth_postgres_bin is None or project not in (None, AUTH_PROJECT)):
+        raise ValueError("Partitioning requires Auth in the selection and a PostgreSQL 16 bin directory")
     directory.mkdir(parents=True, exist_ok=False)
     for suite in (project,) if project is not None else SUITES:
+        if partition_auth and suite == AUTH_PROJECT:
+            # Standalone report checks and other suites need no discovery runner.
+            from auth_parts import run_all
+
+            print(f"Starting {suite}", flush=True)
+            started = time.monotonic()
+            try:
+                run_all(directory / "auth", auth_postgres_bin)
+            finally:
+                print(f"Finished {suite} in {time.monotonic() - started:.1f}s", flush=True)
+            continue
         run_suite(
             directory, suite, auth_postgres_bin=auth_postgres_bin,
             persistence_postgres_bin=persistence_postgres_bin,
@@ -371,6 +460,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     parser.add_argument("--project", choices=SUITES, help="Run a single product test project")
+    parser.add_argument("--partition-auth", action="store_true", help="Run Auth parts in separate test processes")
     parser.add_argument("--auth-postgres-bin", type=Path, help="PostgreSQL 16 bin directory for the Auth suite")
     parser.add_argument(
         "--persistence-postgres-bin", type=Path, help="PostgreSQL 16 bin directory for the Persistence suite",
@@ -378,5 +468,5 @@ if __name__ == "__main__":
     args = parser.parse_args()
     main(
         args.directory.resolve(), project=args.project, auth_postgres_bin=args.auth_postgres_bin,
-        persistence_postgres_bin=args.persistence_postgres_bin,
+        persistence_postgres_bin=args.persistence_postgres_bin, partition_auth=args.partition_auth,
     )
