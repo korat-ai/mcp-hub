@@ -6,7 +6,7 @@ import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 
-from check_product_tests import AUTH_PROJECT, LOGIN_CASES, PILOT_WEB_CASES, SUITES, check_trx
+from check_product_tests import AUTH_PROJECT, LOGIN_CASES, SUITES, check_trx
 
 
 PROFILE = "Korat.Auth.Tests.OrganizationWorkProfileTests"
@@ -48,6 +48,12 @@ INTEGRATION_LOGIN_EXPECTED = {
     ),
 }
 PUBLICATION = "Korat.Auth.Tests.OrganizationPublicationWebTests"
+PILOT_WEB_EXPECTED = (
+    "PilotWebAnOpenConfirmationSurvivesHostReplacementWithoutReissuingPeerAccess",
+    "PilotWebOwnerSeesOneCompletionAfterMissedStopAndInterruptedConfirmation",
+    "RequestAfterOwnerDenialNeedsANewRequestAndEmployeeConfirmation",
+    "WithdrawalCheckKeepsTheInboxReadableAcrossHistoryUpgradeAndRollback",
+)
 QUEUED_WORKER = "QueuedRemovalWorkerStopsTheOriginalReceiverAndKeepsFreshApproval"
 QUEUED_SCHEDULED = "QueuedRemovalScheduledRecoveryKeepsPeerAndFreshApproval"
 # VSTest uses these exact parameter names, order, capitalization and spacing.
@@ -71,6 +77,10 @@ MEMBER_PILOT_EXPECTED = {
     ),
     "MemberPilotIsOffByDefaultEvenWithAllSupportingServices": ("",),
     "MemberPilotWaitsForTheWholeMigrationHistoryBeforeSeeding": ("",),
+    "WithdrawalCheckUsesOnlyTheOriginalRequestAndStoredDecisionOnBothHosts": (
+        "(legacyExecution: False)",
+        "(legacyExecution: True)",
+    ),
 }
 
 
@@ -94,7 +104,7 @@ class EmployeeReportTests(unittest.TestCase):
                     for index in range(count):
                         self.add_result(name, method, f"(row: {index})" if count > 1 else "")
             elif name == PUBLICATION:
-                for method in (*PILOT_WEB_CASES, "OrdinaryPassingTest"):
+                for method in (*PILOT_WEB_EXPECTED, "OrdinaryPassingTest"):
                     self.add_result(name, method)
                 for method in (QUEUED_WORKER, QUEUED_SCHEDULED):
                     for suffix in QUEUED_SUFFIXES:
@@ -110,7 +120,7 @@ class EmployeeReportTests(unittest.TestCase):
 
     def add_result(self, name, method, suffix=""):
         key = str(len(self.results))
-        test = ET.SubElement(self.definitions, "UnitTest", id=key)
+        test = ET.SubElement(self.definitions, "UnitTest", id=key, name=f"{name}.{method}{suffix}")
         ET.SubElement(test, "TestMethod", className=f"{name}, Example", name=method)
         ET.SubElement(self.results, "UnitTestResult", testId=key,
                       testName=f"{name}.{method}{suffix}", outcome="Passed")
@@ -254,9 +264,34 @@ class EmployeeReportTests(unittest.TestCase):
     def test_complete_auth_report_includes_all_member_pilot_scenarios(self):
         self.full_auth_report()
         report = self.verify()
-        self.assertEqual(report.count("Verified member pilot scenarios: 8 passing rows"), 1)
+        self.assertEqual(report.count("Verified member pilot scenarios: 10 passing rows"), 1)
         for method in MEMBER_PILOT_EXPECTED:
             self.assertIn(method, report)
+
+    def test_duplicate_pilot_fact_definition_without_a_result_blocks_publication(self):
+        for method in PILOT_WEB_EXPECTED:
+            with self.subTest(method=method):
+                self.full_auth_report()
+                test = ET.SubElement(self.definitions, "UnitTest", id="orphan", name=f"{PUBLICATION}.{method}")
+                ET.SubElement(test, "TestMethod", className=PUBLICATION, name=method)
+                with self.assertRaisesRegex(ValueError, "has no result"):
+                    self.verify()
+
+    def test_pilot_fact_requires_matching_definition_and_result_names(self):
+        for method in PILOT_WEB_EXPECTED:
+            for identity in ("definition", "result"):
+                for replacement in ("missing", "wrong"):
+                    with self.subTest(method=method, identity=identity, replacement=replacement):
+                        self.full_auth_report()
+                        row = next(r for r in self.results if r.get("testName") == f"{PUBLICATION}.{method}")
+                        test = next(t for t in self.definitions if t.get("id") == row.get("testId"))
+                        element, attribute = (test, "name") if identity == "definition" else (row, "testName")
+                        if replacement == "missing":
+                            del element.attrib[attribute]
+                        else:
+                            element.set(attribute, f"{PUBLICATION}.OrdinaryPassingTest")
+                        with self.assertRaisesRegex(ValueError, "inconsistent pilot test identity"):
+                            self.verify()
 
     def test_each_member_pilot_row_is_required_even_when_the_total_is_unchanged(self):
         for method, suffixes in MEMBER_PILOT_EXPECTED.items():
@@ -276,16 +311,19 @@ class EmployeeReportTests(unittest.TestCase):
                         self.full_auth_report()
                         total = len(self.results)
                         row = next(result for result in self.results if result.get("testName") == name)
-                        definition = next(test for test in self.definitions if test.get("id") == row.get("testId"))[0]
+                        test = next(test for test in self.definitions if test.get("id") == row.get("testId"))
+                        definition = test[0]
                         ordinary = next(result for result in self.results
                                         if result.get("testName") == f"{PUBLICATION}.OrdinaryPassingTest")
                         if replacement == "ordinary":
                             definition.set("name", "ReplacementPassingTest")
+                            test.set("name", f"{PUBLICATION}.ReplacementPassingTest")
                             row.set("testName", f"{PUBLICATION}.ReplacementPassingTest")
                         elif replacement == "duplicate row":
                             ordinary_definition = next(test for test in self.definitions
-                                                       if test.get("id") == ordinary.get("testId"))[0]
-                            ordinary_definition.set("name", method)
+                                                       if test.get("id") == ordinary.get("testId"))
+                            ordinary_definition[0].set("name", method)
+                            ordinary_definition.set("name", name)
                             ordinary.set("testName", name)
                         elif replacement == "repeated ID":
                             ordinary.set("testId", row.get("testId"))
@@ -329,8 +367,37 @@ class EmployeeReportTests(unittest.TestCase):
                         other = next(result for result in self.results
                                      if result.get("testName") == f"{PUBLICATION}.{method}{sibling}")
                         row.set(identity, other.get(identity))
-                        with self.assertRaisesRegex(ValueError, "duplicate member pilot result"):
+                        with self.assertRaisesRegex(ValueError, "inconsistent member pilot test identity"):
                             self.verify()
+
+    def test_member_pilot_definition_and_result_names_must_match(self):
+        for method, suffixes in MEMBER_PILOT_EXPECTED.items():
+            for suffix in suffixes:
+                for replacement in ("missing", "wrong"):
+                    with self.subTest(method=method, suffix=suffix, replacement=replacement):
+                        self.full_auth_report()
+                        row = next(r for r in self.results if r.get("testName") == f"{PUBLICATION}.{method}{suffix}")
+                        test = next(t for t in self.definitions if t.get("id") == row.get("testId"))
+                        if replacement == "missing":
+                            del test.attrib["name"]
+                        else:
+                            test.set("name", f"{PUBLICATION}.OrdinaryPassingTest")
+                        with self.assertRaisesRegex(ValueError, "inconsistent member pilot test identity"):
+                            self.verify()
+
+    def test_exchanging_two_member_pilot_theory_ids_is_rejected(self):
+        for method, suffixes in MEMBER_PILOT_EXPECTED.items():
+            if len(suffixes) < 2:
+                continue
+            with self.subTest(method=method):
+                self.full_auth_report()
+                first, second = [next(r for r in self.results if r.get("testName") == f"{PUBLICATION}.{method}{suffix}")
+                                 for suffix in suffixes[:2]]
+                first_id, second_id = first.get("testId"), second.get("testId")
+                first.set("testId", second_id)
+                second.set("testId", first_id)
+                with self.assertRaisesRegex(ValueError, "inconsistent member pilot test identity"):
+                    self.verify()
 
     def test_unknown_member_pilot_row_is_rejected_even_with_all_expected_rows(self):
         for method in MEMBER_PILOT_EXPECTED:

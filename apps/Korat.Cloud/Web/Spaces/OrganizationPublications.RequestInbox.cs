@@ -1,4 +1,5 @@
 using System.Data;
+using System.Text.Json.Serialization;
 using Korat.Domain;
 using Korat.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -11,7 +12,8 @@ internal sealed record MemberRequestDto(Guid Id, Guid Version, string Status, Gu
     Guid OwnerId, string? OwnerName, string ClientId, string ClientName, string OrganizationName, string SpaceName,
     Guid PublicationId, Guid Revision, string Name, string Mode, DateTimeOffset ApprovedAt, string Resource,
     bool OfflineAccess, DateTimeOffset SubmittedAt, DateTimeOffset ExpiresAt, int? CallbackNumber,
-    string? Confirmation);
+    string? Confirmation,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? WithdrawalCheck = null);
 
 internal sealed partial class OrganizationPublications
 {
@@ -93,6 +95,11 @@ internal sealed partial class OrganizationPublications
             }
         }
 
+        var withdrawn = requests.Where(r => r.Status == "withdrawn" && r.RegistrationInvalidatedAt == null &&
+            visible.TryGetValue(r.PublicationId, out var target) && MatchesPublication(r, target.Authority, target.Selected) &&
+            target.Authority.IsCurrent() && r.SubmittedAt <= clock.GetUtcNow() &&
+            applications.TryGetValue(r.ApplicationId, out var app) && app.Matches(r, out _)).ToDictionary(r => r.Id);
+        var checks = await WithdrawalChecksAsync(db, withdrawn, ct);
         await sharing.ValidatePublicationCallerAsync(db, caller, false, ct);
         await tx.CommitAsync(ct);
         var result = new MemberRequestsDto(account, [], [], false);
@@ -125,7 +132,7 @@ internal sealed partial class OrganizationPublications
                 request.OwnerId, selected.OwnerName, request.ClientId, app.DisplayName ?? request.ClientId,
                 listing.OrganizationName, listing.SpaceName, listing.Id, listing.Revision, listing.Name, listing.Mode,
                 listing.ApprovedAt, request.Resource, request.OfflineAccess, request.SubmittedAt, request.ExpiresAt, callbackNumber,
-                confirmation));
+                confirmation, status == "withdrawn" ? checks.GetValueOrDefault(request.Id) : null));
         }
         if (caller.ProofExpiresAt <= clock.GetUtcNow()) throw new SharingRejected(SharingFailure.Unauthenticated);
         return result;

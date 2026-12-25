@@ -30,6 +30,8 @@ type Feedback = { kind: 'notice' | 'blocked' | 'success'; message: keyof typeof 
 // Keep its native disclosure only for the same facts, regardless of field order.
 function sentRowKey(row: ServiceRequestDto) {
   const facts = { ...row, callbackNumber: row.callbackNumber ?? null, confirmation: row.confirmation ?? null };
+  // The check can progress independently of the request's reviewable facts.
+  delete facts.withdrawalCheck;
   return JSON.stringify(facts, Object.keys(facts).sort());
 }
 
@@ -508,6 +510,8 @@ function RequestsForAccount({
           {rows.map(row => {
             const status = requestStatus(row, now);
             const receipt = direction === 'sent' ? withdrawalReceiptFor(withdrawalReceipts, row) : undefined;
+            const check = !query.data?.registrationChanged && (!receipt || confirmsWithdrawal(row, receipt))
+              ? withdrawalCheckMessage(row) : undefined;
             const hint = receipt ? undefined : requestHint(row, direction, now);
             const hintMessage = direction === 'received' && hint === 'confirmationUnavailable'
               ? t.ownerConfirmationUnavailable : hint && t[hint];
@@ -569,7 +573,7 @@ function RequestsForAccount({
                   </summary>
                   <div className="space-y-3 border-t border-border px-3 py-3 sm:px-4">
                     {hint === 'confirmationRecorded' && navigation}
-                    <RequestFacts request={row} />
+                    <RequestFacts request={row} withdrawalMessage={check && t[check]} />
                     <div className="flex flex-wrap gap-2">
                       {hint === 'employeeReturnToApp' && navigation}
                       {!receipt && availableActions(row, direction, now).map(action => (
@@ -628,14 +632,26 @@ function RequestsForAccount({
   );
 }
 
-function RequestFacts({ request, review }: {
+function withdrawalCheckMessage(request: ServiceRequestDto) {
+  if (request.status !== 'withdrawn' || request.confirmation != null) return;
+  switch (request.withdrawalCheck) {
+    case 'no_grants': return 'withdrawalNoGrants';
+    case 'pending': return 'withdrawalPending';
+    case 'incomplete': return 'withdrawalIncomplete';
+    case 'completed': return 'withdrawalCompleted';
+  }
+}
+
+function RequestFacts({ request, review, withdrawalMessage }: {
   request: ServiceRequestDto;
   review?: { confirmation?: string };
+  withdrawalMessage?: string;
 }) {
   const t = useMessages(serviceRequestMessages);
   return (
     <dl className="grid min-w-0 gap-x-5 gap-y-2.5 text-sm min-[480px]:grid-cols-2">
       <Fact label={t.requestReference}><Reference id={request.id} /></Fact>
+      {withdrawalMessage && <Fact label={t.withdrawalCheck}>{withdrawalMessage}</Fact>}
       {review?.confirmation && <Fact label={t.appConfirmation}>{review.confirmation}</Fact>}
       <Fact label={t.employee}><Reference id={request.employeeId} label={request.employeeName} /></Fact>
       <Fact label={t.owner}><Reference id={request.ownerId} label={request.ownerName} /></Fact>

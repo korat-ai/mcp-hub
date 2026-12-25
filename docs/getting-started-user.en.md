@@ -52,6 +52,13 @@ the shared MCP address. The URL under **Your services** connects your own
 Space. For Codex, ask your administrator for the work configuration for
 this service with the exact return address your organization registered.
 
+Open **Codex CLI (work profile)**. Compare the address in the work profile
+from IT with the shared listing. If they differ, stop and contact IT.
+In a terminal using that profile, run `codex mcp login <name>`, replacing
+`<name>` with the entry name from IT. After approval, repeat the command
+in the same profile and confirm the original request. Leave your personal
+Space settings unchanged.
+
 If your organization has enabled the trial, start in the registered app and
 sign in with your work account. Check the app, Space owner, organization,
 service revision and requested permissions. When two listings have the same
@@ -81,6 +88,13 @@ reviewed. Check the request status to see whether its owner has replied.
 You can send a new request only for a listing without an active request.
 **Cancel this attempt** leaves earlier requests in place. To withdraw one,
 use the catalog.
+
+After withdrawing a request, select **Refresh requests** and expand the
+original request. Under **Check after withdrawal**, the employee and owner
+can see whether access was issued and whether Hub finished checking earlier
+activity. If evidence is incomplete or the field is missing, completion is
+unconfirmed. The result applies only to this request. The app may still
+have responses it already received.
 
 The employee connection pilot is off by default and applies to one reviewed
 service and app on a separate installation. For a request in that pilot,

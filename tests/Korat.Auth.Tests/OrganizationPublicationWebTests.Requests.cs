@@ -29,7 +29,8 @@ public sealed partial class OrganizationPublicationWebTests
     private sealed record RequestRow(Guid Id, Guid Version, string Status, Guid EmployeeId, string? EmployeeName,
         Guid OwnerId, string? OwnerName, string ClientId, string ClientName, string OrganizationName, string SpaceName,
         Guid PublicationId, Guid Revision, string Name, string Mode, DateTimeOffset ApprovedAt, string Resource,
-        bool OfflineAccess, DateTimeOffset SubmittedAt, DateTimeOffset ExpiresAt, int? CallbackNumber, string? Confirmation = null);
+        bool OfflineAccess, DateTimeOffset SubmittedAt, DateTimeOffset ExpiresAt, int? CallbackNumber, string? Confirmation = null,
+        string? WithdrawalCheck = null);
 
     private static async Task<Inbox> ReadRequestsAsync(Account account)
     {
@@ -43,6 +44,15 @@ public sealed partial class OrganizationPublicationWebTests
         Assert.Equal(account.Id, inbox.AccountId);
         Assert.All(inbox.Sent, row => Assert.Equal(account.Id, row.EmployeeId));
         Assert.All(inbox.Received, row => Assert.Equal(account.Id, row.OwnerId));
+        using var document = JsonDocument.Parse(text);
+        foreach (var row in document.RootElement.GetProperty("sent").EnumerateArray()
+                     .Concat(document.RootElement.GetProperty("received").EnumerateArray()))
+        {
+            if (row.GetProperty("status").GetString() != "withdrawn")
+                Assert.False(row.TryGetProperty("withdrawalCheck", out _));
+            else if (row.TryGetProperty("withdrawalCheck", out var check))
+                Assert.Contains(check.GetString(), new[] { "no_grants", "pending", "incomplete", "completed" });
+        }
         return inbox;
     }
 
