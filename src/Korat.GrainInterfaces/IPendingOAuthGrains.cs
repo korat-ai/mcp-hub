@@ -16,7 +16,10 @@ public sealed record PendingOAuthState(
     [property: Id(5)] string AuthorizationEndpoint,
     [property: Id(6)] string TokenEndpoint,
     [property: Id(7)] string ClientId,
-    [property: Id(8)] string? ClientSecret);
+    [property: Id(8)] string? ClientSecret,
+    // The server address the owner was sent to authorize. Null only for a consent started by an
+    // instance that did not record it yet.
+    [property: Id(9)] string? RemoteUrl = null);
 
 /// <summary>
 /// Increment 2: one in-flight authorize round-trip. Keyed by the high-entropy, single-use

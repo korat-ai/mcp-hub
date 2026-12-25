@@ -62,6 +62,51 @@ public sealed class McpOAuthDiscoveryServiceTests
         Assert.Equal("https://as.example.test/register", metadata.RegistrationEndpoint);
     }
 
+    // ── Authorization server metadata (RFC 8414) ─────────────────────────────
+
+    [Theory]
+    [InlineData("/.well-known/oauth-authorization-server/tenant-1")] // where the RFC puts it
+    [InlineData("/tenant-1/.well-known/oauth-authorization-server")] // where some providers serve it
+    public async Task DiscoverAsync_IssuerWithPath_FindsItsMetadata(string servedAt)
+    {
+        var service = DiscoveryWithIssuer("https://as.example.test/tenant-1", servedAt, "https://as.example.test/tenant-1");
+
+        var metadata = await service.DiscoverAsync("https://mcp.example.test/mcp", default);
+
+        Assert.Equal("https://as.example.test/tenant-1", metadata.Issuer);
+    }
+
+    [Theory]
+    [InlineData("https://honest.example.test")]
+    [InlineData("https://as.example.test/tenant-2")]
+    public async Task DiscoverAsync_MetadataNamesAnotherIssuer_Throws(string claimed)
+    {
+        var service = DiscoveryWithIssuer("https://as.example.test/tenant-1",
+            "/.well-known/oauth-authorization-server/tenant-1", claimed);
+
+        await Assert.ThrowsAsync<McpOAuthDiscoveryException>(() => service.DiscoverAsync("https://mcp.example.test/mcp", default));
+    }
+
+    private static McpOAuthDiscoveryService DiscoveryWithIssuer(string issuer, string servedAt, string claimedIssuer) =>
+        new(new StubOutboundHttpClientFactory(new RoutingHandler(req =>
+        {
+            var path = req.RequestUri!.AbsolutePath;
+            if (path == "/mcp")
+            {
+                var challenge = new HttpResponseMessage(HttpStatusCode.Unauthorized);
+                challenge.Headers.Add("WWW-Authenticate",
+                    "Bearer resource_metadata=\"https://mcp.example.test/.well-known/oauth-protected-resource\"");
+                return challenge;
+            }
+            if (path == "/.well-known/oauth-protected-resource")
+                return Json(HttpStatusCode.OK,
+                    $$"""{"resource":"https://mcp.example.test/mcp","authorization_servers":["{{issuer}}"]}""");
+            if (path == servedAt)
+                return Json(HttpStatusCode.OK,
+                    $$"""{"issuer":"{{claimedIssuer}}","authorization_endpoint":"https://as.example.test/authorize","token_endpoint":"https://as.example.test/token"}""");
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        })), NullLogger<McpOAuthDiscoveryService>.Instance);
+
     [Theory]
     [InlineData("https://mcp.miro.com/", "https://mcp.miro.com", true)]     // trailing-slash normalization — the driving target
     [InlineData("https://mcp.miro.com", "https://mcp.miro.com/", true)]
