@@ -213,6 +213,13 @@ class EmployeeReportTests(unittest.TestCase):
             "MemberAccessDecisionsAreVersionedAndIdempotent",
             'MemberAccessRespectsDirectoryState(unavailable: "stale")',
             'MemberAccessRespectsDirectoryState(unavailable: "suspended")',
+            "MemberDirectoryPagesShowOnlyScopedDirectMembershipInStableOrder",
+            "MemberDirectoryNewExportFencesDecisionWithoutChangingEmployeeGeneration",
+            'MemberDirectoryRejectsBrokenPersistedMembershipOnEveryPage(broken: "department")',
+            'MemberDirectoryRejectsBrokenPersistedMembershipOnEveryPage(broken: "parent")',
+            'MemberDirectoryRejectsBrokenPersistedMembershipOnEveryPage(broken: "group")',
+            'MemberDirectoryRejectsBrokenPersistedMembershipOnEveryPage(broken: "cycle")',
+            'MemberDirectoryRejectsBrokenPersistedMembershipOnEveryPage(broken: "foreign-group")',
         ]
         self.report(name)
         self.assertIn(f"{name} verified {len(rows)} required cases", self.verify())

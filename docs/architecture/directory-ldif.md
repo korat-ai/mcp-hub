@@ -40,6 +40,11 @@ particular AD installation requires a separate check.
 | `Groups` | Every group's object GUID and exact direct user count, including zero. The approved bytes bind the actual member identities. |
 | `RemovedObjectGuids` | Independently confirmed former user IDs. Never compute removals by subtracting received users. |
 
+An approved department can also carry an optional
+[display name](directory-import.md#approve-display-names-separately).
+The administrator may see this label and the group's common name. Review
+both when approving the export. The adapter never derives labels from a DN.
+
 [AD object GUIDs survive moves and renames](https://learn.microsoft.com/en-us/windows/win32/ad/object-names-and-identities).
 The adapter converts their 16 bytes in AD GUID byte order to lowercase, hyphenated
 IDs for users, groups and removals. Use a connector with that same identity

@@ -70,6 +70,13 @@ PRODUCT_CASES = {
         "MemberAccessDecisionsAreVersionedAndIdempotent",
         ("MemberAccessRespectsDirectoryState", 'unavailable: "stale"'),
         ("MemberAccessRespectsDirectoryState", 'unavailable: "suspended"'),
+        "MemberDirectoryPagesShowOnlyScopedDirectMembershipInStableOrder",
+        "MemberDirectoryNewExportFencesDecisionWithoutChangingEmployeeGeneration",
+        ("MemberDirectoryRejectsBrokenPersistedMembershipOnEveryPage", 'broken: "department"'),
+        ("MemberDirectoryRejectsBrokenPersistedMembershipOnEveryPage", 'broken: "parent"'),
+        ("MemberDirectoryRejectsBrokenPersistedMembershipOnEveryPage", 'broken: "group"'),
+        ("MemberDirectoryRejectsBrokenPersistedMembershipOnEveryPage", 'broken: "cycle"'),
+        ("MemberDirectoryRejectsBrokenPersistedMembershipOnEveryPage", 'broken: "foreign-group"'),
     ),
     PILOT_WEB_CLASS: (
         *PILOT_WEB_CASES,

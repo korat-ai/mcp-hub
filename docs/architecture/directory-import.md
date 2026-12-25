@@ -48,6 +48,30 @@ Email, display name and user name cannot establish a link. A new link cannot
 take over another account's subject or object ID, including a removed account's
 reserved identity. Local members stay separate.
 
+## Approve display names separately
+
+Use `ScimDepartment.DisplayName` for an optional label the local administrator
+may read in [Employee access](../operations/organization-sharing.md#check-one-employees-directory-membership).
+For example, a mapping for source value `cost-centre-14` can display **Operations**.
+The matching value alone never supplies a label. Omit the property when
+unknown. An explicit name must be nonblank, at most 80 UTF-16 code units and
+free of control, format, replacement and line or paragraph separator characters.
+
+Approve group display names in the frozen export as well. SCIM supplies
+`displayName` and the AD adapter uses the group common name. Keep identifiers,
+DNs, addresses and sensitive text out of these labels. The reader suppresses
+several recognizable patterns, but a short arbitrary string can still look
+like a legitimate team name. Names have no role in identity or authorization.
+
+The stored JSON and both replay digests keep their legacy shape when the
+department label is absent. Adding or renaming a label requires a higher
+revision and a fresh operation ID. Upgrade all readers and writers before
+sending named mappings. Older writers can drop a label when rewriting state
+and cannot reproduce a labelled export's digest. If reverting, pause imports,
+use a new approved revision without optional labels for the older deployment
+and issue a fresh labelled export after upgrading. Never reuse a revision with
+a different payload. No schema change is needed for these labels.
+
 ## Accepted export profile
 
 Supply an ordered list of [ListResponse pages](https://www.rfc-editor.org/rfc/rfc7644.html#section-3.4.2)

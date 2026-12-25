@@ -1,5 +1,6 @@
 using System.Data;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Korat.Domain.Auth;
 using Korat.Domain.Organizations;
 using Microsoft.EntityFrameworkCore;
@@ -9,7 +10,11 @@ using static Korat.Persistence.SharingFailure;
 namespace Korat.Persistence;
 
 public sealed record OrganizationMemberAccess(Guid AccountId, Guid OrganizationId, string OrganizationName,
-    Guid MemberId, string? MemberName, string Version, bool Paused, string DirectoryState);
+    Guid MemberId, string? MemberName, string Version, bool Paused, string DirectoryState)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public MemberDirectoryPage? DirectoryMembership { get; init; }
+}
 
 public sealed partial class EfOrganizationSharing
 {
@@ -21,7 +26,7 @@ public sealed partial class EfOrganizationSharing
         member.ObjectId is null ? "local" : directory.HasCurrentSnapshot(now) ? "current" : "stale";
 
     private async Task<MemberReview> ReviewMemberAsync(KoratDbContext db, SharingActor caller,
-        Guid organizationId, Guid memberId, bool writing, CancellationToken ct)
+        Guid organizationId, Guid memberId, bool writing, CancellationToken ct, int directoryOffset = 0)
     {
         if (organizationId == Guid.Empty || memberId == Guid.Empty) throw new SharingRejected(Invalid);
         await ValidateCallerAsync(db, caller, writing, ct);
@@ -51,7 +56,8 @@ public sealed partial class EfOrganizationSharing
         if (link.ProviderUserId != member.Identity.Subject) throw new SharingRejected(Unavailable);
         var label = DisplayLabel(await db.Users.AsNoTracking().Where(u => u.Id == target)
             .Select(u => u.DisplayName).SingleAsync(ct), link.ProviderUserId);
-        var state = DirectoryCondition(directory, member, clock.GetUtcNow());
+        var now = clock.GetUtcNow();
+        var state = DirectoryCondition(directory, member, now);
         // This opaque comparison value conveys no authority. Bind it to both
         // identities and their continuity, even if the names still look alike.
         var version = DirectoryIntent.Digest(new
@@ -61,18 +67,33 @@ public sealed partial class EfOrganizationSharing
             memberId, link.Id, label, memberGeneration = member.Generation,
             memberEpoch = member.AdministrationEpoch, member.ObjectId, member.LocallySuspended, state
         });
+        // Moves and renames need not change the member generation. All pages of
+        // one accepted export share a version, even when locally paused.
+        if (member.ObjectId is not null)
+            version = DirectoryIntent.Digest(new
+            {
+                version, directory.State.SnapshotRevision, directory.State.SnapshotDigest,
+                directory.State.LastSnapshot, directory.SnapshotValidUntil
+            });
         var view = new OrganizationMemberAccess(actor.Value, organizationId, row.DisplayName!,
-            memberId, label, version, member.LocallySuspended, state);
+            memberId, label, version, member.LocallySuspended, state)
+        {
+            DirectoryMembership = state == "current" ? DirectoryPageFor(directory, member, now, directoryOffset) : null
+        };
         return new(row, directory, new(new(organizationId), actor, admin.Generation), member, view);
     }
 
     public async Task<OrganizationMemberAccess> ReadMemberAccessAsync(SharingActor caller, Guid organizationId,
-        Guid memberId, CancellationToken ct)
+        Guid memberId, CancellationToken ct, int directoryOffset = 0)
     {
+        if (directoryOffset < 0 || directoryOffset % DirectoryPageSize != 0)
+            throw new SharingRejected(Invalid);
         await using var db = await factory.CreateDbContextAsync(ct);
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
-        var review = await ReviewMemberAsync(db, caller, organizationId, memberId, false, ct);
+        var review = await ReviewMemberAsync(db, caller, organizationId, memberId, false, ct, directoryOffset);
         await ValidateCallerAsync(db, caller, false, ct);
+        if (DirectoryCondition(review.Directory, review.Member, clock.GetUtcNow()) != review.View.DirectoryState)
+            throw new SharingRejected(Conflict);
         await tx.CommitAsync(ct);
         return review.View;
     }

@@ -284,10 +284,13 @@ export const api = {
         readSharingRemovals<SharingRemovalDetailsPage>(scope, assignmentId, after, signal),
     },
     employeeAccess: {
-      read: (scope: EmployeeAccessScope, signal: AbortSignal) =>
-        request<EmployeeAccessDto>(`${ORGANIZATION_SHARING_PATH}${employeeAccessPath(scope)}?${new URLSearchParams({ accountId: scope.accountId })}`, {
+      read: (scope: EmployeeAccessScope, signal: AbortSignal, directoryOffset?: number) => {
+        const params = new URLSearchParams({ accountId: scope.accountId });
+        if (directoryOffset !== undefined) params.set('directoryOffset', String(directoryOffset));
+        return request<EmployeeAccessDto>(`${ORGANIZATION_SHARING_PATH}${employeeAccessPath(scope)}?${params}`, {
           signal, cache: 'no-store', redirect: 'error', expectedStatus: 200,
-        }),
+        });
+      },
       update: (scope: EmployeeAccessScope, action: 'pause' | 'resume', body: SharingOperationIdentity & { version: string }) =>
         postSharingCommand(`${employeeAccessPath(scope)}/${action}`, body),
     },

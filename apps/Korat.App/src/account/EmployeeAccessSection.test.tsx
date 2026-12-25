@@ -4,7 +4,7 @@ import { http, HttpResponse } from 'msw';
 import { server } from '../../tests/setup';
 import { setLanguage } from '@/i18n';
 import { OrganizationSharingContent } from './OrganizationSharingSection';
-import type { EmployeeAccessDto, OrganizationSharingDto } from '@/types/api';
+import type { DirectoryMembershipPage, EmployeeAccessDto, OrganizationSharingDto } from '@/types/api';
 
 const accountId = '00000000-0000-4000-8000-000000000001';
 const organizationId = '00000000-0000-4000-8000-000000000002';
@@ -24,6 +24,17 @@ const access: EmployeeAccessDto = {
   accountId, organizationId, memberId, organizationName: 'Acme', memberName: 'Ada',
   directoryState: 'local', paused: false, version: 'opaque/version',
 };
+function membership(offset = 0, departmentCount = 2, groupCount = 33): DirectoryMembershipPage {
+  const entries = (prefix: string, count: number) => Array.from({ length: Math.min(32, Math.max(0, count - offset)) }, (_, index) => {
+    const number = offset + index;
+    return { id: `${prefix === 'department' ? '10000000' : '20000000'}-0000-4000-8000-${number.toString(16).padStart(12, '0')}`, name: number === 1 ? null : `${prefix} name ${number}` };
+  });
+  return { observedAt: new Date(Date.now() - 60_000).toISOString(), validUntil: new Date(Date.now() + 60_000).toISOString(),
+    offset, departmentCount, groupCount, departments: entries('department', departmentCount), groups: entries('group', groupCount) };
+}
+function directoryAccess(page: DirectoryMembershipPage): EmployeeAccessDto {
+  return { ...access, directoryState: 'current', paused: true, directoryMembership: page };
+}
 const path = (org = organizationId, member = memberId) =>
   `/api/organization-sharing/organizations/${org}/members/${member}/access`;
 
@@ -53,7 +64,7 @@ function deferred() {
   return { promise, resolve };
 }
 afterEach(() => {
-  setLanguage('auto');
+  act(() => setLanguage('auto'));
   document.cookie = '__Host-XSRF-TOKEN=; Secure; Path=/; Max-Age=0';
 });
 
@@ -318,4 +329,197 @@ describe('Employee access', () => {
     expect(screen.queryByText('Local pause set')).toBeNull();
     expect(screen.queryByRole('dialog')).toBeNull();
   });
+
+  it('shows the current directory path and direct groups, even when locally paused, loading each page on demand', async () => {
+    const first = membership();
+    const second = { ...membership(32), observedAt: first.observedAt, validUntil: first.validUntil };
+    const offsets: (string | null)[] = [];
+    server.use(http.get(path(), ({ request }) => {
+      const query = new URL(request.url).searchParams;
+      expect(query.get('accountId')).toBe(accountId);
+      expect(request.cache).toBe('no-store');
+      offsets.push(query.get('directoryOffset'));
+      return HttpResponse.json(directoryAccess(query.has('directoryOffset') ? second : first));
+    }));
+    mount();
+    selectOrganization();
+    enterMember();
+    check();
+    const card = await screen.findByRole('region', { name: 'Directory membership' });
+    expect(card).toHaveTextContent('Department path');
+    expect(card).toHaveTextContent('Direct groups');
+    expect(card.querySelector('time')).toHaveAttribute('datetime', first.observedAt);
+    expect(within(card).getAllByRole('list')[0]).toHaveTextContent('department name 0');
+    expect(within(card).getAllByRole('list')[0]).toHaveTextContent(first.departments[1].id);
+    expect(card).not.toHaveTextContent('department name 1');
+    expect(card).toHaveTextContent('Name unavailable');
+    expect(card).not.toHaveTextContent(first.departments[0].id);
+    fireEvent.click(within(card).getByRole('checkbox', { name: 'Show IDs' }));
+    expect(card).toHaveTextContent(first.departments[0].id);
+    expect(card).toHaveTextContent(first.groups[0].id);
+    expect(card).toHaveTextContent('Showing 32 of 33');
+    const groupScroll = within(card).getByRole('region', { name: 'Direct groups' });
+    expect(groupScroll).toHaveAttribute('tabindex', '0');
+    expect(groupScroll).toHaveClass('max-h-56', 'overflow-y-auto');
+    expect(within(card).queryByText('group name 32')).toBeNull();
+    expect(offsets).toEqual([null]);
+    fireEvent.click(within(card).getByRole('button', { name: 'Load more' }));
+    expect(await within(card).findByText('group name 32')).toBeVisible();
+    expect(within(card).getByText('group name 0')).toBeVisible();
+    expect(card).toHaveTextContent('Showing 33 of 33');
+    expect(within(card).queryByRole('button', { name: 'Load more' })).toBeNull();
+    expect(offsets).toEqual([null, '32']);
+    const { dialog } = confirm('Resume access');
+    expect(dialog).not.toHaveTextContent('group name 32');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('region', { name: 'Directory membership' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Check access' })).toBeEnabled();
+  });
+
+  it('distinguishes an older current response from confirmed empty lists, and translates the new labels', async () => {
+    let current: EmployeeAccessDto = { ...access, directoryState: 'current' };
+    server.use(http.get(path(), () => HttpResponse.json(current)));
+    mount();
+    selectOrganization();
+    enterMember();
+    check();
+    expect(await screen.findByText('Directory membership unknown. Check access to refresh.')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Pause access' })).toBeEnabled();
+    expect(screen.queryByText('No departments')).toBeNull();
+    current = directoryAccess(membership(0, 0, 0));
+    check();
+    expect(await screen.findByText('No departments')).toBeVisible();
+    expect(screen.getByText('No direct groups')).toBeVisible();
+    act(() => setLanguage('ru'));
+    expect(screen.getByText('Нет подразделений')).toBeVisible();
+    expect(screen.getByText('Нет прямых групп')).toBeVisible();
+    act(() => setLanguage('es'));
+    expect(screen.getByText('Sin departamentos')).toBeVisible();
+    expect(screen.getByText('Sin grupos directos')).toBeVisible();
+  });
+
+  it.each(['version', 'scope', 'offset', 'count', 'overlap', 'missing', 401, 403, 503] as const)(
+    'discards every directory entry and the decision when the later page fails (%s)', async (failure) => {
+      const first = membership();
+      const second = { ...membership(32), observedAt: first.observedAt, validUntil: first.validUntil };
+      server.use(http.get(path(), ({ request }) => {
+        if (!new URL(request.url).searchParams.has('directoryOffset')) return HttpResponse.json(directoryAccess(first));
+        if (typeof failure === 'number') return new HttpResponse(null, { status: failure });
+        const changed = directoryAccess(second);
+        switch (failure) {
+          case 'version': changed.version = 'changed'; break;
+          case 'scope': changed.memberId = otherMember; break;
+          case 'offset': second.offset = 0; break;
+          case 'count': second.departmentCount = 3; break;
+          case 'overlap': second.groups[0].id = first.groups[0].id; break;
+          case 'missing': delete changed.directoryMembership; break;
+        }
+        return HttpResponse.json(changed);
+      }));
+      mount();
+      selectOrganization();
+      enterMember();
+      check();
+      await screen.findByText('department name 0');
+      fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
+      if (failure === 401 || failure === 403) await screen.findByRole('link', { name: failure === 401 ? 'Sign in' : 'Continue with SSO' });
+      else await screen.findByRole('alert');
+      expect(screen.queryByText('department name 0')).toBeNull();
+      expect(screen.queryByText('group name 32')).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Resume access' })).toBeNull();
+    });
+
+  it.each(['stale', 'suspended', 'local', 'expired', 'invalid time', 'invalid name', 'invalid id', 'noncanonical id', 'short page'] as const)(
+    'does not render invalid or non-current directory payloads (%s)', async (kind) => {
+      const page = membership();
+      const data = directoryAccess(page);
+      if (kind === 'stale' || kind === 'suspended' || kind === 'local') data.directoryState = kind;
+      if (kind === 'expired') page.validUntil = new Date(Date.now() - 1_000).toISOString();
+      if (kind === 'invalid time') page.observedAt = '2000-02-31T00:00:00Z';
+      if (kind === 'invalid name') page.departments[0].name = '';
+      if (kind === 'invalid id') page.departments[0].id = 'department';
+      if (kind === 'noncanonical id') page.departments[0].id = page.departments[0].id.replaceAll('-', '');
+      if (kind === 'short page') page.groups.pop();
+      server.use(http.get(path(), () => HttpResponse.json(data)));
+      mount();
+      selectOrganization();
+      enterMember();
+      check();
+      expect(await screen.findByRole('alert')).toHaveTextContent('Could not check employee access');
+      expect(screen.queryByText('department name 0')).toBeNull();
+    });
+
+  it.each(['new export', 'older server'] as const)('requires a fresh check after a second-page review encounters a %s', async (change) => {
+    const first = membership();
+    const second = { ...membership(32), observedAt: first.observedAt, validUntil: first.validUntil };
+    let review = directoryAccess(first);
+    const post = vi.fn(() => new HttpResponse(null, { status: 204 }));
+    server.use(http.get(path(), ({ request }) => HttpResponse.json(
+      new URL(request.url).searchParams.has('directoryOffset') ? directoryAccess(second) : review,
+    )), http.post(`${path()}/resume`, post));
+    mount();
+    selectOrganization();
+    enterMember();
+    check();
+    fireEvent.click(await screen.findByRole('button', { name: 'Load more' }));
+    await screen.findByText('group name 32');
+    const { button } = confirm('Resume access');
+    review = change === 'new export' ? { ...review, version: 'changed' }
+      : { ...access, paused: true, directoryState: 'current' };
+    fireEvent.click(button);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Directory membership changed');
+    expect(screen.queryByText('group name 32')).toBeNull();
+    expect(screen.queryByText('department name 0')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Resume access' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Check access' })).toBeEnabled();
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it('clears an open confirmation when directory validity expires without writing', async () => {
+    const page = membership();
+    const deadline = Date.parse(page.validUntil);
+    const post = vi.fn(() => new HttpResponse(null, { status: 204 }));
+    server.use(http.get(path(), () => HttpResponse.json(directoryAccess(page))), http.post(`${path()}/resume`, post));
+    mount();
+    selectOrganization();
+    enterMember();
+    check();
+    await screen.findByText('department name 0');
+    confirm('Resume access');
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(deadline);
+    try {
+      fireEvent.focus(window);
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(screen.queryByText('department name 0')).toBeNull();
+      expect(screen.getByRole('alert')).toHaveTextContent('Directory membership has expired');
+      expect(post).not.toHaveBeenCalled();
+    } finally { clock.mockRestore(); }
+  });
+
+  it('aborts directory pagination when the selected member or account tab changes', async () => {
+    const first = membership();
+    const second = { ...membership(32), observedAt: first.observedAt, validUntil: first.validUntil };
+    const later = deferred();
+    const entered = deferred();
+    server.use(http.get(path(), async ({ request }) => {
+      if (!new URL(request.url).searchParams.has('directoryOffset')) return HttpResponse.json(directoryAccess(first));
+      entered.resolve();
+      await later.promise;
+      return HttpResponse.json(directoryAccess(second));
+    }));
+    const { rerender, refresh } = mount();
+    selectOrganization();
+    enterMember();
+    check();
+    await screen.findByText('department name 0');
+    fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
+    await entered.promise;
+    rerender(<OrganizationSharingContent overview={overview} visible={false} refresh={refresh} />);
+    await act(async () => { later.resolve(); });
+    rerender(<OrganizationSharingContent overview={overview} visible refresh={refresh} />);
+    expect(screen.queryByText('department name 0')).toBeNull();
+    expect(screen.queryByText('group name 32')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Check access' })).toBeEnabled();
+  });
+
 });

@@ -16,6 +16,8 @@ const organizationName = 'Northern Workshop';
 const memberName = 'Synthetic Employee';
 const labels = {
   en: {
+    membershipChanged: 'Directory membership changed. Check access again.',
+    membership: 'Directory membership', more: 'Load more',
     sharing: 'Team sharing', heading: 'Employee access', org: 'Employee organization',
     employee: 'Employee from invitations', check: 'Check access',
     pause: 'Pause access', resume: 'Resume access',
@@ -26,6 +28,8 @@ const labels = {
     resumeImpact: 'Previous assignments will not be restored.',
   },
   ru: {
+    membershipChanged: 'Данные об отделе и группах изменились. Проверьте доступ ещё раз.',
+    membership: 'Отдел и группы', more: 'Показать ещё',
     sharing: 'Общий доступ', heading: 'Доступ сотрудника', org: 'Организация сотрудника',
     employee: 'Сотрудник из приглашений', check: 'Проверить доступ',
     pause: 'Приостановить доступ', resume: 'Снять паузу',
@@ -36,6 +40,8 @@ const labels = {
     resumeImpact: 'Ранее выданный доступ не восстановится.',
   },
   es: {
+    membershipChanged: 'La pertenencia al directorio ha cambiado. Comprueba el acceso de nuevo.',
+    membership: 'Pertenencia según el directorio', more: 'Cargar más',
     sharing: 'Acceso del equipo', heading: 'Acceso del empleado', org: 'Organización del empleado',
     employee: 'Empleado de las invitaciones', check: 'Comprobar acceso',
     pause: 'Pausar acceso', resume: 'Reanudar acceso',
@@ -83,6 +89,15 @@ async function exercise(browser, locale, width) {
     accountId: owner, organizationId: id, organizationName: name, memberId: member, memberName,
     version: 'A'.repeat(64), paused: false, directoryState: mobile && id === organization ? 'suspended' : 'local',
   }]));
+  const observedAt = new Date(Date.now() - 60_000).toISOString();
+  const validUntil = new Date(Date.now() + 3_600_000).toISOString();
+  const departments = ['Product', 'Quality'].map((name, i) => ({ name, id: `12000000-aaaa-4000-a000-00000000000${i}` }));
+  const groups = Array.from({ length: 33 }, (_, i) => ({
+    id: `34000000-bbbb-4000-b000-${String(i + 1).padStart(12, '0')}`,
+    name: i === 1 ? null : i === 28 ? 'W'.repeat(80)
+      : ['Product research', null, 'Launch reviews', 'Customer support', 'Documentation', 'Operations'][i] ?? `Team ${i + 1}`,
+  }));
+  let showDirectory = false;
   const operationIds = new Set();
   let nextRead;
   let nextAfterWrite;
@@ -105,12 +120,22 @@ async function exercise(browser, locale, width) {
         for (const [id, current] of state) {
           if (path !== accessPath(id)) continue;
           assert.equal(url.searchParams.get('accountId'), owner);
-          reads.push({ id, version: current.version });
+          const offset = Number(url.searchParams.get('directoryOffset') ?? 0);
+          assert.ok(offset === 0 || (offset === 32 && showDirectory && id === organization));
+          reads.push({ id, version: current.version, offset });
           const waiting = nextRead;
           nextRead = undefined;
           if (waiting) {
             waiting.started.resolve();
             await waiting.release.promise;
+          }
+          if (showDirectory && id === organization) {
+            assert.equal(current.directoryState, 'current');
+            const directoryMembership = {
+              observedAt, validUntil, offset, departmentCount: departments.length, groupCount: groups.length,
+              departments: departments.slice(offset, offset + 32), groups: groups.slice(offset, offset + 32),
+            };
+            return await route.fulfill({ json: { ...current, directoryMembership } });
           }
           return await route.fulfill({ json: current });
         }
@@ -178,7 +203,7 @@ async function exercise(browser, locale, width) {
     assert.ok(content.includes(source), 'Missing source status');
     assert.ok(content.includes(name === t.pause ? t.pauseImpact : t.resumeImpact), 'Confirmation omits the consequence of this action');
     await checkWidth();
-    if (process.argv[3]) await page.screenshot({ path: join(process.argv[3], `employee-${name === t.pause ? 'pause' : 'resume'}-${locale}-${width}.png`) });
+    if (process.argv[3] && !showDirectory) await page.screenshot({ path: join(process.argv[3], `employee-${name === t.pause ? 'pause' : 'resume'}-${locale}-${width}.png`) });
     await press(dialog.getByRole('button', { name, exact: true }));
   }
   try {
@@ -243,6 +268,61 @@ async function exercise(browser, locale, width) {
     await press(button(t.check));
     await status(t.unpaused).waitFor();
     assert.equal(reads.at(-1).id, otherOrganization);
+    // Review the same account in two organizations, including a second page.
+    showDirectory = true;
+    Object.assign(state.get(organization), { directoryState: 'current', version: 'E'.repeat(64) });
+    await page.getByLabel(t.org, { exact: true }).selectOption(organization);
+    await page.getByLabel(t.employee, { exact: true }).selectOption(member);
+    await press(button(t.check));
+    const membership = page.getByRole('region', { name: t.membership, exact: true });
+    await membership.waitFor();
+    assert.deepEqual(await membership.locator('ol bdi').allTextContents(), ['Product', 'Quality']);
+    assert.deepEqual(await membership.locator('time').evaluateAll(nodes => nodes.map(n => n.dateTime)), [observedAt, validUntil]);
+    const rows = membership.locator('ul li');
+    assert.equal(await rows.count(), 32);
+    assert.ok((await rows.nth(1).innerText()).includes(groups[1].id));
+    await checkWidth();
+    for (const list of await membership.getByRole('region').all()) {
+      assert.ok(await list.evaluate(node => node.scrollWidth <= node.clientWidth + 1), 'Membership list overflows');
+    }
+    if (process.argv[3]) {
+      await membership.evaluate(node => node.scrollIntoView({ block: 'start' }));
+      await page.screenshot({ path: join(process.argv[3], `directory-${locale}-${width}.png`) });
+    }
+    const showIds = membership.getByRole('checkbox');
+    assert.equal(await membership.getByText(groups[0].id, { exact: true }).count(), 0);
+    await press(showIds);
+    await membership.getByText(groups[0].id, { exact: true }).waitFor();
+    await checkWidth();
+    await press(button(t.more));
+    await membership.getByText('Team 33', { exact: true }).waitFor();
+    assert.equal(reads.at(-1).offset, 32);
+    assert.equal(await rows.count(), 33);
+    assert.equal(await button(t.more).count(), 0);
+
+    // A group beyond page one changes. The first page and timestamps stay
+    // identical, so only the server's version can fence the old decision.
+    groups[32].name = 'Support';
+    state.get(organization).version = 'F'.repeat(64);
+    await confirmAction(t.pause, t.current);
+    await status(t.membershipChanged).waitFor();
+    assert.equal(await membership.count(), 0);
+    assert.equal(await button(t.pause).count(), 0);
+    assert.deepEqual(writes, ['pause', 'resume']);
+    await press(button(t.check));
+    await press(button(t.more));
+    await membership.getByText('Support', { exact: true }).waitFor();
+    await confirmAction(t.pause, t.current);
+    await status(t.paused).waitFor();
+    await membership.waitFor();
+    assert.deepEqual(writes, ['pause', 'resume', 'pause']);
+    await page.getByLabel(t.org, { exact: true }).selectOption(otherOrganization);
+    assert.equal(await membership.count(), 0);
+    await page.getByLabel(t.employee, { exact: true }).selectOption(member);
+    await press(button(t.check));
+    await status(t.local).waitFor();
+    assert.equal(await page.getByText('Quality', { exact: true }).count(), 0);
+    assert.deepEqual(writes, ['pause', 'resume', 'pause']);
     assert.deepEqual(failures, []);
   } finally {
     for (const waiting of gates) waiting.release.resolve();
