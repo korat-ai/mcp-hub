@@ -1,0 +1,61 @@
+name: Test server and CLI
+
+# Runs every .NET suite of the server and the CLI in full. The other workflows run named
+# parts of these suites and require that nothing in them is skipped.
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/test-server.yml'
+      - 'global.json'
+      - 'Directory.Build.props'
+      - 'Directory.Packages.props'
+      - 'apps/Korat.Cli/**'
+      - 'apps/Korat.Cloud/**'
+      - 'apps/Korat.Demo.EchoMcp/**'
+      - 'protocol/**'
+      - 'src/**'
+      - 'tests/Fixtures/PublisherTestChild/**'
+      - 'tests/Korat.Auth.Tests/**'
+      - 'tests/Korat.Cli.Tests/**'
+      - 'tests/Korat.Cloud.ContractTests/**'
+      - 'tests/Korat.Cloud.IntegrationTests/**'
+      - 'tests/Korat.Domain.Tests/**'
+      - 'tests/Korat.Persistence.Tests/**'
+      - 'tests/Korat.Protocol.Tests/**'
+
+permissions:
+  contents: read
+
+jobs:
+  dotnet:
+    name: ${{ matrix.project }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        project:
+          - Korat.Auth.Tests
+          - Korat.Cli.Tests
+          - Korat.Cloud.ContractTests
+          - Korat.Cloud.IntegrationTests
+          - Korat.Domain.Tests
+          - Korat.Persistence.Tests
+          - Korat.Protocol.Tests
+    steps:
+      - name: Check out pull request
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install .NET SDK
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
+        with:
+          global-json-file: global.json
+
+      # PostgreSQL and NATS come from Testcontainers; the runner has Docker.
+      - name: Test
+        run: dotnet test "tests/${{ matrix.project }}"

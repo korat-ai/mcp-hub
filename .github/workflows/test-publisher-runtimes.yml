@@ -1,0 +1,54 @@
+name: Test Rust publisher and .NET SDK
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/test-publisher-runtimes.yml'
+      - 'global.json'
+      - 'Directory.Build.props'
+      - 'Directory.Packages.props'
+      - 'protocol/**'
+      - 'runtimes/rust-publisher/**'
+      - 'sdks/conformance/**'
+      - 'sdks/dotnet/**'
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    name: Rust publisher
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out pull request
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the protobuf compiler
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends protobuf-compiler
+
+      - name: Test
+        working-directory: runtimes/rust-publisher
+        run: cargo test --locked --features synthetic
+
+  dotnet_sdk:
+    name: .NET SDK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out pull request
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install .NET SDK
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
+        with:
+          global-json-file: global.json
+
+      - name: Test
+        run: dotnet test sdks/dotnet/Korat.Publisher.Tests
