@@ -10,6 +10,7 @@ from threading import Thread
 
 
 TOOL = "runbooks__get_runbook"
+REQUEST_TAG = "example.test/readCheck"
 UNAVAILABLE = "Synthetic runbook unavailable"
 _PROTOCOLS = ("2025-03-26", "2025-06-18", "2025-11-25")
 _CONTRACT = Path(__file__).resolve().parents[2] / "sdks" / "conformance" / "runbooks-v1.json"
@@ -24,10 +25,14 @@ class _Evidence:
     url: str = field(repr=False)
     port: int
     methods: list[str] = field(default_factory=list)
-    calls: int = 0
+    call_tags: list[str | None] = field(default_factory=list, repr=False)
     reads: int = 0
     valid: bool = True
     receipt: str | None = field(default=None, repr=False)
+
+    @property
+    def calls(self):
+        return len(self.call_tags)
 
 
 def unique_object(pairs):
@@ -162,9 +167,10 @@ def fixture():
                 return
             method = request["method"]
             params = request.get("params", {})
-            if not isinstance(params, dict) or not isinstance(params.pop("_meta", {}), dict):
+            if not isinstance(params, dict) or not isinstance(params.get("_meta", {}), dict):
                 self.reject(400)
                 return
+            meta = params.pop("_meta", {})
             request_id = request.get("id")
             notification = method == "notifications/initialized"
             if (notification and "id" in request or
@@ -213,7 +219,8 @@ def fixture():
                 if evidence.calls >= 2 or (evidence.calls == 1 and first_call_id == request_id):
                     self.reject(400)
                     return
-                evidence.calls += 1
+                tag = meta.get(REQUEST_TAG)
+                evidence.call_tags.append(tag if isinstance(tag, str) else None)
                 if evidence.calls == 1:
                     first_call_id = request_id
                     evidence.reads += 1

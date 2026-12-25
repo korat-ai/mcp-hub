@@ -87,9 +87,11 @@ Expect a zero exit status and a short JSON report. Check these results in order.
 2. `textAndStructuredMatch` and `receiptMatched` confirm the complete
    document in both representations and the unique source receipt. The
    successful response leaves out `isError` on the wire.
-3. `nextCallUnavailable` checks that the same client received an explicit
-   tool error without the previous document. Expect two calls and one
-   successful read. This is a programmed fixture response.
+3. `requestsMatched` confirms each call reached the local source with
+   its own temporary request tag. `nextCallUnavailable` checks that the
+   same client received an explicit tool error without the previous
+   document. Expect two calls and one successful read. The error is a
+   programmed fixture response. The tags stay in the local check.
 
 On failure check the CLI version and local prerequisites before trying the
 work setup. A timeout leaves the result inconclusive. The automated tests

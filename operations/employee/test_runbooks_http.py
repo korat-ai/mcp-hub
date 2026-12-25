@@ -3,8 +3,10 @@ import http.client
 import io
 import json
 import unittest
+from unittest.mock import patch
 from urllib.parse import urlsplit
 
+import codex_http_check as check
 import runbooks_http
 
 
@@ -141,6 +143,41 @@ class RunbooksHttpTests(unittest.TestCase):
             self.assertEqual((service.calls, service.reads), (0, 0))
             self.assertFalse(service.valid)
             self.assertNotIn("tools/call", service.methods)
+
+    def test_a_reply_received_before_the_second_request_does_not_count(self):
+        with runbooks_http.fixture() as service:
+            cached = []
+            sent = []
+            verify = check.verify_read
+
+            def prefetch(*args):
+                verified = verify(*args)
+                status, reply = self.call(service, request_id=4)
+                self.assertEqual(status, 200)
+                cached.append(reply["result"])
+                return verified
+
+            def rpc(method, params):
+                if method == "thread/start":
+                    self.initialize(service)
+                    return {"thread": {"id": "thread"}}
+                if method == "mcpServerStatus/list":
+                    tool, = self.discover(service)["result"]["tools"]
+                    return {"data": [{"name": check.SERVER, "authStatus": "unsupported",
+                                      "tools": {tool["name"]: tool}}]}
+                sent.append(service.calls)
+                if cached:
+                    return cached[0]
+                body = {k: v for k, v in params.items() if k in ("tool", "arguments", "_meta")}
+                body["name"] = body.pop("tool")
+                return self.rpc(service, "tools/call", body, request_id=3)[1]["result"]
+
+            with patch.object(check, "verify_read", side_effect=prefetch):
+                with self.assertRaises(check.CheckFailed):
+                    check.exercise(rpc, service)
+            self.assertEqual((service.calls, service.reads), (2, 1))
+            self.assertTrue(service.valid)
+            self.assertEqual(sent, [0])
 
     def test_a_new_initialization_needs_its_own_discovery(self):
         with runbooks_http.fixture() as service:

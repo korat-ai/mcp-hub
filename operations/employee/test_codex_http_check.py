@@ -93,7 +93,7 @@ class CodexHttpCheckTests(unittest.TestCase):
 
     def test_only_the_two_expected_calls_in_the_original_thread_count(self):
         def run(fault):
-            source = SimpleNamespace(valid=True, calls=0, reads=0, receipt=None, methods=[])
+            source = SimpleNamespace(valid=True, calls=0, reads=0, receipt=None, methods=[], call_tags=[])
             calls = []
             def rpc(method, params):
                 if method == "thread/start":
@@ -105,6 +105,9 @@ class CodexHttpCheckTests(unittest.TestCase):
                     return self.listing
                 if method != "mcpServer/tool/call":
                     return {}
+                tag = params.pop("_meta")["example.test/readCheck"]
+                self.assertTrue(tag)
+                self.assertNotIn(tag, source.call_tags)
                 self.assertEqual(params, {"threadId": "one", "server": check.SERVER,
                                           "tool": "runbooks__get_runbook",
                                           "arguments": {"runbook_id": "release-rollback"}})
@@ -112,6 +115,7 @@ class CodexHttpCheckTests(unittest.TestCase):
                 if fault != "no-call":
                     source.calls += 1
                     source.methods.append("tools/call")
+                    source.call_tags.append(tag)
                 if len(calls) == 1:
                     source.receipt, source.reads = "only-this-read", 1
                     return self.success
@@ -121,12 +125,16 @@ class CodexHttpCheckTests(unittest.TestCase):
                     source.reads += 1
                 if fault == "invalid":
                     source.valid = False
+                if fault == "previous-request":
+                    source.call_tags[-1] = source.call_tags[0]
+                if fault == "no-tag":
+                    source.call_tags[-1] = None
                 return self.success if fault == "stale" else self.unavailable
             self.assertEqual(check.exercise(rpc, source), ("Synthetic release rollback runbook",
                                                            "SYNTHETIC-RUNBOOK-RELEASE-ROLLBACK-v1"))
             self.assertEqual(len(calls), 2)
         run(None)
-        for fault in ("early", "no-call", "retry", "extra-read", "invalid", "stale"):
+        for fault in ("early", "no-call", "retry", "extra-read", "invalid", "stale", "previous-request", "no-tag"):
             with self.subTest(fault=fault), self.assertRaises(check.CheckFailed):
                 run(fault)
 

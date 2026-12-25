@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import secrets
 import select
 import shutil
 import subprocess
@@ -79,12 +80,25 @@ def exercise(rpc, source):
     require(source.valid and "tools/list" in source.methods and source.calls == source.reads == 0
             and source.receipt is None, "Expected discovery before any read.")
 
-    params = {"threadId": thread, "server": SERVER, "tool": runbooks_http.TOOL,
-              "arguments": {"runbook_id": "release-rollback"}}
-    result = rpc("mcpServer/tool/call", params)
-    require(source.valid and source.calls == source.reads == 1, "Expected one new read.")
+    # A retry of the first call can also produce a total of two requests.
+    # Match each app-server request to its own HTTP delivery in order.
+    sent = []
+
+    def call():
+        require(source.valid and source.call_tags == sent, "Unexpected call before sending.")
+        sent.append(f"{len(sent) + 1}-{secrets.token_hex(16)}")
+        response = rpc("mcpServer/tool/call", {
+            "threadId": thread, "server": SERVER, "tool": runbooks_http.TOOL,
+            "arguments": {"runbook_id": "release-rollback"},
+            "_meta": {runbooks_http.REQUEST_TAG: sent[-1]},
+        })
+        require(source.valid and source.call_tags == sent, "Call did not match its HTTP request.")
+        return response
+
+    result = call()
+    require(source.reads == 1, "Expected one new read.")
     verified = verify_read(result, source.receipt)
-    verify_unavailable(rpc("mcpServer/tool/call", params))
+    verify_unavailable(call())
     require(source.valid and source.calls == 2 and source.reads == 1,
             "Expected two distinct calls and just one read.")
     return verified
@@ -173,7 +187,8 @@ def run():
     require(source.valid and source.calls == 2 and source.reads == 1, "Unexpected source activity.")
     return {"client": VERSION, "transport": "direct loopback HTTP", "tool": runbooks_http.TOOL,
             "title": title, "marker": marker,
-            "discoveryBeforeRead": True, "textAndStructuredMatch": True, "receiptMatched": True,
+            "discoveryBeforeRead": True, "requestsMatched": True,
+            "textAndStructuredMatch": True, "receiptMatched": True,
             "nextCallUnavailable": True, "calls": source.calls, "reads": source.reads,
             "signInTested": False, "hubTested": False, "revocationTested": False}
 
