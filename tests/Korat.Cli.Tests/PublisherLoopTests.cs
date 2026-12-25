@@ -34,6 +34,37 @@ public sealed class PublisherLoopTests
     [Theory]
     [InlineData("service", "run")]
     [InlineData("up")]
+    public async Task A_service_manager_stops_it_together_with_its_MCP_servers(params string[] command)
+    {
+        if (OperatingSystem.IsWindows()) return; // no SIGTERM to send
+        await using var hub = await FakeHub.StartAsync();
+        await using var home = new KoratHome();
+        // Tells its process id, then ignores that its stdin was closed.
+        var script = Path.Combine(home.Directory, "stubborn-mcp");
+        await File.WriteAllTextAsync(script, "#!/bin/sh\necho $$\nexec sleep 300\n");
+        File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        await hub.SignInAsync(home, new LocalMcpServer { DisplayName = "stubborn", LaunchCommand = script });
+        var korat = home.Start(command);
+        var connection = await hub.NextConnectionAsync();
+        await korat.SaysAsync("'stubborn'");
+        await connection.SendFrameAsync("a", "stubborn", "hello\n");
+        var server = int.Parse(await connection.ReadUntilAsync("a", "\n"));
+        Assert.True(IsRunning(server));
+
+        Assert.Equal(0, await korat.TerminateAsync());
+
+        Assert.False(IsRunning(server));
+
+        static bool IsRunning(int processId)
+        {
+            try { using var process = System.Diagnostics.Process.GetProcessById(processId); return !process.HasExited; }
+            catch (ArgumentException) { return false; }
+        }
+    }
+
+    [Theory]
+    [InlineData("service", "run")]
+    [InlineData("up")]
     public async Task A_config_that_breaks_while_connecting_does_not_end_the_process(params string[] command)
     {
         await using var hub = await FakeHub.StartAsync();

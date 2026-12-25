@@ -127,9 +127,14 @@ internal sealed class RunningKorat
     }
 
     /// <summary>Presses Ctrl+C and returns the exit code. Unix only.</summary>
-    public async Task<int> InterruptAsync()
+    public Task<int> InterruptAsync() => SignalAsync("-INT");
+
+    /// <summary>Stops it the way systemd does and returns the exit code. Unix only.</summary>
+    public Task<int> TerminateAsync() => SignalAsync("-TERM");
+
+    private async Task<int> SignalAsync(string signal)
     {
-        using (var kill = Process.Start("kill", ["-INT", Process.Id.ToString()]))
+        using (var kill = Process.Start("kill", [signal, Process.Id.ToString()]))
             await kill.WaitForExitAsync();
         await Process.WaitForExitAsync().WaitAsync(FakeHub.Deadline);
         return Process.ExitCode;

@@ -254,19 +254,7 @@ public static class ServiceCommand
 
         // ── Cancellation (SIGINT/SIGTERM) ────────────────────────────────────
         using var cts = new CancellationTokenSource();
-        Console.CancelKeyPress += (_, e) =>
-        {
-            e.Cancel = true;
-            cts.Cancel();
-        };
-        // On Unix, SIGTERM (e.g. launchd/systemd stopping the service) is raised as
-        // AppDomain.ProcessExit. Guard against the disposal race: on a clean Ctrl+C exit
-        // `using var cts` may already be disposed when ProcessExit fires, and Cancel() would
-        // then throw ObjectDisposedException → the process aborts with a stack trace.
-        AppDomain.CurrentDomain.ProcessExit += (_, _) =>
-        {
-            try { cts.Cancel(); } catch (ObjectDisposedException) { /* already shutting down */ }
-        };
+        using var signals = new ShutdownSignals(cts);
 
         if (OperatingSystem.IsWindows())
         {

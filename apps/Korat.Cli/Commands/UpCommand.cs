@@ -73,18 +73,7 @@ public static class UpCommand
 
         var nodeName = string.IsNullOrWhiteSpace(displayName) ? Environment.MachineName : displayName;
         using var cts = new CancellationTokenSource();
-        Console.CancelKeyPress += (_, e) =>
-        {
-            e.Cancel = true;
-            cts.Cancel();
-        };
-        // SIGTERM surfaces here. Guard against the race where `using var cts` has already
-        // disposed the source on a normal Ctrl+C exit before ProcessExit fires (else
-        // Cancel() throws ObjectDisposedException → the process aborts with a stack trace).
-        AppDomain.CurrentDomain.ProcessExit += (_, _) =>
-        {
-            try { cts.Cancel(); } catch (ObjectDisposedException) { /* already shutting down */ }
-        };
+        using var signals = new ShutdownSignals(cts);
 
         // ── Outer reconnect loop (Bug 2) ─────────────────────────────────────
         // On stream loss (cloud restart) reconnect rather than exiting — mirrors
