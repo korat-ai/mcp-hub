@@ -54,12 +54,18 @@ function ServerAddActions({ locale }: { locale: ReturnType<typeof useLocale> }) 
   );
 }
 
+/** The list hides itself while its data is not current. The child route stays mounted beside it,
+ * so a failed poll cannot discard a dialog together with what the owner typed into it. */
 export function ServersPage() {
+  const atDetail = useAtChildRoute('/servers/$serverId');
+  return <>{!atDetail && <ServersList />}<Outlet /></>;
+}
+
+function ServersList() {
   const locale = useLocale();
   const t = serversMessages[locale];
   const copy = registryMessages[locale];
   const statuses = statusMessages[locale];
-  const atDetail = useAtChildRoute('/servers/$serverId');
 
   const space = useSpace();
   const disable = useDisableServer();
@@ -73,8 +79,6 @@ export function ServersPage() {
   // Single shared interval — all rows re-evaluate on the same tick (mirrors nodes.tsx).
   const nowMs = useNow(8_000);
   const skewMs = useMemo(() => computeSkew(space.data?.serverTime), [space.data?.serverTime]);
-
-  if (atDetail) return <Outlet />;
 
   const title = <h1 className="registry-title">{copy.servers}</h1>;
   const heading = <header className="registry-header">{title}<ServerAddActions locale={locale} /></header>;
@@ -103,7 +107,6 @@ export function ServersPage() {
           hint={formatMessage(t.emptyHint, { command: 'korat mcp add <name> --command "..."' })}
         />
         {connectCard}
-        <Outlet />
       </div>
     );
   }
@@ -244,7 +247,6 @@ export function ServersPage() {
         </>
       )}
       {connectCard}
-      <Outlet />
     </div>
   );
 }

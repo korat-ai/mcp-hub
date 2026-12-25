@@ -66,9 +66,11 @@ export { NodeDetailPage };
 
 interface NodeNoteCardProps {
   node: NodeDto;
+  /** The runtime could not be read just now: show only a note the owner is still writing. */
+  unavailable: boolean;
 }
 
-function NodeNoteCard({ node }: NodeNoteCardProps) {
+function NodeNoteCard({ node, unavailable }: NodeNoteCardProps) {
   const locale = useLocale();
   const t = runtimesMessages[locale];
   const nodeId = getIdValue(node.id);
@@ -111,6 +113,8 @@ function NodeNoteCard({ node }: NodeNoteCardProps) {
       },
     );
   }
+
+  if (unavailable && !editing) return null;
 
   return (
     <Card className="p-4 flex flex-col gap-2">
@@ -175,7 +179,21 @@ function NodeDetailPage() {
     [space.data?.serverTime],
   );
 
-  if (space.isPaused) return <ErrorState message={common.offlineNotice} onRetry={() => void space.refetch()} />;
+  const node = space.data?.nodes.find((n) => getIdValue(n.id) === nodeId);
+
+  // A failed or paused poll hides everything read earlier. The note card stays in the same place
+  // in the tree, so the owner keeps a note they were writing and can still save it.
+  if (space.isPaused || space.isError) {
+    return (
+      <div className="flex flex-col gap-5">
+        <ErrorState
+          message={space.isPaused ? common.offlineNotice : t.loadDetailFailed}
+          onRetry={() => void space.refetch()}
+        />
+        {node && <NodeNoteCard key="note" node={node} unavailable />}
+      </div>
+    );
+  }
 
   if (space.isPending) {
     return (
@@ -186,17 +204,6 @@ function NodeDetailPage() {
       </div>
     );
   }
-
-  if (space.isError) {
-    return (
-      <ErrorState
-        message={t.loadDetailFailed}
-        onRetry={() => space.refetch()}
-      />
-    );
-  }
-
-  const node = space.data.nodes.find((n) => getIdValue(n.id) === nodeId);
 
   if (!node) {
     return (
@@ -242,7 +249,7 @@ function NodeDetailPage() {
         <DetailRow label={common.lastSeen} value={relativeFromNow(node.lastSeenAt, serverNowMs)} mono />
       </Card>
 
-      <NodeNoteCard node={node} />
+      <NodeNoteCard key="note" node={node} unavailable={false} />
 
       <MiniSection icon={Server} title={t.publishedServers} count={servers.length}>
         <Card className="overflow-hidden p-0">
