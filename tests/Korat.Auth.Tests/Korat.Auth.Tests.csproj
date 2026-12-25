@@ -10,6 +10,9 @@
     <Using Include="Xunit" />
     <Compile Include="../release/EmployeeProcesses/*.cs"
              Condition="'$(EmployeeProcessRehearsal)' == 'true'" />
+    <EmbeddedResource Include="../../operations/employee/observation-inventory.sql"
+                      LogicalName="Employee.observation-inventory.sql"
+                      Condition="'$(EmployeeProcessRehearsal)' == 'true'" />
     <None Include="../../sdks/conformance/runbooks-v1.json" Link="runbooks-v1.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 

@@ -357,10 +357,12 @@ header and at most one data row, without the input UUID or any names or payloads
   statement time). The report does not test the request deadline separately. These
   figures cannot establish access, payload age or eligibility for deletion.
 * `read_heads` counts stored tickets, including stranded ones.
-  `stream_markers` and `stream_gaps` count rows linked to receipts, including
-  sealed receipts, disconnected streams and gaps before a first stream. These
-  three counts are independent of observation rows and live sessions.
-* The last six columns give the oldest known capture and the unmeasured
+  `session_receipts` counts the receipts reached through the original handle
+  and backend intents. This includes receipts without a stream or a live
+  session. `stream_markers` and `stream_gaps` count the linked rows independently.
+  Multiple gaps on one sealed receipt count that receipt once. A marker can
+  be disconnected and a gap can precede the first marker.
+* The six age columns give the oldest known capture and the unmeasured
   portion of each slot's total. Compare `oldest_current_capture_at` and
   `oldest_previous_capture_at` to `as_of`. They may come from different
   activations. A blank timestamp means no occupied slot of that kind has
@@ -368,6 +370,16 @@ header and at most one data row, without the input UUID or any names or payloads
   `undated_previous_count` and `undated_previous_bytes` include missing,
   non-finite and future dates on occupied slots. If any count is positive,
   the oldest known date cannot bound the age of all stored lists.
+* The five appended fields are `session_receipts`, `session_receipt_bytes`,
+  `read_head_bytes`, `stream_marker_bytes` and `stream_gap_bytes`. Each byte
+  total covers the stored fields of its own rows. Count the encoded bytes of
+  text IDs and the [sizes of the fixed-width values](https://www.postgresql.org/docs/16/functions-admin.html#FUNCTIONS-ADMIN-DBSIZE)
+  (16 for a UUID, one for a boolean, four for a present execution count).
+  Null fields contribute zero. Whole-row packing can vary with the query plan.
+  Keep these figures separate from the snapshot budget. They exclude row
+  headers, alignment, indexes, free space, WAL and other tables such as audit.
+  Use the [two-organization check](../operations/employee-observation-retirement.md#measure-employee-discovery)
+  to observe a ticket while another listing is still in progress.
 
 Run this report on demand. It looks up observations by the selected activation's
 primary key to avoid buffering other organizations' lists in a large join.

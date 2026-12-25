@@ -34,7 +34,8 @@ separate processes with independent service providers and connection pools
 of up to eight connections each. The recorder uses an additional unpooled
 connection for each coordinated call. The test controls concurrency itself.
 The pair has five minutes to finish. Both named tests must pass exactly once.
-Require all three success lines.
+Require all three success lines on standard error and one validated
+[discovery summary](#measure-employee-discovery) on standard output.
 
 ```text
 Verified both employee maintenance processes
@@ -120,6 +121,70 @@ worker must then record a fresh authorized list. A missing confirmation or
 unexpected value fails the run. Never clear an occupied slot based on age.
 The test uses scripted pages and a private database. It does not establish
 production throughput or prove an installed client can connect.
+
+## Measure employee discovery
+
+The ordinary two-process run includes a three-round check inside the recorder.
+To run the longer [measurement](../../tests/release/EmployeeProcesses/DiscoveryLoad.cs)
+alone, use the same prerequisites and a fresh private database.
+
+```sh
+python3 -B tests/release/check_employee_processes.py --postgres-bin "$PG_BIN" --measure-discovery
+```
+
+Require exit code zero and a single JSON object with `rounds` equal to 64.
+The recorder checks each case on one host, first with collection disabled
+(`off`), then enabled (`on`) in a separate database. Both runs use the same
+two organizations, three distinct approvals and one optional slot per organization.
+The first employee belongs to both organizations and holds a separate grant
+in each. The second employee belongs to the busy organization. The fixture
+warms up each session with one listing. Each measured listing uses
+the existing authorized session and a new in-memory backend with two scripted
+pages. Each page requires the normal dispatch check. No tool calls are expected.
+
+Read each group separately. In each round the busy organization's first
+listing (`held`) stops between pages until all of the following have finished.
+
+1. The second employee refreshes seven times. The quieter organization requests
+   a listing (`quiet`) concurrently with that loop. Neither first listing can
+   request its second page until the other has started. Any wait for this
+   rendezvous is included in the timing. Both tasks must finish before
+   checking the result against storage.
+2. The second employee makes an eighth request. The eight listings make up
+   `busy`. With collection on, none may start optional work. The last leaves
+   a read head for this employee while the prior saved data stays unchanged.
+3. The quieter organization always requests a separate list (`quiet_check`).
+   Its first result stays in the measurement even if it was unsuccessful.
+   The check must save a new revision with collection on. The original
+   listing must still own the same slot in the other organization.
+
+After the holder finishes, `recovery` requires the second employee to refresh
+and clear the outstanding ticket. The access records and audit must still match.
+
+* `listed` counts complete authorized two-page responses. With collection on,
+  `observed` counts confirmed fresh saves and `skipped` counts listings without
+  one. A worker callback alone cannot confirm a save. A missed simultaneous
+  save must leave the previous payloads and dates intact. The live reader
+  must withhold that old result. Skips include storage interruptions, so a
+  count alone cannot identify a database error or a capacity refusal. With
+  collection off both optional counters must be zero.
+* `p50_us`, `p95_us` and `max_us` are nearest-rank elapsed microseconds for
+  the listing operation, including page authorization and optional recording.
+  Setup, warm-up and subsequent verification are outside that timer. The
+  holder also includes the deliberately nested work and checks. Compare the
+  other groups to their matching groups with recording off.
+* `busy_store` and `quiet_store` sample the [inventory](../architecture/member-tool-observations.md#measure-one-organizations-stored-lists)
+  before the last holder resumes. `payload_bytes` covers the current and
+  previous lists together. Compare this separately with the counts and field
+  bytes for receipts, heads, stream markers and gaps. No stream gap is
+  induced in this workload. The storage tests cover several per receipt.
+
+A successful check can still report missed simultaneous observations. Inspect
+`on.quiet.skipped` before drawing conclusions. Scheduling two tasks does not
+guarantee overlap of individual SQL statements. The numbers describe a small,
+closed workload with shared tables, simulated pages and no network delay.
+They cannot establish production capacity, fairness at saturation or a
+recommended customer limit.
 
 ## What the two operations do
 

@@ -60,25 +60,51 @@ WITH input AS (
     FROM observations
 ), receipts AS (
     -- History is durable even if the backend never had a live session or observation.
-    SELECT r."SessionId"
+    -- Estimate logical field bytes: text octets and the fixed widths of boolean,
+    -- integer and UUID values. Null values contribute zero. Whole-row datum size
+    -- depends on how PostgreSQL packs the row and can vary with the query plan.
+    SELECT r."SessionId", octet_length(r."SessionId") + pg_column_size(r."Sealed")
+           + coalesce(pg_column_size(r."HttpExecutionCount"), 0) AS metadata_bytes
     FROM activations a
     JOIN public."MemberHandleIntents" h ON h."ActivationId" = a."Id" AND h."GrantId" = a."GrantId"
     JOIN public."MemberBackendIntents" b ON b."Handle" = h."Handle"
     JOIN public."MemberSessionReceipts" r ON r."SessionId" = b."SessionId"
+), receipt_totals AS (
+    SELECT count(*) AS session_receipts, coalesce(sum(metadata_bytes), 0) AS session_receipt_bytes
+    FROM receipts
+), read_head_totals AS (
+    -- Each metadata table contributes its own row count and logical field bytes.
+    -- Joining markers and gaps together would multiply the marker and receipt sizes.
+    SELECT count(*) AS read_heads,
+           coalesce(sum(pg_column_size(h."ActivationId") + octet_length(h."GrantId")
+                        + pg_column_size(h."Revision")), 0) AS read_head_bytes
+    FROM activations a
+    JOIN public."MemberToolReadHeads" h ON h."ActivationId" = a."Id" AND h."GrantId" = a."GrantId"
+), stream_totals AS (
+    SELECT count(*) AS stream_markers,
+           coalesce(sum(octet_length(s."SessionId") + pg_column_size(s."StreamId")
+                        + pg_column_size(s."Connected")), 0) AS stream_marker_bytes
+    FROM receipts r
+    JOIN public."MemberToolStreams" s ON s."SessionId" = r."SessionId"
+), gap_totals AS (
+    SELECT count(*) AS stream_gaps,
+           coalesce(sum(octet_length(g."SessionId") + pg_column_size(g."StreamId")), 0) AS stream_gap_bytes
+    FROM receipts r
+    JOIN public."MemberToolStreamGaps" g ON g."SessionId" = r."SessionId"
 )
 SELECT t.as_of, t.organization_present, o.scope_mismatches, o.observation_rows,
        o.current_count, o.current_bytes, o.previous_count, o.previous_bytes, o.ended_rows,
        o.ended_current_count, o.ended_current_bytes, o.ended_previous_count, o.ended_previous_bytes,
-       (SELECT count(*) FROM activations a
-        JOIN public."MemberToolReadHeads" h ON h."ActivationId" = a."Id" AND h."GrantId" = a."GrantId") AS read_heads,
-       (SELECT count(*) FROM receipts r
-        JOIN public."MemberToolStreams" s ON s."SessionId" = r."SessionId") AS stream_markers,
-       (SELECT count(*) FROM receipts r
-        JOIN public."MemberToolStreamGaps" g ON g."SessionId" = r."SessionId") AS stream_gaps,
+       h.read_heads, s.stream_markers, g.stream_gaps,
        o.oldest_current_capture_at, o.undated_current_count, o.undated_current_bytes,
-       o.oldest_previous_capture_at, o.undated_previous_count, o.undated_previous_bytes
+       o.oldest_previous_capture_at, o.undated_previous_count, o.undated_previous_bytes,
+       r.session_receipts, r.session_receipt_bytes, h.read_head_bytes, s.stream_marker_bytes, g.stream_gap_bytes
 FROM target t
 CROSS JOIN observation_totals o
+CROSS JOIN receipt_totals r
+CROSS JOIN read_head_totals h
+CROSS JOIN stream_totals s
+CROSS JOIN gap_totals g
 -- The organization record may have been removed while its activation history survives.
 WHERE t.organization_present OR EXISTS (SELECT 1 FROM activations);
 

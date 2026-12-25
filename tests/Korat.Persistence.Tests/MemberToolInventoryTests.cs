@@ -1,3 +1,4 @@
+using System.Text;
 using Korat.Domain;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
@@ -100,29 +101,35 @@ public sealed partial class MemberActivationStorageTests
             AddActivation(db, "historical-no-evidence", revoked: true, organizationId: historyWithoutEvidence);
             await db.SaveChangesAsync();
             var corrupted = InventoryObservation(mismatch, "current", current: 77, previous: 33);
+            var historicalHandle = HandleIntent(historical.Activation, 'D');
+            var historicalSession = SessionId.New().Value;
             db.AddRange(corrupted, InventoryObservation(first, "current", current: 2),
                 InventoryObservation(second, "current", current: 3),
                 InventoryObservation(historical, "unavailable", current: 4, previous: 1),
                 new MemberToolReadHead { ActivationId = mismatch.Activation.Id, GrantId = mismatch.Grant.Id,
-                    Revision = Guid.NewGuid() });
+                    Revision = Guid.NewGuid() },
+                historicalHandle, BackendIntent(historicalHandle.Handle, historicalSession),
+                new MemberSessionReceipt { SessionId = historicalSession, Sealed = true });
             await db.SaveChangesAsync();
             Assert.Equal(1, await db.Database.ExecuteSqlAsync($"""
                 UPDATE "MemberToolObservations" SET "OrganizationId" = {copied}
                 WHERE "ActivationId" = {mismatch.Activation.Id}
                 """));
 
-            Assert.Equal(new Inventory(true, ScopeMismatches: 1, ObservationRows: 1, CurrentCount: 1,
+            var expectedOwner = new Inventory(true, ScopeMismatches: 1, ObservationRows: 1, CurrentCount: 1,
                 CurrentBytes: 2, EndedRows: 1, EndedCurrentCount: 1, EndedCurrentBytes: 2, ReadHeads: 1,
-                UndatedCurrentCount: 1, UndatedCurrentBytes: 2),
+                UndatedCurrentCount: 1, UndatedCurrentBytes: 2);
+            Assert.Equal(await WithMetadataSizesAsync(db, expectedOwner, [mismatch.Activation.Id], []),
                 await ReadInventoryAsync(db, owner));
             Assert.Equal(new Inventory(true, ObservationRows: 1, CurrentCount: 1, CurrentBytes: 3,
                 EndedRows: 1, EndedCurrentCount: 1, EndedCurrentBytes: 3,
                 UndatedCurrentCount: 1, UndatedCurrentBytes: 3), await ReadInventoryAsync(db, copied));
             Assert.Equal(new Inventory(true), await ReadInventoryAsync(db, empty));
-            Assert.Equal(new Inventory(false, ObservationRows: 1, CurrentCount: 1, CurrentBytes: 4,
+            var expectedHistory = new Inventory(false, ObservationRows: 1, CurrentCount: 1, CurrentBytes: 4,
                 PreviousCount: 1, PreviousBytes: 1, EndedRows: 1, EndedCurrentCount: 1, EndedCurrentBytes: 4,
                 EndedPreviousCount: 1, EndedPreviousBytes: 1, UndatedCurrentCount: 1, UndatedCurrentBytes: 4,
-                UndatedPreviousCount: 1, UndatedPreviousBytes: 1),
+                UndatedPreviousCount: 1, UndatedPreviousBytes: 1, SessionReceipts: 1);
+            Assert.Equal(await WithMetadataSizesAsync(db, expectedHistory, [], [historicalSession]),
                 await ReadInventoryAsync(db, history));
             Assert.Equal(new Inventory(false), await ReadInventoryAsync(db, historyWithoutEvidence));
             Assert.Null(await ReadInventoryAsync(db, Guid.NewGuid()));
@@ -246,14 +253,18 @@ public sealed partial class MemberActivationStorageTests
             var sealedSession = SessionId.New().Value;
             var gapOnly = SessionId.New().Value;
             var markerOnly = SessionId.New().Value;
+            var receiptOnly = SessionId.New().Value;
+            var backendOnly = SessionId.New().Value;
             var foreignSession = SessionId.New().Value;
             var markerId = Guid.NewGuid();
             db.AddRange(firstHandle, secondHandle, otherHandle,
                 BackendIntent(firstHandle.Handle, sealedSession), BackendIntent(firstHandle.Handle, gapOnly),
-                BackendIntent(secondHandle.Handle, markerOnly), BackendIntent(otherHandle.Handle, foreignSession),
+                BackendIntent(secondHandle.Handle, markerOnly), BackendIntent(secondHandle.Handle, receiptOnly),
+                BackendIntent(secondHandle.Handle, backendOnly), BackendIntent(otherHandle.Handle, foreignSession),
                 new MemberSessionReceipt { SessionId = sealedSession, Sealed = true },
                 new MemberSessionReceipt { SessionId = gapOnly, Sealed = true },
                 new MemberSessionReceipt { SessionId = markerOnly },
+                new MemberSessionReceipt { SessionId = receiptOnly, HttpExecutionCount = 0 },
                 new MemberSessionReceipt { SessionId = foreignSession });
             await db.SaveChangesAsync();
 
@@ -279,12 +290,45 @@ public sealed partial class MemberActivationStorageTests
             Assert.NotEqual(firstHandle.ActivationVersion, first.Activation.Version);
             Assert.False(await db.Sessions.AnyAsync());
 
-            Assert.Equal(new Inventory(true, ObservationRows: 1, CurrentCount: 1, CurrentBytes: 2,
+            var expectedOwner = new Inventory(true, ObservationRows: 1, CurrentCount: 1, CurrentBytes: 2,
                 EndedRows: 1, EndedCurrentCount: 1, EndedCurrentBytes: 2, ReadHeads: 2, StreamMarkers: 2, StreamGaps: 4,
-                UndatedCurrentCount: 1, UndatedCurrentBytes: 2),
+                UndatedCurrentCount: 1, UndatedCurrentBytes: 2, SessionReceipts: 4);
+            Assert.Equal(await WithMetadataSizesAsync(db, expectedOwner, [first.Activation.Id, second.Activation.Id],
+                    [sealedSession, gapOnly, markerOnly, receiptOnly]),
                 await ReadInventoryAsync(db, organization));
-            Assert.Equal(new Inventory(true, ReadHeads: 1, StreamMarkers: 1, StreamGaps: 1), await ReadInventoryAsync(db, other));
+            var expectedOther = new Inventory(true, ReadHeads: 1, StreamMarkers: 1, StreamGaps: 1, SessionReceipts: 1);
+            Assert.Equal(await WithMetadataSizesAsync(db, expectedOther, [foreign.Activation.Id], [foreignSession]),
+                await ReadInventoryAsync(db, other));
         });
+
+    private static async Task<Inventory> WithMetadataSizesAsync(KoratDbContext db, Inventory expected,
+        Guid[] activationIds, string[] sessionIds)
+    {
+        // Read exact fixture keys independently of the report's ownership joins.
+        // Derive expected logical sizes in .NET so a SQL packing detail cannot be shared by both calculations.
+        var receipts = await db.Set<MemberSessionReceipt>().AsNoTracking()
+            .Where(r => sessionIds.Contains(r.SessionId)).ToListAsync();
+        var heads = await db.Set<MemberToolReadHead>().AsNoTracking()
+            .Where(h => activationIds.Contains(h.ActivationId)).ToListAsync();
+        var markers = await db.Set<MemberToolStream>().AsNoTracking()
+            .Where(s => sessionIds.Contains(s.SessionId)).ToListAsync();
+        var gaps = await db.Set<MemberToolStreamGap>().AsNoTracking()
+            .Where(g => sessionIds.Contains(g.SessionId)).ToListAsync();
+        Assert.Equal(expected.SessionReceipts, receipts.LongCount());
+        Assert.Equal(expected.ReadHeads, heads.LongCount());
+        Assert.Equal(expected.StreamMarkers, markers.LongCount());
+        Assert.Equal(expected.StreamGaps, gaps.LongCount());
+        return expected with
+        {
+            SessionReceiptBytes = receipts.Sum(r => (long)Encoding.UTF8.GetByteCount(r.SessionId) + sizeof(bool)
+                + (r.HttpExecutionCount.HasValue ? sizeof(int) : 0)),
+            ReadHeadBytes = heads.Sum(h => h.ActivationId.ToByteArray().LongLength + Encoding.UTF8.GetByteCount(h.GrantId)
+                + h.Revision.ToByteArray().Length),
+            StreamMarkerBytes = markers.Sum(s => (long)Encoding.UTF8.GetByteCount(s.SessionId)
+                + s.StreamId.ToByteArray().Length + sizeof(bool)),
+            StreamGapBytes = gaps.Sum(g => (long)Encoding.UTF8.GetByteCount(g.SessionId) + g.StreamId.ToByteArray().Length)
+        };
+    }
 
     private static void AddInventoryOrganization(KoratDbContext db, Guid organizationId) =>
         db.Add(new OrganizationRecord { Id = organizationId, PolicyRevision = 1, StateJson = "{}" });
@@ -334,7 +378,8 @@ public sealed partial class MemberActivationStorageTests
                 "current_count", "current_bytes", "previous_count", "previous_bytes", "ended_rows", "ended_current_count",
                 "ended_current_bytes", "ended_previous_count", "ended_previous_bytes", "read_heads", "stream_markers",
                 "stream_gaps", "oldest_current_capture_at", "undated_current_count", "undated_current_bytes",
-                "oldest_previous_capture_at", "undated_previous_count", "undated_previous_bytes" },
+                "oldest_previous_capture_at", "undated_previous_count", "undated_previous_bytes",
+                "session_receipts", "session_receipt_bytes", "read_head_bytes", "stream_marker_bytes", "stream_gap_bytes" },
                 Enumerable.Range(0, reader.FieldCount).Select(reader.GetName));
             Assert.Equal("timestamp with time zone", reader.GetDataTypeName(0));
             Assert.Equal(typeof(bool), reader.GetFieldType(1));
@@ -355,7 +400,8 @@ public sealed partial class MemberActivationStorageTests
                     reader.IsDBNull(16) ? null : reader.GetFieldValue<DateTimeOffset>(16),
                     reader.GetInt64(17), reader.GetInt64(18),
                     reader.IsDBNull(19) ? null : reader.GetFieldValue<DateTimeOffset>(19),
-                    reader.GetInt64(20), reader.GetInt64(21));
+                    reader.GetInt64(20), reader.GetInt64(21), reader.GetInt64(22), reader.GetInt64(23), reader.GetInt64(24),
+                    reader.GetInt64(25), reader.GetInt64(26));
                 Assert.False(await reader.ReadAsync());
             }
             Assert.False(await reader.NextResultAsync());
@@ -375,5 +421,7 @@ public sealed partial class MemberActivationStorageTests
         long EndedPreviousCount = 0, long EndedPreviousBytes = 0,
         long ReadHeads = 0, long StreamMarkers = 0, long StreamGaps = 0,
         DateTimeOffset? OldestCurrentCaptureAt = null, long UndatedCurrentCount = 0, long UndatedCurrentBytes = 0,
-        DateTimeOffset? OldestPreviousCaptureAt = null, long UndatedPreviousCount = 0, long UndatedPreviousBytes = 0);
+        DateTimeOffset? OldestPreviousCaptureAt = null, long UndatedPreviousCount = 0, long UndatedPreviousBytes = 0,
+        long SessionReceipts = 0, long SessionReceiptBytes = 0, long ReadHeadBytes = 0, long StreamMarkerBytes = 0,
+        long StreamGapBytes = 0);
 }
