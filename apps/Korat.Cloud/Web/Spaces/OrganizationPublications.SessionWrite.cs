@@ -55,7 +55,8 @@ internal sealed partial class OrganizationPublications
         if (binding.ActivationVersion != handle.ActivationVersion || binding.ExecutionBinding != backend.ExecutionBinding ||
             current.Target.Grant.ConsumerId != session.ConsumerId ||
             current.Target.Grant.ApprovedDefinitionDigest != backend.DefinitionDigest ||
-            server.Transport != backend.Transport) return null;
+            server.Transport != backend.Transport ||
+            !await MemberConsumerIndex.PinAsync(db, handle.Handle, session.ConsumerId, ct)) return null;
         var publisher = binding.Mode switch
         {
             "anonymousHttp" when server.Transport == McpServerTransports.HttpCloud && server.PublisherNodeId.Value == "" => "",

@@ -77,12 +77,8 @@ internal sealed partial class MemberConsentWorkflow
 
         // An older request with no evidence of the original state and
         // challenge can still be withdrawn. Never upgrade it in place.
-        var ready = await (from row in db.Set<MemberServiceRequest>()
-                           join receipt in db.Set<MemberConsentDecision>() on row.ConsentRevision equals receipt.Revision
-                           join original in db.Set<MemberConsentProof>() on receipt.AttemptId equals original.AttemptId
-                           where approvals.Contains(row.Id) && row.EmployeeId == user.Value
-                           select row.Id).ToHashSetAsync(ct);
-        return new(consumed, ready);
+        var hints = await publications.ConfirmationHintsAsync(db, approvals, user.Value, ct);
+        return new(consumed, hints.Where(h => h.Value == "returnToApp").Select(h => h.Key).ToHashSet());
     }
 
     private ExistingMemberRequest ExistingRequest(ActivationOptions? offer, MemberRequestMatch match,
@@ -94,7 +90,7 @@ internal sealed partial class MemberConsentWorkflow
                 attempt.Id, resource.Listing.Id, OrganizationPublications.ConsentFingerprint(resource),
                 match.Id, match.Version)))
             : null;
-        return new(match.Approved, match.ExpiresAt, key, consumed);
+        return new(match.Id, match.Approved, match.ExpiresAt, key, consumed);
     }
 
     private IResult ConfirmActivation(HttpContext ctx, IFormCollection form, SharingActor caller,

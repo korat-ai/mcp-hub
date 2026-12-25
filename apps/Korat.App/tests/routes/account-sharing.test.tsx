@@ -5,19 +5,33 @@ import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ThemeProvider } from '@/components/layout/ThemeProvider';
+import { setLanguage } from '@/i18n';
+import { queryKeys } from '@/lib/queryKeys';
 import { routeTree } from '@/routeTree.gen';
-import type { OrganizationSharingDto, SharingInvitationDto } from '@/types/api';
+import type { OrganizationSharingDto, SharingInvitationDto, SharingRemovalEntry, SharingRemovalSummary } from '@/types/api';
 import { server } from '../setup';
 
 const owner = 'aa000000-1111-4111-a111-111111111111';
 const colleague = 'bb000000-1111-4111-b111-111111111111';
 const organization = { id: 'ab000000-1111-4111-a111-111111111111', name: 'Release team' };
 const spaceId = 'cc000000-1111-4111-c111-111111111111';
+const secondSpaceId = 'cc000000-1111-4111-c111-111111111112';
 const bindingId = 'dd000000-1111-4111-d111-111111111111';
+const newBindingId = 'dd000000-1111-4111-d111-111111111112';
 const spaceName = 'Runbooks';
 const path = '/api/organization-sharing';
+const removals = `${path}/removals/${bindingId}`;
+const closedAt = '2026-12-16T10:05:00Z';
+const completedAt = '2026-12-16T10:06:00Z';
+const assignmentId = '1a000000-1111-4111-a111-111111111111';
 const csrfCookie = '__Host-XSRF-TOKEN=synthetic-sharing-csrf; path=/; Secure';
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+function spaceAction(action: string, spaceIdLabel: string, id: string, name = spaceName) {
+  return (accessibleName: string) => accessibleName.startsWith(action)
+    && accessibleName.includes(name)
+    && accessibleName.includes(`${spaceIdLabel}: ${id}`);
+}
 
 function invite(index: number): SharingInvitationDto {
   return {
@@ -35,6 +49,32 @@ function invite(index: number): SharingInvitationDto {
 function overview(accountId: string): OrganizationSharingDto {
   return { accountId, organizations: [], ownedSpaces: [], sent: [], received: [] };
 }
+
+function ownerOverview(accountId = owner, organizationId = organization.id): OrganizationSharingDto {
+  return {
+    ...overview(accountId),
+    organizations: [{ ...organization, id: organizationId }],
+    ownedSpaces: [{ spaceId, name: spaceName, organizationId, bindingId }],
+  };
+}
+
+const summary: SharingRemovalSummary = {
+  assignmentId,
+  recipientName: 'Anna',
+  closedAt,
+  status: 'pending',
+  issuanceCount: 65,
+  serviceCount: 2,
+};
+
+const completedEntry: SharingRemovalEntry = {
+  serviceName: 'Metrics directory',
+  clientName: 'Desktop app',
+  issuedAt: '2026-12-15T08:00:00Z',
+  status: 'completed',
+  checkedAt: completedAt,
+  completedAt,
+};
 
 function signedInAs(accountId: string) {
   server.use(
@@ -78,6 +118,7 @@ async function recordCommand(request: Request, commands: unknown[]) {
 afterEach(() => {
   document.cookie = '__Host-XSRF-TOKEN=; Max-Age=0; path=/; Secure';
   vi.restoreAllMocks();
+  act(() => setLanguage('auto'));
 });
 
 describe('Account → Team sharing', () => {
@@ -90,17 +131,24 @@ describe('Account → Team sharing', () => {
     state.ownedSpaces.push(space);
     const commands: unknown[] = [];
     const invited = invite(1);
+    let historyReads = 0;
+    let enables = 0;
 
     server.use(
       http.get(path, ({ request }) => {
         expect(request.cache).toBe('no-store');
         return HttpResponse.json(state);
       }),
+      http.get(removals, () => {
+        historyReads++;
+        return HttpResponse.json({ items: state.sent.length ? [] : [summary] });
+      }),
+      http.get(`${path}/removals/${newBindingId}`, () => HttpResponse.json({ items: [] })),
       http.post(`${path}/spaces/${spaceId}/enable`, async ({ request }) => {
         await recordCommand(request, commands);
         if (!state.organizations.length) state.organizations.push(organization);
         space.organizationId = organization.id;
-        space.bindingId = bindingId;
+        space.bindingId = enables++ === 0 ? bindingId : newBindingId;
         return new HttpResponse(null, { status: 204 });
       }),
       http.post(`${path}/spaces/${spaceId}/invite`, async ({ request }) => {
@@ -137,27 +185,47 @@ describe('Account → Team sharing', () => {
     expect(await screen.findByText('Pending', { exact: true })).toBeVisible();
     const expiration = screen.getByText('Expires').querySelector('time');
     expect(expiration).toHaveAttribute('datetime', invited.expiresAt);
-    expect(screen.getByRole('button', { name: 'Turn off sharing' })).toBeDisabled();
+    const disable = spaceAction('Turn off sharing', 'Space ID', spaceId);
+    expect(screen.getByRole('button', { name: disable })).toBeDisabled();
 
     // A later read can show a recipient who accepted in a different browser session.
     invited.status = 'accepted';
     invited.expiresAt = null;
     await act(() => client.invalidateQueries({ queryKey: ['organization-sharing'] }));
     expect(await screen.findByText('Accepted', { exact: true })).toBeVisible();
-    const revoke = screen.getByRole('button', { name: 'Revoke assignment' });
+    expect(historyReads).toBe(0);
+    await user.click(screen.getByRole('button', { name: 'Access removal history' }));
+    expect(await screen.findByText('No removals recorded for this Space.')).toBeVisible();
+    const revokeName = `Revoke assignment Account ID: ${colleague} Space: ${spaceName} Space ID: ${spaceId}`;
+    const revoke = screen.getByRole('button', { name: revokeName });
     await user.click(revoke);
     await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }));
     await waitFor(() => expect(revoke).toHaveFocus());
     expect(commands).toHaveLength(2);
-    await user.click(screen.getByRole('button', { name: 'Revoke assignment' }));
+    await user.click(screen.getByRole('button', { name: revokeName }));
     await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Revoke assignment' }));
     expect(await screen.findByText('No invitations or assignments for this Space.')).toBeVisible();
-    await user.click(screen.getByRole('button', { name: 'Turn off sharing' }));
-    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Turn off sharing' }));
+    expect(await screen.findByRole('button', { name: /Anna/ })).toBeVisible();
+    expect(historyReads).toBeGreaterThanOrEqual(2);
+    const readsBeforeConfirmation = historyReads;
+    await user.click(screen.getByRole('button', { name: disable }));
+    const disableDialog = screen.getByRole('dialog', { name: 'Turn off sharing for Runbooks?' });
+    expect(disableDialog).toHaveAccessibleDescription(/lose access to.*removal history.*turning sharing back on.*won’t restore.*check it.*before turning off sharing/i);
+    act(() => setLanguage('ru'));
+    expect(disableDialog).toHaveAccessibleDescription(/история отключений.*станет недоступна.*прежние записи не вернутся.*сверьте его в истории до отключения/i);
+    act(() => setLanguage('es'));
+    expect(disableDialog).toHaveAccessibleDescription(/perderás acceso al historial.*no se recuperarán.*consúltalo en el historial antes de desactivar/i);
+    act(() => setLanguage('en'));
+    expect(historyReads).toBe(readsBeforeConfirmation);
+    await user.click(within(disableDialog).getByRole('button', { name: 'Turn off sharing' }));
     expect(await screen.findByText('Sharing is off.')).toBeVisible();
     await user.selectOptions(screen.getByRole('combobox', { name: 'Organization' }), organization.id);
     await user.click(screen.getByRole('button', { name: 'Enable sharing' }));
     expect(await screen.findByText(organization.name)).toBeVisible();
+    await user.click(await screen.findByRole('button', { name: 'Access removal history' }));
+    expect(await screen.findByText('No removals recorded for this Space.')).toBeVisible();
+    expect(screen.queryByText('Anna')).toBeNull();
+    expect(historyReads).toBe(readsBeforeConfirmation);
     expect(commands).toEqual([
       { accountId: owner, operationId: expect.stringMatching(uuid), organizationName: organization.name },
       { accountId: owner, operationId: expect.stringMatching(uuid), organizationId: organization.id, bindingId, recipientId: colleague },
@@ -174,8 +242,13 @@ describe('Account → Team sharing', () => {
     signedInAs(colleague);
     const state = overview(colleague);
     const accepted = invite(2);
-    const declined = { ...invite(3), spaceName: 'QA' };
-    const expired = { ...invite(4), spaceName: 'Old Space', expiresAt: '2020-01-01T00:00:00Z' };
+    const declined = { ...invite(3), spaceId: secondSpaceId, spaceName: 'QA' };
+    const expired = {
+      ...invite(4),
+      spaceId: 'cc000000-1111-4111-c111-111111111113',
+      spaceName: 'Old Space',
+      expiresAt: '2020-01-01T00:00:00Z',
+    };
     state.received.push(accepted, declined, expired);
     const commands: unknown[] = [];
     server.use(
@@ -199,16 +272,287 @@ describe('Account → Team sharing', () => {
     expect(await screen.findByText('Account ID copied.')).toBeVisible();
     const expiredRow = screen.getByText('Old Space').closest('li')!;
     expect(within(expiredRow).getByText('Expired', { exact: true })).toBeVisible();
-    expect(within(expiredRow).queryByRole('button', { name: 'Accept invitation' })).toBeNull();
-    await user.click(within(screen.getByText(spaceName).closest('li')!).getByRole('button', { name: 'Accept invitation' }));
+    expect(within(expiredRow).queryByRole('button')).toBeNull();
+    await user.click(screen.getByRole('button', { name: spaceAction('Accept invitation', 'Space ID', spaceId) }));
     expect(await screen.findByText('Active assignment')).toBeVisible();
-    await user.click(within(screen.getByText('QA').closest('li')!).getByRole('button', { name: 'Decline' }));
+    await user.click(screen.getByRole('button', { name: spaceAction('Decline', 'Space ID', secondSpaceId, 'QA') }));
     await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Decline invitation' }));
     expect(await screen.findByText('Invitation declined.')).toBeVisible();
     expect(screen.queryByText('QA')).toBeNull();
     expect(commands).toEqual([
       { accountId: colleague, operationId: expect.stringMatching(uuid) },
       { accountId: colleague, operationId: expect.stringMatching(uuid) },
+    ]);
+  });
+
+  it.each([
+    ['en', 'Accept invitation', 'Decline', 'Decline invitation', 'Cancel', 'Space ID', 'Active assignment'],
+    ['ru', 'Принять приглашение', 'Отклонить', 'Отклонить приглашение', 'Отмена', 'ID пространства', 'Доступ активен'],
+    ['es', 'Aceptar invitación', 'Rechazar', 'Rechazar invitación', 'Cancelar', 'ID del espacio', 'Acceso activo'],
+  ] as const)('acts on only the selected incoming invitation for two same-named Spaces in %s', async (
+    locale, accept, decline, confirmDecline, cancel, spaceIdLabel, activeAssignment,
+  ) => {
+    act(() => setLanguage(locale));
+    const user = userEvent.setup();
+    document.cookie = csrfCookie;
+    signedInAs(colleague);
+    const state = overview(colleague);
+    const first = invite(17);
+    const second = { ...first, id: invite(18).id, spaceId: secondSpaceId };
+    state.received.push(first, second);
+    const commands: unknown[] = [];
+    const requests: string[] = [];
+    server.use(
+      http.get(path, () => HttpResponse.json(state)),
+      http.post(`${path}/invitations/:invitationId/:decision`, async ({ params, request }) => {
+        await recordCommand(request, commands);
+        requests.push(new URL(request.url).pathname);
+        const invitation = state.received.find(({ id }) => id === params.invitationId);
+        if (invitation && params.decision === 'accept') {
+          invitation.status = 'accepted';
+          invitation.expiresAt = null;
+        } else if (invitation && params.decision === 'decline') {
+          state.received = state.received.filter(({ id }) => id !== invitation.id);
+        } else {
+          return new HttpResponse(null, { status: 404 });
+        }
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+
+    renderRoute();
+    for (const id of [spaceId, secondSpaceId]) {
+      const acceptButton = await screen.findByRole('button', { name: spaceAction(accept, spaceIdLabel, id) });
+      const row = within(acceptButton.closest('li')!);
+      expect(row.getByText(id, { exact: true })).toBeVisible();
+      expect(row.getByText(spaceName, { exact: true })).toBeVisible();
+      expect(row.getByText(organization.name)).toBeVisible();
+      expect(row.getByRole('button', { name: spaceAction(decline, spaceIdLabel, id) })).toBeEnabled();
+    }
+
+    const declineSecond = screen.getByRole('button', { name: spaceAction(decline, spaceIdLabel, secondSpaceId) });
+    await user.click(declineSecond);
+    const dialog = screen.getByRole('dialog', { name: new RegExp(spaceName) });
+    expect(within(dialog).getByText(secondSpaceId, { exact: true })).toBeVisible();
+    expect(dialog).toHaveAccessibleDescription(expect.stringContaining(`${spaceIdLabel}: ${secondSpaceId}`));
+    await user.click(within(dialog).getByRole('button', { name: cancel }));
+    await waitFor(() => expect(declineSecond).toHaveFocus());
+    expect(requests).toEqual([]);
+
+    await user.click(screen.getByRole('button', { name: spaceAction(accept, spaceIdLabel, spaceId) }));
+    const active = await screen.findByText(activeAssignment, { exact: true });
+    const activeRow = within(active.closest('li')!);
+    expect(activeRow.getByText(spaceId, { exact: true })).toBeVisible();
+    expect(activeRow.queryByRole('button')).toBeNull();
+    expect(requests).toEqual([`${path}/invitations/${first.id}/accept`]);
+
+    await user.click(screen.getByRole('button', { name: spaceAction(decline, spaceIdLabel, secondSpaceId) }));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: confirmDecline }));
+    await waitFor(() => {
+      expect(screen.getByText(activeAssignment, { exact: true })).toBeVisible();
+      expect(screen.getByText(spaceId, { exact: true })).toBeVisible();
+      expect(screen.queryByText(secondSpaceId, { exact: true })).toBeNull();
+    });
+    expect(requests).toEqual([
+      `${path}/invitations/${first.id}/accept`,
+      `${path}/invitations/${second.id}/decline`,
+    ]);
+    expect(commands).toEqual([
+      { accountId: colleague, operationId: expect.stringMatching(uuid) },
+      { accountId: colleague, operationId: expect.stringMatching(uuid) },
+    ]);
+  });
+
+  it.each(['after a clock tick', 'immediately before confirming'])('closes an expired incoming decline %s', async (timing) => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+    try {
+      const now = new Date('2026-12-17T10:00:00Z');
+      const expires = new Date(now.getTime() + 500);
+      vi.setSystemTime(now);
+      const user = userEvent.setup();
+      document.cookie = csrfCookie;
+      signedInAs(colleague);
+      const state = overview(colleague);
+      const pending = { ...invite(19), expiresAt: expires.toISOString() };
+      state.received.push(pending);
+      server.use(
+        http.get(path, () => HttpResponse.json(state)),
+        http.post(`${path}/invitations/${pending.id}/decline`, () => new HttpResponse(null, { status: 204 })),
+      );
+
+      renderRoute();
+      const decline = await screen.findByRole('button', { name: spaceAction('Decline', 'Space ID', spaceId) });
+      await user.click(decline);
+      const dialog = screen.getByRole('dialog', { name: `Decline the invitation to ${spaceName}?` });
+      const fetch = vi.spyOn(globalThis, 'fetch');
+
+      if (timing === 'after a clock tick') {
+        act(() => vi.advanceTimersByTime(1_000));
+        expect(screen.getByText('Expired', { exact: true })).toBeVisible();
+      } else {
+        // The wall clock reaches the exact deadline while the row still uses the previous tick.
+        vi.setSystemTime(expires);
+        expect(screen.getByText('Pending', { exact: true })).toBeVisible();
+        expect(dialog).toBeVisible();
+        await user.click(within(dialog).getByRole('button', { name: 'Decline invitation' }));
+      }
+
+      expect(fetch).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ method: 'POST' }));
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      expect(screen.getByRole('alert')).toHaveTextContent('This item has changed');
+      act(() => vi.advanceTimersByTime(1_000));
+      const expired = screen.getByText('Expired', { exact: true });
+      expect(within(expired.closest('li')!).queryByRole('button')).not.toBeInTheDocument();
+      // Dialog restores focus on the next task, outside the fake clock interval.
+      await act(async () => { await new Promise<void>((resolve) => setTimeout(resolve, 0)); });
+      await waitFor(() => {
+        expect(document.activeElement).not.toBe(document.body);
+        expect(document.activeElement).toContainElement(screen.getByRole('alert'));
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('closes the old decline after a cache replacement without loading and submits only the new invitation', async () => {
+    const user = userEvent.setup();
+    document.cookie = csrfCookie;
+    signedInAs(colleague);
+    let state = overview(colleague);
+    const original = invite(20);
+    const replacement = { ...original, id: invite(21).id };
+    state.received = [original];
+    const commands: unknown[] = [];
+    const requests: string[] = [];
+    server.use(
+      http.get(path, () => HttpResponse.json(state)),
+      http.post(`${path}/invitations/:id/decline`, async ({ params, request }) => {
+        await recordCommand(request, commands);
+        requests.push(String(params.id));
+        state = { ...state, received: state.received.filter(({ id }) => id !== params.id) };
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+
+    const { client } = renderRoute();
+    const decline = spaceAction('Decline', 'Space ID', spaceId);
+    const originalTrigger = await screen.findByRole('button', { name: decline });
+    await user.click(originalTrigger);
+    expect(screen.getByRole('dialog', { name: `Decline the invitation to ${spaceName}?` })).toBeVisible();
+    const fetch = vi.spyOn(globalThis, 'fetch');
+
+    const queryKey = ['organization-sharing', colleague];
+    state = { ...state, received: [replacement] };
+    act(() => { client.setQueryData(queryKey, state); });
+    await waitFor(() => expect(originalTrigger).not.toBeInTheDocument());
+    expect(client.getQueryState(queryKey)?.fetchStatus).toBe('idle');
+    expect(screen.queryByText('Loading team sharing…')).not.toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(fetch).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ method: 'POST' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('This item has changed');
+
+    await user.click(screen.getByRole('button', { name: decline }));
+    const newDialog = screen.getByRole('dialog', { name: `Decline the invitation to ${spaceName}?` });
+    await user.click(within(newDialog).getByRole('button', { name: 'Decline invitation' }));
+    expect(await screen.findByText('Invitation declined.')).toBeVisible();
+    await waitFor(() => expect(screen.queryByRole('button', { name: decline })).not.toBeInTheDocument());
+    expect(requests).toEqual([replacement.id]);
+    expect(commands).toEqual([{ accountId: colleague, operationId: expect.stringMatching(uuid) }]);
+  });
+
+  it('focuses the decline result when a pending refresh finishes', async () => {
+    const user = userEvent.setup();
+    document.cookie = csrfCookie;
+    signedInAs(colleague);
+    const pending = invite(22);
+    const state = { ...overview(colleague), received: [pending] };
+    let releaseRefresh!: () => void;
+    const refreshGate = new Promise<void>((resolve) => { releaseRefresh = resolve; });
+    const commands: unknown[] = [];
+    server.use(
+      http.get(path, async () => {
+        if (!state.received.length) await refreshGate;
+        return HttpResponse.json(state);
+      }),
+      http.post(`${path}/invitations/${pending.id}/decline`, async ({ request }) => {
+        await recordCommand(request, commands);
+        state.received = [];
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+
+    renderRoute();
+    const decline = spaceAction('Decline', 'Space ID', spaceId);
+    await user.click(await screen.findByRole('button', { name: decline }));
+    const dialog = screen.getByRole('dialog', { name: `Decline the invitation to ${spaceName}?` });
+    try {
+      await user.click(within(dialog).getByRole('button', { name: 'Decline invitation' }));
+      expect(await screen.findByText('Loading team sharing…')).toBeVisible();
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    } finally {
+      releaseRefresh();
+    }
+
+    const status = await screen.findByText('Invitation declined.');
+    expect(status).toHaveRole('status');
+    await waitFor(() => {
+      expect(document.activeElement).not.toBe(document.body);
+      expect(document.activeElement).toContainElement(status);
+    });
+    expect(screen.queryByRole('button', { name: decline })).not.toBeInTheDocument();
+    expect(commands).toEqual([{ accountId: colleague, operationId: expect.stringMatching(uuid) }]);
+  });
+
+  it.each([
+    ['en', 'Turn off sharing', 'Cancel', 'Space ID', 'Sharing is off.'],
+    ['ru', 'Отключить общий доступ', 'Отмена', 'ID пространства', 'Общий доступ отключён.'],
+    ['es', 'Desactivar el acceso del equipo', 'Cancelar', 'ID del espacio', 'El acceso del equipo está desactivado.'],
+  ] as const)('turns off sharing only for the selected same-named Space in %s', async (
+    locale, disable, cancel, spaceIdLabel, sharingOff,
+  ) => {
+    act(() => setLanguage(locale));
+    const user = userEvent.setup();
+    document.cookie = csrfCookie;
+    signedInAs(owner);
+    const state = ownerOverview();
+    state.ownedSpaces.push({ spaceId: secondSpaceId, name: spaceName, organizationId: organization.id, bindingId: newBindingId });
+    const commands: unknown[] = [];
+    const requests: string[] = [];
+    server.use(
+      http.get(path, () => HttpResponse.json(state)),
+      http.post(`${path}/spaces/:spaceId/disable`, async ({ params, request }) => {
+        await recordCommand(request, commands);
+        requests.push(new URL(request.url).pathname);
+        const selected = state.ownedSpaces.find((space) => space.spaceId === params.spaceId);
+        if (!selected) return new HttpResponse(null, { status: 404 });
+        selected.organizationId = null;
+        selected.bindingId = null;
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+
+    renderRoute();
+    const first = await screen.findByRole('button', { name: spaceAction(disable, spaceIdLabel, spaceId) });
+    const second = screen.getByRole('button', { name: spaceAction(disable, spaceIdLabel, secondSpaceId) });
+    expect(first).toBeEnabled();
+    await user.click(second);
+    const dialog = screen.getByRole('dialog', { name: new RegExp(spaceName) });
+    expect(within(dialog).getByText(secondSpaceId, { exact: true })).toBeVisible();
+    expect(dialog).toHaveAccessibleDescription(expect.stringContaining(`${spaceIdLabel}: ${secondSpaceId}`));
+    await user.click(within(dialog).getByRole('button', { name: cancel }));
+    await waitFor(() => expect(second).toHaveFocus());
+    expect(requests).toEqual([]);
+
+    await user.click(second);
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: disable }));
+    const off = await screen.findByText(sharingOff, { exact: true });
+    const card = within(off.closest<HTMLElement>('[data-slot="card"]')!);
+    expect(card.getByText(secondSpaceId, { exact: true })).toBeVisible();
+    expect(card.queryByRole('button', { name: new RegExp(`^${disable}`) })).toBeNull();
+    expect(screen.getByRole('button', { name: spaceAction(disable, spaceIdLabel, spaceId) })).toBeEnabled();
+    expect(requests).toEqual([`${path}/spaces/${secondSpaceId}/disable`]);
+    expect(commands).toEqual([
+      { accountId: owner, operationId: expect.stringMatching(uuid), organizationId: organization.id, bindingId: newBindingId },
     ]);
   });
 
@@ -226,7 +570,7 @@ describe('Account → Team sharing', () => {
     document.cookie = csrfCookie;
     signedInAs(owner);
     const state = overview(owner);
-    const assignment: SharingInvitationDto = { ...invite(5), status: 'accepted', expiresAt: null };
+    const assignment: SharingInvitationDto = { ...invite(5), status: 'accepted', expiresAt: null, recipientName: 'Hidden profile' };
     state.ownedSpaces.push({ spaceId, name: spaceName, organizationId: organization.id, bindingId, needsReset: true });
     state.sent.push(assignment);
     const commands: unknown[] = [];
@@ -241,13 +585,16 @@ describe('Account → Team sharing', () => {
 
     renderRoute();
     expect(await screen.findByText('Sharing suspended')).toBeVisible();
+    expect(screen.queryByText('Hidden profile')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Access removal history' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Send invitation' })).toBeNull();
     expect(screen.queryByRole('textbox', { name: 'Colleague’s account ID' })).toBeNull();
-    expect(screen.getByRole('button', { name: 'Turn off sharing' })).toBeDisabled();
+    const disable = spaceAction('Turn off sharing', 'Space ID', spaceId);
+    expect(screen.getByRole('button', { name: disable })).toBeDisabled();
     expect(screen.getByText('Accepted', { exact: true })).toBeVisible();
-    await user.click(screen.getByRole('button', { name: 'Revoke assignment' }));
+    await user.click(screen.getByRole('button', { name: `Revoke assignment Account ID: ${colleague} Space: ${spaceName} Space ID: ${spaceId}` }));
     await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Revoke assignment' }));
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Turn off sharing' })).toBeEnabled());
+    await waitFor(() => expect(screen.getByRole('button', { name: disable })).toBeEnabled());
     expect(commands).toEqual([{ accountId: owner, operationId: expect.stringMatching(uuid) }]);
   });
 
@@ -256,13 +603,14 @@ describe('Account → Team sharing', () => {
     document.cookie = csrfCookie;
     signedInAs(owner);
     const state = overview(owner);
-    const pending = invite(9);
+    const pending = { ...invite(9), recipientName: 'Hidden pending profile' };
     state.organizations.push(organization);
     state.ownedSpaces.push({ spaceId, name: spaceName, organizationId: organization.id, bindingId });
     state.sent.push(pending);
     const commands: unknown[] = [];
     server.use(
       http.get(path, () => HttpResponse.json(state)),
+      http.get(removals, () => HttpResponse.json({ items: [] })),
       http.post(`${path}/invitations/${pending.id}/revoke`, async ({ request }) => {
         await recordCommand(request, commands);
         expect(pending.status).toBe('accepted');
@@ -272,13 +620,159 @@ describe('Account → Team sharing', () => {
     );
 
     renderRoute();
-    await user.click(await screen.findByRole('button', { name: 'Withdraw invitation' }));
+    await user.click(await screen.findByRole('button', { name: `Withdraw invitation Account ID: ${colleague} Space: ${spaceName} Space ID: ${spaceId}` }));
+    expect(screen.queryByText('Hidden pending profile')).toBeNull();
     const dialog = within(screen.getByRole('dialog'));
     expect(dialog.getByText(/if the colleague accepts before withdrawal completes/i)).toBeVisible();
+    expect(screen.getByRole('dialog')).toHaveAccessibleDescription(expect.stringContaining(`Account ID: ${colleague}`));
     pending.status = 'accepted';
     await user.click(dialog.getByRole('button', { name: 'Withdraw invitation' }));
     expect(await screen.findByText('Invitation and any resulting Space assignment revoked.')).toBeVisible();
     expect(commands).toEqual([{ accountId: owner, operationId: expect.stringMatching(uuid) }]);
+  });
+
+  it.each([
+    ['en', 'Revoke assignment', 'Cancel', 'Account ID', 'Space ID'],
+    ['ru', 'Отозвать доступ', 'Отмена', 'ID учётной записи', 'ID пространства'],
+    ['es', 'Revocar acceso', 'Cancelar', 'ID de la cuenta', 'ID del espacio'],
+  ] as const)('distinguishes two Spaces before removing the same colleague in %s', async (
+    locale, action, cancel, accountLabel, spaceIdLabel,
+  ) => {
+    act(() => setLanguage(locale));
+    const user = userEvent.setup();
+    document.cookie = csrfCookie;
+    signedInAs(owner);
+    const state = ownerOverview();
+    state.ownedSpaces.push({ spaceId: secondSpaceId, name: spaceName, organizationId: organization.id, bindingId: newBindingId });
+    const first: SharingInvitationDto = { ...invite(12), status: 'accepted', expiresAt: null, recipientName: 'Anna' };
+    const second = { ...first, id: invite(13).id, spaceId: secondSpaceId };
+    state.sent.push(first, second);
+    const commands: unknown[] = [];
+    const revoked: string[] = [];
+    server.use(
+      http.get(path, () => HttpResponse.json(state)),
+      http.get(`${path}/removals/:bindingId`, () => HttpResponse.json({ items: [] })),
+      http.post(`${path}/invitations/:invitationId/revoke`, async ({ params, request }) => {
+        await recordCommand(request, commands);
+        const invitationId = String(params.invitationId);
+        revoked.push(invitationId);
+        state.sent = state.sent.filter((invitation) => invitation.id !== invitationId);
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+
+    renderRoute();
+    const accountIdentity = `${accountLabel}: ${colleague}`;
+    const spaceIdentity = (id: string) => `${spaceIdLabel}: ${id}`;
+    const revokeName = (id: string) => (name: string) => name.startsWith(action)
+      && name.includes('Anna') && name.includes(accountIdentity) && name.includes(spaceName)
+      && name.includes(spaceIdentity(id));
+
+    for (const [id, otherId] of [[spaceId, secondSpaceId], [secondSpaceId, spaceId]]) {
+      const trigger = await screen.findByRole('button', { name: revokeName(id) });
+      const card = within(trigger.closest<HTMLElement>('[data-slot="card"]')!);
+      expect(card.getByRole('heading', { name: spaceName })).toBeVisible();
+      expect(card.getByText(organization.name)).toBeVisible();
+      expect(card.getByText(id, { exact: true })).toBeVisible();
+      expect(card.getByText(colleague, { exact: true })).toBeVisible();
+      expect(card.queryByText(otherId, { exact: true })).toBeNull();
+
+      await user.click(trigger);
+      const dialog = screen.getByRole('dialog', { name: new RegExp(spaceName) });
+      expect(within(dialog).getByText(id, { exact: true })).toBeVisible();
+      expect(within(dialog).getByText(colleague, { exact: true })).toBeVisible();
+      expect(dialog).toHaveAccessibleDescription(expect.stringContaining(spaceIdentity(id)));
+      expect(dialog).toHaveAccessibleDescription(expect.stringContaining(accountIdentity));
+      expect(dialog).not.toHaveAccessibleDescription(expect.stringContaining(otherId));
+      await user.click(within(dialog).getByRole('button', { name: cancel }));
+      await waitFor(() => expect(trigger).toHaveFocus());
+      expect(revoked).toEqual([]);
+      expect(commands).toEqual([]);
+    }
+
+    await user.click(screen.getByRole('button', { name: revokeName(secondSpaceId) }));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: action }));
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: revokeName(spaceId) })).toBeEnabled();
+      expect(screen.queryByRole('button', { name: revokeName(secondSpaceId) })).toBeNull();
+    });
+    expect(revoked).toEqual([second.id]);
+    expect(commands).toEqual([{ accountId: owner, operationId: expect.stringMatching(uuid) }]);
+  });
+
+  it.each([
+    ['en', 'Revoke assignment', 'Profile name', 'Account ID', 'Space', 'Space ID', 'Revoke this colleague’s assignment to Runbooks?'],
+    ['ru', 'Отозвать доступ', 'Имя в профиле', 'ID учётной записи', 'Пространство', 'ID пространства', 'Отозвать доступ коллеги к «Runbooks»?'],
+    ['es', 'Revocar acceso', 'Nombre del perfil', 'ID de la cuenta', 'Espacio', 'ID del espacio', '¿Revocar el acceso de tu colega a «Runbooks»?'],
+  ] as const)('distinguishes namesakes in the list and confirms the selected assignment in %s', async (
+    locale, action, profileLabel, accountLabel, spaceLabel, spaceIdLabel, title,
+  ) => {
+    act(() => setLanguage(locale));
+    const user = userEvent.setup();
+    document.cookie = csrfCookie;
+    signedInAs(owner);
+    const state = ownerOverview();
+    const otherAccount = 'ee000000-1111-4111-e111-111111111111';
+    const profile = 'Alex Rivera'.repeat(16);
+    const first: SharingInvitationDto = { ...invite(12), status: 'accepted', expiresAt: null, recipientName: profile };
+    const second = { ...first, id: invite(13).id, recipientId: otherAccount };
+    const replacement = { ...second, id: invite(14).id };
+    state.sent.push(first, second);
+    const commands: unknown[] = [];
+    server.use(
+      http.get(path, () => HttpResponse.json(state)),
+      http.get(removals, () => HttpResponse.json({ items: [] })),
+      http.post(`${path}/invitations/:invitationId/revoke`, async ({ params, request }) => {
+        await recordCommand(request, commands);
+        commands.push(params.invitationId);
+        return new HttpResponse(null, { status: 409 });
+      }),
+    );
+
+    renderRoute();
+    const buttonName = (id: string) =>
+      `${action} ${profileLabel}: ${profile} ${accountLabel}: ${id} ${spaceLabel}: ${spaceName} ${spaceIdLabel}: ${spaceId}`;
+    await screen.findByRole('button', { name: buttonName(colleague) });
+    const trigger = screen.getByRole('button', { name: buttonName(otherAccount) });
+    act(() => trigger.focus());
+    await user.keyboard('{Enter}');
+    const dialog = screen.getByRole('dialog', { name: title });
+    expect(dialog).toHaveAccessibleDescription(expect.stringContaining(`${profileLabel}: ${profile} ${accountLabel}: ${otherAccount}`));
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(trigger).toHaveFocus());
+    expect(commands).toEqual([]);
+
+    await user.keyboard('{Enter}');
+    // A replacement for the same account exists on the server before the owner confirms.
+    state.sent = [first, replacement];
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: action }));
+    await waitFor(() => expect(commands).toEqual([
+      { accountId: owner, operationId: expect.stringMatching(uuid) }, second.id,
+    ]));
+  });
+
+  it('dismisses the selected assignment when the signed-in account changes', async () => {
+    const user = userEvent.setup();
+    signedInAs(owner);
+    let state = ownerOverview();
+    state.sent.push({ ...invite(15), status: 'accepted', expiresAt: null, recipientName: 'Previous account target' });
+    const revoke = vi.fn(() => new HttpResponse(null, { status: 204 }));
+    server.use(http.get(path, () => HttpResponse.json(state)), http.post(`${path}/invitations/:id/revoke`, revoke));
+    const { client } = renderRoute();
+
+    await user.click(await screen.findByRole('button', { name: /Revoke assignment.*Previous account target/ }));
+    expect(screen.getByRole('dialog')).toBeVisible();
+
+    // The next account has a distinct invitation for the same recipient and Space name.
+    const nextOwner = 'ff000000-1111-4111-f111-111111111111';
+    state = ownerOverview(nextOwner);
+    state.sent.push({ ...invite(16), status: 'accepted', expiresAt: null, recipientName: 'Current account target' });
+    signedInAs(nextOwner);
+    await act(() => client.invalidateQueries({ queryKey: queryKeys.auth.me() }));
+    expect(await screen.findByRole('button', { name: /Revoke assignment.*Current account target/ })).toBeVisible();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByText('Previous account target')).toBeNull();
+    expect(revoke).not.toHaveBeenCalled();
   });
 
   it('keeps the entry discoverable during SSO reauthentication', async () => {
@@ -347,13 +841,1106 @@ describe('Account → Team sharing', () => {
       }),
     );
     renderRoute();
-    await user.click(await screen.findByRole('button', { name: 'Accept invitation' }));
+    const accept = spaceAction('Accept invitation', 'Space ID', spaceId);
+    await user.click(await screen.findByRole('button', { name: accept }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Could not confirm the result');
-    expect(screen.getByRole('button', { name: 'Accept invitation' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: accept })).toBeDisabled();
     await user.click(screen.getByRole('button', { name: 'Retry action' }));
     expect(await screen.findByText('You have no invitations or shared Space assignments.')).toBeVisible();
     expect(screen.getByRole('alert')).toHaveTextContent('This item has changed');
     expect(commands).toHaveLength(2);
     expect(commands[0]).toEqual(commands[1]);
+  });
+});
+
+describe('Access removal history', () => {
+  async function showRecentRemoval() {
+    signedInAs(owner);
+    const user = userEvent.setup();
+    const state = ownerOverview();
+    state.sent = [{ ...invite(1), id: assignmentId, status: 'accepted' }];
+    let writes = 0;
+    server.use(
+      http.get(path, () => HttpResponse.json(state)),
+      http.post(`${path}/invitations/${assignmentId}/revoke`, () => {
+        writes++;
+        state.sent = [];
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+    const { client } = renderRoute();
+    await user.click(await screen.findByRole('button', { name: /Revoke assignment.*Account ID/ }));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Revoke assignment' }));
+    const show = await screen.findByRole('button', { name: 'Show result' });
+    await user.click(show);
+    return { user, client, show, writes: () => writes };
+  }
+
+  it.each([401, 403, 404, 409])('requires a fresh list after a denied detail read (%s)', async status => {
+    let lists = 0;
+    let details = 0;
+    server.use(
+      http.get(removals, () => ++lists === 1 ? HttpResponse.json({ items: [summary] })
+        : new HttpResponse(null, { status: 503 })),
+      http.get(`${removals}/${assignmentId}`, () => new HttpResponse(null, { status: ++details === 1 ? status : 503 })),
+    );
+    const { user, show, writes } = await showRecentRemoval();
+    if (status < 404) await screen.findByRole('link', { name: 'Continue with SSO' });
+    else await screen.findByText('Could not load removal history. Refresh to try again.');
+    expect(screen.queryByText('Anna')).toBeNull();
+    await user.click(show);
+    await screen.findByRole('alert');
+    expect(screen.queryByText('Anna')).toBeNull();
+    expect(screen.queryByText('Your selection')).toBeNull();
+    expect([lists, details, writes()]).toEqual([2, 1, 1]);
+  });
+
+  it('keeps a withheld label hidden when another detail read fails', async () => {
+    let reads = 0;
+    server.use(
+      http.get(removals, () => HttpResponse.json({ items: [summary] })),
+      http.get(`${removals}/${assignmentId}`, () => ++reads === 1
+        ? HttpResponse.json({ summary: { ...summary, recipientName: null }, items: [completedEntry] })
+        : new HttpResponse(null, { status: 503 })),
+    );
+    const { user, show, writes } = await showRecentRemoval();
+    await screen.findByText('Metrics directory');
+    expect(screen.queryByText('Anna')).toBeNull();
+    await user.click(show);
+    await screen.findByRole('alert');
+    expect(screen.queryByText('Anna')).toBeNull();
+    expect(screen.getByRole('button', { name: /Colleague name unavailable.*Status unavailable/ })).toBeVisible();
+    expect(writes()).toBe(1);
+  });
+
+  it.each([false, true])('keeps focus usable after a late refusal (user moved away %s)', async moved => {
+    let finish!: () => void;
+    const pending = new Promise<void>(resolve => { finish = resolve; });
+    server.use(
+      http.get(removals, () => HttpResponse.json({ items: [summary] })),
+      http.get(`${removals}/${assignmentId}`, async () => {
+        await pending;
+        return new HttpResponse(null, { status: 403 });
+      }),
+    );
+    const { user } = await showRecentRemoval();
+    const link = screen.getByRole('link', { name: 'Team sharing' });
+    try {
+      await waitFor(() => expect(screen.getByRole('button', { name: /Anna.*Your selection/ })).toHaveFocus());
+      if (moved) {
+        await user.tab({ shift: true });
+        act(() => link.focus());
+      }
+    } finally {
+      finish();
+    }
+    await screen.findByRole('link', { name: 'Continue with SSO' });
+    expect(moved ? link : screen.getByRole('group', { name: 'Access removal history' })).toHaveFocus();
+  });
+
+  it('honors a withheld name when another page reaches the selection, including announcements', async () => {
+    const entries = Array.from({ length: 20 }, (_, index) => ({
+      ...summary, assignmentId: invite(index + 2).id, recipientName: null,
+    }));
+    server.use(
+      http.get(removals, ({ request }) => HttpResponse.json(new URL(request.url).searchParams.has('after')
+        ? { items: [{ ...summary, recipientName: null }] } : { items: entries, next: 'more' })),
+      http.get(`${removals}/${assignmentId}`, () => HttpResponse.json({ summary, items: [completedEntry] })),
+    );
+    const { user, writes } = await showRecentRemoval();
+    expect(await screen.findByRole('button', { name: /Anna.*Your selection/ })).toBeVisible();
+    await user.click(screen.getByRole('button', { name: 'Show more removals' }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Show more removals' })).toBeNull());
+    const history = screen.getByRole('region', { name: 'Access removal history' });
+    expect(history).not.toHaveTextContent('Anna');
+    expect(within(history).getByRole('button', { name: /Colleague name unavailable.*Your selection/ })).toBeVisible();
+    expect(writes()).toBe(1);
+  });
+
+  it('retains off-page navigation and focus when the second page of permissions fails', async () => {
+    server.use(
+      http.get(removals, () => HttpResponse.json({ items: [{ ...summary, assignmentId: invite(2).id }], next: 'older' })),
+      http.get(`${removals}/${assignmentId}`, ({ request }) => new URL(request.url).searchParams.has('after')
+        ? new HttpResponse(null, { status: 503 })
+        : HttpResponse.json({ summary, items: [completedEntry], next: 'second' })),
+    );
+    const { user, writes } = await showRecentRemoval();
+    const next = await screen.findByRole('button', { name: 'Next page' });
+    await user.click(next);
+    await screen.findByRole('alert');
+    expect(next).toHaveFocus();
+    expect(screen.queryByText('Metrics directory')).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Previous page' }));
+    expect(await screen.findByText('Metrics directory')).toBeVisible();
+    expect(writes()).toBe(1);
+  });
+
+  it('does not replay focus or selection after closing a result and refreshing the overview', async () => {
+    let details = 0;
+    let lists = 0;
+    server.use(
+      http.get(removals, () => {
+        lists++;
+        return HttpResponse.json({ items: [summary] });
+      }),
+      http.get(`${removals}/${assignmentId}`, () => {
+        details++;
+        return HttpResponse.json({ summary, items: [completedEntry] });
+      }),
+    );
+    const { user, client } = await showRecentRemoval();
+    await screen.findByText('Metrics directory');
+    await user.click(screen.getByRole('button', { name: /Anna.*Your selection/ }));
+    const link = screen.getByRole('link', { name: 'Team sharing' });
+    act(() => link.focus());
+    let resume!: () => void;
+    const wait = new Promise<void>(resolve => { resume = resolve; });
+    server.use(http.get(path, async () => {
+      await wait;
+      return HttpResponse.json(ownerOverview());
+    }));
+    const refresh = client.invalidateQueries({ queryKey: ['organization-sharing'] });
+    try {
+      await waitFor(() => expect(screen.queryByText('Your selection')).toBeNull());
+    } finally {
+      await act(async () => { resume(); await refresh; });
+    }
+    await screen.findByText('Your selection');
+    expect(link).toHaveFocus();
+    expect(screen.getByRole('button', { name: /Anna.*Your selection/ })).toHaveAttribute('aria-expanded', 'false');
+    expect([lists, details]).toEqual([2, 1]);
+  });
+
+  it.each([401, 403].flatMap(status => [
+    [status, 'list', false],
+    [status, 'details', false],
+    [status, 'list', true],
+    [status, 'details', true],
+  ] as const))('offers sign-in for %i from %s, after refresh: %s', async (status, failedRead, afterRefresh) => {
+    const user = userEvent.setup();
+    signedInAs(owner);
+    let allowed = afterRefresh;
+    const deny = () => new HttpResponse(null, { status });
+    server.use(
+      http.get(path, () => HttpResponse.json(ownerOverview())),
+      http.get(removals, () => !allowed && failedRead === 'list' ? deny() : HttpResponse.json({ items: [summary] })),
+      http.get(`${removals}/${assignmentId}`, () => !allowed && failedRead === 'details'
+        ? deny() : HttpResponse.json({ summary, items: [completedEntry] })),
+    );
+    renderRoute();
+    await user.click(await screen.findByRole('button', { name: 'Access removal history' }));
+    if (afterRefresh || failedRead === 'details') {
+      await user.click(await screen.findByRole('button', { name: /Anna/ }));
+    }
+    if (afterRefresh) {
+      expect(await screen.findByText('Metrics directory')).toBeVisible();
+      allowed = false;
+      await user.click(screen.getByRole('button', { name: /^Refresh$/ }));
+    }
+
+    expect(await screen.findByRole('link', { name: 'Continue with SSO' })).toHaveAttribute(
+      'href', '/signin/korat?returnUrl=%2Fapp%2Faccount%2Fsharing',
+    );
+    expect(screen.getByText(/work account again.*removal history/i)).toBeVisible();
+    expect(screen.queryByText('Anna')).toBeNull();
+    expect(screen.queryByText('Metrics directory')).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Refresh$/ })).toBeNull();
+
+    act(() => setLanguage('ru'));
+    expect(screen.getByText(/войдите заново.*рабочую учётную запись.*историю отключений/i)).toBeVisible();
+    act(() => setLanguage('es'));
+    expect(screen.getByText(/vuelve a iniciar sesión.*cuenta de trabajo.*historial de revocaciones/i)).toBeVisible();
+  });
+
+  it('retries a temporarily unavailable history list and displays a fresh empty list', async () => {
+    const user = userEvent.setup();
+    signedInAs(owner);
+    const list = vi.fn()
+      .mockReturnValueOnce(new HttpResponse(null, { status: 503 }))
+      .mockImplementation(() => HttpResponse.json({ items: [] }));
+    server.use(http.get(path, () => HttpResponse.json(ownerOverview())), http.get(removals, list));
+    renderRoute();
+    await user.click(await screen.findByRole('button', { name: 'Access removal history' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load removal history');
+    await user.click(screen.getByRole('button', { name: /^Refresh$/ }));
+    expect(await screen.findByText('No removals recorded for this Space.')).toBeVisible();
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ['en', 'Access removal history', 'Refresh', 'Final result pending', 'No check result yet',
+      'Checking earlier requests', 'Waiting for confirmation that the request has finished.', 'Last checked'],
+    ['ru', 'История отключений', 'Обновить', 'Ждём итога проверки', 'Результата проверки ещё нет',
+      'Проверяем прежние обращения', 'Ждём подтверждения завершения обращения.', 'Последняя проверка'],
+    ['es', 'Historial de revocaciones', 'Actualizar', 'Resultado final pendiente', 'Aún no hay resultado de la revisión',
+      'Revisando solicitudes anteriores', 'Esperando confirmación de que terminó la solicitud.', 'Última revisión'],
+  ] as const)('shows the first recorded observation after a refresh in %s', async (
+    language, history, refresh, waiting, noResult, checking, confirmation, lastChecked,
+  ) => {
+    const user = userEvent.setup();
+    signedInAs(owner);
+    act(() => setLanguage(language));
+    const permission: SharingRemovalEntry = {
+      serviceName: 'Runbooks', clientName: 'Editor app', issuedAt: completedEntry.issuedAt,
+      status: 'pending', checkedAt: null, reason: null,
+    };
+    const checkedAt = '2026-12-16T10:05:30Z';
+    let observed = false;
+    server.use(
+      http.get(path, () => HttpResponse.json(ownerOverview())),
+      http.get(removals, () => HttpResponse.json({ items: [summary], next: null })),
+      http.get(`${removals}/${assignmentId}`, () => HttpResponse.json({
+        summary,
+        items: [observed ? { ...permission, checkedAt, reason: 'confirmation' } : permission],
+        next: null,
+      })),
+    );
+    renderRoute();
+    await user.click(await screen.findByRole('button', { name: history }));
+    const row = await screen.findByRole('button', { name: /Anna/ });
+    expect(row).toHaveTextContent(waiting);
+    expect(row.querySelector('time')).toHaveAttribute('datetime', closedAt);
+    await user.click(row);
+    const before = (await screen.findByText(noResult)).closest('li')!;
+    expect(within(before).queryByText(checking)).toBeNull();
+    expect(within(before).queryByText(confirmation)).toBeNull();
+    expect(within(before).queryByText(lastChecked)).toBeNull();
+    expect(before.querySelectorAll('time')).toHaveLength(1);
+    expect(before.querySelector('time')).toHaveAttribute('datetime', permission.issuedAt);
+
+    observed = true;
+    await user.click(screen.getByRole('button', { name: refresh }));
+    const after = (await screen.findByText(confirmation)).closest('li')!;
+    expect(screen.getByRole('button', { name: /Anna/ })).toHaveTextContent(waiting);
+    expect(within(after).getByText(checking)).toBeVisible();
+    expect(within(after).queryByText(noResult)).toBeNull();
+    expect(within(after).getByText(lastChecked).querySelector('time')).toHaveAttribute('datetime', checkedAt);
+    expect(after.querySelector(`time[datetime="${permission.issuedAt}"]`)).toBeVisible();
+  });
+
+  it('distinguishes repeated removals and dates permission checks independently of closing access', async () => {
+    const user = userEvent.setup();
+    signedInAs(owner);
+    const checked = '2026-12-15T09:00:00Z';
+    const latest = '2026-12-16T10:05:55Z';
+    const earlier = '2026-12-16T10:05:04Z';
+    const records = [latest, latest, earlier].map((stamp, index) => ({
+      ...summary, assignmentId: invite(index + 1).id, closedAt: stamp, status: 'completed', completedAt: checked,
+    }));
+    server.use(
+      http.get(path, () => HttpResponse.json(ownerOverview())),
+      http.get(removals, () => HttpResponse.json({ items: records, next: null })),
+    );
+    renderRoute();
+    await user.click(await screen.findByRole('button', { name: 'Access removal history' }));
+    const rows = await screen.findAllByRole('button', { name: /Anna/ });
+    expect(rows).toHaveLength(3);
+    const closureTimes = rows.map((row) => row.querySelector('time')!.textContent);
+    expect(closureTimes[0]).not.toEqual(closureTimes[2]);
+    expect(closureTimes[0]).toEqual(closureTimes[1]);
+    expect(new Set(rows.map((row) => row.textContent)).size).toBe(3);
+    for (const [language, label] of [
+      ['en', 'Permission checks completed'], ['ru', 'Проверка разрешений завершена'],
+      ['es', 'Verificación de permisos completada'],
+    ] as const) {
+      act(() => setLanguage(language));
+      for (const [index, row] of rows.entries()) {
+        expect(row.querySelector('time')).toHaveAttribute('datetime', records[index].closedAt);
+        expect(within(row).getByText(label).querySelector('time')).toHaveAttribute('datetime', checked);
+        expect(row).not.toHaveTextContent(records[index].assignmentId);
+      }
+    }
+  });
+
+  it('marks only the confirmed removal when two withheld names close at the same time', async () => {
+    const user = userEvent.setup();
+    document.cookie = csrfCookie;
+    signedInAs(owner);
+    const selected = { ...invite(1), status: 'accepted' as const, recipientName: 'Withheld from history' };
+    const other = { ...invite(2), status: 'accepted' as const, recipientId: 'bb000000-1111-4111-b111-111111111112' };
+    const state = { ...ownerOverview(), sent: [selected, other] };
+    const record = { ...summary, recipientName: null, assignmentId: selected.id };
+    const earlier = { ...record, assignmentId: other.id };
+    const moreRecent = { ...record, assignmentId };
+    let releaseOverview!: () => void;
+    const overviewRead = new Promise<void>((resolve) => { releaseOverview = resolve; });
+    const writes: string[] = [];
+    const details: string[] = [];
+    let historyReads = 0;
+    server.use(
+      http.get(path, async () => {
+        if (writes.length) await overviewRead;
+        return HttpResponse.json(state);
+      }),
+      http.post(`${path}/invitations/:invitationId/revoke`, ({ params }) => {
+        writes.push(String(params.invitationId));
+        state.sent = state.sent.filter(({ id }) => id !== params.invitationId);
+        return new HttpResponse(null, { status: 204 });
+      }),
+      http.get(removals, () => {
+        historyReads++;
+        return HttpResponse.json({ items: historyReads === 1 ? [earlier, record] : [moreRecent, record, earlier] });
+      }),
+      http.get(`${removals}/:assignmentId`, ({ params, request }) => {
+        details.push(String(params.assignmentId));
+        expect(Object.fromEntries(new URL(request.url).searchParams)).toEqual({
+          accountId: owner, organizationId: organization.id, spaceId,
+        });
+        return HttpResponse.json({ summary: record, items: [completedEntry] });
+      }),
+    );
+    renderRoute();
+    await user.click(await screen.findByRole('button', { name: /Revoke assignment.*Withheld from history/ }));
+    try {
+      await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Revoke assignment' }));
+      await waitFor(() => expect(writes).toEqual([selected.id]));
+      expect(historyReads).toBe(0);
+      expect(screen.queryByRole('button', { name: 'Show result' })).not.toBeInTheDocument();
+    } finally {
+      releaseOverview();
+    }
+
+    const result = await screen.findByRole('button', { name: 'Show result' });
+    await waitFor(() => expect(result.parentElement).toHaveFocus());
+    await user.tab();
+    expect(result).toHaveFocus();
+    await user.keyboard('{Enter}');
+    const row = await screen.findByRole('button', { name: /Colleague name unavailable.*Your selection/ });
+    expect(await screen.findByText('Metrics directory')).toBeVisible();
+    await waitFor(() => expect(row).toHaveFocus());
+    expect(row).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getAllByRole('button', { name: /Colleague name unavailable/ })).toHaveLength(2);
+    expect(screen.getAllByText('Your selection')).toHaveLength(1);
+    expect(row).toHaveTextContent('Final result pending');
+    expect(row).not.toHaveTextContent(selected.id);
+    expect(row).not.toHaveTextContent(colleague);
+    expect(screen.queryByText('Withheld from history')).not.toBeInTheDocument();
+    expect(details).toEqual([selected.id]);
+
+    await user.click(screen.getByRole('button', { name: 'Refresh' }));
+    expect(await screen.findByText('Metrics directory')).toBeVisible();
+    expect(screen.getAllByRole('button', { name: /Colleague name unavailable/ })).toHaveLength(3);
+    expect(screen.getAllByText('Your selection')).toHaveLength(1);
+    expect(details).toEqual([selected.id, selected.id]);
+    expect(writes).toEqual([selected.id]);
+  });
+
+  it('reads an off-page cancellation by exact ID, retries only the read, and deduplicates the next page', async () => {
+    const user = userEvent.setup();
+    document.cookie = csrfCookie;
+    signedInAs(owner);
+    const invitation = invite(1);
+    const later = { ...invite(2), status: 'accepted' as const, recipientId: 'bb000000-1111-4111-b111-111111111112' };
+    const state = { ...ownerOverview(), sent: [invitation, later] };
+    const record = { ...summary, recipientName: null, assignmentId: invitation.id, status: 'cancelled' as const,
+      issuanceCount: 0, serviceCount: 0 };
+    const earlier = { ...summary, recipientName: null, assignmentId };
+    const laterRecord = { ...earlier, assignmentId: later.id };
+    const next = 'older-removals';
+    const writes: string[] = [];
+    const directReads: string[] = [];
+    const listReads: Array<string | null> = [];
+    const retryIdentities: string[] = [];
+    const unexpectedSummary = { ...earlier, recipientName: 'Wrong detail response' };
+    server.use(
+      http.get(path, () => HttpResponse.json(state)),
+      http.post(`${path}/invitations/:invitationId/revoke`, async ({ params, request }) => {
+        const id = String(params.invitationId);
+        writes.push(id);
+        if (id === later.id) {
+          const body = await request.json() as { operationId: string };
+          retryIdentities.push(body.operationId);
+          if (retryIdentities.length === 1) {
+            return HttpResponse.html('<html><title>Sign in</title></html>');
+          }
+        }
+        state.sent = state.sent.filter(({ id: live }) => live !== id);
+        return new HttpResponse(null, { status: 204 });
+      }),
+      http.get(removals, ({ request }) => {
+        const after = new URL(request.url).searchParams.get('after');
+        listReads.push(after);
+        return HttpResponse.json(after === next ? { items: [record] } : {
+          items: writes.includes(later.id) && !state.sent.length ? [laterRecord, earlier] : [earlier], next,
+        });
+      }),
+      http.get(`${removals}/:assignmentId`, ({ params, request }) => {
+        directReads.push(String(params.assignmentId));
+        expect(Object.fromEntries(new URL(request.url).searchParams)).toEqual({
+          accountId: owner, organizationId: organization.id, spaceId,
+        });
+        return HttpResponse.json(params.assignmentId === invitation.id
+          ? { items: [], summary: directReads.length === 1 ? unexpectedSummary : record }
+          : { items: [completedEntry], summary: laterRecord });
+      }),
+    );
+    renderRoute();
+    await user.click(await screen.findByRole('button', { name: /Withdraw invitation.*Account ID/ }));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }));
+    expect(writes).toEqual([]);
+    expect(screen.queryByRole('button', { name: 'Show result' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /Withdraw invitation.*Account ID/ }));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Withdraw invitation' }));
+    await user.click(await screen.findByRole('button', { name: 'Show result' }));
+    expect(await screen.findByText('Could not load the permissions for this removal.')).toBeVisible();
+    expect(screen.queryByText('Your selection')).not.toBeInTheDocument();
+    expect(screen.queryByText('Wrong detail response')).not.toBeInTheDocument();
+    expect(listReads).toEqual([null]);
+    await user.click(screen.getByRole('button', { name: 'Retry loading permissions' }));
+    expect(await screen.findByRole('button', { name: /Invitation cancelled.*Your selection/ })).toBeVisible();
+    expect(directReads).toEqual([invitation.id, invitation.id]);
+    expect(writes).toEqual([invitation.id]);
+
+    await user.click(screen.getByRole('button', { name: 'Show more removals' }));
+    await waitFor(() => expect(listReads).toEqual([null, next]));
+    expect(screen.getAllByRole('button', { name: /Colleague name unavailable/ })).toHaveLength(2);
+    expect(screen.getAllByRole('button', { name: /Invitation cancelled.*Your selection/ })).toHaveLength(1);
+    for (const [locale, action, selection] of [
+      ['ru', 'Показать результат', 'Ваш выбор'],
+      ['es', 'Ver resultado', 'Tu selección'],
+      ['en', 'Show result', 'Your selection'],
+    ] as const) {
+      act(() => setLanguage(locale));
+      expect(screen.getByRole('button', { name: action })).toBeVisible();
+      expect(screen.getAllByText(selection)).toHaveLength(1);
+    }
+
+    await user.click(screen.getByRole('button', { name: /Revoke assignment.*Account ID/ }));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Revoke assignment' }));
+    const retryWrite = await screen.findByRole('button', { name: 'Retry action' });
+    expect(screen.queryByRole('button', { name: 'Show result' })).not.toBeInTheDocument();
+    expect(screen.queryByText('Your selection')).not.toBeInTheDocument();
+    expect(screen.queryByText('Space assignment revoked.')).not.toBeInTheDocument();
+    await user.click(retryWrite);
+    expect(await screen.findByRole('button', { name: /Final result pending.*Your selection/ })).toBeVisible();
+    expect(screen.queryByRole('button', { name: /Invitation cancelled.*Your selection/ })).not.toBeInTheDocument();
+    expect(writes).toEqual([invitation.id, later.id, later.id]);
+    expect(retryIdentities).toEqual([expect.stringMatching(uuid), retryIdentities[0]]);
+  });
+
+  it('does not restore the confirmed selection after a binding change and a late detail read', async () => {
+    const user = userEvent.setup();
+    document.cookie = csrfCookie;
+    signedInAs(owner);
+    const invitation = { ...invite(1), status: 'accepted' as const };
+    const state = { ...ownerOverview(), sent: [invitation] };
+    const record = { ...summary, recipientName: null, assignmentId: invitation.id };
+    let releaseDetails!: () => void;
+    const pendingDetails = new Promise<void>((resolve) => { releaseDetails = resolve; });
+    let detailReadStarted = false;
+    server.use(
+      http.get(path, () => HttpResponse.json(state)),
+      http.post(`${path}/invitations/${invitation.id}/revoke`, () => {
+        state.sent = [];
+        return new HttpResponse(null, { status: 204 });
+      }),
+      http.get(removals, () => HttpResponse.json({ items: [record] })),
+      http.get(`${path}/removals/${newBindingId}`, () => HttpResponse.json({ items: [record] })),
+      http.get(`${removals}/${invitation.id}`, async () => {
+        detailReadStarted = true;
+        await pendingDetails;
+        return HttpResponse.json({ summary: record, items: [completedEntry] });
+      }),
+    );
+    const { client } = renderRoute();
+    await user.click(await screen.findByRole('button', { name: /Revoke assignment.*Account ID/ }));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Revoke assignment' }));
+    expect(await screen.findByText('Your selection')).toBeVisible();
+    await user.click(screen.getByRole('button', { name: 'Show result' }));
+    try {
+      await waitFor(() => expect(detailReadStarted).toBe(true));
+      state.ownedSpaces[0].bindingId = newBindingId;
+      await act(() => client.invalidateQueries({ queryKey: ['organization-sharing'] }));
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Access removal history' }))
+        .toHaveAttribute('aria-expanded', 'false'));
+      expect(screen.queryByRole('button', { name: 'Show result' })).not.toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: 'Access removal history' }));
+      expect(await screen.findByRole('button', { name: /Colleague name unavailable/ })).toBeVisible();
+      expect(screen.queryByText('Your selection')).not.toBeInTheDocument();
+    } finally {
+      await act(async () => releaseDetails());
+    }
+    expect(screen.queryByText('Metrics directory')).not.toBeInTheDocument();
+    state.ownedSpaces[0].bindingId = bindingId;
+    await act(() => client.invalidateQueries({ queryKey: ['organization-sharing'] }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Access removal history' }))
+      .toHaveAttribute('aria-expanded', 'false'));
+    await user.click(screen.getByRole('button', { name: 'Access removal history' }));
+    expect(await screen.findByRole('button', { name: /Colleague name unavailable/ })).toBeVisible();
+    expect(screen.queryByText('Your selection')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Show result' })).not.toBeInTheDocument();
+  });
+
+  it('uses the server aggregate across pages and keeps the open removal on a language change', async () => {
+    const user = userEvent.setup();
+    signedInAs(owner);
+    const recipientName = `Anna ${'VeryLongRecipientName'.repeat(8)}`;
+    const record = { ...summary, recipientName };
+    const cursor = 'opaque+cursor/?&=';
+    const checkedBeforeCompletion = '2026-12-16T10:05:30Z';
+    const reads: Array<string | null> = [];
+    const detailReads: Array<string | null> = [];
+    function readCursor(request: Request) {
+      expect(request.method).toBe('GET');
+      expect(request.credentials).toBe('same-origin');
+      expect(request.cache).toBe('no-store');
+      expect(request.redirect).toBe('error');
+      const params = new URL(request.url).searchParams;
+      expect(params.get('accountId')).toBe(owner);
+      expect(params.get('organizationId')).toBe(organization.id);
+      expect(params.get('spaceId')).toBe(spaceId);
+      return params.get('after');
+    }
+
+    server.use(
+      http.get(path, () => HttpResponse.json(ownerOverview())),
+      http.get(removals, ({ request }) => {
+        const after = readCursor(request);
+        reads.push(after);
+        return HttpResponse.json(after ? {
+          next: cursor,
+          items: [record, {
+            assignmentId: 'different-cancelled-assignment', status: 'cancelled', closedAt,
+            issuanceCount: 0, serviceCount: 0,
+          }],
+        } : { items: [record], next: cursor });
+      }),
+      http.get(`${removals}/${assignmentId}`, ({ request }) => {
+        const after = readCursor(request);
+        detailReads.push(after);
+        const waiting: SharingRemovalEntry = {
+          serviceName: 'Runbooks', clientName: 'Editor app', issuedAt: completedEntry.issuedAt,
+          status: 'pending', reason: 'confirmation',
+        };
+        const timedOut: SharingRemovalEntry = { ...waiting, serviceName: 'Legacy report', reason: 'timeout' };
+        return HttpResponse.json(after ? {
+          summary: record, items: [{ ...completedEntry, checkedAt: checkedBeforeCompletion }], next: cursor,
+        }
+          : { summary: record, items: [waiting, timedOut, completedEntry], next: cursor });
+      }),
+    );
+    renderRoute();
+    const history = await screen.findByRole('button', { name: 'Access removal history' });
+    expect(reads).toEqual([]);
+    expect(history).toHaveAttribute('aria-expanded', 'false');
+    history.focus();
+    await user.keyboard('{Enter}');
+    const row = await screen.findByRole('button', { name: /Anna/ });
+    expect(row).toHaveTextContent('Final result pending');
+    expect(row).toHaveTextContent('Permissions issued 65');
+    expect(row.querySelector('time')).toHaveAttribute('datetime', closedAt);
+    expect(detailReads).toEqual([]);
+    await user.click(screen.getByRole('button', { name: 'Show more removals' }));
+    expect(await screen.findByRole('button', { name: /Invitation cancelled/ })).toHaveTextContent('Colleague name unavailable');
+    expect(screen.getAllByRole('button', { name: /Anna/ })).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: 'Show more removals' })).toBeNull();
+    row.focus();
+    await user.keyboard(' ');
+    expect(await screen.findByText('Waiting for confirmation that the request has finished.')).toBeVisible();
+    expect(screen.getByText('The check took too long. Hub will try again.')).toBeVisible();
+    const firstCompleted = screen.getByText('Desktop app').closest('li')!;
+    expect(firstCompleted.querySelectorAll(`time[datetime="${completedAt}"]`)).toHaveLength(1);
+    expect(within(firstCompleted).queryByText('Last checked')).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Next page' }));
+    const completedRow = (await screen.findByText('Desktop app')).closest('li')!;
+    expect(screen.queryAllByText('Editor app')).toHaveLength(0);
+    expect(row).toHaveTextContent('Final result pending');
+    expect(screen.queryByText(assignmentId)).toBeNull();
+    expect(within(completedRow).getByText('Last checked').querySelector('time')).toHaveAttribute('datetime', checkedBeforeCompletion);
+    expect(screen.getByRole('button', { name: 'Next page' })).toHaveAttribute('aria-disabled', 'true');
+
+    await user.click(screen.getByRole('button', { name: 'Previous page' }));
+    expect(await screen.findByText('Waiting for confirmation that the request has finished.')).toBeVisible();
+
+    act(() => setLanguage('ru'));
+    expect(screen.getByRole('button', { name: 'История отключений' })).toHaveAttribute('aria-expanded', 'true');
+    expect(row).toHaveAttribute('aria-expanded', 'true');
+    expect(row).toHaveTextContent('Ждём итога проверки');
+    expect(screen.getByText('Ждём подтверждения завершения обращения.')).toBeVisible();
+    expect(screen.getByText('Проверка заняла слишком много времени. Hub повторит её.')).toBeVisible();
+    expect(row.querySelector('time')).toHaveTextContent(new Intl.DateTimeFormat('ru', {
+      dateStyle: 'medium', timeStyle: 'medium',
+    }).format(new Date(closedAt)));
+    act(() => setLanguage('es'));
+    expect(screen.getByRole('button', { name: 'Historial de revocaciones' })).toHaveAttribute('aria-expanded', 'true');
+    expect(row).toHaveTextContent('Resultado final pendiente');
+    expect(screen.getByText('Esperando confirmación de que terminó la solicitud.')).toBeVisible();
+    expect(screen.getByText('La revisión tardó demasiado. Hub volverá a intentarlo.')).toBeVisible();
+    expect(reads).toEqual([null, cursor]);
+    expect(detailReads).toEqual([null, cursor, null]);
+  });
+
+  it.each([
+    ['ru', 'История отключений', 'Hub завершил проверку отзыва',
+      'Hub проверил прежние разрешения. Уже переданные ответы могут остаться в приложении.'],
+    ['en', 'Access removal history', 'Hub finished checking access removal',
+      'Hub checked the original permissions. Responses already sent may remain in the app.'],
+    ['es', 'Historial de revocaciones', 'El Hub terminó de verificar la revocación',
+      'El Hub revisó los permisos originales. Las respuestas ya enviadas pueden seguir en la aplicación.'],
+  ] as const)('scopes the result to Hub and explains it once per expanded removal in %s', async (
+    language, history, label, notice,
+  ) => {
+    const user = userEvent.setup();
+    signedInAs(owner);
+    act(() => setLanguage(language));
+    const reported = { ...summary, issuanceCount: 2, status: 'completed', completedAt };
+    server.use(
+      http.get(path, () => HttpResponse.json(ownerOverview())),
+      http.get(removals, () => HttpResponse.json({ items: [reported] })),
+      http.get(`${removals}/${assignmentId}`, () => HttpResponse.json({
+        summary: reported, items: [completedEntry, { ...completedEntry, serviceName: 'Runbooks' }],
+      })),
+    );
+
+    renderRoute();
+    await user.click(await screen.findByRole('button', { name: history }));
+    const row = await screen.findByRole('button', { name: /Anna/ });
+    expect(row).toHaveTextContent(label);
+    expect(screen.queryByText(notice)).toBeNull();
+    await user.click(row);
+    expect(await screen.findByText(notice)).toBeVisible();
+    const results = within(screen.getByRole('group', { name: history }));
+    for (const service of ['Metrics directory', 'Runbooks']) {
+      expect(results.getByText(service).closest('li')).toHaveTextContent(label);
+    }
+    await user.click(row);
+    expect(row).toHaveTextContent(label);
+    expect(screen.queryByText(notice)).toBeNull();
+  });
+
+  it.each([
+    ['missing completion date', { completedAt: null }, [completedEntry]],
+    ['missing count', { issuanceCount: undefined }, [completedEntry]],
+    ['withheld recipient', { recipientName: null }, [{ ...completedEntry, completedAt: null }]],
+    ['different microsecond', { completedAt: '2026-12-16T10:06:00.123001Z' },
+      [{ ...completedEntry, completedAt: '2026-12-16T10:06:00.123002+00:00' }]],
+    ['no permissions', { issuanceCount: 0, serviceCount: 0 }, []],
+    ['empty page', {}, []],
+    ['truncated result', { issuanceCount: 2 }, [completedEntry]],
+    ['different completion time', { completedAt: '2026-12-16T10:07:00Z' }, [completedEntry]],
+    ['missing permission date', {}, [{ ...completedEntry, completedAt: 'unknown' }]],
+    ['outstanding receipt', {}, [{ ...completedEntry, reason: 'confirmation' }]],
+    ['mixed statuses', { issuanceCount: 2 }, [completedEntry, { ...completedEntry, status: 'pending' }]],
+  ] as const)('withholds completion on conflicting detail evidence (%s)', async (_, changes, items) => {
+    const user = userEvent.setup();
+    signedInAs(owner);
+    const reported = { ...summary, serviceCount: 1, issuanceCount: 1, status: 'completed', completedAt, ...changes };
+    server.use(
+      http.get(path, () => HttpResponse.json(ownerOverview())),
+      http.get(removals, () => HttpResponse.json({ items: [{ ...reported, recipientName: 'Anna' }] })),
+      http.get(`${removals}/${assignmentId}`, () => HttpResponse.json({ summary: reported, items })),
+    );
+
+    renderRoute();
+    await user.click(await screen.findByRole('button', { name: 'Access removal history' }));
+    const row = await screen.findByRole('button', { name: /Anna/ });
+    if (!reported.completedAt || !reported.issuanceCount) expect(row).toHaveTextContent('Status unavailable');
+    expect(row).not.toHaveTextContent('NaN');
+    await user.click(row);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load the permissions');
+    expect(row).toHaveTextContent('Status unavailable');
+    if (!reported.recipientName) {
+      expect(row).toHaveTextContent('Colleague name unavailable');
+      await user.click(row);
+      expect(screen.queryByText('Anna')).toBeNull();
+    }
+    expect(screen.queryByText(/Hub finished checking/)).toBeNull();
+    expect(screen.queryByText(/Responses already sent/)).toBeNull();
+  });
+
+  it.each([null, 'second-page'])('rejects a truncated result or repeated cursor (%s) after paging', async next => {
+    const user = userEvent.setup();
+    signedInAs(owner);
+    const reported = { ...summary, issuanceCount: 22, status: 'completed', completedAt };
+    server.use(
+      http.get(path, () => HttpResponse.json(ownerOverview())),
+      http.get(removals, () => HttpResponse.json({ items: [summary] })),
+      http.get(`${removals}/${assignmentId}`, ({ request }) => HttpResponse.json(
+        new URL(request.url).searchParams.has('after')
+          ? { summary: reported, items: [completedEntry], next }
+          : { summary: reported, items: Array.from({ length: 20 }, () => completedEntry), next: 'second-page' },
+      )),
+    );
+
+    renderRoute();
+    await user.click(await screen.findByRole('button', { name: 'Access removal history' }));
+    const row = await screen.findByRole('button', { name: /Anna/ });
+    await user.click(row);
+    await user.click(await screen.findByRole('button', { name: 'Next page' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load the permissions');
+    expect(row).toHaveTextContent('Status unavailable');
+    expect(screen.queryByText(/Responses already sent/)).toBeNull();
+  });
+
+  it('never uses a status notice as an unknown reason for a pending permission', async () => {
+    server.use(
+      http.get(removals, () => HttpResponse.json({ items: [summary] })),
+      http.get(`${removals}/${assignmentId}`, () => HttpResponse.json({
+        summary, items: [{ ...completedEntry, status: 'pending', completedAt: null, reason: 'completedNotice' }],
+      })),
+    );
+    await showRecentRemoval();
+    expect(await screen.findByText('Metrics directory')).toBeVisible();
+    expect(screen.queryByText(/Responses already sent/)).toBeNull();
+  });
+
+  it('shows one current page, retries its cursor, and reads the previous page again after completion', async () => {
+    const user = userEvent.setup();
+    signedInAs(owner);
+    const cursor = 'second-page';
+    const reported = { ...summary, issuanceCount: 2, status: 'completed' as const, completedAt, recipientName: 'Anna Updated' };
+    const reads: Array<string | null> = [];
+    let releaseSecondPage!: () => void;
+    const holdSecondPage = new Promise<void>((resolve) => { releaseSecondPage = resolve; });
+    server.use(
+      http.get(path, () => HttpResponse.json(ownerOverview())),
+      http.get(removals, () => HttpResponse.json({ items: [summary] })),
+      http.get(`${removals}/${assignmentId}`, async ({ request }) => {
+        const after = new URL(request.url).searchParams.get('after');
+        reads.push(after);
+        if (reads.length === 1) return HttpResponse.json({ summary, next: cursor, items: [{
+          ...completedEntry, status: 'pending', completedAt: null, serviceName: 'Waiting for earlier version',
+        }] });
+        if (reads.length === 2) {
+          await holdSecondPage;
+          return new HttpResponse(null, { status: 503 });
+        }
+        if (after === cursor) return HttpResponse.json({ summary: reported, items: [completedEntry] });
+        return HttpResponse.json({ summary: reported, next: cursor, items: [{
+          ...completedEntry, serviceName: 'Earlier permission completed',
+        }] });
+      }),
+    );
+
+    renderRoute();
+    await user.click(await screen.findByRole('button', { name: 'Access removal history' }));
+    const row = await screen.findByRole('button', { name: /Anna/ });
+    await user.click(row);
+    expect(await screen.findByText('Waiting for earlier version')).toBeVisible();
+    const next = screen.getByRole('button', { name: 'Next page' });
+    try {
+      next.focus();
+      await user.keyboard('{Enter}');
+      expect(await screen.findByText('Loading permissions…')).toBeVisible();
+      expect(screen.queryByText('Waiting for earlier version')).toBeNull();
+      expect(next).toHaveFocus();
+      expect(next).toHaveAttribute('aria-disabled', 'true');
+    } finally {
+      await act(async () => releaseSecondPage());
+    }
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load the permissions');
+    expect(row).toHaveTextContent('Status unavailable');
+    await user.click(screen.getByRole('button', { name: 'Retry loading permissions' }));
+    expect(await screen.findByText('Metrics directory')).toBeVisible();
+    expect(row).toHaveTextContent('Anna Updated');
+    expect(row).toHaveTextContent('Hub finished checking access removal');
+    expect(screen.queryByText('Waiting for earlier version')).toBeNull();
+
+    await user.click(screen.getByRole('button', { name: 'Previous page' }));
+    expect(await screen.findByText('Earlier permission completed')).toBeVisible();
+    expect(screen.queryByText('Metrics directory')).toBeNull();
+    expect(screen.queryByText('Waiting for earlier version')).toBeNull();
+    expect(reads).toEqual([null, cursor, cursor, null]);
+  });
+
+  it('replaces the aggregate with fresh detail results and clears protected rows on an authorization failure', async () => {
+    const user = userEvent.setup();
+    signedInAs(owner);
+    const reported = { ...summary, serviceCount: 1, issuanceCount: 1, status: 'completed' as const, completedAt };
+    let detailRead = 0;
+    let listRead = 0;
+    server.use(
+      http.get(path, () => HttpResponse.json(ownerOverview())),
+      http.get(removals, () => {
+        listRead++;
+        return listRead === 1 ? HttpResponse.json({ items: [summary] }) : new HttpResponse(null, { status: 403 });
+      }),
+      http.get(`${removals}/${assignmentId}`, () => {
+        detailRead++;
+        if (detailRead === 1 || detailRead === 3) return new HttpResponse(null, { status: 503 });
+        if (detailRead === 2) return HttpResponse.json({ summary: reported, items: [completedEntry] });
+        return new HttpResponse('old protected value', { status: 403 });
+      }),
+    );
+
+    renderRoute();
+    await user.click(await screen.findByRole('button', { name: 'Access removal history' }));
+    const row = await screen.findByRole('button', { name: /Anna/ });
+    await user.click(row);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load the permissions');
+    expect(screen.queryByText('Metrics directory')).toBeNull();
+    expect(row).toHaveTextContent('Status unavailable');
+    await user.click(screen.getByRole('button', { name: 'Retry loading permissions' }));
+    expect(await screen.findByText('Metrics directory')).toBeVisible();
+    expect(row).toHaveTextContent('Hub finished checking access removal');
+    expect(row.querySelectorAll('time')[1]).toHaveAttribute('datetime', completedAt);
+    await user.click(row);
+    expect(row).toHaveTextContent('Hub finished checking access removal');
+    expect(screen.queryByText('Metrics directory')).toBeNull();
+
+    await user.click(row);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load the permissions');
+    expect(screen.queryByText('Metrics directory')).toBeNull();
+    expect(row).toHaveTextContent('Status unavailable');
+    expect(row.querySelectorAll('time')).toHaveLength(1);
+    await user.click(row);
+    expect(row).toHaveTextContent('Status unavailable');
+
+    await user.click(row);
+    expect(await screen.findByRole('link', { name: 'Continue with SSO' })).toBeVisible();
+    expect(screen.queryByText('Anna')).toBeNull();
+    expect(screen.queryByText('Metrics directory')).toBeNull();
+    expect(screen.queryByText('old protected value')).toBeNull();
+    expect(screen.queryByText('Hub finished checking access removal')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Refresh' })).toBeNull();
+    expect(listRead).toBe(1);
+    expect(screen.queryByText('No removals recorded for this Space.')).toBeNull();
+  });
+
+  it('does not restore protected rows after a denied history refresh and a late detail page', async () => {
+    const user = userEvent.setup();
+    signedInAs(owner);
+    let listRead = 0;
+    let pageStarted = false;
+    let releasePage!: () => void;
+    const nextPage = new Promise<void>((resolve) => { releasePage = resolve; });
+    server.use(
+      http.get(path, () => HttpResponse.json(ownerOverview())),
+      http.get(removals, () => ++listRead === 1
+        ? HttpResponse.json({ items: [summary] }) : new HttpResponse(null, { status: 403 })),
+      http.get(`${removals}/${assignmentId}`, async ({ request }) => {
+        if (new URL(request.url).searchParams.has('after')) {
+          pageStarted = true;
+          await nextPage;
+          return HttpResponse.json({ summary, items: [{ ...completedEntry, serviceName: 'Late old service' }] });
+        }
+        return HttpResponse.json({ summary, items: [completedEntry], next: 'next-page' });
+      }),
+    );
+    renderRoute();
+    await user.click(await screen.findByRole('button', { name: 'Access removal history' }));
+    await user.click(await screen.findByRole('button', { name: /Anna/ }));
+    expect(await screen.findByText('Metrics directory')).toBeVisible();
+    try {
+      await user.click(screen.getByRole('button', { name: 'Next page' }));
+      await waitFor(() => expect(pageStarted).toBe(true));
+      await user.click(screen.getByRole('button', { name: 'Refresh' }));
+      expect(await screen.findByRole('link', { name: 'Continue with SSO' })).toBeVisible();
+      expect(screen.queryByText('Anna')).toBeNull();
+      expect(screen.queryByText('Metrics directory')).toBeNull();
+    } finally {
+      await act(async () => releasePage());
+    }
+    expect(screen.queryByText('Late old service')).toBeNull();
+    expect(screen.queryByText('Anna')).toBeNull();
+  });
+
+  it('keeps the selection across refresh and discards a late response after the account and organization change', async () => {
+    const user = userEvent.setup();
+    let state = ownerOverview();
+    signedInAs(owner);
+    const report = { ...summary, status: 'incomplete' as const };
+    const entry = { ...completedEntry, status: 'incomplete' as const, reason: 'history' as const, completedAt: null };
+    let releaseRefresh!: () => void;
+    const refreshPending = new Promise<void>((resolve) => { releaseRefresh = resolve; });
+    let releaseOldDetails!: () => void;
+    const detailsPending = new Promise<void>((resolve) => { releaseOldDetails = resolve; });
+    let awaitDetail = false;
+    let detailStarted = false;
+    let listRead = 0;
+    let detailRead = 0;
+    server.use(
+      http.get(path, () => HttpResponse.json(state)),
+      http.get(removals, async ({ request }) => {
+        const params = new URL(request.url).searchParams;
+        expect(params.get('accountId')).toBe(state.accountId);
+        expect(params.get('organizationId')).toBe(state.organizations[0].id);
+        expect(params.get('spaceId')).toBe(spaceId);
+        listRead++;
+        if (listRead === 2) await refreshPending;
+        return HttpResponse.json({ items: state.accountId === owner ? [summary] : [{
+          ...summary, recipientName: 'New organization’s colleague',
+        }] });
+      }),
+      http.get(`${removals}/${assignmentId}`, async () => {
+        detailRead++;
+        if (awaitDetail) {
+          detailStarted = true;
+          await detailsPending;
+          return HttpResponse.json({ summary, items: [{ ...entry, serviceName: 'Late old service' }] });
+        }
+        return HttpResponse.json(detailRead === 1 ? { summary, items: [completedEntry] }
+          : { summary: report, items: [entry] });
+      }),
+    );
+
+    const { client } = renderRoute();
+    await user.click(await screen.findByRole('button', { name: 'Access removal history' }));
+    await user.click(await screen.findByRole('button', { name: /Anna/ }));
+    expect(await screen.findByText('Metrics directory')).toBeVisible();
+    expect(screen.queryByText(/Responses already sent/)).toBeNull();
+    try {
+      await user.click(screen.getByRole('button', { name: 'Refresh' }));
+      await waitFor(() => expect(listRead).toBe(2));
+      expect(screen.queryByText('Anna')).toBeNull();
+    } finally {
+      await act(async () => releaseRefresh());
+    }
+    expect(await screen.findByText('Records are incomplete for this permission.')).toBeVisible();
+    const row = screen.getByRole('button', { name: /Anna/ });
+    expect(row).toHaveAttribute('aria-expanded', 'true');
+    expect(row).toHaveTextContent('Incomplete history');
+
+    awaitDetail = true;
+    try {
+      await user.click(row);
+      await user.click(row);
+      await waitFor(() => expect(detailStarted).toBe(true));
+      state = ownerOverview(colleague, '2b000000-1111-4111-a111-111111111111');
+      signedInAs(colleague);
+      await act(() => client.invalidateQueries({ queryKey: queryKeys.auth.me() }));
+      expect(await screen.findByText(colleague)).toBeVisible();
+      const history = screen.getByRole('button', { name: 'Access removal history' });
+      expect(history).toHaveAttribute('aria-expanded', 'false');
+      expect(screen.queryByText('Anna')).toBeNull();
+      await user.click(history);
+      expect(await screen.findByRole('button', { name: /New organization’s colleague/ })).toBeVisible();
+    } finally {
+      await act(async () => releaseOldDetails());
+    }
+    expect(screen.queryByText('Late old service')).toBeNull();
+    expect(screen.queryByText('Anna')).toBeNull();
+  });
+});
+
+describe('Refreshing Team sharing after a confirmed action', () => {
+  async function startRemoval(
+    readOverview: (state: OrganizationSharingDto) => Response | Promise<Response>,
+    beforeRevoke?: () => Promise<void>,
+  ) {
+    const user = userEvent.setup();
+    signedInAs(owner);
+    document.cookie = csrfCookie;
+    const selected = { ...invite(1), status: 'accepted' as const };
+    const sibling = { ...invite(2), status: 'accepted' as const, recipientId: 'bb000000-1111-4111-b111-111111111112' };
+    const state = { ...ownerOverview(), sent: [selected] };
+    const writes: string[] = [];
+    const details: string[] = [];
+    const record = { ...summary, assignmentId: selected.id };
+    server.use(
+      http.get(path, () => readOverview(state)),
+      http.post(`${path}/invitations/:id/revoke`, async ({ params }) => {
+        writes.push(String(params.id));
+        await beforeRevoke?.();
+        state.sent = [];
+        return new HttpResponse(null, { status: 204 });
+      }),
+      http.get(removals, () => HttpResponse.json({ items: [record, { ...record, assignmentId: sibling.id }] })),
+      http.get(`${removals}/:id`, ({ params }) => {
+        details.push(String(params.id));
+        return HttpResponse.json({ summary: record, items: [completedEntry] });
+      }),
+    );
+    const { client } = renderRoute();
+    await user.click(await screen.findByRole('button', { name: /Revoke assignment.*Account ID/ }));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Revoke assignment' }));
+    return { user, client, selected, writes, details };
+  }
+
+  const successMessage = 'Space assignment revoked.';
+
+  it.each([
+    [503, 403],
+    [408, 401],
+    [429, 404],
+    ['network failure', 409],
+    [503, 'account change'],
+  ] as const)(
+    'restores the exact result after %s, then clears it after %s',
+    async (temporaryFailure, authorityChange) => {
+      let reads = 0;
+      let responseStatus = 200;
+      let switched = false;
+      const { user, client, selected, writes, details } = await startRemoval((state) => {
+        if (++reads === 2) {
+          return temporaryFailure === 'network failure'
+            ? HttpResponse.error()
+            : new HttpResponse(null, { status: temporaryFailure });
+        }
+        if (responseStatus !== 200) return new HttpResponse(null, { status: responseStatus });
+        return HttpResponse.json(switched ? ownerOverview(colleague) : state);
+      });
+      const reload = await screen.findByRole('button', { name: 'Reload team sharing' });
+      expect(screen.queryByText(successMessage)).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Show result' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /Revoke assignment.*Account ID/ })).not.toBeInTheDocument();
+      expect(details).toEqual([]);
+
+      await user.click(reload);
+      expect(await screen.findByText(successMessage)).toBeVisible();
+      await user.click(await screen.findByRole('button', { name: 'Show result' }));
+      expect(await screen.findByRole('button', { name: /Anna.*Your selection/ })).toBeVisible();
+      expect(screen.getAllByText('Your selection')).toHaveLength(1);
+      expect(writes).toEqual([selected.id]);
+      expect(details).toEqual([selected.id]);
+
+      if (authorityChange !== 'account change') {
+        responseStatus = authorityChange;
+        const accessError = {
+          401: 'Sign in to view your team sharing details.',
+          403: 'Sign in again with your organization SSO to manage team sharing.',
+          404: 'Team sharing is unavailable here.',
+          409: 'Could not load team sharing.',
+        }[authorityChange];
+        await act(async () => { await client.invalidateQueries({ queryKey: ['organization-sharing'] }); });
+        expect(await screen.findByText(accessError)).toBeVisible();
+        expect(reads).toBe(4);
+        expect(screen.queryByRole('button', { name: 'Show result' })).not.toBeInTheDocument();
+        expect(screen.queryByText(successMessage)).not.toBeInTheDocument();
+        responseStatus = 200;
+        await act(async () => { await client.invalidateQueries({ queryKey: ['organization-sharing'] }); });
+      } else {
+        switched = true;
+        signedInAs(colleague);
+        await act(async () => { await client.invalidateQueries({ queryKey: queryKeys.auth.me() }); });
+        expect(await screen.findByText(colleague, { selector: 'code' })).toBeVisible();
+      }
+
+      expect(await screen.findByRole('button', { name: 'Access removal history' })).toBeVisible();
+      expect(screen.queryByRole('button', { name: 'Show result' })).not.toBeInTheDocument();
+      expect(screen.queryByText(successMessage)).not.toBeInTheDocument();
+      expect(screen.queryByText('Your selection')).not.toBeInTheDocument();
+      expect(details).toEqual([selected.id]);
+    },
+  );
+
+  it('starts a new overview GET after 204 while the pre-204 GET is still unresolved', async () => {
+    let releasePost!: () => void;
+    let releaseRead!: () => void;
+    const post = new Promise<void>((resolve) => { releasePost = resolve; });
+    const read = new Promise<void>((resolve) => { releaseRead = resolve; });
+    const includesAssignment: boolean[] = [];
+    const { client, selected, writes } = await startRemoval(async (state) => {
+      const response = HttpResponse.json(state);
+      includesAssignment.push(state.sent.length > 0);
+      if (includesAssignment.length === 2) await read;
+      return response;
+    }, () => post);
+    let earlierRefresh: Promise<void> | undefined;
+    try {
+      await waitFor(() => expect(writes).toEqual([selected.id]));
+      await act(async () => { earlierRefresh = client.invalidateQueries({ queryKey: ['organization-sharing'] }); });
+      await waitFor(() => expect(includesAssignment).toEqual([true, true]));
+
+      await act(async () => { releasePost(); });
+      await waitFor(() => expect(includesAssignment).toEqual([true, true, false]));
+      expect(await screen.findByText(successMessage)).toBeVisible();
+      expect(screen.queryByRole('button', { name: /Revoke assignment.*Account ID/ })).not.toBeInTheDocument();
+    } finally {
+      await act(async () => { releasePost(); releaseRead(); await earlierRefresh; });
+    }
+    expect(screen.queryByRole('button', { name: /Revoke assignment.*Account ID/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Show result' })).toBeVisible();
+    expect(writes).toEqual([selected.id]);
   });
 });

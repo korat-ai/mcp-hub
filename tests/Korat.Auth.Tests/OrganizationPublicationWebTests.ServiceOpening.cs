@@ -29,7 +29,10 @@ public sealed partial class OrganizationPublicationWebTests
                 Target.Server.Transport, McpServerDefinition.Digest(Target.Server), ct);
     }
 
-    private static Task WithApprovedOpeningAsync(Func<ApprovedOpening, Task> run, IInterceptor? observer = null) =>
+    // Use the initial schema for issuance as well as both hosts. A later rollback
+    // cannot cross a migration that has already recorded this activation as history.
+    private static Task WithApprovedOpeningAsync(Func<ApprovedOpening, Task> run, IInterceptor? observer = null,
+        string? initialMigration = null) =>
         WithRenewalHostsAsync(async (writer, reader, clock) =>
         {
             using var owner = await SignInAsync(writer, "owner");
@@ -63,7 +66,7 @@ public sealed partial class OrganizationPublicationWebTests
                 };
             }
             await run(await Activate(approval));
-        }, EnableServiceEntry, observer);
+        }, EnableServiceEntry, observer, initialMigration);
 
     private static string MintIntentHandle() => Convert.ToHexString(Guid.NewGuid().ToByteArray());
 

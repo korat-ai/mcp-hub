@@ -2,7 +2,9 @@ using Korat.Cloud.Gateways;
 using Korat.Cloud.Maintenance;
 using Korat.Cloud.Mcp.Space;
 using Korat.Cloud.Observability;
+using Korat.Cloud.Security.Audit;
 using Korat.Cloud.Web.Oauth;
+using Korat.Cloud.Web.Spaces;
 using Korat.Domain.Persistence;
 using Korat.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -51,7 +53,7 @@ public sealed partial class OrganizationPublicationWebTests
 
     [Fact]
     public Task MemberRecoveryWorkerProductionServicesProcessAndCheckpointAPendingPage() =>
-        WithWithdrawnServiceAsync(async (databases, pin, consumer) =>
+        WithWithdrawnServiceAsync(async (databases, pin, consumer, businessClock) =>
         {
             const string handle = "synthetic-recovery-handle";
             var registry = RecoveryRegistry();
@@ -83,7 +85,15 @@ public sealed partial class OrganizationPublicationWebTests
 
             var services = new ServiceCollection();
             services.AddLogging();
+            var configuration = new ConfigurationBuilder().AddInMemoryCollection(
+                new Dictionary<string, string?> { ["Organizations:MemberRecoveryEnabled"] = "true" }).Build();
+            services.AddSingleton<IConfiguration>(configuration);
+            services.AddSingleton(businessClock);
+            services.AddHttpContextAccessor();
+            services.AddSingleton<IAuditLog, AuditLogger>();
             services.AddSingleton(databases);
+            services.AddScoped<EfOrganizationSharing>();
+            services.AddScoped<OrganizationPublications>();
             services.AddSingleton(cluster);
             services.AddSingleton(InvalidationFake<IMetadataRepository>((method, _) =>
                 throw new NotSupportedException(method.Name)));
@@ -93,8 +103,6 @@ public sealed partial class OrganizationPublicationWebTests
             services.AddSingleton<McpToolCallInspector>();
             services.AddSingleton<SessionRoutingTable>();
             services.AddSingleton<SessionTerminator>();
-            var configuration = new ConfigurationBuilder().AddInMemoryCollection(
-                new Dictionary<string, string?> { ["Organizations:MemberRecoveryEnabled"] = "true" }).Build();
             MemberInvalidationService.Register(services, configuration);
             await using var provider = services.BuildServiceProvider(new ServiceProviderOptions
             {
@@ -111,6 +119,8 @@ public sealed partial class OrganizationPublicationWebTests
                 second.ServiceProvider.GetRequiredService<MemberInvalidationQueue>());
             Assert.NotSame(first.ServiceProvider.GetRequiredService<MemberSessionInvalidation>(),
                 second.ServiceProvider.GetRequiredService<MemberSessionInvalidation>());
+            Assert.NotSame(first.ServiceProvider.GetRequiredService<OrganizationPublications>(),
+                second.ServiceProvider.GetRequiredService<OrganizationPublications>());
 
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             var ct = timeout.Token;

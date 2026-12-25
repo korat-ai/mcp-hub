@@ -7,12 +7,12 @@ interface NavLinkProps {
   to: string;
   label: string;
   icon: LucideIcon;
-  active: boolean;
+  current?: 'page' | 'location';
   badge?: number;
   onClick?: () => void;
 }
 
-export function NavLink({ to, label, icon: Icon, active, badge, onClick }: NavLinkProps) {
+export function NavLink({ to, label, icon: Icon, current, badge, onClick }: NavLinkProps) {
   const t = useMessages(shell);
   const locale = useLocale();
   return (
@@ -20,8 +20,8 @@ export function NavLink({ to, label, icon: Icon, active, badge, onClick }: NavLi
       to={to}
       activeOptions={{ exact: to === '/' }}
       className="takt-nav-link"
-      data-active={active ? 'true' : undefined}
-      aria-current={active ? 'page' : undefined}
+      data-active={current ? 'true' : undefined}
+      aria-current={current}
       onClick={onClick}
     >
       <Icon className="takt-nav-icon" size={16} aria-hidden="true" />

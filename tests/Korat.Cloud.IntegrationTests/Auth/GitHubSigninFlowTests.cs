@@ -32,8 +32,8 @@ namespace Korat.Cloud.IntegrationTests.Auth;
 ///      (NOT re-intercepted by the OAuth handler).
 ///   3. GET /signin/github/finish provisions an admin User+Space when the signing-in email
 ///      matches Bootstrap:AdminEmail (no invite required).
-///   4. A new user whose email does NOT match Bootstrap:AdminEmail and has no invite code
-///      is rejected (redirected to /app/signin).
+///   4. Open registration gives a new non-admin user an owned default Space
+///      and returns them to the app. Both paths use the GitHub login for the Space title.
 ///
 /// The backchannel stub intercepts:
 ///   POST https://github.com/login/oauth/access_token  → dummy access-token response
@@ -113,12 +113,7 @@ public sealed class GitHubSigninFlowTests : IClassFixture<GitHubSigninFlowFixtur
         Assert.True(user.IsAdmin, "Provisioned user must be an admin");
         Assert.Equal(UserStatus.Active, user.Status);
 
-        // Verify a default Space was created for the admin user.
-        var ownerKey = user.Id.Value.ToString("N");
-        var spaces = await db.Spaces
-            .Where(s => s.OwnerUserId == ownerKey && s.IsDefault)
-            .ToListAsync();
-        Assert.Single(spaces);
+        await AssertOwnedSpaceAsync(db, user.Id.Value.ToString("N"));
     }
 
     // ─── Test 2: Non-admin user is provisioned (open registration) ──────────
@@ -169,11 +164,20 @@ public sealed class GitHubSigninFlowTests : IClassFixture<GitHubSigninFlowFixtur
         var db = scope.ServiceProvider.GetRequiredService<KoratDbContext>();
         var user = await db.Users.SingleAsync(u => u.PrimaryEmail == "someone@example.com");
         Assert.False(user.IsAdmin, "a non-admin email must not be provisioned as admin");
-        var ownerKey = user.Id.Value.ToString("N");
-        var spaces = await db.Spaces
-            .Where(sp => sp.OwnerUserId == ownerKey && sp.IsDefault)
-            .ToListAsync();
-        Assert.Single(spaces);
+        Assert.Equal(UserStatus.Active, user.Status);
+        await AssertOwnedSpaceAsync(db, user.Id.Value.ToString("N"));
+    }
+
+    private static async Task AssertOwnedSpaceAsync(KoratDbContext db, string ownerKey)
+    {
+        var space = Assert.Single(await db.Spaces.AsNoTracking()
+            .Where(s => s.OwnerUserId == ownerKey && s.IsDefault).ToListAsync());
+        // The stub supplies distinct login, full name and email fields.
+        Assert.Equal("testuser", space.DisplayName);
+        var owner = Assert.Single(await db.SpaceMembers.AsNoTracking()
+            .Where(member => member.SpaceId == space.Id && member.Role == SpaceMemberRole.Owner)
+            .ToListAsync());
+        Assert.Equal(ownerKey, owner.UserId);
     }
 }
 

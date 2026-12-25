@@ -91,7 +91,17 @@
   grid-template-columns: minmax(0, 1fr) minmax(0, .38fr) minmax(0, .45fr);
 }
 .registry-session-table tr {
-  grid-template-columns: minmax(0, 1fr) minmax(0, .36fr) 44px;
+  grid-template-areas: 'identity state reason controls';
+  grid-template-columns: minmax(0, 1fr) minmax(0, .38fr) minmax(0, .8fr) 44px;
+}
+.registry-session-table .registry-reason { grid-area: reason; }
+.registry-reason-heading { display: none; }
+.registry-client-id { color: var(--takt-ink); font-family: var(--font-mono, monospace); }
+.registry-reconnect-hint {
+  margin: 4px 0 0;
+  color: var(--takt-muted);
+  font-size: 13px;
+  line-height: 1.4;
 }
 .registry-table thead tr {
   border-bottom: 1px solid var(--takt-stroke);
@@ -314,13 +324,29 @@
   .registry-server-table td.registry-state { padding-inline-start: 0; }
   .registry-server-table .registry-row-actions { gap: 2px; }
   .registry-server-table .registry-row-actions [data-slot='button']:not(.registry-chevron) { padding-inline: 5px; font-size: 12px; }
-  .registry-session-table thead tr { grid-template-columns: minmax(0,1fr) auto 44px; }
+  .registry-session-table thead tr {
+    grid-template-areas: 'identity state controls';
+    grid-template-columns: minmax(0,1fr) auto 44px;
+  }
+  .registry-session-table th.registry-reason {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
   .registry-session-table tbody .registry-session-summary {
-    grid-template-areas: 'identity controls' 'state controls';
+    grid-template-areas: 'identity controls' 'state controls' 'reason reason';
     grid-template-columns: minmax(0, 1fr) 44px;
     gap: 5px;
   }
-  .registry-session-summary td.registry-state { padding-inline-start: 48px; }
+  .registry-session-summary td:is(.registry-state, .registry-reason) { padding-inline-start: 48px; }
+  .registry-reason-heading {
+    display: block;
+    color: var(--takt-muted);
+    font-size: 12px;
+  }
   .registry-facts { grid-template-columns: repeat(2, minmax(0,1fr)); }
   .registry-connect { width: 100%; }
 }

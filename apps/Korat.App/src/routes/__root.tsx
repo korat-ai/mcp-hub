@@ -1,6 +1,8 @@
 import { createRootRoute, Outlet, useRouterState } from '@tanstack/react-router';
+import { EmailVerificationEntry } from '@/account/EmailVerificationEntry';
 import { AppShell } from '@/components/layout/AppShell';
 import { ErrorBoundary } from '@/components/layout/ErrorBoundary';
+import { Toaster } from '@/components/ui/sonner';
 import { AuthGate } from '@/components/layout/AuthGate';
 import { HubBrand } from '@/components/layout/HubBrand';
 import { LanguagePicker } from '@/components/layout/LanguagePicker';
@@ -22,6 +24,10 @@ export function RootLayout() {
     select: (s) => s.matches.some(m => m.routeId === '/signin' || m.routeId.startsWith('/signin/')),
   });
 
+  const isEmailConfirmation = useRouterState({
+    select: (s) => s.matches.some(m => m.routeId === '/account/verify-email'),
+  });
+
   if (isSignIn) {
     return (
       <ErrorBoundary>
@@ -34,12 +40,13 @@ export function RootLayout() {
             </div>
           </header>
           <main className="signin-main"><Outlet /></main>
+          <Toaster position="bottom-right" />
         </div>
       </ErrorBoundary>
     );
   }
 
-  return (
+  const workspace = (
     <ErrorBoundary>
       <AuthGate>
         <AppShell
@@ -52,4 +59,5 @@ export function RootLayout() {
       </AuthGate>
     </ErrorBoundary>
   );
+  return isEmailConfirmation ? <EmailVerificationEntry>{workspace}</EmailVerificationEntry> : workspace;
 }

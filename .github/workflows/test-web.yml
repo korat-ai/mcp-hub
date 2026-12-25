@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/test-web.yml'
       - 'apps/Korat.App/**'
+      - 'operations/employee/**'
 
 permissions:
   contents: read
@@ -19,6 +20,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Check the offline work profile
+        run: python3 -IB -m unittest discover -v -s operations/employee
+
       - name: Install Node 24
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -30,7 +34,9 @@ jobs:
         run: |
           set -eu
           npm ci
+          export VITE_COMMIT_SHA="$GITHUB_SHA"
           npm run build
           npm run lint
           npm test -- --maxWorkers 4 --passWithNoTests=false
           npm run test:dialogs
+          npm run test:catalog

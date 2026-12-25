@@ -248,54 +248,53 @@ public sealed partial class MemberCatalogTests
     {
         var target = Target("service", "Runbooks");
         var pin = Pin(target);
-        var grain = Grain(pin, new Policy(pin, target));
-        Initialized(grain) = false;
-        var indexed = false;
-        Task RemoveIndex() { indexed = false; return Task.CompletedTask; }
-        Task RegisterIndex()
+        var policy = new Policy(pin, target) { Reserve = (_, _, _, _) => Task.FromResult(true) };
+        var closed = 0;
+        var subscriptions = 0;
+        policy.Receiver = policy.Receiver with
         {
-            indexed = true;
-            return Task.FromException(new InvalidOperationException("lost reply"));
-        }
-        await Assert.ThrowsAsync<InvalidOperationException>(() => RegisterConsumer(grain, pin, RegisterIndex, RemoveIndex));
-        Assert.False(indexed);
+            IsIndexedAsync = _ => Task.FromException<bool>(new IOException("private index failure")),
+            CloseIndexAsync = _ => { closed++; return Task.CompletedTask; }
+        };
+        await using var routing = OpeningRoutingTable(_ => subscriptions++);
+        var grain = OpeningFixture(policy, OpeningHandle, routing, _ => Task.CompletedTask);
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            grain.InitializeMemberAsync(OpeningContext, pin, "{}"));
+        Assert.DoesNotContain("private", error.Message);
         Assert.Null(await grain.GetBindingAsync());
-        await Assert.ThrowsAsync<InvalidOperationException>(() => RegisterConsumer(grain, pin, RegisterIndex, RemoveIndex));
-        Assert.False(indexed);
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            grain.InitializeMemberAsync(OpeningContext, pin, "{}"));
+        Assert.Single(policy.Reservations);
+        Assert.Equal(1, closed);
+        Assert.Equal(0, subscriptions);
     }
 
     [Fact]
-    public async Task CancelledConsumerRegistrationCompensatesAnEntryInstalledAfterCancellation()
+    public async Task CancelledConsumerRegistrationClosesTheExactPlanAfterLateAcknowledgement()
     {
         var target = Target("service", "Runbooks");
         var pin = Pin(target);
-        var policy = new Policy(pin, target);
-        var grain = Grain(pin, policy);
-        Initialized(grain) = false;
         using var cancel = new CancellationTokenSource();
-        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var registered = false;
-        var checks = policy.Calls.Count;
-        var registration = RegisterConsumer(grain, pin, async () =>
-        {
-            entered.SetResult();
-            await release.Task.WaitAsync(TestTimeout);
-            registered = true;
-        }, () => { registered = false; return Task.CompletedTask; }, cancel.Token);
-        await entered.Task.WaitAsync(TestTimeout);
+        var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var policy = new Policy(pin, target) { Reserve = (_, _, _, _) => release.Task.WaitAsync(TestTimeout) };
+        var calls = new List<string>();
+        await using var routing = OpeningRoutingTable(_ => calls.Add("subscribed"));
+        var grain = OpeningFixture(policy, OpeningHandle, routing,
+            _ => { calls.Add("read"); return Task.CompletedTask; },
+            unregister: handle => { calls.Add(handle); return Task.CompletedTask; });
+        var registration = grain.InitializeMemberAsync(OpeningContext, pin, "{}", cancel.Token);
+        Assert.Single(policy.Reservations);
         cancel.Cancel();
+        await grain.TerminateAsync().WaitAsync(TestTimeout);
         Assert.False(registration.IsCompleted);
-        release.SetResult();
+        Assert.Empty(calls);
+        release.SetResult(true);
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => registration.WaitAsync(TestTimeout));
-        Assert.False(registered);
+        Assert.Equal([OpeningHandle], calls);
         Assert.Null(await grain.GetBindingAsync());
-        Assert.Equal(checks, policy.Calls.Count);
+        Assert.Single(policy.Calls);
     }
 
-    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "RegisterMemberConsumerAsync")]
-    private static extern Task RegisterConsumer(SpaceMcpAggregatorGrain grain, MemberServicePin pin,
-        Func<Task> register, Func<Task> undo, CancellationToken ct = default);
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "InvalidateMemberLocal")]
     private static extern void Invalidate(SpaceMcpAggregatorGrain grain);
 
@@ -513,12 +512,14 @@ public sealed partial class MemberCatalogTests
         Binding(grain) = new(ConsumerId.Value, SpaceId.Value) { Member = pin };
         return grain;
     }
-    private sealed class Policy(MemberServicePin pin, MemberServiceTarget target) : IMemberServicePolicy
+    private sealed class Policy(MemberServicePin pin, MemberServiceTarget target) : IMemberReceiverPolicy
     {
         public MemberServicePin Current = pin;
         public bool Throw;
         public Func<Task<MemberServiceTarget?>>? Read;
         public Func<MemberServicePin, ConsumerId, string, CancellationToken, Task<bool>>? Reserve;
+        public MemberReceiverReservation Receiver = new(_ => Task.FromResult(true), _ => Task.CompletedTask,
+            _ => Task.FromResult(true), _ => Task.CompletedTask, (_, _) => Task.FromResult(true));
         public List<(MemberServicePin, ConsumerId, SpaceId, McpServerId)> Calls { get; } = [];
         public List<(MemberServicePin, ConsumerId, string)> Reservations { get; } = [];
         public Task<MemberServiceTarget?> ResolveAsync(MemberServicePin original, ConsumerId consumer, SpaceId space, McpServerId server, CancellationToken ct)
@@ -533,6 +534,10 @@ public sealed partial class MemberCatalogTests
             Reservations.Add((original, consumer, handle));
             return Reserve?.Invoke(original, consumer, handle, ct) ?? Task.FromResult(false);
         }
+
+        public async Task<MemberReceiverReservation?> ReserveReceiverAsync(MemberServicePin original, ConsumerId consumer,
+            string handle, CancellationToken ct) =>
+            await ReserveHandleAsync(original, consumer, handle, ct) ? Receiver : null;
     }
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "RefreshCatalogAsync")] private static extern Task Refresh(SpaceMcpAggregatorGrain grain, SpaceBackendSession backend, CancellationToken ct);
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "AuthorizeMemberSendAsync")] private static extern Task<bool> AuthorizeSend(SpaceMcpAggregatorGrain grain, string server, string? method, JsonObject? args, CancellationToken ct);

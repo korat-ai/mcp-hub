@@ -30,11 +30,11 @@ public sealed partial class EfMetadataRepository
         // of the grant. All originally assigned participants must still exist.
         var assignments = db.Set<SharingInvitation>().Where(i =>
             i.ClosedAt == null && i.AcceptedAt != null && i.AcceptedAt < i.ExpiresAt);
-        var eligible =
+        var eligible = (IQueryable<MemberHandleIntent> handles) =>
             from s in db.Sessions.AsNoTracking()
             join receipt in db.Set<MemberSessionReceipt>() on s.Id equals receipt.SessionId
             join b in db.Set<MemberBackendIntent>() on s.Id equals b.SessionId
-            join h in db.Set<MemberHandleIntent>() on b.Handle equals h.Handle
+            join h in handles on b.Handle equals h.Handle
             join g in db.Grants on s.GrantId equals g.Id
             join a in db.Set<MemberActivation>() on h.ActivationId equals a.Id
             join r in db.Set<MemberServiceRequest>() on a.RequestId equals r.Id
@@ -89,7 +89,7 @@ public sealed partial class EfMetadataRepository
                 }
             };
 
-        var saved = await eligible.SingleOrDefaultAsync(ct);
+        var saved = await eligible(db.Set<MemberHandleIntent>()).SingleOrDefaultAsync(ct);
         if (saved is null) return null;
         var within = await memberSessions.CheckPublisherAsync(db, EntityMapping.ToDomain(saved.Session), ct);
         ct.ThrowIfCancellationRequested();
@@ -98,7 +98,7 @@ public sealed partial class EfMetadataRepository
 
         // A withdrawal, close or replacement may have committed during the
         // policy snapshot. Re-read in one fresh statement before releasing it.
-        var current = await eligible.SingleOrDefaultAsync(ct);
+        var current = await eligible(DispatchableHandles(db)).SingleOrDefaultAsync(ct);
         ct.ThrowIfCancellationRequested();
         return current != null && current.Evidence.Equals(saved.Evidence) && within() ? within : null;
     }

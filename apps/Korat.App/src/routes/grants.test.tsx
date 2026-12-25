@@ -11,7 +11,7 @@
  *    there is no dedicated agent detail page, so this remains a filtered-view link.
  *  - Server cell links to the server's own detail page /servers/$serverId (when
  *    serverName present) — parity: an entity name opens its own detail page.
- *  - Agent/Server cells are tooltip-only when name is absent.
+ *  - Agent/Server cells show their full ID and do not link when the name is absent.
  *  - Filtered-to-empty shows scoped empty message with chip still visible.
  *  - Filtered-to-empty hint copy is scoped per active filter (-3 parity).
  *  - Revoke flow: inline row button → ConfirmDialog → mutation.isPending busy state.
@@ -20,8 +20,11 @@
  *
  * Network is mocked at the api module boundary.
  */
-import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
+import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { setLanguage } from '@/i18n';
+import { queryKeys } from '@/lib/queryKeys';
 import {
   createMemoryHistory,
   createRouter,
@@ -38,6 +41,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
 const mockGrantsList = vi.fn();
 const mockGrantsRevoke = vi.fn();
+const ownerId = 'aa000000-1111-4111-a111-111111111111';
 
 vi.mock('@/lib/api', () => ({
   api: {
@@ -45,7 +49,12 @@ vi.mock('@/lib/api', () => ({
       list: (...args: unknown[]) => mockGrantsList(...args),
       revoke: (...args: unknown[]) => mockGrantsRevoke(...args),
     },
-    auth: { me: vi.fn() },
+    auth: { me: async () => ({
+      userId: ownerId, displayName: 'Anna', primaryEmail: 'anna@example.test', pendingEmailChange: null,
+    }) },
+    organizationSharing: {
+      serviceRequests: { list: async () => ({ accountId: ownerId, sent: [], received: [] }) },
+    },
     cli: { tokens: { list: vi.fn() } },
   },
   ApiError: class ApiError extends Error {
@@ -89,6 +98,11 @@ const GRANT_2 = {
   approvedAt: '2026-06-02T00:00:00Z',
   revokedAt: null,
 };
+
+const SAME_NAME_GRANTS = [
+  { ...GRANT_1, consumerId: 'a1111111-0011-4111-a111-111111111111' },
+  { ...GRANT_1, id: 'grant-002', consumerId: 'a1111111-0022-4111-a111-111111111111' },
+] as const;
 
 const GRANT_NO_NAMES = {
   id: 'grant-003',
@@ -160,6 +174,10 @@ beforeEach(() => {
   vi.clearAllMocks();
   mockGrantsList.mockResolvedValue([GRANT_1, GRANT_2]);
   mockGrantsRevoke.mockResolvedValue(undefined);
+});
+
+afterEach(() => {
+  setLanguage('auto');
 });
 
 // ---------------------------------------------------------------------------
@@ -307,7 +325,7 @@ describe('GrantsPage — server cell links to /servers/$serverId', () => {
 // Tooltip-only when name is absent
 // ---------------------------------------------------------------------------
 
-describe('GrantsPage — tooltip-only cells when name absent', () => {
+describe('GrantsPage — ID cells when name absent', () => {
   beforeEach(() => {
     mockGrantsList.mockResolvedValue([GRANT_NO_NAMES]);
   });
@@ -365,6 +383,183 @@ describe('GrantsPage — filtered empty state', () => {
 // ---------------------------------------------------------------------------
 
 describe('GrantsPage — revoke flow', () => {
+  it('exposes full IDs for identical names and submits only the keyboard-selected record', async () => {
+    mockGrantsList.mockResolvedValue(SAME_NAME_GRANTS);
+    const user = userEvent.setup();
+    renderPage();
+
+    const buttons = await screen.findAllByRole('button', { name: /revoke/i });
+    for (const [index, grant] of SAME_NAME_GRANTS.entries()) {
+      expect(within(buttons[index].closest('tr')!).getByText(grant.consumerId)).toBeVisible();
+      expect(buttons[index]).toHaveAccessibleName(new RegExp(grant.consumerId));
+    }
+
+    buttons[1].focus();
+    await user.keyboard('{Enter}');
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText(SAME_NAME_GRANTS[1].consumerId)).toBeVisible();
+    expect(within(dialog).getByText(GRANT_1.mcpServerId)).toBeVisible();
+    expect(within(dialog).queryByText(SAME_NAME_GRANTS[0].consumerId)).toBeNull();
+    expect(mockGrantsRevoke).not.toHaveBeenCalled();
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(buttons[1]).toHaveFocus();
+    expect(mockGrantsRevoke).not.toHaveBeenCalled();
+
+    await user.keyboard('{Enter}');
+    const confirm = within(await screen.findByRole('dialog')).getByRole('button', { name: 'Revoke' });
+    await user.dblClick(confirm);
+    await waitFor(() => expect(mockGrantsRevoke).toHaveBeenCalledExactlyOnceWith('grant-002'));
+  });
+
+  it('uses the full grant ID if the same client and server have two grants', async () => {
+    const ids = ['grant-number-0001-same-suffix', 'grant-number-0002-same-suffix'];
+    mockGrantsList.mockResolvedValue(ids.map(id => ({ ...GRANT_1, id })));
+    renderPage();
+
+    const buttons = await screen.findAllByRole('button', { name: /revoke/i });
+    for (const [index, id] of ids.entries()) {
+      expect(within(buttons[index].closest('tr')!).getByText(id)).toBeVisible();
+      expect(buttons[index]).toHaveAccessibleName(new RegExp(id));
+    }
+    fireEvent.click(buttons[1]);
+    expect(within(await screen.findByRole('dialog')).getByText(ids[1])).toBeVisible();
+  });
+
+  it('shows the reviewed grant ID when another grant for the same pair arrives during review', async () => {
+    const { qc } = renderPage();
+    fireEvent.click((await screen.findAllByRole('button', { name: /revoke/i }))[0]);
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+
+    mockGrantsList.mockResolvedValue([GRANT_1, GRANT_2, { ...GRANT_1, id: 'grant-added' }]);
+    await act(() => qc.invalidateQueries({ queryKey: queryKeys.grants.all }));
+    const dialog = within(screen.getByRole('dialog'));
+    expect(dialog.getByText(GRANT_1.id)).toBeVisible();
+    expect(dialog.queryByText('grant-added')).toBeNull();
+    expect(mockGrantsRevoke).not.toHaveBeenCalled();
+  });
+
+  it('keeps the real client ID when a shared alias is itself a full ID', async () => {
+    const [first, second] = SAME_NAME_GRANTS;
+    mockGrantsList.mockResolvedValue(SAME_NAME_GRANTS.map(grant => ({ ...grant, agentName: first.consumerId })));
+    renderPage();
+
+    const buttons = await screen.findAllByRole('button', { name: /revoke/i });
+    expect(within(buttons[0].closest('tr')!).getAllByText(first.consumerId)).toHaveLength(1);
+    expect(within(buttons[1].closest('tr')!).getByText(second.consumerId)).toBeVisible();
+    expect(buttons[1]).toHaveAccessibleName(new RegExp(second.consumerId));
+    fireEvent.click(buttons[1]);
+    const dialog = within(await screen.findByRole('dialog'));
+    expect(dialog.getByText(second.consumerId)).toBeVisible();
+    fireEvent.click(dialog.getByRole('button', { name: 'Revoke' }));
+    await waitFor(() => expect(mockGrantsRevoke).toHaveBeenCalledExactlyOnceWith(second.id));
+  });
+
+  it('falls back to full IDs for blank names and preserves the selection through RU and ES', async () => {
+    const grant = { ...SAME_NAME_GRANTS[0], agentName: '  ', serverName: '\u200b', mcpServerId: 'server-1234567890-abc' };
+    mockGrantsList.mockResolvedValue([grant]);
+    renderPage();
+
+    const button = await screen.findByRole('button', { name: /revoke/i });
+    const row = within(button.closest('tr')!);
+    expect(row.getByText(grant.consumerId)).toBeVisible();
+    expect(row.getByText(grant.mcpServerId)).toBeVisible();
+    fireEvent.click(button);
+    for (const [language, label] of [['ru', 'Отозвать'], ['es', 'Revocar']] as const) {
+      act(() => setLanguage(language));
+      const dialog = within(screen.getByRole('dialog'));
+      expect(dialog.getByText(grant.consumerId)).toBeVisible();
+      expect(dialog.getByText(grant.mcpServerId)).toBeVisible();
+      expect(dialog.getByRole('button', { name: label })).toBeEnabled();
+    }
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Revocar' }));
+    await waitFor(() => expect(mockGrantsRevoke).toHaveBeenCalledExactlyOnceWith(grant.id));
+  });
+
+  it('clears confirmation when the filter changes even if the selected grant remains visible', async () => {
+    const { router } = renderPage();
+    fireEvent.click((await screen.findAllByRole('button', { name: /revoke/i }))[0]);
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+
+    await act(() => router.navigate({ to: '/grants', search: { agent: GRANT_1.consumerId } }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.getByRole('link', { name: GRANT_1.agentName })).toBeVisible();
+    expect(mockGrantsRevoke).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['vanishes', [GRANT_2]],
+    ['becomes revoked', [{ ...GRANT_1, status: 'Revoked' }]],
+    ['changes name', [{ ...GRANT_1, agentName: 'Renamed' }]],
+    ['becomes ambiguous', [GRANT_1, { ...GRANT_2, id: GRANT_1.id }]],
+  ])('clears confirmation when the refreshed selection %s', async (_description, grants) => {
+    const { qc } = renderPage();
+    fireEvent.click((await screen.findAllByRole('button', { name: /revoke/i }))[0]);
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+
+    mockGrantsList.mockResolvedValue(grants);
+    await act(() => qc.invalidateQueries({ queryKey: queryKeys.grants.all }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(mockGrantsRevoke).not.toHaveBeenCalled();
+  });
+
+  it('checks the cache again even when the refreshed grant has not yet been rendered', async () => {
+    const { qc } = renderPage();
+    fireEvent.click((await screen.findAllByRole('button', { name: /revoke/i }))[0]);
+    const confirm = within(await screen.findByRole('dialog')).getByRole('button', { name: 'Revoke' });
+
+    act(() => {
+      qc.setQueryData(queryKeys.grants.all, [{ ...GRANT_1, consumerId: 'replacement-agent' }, GRANT_2]);
+      fireEvent.click(confirm);
+    });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(mockGrantsRevoke).not.toHaveBeenCalled();
+  });
+
+  it('keeps another selection open when a prior confirmed revoke finishes', async () => {
+    let resolveRevoke!: () => void;
+    mockGrantsRevoke.mockImplementationOnce(() => new Promise<void>(resolve => { resolveRevoke = resolve; }));
+    renderPage();
+    fireEvent.click((await screen.findAllByRole('button', { name: /revoke/i }))[0]);
+    const firstDialog = within(await screen.findByRole('dialog'));
+    fireEvent.click(firstDialog.getByRole('button', { name: 'Revoke' }));
+    await waitFor(() => expect(mockGrantsRevoke).toHaveBeenCalledExactlyOnceWith(GRANT_1.id));
+    fireEvent.click(firstDialog.getByRole('button', { name: 'Cancel' }));
+
+    fireEvent.click(screen.getAllByRole('button', { name: /revoke/i }).find(button => !button.hasAttribute('disabled'))!);
+    expect(await screen.findByRole('dialog', { name: /GPT Bridge/ })).toBeInTheDocument();
+    mockGrantsList.mockResolvedValue([{ ...GRANT_1, status: 'Revoked' }, GRANT_2]);
+    await act(async () => resolveRevoke());
+    await waitFor(() => {
+      expect(within(screen.getByRole('dialog', { name: /GPT Bridge/ })).getByRole('button', { name: 'Revoke' })).toBeEnabled();
+    });
+    expect(mockGrantsRevoke).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps one labelled action per personal grant in the responsive layout', async () => {
+    const longServer = 'Personal server '.repeat(12).trim();
+    mockGrantsList.mockResolvedValue([{ ...GRANT_1, serverName: longServer }, GRANT_NO_NAMES]);
+    renderPage();
+    expect(await screen.findByRole('link', { name: longServer })).toHaveAttribute('href', '/servers/srv-111');
+
+    const table = screen.getByRole('table');
+    const row = within(table).getByRole('row', { name: new RegExp(longServer) });
+    expect(table).toHaveClass('access-records');
+    expect(within(table).getByRole('columnheader', { name: 'Server' })).toBeInTheDocument();
+    for (const label of ['Consumer', 'Server', 'Status', 'Granted']) {
+      expect(within(row).getByText(label)).toHaveAttribute('aria-hidden', 'true');
+    }
+    const actionName = `Revoke access for Claude Agent to ${longServer}`;
+    expect(within(table).getAllByRole('button', { name: actionName })).toHaveLength(1);
+    expect(within(table).getByRole('button', { name: actionName })).toBe(within(row).getByRole('button'));
+
+    fireEvent.click(within(row).getByRole('button', { name: actionName }));
+    const dialog = await screen.findByRole('dialog', { name: `Revoke Claude Agent's access to ${longServer}?` });
+    expect(mockGrantsRevoke).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Revoke' }));
+    await waitFor(() => expect(mockGrantsRevoke).toHaveBeenCalledExactlyOnceWith('grant-001'));
+  });
+
   it('opens a confirm dialog naming the agent and server', async () => {
     renderPage();
     await screen.findByText('Claude Agent');
@@ -394,13 +589,14 @@ describe('GrantsPage — revoke flow', () => {
 
     // The row's inline Revoke button (now unmasked) goes busy ('…') and disables.
     await waitFor(() => {
-      const rowButton = screen.getByRole('button', { name: '…' });
+      const rowButton = screen.getByRole('button', { name: /Revoke access for Claude Agent/ });
       expect(rowButton).toBeDisabled();
+      expect(rowButton).toHaveAttribute('aria-busy', 'true');
     });
 
     resolveRevoke();
     await waitFor(() => {
-      expect(screen.queryByRole('button', { name: '…' })).toBeNull();
+      expect(screen.getByRole('button', { name: /Revoke access for Claude Agent/ })).toBeEnabled();
     });
   });
 });
@@ -413,7 +609,7 @@ describe('GrantsPage — global empty state', () => {
   it('renders empty state when no grants at all', async () => {
     mockGrantsList.mockResolvedValue([]);
     renderPage();
-    expect(await screen.findByText('No permissions yet')).toBeInTheDocument();
+    expect(await screen.findByText('No personal permissions yet')).toBeInTheDocument();
   });
 });
 

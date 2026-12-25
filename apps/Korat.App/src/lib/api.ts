@@ -20,6 +20,9 @@ import type {
   SharingBinding,
   SharingOperationIdentity,
   SharingOrganizationChoice,
+  SharingRemovalDetailsPage,
+  SharingRemovalPage,
+  SharingRemovalScope,
   SpaceDto,
   VersionDto,
 } from '@/types/api';
@@ -121,9 +124,15 @@ function normalizeConsumerId<T extends { consumerId: string }>(row: ConsumerWire
   return { ...dto, consumerId } as T;
 }
 
+function pendingLinkHeaders(attempt: string | null): HeadersInit | undefined {
+  return attempt ? { 'X-Korat-Link-Attempt': attempt } : undefined;
+}
+
 export const api = {
   meta: {
-    version: () => request<VersionDto>('/api/version'),
+    version: (signal?: AbortSignal) => request<VersionDto>('/api/version', {
+      cache: 'no-store', redirect: 'error', expectedStatus: 200, signal,
+    }),
   },
   space: {
     get: () => request<SpaceDto>('/api/space'),
@@ -203,6 +212,12 @@ export const api = {
       .map(normalizeConsumerId<SessionDto>),
   },
   auth: {
+    signinOptions: async (signal: AbortSignal) => {
+      const data = await request<{ workSignIn?: unknown } | null | undefined>('/api/auth/signin-options', {
+        cache: 'no-store', redirect: 'error', expectedStatus: 200, referrerPolicy: 'no-referrer', signal,
+      });
+      return data?.workSignIn === true;
+    },
     me: () => request<ProfileResponse>('/api/auth/me', { cache: 'no-store' }).then(normalizeProfile),
     updateMe: (body: { displayName: string }) =>
       request<ProfileResponse>('/api/auth/me', { method: 'PUT', json: body }).then(normalizeProfile),
@@ -223,9 +238,25 @@ export const api = {
     requestMagicLink: (email: string) =>
       request<void>('/signin/magic-link', { method: 'POST', json: { email } }),
     pendingLink: {
-      read: () => request<{ provider: string; email: string; displayName: string | null }>('/api/auth/pending-link'),
-      confirm: () => request<void>('/api/auth/pending-link/confirm', { method: 'POST' }),
-      cancel: () => request<void>('/api/auth/pending-link/cancel', { method: 'POST' }),
+      read: (attempt: string | null, signal: AbortSignal) =>
+        request<{ provider: string; email: string; displayName: string | null }>('/api/auth/pending-link', {
+          headers: pendingLinkHeaders(attempt), cache: 'no-store', redirect: 'error', signal,
+        }),
+      confirm: async (attempt: string | null) => {
+        try {
+          return await request<{ workReturnUrl?: unknown } | undefined>('/api/auth/pending-link/confirm', {
+            method: 'POST', headers: pendingLinkHeaders(attempt), cache: 'no-store', redirect: 'error',
+          });
+        } catch (error) {
+          // An unreadable JSON success response may follow a completed link.
+          // Ask the user to restart the app connection instead of retrying it.
+          if (attempt && error instanceof SyntaxError) return undefined;
+          throw error;
+        }
+      },
+      cancel: (attempt: string | null) => request<void>('/api/auth/pending-link/cancel', {
+        method: 'POST', headers: pendingLinkHeaders(attempt), cache: 'no-store', redirect: 'error',
+      }),
     },
   },
   organizationSharing: {
@@ -240,6 +271,12 @@ export const api = {
       postSharingCommand(`/spaces/${encodeURIComponent(id)}/invite`, body),
     respond: (id: string, action: 'accept' | 'decline' | 'revoke', body: SharingOperationIdentity) =>
       postSharingCommand(`/invitations/${encodeURIComponent(id)}/${action}`, body),
+    removals: {
+      list: (scope: SharingRemovalScope, after: string | null, signal: AbortSignal) =>
+        readSharingRemovals<SharingRemovalPage>(scope, null, after, signal),
+      details: (scope: SharingRemovalScope, assignmentId: string, after: string | null, signal: AbortSignal) =>
+        readSharingRemovals<SharingRemovalDetailsPage>(scope, assignmentId, after, signal),
+    },
     serviceRequests: {
       list: (signal: AbortSignal) => request<ServiceRequestsDto>(SERVICE_REQUESTS_PATH, {
         cache: 'no-store', redirect: 'error', expectedStatus: 200, signal,
@@ -255,6 +292,8 @@ export const api = {
       }),
       listing: (id: string, signal: AbortSignal) =>
         request<SharedServiceListing>(`${SHARED_SERVICES_PATH}/${encodeURIComponent(id)}/listing`, {
+          // Older Catalog tabs validate the original response shape strictly.
+          headers: { 'X-Korat-Request-Guide': '1' },
           cache: 'no-store', redirect: 'error', expectedStatus: 200, signal,
         }),
       assign: (body: SharingOperationIdentity & SharedServiceAssignment) =>
@@ -276,7 +315,24 @@ export const api = {
 };
 
 function postSharingCommand(path: string, json: SharingOperationIdentity) {
-  return request<void>(`${ORGANIZATION_SHARING_PATH}${path}`, { method: 'POST', json });
+  return request<void>(`${ORGANIZATION_SHARING_PATH}${path}`, {
+    method: 'POST', json, redirect: 'error', expectedStatus: 204,
+  });
+}
+
+function readSharingRemovals<T>(
+  { bindingId, accountId, organizationId, spaceId }: SharingRemovalScope,
+  assignmentId: string | null,
+  after: string | null,
+  signal: AbortSignal,
+) {
+  const bindingPath = `${ORGANIZATION_SHARING_PATH}/removals/${encodeURIComponent(bindingId)}`;
+  const path = assignmentId === null ? bindingPath : `${bindingPath}/${encodeURIComponent(assignmentId)}`;
+  const params = new URLSearchParams({ accountId, organizationId, spaceId });
+  if (after !== null) params.set('after', after);
+  return request<T>(`${path}?${params}`, {
+    cache: 'no-store', redirect: 'error', expectedStatus: 200, signal,
+  });
 }
 
 function postSharedServiceCommand(path: string, json: SharingOperationIdentity) {

@@ -32,12 +32,17 @@ internal static class OrganizationSsoHost
     public const string Issuer = "https://issuer.example.test";
     internal const string ClientId = "test-browser";
 
-    internal static WebApplicationBuilder CreateProviderBuilder(string environment = "Testing")
+    internal static WebApplicationBuilder CreateProviderBuilder(string environment = "Testing", PilotWebListener? listener = null)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = environment });
-        builder.WebHost.UseTestServer();
         builder.Logging.ClearProviders();
         builder.Configuration.Sources.Clear();
+        if (listener == null) builder.WebHost.UseTestServer();
+        else
+        {
+            listener.Configure(builder);
+            builder.Services.AddSingleton(listener);
+        }
         builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["Organizations:Enabled"] = "true", ["Sso:Issuer"] = Issuer,
@@ -100,23 +105,37 @@ internal static class OrganizationSsoHost
         app.MapSigninInitiationEndpoints();
     }
 
-    public static async Task<HttpClient> SignInAsync(WebApplication app, string subject)
+    internal static HttpClient CreateClient(WebApplication app) =>
+        app.Services.GetService<PilotWebListener>()?.CreateClient(app) ?? app.GetTestClient();
+
+    public static Task<HttpClient> SignInAsync(WebApplication app, string subject) =>
+        SignInAsync(app, subject, null);
+
+    internal static string ProviderCallback(WebApplication app, string subject, Uri challenge, params Claim[] profileClaims)
     {
-        var client = app.GetTestClient();
+        var query = QueryHelpers.ParseQuery(challenge.Query);
+        var code = app.Services.GetRequiredService<TestIdentityProvider>()
+            .Issue(subject, query["nonce"].ToString(), profileClaims);
+        return QueryHelpers.AddQueryString("/signin/korat/callback",
+            new Dictionary<string, string?> { ["code"] = code, ["state"] = query["state"].ToString() });
+    }
+
+    internal static async Task<HttpClient> SignInAsync(WebApplication app, string subject, string? returnUrl,
+        params Claim[] profileClaims)
+    {
+        var client = CreateClient(app);
         client.BaseAddress = new Uri("https://hub.example.test");
-        using var challenge = await client.GetAsync("/signin/korat");
+        var path = returnUrl is null ? "/signin/korat" : QueryHelpers.AddQueryString("/signin/korat", "returnUrl", returnUrl);
+        using var challenge = await client.GetAsync(path);
         Assert.Equal(HttpStatusCode.Redirect, challenge.StatusCode);
-        var query = QueryHelpers.ParseQuery(challenge.Headers.Location!.Query);
         client.DefaultRequestHeaders.Add("Cookie", Cookies(challenge));
-        var code = app.Services.GetRequiredService<TestIdentityProvider>().Issue(subject, query["nonce"].ToString());
-        using var callback = await client.GetAsync(QueryHelpers.AddQueryString("/signin/korat/callback",
-            new Dictionary<string, string?> { ["code"] = code, ["state"] = query["state"].ToString() }));
+        using var callback = await client.GetAsync(ProviderCallback(app, subject, challenge.Headers.Location!, profileClaims));
         Assert.Equal(HttpStatusCode.Redirect, callback.StatusCode);
         client.DefaultRequestHeaders.Remove("Cookie");
         client.DefaultRequestHeaders.Add("Cookie", Cookies(callback));
         using var finish = await client.GetAsync(callback.Headers.Location);
         Assert.Equal(HttpStatusCode.Redirect, finish.StatusCode);
-        Assert.Equal("/app/", finish.Headers.Location?.OriginalString);
+        Assert.True((returnUrl ?? "/app/") == finish.Headers.Location?.OriginalString, "Unexpected destination after work sign-in.");
         client.DefaultRequestHeaders.Remove("Cookie");
         client.DefaultRequestHeaders.Add("Cookie", Cookies(finish));
         var proof = finish.Headers.GetValues("Set-Cookie").Select(value => SetCookieHeaderValue.Parse(value))
@@ -147,12 +166,12 @@ internal static class OrganizationSsoHost
     private sealed class TestIdentityProvider : HttpMessageHandler
     {
         internal readonly SymmetricSecurityKey Key = new(RandomNumberGenerator.GetBytes(64));
-        private readonly ConcurrentDictionary<string, (string Subject, string Nonce)> _codes = new();
+        private readonly ConcurrentDictionary<string, (string Subject, string Nonce, Claim[] ProfileClaims)> _codes = new();
 
-        internal string Issue(string subject, string nonce)
+        internal string Issue(string subject, string nonce, params Claim[] profileClaims)
         {
             var code = Guid.NewGuid().ToString("N");
-            _codes[code] = (subject, nonce);
+            _codes[code] = (subject, nonce, profileClaims);
             return code;
         }
 
@@ -169,6 +188,7 @@ internal static class OrganizationSsoHost
                     new Claim("sub", grant.Subject), new Claim("nonce", grant.Nonce),
                     new Claim("email", grant.Subject + "@example.test"),
                     new Claim("email_verified", "true", ClaimValueTypes.Boolean),
+                    .. grant.ProfileClaims,
                 ]),
                 SigningCredentials = new SigningCredentials(Key, SecurityAlgorithms.HmacSha256),
             });

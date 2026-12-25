@@ -1,7 +1,7 @@
 using Korat.Domain;
 using Korat.Domain.Entities;
+using Korat.Persistence.Tests.Infrastructure;
 using Microsoft.EntityFrameworkCore;
-using Testcontainers.PostgreSql;
 
 namespace Korat.Persistence.Tests;
 
@@ -32,38 +32,23 @@ namespace Korat.Persistence.Tests;
 /// </summary>
 public sealed class SpaceMcpSentinelReaperPostgresTests : IAsyncLifetime
 {
-    private PostgreSqlContainer? _pg;
+    private readonly PostgresTestDatabase _database = new();
     private IDbContextFactory<KoratDbContext>? _factory;
     private EfMetadataRepository? _repo;
-    private string? _dockerUnavailableReason;
 
-    public async Task InitializeAsync()
+    public Task InitializeAsync() => _database.InitializeAsync(async connectionString =>
     {
-        try
-        {
-            _pg = new PostgreSqlBuilder("postgres:16-alpine").Build();
-            await _pg.StartAsync();
-        }
-        catch (Exception ex)
-        {
-            _dockerUnavailableReason = $"Docker/Postgres container unavailable: {ex.GetType().Name}: {ex.Message}";
-            return;
-        }
-
         var options = new DbContextOptionsBuilder<KoratDbContext>()
-            .UseNpgsql(_pg.GetConnectionString())
+            .UseNpgsql(connectionString)
             .Options;
         await using (var ctx = new KoratDbContext(options))
             await ctx.Database.MigrateAsync();
 
         _factory = new StaticDbContextFactory(options);
         _repo = new EfMetadataRepository(_factory);
-    }
+    });
 
-    public async Task DisposeAsync()
-    {
-        if (_pg is not null) await _pg.DisposeAsync();
-    }
+    public Task DisposeAsync() => _database.DisposeAsync().AsTask();
 
     /// <summary>
     /// A session bound to the sentinel client (no Nodes row for it, ever) must survive purely on
@@ -77,7 +62,7 @@ public sealed class SpaceMcpSentinelReaperPostgresTests : IAsyncLifetime
     [SkippableFact]
     public async Task ListReapableSessions_SentinelClientSession_GovernedByPublisherLiveness()
     {
-        Skip.If(_dockerUnavailableReason is not null, _dockerUnavailableReason);
+        _database.SkipIfDockerUnavailable();
         var spaceId = SpaceId.New();
         await SeedSpaceAsync(spaceId);
 
@@ -135,7 +120,7 @@ public sealed class SpaceMcpSentinelReaperPostgresTests : IAsyncLifetime
     [SkippableFact]
     public async Task ListReapableSessions_SentinelClientSession_HealthyPublisher_OlderThanAgeCutoff_ReapedByBackstop()
     {
-        Skip.If(_dockerUnavailableReason is not null, _dockerUnavailableReason);
+        _database.SkipIfDockerUnavailable();
         var spaceId = SpaceId.New();
         await SeedSpaceAsync(spaceId);
 
@@ -201,7 +186,7 @@ public sealed class SpaceMcpSentinelReaperPostgresTests : IAsyncLifetime
     [SkippableFact]
     public async Task ListReapableSessions_SentinelHttpCloudSession_RecentNotReaped_OldReapedByBackstop()
     {
-        Skip.If(_dockerUnavailableReason is not null, _dockerUnavailableReason);
+        _database.SkipIfDockerUnavailable();
         var spaceId = SpaceId.New();
         await SeedSpaceAsync(spaceId);
 
@@ -272,7 +257,7 @@ public sealed class SpaceMcpSentinelReaperPostgresTests : IAsyncLifetime
     [SkippableFact]
     public async Task ListReapableSessions_NonSentinelSession_MissingClientNode_StillReaped()
     {
-        Skip.If(_dockerUnavailableReason is not null, _dockerUnavailableReason);
+        _database.SkipIfDockerUnavailable();
         var spaceId = SpaceId.New();
         await SeedSpaceAsync(spaceId);
 
@@ -312,8 +297,7 @@ public sealed class SpaceMcpSentinelReaperPostgresTests : IAsyncLifetime
 
     private async Task SeedSpaceAsync(SpaceId spaceId)
     {
-        await using var ctx = new KoratDbContext(new DbContextOptionsBuilder<KoratDbContext>()
-            .UseNpgsql(_pg!.GetConnectionString()).Options);
+        await using var ctx = await _factory!.CreateDbContextAsync();
         ctx.Spaces.Add(new SpaceRecord
         {
             Id = spaceId.Value,

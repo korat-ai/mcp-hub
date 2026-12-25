@@ -225,8 +225,44 @@ public sealed partial class MemberCatalogTests
         Assert.Equal(SpaceMcpConsumerIdentity.SyntheticConnectionId(OpeningHandle), principal.AgentConnectionId);
     }
 
-    // Real initialization on a synthetic Orleans activation with local registry and admission doubles.
-    // The registration callback can observe a production reservation implementation from a separate connection.
+    // Observe the first successful read of the durable registration. Keep the real
+    // policy, receiver callbacks and admission behavior underneath the observation.
+    private sealed class ObservedOpening(IMemberReceiverPolicy inner,
+        Func<string, Task> observed, Func<string, Task>? closed) : IMemberReceiverPolicy
+    {
+        public Task<MemberServiceTarget?> ResolveAsync(MemberServicePin pin, ConsumerId consumer,
+            SpaceId space, McpServerId server, CancellationToken ct) =>
+            inner.ResolveAsync(pin, consumer, space, server, ct);
+
+        public Task<bool> ReserveBackendAsync(MemberServicePin pin, ConsumerId consumer, string handle,
+            SessionId sessionId, NodeId publisher, string transport, string digest, CancellationToken ct) =>
+            inner.ReserveBackendAsync(pin, consumer, handle, sessionId, publisher, transport, digest, ct);
+
+        public async Task<MemberReceiverReservation?> ReserveReceiverAsync(MemberServicePin pin,
+            ConsumerId consumer, string handle, CancellationToken ct)
+        {
+            var original = await inner.ReserveReceiverAsync(pin, consumer, handle, ct);
+            if (original is null) return null;
+            var seen = 0;
+            return original with
+            {
+                IsIndexedAsync = async token =>
+                {
+                    if (!await original.IsIndexedAsync(token)) return false;
+                    if (Interlocked.Exchange(ref seen, 1) == 0) await observed(handle);
+                    return true;
+                },
+                CloseIndexAsync = async token =>
+                {
+                    await original.CloseIndexAsync(token);
+                    if (closed != null) await closed(handle);
+                }
+            };
+        }
+    }
+
+    // Real initialization on a synthetic Orleans activation. The legacy
+    // registry double remains available to owner tests.
     internal static SpaceMcpAggregatorGrain OpeningFixture(
         IMemberServicePolicy? policy, string handle, SessionRoutingTable routingTable, Func<string, Task> register,
         ISessionAdmission? admission = null, Func<string, Task>? unregister = null,
@@ -267,6 +303,8 @@ public sealed partial class MemberCatalogTests
         admission ??= OpeningStub<ISessionAdmission>((method, _) => method.Name == nameof(ISessionAdmission.AdmitAsync)
             ? Task.FromResult<AdmissionResult>(new AdmissionResult.Denied("synthetic-test"))
             : throw new NotSupportedException(method.Name));
+        if (policy is IMemberReceiverPolicy tracked)
+            policy = new ObservedOpening(tracked, register, unregister);
         grain = new SpaceMcpAggregatorGrain(admission, routingTable, cluster!, repository!, factory, terminator!,
             NullLogger<SpaceMcpAggregatorGrain>.Instance, policy);
         SetOpeningGrainContext(grain, context);

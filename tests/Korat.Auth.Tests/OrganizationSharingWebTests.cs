@@ -1,5 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Security.Claims;
+using System.Text.Json;
 using Korat.Cloud.Security.Audit;
 using Korat.Cloud.Web.Auth;
 using Korat.Cloud.Web.Spaces;
@@ -53,9 +55,9 @@ public sealed class OrganizationSharingWebTests
     private static IDbContextFactory<KoratDbContext> Factory(WebApplication app) =>
         app.Services.GetRequiredService<IDbContextFactory<KoratDbContext>>();
 
-    private static async Task<HttpClient> Login(WebApplication app, string subject)
+    private static async Task<HttpClient> Login(WebApplication app, string subject, params Claim[] profileClaims)
     {
-        var client = await OrganizationSsoHost.SignInAsync(app, subject);
+        var client = await OrganizationSsoHost.SignInAsync(app, subject, null, profileClaims);
         using var response = await client.GetAsync("/test/csrf");
         response.EnsureSuccessStatusCode();
         var cookies = client.DefaultRequestHeaders.GetValues("Cookie").Single();
@@ -197,8 +199,153 @@ public sealed class OrganizationSharingWebTests
         return (await scope.ServiceProvider.GetRequiredService<OrganizationSsoProof>().ResolveAsync(context, default))!;
     }
 
+    private static async Task SetDisplayName(KoratDbContext db, Guid accountId, string name) =>
+        Assert.Equal(1, await db.Users.Where(u => u.Id == new UserId(accountId))
+            .ExecuteUpdateAsync(set => set.SetProperty(u => u.DisplayName, name)));
+
     [Fact]
-    public Task TwoPendingInvitationsRemainIndependentAfterFirstOrganizationJoin() => WithFreshDatabaseAsync(async connection =>
+    public void PaddingAndCaseDoNotTurnAnIdentifierIntoAProfileLabel()
+    {
+        Assert.Null(EfOrganizationSharing.DisplayLabel("  MEMBER-1", " member-1 "));
+        Assert.Equal("Anna M.", EfOrganizationSharing.DisplayLabel("  Anna M.  ", " member-1 "));
+    }
+
+    [Theory]
+    [InlineData("Anna Moreno")]
+    [InlineData("Мария O’Connor")]
+    [InlineData(null)]
+    public Task AcceptedRecipientNameComesFromStandardIdToken(string? name) => WithFreshDatabaseAsync(async connection =>
+    {
+        await using var app = await Host(connection);
+        using var owner = await Login(app, "marina", new Claim("name", "Marina Costa"));
+        using var guest = name == null ? await Login(app, "anna") : await Login(app, "anna", new Claim("name", name));
+        var manager = await Overview(owner);
+        var colleague = await Overview(guest);
+        var title = Assert.Single(colleague.OwnedSpaces).Name;
+        if (name == null) Assert.DoesNotContain("anna", title, StringComparison.OrdinalIgnoreCase);
+        else Assert.Equal(name, title);
+
+        var space = await Enable(owner, manager);
+        Assert.Equal(NoContent, await Send(owner, Spaces(space.SpaceId) + "/invite", Target(manager.AccountId, space, colleague.AccountId)));
+        var pending = Assert.Single((await Overview(guest)).Received);
+        Assert.Equal(("Marina Costa", space.SpaceId), (pending.SpaceName, pending.SpaceId));
+        Assert.Null(Assert.Single((await Overview(owner)).Sent).RecipientName);
+
+        Assert.Equal(NoContent, await Send(guest, Invite(pending.Id) + "/accept", Command(colleague.AccountId)));
+        var accepted = Assert.Single((await Overview(owner)).Sent);
+        Assert.Equal("accepted", accepted.Status);
+        Assert.Equal(colleague.AccountId, accepted.RecipientId);
+        Assert.Equal(name, accepted.RecipientName);
+        Assert.Equal((pending.SpaceName, pending.SpaceId), (accepted.SpaceName, accepted.SpaceId));
+    });
+
+    [Fact]
+    public Task SentNamesFollowTheAcceptedInvitationAndItsExactRecipientLogin() => WithFreshDatabaseAsync(async connection =>
+    {
+        await using var app = await Host(connection);
+        using var owner = await Login(app, "marina");
+        using var guest = await Login(app, "anna");
+        using var other = await Login(app, "other");
+        var manager = await Overview(owner);
+        var guestAccount = (await Overview(guest)).AccountId;
+        var otherAccount = (await Overview(other)).AccountId;
+        var space = await Enable(owner, manager);
+        var path = Spaces(space.SpaceId) + "/invite";
+        await using var db = Factory(app).CreateDbContext();
+        const string name = "Anna Moreno";
+        await SetDisplayName(db, guestAccount, $"  {name}  ");
+        await SetDisplayName(db, otherAccount, name);
+        Assert.Equal(NoContent, await Send(owner, path, Target(manager.AccountId, space, guestAccount)));
+        Assert.Equal(NoContent, await Send(owner, path, Target(manager.AccountId, space, otherAccount)));
+        var first = Assert.Single((await Overview(guest)).Received);
+        var second = Assert.Single((await Overview(other)).Received);
+        Assert.Null(first.RecipientName);
+        Assert.All((await Overview(owner)).Sent, invite => Assert.Null(invite.RecipientName));
+
+        Assert.Equal(NoContent, await Send(guest, Invite(first.Id) + "/accept", Command(guestAccount)));
+        var wire = await owner.GetFromJsonAsync<JsonElement>(Api);
+        var rows = wire.GetProperty("sent").EnumerateArray().ToDictionary(invite => invite.GetProperty("id").GetGuid());
+        Assert.Equal(name, rows[first.Id].GetProperty("recipientName").GetString());
+        Assert.False(rows[second.Id].TryGetProperty("recipientName", out var pendingName) &&
+            pendingName.ValueKind != JsonValueKind.Null);
+        var received = await Overview(guest);
+        Assert.Empty(received.Sent);
+        Assert.Null(Assert.Single(received.Received).RecipientName);
+
+        Assert.Equal(NoContent, await Send(other, Invite(second.Id) + "/accept", Command(otherAccount)));
+        var accepted = (await Overview(owner)).Sent.ToDictionary(invite => invite.Id);
+        Assert.Equal((guestAccount, name), (accepted[first.Id].RecipientId, accepted[first.Id].RecipientName));
+        Assert.Equal((otherAccount, name), (accepted[second.Id].RecipientId, accepted[second.Id].RecipientName));
+
+        foreach (var identifier in new[] { "  AnNa  ", guestAccount.ToString(), "anna@example.invalid" })
+        {
+            await SetDisplayName(db, guestAccount, identifier);
+            var sent = (await Overview(owner)).Sent.ToDictionary(invite => invite.Id);
+            Assert.Null(sent[first.Id].RecipientName);
+            Assert.Equal(name, sent[second.Id].RecipientName);
+        }
+        await SetDisplayName(db, guestAccount, name);
+
+        var account = db.Users.Where(u => u.Id == new UserId(guestAccount));
+        Assert.Equal(1, await account.ExecuteUpdateAsync(set => set.SetProperty(u => u.Status, UserStatus.Suspended)));
+        Assert.Null(Assert.Single((await Overview(owner)).Sent, invite => invite.Id == first.Id).RecipientName);
+        Assert.Equal(1, await account.ExecuteUpdateAsync(set => set.SetProperty(u => u.Status, UserStatus.Active)));
+        Assert.Equal(name, Assert.Single((await Overview(owner)).Sent, invite => invite.Id == first.Id).RecipientName);
+
+        var login = await db.ExternalLogins.SingleAsync(l => l.UserId == new UserId(guestAccount));
+        db.ExternalLogins.Remove(login);
+        await db.SaveChangesAsync();
+        db.ExternalLogins.Add(login with { Id = Guid.NewGuid() });
+        await db.SaveChangesAsync();
+        using var relinked = await Login(app, "anna");
+        var relinkedOverview = await Overview(relinked);
+        Assert.Equal(guestAccount, relinkedOverview.AccountId);
+        Assert.Empty(relinkedOverview.Received);
+        var afterRelink = (await Overview(owner)).Sent.ToDictionary(invite => invite.Id);
+        Assert.Equal("accepted", afterRelink[first.Id].Status);
+        Assert.Null(afterRelink[first.Id].RecipientName);
+        Assert.Equal(name, afterRelink[second.Id].RecipientName);
+
+        Assert.Equal(NoContent, await Send(owner, Invite(first.Id) + "/revoke", Command(manager.AccountId)));
+        Assert.Equal(NoContent, await Send(owner, path, Target(manager.AccountId, space, guestAccount)));
+        var replacement = Assert.Single((await Overview(relinked)).Received);
+        Assert.NotEqual(first.Id, replacement.Id);
+        Assert.Null(Assert.Single((await Overview(owner)).Sent, invite => invite.Id == replacement.Id).RecipientName);
+        Assert.Equal(NoContent, await Send(relinked, Invite(replacement.Id) + "/accept", Command(guestAccount)));
+        Assert.Equal(name, Assert.Single((await Overview(owner)).Sent, invite => invite.Id == replacement.Id).RecipientName);
+    });
+
+    [Fact]
+    public Task SentProfilesRequireARecordedAdministrationEpoch() => WithFreshDatabaseAsync(async connection =>
+    {
+        await using var app = await Host(connection);
+        using var owner = await Login(app, "marina");
+        using var guest = await Login(app, "anna");
+        var manager = await Overview(owner);
+        var account = (await Overview(guest)).AccountId;
+        var space = await Enable(owner, manager);
+        Assert.Equal(NoContent, await Send(owner, Spaces(space.SpaceId) + "/invite", Target(manager.AccountId, space, account)));
+        var invitation = Assert.Single((await Overview(guest)).Received);
+        Assert.Equal(NoContent, await Send(guest, Invite(invitation.Id) + "/accept", Command(account)));
+        var factory = Factory(app);
+        await using var db = factory.CreateDbContext();
+        await SetDisplayName(db, account, "Anna Moreno");
+        Assert.Equal("Anna Moreno", Assert.Single((await Overview(owner)).Sent).RecipientName);
+
+        Assert.Equal(1, await db.Database.ExecuteSqlAsync($"""
+            UPDATE "OrganizationMembers" SET "MemberJson" = "MemberJson" - 'AdministrationEpoch'
+            WHERE "OrganizationId" = {space.OrganizationId!.Value} AND "UserId" = {manager.AccountId}
+            AND ("MemberJson" ->> 'AdministrationEpoch')::bigint = 0
+            """));
+        var legacy = Assert.Single((await Overview(owner)).Sent);
+        Assert.Equal(invitation.Id, legacy.Id);
+        Assert.Null(legacy.RecipientName);
+    });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task TwoPendingInvitationsRemainIndependentAfterFirstOrganizationJoin(bool sameName) => WithFreshDatabaseAsync(async connection =>
     {
         await using var app = await Host(connection);
         using var owner = await Login(app, "marina");
@@ -210,13 +357,14 @@ public sealed class OrganizationSharingWebTests
         await using (var db = factory.CreateDbContext())
         {
             var key = manager.AccountId.ToString("N");
-            db.Spaces.Add(new SpaceRecord { Id = "other", DisplayName = "Second", OwnerUserId = key });
+            db.Spaces.Add(new SpaceRecord { Id = "other", DisplayName = sameName ? first.Name : "Second", OwnerUserId = key });
             db.SpaceMembers.Add(new SpaceMemberRecord { UserId = key, SpaceId = "other", Role = SpaceMemberRole.Owner });
             await db.SaveChangesAsync();
         }
         Assert.Equal(NoContent, await Send(owner, Spaces("other") + "/enable",
             new { manager.AccountId, first.OrganizationId, operationId = Guid.NewGuid() }));
         var second = (await Overview(owner)).OwnedSpaces.Single(s => s.SpaceId == "other");
+        Assert.Equal(sameName, first.Name == second.Name);
         foreach (var space in new[] { first, second })
             Assert.Equal(NoContent, await Send(owner, Spaces(space.SpaceId) + "/invite",
                 Target(manager.AccountId, space, colleague.AccountId)));
@@ -228,12 +376,25 @@ public sealed class OrganizationSharingWebTests
         Assert.Equal(NoContent, await Send(guest, Invite(incoming[0].Id) + "/accept", Command(colleague.AccountId)));
         Assert.Equal(2, (await Overview(guest)).Received.Count);
         Assert.Equal(NoContent, await Send(guest, Invite(incoming[1].Id) + "/accept", Command(colleague.AccountId)));
-        var path = await store.ResolveAsync(actor, incoming[1].SpaceId);
+        var sent = (await Overview(owner)).Sent;
+        Assert.Equal(2, sent.Count);
+        // Cover both removal orders without relying on the order of the overview.
+        var removed = Assert.Single(sent, i => i.SpaceId == (sameName ? second : first).SpaceId);
+        var retained = Assert.Single(sent, i => i.SpaceId == (sameName ? first : second).SpaceId);
+        Assert.All(sent, i =>
+        {
+            Assert.Equal("accepted", i.Status);
+            Assert.Equal(colleague.AccountId, i.RecipientId);
+        });
+        Assert.Equal(sameName, removed.SpaceName == retained.SpaceName);
+        var path = await store.ResolveAsync(actor, retained.SpaceId);
         Assert.NotNull(path);
-        Assert.Equal(NoContent, await Send(owner, Invite(incoming[0].Id) + "/revoke", Command(manager.AccountId)));
-        Assert.Null(await store.ResolveAsync(actor, incoming[0].SpaceId));
-        Assert.Equal(path, await store.ResolveAsync(actor, incoming[1].SpaceId));
-        Assert.Equal(incoming[1].Id, Assert.Single((await Overview(guest)).Received).Id);
+        Assert.NotNull(await store.ResolveAsync(actor, removed.SpaceId));
+        Assert.Equal(NoContent, await Send(owner, Invite(removed.Id) + "/revoke", Command(manager.AccountId)));
+        Assert.Null(await store.ResolveAsync(actor, removed.SpaceId));
+        Assert.Equal(path, await store.ResolveAsync(actor, retained.SpaceId));
+        Assert.Equal(retained.Id, Assert.Single((await Overview(owner)).Sent).Id);
+        Assert.Equal(retained.Id, Assert.Single((await Overview(guest)).Received).Id);
     });
 
     [Fact]
@@ -251,6 +412,8 @@ public sealed class OrganizationSharingWebTests
         Assert.Equal(NoContent, await Send(guest, Invite(id) + "/accept", Command(colleague.AccountId)));
         await using (var db = Factory(app).CreateDbContext())
         {
+            await SetDisplayName(db, colleague.AccountId, "Anna Moreno");
+            Assert.Equal("Anna Moreno", Assert.Single((await Overview(owner)).Sent).RecipientName);
             var login = await db.ExternalLogins.SingleAsync(l => l.ProviderUserId == "marina");
             db.ExternalLogins.Remove(login);
             await db.SaveChangesAsync();
@@ -263,6 +426,10 @@ public sealed class OrganizationSharingWebTests
         var recovery = await Overview(replacement);
         Assert.True(Assert.Single(recovery.OwnedSpaces).NeedsReset);
         Assert.Equal(space.BindingId, Assert.Single(recovery.OwnedSpaces).BindingId);
+        var retiring = Assert.Single(recovery.Sent);
+        Assert.Equal(id, retiring.Id);
+        Assert.Equal("accepted", retiring.Status);
+        Assert.Null(retiring.RecipientName);
         Assert.Equal(NotFound, await Send(replacement, path + "/invite", Target(manager.AccountId, space, colleague.AccountId)));
         Assert.Equal(NoContent, await Send(replacement, Invite(id) + "/revoke", Command(manager.AccountId)));
         Assert.Equal(NoContent, await Send(replacement, path + "/disable",
@@ -270,6 +437,14 @@ public sealed class OrganizationSharingWebTests
         Assert.Equal(NoContent, await Send(replacement, path + "/enable",
             new { manager.AccountId, operationId = Guid.NewGuid(), space.OrganizationId }));
         Assert.Empty((await Overview(guest)).Received);
+        var rebound = Assert.Single((await Overview(replacement)).OwnedSpaces);
+        Assert.NotEqual(space.BindingId, rebound.BindingId);
+        Assert.Equal(NoContent, await Send(replacement, path + "/invite", Target(manager.AccountId, rebound, colleague.AccountId)));
+        var next = Assert.Single((await Overview(guest)).Received);
+        Assert.NotEqual(id, next.Id);
+        Assert.Null(Assert.Single((await Overview(replacement)).Sent).RecipientName);
+        Assert.Equal(NoContent, await Send(guest, Invite(next.Id) + "/accept", Command(colleague.AccountId)));
+        Assert.Equal("Anna Moreno", Assert.Single((await Overview(replacement)).Sent).RecipientName);
     });
 
     [Fact]
@@ -347,6 +522,9 @@ public sealed class OrganizationSharingWebTests
         var directory = new EfOrganizationDirectory(factory, TimeProvider.System);
         var actor = await Actor(app, guest);
         var admin = (await directory.SignInAsync(new(space.OrganizationId!.Value), (await Actor(app, owner)).Identity))!;
+        await using var db = factory.CreateDbContext();
+        const string name = "Anna Moreno";
+        await SetDisplayName(db, colleague.AccountId, name);
 
         async Task<SpaceAssignment> Join()
         {
@@ -357,18 +535,22 @@ public sealed class OrganizationSharingWebTests
         }
 
         var original = await Join();
+        Assert.Equal(name, Assert.Single((await Overview(owner)).Sent).RecipientName);
         var suspended = await directory.ApplyAsync(Guid.NewGuid(),
             new SetLocalSuspension(admin, original.Member.User, original.Member.Generation, true));
         Assert.Null(await sharing.ResolveAsync(actor, space.SpaceId));
         Assert.Empty((await Overview(guest)).Received);
+        Assert.Null(Assert.Single((await Overview(owner)).Sent).RecipientName);
         await directory.ApplyAsync(Guid.NewGuid(), new SetLocalSuspension(admin, original.Member.User, suspended, false));
         Assert.Null(await sharing.ResolveAsync(actor, space.SpaceId));
         Assert.Empty((await Overview(guest)).Received);
+        Assert.Null(Assert.Single((await Overview(owner)).Sent).RecipientName);
         Assert.Equal(NoContent, await Send(owner, Invite(original.AssignmentId) + "/revoke", Command(manager.AccountId)));
         var renewed = await Join();
         Assert.NotEqual(original.Member.Generation, renewed.Member.Generation);
         Assert.NotEqual(original.AssignmentId, renewed.AssignmentId);
         Assert.Equal(original.BindingId, renewed.BindingId);
+        Assert.Equal(name, Assert.Single((await Overview(owner)).Sent).RecipientName);
     });
 
     [Fact]

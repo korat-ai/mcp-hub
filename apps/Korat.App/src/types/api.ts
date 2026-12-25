@@ -131,6 +131,8 @@ export interface AccessRequestSummaryDto {
 
 export interface SpaceDto {
   id: IdValue;
+  /** Same signed-in user as /api/auth/me. Absent on older servers. */
+  viewerId?: string;
   displayName: string;
   nodes: NodeDto[];
   mcpServers: McpServerDto[];
@@ -219,6 +221,7 @@ export interface SharingInvitationDto {
   organizationId: string;
   organizationName: string;
   recipientId: string;
+  recipientName?: string | null;
   status: 'pending' | 'accepted';
   expiresAt?: string | null;
 }
@@ -244,6 +247,42 @@ export interface SharingOperationIdentity {
   accountId: string;
 }
 
+export interface SharingRemovalScope extends SharingBinding {
+  accountId: string;
+  spaceId: string;
+}
+
+export interface SharingRemovalSummary {
+  assignmentId: string;
+  recipientName?: string | null;
+  closedAt: string;
+  status: 'pending' | 'incomplete' | 'completed' | 'no_grants' | 'cancelled';
+  issuanceCount: number;
+  serviceCount: number;
+  completedAt?: string | null;
+}
+
+export interface SharingRemovalEntry {
+  serviceName?: string | null;
+  clientName?: string | null;
+  issuedAt: string;
+  status: 'pending' | 'incomplete' | 'completed';
+  checkedAt?: string | null;
+  completedAt?: string | null;
+  reason?: 'history' | 'confirmation' | 'timeout' | 'checking' | null;
+}
+
+export interface SharingRemovalPage {
+  items: SharingRemovalSummary[];
+  next?: string | null;
+}
+
+export interface SharingRemovalDetailsPage {
+  summary: SharingRemovalSummary;
+  items: SharingRemovalEntry[];
+  next?: string | null;
+}
+
 export type SharedServiceMode = 'anonymousHttp' | 'localProfile';
 
 export type ServiceRequestStatus = 'pending' | 'approved' | 'denied' | 'withdrawn' | 'expired';
@@ -253,6 +292,8 @@ export interface ServiceRequestDto {
   id: string;
   version: string;
   status: ServiceRequestStatus;
+  withdrawalCheck?: string;
+  confirmation?: 'returnToApp' | 'confirmed' | 'otherConfirmed' | 'unavailable' | null;
   employeeId: string;
   employeeName: string | null;
   ownerId: string;
@@ -292,6 +333,7 @@ export interface SharedServiceListing extends SharedServiceSummary {
   organizationName: string;
   revision: string;
   approvedAt: string;
+  requestEndpoint?: string;
 }
 
 export interface CatalogService {
@@ -316,6 +358,7 @@ export interface CatalogDto {
 
 export interface SharedServiceWork extends SharedServiceSummary {
   bindingId: string;
+  retainedSourceName?: string | null;
   sourceRevision: string;
   profileRevision?: string | null;
   publisherId: string;
@@ -459,12 +502,12 @@ export interface PatchedNodeDto {
 export interface OAuthConsentDto {
   id: string;
   clientId: string | null;
-  /** Resolved OpenIddict application display name. Falls back to clientId/shortId in the UI. */
+  /** Both the display name and clientId can be missing for a removed application. */
   clientDisplayName: string | null;
   spaceId: string;
-  /** Resolved Space display name. Falls back to spaceId/shortId in the UI. */
+  /** Resolved Space display name. Falls back to spaceId. */
   spaceName: string;
-  createdAt: string;
+  createdAt: string | null;
 }
 
 // ── /api/version ──────────────────────────────────────────────────────────────

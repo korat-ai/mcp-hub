@@ -1,5 +1,7 @@
-import { describe, it, expect, vi } from 'vitest';
-import { render, screen, within } from '@testing-library/react';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { act, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { setLanguage } from '@/i18n';
 import {
   StatusBadge,
   ServerAvailabilityBadge,
@@ -10,23 +12,13 @@ import {
   SessionStatusBadge,
 } from './StatusBadges';
 
-// ---------------------------------------------------------------------------
-// Stub Radix Tooltip primitives so tests can assert tooltip content without
-// needing pointer events or portal rendering in jsdom.
-// ---------------------------------------------------------------------------
-vi.mock('@/components/ui/tooltip', () => ({
-  TooltipProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-  Tooltip: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-  TooltipTrigger: ({
-    children,
-  }: {
-    children: React.ReactNode;
-    asChild?: boolean;
-  }) => <span data-testid="tooltip-trigger">{children}</span>,
-  TooltipContent: ({ children }: { children: React.ReactNode }) => (
-    <span data-testid="tooltip-content">{children}</span>
-  ),
-}));
+beforeEach(() => setLanguage('en'));
+afterEach(() => act(() => setLanguage('auto')));
+
+async function hoverTooltip(label: string) {
+  await userEvent.setup().hover(screen.getByText(label));
+  return screen.findByRole('tooltip');
+}
 
 // ---------------------------------------------------------------------------
 // StatusBadge (base)
@@ -38,21 +30,23 @@ describe('StatusBadge', () => {
     expect(screen.getByText('available')).toBeInTheDocument();
   });
 
-  it('does not render a tooltip when no tooltip prop is given', () => {
+  it('does not render a tooltip when no tooltip prop is given', async () => {
     render(<StatusBadge tone="idle" label="disabled" />);
-    expect(screen.queryByTestId('tooltip-content')).toBeNull();
+    await userEvent.setup().hover(screen.getByText('disabled'));
+    expect(screen.queryByRole('tooltip')).toBeNull();
   });
 
-  it('renders tooltip content when tooltip prop is provided', () => {
+  it('renders tooltip content when tooltip prop is provided and the badge is hovered', async () => {
     render(<StatusBadge tone="warn" label="unavailable" tooltip="Run korat service start" />);
-    expect(screen.getByTestId('tooltip-content')).toHaveTextContent(
+    expect(screen.queryByRole('tooltip')).toBeNull();
+    expect(await hoverTooltip('unavailable')).toHaveTextContent(
       'Run korat service start',
     );
   });
 
   it('wraps badge in TooltipTrigger when tooltip prop is provided', () => {
     render(<StatusBadge tone="good" label="ok" tooltip="All good" />);
-    expect(screen.getByTestId('tooltip-trigger')).toBeInTheDocument();
+    expect(screen.getByText('ok')).toHaveAttribute('data-slot', 'tooltip-trigger');
   });
 });
 
@@ -65,34 +59,31 @@ describe('ServerAvailabilityBadge', () => {
     ['Available',   /✅ Available/],
     ['Unavailable', /⏸ Unavailable/],
     ['Disabled',    /⛔ Disabled/],
-  ] as const)('%s renders label and tooltip', (availability, tipPattern) => {
+  ] as const)('%s renders label and tooltip', async (availability, tipPattern) => {
     render(<ServerAvailabilityBadge availability={availability} />);
     // CSS `lowercase` is visual-only; DOM text node retains original casing.
     expect(screen.getByText(availability)).toBeInTheDocument();
-    expect(screen.getByTestId('tooltip-content')).toHaveTextContent(tipPattern);
+    expect(await hoverTooltip(availability)).toHaveTextContent(tipPattern);
   });
 
-  it('Available tooltip mentions publisher runtime being online', () => {
+  it('Available tooltip mentions publisher runtime being online', async () => {
     render(<ServerAvailabilityBadge availability="Available" />);
-    expect(screen.getByTestId('tooltip-content')).toHaveTextContent(/publisher runtime is online/i);
+    expect(await hoverTooltip('Available')).toHaveTextContent(/publisher runtime is online/i);
   });
 
-  it('Unavailable tooltip mentions korat service start', () => {
+  it('Unavailable tooltip mentions korat service start', async () => {
     render(<ServerAvailabilityBadge availability="Unavailable" />);
-    expect(screen.getByTestId('tooltip-content')).toHaveTextContent(/korat service start/i);
+    expect(await hoverTooltip('Unavailable')).toHaveTextContent(/korat service start/i);
   });
 
-  it('Disabled tooltip mentions administratively disabled', () => {
+  it('Disabled tooltip mentions administratively disabled', async () => {
     render(<ServerAvailabilityBadge availability="Disabled" />);
-    expect(screen.getByTestId('tooltip-content')).toHaveTextContent(/administratively disabled/i);
+    expect(await hoverTooltip('Disabled')).toHaveTextContent(/administratively disabled/i);
   });
 
   it('renders the NeedsReauth badge', () => {
     render(<ServerAvailabilityBadge availability="NeedsReauth" />);
-    // Scoped to the trigger (badge label), not getByText globally — the tooltip-content span
-    // (rendered as a sibling, not nested) ALSO contains "reauthorization", so an unscoped
-    // getByText(/needs reauth|reauthorization/i) ambiguously matches both nodes.
-    expect(within(screen.getByTestId('tooltip-trigger')).getByText(/needs reauth|reauthorization/i)).toBeInTheDocument();
+    expect(screen.getByText('Needs reauthorization')).toHaveAttribute('data-slot', 'tooltip-trigger');
   });
 });
 
@@ -107,11 +98,11 @@ describe('AccessRequestStatusBadge', () => {
     ['Denied',   /space owner rejected/i],
     ['Expired',  /not acted on in time/i],
     ['Canceled', /withdrew this access request/i],
-  ] as const)('%s renders label and tooltip', (status, tipPattern) => {
+  ] as const)('%s renders label and tooltip', async (status, tipPattern) => {
     render(<AccessRequestStatusBadge status={status} />);
     // CSS `lowercase` is visual-only; DOM text node retains original casing.
     expect(screen.getByText(status)).toBeInTheDocument();
-    expect(screen.getByTestId('tooltip-content')).toHaveTextContent(tipPattern);
+    expect(await hoverTooltip(status)).toHaveTextContent(tipPattern);
   });
 });
 
@@ -120,14 +111,14 @@ describe('AccessRequestStatusBadge', () => {
 // ---------------------------------------------------------------------------
 
 describe('NodeStatusBadge', () => {
-  it('Online tooltip mentions heartbeating', () => {
+  it('Online tooltip mentions heartbeating', async () => {
     render(<NodeStatusBadge status="Online" />);
-    expect(screen.getByTestId('tooltip-content')).toHaveTextContent(/heartbeating/i);
+    expect(await hoverTooltip('Online')).toHaveTextContent(/heartbeating/i);
   });
 
-  it('Offline tooltip mentions korat service start', () => {
+  it('Offline tooltip mentions korat service start', async () => {
     render(<NodeStatusBadge status="Offline" />);
-    expect(screen.getByTestId('tooltip-content')).toHaveTextContent(/korat service start/i);
+    expect(await hoverTooltip('Offline')).toHaveTextContent(/korat service start/i);
   });
 });
 
@@ -136,24 +127,24 @@ describe('NodeStatusBadge', () => {
 // ---------------------------------------------------------------------------
 
 describe('McpServerStatusBadge', () => {
-  it('Published tooltip mentions publisher runtime availability', () => {
+  it('Published tooltip mentions publisher runtime availability', async () => {
     render(<McpServerStatusBadge status="Published" />);
-    expect(screen.getByTestId('tooltip-content')).toHaveTextContent(/publisher runtime is online/i);
+    expect(await hoverTooltip('Published')).toHaveTextContent(/publisher runtime is online/i);
   });
 
-  it('Disabled tooltip mentions administratively disabled', () => {
+  it('Disabled tooltip mentions administratively disabled', async () => {
     render(<McpServerStatusBadge status="Disabled" />);
-    expect(screen.getByTestId('tooltip-content')).toHaveTextContent(/administratively disabled/i);
+    expect(await hoverTooltip('Disabled')).toHaveTextContent(/administratively disabled/i);
   });
 
-  it('Unavailable tooltip mentions korat service start', () => {
+  it('Unavailable tooltip mentions korat service start', async () => {
     render(<McpServerStatusBadge status="Unavailable" />);
-    expect(screen.getByTestId('tooltip-content')).toHaveTextContent(/korat service start/i);
+    expect(await hoverTooltip('Unavailable')).toHaveTextContent(/korat service start/i);
   });
 
-  it('NeedsReauth tooltip explains that OAuth must be authorized again', () => {
+  it('NeedsReauth tooltip explains that OAuth must be authorized again', async () => {
     render(<McpServerStatusBadge status="NeedsReauth" />);
-    expect(screen.getByTestId('tooltip-content')).toHaveTextContent(/OAuth reauthorization/i);
+    expect(await hoverTooltip('NeedsReauth')).toHaveTextContent(/OAuth reauthorization/i);
   });
 });
 
@@ -162,14 +153,14 @@ describe('McpServerStatusBadge', () => {
 // ---------------------------------------------------------------------------
 
 describe('GrantStatusBadge', () => {
-  it('Active tooltip mentions permission to connect', () => {
+  it('Active tooltip mentions permission to connect', async () => {
     render(<GrantStatusBadge status="Active" />);
-    expect(screen.getByTestId('tooltip-content')).toHaveTextContent(/consumer may connect/i);
+    expect(await hoverTooltip('Active')).toHaveTextContent(/consumer may connect/i);
   });
 
-  it('Revoked tooltip mentions new access request', () => {
+  it('Revoked tooltip mentions new access request', async () => {
     render(<GrantStatusBadge status="Revoked" />);
-    expect(screen.getByTestId('tooltip-content')).toHaveTextContent(/Approve a new access request/i);
+    expect(await hoverTooltip('Revoked')).toHaveTextContent(/Approve a new access request/i);
   });
 });
 
@@ -182,13 +173,52 @@ describe('SessionStatusBadge', () => {
     ['Opening', /being established/i],
     ['Active',  /exchanging messages/i],
     ['Closing', /shutting down/i],
-    ['Closed',  /ended normally/i],
     ['Failed',  /terminated unexpectedly/i],
     ['Denied',  /did not have an active permission/i],
-    ['Stale',   /cleaned up automatically/i],
-  ] as const)('%s has the correct tooltip', (status, tipPattern) => {
+  ] as const)('%s has the correct tooltip', async (status, tipPattern) => {
     render(<SessionStatusBadge status={status} />);
-    expect(screen.getByTestId('tooltip-content')).toHaveTextContent(tipPattern);
+    expect(await hoverTooltip(status)).toHaveTextContent(tipPattern);
+  });
+
+  const localizations = [
+    ['Closed', 'Closed', 'Session has ended.', 'Закрыт', 'Сеанс завершён.', 'Cerrada', 'La sesión ha finalizado.'],
+    ['Stale', 'Stale', 'Could not confirm that all participants are online.', 'Нет связи', 'Не удалось подтвердить связь со всеми участниками.', 'Sin actividad', 'No se ha podido confirmar que todos los participantes estén en línea.'],
+  ] as const;
+
+  it.each(localizations)('%s shows the factual tooltip on hover in every locale', async (
+    status, enLabel, enHint, ruLabel, ruHint, esLabel, esHint,
+  ) => {
+    const cases = [
+      ['en', enLabel, enHint],
+      ['ru', ruLabel, ruHint],
+      ['es', esLabel, esHint],
+    ] as const;
+    for (const [language, label, hint] of cases) {
+      setLanguage(language);
+      const view = render(<SessionStatusBadge status={status} />);
+      expect(screen.queryByRole('tooltip')).toBeNull();
+      const tooltip = await hoverTooltip(label);
+      expect(tooltip.textContent).toBe(hint);
+      expect(tooltip.closest('[data-slot="tooltip-content"]')).toBeVisible();
+      view.unmount();
+    }
+  });
+
+  it.each(localizations)('%s gives a factual tooltip even when the language changes during hover', async (
+    status, enLabel, enHint, ruLabel, ruHint, esLabel, esHint,
+  ) => {
+    render(<SessionStatusBadge status={status} />);
+    const tooltip = await hoverTooltip(enLabel);
+    expect(tooltip.textContent).toBe(enHint);
+    expect(tooltip.closest('[data-slot="tooltip-content"]')).toBeVisible();
+
+    act(() => setLanguage('ru'));
+    expect(screen.getByText(ruLabel)).toBeVisible();
+    expect(screen.getByRole('tooltip').textContent).toBe(ruHint);
+
+    act(() => setLanguage('es'));
+    expect(screen.getByText(esLabel)).toBeVisible();
+    expect(screen.getByRole('tooltip').textContent).toBe(esHint);
   });
 });
 

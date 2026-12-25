@@ -2,6 +2,8 @@ using System.Net;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using Korat.Cloud.Gateways;
+using Korat.Cloud.Maintenance;
 using Korat.Cloud.Mcp.Space;
 using Korat.Cloud.Observability;
 using Korat.Cloud.Security.Audit;
@@ -19,6 +21,8 @@ using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using OpenIddict.Server;
@@ -33,31 +37,73 @@ public sealed partial class OrganizationPublicationWebTests
     // The hosts share the temporary certificate, browser protection, issuer, clock,
     // registered client, database and coverage setting. Only two enable employee entry.
     private static Task WithRegisteredEntryAsync(Func<WebApplication, WebApplication, WebApplication, ReviewClock, Task> run,
-        bool dcr = true, IClusterClient? readerCluster = null, bool memberHttpCoverage = false) =>
+        bool dcr = true, IClusterClient? readerCluster = null, bool memberHttpCoverage = false,
+        IInterceptor? readerObserver = null, Action<WebApplication>? beforeReaderEntry = null) =>
+        WithRegisteredDeploymentAsync(async (start, clock) =>
+        {
+            await using var writer = await start(true);
+            await using var reader = await start(true, readerCluster, readerObserver, beforeReaderEntry);
+            await using var closed = await start(false);
+            await run(writer, reader, closed, clock);
+            AssertNoClusterCalls(writer);
+            AssertNoClusterCalls(closed);
+            if (readerCluster is null) AssertNoClusterCalls(reader);
+        }, dcr, memberHttpCoverage);
+
+    private delegate Task<WebApplication> StartRegisteredHost(bool multiServiceFixture = false,
+        IClusterClient? cluster = null, IInterceptor? observer = null, Action<WebApplication>? beforeEntry = null,
+        Action<IConfiguration>? pilot = null, SessionRoutingTable? recoveryTable = null);
+
+    private static Task WithRegisteredDeploymentAsync(Func<StartRegisteredHost, ReviewClock, Task> run,
+        bool dcr = true, bool memberHttpCoverage = false, bool useHttps = false,
+        Action<IConfiguration>? configureStartup = null) =>
         WithFreshDatabaseAsync(async connection =>
         {
             using var rsa = RSA.Create(2048);
             var clock = new ReviewClock();
             using var cert = EntryCertificate(rsa, clock.Now);
-            var keys = new EphemeralDataProtectionProvider();
+            using var listener = useHttps ? new PilotWebListener() : null;
+            var keys = useHttps ? null : new EphemeralDataProtectionProvider();
+            var keyDirectory = useHttps ? Directory.CreateTempSubdirectory("pilot-web-") : null;
 
-            async Task<WebApplication> StartHostAsync(bool enable, IClusterClient? cluster = null)
+            async Task<WebApplication> StartHostAsync(bool multiServiceFixture, IClusterClient? cluster,
+                IInterceptor? observer, Action<WebApplication>? beforeEntry, Action<IConfiguration>? pilot,
+                SessionRoutingTable? recoveryTable)
             {
-                var builder = EntryBuilder();
+                Assert.False(multiServiceFixture && pilot != null);
+                var builder = EntryBuilder(listener);
+                configureStartup?.Invoke(builder.Configuration);
                 builder.Configuration["Korat:Cloud:SpaceMcpDcr:Enabled"] = dcr.ToString();
                 builder.Configuration["Organizations:MemberHttpCoverageEnabled"] = memberHttpCoverage.ToString();
+                pilot?.Invoke(builder.Configuration);
                 var services = builder.Services;
-                services.AddDataProtection().UseEphemeralDataProtectionProvider();
-                services.AddSingleton<IDataProtectionProvider>(keys);
+                if (keyDirectory != null)
+                    services.AddDataProtection().PersistKeysToFileSystem(keyDirectory).SetApplicationName("Korat.Cloud");
+                else
+                {
+                    services.AddDataProtection().UseEphemeralDataProtectionProvider();
+                    services.AddSingleton<IDataProtectionProvider>(keys!);
+                }
                 services.AddSingleton<TimeProvider>(clock);
-                services.AddDbContextFactory<KoratDbContext>(o => o.UseNpgsql(connection));
+                services.AddDbContextFactory<KoratDbContext>(o =>
+                {
+                    o.UseNpgsql(connection);
+                    if (observer is not null) o.AddInterceptors(observer);
+                });
                 services.AddHttpContextAccessor();
                 services.AddSingleton<IAuditLog, AuditLogger>();
                 services.AddSingleton(cluster ?? DispatchProxy.Create<IClusterClient, EntryClusterBoundary>());
                 SpaceMcpTelemetry.AddCloudTelemetry(services, builder.Configuration);
-                var entry = enable
+                var entry = multiServiceFixture
                     ? SpaceWebEntry.Register(builder, useInMemoryStore: false, cert, enableMemberEntry: true)
                     : SpaceWebEntry.Register(builder, useInMemoryStore: false, cert);
+                if (recoveryTable is not null)
+                {
+                    Assert.NotNull(cluster);
+                    services.AddSingleton(recoveryTable);
+                    services.AddSingleton<SessionTerminator>();
+                    MemberInvalidationService.Register(services, builder.Configuration);
+                }
                 OrganizationSsoHost.UseSyntheticProvider(builder);
                 services.Configure<OpenIddictServerOptions>(o => o.TimeProvider = clock);
 
@@ -66,13 +112,15 @@ public sealed partial class OrganizationPublicationWebTests
                 {
                     _ = app.Services.GetRequiredService<ISsoTokenValidator>();
                     await using (var db = Database(app)) await db.Database.MigrateAsync();
+                    await SpaceWebEntry.CheckPilotAsync(app.Services, persistentKeys: true, CancellationToken.None);
                     await SpaceMcpOAuthClientSeeder.SeedAsync(app.Services, app.Logger, CancellationToken.None);
+                    beforeEntry?.Invoke(app);
                     SpaceWebEntry.UseAuthorizationPipeline(app);
                     entry.Map(app);
                     app.MapGet("/test/csrf", (HttpContext context, IAntiforgery csrf) =>
                         Results.Text(csrf.GetAndStoreTokens(context).RequestToken!));
                     await app.StartAsync();
-                    AssertRegistration(app, enable, dcr);
+                    AssertRegistration(app, multiServiceFixture || pilot != null, dcr);
                     return app;
                 }
                 catch
@@ -82,13 +130,8 @@ public sealed partial class OrganizationPublicationWebTests
                 }
             }
 
-            await using var writer = await StartHostAsync(true);
-            await using var reader = await StartHostAsync(true, readerCluster);
-            await using var closed = await StartHostAsync(false);
-            await run(writer, reader, closed, clock);
-            AssertNoClusterCalls(writer);
-            AssertNoClusterCalls(closed);
-            if (readerCluster is null) AssertNoClusterCalls(reader);
+            try { await run(StartHostAsync, clock); }
+            finally { keyDirectory?.Delete(recursive: true); }
         });
 
     private static void AssertNoClusterCalls(WebApplication host) =>
@@ -98,9 +141,9 @@ public sealed partial class OrganizationPublicationWebTests
         new CertificateRequest("CN=hub.example.test", rsa, HashAlgorithmName.SHA256,
             RSASignaturePadding.Pkcs1).CreateSelfSigned(now.AddDays(-1), now.AddDays(1));
 
-    private static WebApplicationBuilder EntryBuilder()
+    private static WebApplicationBuilder EntryBuilder(PilotWebListener? listener = null)
     {
-        var builder = OrganizationSsoHost.CreateProviderBuilder("Production");
+        var builder = OrganizationSsoHost.CreateProviderBuilder("Production", listener);
         var config = builder.Configuration;
         config["Sso:ClientId"] = OrganizationSsoHost.ClientId;
         config["Sso:ClientSecret"] = "synthetic";

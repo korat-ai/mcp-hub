@@ -16,6 +16,7 @@ interface Props {
   request: AccessRequestSummaryDto;
   onApprove: () => void;
   onDeny: () => void;
+  disabled?: boolean;
   approvePending: boolean;
   denyPending: boolean;
   nowMs?: number;
@@ -31,7 +32,7 @@ interface Props {
 }
 
 export function AccessRequestCard({
-  request, onApprove, onDeny, approvePending, denyPending, nowMs, focused = false,
+  request, onApprove, onDeny, disabled, approvePending, denyPending, nowMs, focused = false,
   spaceName, serverAvailability, outcome, failure, showClientId, showServerId, showRequestId,
 }: Props) {
   const t = useMessages(accessMessages);
@@ -121,7 +122,7 @@ export function AccessRequestCard({
             type="button"
             aria-label={v.approve}
             aria-describedby={describedBy}
-            disabled={anyPending}
+            disabled={disabled || anyPending}
             onClick={onApprove}
           >
             <Check aria-hidden="true" />
@@ -133,7 +134,7 @@ export function AccessRequestCard({
             type="button"
             aria-label={t.deny}
             aria-describedby={describedBy}
-            disabled={anyPending}
+            disabled={disabled || anyPending}
             onClick={onDeny}
           >
             <X aria-hidden="true" />

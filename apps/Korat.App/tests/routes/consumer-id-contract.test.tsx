@@ -1,17 +1,20 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRouter, RouterProvider } from '@tanstack/react-router';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { ThemeProvider } from '@/components/layout/ThemeProvider';
 import { routeTree } from '@/routeTree.gen';
+import type { ServiceRequestsDto } from '@/types/api';
 import { server } from '../setup';
 
 const serverName = 'openai-docs-smoke';
 const agentName = 'Connected MCP client';
 const agentClientId = 'mcp-client-1';
 const mcpServerId = 'server-1';
+const inboxAccountId = '0d6dc4f9-4b20-457b-946f-3dccd64cec80';
+const ownerId = inboxAccountId.replaceAll('-', '');
 const at = '2026-12-02T07:00:00Z';
 
 // Keep the server's actual JSON names and ID shapes, not the UI DTO shapes.
@@ -42,7 +45,7 @@ function renderRoute(path: string) {
 beforeEach(() => {
   server.use(
     http.get('/api/space', () => HttpResponse.json({
-      id: { value: 'space-1' }, displayName: 'Test Space', nodes: [], pendingAccessRequests: [],
+      id: { value: 'space-1' }, viewerId: ownerId, displayName: 'Test Space', nodes: [], pendingAccessRequests: [],
       mcpServers: [{
         id: { value: mcpServerId }, displayName: serverName, status: 'Published',
         publisherNodeId: null, publisherNodeName: null, publisherNodeStatus: null,
@@ -50,7 +53,8 @@ beforeEach(() => {
       }],
     })),
     http.get('/api/auth/me', () => HttpResponse.json({
-      id: 'user-1', displayName: 'Test User', email: 'test@example.com',
+      userId: ownerId, displayName: 'Test User', email: 'test@example.com',
+      isAdmin: false, providers: [], pendingEmailChange: null,
     })),
     http.get('/api/version', () => HttpResponse.json({ version: 'test' })),
     http.get('/api/grants', () => HttpResponse.json([grant])),
@@ -60,7 +64,12 @@ beforeEach(() => {
 
 describe('owner console consumer ID wire contract', () => {
   it('shows a production-shaped grant through the consumer filter', async () => {
+    server.use(http.get('/api/organization-sharing/service-requests', () => HttpResponse.json<ServiceRequestsDto>({
+      accountId: inboxAccountId, sent: [], received: [],
+    })));
     renderRoute('/app/grants?agent=mcp-client-1');
+    const inbox = await screen.findByRole('region', { name: 'Service access requests' });
+    expect(await within(inbox).findByText('There are no service requests currently available here.')).toBeVisible();
     expect(await screen.findByRole('link', { name: agentName }))
       .toHaveAttribute('href', '/app/grants?agent=mcp-client-1');
     expect(screen.getByRole('link', { name: serverName }))

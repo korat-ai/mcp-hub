@@ -1,7 +1,9 @@
 import { useMessages, useLocale, formatMessage } from '@/i18n';
 import { accessMessages } from '@/i18n/access';
-import { useState } from 'react';
-import { createFileRoute } from '@tanstack/react-router';
+import { useContext, useRef, useState } from 'react';
+import type { ComponentProps } from 'react';
+import { onlineManager, useQueryClient } from '@tanstack/react-query';
+import { createFileRoute, useRouter } from '@tanstack/react-router';
 import { Ban, Shield } from 'lucide-react';
 import { ServiceRequestsSection } from '@/account/ServiceRequestsSection';
 import {
@@ -18,20 +20,52 @@ import { ActiveFilterChip } from '@/components/domain/ActiveFilterChip';
 import { AccessSection } from '@/components/domain/AccessNav';
 import { Badge } from '@/components/ui/badge';
 import { useGrants } from '@/hooks/useGrants';
-import { useRevokeGrant } from '@/hooks/useRevokeGrant';
+import { captureRevokeReceiptOwner, useRevokeGrant } from '@/hooks/useRevokeGrant';
+import { PersonalRevokeReceipts } from '@/hooks/personalWorkspace';
 import { formatTimestamp, relativeFromNow } from '@/lib/time';
+import { visibleName } from '@/lib/format';
 import { getIdValue } from '@/lib/api';
-import { shortId } from '@/lib/format';
-import type { GrantDto, GrantStatus } from '@/types/api';
-
-function canRevoke(status: GrantStatus): boolean {
-  switch (status) {
-    case 'Active': return true;
-    case 'Revoked': return false;
-  }
-}
+import { queryKeys } from '@/lib/queryKeys';
+import type { GrantDto } from '@/types/api';
 
 type GrantsSearch = { server?: string; agent?: string };
+
+type GrantSelection = {
+  grant: GrantDto;
+  filter: GrantsSearch;
+};
+
+function grantDetails(grant: GrantDto) {
+  const grantId = getIdValue(grant.id);
+  const agentId = getIdValue(grant.consumerId);
+  const serverId = getIdValue(grant.mcpServerId);
+  const agentName = visibleName(grant.agentName) ? grant.agentName : undefined;
+  const serverName = visibleName(grant.serverName) ? grant.serverName : undefined;
+  return { grantId, agentId, serverId, agentName, serverName };
+}
+
+function isCurrentSelection(grants: GrantDto[], target: GrantSelection, { server, agent }: GrantsSearch) {
+  if (target.filter.server !== server || target.filter.agent !== agent) return false;
+  const { grant } = target;
+  const { grantId, agentId, serverId } = grantDetails(grant);
+  const matches = grants.filter(item => getIdValue(item.id) === grantId);
+  const [current] = matches;
+  return matches.length === 1 && current.status === 'Active'
+    && getIdValue(current.consumerId) === agentId && getIdValue(current.mcpServerId) === serverId
+    && current.agentName === grant.agentName && current.serverName === grant.serverName
+    && current.approvedAt === grant.approvedAt && current.revokedAt === grant.revokedAt;
+}
+
+function countBy<T>(items: T[], key: (item: T) => string) {
+  const counts = new Map<string, number>();
+  for (const item of items) {
+    const value = key(item);
+    counts.set(value, (counts.get(value) ?? 0) + 1);
+  }
+  return counts;
+}
+
+const fullIdClass = 'block font-mono text-xs whitespace-normal text-muted-foreground wrap-anywhere';
 
 export const Route = createFileRoute('/grants')({
   validateSearch: (s: Record<string, unknown>): GrantsSearch => {
@@ -59,18 +93,30 @@ function GrantsPage() {
   );
 }
 
+function GrantCell({ label, children, ...props }: ComponentProps<typeof TableCell> & { label: string }) {
+  return (
+    <TableCell {...props} role="cell" data-label={label}>
+      <span aria-hidden="true" className="access-label">{label}</span>
+      <div className="min-w-0 wrap-anywhere">{children}</div>
+    </TableCell>
+  );
+}
+
 function GrantsTable({ grants }: { grants: ReturnType<typeof useGrants> }) {
   const t = useMessages(accessMessages);
   const locale = useLocale();
   const revoke = useRevokeGrant();
-  const [target, setTarget] = useState<GrantDto | null>(null);
+  const receiptGate = useContext(PersonalRevokeReceipts);
+  const queryClient = useQueryClient();
+  const router = useRouter();
+  const [target, setTarget] = useState<GrantSelection | null>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const writeInFlight = useRef(false);
   const { server, agent } = Route.useSearch();
   const navigate = Route.useNavigate();
 
-  // A language change keeps the confirmation, a lost or changed target cancels it.
   if (target && (grants.isPaused || grants.isError ||
-    !grants.data?.some(g => getIdValue(g.id) === getIdValue(target.id) && canRevoke(g.status)
-      && getIdValue(g.consumerId) === getIdValue(target.consumerId) && getIdValue(g.mcpServerId) === getIdValue(target.mcpServerId)))) {
+    !isCurrentSelection(grants.data ?? [], target, { server, agent }))) {
     setTarget(null);
   }
   if (grants.isPending) {
@@ -85,40 +131,69 @@ function GrantsTable({ grants }: { grants: ReturnType<typeof useGrants> }) {
 
   if (grants.data.length === 0) {
     return (
-      <EmptyState icon={Shield} title={t.noGrants} hint={t.noGrantsHint} />
+      <EmptyState icon={Shield} title={t.noPersonalGrants} hint={t.noPersonalGrantsHint} />
     );
   }
 
-  // Client-side filtering over already-fetched list.
-  const rows = grants.data.filter(
-    (g) =>
-      (!server || getIdValue(g.mcpServerId) === server) &&
-      (!agent || getIdValue(g.consumerId) === agent),
-  );
-
-  // Resolve chip label from first match in full list, fallback to shortId.
+  // Keep references consistent when the same grant is reached through a filter.
+  const allRows = grants.data.map(grant => {
+    const details = grantDetails(grant);
+    const { agentName, agentId, serverName, serverId } = details;
+    return {
+      grant, ...details,
+      labels: JSON.stringify([visibleName(agentName) || agentId, visibleName(serverName) || serverId]),
+      pair: JSON.stringify([agentId, serverId]),
+    };
+  });
+  const labelCounts = countBy(allRows, row => row.labels);
+  const pairCounts = countBy(allRows, row => row.pair);
+  const idCounts = countBy(allRows, row => row.grantId);
+  const rows = allRows.filter(row => (!server || row.serverId === server) && (!agent || row.agentId === agent));
   const chipLabel = server
-    ? (grants.data.find((g) => getIdValue(g.mcpServerId) === server)?.serverName ?? shortId(server))
+    ? (allRows.find(row => row.serverId === server)?.serverName ?? server)
     : agent
-      ? (grants.data.find((g) => getIdValue(g.consumerId) === agent)?.agentName ?? shortId(agent))
+      ? (allRows.find(row => row.agentId === agent)?.agentName ?? agent)
       : '';
 
-  const targetAgentId = target ? getIdValue(target.consumerId) : '';
-  const targetServerId = target ? getIdValue(target.mcpServerId) : '';
-  const targetAgentName = target?.agentName ?? (targetAgentId ? shortId(targetAgentId) : '');
-  const targetServerName = target?.serverName ?? (targetServerId ? shortId(targetServerId) : '');
+  const details = target && grantDetails(target.grant);
+
+  function confirmRevoke() {
+    if (!target || !details || writeInFlight.current || revoke.isPending) return;
+    const current = queryClient.getQueryState<GrantDto[]>(queryKeys.grants.all);
+    if (!onlineManager.isOnline() || current?.status !== 'success'
+      || !isCurrentSelection(current.data ?? [], target, router.state.location.search)) {
+      setTarget(null);
+      return;
+    }
+    if (current.fetchStatus !== 'idle') return;
+    writeInFlight.current = true;
+    revoke.mutate(
+      {
+        grantId: details.grantId,
+        deliverReceipt: captureRevokeReceiptOwner(queryClient, receiptGate),
+        agentName: details.agentName ?? details.agentId,
+        serverName: details.serverName ?? details.serverId,
+      },
+      {
+        onSuccess: () => setTarget(current => current === target ? null : current),
+        onSettled: () => { writeInFlight.current = false; },
+      },
+    );
+  }
 
   return (
     <>
       <div className="access-summary flex flex-wrap items-center justify-between gap-2">
         {(server || agent) ? (
-          <ActiveFilterChip
-            label={chipLabel}
-            dimension={server ? t.server : t.consumer}
-            onClear={() =>
-              navigate({ search: () => ({ server: undefined, agent: undefined }) })
-            }
-          />
+          <div className="min-w-0 max-md:[&_[data-slot=badge]]:h-auto max-md:[&_[data-slot=badge]]:max-w-full max-md:[&_[data-slot=badge]]:flex-wrap max-md:[&_[data-slot=badge]]:wrap-anywhere max-md:[&_[data-slot=badge]]:whitespace-normal">
+            <ActiveFilterChip
+              label={chipLabel}
+              dimension={server ? t.server : t.consumer}
+              onClear={() =>
+                navigate({ search: () => ({ server: undefined, agent: undefined }) })
+              }
+            />
+          </div>
         ) : (
           <h2 className="text-base font-semibold">{t.permissions}</h2>
         )}
@@ -128,19 +203,22 @@ function GrantsTable({ grants }: { grants: ReturnType<typeof useGrants> }) {
       </div>
 
       {rows.length === 0 ? (
-        <EmptyState
-          icon={Shield}
-          title={t.noGrantResults}
-          hint={
-            server
-              ? formatMessage(t.noServerGrant, { name: chipLabel })
-              : agent
-                ? formatMessage(t.noAgentGrant, { name: chipLabel })
-                : t.clearGrants
-          }
-        />
+        <div className="min-w-0 wrap-anywhere">
+          <EmptyState
+            icon={Shield}
+            title={t.noGrantResults}
+            hint={
+              server
+                ? formatMessage(t.noServerGrant, { name: chipLabel })
+                : agent
+                  ? formatMessage(t.noAgentGrant, { name: chipLabel })
+                  : t.clearGrants
+            }
+          />
+        </div>
       ) : (
-        <Table className="access-records" role="table" aria-label={t.permissions}>
+        // Keep the table's roles and column headers when CSS stacks rows as cards.
+        <Table role="table" className="access-records" aria-label={t.permissions}>
           <TableHeader role="rowgroup">
             <TableRow role="row">
               <TableHead role="columnheader" className="eyebrow">{t.consumer}</TableHead>
@@ -151,45 +229,66 @@ function GrantsTable({ grants }: { grants: ReturnType<typeof useGrants> }) {
             </TableRow>
           </TableHeader>
           <TableBody role="rowgroup">
-            {rows.map((g) => {
-              const grantId = getIdValue(g.id);
-              const agentId = getIdValue(g.consumerId);
-              const serverId = getIdValue(g.mcpServerId);
+            {rows.map(({ grant, grantId, agentId, serverId, agentName, serverName, labels, pair }, index) => {
+              const active = grant.status === 'Active';
+              const revoking = revoke.isPending && revoke.variables?.grantId === grantId;
+              const duplicateId = idCounts.get(grantId) !== 1;
+              const showIds = (labelCounts.get(labels) ?? 0) > 1;
+              const showReference = (pairCounts.get(pair) ?? 0) > 1;
+              const action = formatMessage(t.revokeGrantAction, {
+                agent: agentName && showIds && agentName !== agentId ? `${agentName} (${agentId})` : agentName ?? agentId,
+                server: serverName && showIds && serverName !== serverId ? `${serverName} (${serverId})` : serverName ?? serverId,
+              });
               return (
-                <TableRow role="row" key={grantId}>
-                  <TableCell role="cell" data-label={t.consumer}>
+                <TableRow key={duplicateId ? `duplicate-${index}-${grantId}` : grantId} role="row">
+                  <GrantCell label={t.consumer}>
                     <EntityLink
-                      name={g.agentName}
+                      name={agentName ?? agentId}
                       rawId={agentId}
-                      to={g.agentName ? '/grants' : undefined}
-                      search={g.agentName ? { agent: agentId } : undefined}
+                      to={agentName ? '/grants' : undefined}
+                      search={agentName ? { agent: agentId } : undefined}
+                      className={agentName ? undefined : fullIdClass}
                     />
-                  </TableCell>
-                  <TableCell role="cell" data-label={t.server}>
+                    {showIds && agentName && agentName !== agentId && <bdi className={fullIdClass}>{agentId}</bdi>}
+                  </GrantCell>
+                  <GrantCell label={t.server}>
                     <EntityLink
-                      name={g.serverName}
+                      name={serverName ?? serverId}
                       rawId={serverId}
-                      to={g.serverName ? '/servers/$serverId' : undefined}
-                      params={g.serverName ? { serverId } : undefined}
+                      to={serverName ? '/servers/$serverId' : undefined}
+                      params={serverName ? { serverId } : undefined}
+                      className={serverName ? undefined : fullIdClass}
                     />
-                  </TableCell>
-                  <TableCell role="cell" data-label={t.status}><GrantStatusBadge status={g.status} /></TableCell>
-                  <TableCell role="cell" data-label={t.granted}
-                    className="text-right font-mono text-muted-foreground"
-                    title={formatTimestamp(g.approvedAt)}
+                    {showIds && serverName && serverName !== serverId && <bdi className={fullIdClass}>{serverId}</bdi>}
+                  </GrantCell>
+                  <GrantCell label={t.status}><GrantStatusBadge status={grant.status} /></GrantCell>
+                  <GrantCell label={t.granted}
+                    className="font-mono text-muted-foreground md:text-right"
+                    title={formatTimestamp(grant.approvedAt)}
                   >
-                    {relativeFromNow(g.approvedAt)}
-                  </TableCell>
-                  <TableCell role="cell" className="text-right">
-                    {canRevoke(g.status) ? (
+                    {relativeFromNow(grant.approvedAt)}
+                    {showReference && (
+                      <div className="mt-1">
+                        <span className="block font-sans text-xs">{t.grantReference}</span>
+                        <bdi className={fullIdClass}>{grantId}</bdi>
+                      </div>
+                    )}
+                  </GrantCell>
+                  <TableCell role="cell" className={active ? 'text-right' : 'text-right max-md:sr-only'}>
+                    {active ? (
                       <Button
                         variant="destructive"
                         size="xs"
-                        disabled={revoke.isPending && revoke.variables?.grantId === grantId}
-                        onClick={() => setTarget(g)}
+                        aria-label={showReference ? `${action} (${t.grantReference} ${grantId})` : action}
+                        aria-busy={revoking}
+                        disabled={revoking || duplicateId || !grantId.trim() || !agentId.trim() || !serverId.trim()}
+                        onClick={event => {
+                          trigger.current = event.currentTarget;
+                          setTarget({ grant: { ...grant }, filter: { server, agent } });
+                        }}
                       >
                         <Ban />
-                        {revoke.isPending && revoke.variables?.grantId === grantId ? '…' : t.revoke}
+                        {revoking ? '…' : t.revoke}
                       </Button>
                     ) : (
                       <span className="text-muted-foreground">—</span>
@@ -205,19 +304,32 @@ function GrantsTable({ grants }: { grants: ReturnType<typeof useGrants> }) {
       <ConfirmDialog
         open={target !== null}
         onOpenChange={(open) => { if (!open) setTarget(null); }}
-        title={target ? formatMessage(t.revokeTitle, { agent: targetAgentName, server: targetServerName }) : ''}
-        description={t.revokeHint}
+        title={details ? formatMessage(t.revokeTitle, {
+          agent: details.agentName ?? details.agentId,
+          server: details.serverName ?? details.serverId,
+        }) : ''}
+        description={details && (
+          <span className="grid min-w-0 gap-3">
+            <span className="grid min-w-0 gap-2 rounded-lg bg-muted/50 p-3">
+              <span>{t.consumerId}<bdi className={fullIdClass}>{details.agentId}</bdi></span>
+              <span>{t.grantServerId}<bdi className={fullIdClass}>{details.serverId}</bdi></span>
+              <span>{t.grantReference}<bdi className={fullIdClass}>{details.grantId}</bdi></span>
+            </span>
+            <span>{t.revokeHint}</span>
+          </span>
+        )}
         confirmLabel={t.revoke}
         destructive
-        isPending={revoke.isPending}
-        onConfirm={() => {
-          if (!target) return;
-          const grantId = getIdValue(target.id);
-          revoke.mutate(
-            { grantId, agentName: targetAgentName, serverName: targetServerName },
-            { onSuccess: () => setTarget(null) },
-          );
+        focusTitleOnOpen
+        isPending={revoke.isPending || grants.isFetching}
+        onCloseAutoFocus={event => {
+          const button = trigger.current;
+          if (button?.isConnected && !button.disabled) {
+            event.preventDefault();
+            button.focus();
+          }
         }}
+        onConfirm={confirmRevoke}
       />
     </>
   );

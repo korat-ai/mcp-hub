@@ -1,4 +1,6 @@
 using System.Collections.Immutable;
+using Korat.Persistence;
+using Microsoft.EntityFrameworkCore;
 using Orleans.Concurrency;
 using Orleans.Runtime;
 
@@ -12,6 +14,7 @@ namespace Korat.Cloud.Mcp.Space;
 [Reentrant]
 public sealed class SpaceMcpConsumerSessionsGrain : Grain, ISpaceMcpConsumerSessionsGrain
 {
+    private readonly IDbContextFactory<KoratDbContext>? _databases;
     private readonly ILogger<SpaceMcpConsumerSessionsGrain> _logger;
     private readonly Dictionary<string, ConsumerSessionEntry> _sessions = new(StringComparer.Ordinal);
     private readonly SortedSet<ConsumerSessionEntry> _orderedSessions =
@@ -20,16 +23,20 @@ public sealed class SpaceMcpConsumerSessionsGrain : Grain, ISpaceMcpConsumerSess
     private long _lastPosition;
     private int _activeTerminations;
 
-    public SpaceMcpConsumerSessionsGrain(ILogger<SpaceMcpConsumerSessionsGrain> logger)
+    public SpaceMcpConsumerSessionsGrain(ILogger<SpaceMcpConsumerSessionsGrain> logger,
+        IDbContextFactory<KoratDbContext>? databases = null)
     {
         _logger = logger;
+        _databases = databases;
     }
 
     internal SpaceMcpConsumerSessionsGrain(
-        ILogger<SpaceMcpConsumerSessionsGrain> logger, IGrainContext context, IGrainRuntime runtime)
+        ILogger<SpaceMcpConsumerSessionsGrain> logger, IGrainContext context, IGrainRuntime runtime,
+        IDbContextFactory<KoratDbContext>? databases = null)
         : base(context, runtime)
     {
         _logger = logger;
+        _databases = databases;
     }
 
     public Task RegisterAsync(string mcpSessionId)
@@ -52,7 +59,16 @@ public sealed class SpaceMcpConsumerSessionsGrain : Grain, ISpaceMcpConsumerSess
         return Task.CompletedTask;
     }
 
-    public Task<ImmutableArray<string>> ListAsync() => Task.FromResult(_sessions.Keys.ToImmutableArray());
+    private Task<MemberConsumerSnapshot> MembersAsync(ConsumerSessionEntry[] legacy, bool close) =>
+        _databases is null ? Task.FromResult(new MemberConsumerSnapshot()) :
+            MemberConsumerSnapshot.ReadAsync(_databases, this.GetPrimaryKeyString(), legacy, close);
+
+    public async Task<ImmutableArray<string>> ListAsync()
+    {
+        var legacy = _sessions.Values.ToArray();
+        var members = await MembersAsync(legacy, close: false);
+        return [.. legacy.Select(e => e.SessionId).Where(id => !members.Shadowed.Contains(id)), .. members.Open.Keys];
+    }
 
     public Task<ConsumerSessionPage> ReadPageAsync(ConsumerSessionCursor? cursor, int limit)
     {
@@ -95,6 +111,7 @@ public sealed class SpaceMcpConsumerSessionsGrain : Grain, ISpaceMcpConsumerSess
         _activeTerminations++;
         try
         {
+            var members = await MembersAsync(snapshot, close: true);
             foreach (var entry in snapshot)
             {
                 if (!IsCurrent(entry))
@@ -102,7 +119,8 @@ public sealed class SpaceMcpConsumerSessionsGrain : Grain, ISpaceMcpConsumerSess
 
                 try
                 {
-                    await GrainFactory.GetGrain<ISpaceMcpAggregatorGrain>(entry.SessionId).TerminateAsync();
+                    if (!members.Shadowed.Contains(entry.SessionId))
+                        await GrainFactory.GetGrain<ISpaceMcpAggregatorGrain>(entry.SessionId).TerminateAsync();
                 }
                 catch (Exception ex)
                 {
@@ -116,6 +134,23 @@ public sealed class SpaceMcpConsumerSessionsGrain : Grain, ISpaceMcpConsumerSess
                     // the registration we attempted to terminate.
                     if (IsCurrent(entry))
                         Remove(entry);
+                }
+            }
+
+            foreach (var (handle, expected) in members.Open)
+            {
+                try
+                {
+                    if (expected is null) continue;
+                    var aggregator = GrainFactory.GetGrain<ISpaceMcpAggregatorGrain>(handle);
+                    var binding = await aggregator.GetBindingAsync();
+                    if (binding?.Member == expected && binding.ConsumerId == this.GetPrimaryKeyString() &&
+                        binding.SpaceId == expected.SpaceId)
+                        await aggregator.TerminateMemberAsync(expected);
+                }
+                catch (Exception)
+                {
+                    _logger.LogWarning("Space-MCP: member session teardown could not be confirmed.");
                 }
             }
         }

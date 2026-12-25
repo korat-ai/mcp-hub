@@ -17,7 +17,12 @@ public sealed record CanonicalSigninRequest(
     string? Email,
     bool EmailVerified,
     string? DisplayName,
-    string ReturnUrl);
+    string ReturnUrl)
+{
+    // Some OIDC handlers preserve the standard name claim without mapping it to ClaimTypes.Name.
+    public string? OidcName { get; init; }
+    public bool HasConflictingDisplayName { get; init; }
+}
 
 public sealed class CanonicalSigninHandler(
     KoratDbContext db,
@@ -129,17 +134,14 @@ public sealed class CanonicalSigninHandler(
                 var pending = new PendingLink(byEmail.Id, req.Provider, req.ProviderUserId,
                                               normalisedEmail, req.DisplayName,
                                               time.GetUtcNow().AddMinutes(10));
-                var token = pendingLinks.Issue(pending);
-                ctx.Response.Cookies.Append(PendingLinkCookieName, token, new CookieOptions
-                {
-                    HttpOnly = true,
-                    Secure = true,
-                    SameSite = SameSiteMode.Lax,
-                    Path = "/",
-                    MaxAge = TimeSpan.FromMinutes(10),
-                });
+                if (proof is not null && req.Provider == LoginProvider.KoratSso &&
+                    ctx.RequestServices.GetService<WorkAppReturn>() is { } continuation)
+                    pending = await continuation.PrepareAsync(ctx, pending, req.ReturnUrl, ct);
+                PendingLinkCookies.Issue(ctx, pending, pendingLinks.Issue(pending));
                 logger.LogInformation("Pending cross-IdP link issued for user {UserId} via {Provider}", byEmail.Id, req.Provider);
-                return Results.Redirect("/app/signin/link-confirm");
+                ctx.Response.Headers.CacheControl = "private, no-store";
+                return Results.Redirect(pending.WorkAppAttempt is Guid attempt
+                    ? $"/app/signin/link-confirm#work={attempt:N}" : "/app/signin/link-confirm");
             }
 
             // New signup. Registration is open; Bootstrap:AdminEmail only decides whether the
@@ -258,7 +260,7 @@ public sealed class CanonicalSigninHandler(
     {
         try
         {
-            var displayName = req.DisplayName ?? email;
+            var displayName = NewAccountDisplayName(req, email);
             var (user, _) = await userProvisioning.CreateUserWithDefaultSpaceAsync(email, displayName, ct, isAdmin: true);
 
             db.ExternalLogins.Add(new ExternalLogin
@@ -291,7 +293,7 @@ public sealed class CanonicalSigninHandler(
         // The invite gate that used to stand here was removed with the closed beta.
         // NOTE: the gate was also the only ceiling on account creation. Rate limits on
         // POST /signin/magic-link are now the sole barrier against signup floods.
-        var displayName = req.DisplayName ?? email;
+        var displayName = NewAccountDisplayName(req, email);
         var (user, _) = await userProvisioning.CreateUserWithDefaultSpaceAsync(email, displayName, ct);
 
         db.ExternalLogins.Add(new ExternalLogin
@@ -307,5 +309,17 @@ public sealed class CanonicalSigninHandler(
         await db.SaveChangesAsync(ct);
         logger.LogInformation("New user {UserId} created via {Provider}", user.Id, req.Provider);
         return user;
+    }
+
+    private static string? NewAccountDisplayName(CanonicalSigninRequest req, string email)
+    {
+        if (req.Provider != LoginProvider.KoratSso)
+            return req.DisplayName ?? email;
+
+        // The profile name also seeds a Space title and is used as a directory label.
+        // Apply the existing directory label bounds and never fall back to an email or subject.
+        var mappedName = req.HasConflictingDisplayName ? null : req.DisplayName;
+        return AccountLabel.ForSharing(mappedName, req.ProviderUserId, email)
+            ?? AccountLabel.ForSharing(req.OidcName, req.ProviderUserId, email);
     }
 }

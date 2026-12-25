@@ -1,10 +1,13 @@
+import { useQuery } from '@tanstack/react-query'
 import { createFileRoute, Link, Outlet, useSearch } from '@tanstack/react-router'
+import { ArrowRight, BriefcaseBusinessIcon, MailCheck } from 'lucide-react'
 import { useState } from 'react'
-import { ArrowRight, MailCheck } from 'lucide-react'
 import { HubDiagram } from '@/components/layout/HubDiagram'
 import { useMagicLinkRequest } from '@/hooks/useMagicLinkRequest'
 import { formatMessage, useLocale } from '@/i18n'
 import { signinMessages } from '@/i18n/signin'
+import { api } from '@/lib/api'
+import { queryKeys } from '@/lib/queryKeys'
 
 type SigninSearch = { returnUrl?: string; error?: string }
 
@@ -62,6 +65,16 @@ function SignInPage() {
   const errorMessage = getErrorMessage(error, t)
 
   const magicLink = useMagicLinkRequest()
+  const signinOptions = useQuery({
+    queryKey: queryKeys.auth.signinOptions(),
+    queryFn: ({ signal }) => api.auth.signinOptions(signal),
+    retry: false,
+    gcTime: 0,
+    refetchOnMount: 'always',
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  })
+  const showWorkSignIn = signinOptions.isSuccess && signinOptions.fetchStatus === 'idle' && signinOptions.data
 
   function handleMagicLink(e: React.FormEvent) {
     e.preventDefault()
@@ -160,6 +173,13 @@ function SignInPage() {
             </svg>
             {t.google}
           </a>
+
+          {showWorkSignIn && (
+            <a href={providerHref('korat', returnUrl)} className="signin-provider">
+              <BriefcaseBusinessIcon className="size-4 shrink-0" aria-hidden="true" />
+              {t.workSignIn}
+            </a>
+          )}
         </div>
 
         <div className="signin-divider">{t.orEmail}</div>

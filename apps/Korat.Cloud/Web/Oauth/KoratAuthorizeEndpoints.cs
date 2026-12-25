@@ -71,7 +71,10 @@ public static class KoratAuthorizeEndpoints
 
         var owner = await ResolveCookieOwnerAsync(ctx, sessions, ct);
         if (owner is null)
+        {
+            ctx.RequestServices.GetService<WorkAppReturn>()?.RecordStart(ctx);
             return RedirectToSignin(ctx);
+        }
 
         var memberConsent = MemberConsentWorkflow.Enabled(ctx);
         var (error, consent) = await ValidateAsync(ctx, request, owner.Value, slugService, repository, dbFactory, applications,
@@ -194,10 +197,10 @@ public static class KoratAuthorizeEndpoints
         }
 
         // OpenIddict allows omission only for a single registered callback.
-        // Pin it privately in the isolated issuer without making the client
-        // repeat a parameter it did not send at authorization.
+        // Keep the approved address private even before the pilot starts.
+        // Owner renewals must retain their original callback across rollout.
         string? implicitCallback = null;
-        if (request.RedirectUri is null && ctx.RequestServices.GetService<MemberAuthorizationIssuer>() != null)
+        if (request.RedirectUri is null)
         {
             if (await applications.GetRedirectUrisAsync(consent.Application, ct) is not [var sole] ||
                 string.IsNullOrWhiteSpace(sole))
@@ -437,22 +440,17 @@ public static class KoratAuthorizeEndpoints
     {
         var language = WebLanguage.Resolve(ctx.Request);
         var copy = ConsentPageCopy.For(language);
+        var fieldCopy = OwnerConsentFields.Copy.For(language);
         var hiddenFields = HiddenFields(ctx);
         var token = WebUtility.HtmlEncode(antiforgeryToken);
         var client = WebUtility.HtmlEncode(consent.ClientDisplayName);
         var clientDisplay = $"<strong><bdi>{client}</bdi></strong>";
+        var clientId = OwnerConsentFields.ClientId(consent.ClientId, fieldCopy);
+        var reconnectHint = OwnerConsentFields.ReconnectHint(fieldCopy);
         var resource = $"<code>{WebUtility.HtmlEncode(consent.Resource)}</code>";
         const string scope = $"""<span class="scope">{KoratOAuthConstants.McpScope}</span>""";
-        var accessRequest = consent.FixedSpace is { } fixedSpace
-            ? string.Format(CultureInfo.InvariantCulture, copy.FixedRequest, clientDisplay,
-                $"<strong><bdi>{WebUtility.HtmlEncode(fixedSpace.DisplayName)}</bdi></strong>", resource, scope)
-            : string.Format(CultureInfo.InvariantCulture, copy.PickerRequest, clientDisplay, resource, scope);
-        var picker = consent.FixedSpace is not null ? "" :
-            $"<label for=\"korat-space\">{copy.SpaceLabel}</label><select id=\"korat-space\" name=\"korat_space\" required>"
-            + (consent.Choices.Count > 1 ? $"<option value=\"\" selected disabled>{copy.SpacePlaceholder}</option>" : "")
-            + string.Concat(consent.Choices.Select(s =>
-                $"<option value=\"{WebUtility.HtmlEncode(s.Id)}\">{WebUtility.HtmlEncode(s.DisplayName)}</option>"))
-            + "</select>";
+        var accessRequest = string.Format(CultureInfo.InvariantCulture,
+            consent.FixedSpace is null ? copy.PickerRequest : copy.FixedRequest, clientDisplay, resource, scope);
         // SF-3: an "unverified / auto-registered" badge for DCR clients — the client_name above
         // is attacker-controlled, so this is the one signal the page can show that is NOT
         // spoofable by the client itself (it is derived from the korat:dcr marker property, set
@@ -461,6 +459,7 @@ public static class KoratAuthorizeEndpoints
             ? $"""<p class="dcr-badge"><span aria-hidden="true">⚠</span> {copy.UnverifiedWarning}</p>"""
             : "";
         var title = string.Format(CultureInfo.InvariantCulture, copy.Title, client);
+        var fixedDetails = consent.FixedSpace is { } fixedSpace ? OwnerConsentFields.FixedSpace(fixedSpace, fieldCopy) : "";
         var empty = consent.FixedSpace is null && consent.Choices.Count == 0;
         var introduction = $$"""
             <h1>{{copy.Heading}}</h1>
@@ -468,21 +467,27 @@ public static class KoratAuthorizeEndpoints
               {{dcrBadge}}
               <div class="owner-context">
                 <p>{{(empty ? clientDisplay : accessRequest)}}</p>
+                {{clientId}}
+                {{fixedDetails}}
               </div>
             </section>
             {{hint}}
             """;
         if (empty)
-            return ConsentDocument.Render(language, title, introduction, includeContentSecurityPolicy: false);
+            return ConsentDocument.Render(language, title, introduction + reconnectHint, includeContentSecurityPolicy: false);
 
+        var picker = consent.FixedSpace is null
+            ? OwnerConsentFields.Picker(consent.Choices, copy.ChooseSpace, fieldCopy, selectSingle: true)
+            : "";
         return ConsentDocument.Render(language, title, $$"""
             {{introduction}}
             <p class="owner-permissions">{{copy.PermissionDetails}}</p>
             <form method="post" action="/connect/authorize">
               {{picker}}
+              {{reconnectHint}}
               {{hiddenFields}}
               <input type="hidden" name="__RequestVerificationToken" value="{{token}}" />
-              <div class="actions">
+              <div class="actions owner-actions">
                 <button type="submit" name="submit" value="allow">{{copy.Allow}}</button>
                 <button type="submit" name="submit" value="deny" formnovalidate>{{copy.Deny}}</button>
               </div>
@@ -497,8 +502,7 @@ public static class KoratAuthorizeEndpoints
         string PickerRequest,
         string PermissionDetails,
         string UnverifiedWarning,
-        string SpaceLabel,
-        string SpacePlaceholder,
+        string ChooseSpace,
         string Allow,
         string Deny)
     {
@@ -507,34 +511,31 @@ public static class KoratAuthorizeEndpoints
             WebLanguage.Russian => new(
                 Title: "Разрешить доступ для {0} — Korat",
                 Heading: "Разрешение на доступ",
-                FixedRequest: "{0} запрашивает доступ к MCP-инструментам пространства {1} ({2}) с разрешением {3}.",
+                FixedRequest: "{0} запрашивает разрешение {2} на доступ к MCP-инструментам этого пространства ({1}).",
                 PickerRequest: "{0} запрашивает разрешение {2} на доступ к MCP-инструментам пространства, которое вы выберете ниже ({1}).",
-                PermissionDetails: "Приложение сможет вызывать все MCP-инструменты в этом пространстве, к которым вы уже дали или дадите ему доступ. Приложение не получит доступ к вашей учётной записи Korat или данным о вашей личности.",
+                PermissionDetails: "Приложение сможет вызывать все MCP-инструменты в этом пространстве, к которым вы уже дали или дадите ему доступ. Оно сможет продлевать доступ без вашего участия. Приложение не получит доступ к вашей учётной записи Korat или данным о вашей личности.",
                 UnverifiedWarning: "Непроверенное приложение. Оно зарегистрировано автоматически через открытую регистрацию клиентов (DCR) и не проходило ручную проверку Korat.",
-                SpaceLabel: "Пространство",
-                SpacePlaceholder: "Выберите пространство",
+                ChooseSpace: "Выберите пространство",
                 Allow: "Разрешить",
                 Deny: "Отклонить"),
             WebLanguage.Spanish => new(
                 Title: "Autorizar a {0} — Korat",
                 Heading: "Autorizar acceso",
-                FixedRequest: "{0} solicita acceso a las herramientas MCP de tu espacio {1} ({2}) con el permiso {3}.",
+                FixedRequest: "{0} solicita el permiso {2} para acceder a las herramientas MCP de este espacio ({1}).",
                 PickerRequest: "{0} solicita permiso {2} para acceder a las herramientas MCP del espacio que selecciones abajo ({1}).",
-                PermissionDetails: "La aplicación podrá usar todas las herramientas MCP de este espacio a las que le hayas dado o le des acceso. No tendrá acceso a tu cuenta de Korat ni a tus datos de identidad.",
+                PermissionDetails: "La aplicación podrá usar todas las herramientas MCP de este espacio a las que le hayas dado o le des acceso. Podrá renovar el acceso sin que estés presente. No tendrá acceso a tu cuenta de Korat ni a tus datos de identidad.",
                 UnverifiedWarning: "Aplicación sin verificar. Se registró automáticamente mediante el registro abierto de clientes (DCR). Korat no la revisó manualmente.",
-                SpaceLabel: "Espacio",
-                SpacePlaceholder: "Selecciona un espacio",
+                ChooseSpace: "Selecciona un espacio",
                 Allow: "Permitir",
                 Deny: "Denegar"),
             _ => new(
                 Title: "Authorize {0} — Korat",
                 Heading: "Authorize access",
-                FixedRequest: "{0} is requesting access to the MCP tools of your Space {1} ({2}) with scope {3}.",
+                FixedRequest: "{0} is requesting scope {2} to access the MCP tools in this Space ({1}).",
                 PickerRequest: "{0} is requesting access to the MCP tools of the Space you select below ({1}) with scope {2}.",
-                PermissionDetails: "It will be able to call every MCP tool you have granted (or later grant) to it in this Space. It will NOT get access to your Korat account or identity.",
+                PermissionDetails: "The app can call every MCP tool you have granted or later grant to it in this Space. It can renew access while you’re away. It will not get access to your Korat account or identity.",
                 UnverifiedWarning: "Unverified · auto-registered via open client registration (DCR). This app was not manually reviewed by Korat.",
-                SpaceLabel: "Space",
-                SpacePlaceholder: "Select a Space",
+                ChooseSpace: "Select a Space",
                 Allow: "Allow",
                 Deny: "Deny"),
         };

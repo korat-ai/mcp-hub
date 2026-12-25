@@ -748,6 +748,8 @@ namespace Korat.Persistence.Migrations
                     b.HasIndex("RevokedAt", "Id")
                         .HasFilter("\"RevokedAt\" IS NOT NULL AND \"InvalidationCompletedAt\" IS NULL");
 
+                    b.HasIndex("AssignmentId", "IssuedAt", "Id");
+
                     b.ToTable("MemberActivations", null, t =>
                         {
                             t.HasCheckConstraint("MemberActivationIdentity", "btrim(\"GrantId\") <> '' AND btrim(\"AuthorizationId\") <> ''");
@@ -901,6 +903,37 @@ namespace Korat.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Korat.Persistence.MemberConsumerRegistration", b =>
+                {
+                    b.Property<string>("Handle")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<bool>("Closed")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("ConsumerId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<Guid>("ReceiverId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Handle");
+
+                    b.HasIndex("ReceiverId")
+                        .IsUnique();
+
+                    b.HasIndex("ConsumerId", "Handle")
+                        .HasFilter("NOT \"Closed\"");
+
+                    b.ToTable("MemberConsumerRegistrations", null, t =>
+                        {
+                            t.HasCheckConstraint("MemberConsumerRegistrationIdentity", "\"Handle\" COLLATE \"C\" ~ '^[0-9A-F]{32}$'\nAND btrim(\"ConsumerId\") <> ''\nAND \"ReceiverId\" <> '00000000-0000-0000-0000-000000000000'");
+                        });
+                });
+
             modelBuilder.Entity("Korat.Persistence.MemberHandleIntent", b =>
                 {
                     b.Property<string>("Handle")
@@ -1021,6 +1054,38 @@ namespace Korat.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Korat.Persistence.MemberInvalidationObservation", b =>
+                {
+                    b.Property<Guid>("ActivationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CheckedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("HistoryIncomplete")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false);
+
+                    b.Property<Guid>("OrganizationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Reason")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.HasKey("ActivationId");
+
+                    b.HasIndex("OrganizationId");
+
+                    b.ToTable("MemberInvalidationObservations", null, t =>
+                        {
+                            t.HasCheckConstraint("MemberObservationReason", "\"Reason\" IN ('history', 'confirmation', 'timeout', 'checking')");
+
+                            t.HasCheckConstraint("MemberObservationTime", "isfinite(\"CheckedAt\")");
+                        });
+                });
+
             modelBuilder.Entity("Korat.Persistence.MemberInvalidationProgress", b =>
                 {
                     b.Property<Guid>("ActivationId")
@@ -1095,6 +1160,32 @@ namespace Korat.Persistence.Migrations
                     b.ToTable("MemberInvalidationSchedules", (string)null);
                 });
 
+            modelBuilder.Entity("Korat.Persistence.MemberOpeningCoverage", b =>
+                {
+                    b.Property<Guid>("ActivationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ActivationVersion")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("GrantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<long>("HandleCount")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("ActivationId");
+
+                    b.HasIndex("ActivationId", "GrantId");
+
+                    b.ToTable("MemberOpeningCoverages", null, t =>
+                        {
+                            t.HasCheckConstraint("MemberOpeningHandleCount", "\"HandleCount\" >= 0");
+                        });
+                });
+
             modelBuilder.Entity("Korat.Persistence.MemberPublisherStop", b =>
                 {
                     b.Property<string>("SessionId")
@@ -1162,6 +1253,96 @@ namespace Korat.Persistence.Migrations
                     b.ToTable("MemberPublisherStops", null, t =>
                         {
                             t.HasCheckConstraint("MemberPublisherStopIdentity", "\"Epoch\" <> '00000000-0000-0000-0000-000000000000'\nAND \"LeaseId\" <> '00000000-0000-0000-0000-000000000000'\nAND \"PublisherNodeId\" COLLATE \"C\" ~ '^[0-9a-fA-F]{32}$'\nAND btrim(\"SpaceId\") <> '' AND btrim(\"ServerId\") <> ''\nAND (\"ConfirmedAt\" IS NULL OR \"ConfirmedAt\" >= \"ReservedAt\")");
+                        });
+                });
+
+            modelBuilder.Entity("Korat.Persistence.MemberReceiverStop", b =>
+                {
+                    b.Property<string>("Handle")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<DateTimeOffset?>("BlockedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("DrainedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("ReceiverId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("StartedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Handle");
+
+                    b.HasIndex("ReceiverId")
+                        .IsUnique();
+
+                    b.ToTable("MemberReceiverStops", null, t =>
+                        {
+                            t.HasCheckConstraint("MemberReceiverStopState", "\"ReceiverId\" <> '00000000-0000-0000-0000-000000000000'\nAND (\"StartedAt\" IS NULL OR isfinite(\"StartedAt\"))\nAND (\"BlockedAt\" IS NULL OR (isfinite(\"BlockedAt\") AND \"StartedAt\" IS NULL))\nAND (\"DrainedAt\" IS NULL OR (isfinite(\"DrainedAt\") AND \"StartedAt\" IS NOT NULL AND \"DrainedAt\" >= \"StartedAt\"))");
+                        });
+                });
+
+            modelBuilder.Entity("Korat.Persistence.MemberResponseCoverage", b =>
+                {
+                    b.Property<string>("Handle")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<long>("AttemptCount")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("Handle");
+
+                    b.ToTable("MemberResponseCoverages", null, t =>
+                        {
+                            t.HasCheckConstraint("MemberResponseAttemptCount", "\"AttemptCount\" >= 0");
+                        });
+                });
+
+            modelBuilder.Entity("Korat.Persistence.MemberResponseWrite", b =>
+                {
+                    b.Property<string>("Handle")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<Guid>("AttemptId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ActivationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ActivationVersion")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("ConfirmedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ConsumerId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("GrantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<DateTimeOffset>("ReservedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Stamp")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.HasKey("Handle", "AttemptId");
+
+                    b.ToTable("MemberResponseWrites", null, t =>
+                        {
+                            t.HasCheckConstraint("MemberResponseWriteIdentity", "\"AttemptId\" <> '00000000-0000-0000-0000-000000000000'\nAND \"ActivationId\" <> '00000000-0000-0000-0000-000000000000'\nAND \"ActivationVersion\" <> '00000000-0000-0000-0000-000000000000'\nAND btrim(\"ConsumerId\") <> '' AND btrim(\"GrantId\") <> ''\nAND isfinite(\"ReservedAt\")\nAND (\"ConfirmedAt\" IS NULL OR (isfinite(\"ConfirmedAt\") AND \"ConfirmedAt\" >= \"ReservedAt\"))");
                         });
                 });
 
@@ -1327,6 +1508,8 @@ namespace Korat.Persistence.Migrations
 
                     b.HasIndex("ApplicationId");
 
+                    b.HasIndex("AssignmentId");
+
                     b.HasIndex("ConsentRevision")
                         .IsUnique();
 
@@ -1364,6 +1547,68 @@ namespace Korat.Persistence.Migrations
                     b.ToTable("MemberSessionReceipts", null, t =>
                         {
                             t.HasCheckConstraint("MemberHttpExecutionCount", "\"HttpExecutionCount\" IS NULL OR \"HttpExecutionCount\" >= 0");
+                        });
+                });
+
+            modelBuilder.Entity("Korat.Persistence.MemberTransferAttempt", b =>
+                {
+                    b.Property<Guid>("AttemptId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("ClaimedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("FinishedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Handle")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<Guid>("ReceiverId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("ReservedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("SessionId")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<bool>("Withheld")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false);
+
+                    b.HasKey("AttemptId");
+
+                    b.HasIndex("Handle");
+
+                    b.ToTable("MemberTransferAttempts", null, t =>
+                        {
+                            t.HasCheckConstraint("MemberTransferAttemptState", "\"AttemptId\" <> '00000000-0000-0000-0000-000000000000'\nAND isfinite(\"ReservedAt\")\nAND (\"ClaimedAt\" IS NULL OR (isfinite(\"ClaimedAt\") AND \"ClaimedAt\" >= \"ReservedAt\"))\nAND (\"FinishedAt\" IS NULL OR (isfinite(\"FinishedAt\")\n    AND \"FinishedAt\" >= COALESCE(\"ClaimedAt\", \"ReservedAt\")\n    AND (\"ClaimedAt\" IS NOT NULL OR \"Withheld\")))\nAND (NOT \"Withheld\" OR \"FinishedAt\" IS NOT NULL)");
+                        });
+                });
+
+            modelBuilder.Entity("Korat.Persistence.MemberTransferCoverage", b =>
+                {
+                    b.Property<string>("Handle")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<long>("AttemptCount")
+                        .HasColumnType("bigint");
+
+                    b.Property<Guid>("ReceiverId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Handle");
+
+                    b.ToTable("MemberTransferCoverages", null, t =>
+                        {
+                            t.HasCheckConstraint("MemberTransferAttemptCount", "\"AttemptCount\" >= 0");
                         });
                 });
 
@@ -1848,6 +2093,9 @@ namespace Korat.Persistence.Migrations
 
                     b.HasKey("ActorId", "OperationId");
 
+                    b.HasIndex("BindingId", "InvitationId")
+                        .HasFilter("\"Action\" = 'revoke'");
+
                     b.HasIndex("BindingId", "RecordedAt");
 
                     b.ToTable("OrganizationSharingChanges", (string)null);
@@ -1888,6 +2136,9 @@ namespace Korat.Persistence.Migrations
                         .HasFilter("\"ClosedAt\" IS NULL");
 
                     b.HasIndex("RecipientId", "ClosedAt");
+
+                    b.HasIndex("BindingId", "ClosedAt", "Id")
+                        .HasFilter("\"ClosedAt\" IS NOT NULL");
 
                     b.ToTable("OrganizationSpaceInvitations", (string)null);
                 });
@@ -2291,6 +2542,15 @@ namespace Korat.Persistence.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("Korat.Persistence.MemberConsumerRegistration", b =>
+                {
+                    b.HasOne("Korat.Persistence.MemberHandleIntent", null)
+                        .WithOne()
+                        .HasForeignKey("Korat.Persistence.MemberConsumerRegistration", "Handle")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("Korat.Persistence.MemberHandleIntent", b =>
                 {
                     b.HasOne("Korat.Persistence.MemberActivation", null)
@@ -2310,6 +2570,21 @@ namespace Korat.Persistence.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("Korat.Persistence.MemberInvalidationObservation", b =>
+                {
+                    b.HasOne("Korat.Persistence.MemberActivation", null)
+                        .WithOne()
+                        .HasForeignKey("Korat.Persistence.MemberInvalidationObservation", "ActivationId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Korat.Persistence.OrganizationRecord", null)
+                        .WithMany()
+                        .HasForeignKey("OrganizationId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("Korat.Persistence.MemberInvalidationProgress", b =>
                 {
                     b.HasOne("Korat.Persistence.MemberActivation", null)
@@ -2325,6 +2600,16 @@ namespace Korat.Persistence.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("Korat.Persistence.MemberOpeningCoverage", b =>
+                {
+                    b.HasOne("Korat.Persistence.MemberActivation", null)
+                        .WithMany()
+                        .HasForeignKey("ActivationId", "GrantId")
+                        .HasPrincipalKey("Id", "GrantId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("Korat.Persistence.MemberPublisherStop", b =>
                 {
                     b.HasOne("Korat.Persistence.MemberSessionReceipt", null)
@@ -2334,11 +2619,47 @@ namespace Korat.Persistence.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("Korat.Persistence.MemberReceiverStop", b =>
+                {
+                    b.HasOne("Korat.Persistence.MemberHandleIntent", null)
+                        .WithOne()
+                        .HasForeignKey("Korat.Persistence.MemberReceiverStop", "Handle")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Korat.Persistence.MemberResponseCoverage", b =>
+                {
+                    b.HasOne("Korat.Persistence.MemberHandleIntent", null)
+                        .WithOne()
+                        .HasForeignKey("Korat.Persistence.MemberResponseCoverage", "Handle")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Korat.Persistence.MemberResponseWrite", b =>
+                {
+                    b.HasOne("Korat.Persistence.MemberResponseCoverage", null)
+                        .WithMany()
+                        .HasForeignKey("Handle")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("Korat.Persistence.MemberSessionReceipt", b =>
                 {
                     b.HasOne("Korat.Persistence.MemberBackendIntent", null)
                         .WithOne()
                         .HasForeignKey("Korat.Persistence.MemberSessionReceipt", "SessionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Korat.Persistence.MemberTransferAttempt", b =>
+                {
+                    b.HasOne("Korat.Persistence.MemberTransferCoverage", null)
+                        .WithMany()
+                        .HasForeignKey("Handle")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });

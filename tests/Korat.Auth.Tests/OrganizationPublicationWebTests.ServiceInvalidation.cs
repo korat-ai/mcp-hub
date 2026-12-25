@@ -16,7 +16,7 @@ public sealed partial class OrganizationPublicationWebTests
     [InlineData(false)]
     [InlineData(true)]
     public Task ServiceInvalidationRestartsAndRetriesOnlyTheWithdrawnActivation(bool replaceBinding) =>
-        WithRenewalHostsAsync(async (writer, reader, _) =>
+        WithRenewalHostsAsync(async (writer, reader, clock) =>
         {
             using var owner = await SignInAsync(writer, "owner");
             using var reviewer = await SignInAsync(writer, "reviewer");
@@ -103,7 +103,8 @@ public sealed partial class OrganizationPublicationWebTests
                 if (id.Value == "invalidated-000") throw new TimeoutException("Synthetic lost close reply");
             }
             MemberInvalidationRunner Runner() => new(new(dbs), new(dbs, _ => registry, Aggregator, CloseBackend)
-            { OperationTimeout = registryUnavailable ? TimeSpan.FromMilliseconds(100) : TimeSpan.FromSeconds(5) })
+            { OperationTimeout = registryUnavailable ? TimeSpan.FromMilliseconds(100) : TimeSpan.FromSeconds(5) },
+                RecoveryPublications(dbs, clock))
             {
                 PageTimeout = TimeSpan.FromMinutes(1), ClaimLifetime = TimeSpan.FromMinutes(2),
                 RetryDelay = TimeSpan.FromHours(1)
@@ -210,6 +211,8 @@ public sealed partial class OrganizationPublicationWebTests
     private static async Task MakeInvalidationDueAsync(IDbContextFactory<KoratDbContext> databases, Guid id)
     {
         await using var db = await databases.CreateDbContextAsync();
+        // A running worker must not reschedule the organization against the old item deadline.
+        await using var tx = await db.Database.BeginTransactionAsync();
         Assert.Equal(1, await db.Database.ExecuteSqlAsync($"""
             UPDATE "MemberInvalidationSchedules" SET "DueAt" = statement_timestamp()
             WHERE "OrganizationId" = (SELECT "OrganizationId" FROM "MemberInvalidationProgress" WHERE "ActivationId" = {id})
@@ -217,6 +220,7 @@ public sealed partial class OrganizationPublicationWebTests
         Assert.Equal(1, await db.Database.ExecuteSqlAsync($"""
             UPDATE "MemberInvalidationProgress" SET "DueAt" = statement_timestamp() WHERE "ActivationId" = {id}
             """));
+        await tx.CommitAsync();
     }
 
     private static SessionRecord InvalidationSession(string id, MemberServicePin pin, string consumer) => new()

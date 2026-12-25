@@ -7,7 +7,7 @@ namespace Korat.Cloud.Web.Oauth;
 internal enum MemberRequestMode { Disabled, ReceiptOnly, Available }
 
 internal sealed record ExistingMemberRequest(
-    bool Approved, DateTimeOffset ExpiresAt, string? ActivationKey = null, bool Consumed = false);
+    Guid RequestId, bool Approved, DateTimeOffset ExpiresAt, string? ActivationKey = null, bool Consumed = false);
 
 internal sealed record MemberConsentOption(
     string? Key, string Name, string OrganizationName, string SpaceName, string Mode,
@@ -17,7 +17,7 @@ internal sealed record MemberConsentOption(
 internal sealed record MemberConsentOffer(
     string Attempt, string Account, IReadOnlyList<MemberConsentOption> Options,
     MemberRequestMode RequestMode = MemberRequestMode.Disabled, int? CallbackNumber = null,
-    string? ActivationAttempt = null, bool CanReturnToConnect = false);
+    string? ActivationAttempt = null, bool CanReturnToConnect = false, bool ScopedPilot = false);
 
 internal static class MemberConsentPage
 {
@@ -39,6 +39,9 @@ internal static class MemberConsentPage
         var existingRequests = new List<string>();
         var returning = ExistingRequestCopy.For(language);
         var activationCopy = ActivationCopy.For(language);
+        if (offer.Options is [{ Existing: { Approved: true, Consumed: true } }])
+            copy = copy with { Heading = activationCopy.Consumed, Intro = activationCopy.CheckApp };
+
         var activationAttempt = requestAvailable && !string.IsNullOrWhiteSpace(offer.ActivationAttempt) &&
             !string.Equals(offer.ActivationAttempt, offer.Attempt, StringComparison.Ordinal) ? offer.ActivationAttempt : null;
         var uniqueActivationKeys = activationAttempt is null ? null : offer.Options
@@ -71,8 +74,12 @@ internal static class MemberConsentPage
         var hasExisting = existingRequests.Count > 0;
         var showChoices = !hasExisting || publications.Count > 0;
         var existing = hasExisting ? ExistingRequests(existingRequests, returning, request.Catalog) : "";
-        var requestChoices = hasActivation || offer.CanReturnToConnect
-            ? request with { Effect = activationCopy.RequestEffect } : request;
+        // The selection can include services outside a scoped pilot. Only the
+        // receipt, after the user has picked a service, can describe the next step.
+        var requestChoices = offer.ScopedPilot
+            ? request with { Effect = request.CatalogEffect }
+            : hasActivation || offer.CanReturnToConnect
+                ? request with { Effect = activationCopy.RequestEffect } : request;
         var choices = showChoices
             ? PublicationChoices(publications, hasExisting ? returning.ChooseAnother : copy.ChoosePublication,
                 copy, requestAvailable ? requestChoices : null)
@@ -94,7 +101,7 @@ internal static class MemberConsentPage
             ? $"""<code>{KoratOAuthConstants.McpScope}</code>, <code>offline_access</code>"""
             : $"""<code>{KoratOAuthConstants.McpScope}</code>""";
         var owned = consent.Choices.Count > 0
-            ? OwnedForm(consent, copy, hiddenFields, csrfField)
+            ? OwnedForm(consent, copy, OwnerConsentFields.Copy.For(language), hiddenFields, csrfField)
             : "";
 
         return Document(language, copy.Heading, $$"""
@@ -134,7 +141,8 @@ internal static class MemberConsentPage
 
         return option.Existing is null
             ? !string.IsNullOrWhiteSpace(option.Key)
-            : requestAvailable && option.Key is null && !string.IsNullOrWhiteSpace(option.Reference);
+            : requestAvailable && option.Key is null && option.Existing.RequestId != Guid.Empty &&
+                !string.IsNullOrWhiteSpace(option.Reference);
     }
 
     public static string Result(HttpContext ctx, bool recorded)
@@ -230,6 +238,9 @@ internal static class MemberConsentPage
                 <span id="{{id}}-owner">{{request.Owner}} <bdi>{{Encode(option.Owner!)}}</bdi></span>
                 <span id="{{id}}-revision">{{request.Revision}} <code><bdi>{{Encode(option.Revision!)}}</bdi></code></span>
             """;
+        var requestReference = option.Existing is { } matched
+            ? $$"""<span id="{{id}}-request-ref">{{returning.RequestReference}} <code><bdi>{{matched.RequestId:D}}</bdi></code></span>"""
+            : "";
         var details = $$"""
               <span class="option-details">
                 <bdi id="{{id}}-name" class="publication-name">{{Encode(option.Name)}}</bdi>
@@ -239,6 +250,7 @@ internal static class MemberConsentPage
                 <span id="{{id}}-time">{{publicationApproval}} {{UtcTime(option.ApprovedAt, culture)}}</span>
                 <span id="{{id}}-mode">{{mode}}</span>
                 <span id="{{id}}-ref">{{copy.Reference}} <code><bdi>{{Encode(option.Reference)}}</bdi></code></span>
+                {{requestReference}}
               </span>
             """;
         if (option.Existing is { } existing)
@@ -293,7 +305,7 @@ internal static class MemberConsentPage
               {{offline}}
               <div class="actions">
                 <button type="submit" name="submit" value="member_activate" class="primary"
-                  aria-labelledby="{{id}}-connect {{id}}-name {{id}}-org {{id}}-space {{id}}-ref"
+                  aria-labelledby="{{id}}-connect {{id}}-name {{id}}-org {{id}}-space {{id}}-ref {{id}}-request-ref"
                   aria-describedby="{{id}}-identity {{id}}-expiry {{id}}-effect{{offlineId}}"><span id="{{id}}-connect">{{activation.Connect}}</span></button>
               </div>
             </form>
@@ -310,10 +322,9 @@ internal static class MemberConsentPage
     }
 
     private static string OwnedForm(
-        KoratAuthorizeEndpoints.ConsentRequestContext consent, Copy copy, string hiddenFields, string csrfField)
+        KoratAuthorizeEndpoints.ConsentRequestContext consent, Copy copy, OwnerConsentFields.Copy fieldCopy,
+        string hiddenFields, string csrfField)
     {
-        var choices = string.Concat(consent.Choices.Select(space =>
-            $"<option value=\"{Encode(space.Id)}\">{Encode(space.DisplayName)}</option>"));
         return $$"""
             <details class="owned">
               <summary>{{copy.OwnedSummary}}</summary>
@@ -325,11 +336,8 @@ internal static class MemberConsentPage
                   <div><dt>{{copy.Scope}}</dt><dd><code>{{KoratOAuthConstants.McpScope}}</code>, <code>offline_access</code></dd></div>
                   <div><dt>{{copy.Resource}}</dt><dd><code><bdi>{{Encode(consent.Resource)}}</bdi></code></dd></div>
                 </dl>
-                <label for="korat-space">{{copy.Space}}</label>
-                <select id="korat-space" name="korat_space" required>
-                  <option value="" selected disabled>{{copy.ChooseSpace}}</option>
-                  {{choices}}
-                </select>
+                {{OwnerConsentFields.Picker(consent.Choices, copy.ChooseSpace, fieldCopy, selectSingle: false)}}
+                {{OwnerConsentFields.ReconnectHint(fieldCopy)}}
                 <div class="actions">
                   <button type="submit" name="submit" value="allow" aria-describedby="owned-effect">{{copy.Allow}}</button>
                   <button type="submit" name="submit" value="deny" formnovalidate>{{copy.Deny}}</button>
@@ -348,8 +356,8 @@ internal static class MemberConsentPage
         ConsentDocument.Render(language, $"{title} · Korat Hub", body);
 
     private sealed record ExistingRequestCopy(
-        string Heading, string Pending, string Approved, string PublicationApproved, string Expires, string ChooseAnother,
-        string CancelAttempt, string CancelNote, string CatalogNote)
+        string Heading, string Pending, string Approved, string PublicationApproved, string RequestReference, string Expires,
+        string ChooseAnother, string CancelAttempt, string CancelNote, string CatalogNote)
     {
         public static ExistingRequestCopy For(string language) => language switch
         {
@@ -358,6 +366,7 @@ internal static class MemberConsentPage
                 Pending: "Ожидает решения владельца",
                 Approved: "Одобрено. Подключение пока недоступно.",
                 PublicationApproved: "Публикация одобрена",
+                RequestReference: "Идентификатор запроса",
                 Expires: "Заявка действует до",
                 ChooseAnother: "Выберите другую публикацию",
                 CancelAttempt: "Отменить эту попытку",
@@ -368,6 +377,7 @@ internal static class MemberConsentPage
                 Pending: "Pendiente de la decisión del propietario",
                 Approved: "Aprobada. La conexión aún no está disponible.",
                 PublicationApproved: "Publicación aprobada el",
+                RequestReference: "Referencia de la solicitud",
                 Expires: "La solicitud vence el",
                 ChooseAnother: "Elige otra publicación",
                 CancelAttempt: "Cancelar este intento",
@@ -378,6 +388,7 @@ internal static class MemberConsentPage
                 Pending: "Waiting for the owner",
                 Approved: "Approved. Connection is still unavailable.",
                 PublicationApproved: "Publication approved on",
+                RequestReference: "Request reference",
                 Expires: "Request expires on",
                 ChooseAnother: "Choose another publication",
                 CancelAttempt: "Cancel this attempt",
@@ -430,6 +441,7 @@ internal static class MemberConsentPage
 
     private sealed record RequestCopy(
         string RegisteredOnly, string CallbackNumber, string ChoiceHint, string Owner, string Revision, string Summary, string Effect,
+        string CatalogEffect,
         string Send, string Sent, string Pending, string Conflict, string CheckBeforeRetry, string Catalog)
     {
         public static RequestCopy For(string language) => language switch
@@ -441,6 +453,7 @@ internal static class MemberConsentPage
                 Owner: "Владелец пространства",
                 Revision: "Версия сервиса",
                 Summary: "Korat сохранит согласие. Владелец увидит указанные выше данные учётной записи и приложения, адрес ресурса, разрешения и сведения о выбранной публикации.",
+                CatalogEffect: "Запрос действует 24 часа с момента отправки. Решение владельца и дальнейшие действия появятся в каталоге.",
                 Effect: "Запрос действует 24 часа с момента отправки. Даже после одобрения приложение пока не подключится и не получит токены. Если время ожидания в приложении истечёт, проверьте статус в каталоге.",
                 Send: "Запросить доступ к сервису",
                 Sent: "Запрос отправлен. Вкладку можно закрыть.",
@@ -455,6 +468,7 @@ internal static class MemberConsentPage
                 Owner: "Propietario del espacio",
                 Revision: "Versión del servicio",
                 Summary: "Korat guardará tu consentimiento. El propietario verá los datos de cuenta y aplicación que aparecen aquí, la dirección del recurso, los permisos y la publicación elegida.",
+                CatalogEffect: "La solicitud caduca 24 horas después del envío. Consulta la decisión del propietario y los pasos siguientes en el catálogo.",
                 Effect: "La solicitud caduca 24 horas después del envío. Incluso si se aprueba, la aplicación aún no se conectará ni recibirá tokens. Si se agota el tiempo de espera en la aplicación, consulta el estado en el catálogo.",
                 Send: "Solicitar acceso al servicio",
                 Sent: "Solicitud enviada. Puedes cerrar esta pestaña.",
@@ -469,6 +483,7 @@ internal static class MemberConsentPage
                 Owner: "Space owner",
                 Revision: "Service revision",
                 Summary: "Korat will save your consent. The owner will see the account and app details shown here, the resource URL, requested permissions and the publication you choose.",
+                CatalogEffect: "The request expires 24 hours after you send it. Check the catalog for the owner’s decision and next steps.",
                 Effect: "The request expires 24 hours after you send it. Even if approved, the app cannot connect or receive tokens yet. If the app times out, check the status in the catalog.",
                 Send: "Request access to this service",
                 Sent: "Request sent. You can close this tab.",

@@ -9,6 +9,11 @@ export function shortId(id: string): string {
   return id.length <= SHORT_ID_LENGTH ? id : id.slice(0, SHORT_ID_LENGTH);
 }
 
+/** Compare visible labels without changing the original name or the identifier in a link. */
+export function visibleName(name: string | undefined) {
+  return name?.replace(/[\u00ad\u200b\u2060\ufeff]/g, '').normalize().replace(/\s+/g, ' ').trim() ?? '';
+}
+
 /** Statuses that count as "open" (occupying a connection slot). */
 const OPEN_SESSION_STATUSES = ['Opening', 'Active', 'Closing'] as const;
 

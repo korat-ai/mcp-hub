@@ -94,11 +94,9 @@ public sealed class WebLanguageTests
         Assert.Contains("<form method=\"post\" action=\"/connect/authorize\">", html);
         Assert.Contains("<span class=\"scope\">korat:mcp</span>", html);
         Assert.Contains(warning, html);
-        Assert.Contains($"<option value=\"\" selected disabled>{placeholder}</option>", html);
-        Assert.Contains($"<option value=\"synthetic-a\">{WebUtility.HtmlEncode(choices[0].DisplayName)}</option>", html);
-        Assert.Contains("<option value=\"synthetic-b\">Runbooks</option>", html);
-        Assert.Contains("<label for=\"korat-space\">", html);
-        Assert.Contains("<select id=\"korat-space\" name=\"korat_space\" required>", html);
+        Assert.Contains($"<legend>{placeholder}</legend>", html);
+        Assert.Contains("<bdi>synthetic-client</bdi>", html);
+        AssertOwnerChoices(html, choices, singleDefault: false);
         Assert.Contains($"<button type=\"submit\" name=\"submit\" value=\"allow\">{allow}</button>", html);
         Assert.Contains($"<button type=\"submit\" name=\"submit\" value=\"deny\" formnovalidate>{deny}</button>", html);
         Assert.Contains($"<strong><bdi>{WebUtility.HtmlEncode(injection)}</bdi></strong>", html);
@@ -112,6 +110,70 @@ public sealed class WebLanguageTests
     }
 
     [Fact]
+    public void OnlyOrdinarySingleSpaceIsAlreadyChosen()
+    {
+        var space = new KoratAuthorizeEndpoints.SpaceChoice("space-a", "Atlas");
+        var consent = new KoratAuthorizeEndpoints.ConsentRequestContext(
+            null, [space], "https://app.example.test/mcp", "editor", new object(), "Editor", false);
+
+        var html = KoratAuthorizeEndpoints.RenderConsentPage(CreateRequest("en"), consent, "fixture");
+
+        AssertOwnerChoices(html, [space], singleDefault: true);
+    }
+
+    [Theory]
+    [InlineData("en", "renew access while you’re away")]
+    [InlineData("ru", "продлевать доступ без вашего участия")]
+    [InlineData("es", "renovar el acceso sin que estés presente")]
+    public void OwnerCanMatchNamesakesByTheSamePublicIdsEvenWhenOnlyTheLastCharacterDiffers(string language, string renewal)
+    {
+        const string label = "Operations <West>";
+        var prefix = new string('x', 96) + "&";
+        var spaces = new KoratAuthorizeEndpoints.SpaceChoice[] { new(prefix + "2", label), new(prefix + "1", label) };
+        foreach (var id in new[] { "editor<&1>", "editor<&2>" })
+        {
+            var consent = new KoratAuthorizeEndpoints.ConsentRequestContext(
+                null, spaces, "https://app.example.test/mcp", id, new object(), "Editor", false);
+            var html = KoratAuthorizeEndpoints.RenderConsentPage(CreateRequest(language), consent, "fixture");
+
+            Assert.Contains($"<bdi>{WebUtility.HtmlEncode(id)}</bdi>", html);
+            Assert.Contains(renewal, html);
+            Assert.DoesNotContain(id, html);
+            Assert.DoesNotContain(label, html);
+            AssertOwnerChoices(html, spaces, singleDefault: false);
+            var empty = KoratAuthorizeEndpoints.RenderOwnerPage(
+                CreateRequest(language), consent with { Choices = [] }, "fixture", null);
+            Assert.Contains($"<bdi>{WebUtility.HtmlEncode(id)}</bdi>", empty);
+            Assert.DoesNotContain("<form", empty);
+            Assert.DoesNotContain("name=\"korat_space\"", empty);
+        }
+    }
+
+    // Bind the displayed identifiers to their own controls. A match in a hidden
+    // field, another row or the resource URL would not help the person choosing.
+    internal static void AssertOwnerChoices(
+        string html, IReadOnlyList<KoratAuthorizeEndpoints.SpaceChoice> expected, bool singleDefault)
+    {
+        var group = Assert.Single(Regex.Matches(html, """<fieldset id="korat-space"[^>]*>(.*?)</fieldset>""", RegexOptions.Singleline));
+        var labels = Regex.Matches(group.Value, """<label\b[^>]*>(.*?)</label>""", RegexOptions.Singleline);
+        Assert.Equal(expected.Count, labels.Count);
+        Assert.Equal(expected.Count, Regex.Matches(html, "name=\"korat_space\"").Count);
+        for (var i = 0; i < expected.Count; i++)
+        {
+            var row = labels[i].Groups[1].Value;
+            var field = Assert.Single(Regex.Matches(row, "<input [^>]*>")).Value;
+            var encoded = WebUtility.HtmlEncode(expected[i].Id);
+            Assert.Contains("type=\"radio\"", field);
+            Assert.Contains("name=\"korat_space\"", field);
+            Assert.Contains($"value=\"{encoded}\"", field);
+            Assert.Contains(" required", field);
+            Assert.Equal(singleDefault && expected.Count == 1, field.Contains(" checked", StringComparison.Ordinal));
+            Assert.Contains($">{WebUtility.HtmlEncode(expected[i].DisplayName)}<", row);
+            Assert.Contains($">{encoded}<", row);
+        }
+    }
+
+    [Fact]
     public void FixedConsentShowsEscapedSpaceInsteadOfPickerOrUnverifiedWarning()
     {
         const string resource = "https://app.example.test/mcp/runbooks";
@@ -121,7 +183,12 @@ public sealed class WebLanguageTests
 
         var html = KoratAuthorizeEndpoints.RenderConsentPage(CreateRequest("es"), consent, "fixture-token");
 
-        Assert.Contains("de tu espacio <strong><bdi>&lt;Runbooks&gt;</bdi></strong>", html);
+        Assert.Contains("de este espacio", html);
+        Assert.Contains(">&lt;Runbooks&gt;<", html);
+        Assert.Contains("ID del espacio", html);
+        Assert.Contains("<bdi>synthetic-client</bdi>", html);
+        Assert.Contains(">synthetic-space<", html);
+        Assert.DoesNotContain("name=\"korat_space\"", html);
         Assert.DoesNotContain("<select", html);
         Assert.DoesNotContain("Aplicación sin verificar", html);
     }

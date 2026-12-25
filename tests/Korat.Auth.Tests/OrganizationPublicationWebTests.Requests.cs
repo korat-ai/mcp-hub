@@ -29,7 +29,8 @@ public sealed partial class OrganizationPublicationWebTests
     private sealed record RequestRow(Guid Id, Guid Version, string Status, Guid EmployeeId, string? EmployeeName,
         Guid OwnerId, string? OwnerName, string ClientId, string ClientName, string OrganizationName, string SpaceName,
         Guid PublicationId, Guid Revision, string Name, string Mode, DateTimeOffset ApprovedAt, string Resource,
-        bool OfflineAccess, DateTimeOffset SubmittedAt, DateTimeOffset ExpiresAt, int? CallbackNumber);
+        bool OfflineAccess, DateTimeOffset SubmittedAt, DateTimeOffset ExpiresAt, int? CallbackNumber, string? Confirmation = null,
+        string? WithdrawalCheck = null);
 
     private static async Task<Inbox> ReadRequestsAsync(Account account)
     {
@@ -43,6 +44,15 @@ public sealed partial class OrganizationPublicationWebTests
         Assert.Equal(account.Id, inbox.AccountId);
         Assert.All(inbox.Sent, row => Assert.Equal(account.Id, row.EmployeeId));
         Assert.All(inbox.Received, row => Assert.Equal(account.Id, row.OwnerId));
+        using var document = JsonDocument.Parse(text);
+        foreach (var row in document.RootElement.GetProperty("sent").EnumerateArray()
+                     .Concat(document.RootElement.GetProperty("received").EnumerateArray()))
+        {
+            if (row.GetProperty("status").GetString() != "withdrawn")
+                Assert.False(row.TryGetProperty("withdrawalCheck", out _));
+            else if (row.TryGetProperty("withdrawalCheck", out var check))
+                Assert.Contains(check.GetString(), new[] { "no_grants", "pending", "incomplete", "completed" });
+        }
         return inbox;
     }
 
@@ -132,6 +142,65 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Equal(row.Revision, receipt.CandidateId);
             Assert.Empty(await db.AccessRequests.ToListAsync());
             await NoCredentialsAsync(db);
+        });
+
+    [Fact]
+    public Task RequestAfterOwnerDenialNeedsANewRequestAndEmployeeConfirmation()
+        => WithRegisteredDeploymentAsync(async (start, _) =>
+        {
+            var fixture = await PreparePilotWebAsync(start, CancellationToken.None);
+            await using var app = await start(pilot: settings => SetPilot(settings, fixture.Space.OrganizationId!.Value,
+                fixture.Space.SpaceId, fixture.Server, fixture.Revision));
+            using var owner = await SignInAsync(app, "owner");
+            using var employee = await SignInAsync(app, "employee");
+            using var peer = await SignInAsync(app, "peer");
+            using var browser = ConsentBrowser(app, employee);
+
+            await SubmitServiceRequestAsync(browser);
+            var original = Assert.Single((await ReadRequestsAsync(owner)).Received);
+            Assert.Equal("pending", original.Status);
+            Assert.Equal(NoContent, await ActOnRequestAsync(owner, original, "deny"));
+            var denied = Assert.Single((await ReadRequestsAsync(employee)).Sent);
+            Assert.Equal(original.Id, denied.Id);
+            Assert.Equal("denied", denied.Status);
+
+            // Reopen the registered client's form with fresh state and PKCE for the same service.
+            await SubmitServiceRequestAsync(browser);
+            var received = (await ReadRequestsAsync(owner)).Received;
+            Assert.Equal(2, received.Length);
+            Assert.Contains(denied, received);
+            var replacement = Assert.Single(received, row => row.Status == "pending");
+            Assert.NotEqual(denied.Id, replacement.Id);
+            Assert.Equal(denied.Revision, replacement.Revision);
+            Assert.All(received, row =>
+            {
+                Assert.Equal(employee.Id, row.EmployeeId);
+                Assert.Equal(ConsentClientId, row.ClientId);
+                Assert.Equal(fixture.Publication, row.PublicationId);
+            });
+            var sent = (await ReadRequestsAsync(employee)).Sent;
+            Assert.Equal(2, sent.Length);
+            Assert.Contains(denied, sent);
+            Assert.Contains(replacement, sent);
+
+            var pendingPage = await ReadReturnPageAsync(browser, ConsentUrl());
+            AssertReturnRow(pendingPage, replacement, "Waiting for the owner");
+            Assert.DoesNotContain("member_activate", pendingPage);
+            // Use the current denied version so an outdated version cannot explain the conflict.
+            Assert.Equal(Conflict, await ActOnRequestAsync(owner, denied, "approve"));
+            Assert.Equal(NoContent, await ActOnRequestAsync(owner, replacement, "approve"));
+            var decided = (await ReadRequestsAsync(employee)).Sent;
+            Assert.Equal(2, decided.Length);
+            Assert.Contains(denied, decided);
+            var approved = Assert.Single(decided, row => row.Status == "approved");
+            Assert.Equal(replacement.Id, approved.Id);
+            Assert.Equal("returnToApp", approved.Confirmation);
+            Assert.Empty((await ReadRequestsAsync(peer)).Sent);
+            await ConfirmationFormAsync(browser, ConsentUrl());
+
+            await using var db = Database(app);
+            Assert.False(await db.Set<MemberActivation>().AnyAsync());
+            await AssertReturnWritesAsync(db, decisions: 2, requestEvents: 4);
         });
 
     [Fact]
@@ -332,7 +401,7 @@ public sealed partial class OrganizationPublicationWebTests
         });
 
     [Fact]
-    public Task RequestAfterApplicationUpsertNeedsFreshConsentEvenWithTheSamePublicId()
+    public Task RequestAfterApplicationChangeNeedsFreshConsentEvenWithTheSamePublicId()
         => WithFreshDatabaseAsync(async connection =>
         {
             await using var app = await StartConsentHostAsync(connection, catalog: new CatalogReader());
@@ -357,7 +426,7 @@ public sealed partial class OrganizationPublicationWebTests
                 var manager = scope.ServiceProvider.GetRequiredService<IOpenIddictApplicationManager>();
                 await SpaceMcpOAuthClientSeeder.UpsertAsync(manager, new SpaceMcpOAuthOptions
                 {
-                    ClientId = ConsentClientId, DisplayName = "Synthetic editor", RedirectUris = [ConsentCallback]
+                    ClientId = ConsentClientId, DisplayName = $"Synthetic editor {prior}", RedirectUris = [ConsentCallback]
                 }, CancellationToken.None);
                 var ownerView = await ReadRequestsAsync(owner);
                 Assert.Empty(ownerView.Received);

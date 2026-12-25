@@ -98,6 +98,9 @@ public sealed partial class OrganizationPublicationWebTests
                 await entered.Task.WaitAsync(ct);
                 Assert.False(pending.IsCompleted);
                 await old.Opening.Withdraw();
+                var denied = await SendRegisteredRunbookAsync(client, "/mcp", old.Tokens.Access!, ReadRunbook, memberHandle, ct);
+                Assert.Equal((404, 0, 0), denied.Summary);
+                Assert.Equal(2, memberReads);
                 await AssertRegisteredOwnerRecoveryPassAsync(old.Opening, organization, memberHandle, memberId,
                     memberReceiver, unopenedHandle, unopenedId, ct);
                 Assert.False(pending.IsCompleted);
@@ -107,7 +110,8 @@ public sealed partial class OrganizationPublicationWebTests
 
             Assert.Equal((404, ""), await pending);
             await supplied.Task.WaitAsync(ct);
-            Assert.Equal((404, ""), await EmployeeRead());
+            var retry = await SendRegisteredRunbookAsync(client, "/mcp", old.Tokens.Access!, ReadRunbook, memberHandle, ct);
+            Assert.Equal((401, 0, 0), retry.Summary);
             Assert.Equal(2, memberReads);
             AssertRunbook(await OwnerRead());
             AssertRunbook(await IndependentRead(), alternate: true);
@@ -218,7 +222,7 @@ public sealed partial class OrganizationPublicationWebTests
         {
             Assert.Equal(session, id);
             return receiver.CloseAsync(SessionCloseReason.Revoked);
-        }));
+        }), RecoveryPublications(opening.Databases, opening.Clock));
 
         var registryTurn = Assert.IsType<MemberInvalidationRunner.Turn>(await runner.RunOnceAsync(ct));
         var sessionTurn = Assert.IsType<MemberInvalidationRunner.Turn>(await runner.RunOnceAsync(ct));

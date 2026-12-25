@@ -1,17 +1,24 @@
+import { useContext, useEffect, useState } from 'react';
 import type { ReactNode, Ref } from 'react';
 import { Link } from '@tanstack/react-router';
 import { ArrowLeft, ArrowRight, Box, Globe2, LaptopMinimal } from 'lucide-react';
 import { AgentConnectSteps } from '@/components/domain/AgentConnectSteps';
+import { normalizeAccountId } from '@/account/organizationSharing';
+import { sameNavigationRequest, SentRequestsContext } from '@/account/serviceRequests';
+import type { SentRequestState } from '@/account/serviceRequests';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { formatMessage, useMessages } from '@/i18n';
 import { catalogMessages } from '@/i18n/catalog';
+import { serviceRequestMessages } from '@/i18n/serviceRequests';
 import { spaceMcpEndpoint } from '@/lib/spaceMcpEndpoint';
 import { formatTimestamp } from '@/lib/time';
 import { cn } from '@/lib/utils';
 import type { SharedServiceListing } from '@/types/api';
-import type { CatalogEntry } from './catalog';
+import type { CatalogEntry, GuideAction } from './catalog';
+import { ListingRequests, type RequestNavigation } from './ListingRequests';
+import { InstructionsUnavailable } from './InstructionsUnavailable';
 
 const MODE_ICON = { http: Globe2, local: LaptopMinimal };
 const STATUS = { setup: 'setupStatus', offline: 'offlineStatus', listing: 'listingStatus' } as const;
@@ -25,14 +32,17 @@ export function CatalogServiceRow({ entry, selected, buttonRef, onSelect }: {
   onSelect: () => void;
 }) {
   const t = useMessages(catalogMessages);
+  const requests = useMessages(serviceRequestMessages);
+  const reference = entry.kind === 'listing' ? entry.reference : undefined;
+  const label = formatMessage(t.rowLabel, { name: entry.name, space: entry.spaceName, status: t[STATUS[entry.kind]] });
   const Icon = MODE_ICON[entry.mode];
 
   return (
-    <li className="min-w-0">
+    <li className="@container min-w-0">
       <button
         ref={buttonRef}
         type="button"
-        aria-label={formatMessage(t.rowLabel, { name: entry.name, space: entry.spaceName, status: t[STATUS[entry.kind]] })}
+        aria-label={reference ? `${label}, ${requests.publication} ${reference}` : label}
         aria-pressed={selected}
         className={cn(
           'flex min-h-16 w-full cursor-pointer items-center gap-3 border-l-2 px-3 py-2.5 text-left outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:px-4',
@@ -40,12 +50,15 @@ export function CatalogServiceRow({ entry, selected, buttonRef, onSelect }: {
         )}
         onClick={onSelect}
       >
-        <span className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-border bg-card text-muted-foreground">
+        <span className="hidden size-9 shrink-0 items-center justify-center rounded-lg border border-border bg-card text-muted-foreground @3xs:flex">
           <Icon className="size-4" aria-hidden="true" />
         </span>
         <span className="min-w-0 flex-1 space-y-0.5">
           <span className="block text-sm font-semibold leading-snug wrap-anywhere">{entry.name}</span>
           <span className="block text-xs text-muted-foreground wrap-anywhere">{entry.spaceName} · {t[STATUS[entry.kind]]}</span>
+          {reference && <span className="block text-xs text-muted-foreground wrap-anywhere">
+            {requests.publication} <code>{reference}</code>
+          </span>}
         </span>
         <ArrowRight className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
       </button>
@@ -130,13 +143,19 @@ export function CatalogInspector({ entry, mobileOpen, headingRef, onBack, onSetu
   );
 }
 
-export function CatalogSharedInspector({ mobileOpen, headingRef, onBack, data, failure, onRetry, onRefreshResults }: InspectorNavigation & {
+type GuideHandler = (listing: SharedServiceListing, action: GuideAction) => boolean;
+
+export function CatalogSharedInspector({ mobileOpen, headingRef, onBack, data, reference, failure, onRetry, onRefreshResults, onGuideAction,
+  ...navigation }: InspectorNavigation & RequestNavigation & {
   data: SharedServiceListing | undefined;
+  reference?: string;
   failure?: 'unavailable' | 'retryable';
   onRetry: () => void;
+  onGuideAction: GuideHandler;
   onRefreshResults?: () => void;
 }) {
   const t = useMessages(catalogMessages);
+  const requests = useMessages(serviceRequestMessages);
   const isLocal = data?.mode === 'localProfile';
   const Icon = isLocal ? LaptopMinimal : Globe2;
 
@@ -159,14 +178,19 @@ export function CatalogSharedInspector({ mobileOpen, headingRef, onBack, data, f
         </div>
         {data ? (
           <>
-            <dl className="grid grid-cols-[minmax(4rem,1fr)_2fr] gap-x-4 gap-y-2 border-y border-border py-2.5 text-sm">
-              <dt className="text-muted-foreground">{t.listingOrganization}</dt>
+            <dl className="grid gap-x-4 gap-y-1 border-y border-border py-2.5 text-sm min-[480px]:grid-cols-[minmax(0,1fr)_minmax(0,2fr)] min-[480px]:gap-y-2">
+              <dt className="min-w-0 text-muted-foreground wrap-anywhere">{t.listingOrganization}</dt>
               <dd className="min-w-0 font-medium wrap-anywhere">{data.organizationName}</dd>
-              <dt className="text-muted-foreground">{t.space}</dt>
+              <dt className="min-w-0 text-muted-foreground wrap-anywhere">{t.space}</dt>
               <dd className="min-w-0 font-medium wrap-anywhere">{data.spaceName}</dd>
-              <dt className="text-muted-foreground">{t.listingApprovedAt}</dt>
+              <dt className="min-w-0 text-muted-foreground wrap-anywhere">{t.listingApprovedAt}</dt>
               <dd className="min-w-0 font-medium wrap-anywhere"><time dateTime={data.approvedAt}>{formatTimestamp(data.approvedAt)}</time></dd>
+              {reference && <>
+                <dt className="min-w-0 text-muted-foreground wrap-anywhere">{requests.publication}</dt>
+                <dd className="min-w-0 text-xs wrap-anywhere"><code>{reference}</code></dd>
+              </>}
             </dl>
+            <CurrentListingRequests listing={data} onGuideAction={onGuideAction} {...navigation} />
             <p className="text-sm text-muted-foreground">{isLocal ? t.listingLocalMode : t.listingRemoteMode}</p>
             <p className="text-sm text-muted-foreground">{t.listingDescription}</p>
           </>
@@ -188,6 +212,46 @@ export function CatalogSharedInspector({ mobileOpen, headingRef, onBack, data, f
       </div>
     </InspectorFrame>
   );
+}
+
+function CurrentListingRequests({ listing, onGuideAction, shortcut, onInstructionsReady, onInstructionsUnavailable,
+  onShowListingRequests }: RequestNavigation & {
+  listing: SharedServiceListing;
+  onGuideAction: GuideHandler;
+}) {
+  const instructionsTarget = shortcut?.request;
+  const inbox = useContext(SentRequestsContext);
+  const refresh = inbox?.refresh;
+  const [checked, setChecked] = useState<{ listing: SharedServiceListing; verified: boolean }>();
+
+  // This component mounts only after the exact listing has been verified.
+  // A previous selection's queue must never drive the new instructions.
+  useEffect(() => {
+    let current = true;
+    void refresh?.().then(verified => { if (current) setChecked({ listing, verified }); });
+    return () => { current = false; };
+  }, [listing, refresh]);
+
+  if (!inbox || inbox.accountId !== normalizeAccountId(listing.accountId)) {
+    return instructionsTarget && (
+      <InstructionsUnavailable onReady={element => onInstructionsUnavailable(instructionsTarget, element)} />
+    );
+  }
+  const state: SentRequestState = inbox.state.kind === 'ready' && !(checked?.listing === listing && checked.verified)
+    ? { kind: instructionsTarget && checked?.listing === listing ? 'unavailable' : 'checking' } : inbox.state;
+  return <ListingRequests state={state} now={inbox.now} shortcut={shortcut} onOpen={request => {
+    if (instructionsTarget && ((!shortcut?.reviewing && !sameNavigationRequest(request, instructionsTarget, Date.now()))
+      || !inbox.isCurrent() || !onGuideAction(listing, 'review'))) return;
+    inbox.open(request);
+  }} listing={listing}
+    onGuideAction={action => inbox.isCurrent() && onGuideAction(listing, action)}
+    withdrawalReceipts={inbox.withdrawalReceipts} onInstructionsReady={(request, button) => {
+      if (instructionsTarget && sameNavigationRequest(request, instructionsTarget, Date.now())
+        && inbox.isCurrent() && onGuideAction(listing, 'review')) onInstructionsReady(request, button);
+    }} onInstructionsUnavailable={onInstructionsUnavailable}
+    onShowListingRequests={(request, history) => {
+      if (inbox.isCurrent() && onGuideAction(listing, 'review')) onShowListingRequests(request, history);
+    }} />;
 }
 
 export function CatalogInspectorPlaceholder() {

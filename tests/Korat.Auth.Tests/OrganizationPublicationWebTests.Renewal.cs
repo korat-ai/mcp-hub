@@ -8,7 +8,6 @@ using Korat.Domain.Organizations;
 using Korat.Persistence;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.DataProtection;
-using Microsoft.AspNetCore.TestHost;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
@@ -253,13 +252,14 @@ public sealed partial class OrganizationPublicationWebTests
 
     private static HttpClient CreateRenewalClient(WebApplication host)
     {
-        var client = host.GetTestClient();
+        var client = OrganizationSsoHost.CreateClient(host);
         client.BaseAddress = new Uri(ConsentOrigin);
         return client;
     }
 
     private static Task WithRenewalHostsAsync(Func<WebApplication, WebApplication, ReviewClock, Task> run,
-        Action<OpenIddictServerBuilder>? configure = null, IInterceptor? observer = null) =>
+        Action<OpenIddictServerBuilder>? configure = null, IInterceptor? observer = null,
+        string? initialMigration = null) =>
         WithFreshDatabaseAsync(async connection =>
         {
             using var signing = RSA.Create(2048);
@@ -274,9 +274,9 @@ public sealed partial class OrganizationPublicationWebTests
             }
 
             await using var a = await StartConsentHostAsync(connection, clock: clock, keys: keys,
-                issuance: true, configureServer: Protocol, observer: observer);
+                issuance: true, configureServer: Protocol, observer: observer, initialMigration: initialMigration);
             await using var b = await StartConsentHostAsync(connection, clock: clock, keys: keys,
-                issuance: true, configureServer: Protocol, observer: observer);
+                issuance: true, configureServer: Protocol, observer: observer, initialMigration: initialMigration);
             a.Configuration[RequestSwitch] = b.Configuration[RequestSwitch] = "true";
             await RegisterConsentClientAsync(a);
             await run(a, b, clock);
