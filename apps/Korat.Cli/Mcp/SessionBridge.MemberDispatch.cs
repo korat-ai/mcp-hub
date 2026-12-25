@@ -241,15 +241,7 @@ internal sealed partial class SessionBridge
         _members.Remove(id, out var member);
         RememberClosed(id);
         if (member is null && _closing.Count >= MaxSessions) return;
-        var notification = Task.Run(async () =>
-        {
-            try
-            {
-                using var timeout = new CancellationTokenSource(MemberDispatchProtocol.Lifetime);
-                await _gateway.SendCloseSessionAsync(id, "member-closed", timeout.Token).WaitAsync(timeout.Token);
-            }
-            catch { /* best effort */ }
-        });
+        var notification = Task.Run(() => NotifyClosedAsync(id, "member-closed"));
         if (member is null)
         {
             _closing.Add(notification);

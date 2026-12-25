@@ -264,7 +264,27 @@ public static class UpCommand
         }
     }
 
-    internal static async Task DispatchMessageAsync(
+    internal static Task DispatchMessageAsync(
+        SessionBridge bridge,
+        LocalIdentity identity,
+        GatewayToNodeMessage msg,
+        CancellationToken ct)
+    {
+        try
+        {
+            Dispatch(bridge, identity, msg, ct);
+        }
+        catch (Exception ex)
+        {
+            // Every session shares this loop, so one message must not end it.
+            Console.Error.WriteLine(
+                $"Could not handle {msg.PayloadCase} errorType={ex.GetType().Name}: {ex.Message}");
+        }
+        return Task.CompletedTask;
+    }
+
+    // Runs on the dispatch loop: hand work over, never wait for it here.
+    private static void Dispatch(
         SessionBridge bridge,
         LocalIdentity identity,
         GatewayToNodeMessage msg,
@@ -283,7 +303,7 @@ public static class UpCommand
                 break;
             case GatewayToNodeMessage.PayloadOneofCase.Frame:
                 // 031: pass enc + meta + sequenceNumber so the bridge can decrypt E2E frames.
-                await bridge.OnFrameReceivedAsync(
+                _ = bridge.OnFrameReceivedAsync(
                     msg.Frame.SessionId,
                     msg.Frame.McpServerId,
                     msg.Frame.Ciphertext.Memory,
@@ -325,7 +345,7 @@ public static class UpCommand
                 bridge.HandleE2eKeyConfirm(msg.E2EKeyConfirm);
                 break;
             case GatewayToNodeMessage.PayloadOneofCase.CloseSession:
-                await bridge.CloseSessionAsync(msg.CloseSession.SessionId);
+                _ = bridge.CloseSessionAsync(msg.CloseSession.SessionId);
                 break;
             // PublishMcpServerAck may arrive after initial publish; ignore here.
             case GatewayToNodeMessage.PayloadOneofCase.PublishMcpServerAck:
