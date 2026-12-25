@@ -26,10 +26,21 @@ public sealed class McpServerGrain(IMetadataRepository repository) : Grain, IMcp
         await base.OnActivateAsync(cancellationToken);
     }
 
+    /// <summary>
+    /// Saves <paramref name="next"/> and only then makes it the grain's state. Changing
+    /// <c>_state</c> first would make a failed write look like success to every later reader.
+    /// </summary>
+    private async Task<McpServer> SaveAsync(McpServer next)
+    {
+        await repository.UpsertMcpServerAsync(next);
+        _state = next;
+        return _state;
+    }
+
     public async Task<McpServer> PublishAsync(SpaceId spaceId, NodeId publisherNodeId, string displayName, string command, string args)
     {
         var now = DateTimeOffset.UtcNow;
-        _state = new McpServer
+        return await SaveAsync(new McpServer
         {
             Id = new McpServerId(this.GetPrimaryKeyString()),
             SpaceId = spaceId,
@@ -43,15 +54,16 @@ public sealed class McpServerGrain(IMetadataRepository repository) : Grain, IMcp
             LastSeenAt = now,
             CreatedAt = now,
             UpdatedAt = now
-        };
-        await repository.UpsertMcpServerAsync(_state);
-        return _state;
+        });
     }
 
-    public async Task<McpServer> UpdateCommandAsync(string command, string args)
+    public async Task<McpServer> UpdateCommandAsync(string command, string args, bool currentWasApproved = true)
     {
         if (_state.Id == default)
             throw new KoratDomainException(KoratErrorCode.NotFound);
+
+        var now = DateTimeOffset.UtcNow;
+        var next = _state.Copy();
 
         // Р27: remember what this server WAS, so the owner approving the resulting access request
         // can see a diff instead of a bare "something changed". Only recorded on an actual change —
@@ -60,20 +72,28 @@ public sealed class McpServerGrain(IMetadataRepository repository) : Grain, IMcp
         if (!string.Equals(_state.LaunchCommand, command, StringComparison.Ordinal)
             || !string.Equals(_state.LaunchArguments, args, StringComparison.Ordinal))
         {
-            _state.PreviousLaunchCommand = _state.LaunchCommand;
-            _state.PreviousLaunchArguments = _state.LaunchArguments;
-            _state.DefinitionChangedAt = DateTimeOffset.UtcNow;
+            // Until the owner approves again, the baseline stays at the definition before the
+            // FIRST unapproved change. Moving it on every change would let a second, trivial edit
+            // hide the first one from the diff.
+            if (currentWasApproved || _state.DefinitionChangedAt is null)
+            {
+                next.PreviousLaunchCommand = _state.LaunchCommand;
+                next.PreviousLaunchArguments = _state.LaunchArguments;
+            }
+            next.DefinitionChangedAt = now;
         }
 
-        _state.LaunchCommand = command;
-        _state.LaunchArguments = args;
-        _state.Status = McpServerStatus.Published;
+        next.LaunchCommand = command;
+        next.LaunchArguments = args;
+        // Disable goes straight to this grain, so it can land after SpaceGrain read the server as
+        // enabled. A publisher's re-declaration must not undo the owner's decision.
+        if (next.Status != McpServerStatus.Disabled)
+            next.Status = McpServerStatus.Published;
         // 021: an update (reconnect re-publish of the same server) re-asserts it.
-        _state.IsAsserted = true;
-        _state.LastSeenAt = DateTimeOffset.UtcNow;
-        _state.UpdatedAt = DateTimeOffset.UtcNow;
-        await repository.UpsertMcpServerAsync(_state);
-        return _state;
+        next.IsAsserted = true;
+        next.LastSeenAt = now;
+        next.UpdatedAt = now;
+        return await SaveAsync(next);
     }
 
     /// <summary>
@@ -86,10 +106,10 @@ public sealed class McpServerGrain(IMetadataRepository repository) : Grain, IMcp
         if (_state.Id == default)
             throw new KoratDomainException(KoratErrorCode.NotFound);
 
-        _state.IsAsserted = asserted;
-        _state.UpdatedAt = DateTimeOffset.UtcNow;
-        await repository.UpsertMcpServerAsync(_state);
-        return _state;
+        var next = _state.Copy();
+        next.IsAsserted = asserted;
+        next.UpdatedAt = DateTimeOffset.UtcNow;
+        return await SaveAsync(next);
     }
 
     // UNWIRED/DEFERRED: the `userId` parameter is not used — DisableAsync does not record who
@@ -106,10 +126,11 @@ public sealed class McpServerGrain(IMetadataRepository repository) : Grain, IMcp
         if (_state.Id == default)
             throw new KoratDomainException(KoratErrorCode.NotFound);
 
-        var changed = StateTransitions.DisableMcpServer(_state, DateTimeOffset.UtcNow);
+        var next = _state.Copy();
+        var changed = StateTransitions.DisableMcpServer(next, DateTimeOffset.UtcNow);
         if (changed)
         {
-            await repository.UpsertMcpServerAsync(_state);
+            await SaveAsync(next);
             // Increment 1 (spec §6): disabling an http_cloud server closes its upstream MCP
             // session so a re-enable re-initializes cleanly instead of reusing stale state.
             if (Korat.Domain.McpServerTransports.IsHttpCloud(_state.Transport))
@@ -133,9 +154,10 @@ public sealed class McpServerGrain(IMetadataRepository repository) : Grain, IMcp
         if (Korat.Domain.McpServerAuthModes.IsOAuth(_state.AuthMode))
             hasUsableOAuthToken = await repository.GetMcpServerOAuthTokenCiphertextAsync(_state.Id) is not null;
 
-        var changed = StateTransitions.EnableMcpServer(_state, DateTimeOffset.UtcNow, hasUsableOAuthToken);
+        var next = _state.Copy();
+        var changed = StateTransitions.EnableMcpServer(next, DateTimeOffset.UtcNow, hasUsableOAuthToken);
         if (changed)
-            await repository.UpsertMcpServerAsync(_state);
+            await SaveAsync(next);
         return changed;
     }
 
@@ -143,7 +165,7 @@ public sealed class McpServerGrain(IMetadataRepository repository) : Grain, IMcp
         SpaceId spaceId, string displayName, string remoteUrl, string authMode, string? authHeaderName, string? secretHint)
     {
         var now = DateTimeOffset.UtcNow;
-        _state = new McpServer
+        return await SaveAsync(new McpServer
         {
             Id = new McpServerId(this.GetPrimaryKeyString()),
             SpaceId = spaceId,
@@ -159,9 +181,7 @@ public sealed class McpServerGrain(IMetadataRepository repository) : Grain, IMcp
             LastSeenAt = now,
             CreatedAt = now,
             UpdatedAt = now
-        };
-        await repository.UpsertMcpServerAsync(_state);
-        return _state;
+        });
     }
 
     public async Task<McpServer> UpdateHttpCloudConfigAsync(
@@ -171,26 +191,26 @@ public sealed class McpServerGrain(IMetadataRepository repository) : Grain, IMcp
         if (_state.Id == default)
             throw new KoratDomainException(KoratErrorCode.NotFound);
 
+        var next = _state.Copy();
         if (remoteUrl is not null)
-            _state.RemoteUrl = remoteUrl;
+            next.RemoteUrl = remoteUrl;
         if (authMode is not null)
-            _state.AuthMode = authMode;
+            next.AuthMode = authMode;
         if (clearAuthHeaderName)
-            _state.AuthHeaderName = null;
+            next.AuthHeaderName = null;
         else if (authHeaderName is not null)
-            _state.AuthHeaderName = authHeaderName;
+            next.AuthHeaderName = authHeaderName;
         // Finding 16, M4: clearSecretHint is checked BEFORE the "secretHint is not null" branch
         // so a clear always wins over a stale non-null hint — the two flags are never both
         // meaningful in the same call (the caller passes secretHint only when setting a NEW
         // secret, clearSecretHint only when clearing), but this ordering makes clear the
         // deliberate precedent, exactly mirroring the clearAuthHeaderName branch above.
         if (clearSecretHint)
-            _state.SecretHint = null;
+            next.SecretHint = null;
         else if (secretHint is not null)
-            _state.SecretHint = secretHint;
-        _state.UpdatedAt = DateTimeOffset.UtcNow;
-        await repository.UpsertMcpServerAsync(_state);
-        return _state;
+            next.SecretHint = secretHint;
+        next.UpdatedAt = DateTimeOffset.UtcNow;
+        return await SaveAsync(next);
     }
 
     public async Task<McpServer> MarkOAuthConnectedAsync()
@@ -206,9 +226,10 @@ public sealed class McpServerGrain(IMetadataRepository repository) : Grain, IMcp
             return _state;
         if (_state.Status != McpServerStatus.Published)
         {
-            _state.Status = McpServerStatus.Published;
-            _state.UpdatedAt = DateTimeOffset.UtcNow;
-            await repository.UpsertMcpServerAsync(_state);
+            var next = _state.Copy();
+            next.Status = McpServerStatus.Published;
+            next.UpdatedAt = DateTimeOffset.UtcNow;
+            await SaveAsync(next);
             await GrainFactory.GetGrain<IHttpMcpProxyGrain>(_state.Id.Value).EvictAsync();
         }
         return _state;
@@ -220,9 +241,10 @@ public sealed class McpServerGrain(IMetadataRepository repository) : Grain, IMcp
             throw new KoratDomainException(KoratErrorCode.NotFound);
         if (_state.Status != McpServerStatus.NeedsReauth)
         {
-            _state.Status = McpServerStatus.NeedsReauth;
-            _state.UpdatedAt = DateTimeOffset.UtcNow;
-            await repository.UpsertMcpServerAsync(_state);
+            var next = _state.Copy();
+            next.Status = McpServerStatus.NeedsReauth;
+            next.UpdatedAt = DateTimeOffset.UtcNow;
+            await SaveAsync(next);
             await GrainFactory.GetGrain<IHttpMcpProxyGrain>(_state.Id.Value).EvictAsync();
         }
         return _state;

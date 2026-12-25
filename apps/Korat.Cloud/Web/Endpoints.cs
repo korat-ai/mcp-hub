@@ -43,7 +43,8 @@ public static class SpaceOverviewEndpoints
             var nodesTask   = spaceGrain.ListNodesAsync();
             var serversTask = spaceGrain.ListMcpServersAsync();
             var requestsTask = spaceGrain.ListAccessRequestsAsync();
-            await Task.WhenAll(nodesTask, serversTask, requestsTask).WaitAsync(ct);
+            var grantsTask = spaceGrain.ListGrantsAsync();
+            await Task.WhenAll(nodesTask, serversTask, requestsTask, grantsTask).WaitAsync(ct);
             var nodes = nodesTask.Result;
             var servers = serversTask.Result;
             var pendingRequests = requestsTask.Result;
@@ -63,7 +64,9 @@ public static class SpaceOverviewEndpoints
             // call — so pendingAccessRequests below can tell an http_cloud server's request apart
             // from a stdio_node one without re-fetching anything.
             var serverTransports = servers.ToDictionary(s => s.Id.Value, s => s.Transport);
-            var changedServerIds = servers.Where(s => s.DefinitionChangedAt is not null).Select(s => s.Id).ToHashSet();
+            var changedServerIds = servers
+                .Where(s => AccessRequestEndpoints.HasUnreviewedDefinition(s, grantsTask.Result))
+                .Select(s => s.Id).ToHashSet();
             var pendingOnly = pendingRequests.Where(r => r.Status == AccessRequestStatus.Pending).ToList();
             var agentNames = await FriendlyNameHelpers.ResolveAgentNamesAsync(
                 pendingOnly.Select(r => r.ConsumerId.Value).Distinct(),
@@ -206,8 +209,23 @@ internal sealed class PatchHttpMcpServerRequest
     public string? ClientSecret { get; set; }
 }
 
+/// <summary>
+/// The change itself is saved, but part of the cleanup it requires is not. Never reported as
+/// success, and 503 because repeating the same request completes it.
+/// </summary>
+internal static class TeardownResults
+{
+    public static IResult Incomplete(string detail) =>
+        Results.Problem(detail, statusCode: StatusCodes.Status503ServiceUnavailable,
+            extensions: new Dictionary<string, object?> { ["code"] = "teardown_incomplete" });
+}
+
 public static class McpServerEndpoints
 {
+    private static bool IsSameOrigin(string? left, string? right) =>
+        Uri.TryCreate(left, UriKind.Absolute, out var a) && Uri.TryCreate(right, UriKind.Absolute, out var b)
+        && Uri.Compare(a, b, UriComponents.SchemeAndServer, UriFormat.SafeUnescaped, StringComparison.OrdinalIgnoreCase) == 0;
+
     public static void MapMcpServerEndpoints(this WebApplication app)
     {
         // Increment 1 (HTTP MCP direct-to-Space, Task 3): owner registers a new http_cloud
@@ -327,6 +345,7 @@ public static class McpServerEndpoints
             SpaceResolver spaceResolver,
             Korat.Domain.Persistence.IEnvelopeCrypto envelopeCrypto,
             IMetadataRepository repository,
+            Korat.Cloud.Gateways.SessionTerminator terminator,
             IAuditLog auditLog,
             Korat.Cloud.Mcp.Oauth.McpOAuthDiscoveryService discovery,
             Korat.Cloud.Mcp.Oauth.McpOAuthClientRegistrar registrar,
@@ -387,6 +406,16 @@ public static class McpServerEndpoints
             var willBeOAuth = Korat.Domain.McpServerAuthModes.IsOAuth(effectiveAuthModeAfterPatch);
             var remoteUrlChanging = body.RemoteUrl is not null && body.RemoteUrl != server.RemoteUrl;
 
+            // A stored secret belongs to the host it was issued for. Sending it to whatever host
+            // the URL points at next would hand it over, so the owner has to enter it again.
+            var originChanging = remoteUrlChanging && !IsSameOrigin(server.RemoteUrl, body.RemoteUrl);
+            if (originChanging && server.SecretHint is not null && body.Secret is null
+                && effectiveAuthMode is Korat.Domain.McpServerAuthModes.Bearer or Korat.Domain.McpServerAuthModes.Header)
+                return Results.Json(new
+                {
+                    error = "secret is required when remoteUrl moves to another host: the stored secret is not sent to a new host. Send an empty secret to remove it."
+                }, statusCode: 400);
+
             string? hint = null;
             var secretChanged = false;
             // Finding 16, M4: clearSecretHint must be threaded through as its OWN flag, not
@@ -397,43 +426,50 @@ public static class McpServerEndpoints
             // too" — the bug this finding describes: a cleared secret's hasSecret would silently
             // keep reporting true forever.
             var clearSecretHint = false;
+            string? newSecret = null;
             if (body.Secret is { Length: > 0 })
             {
                 var ciphertext = await envelopeCrypto.EncryptAsync(
                     server.SpaceId, Korat.Cloud.Security.Envelope.McpServerSecretCrypto.Aad(mcpServerId), body.Secret, ct);
                 hint = body.Secret.Length >= 8 ? $"…{body.Secret[^4..]}" : "…";
-                await repository.SetMcpServerSecretAsync(mcpServerId, ciphertext, hint, ct);
+                newSecret = ciphertext;
                 secretChanged = true;
             }
-            else if (body.Secret is { Length: 0 })
+            else if (body.Secret is { Length: 0 } || (originChanging && server.SecretHint is not null))
             {
-                await repository.ClearMcpServerSecretAsync(mcpServerId, ct);
                 clearSecretHint = true;
                 secretChanged = true;
             }
+
+            // Everything above only validates. From here on the server changes step by step, and a
+            // closed browser tab must not stop half-way through.
+            // On a move to another host the old secret goes first and the new one comes last, so
+            // that no intermediate state pairs a secret with the wrong host.
+            if (clearSecretHint || originChanging)
+                await repository.ClearMcpServerSecretAsync(mcpServerId, CancellationToken.None);
+            if (newSecret is not null && !originChanging)
+                await repository.SetMcpServerSecretAsync(mcpServerId, newSecret, hint!, CancellationToken.None);
 
             // Increment 2 (oauth edit-path invalidation, spec §"Edit path"): a token minted with
             // resource=<old RemoteUrl> must never be dialed against a new host — and switching
             // AWAY from oauth must destroy the stored token/DCR-client ciphertext, not leave it as
             // dead storage a future switch-back-to-oauth could accidentally resurrect.
             if (wasOAuth && (remoteUrlChanging || (body.AuthMode is not null && !willBeOAuth)))
-                await repository.ClearMcpServerOAuthTokenAsync(mcpServerId, ct);
+                await repository.ClearMcpServerOAuthTokenAsync(mcpServerId, CancellationToken.None);
 
             var serverGrain = clusterClient.GetGrain<IMcpServerGrain>(serverId);
             var updated = await serverGrain.UpdateHttpCloudConfigAsync(
                 body.RemoteUrl, body.AuthMode, body.AuthHeaderName, hint,
                 clearAuthHeaderName: body.ClearAuthHeaderName, clearSecretHint: clearSecretHint);
+            if (newSecret is not null && originChanging)
+                await repository.SetMcpServerSecretAsync(mcpServerId, newSecret, hint!, CancellationToken.None);
 
-            object? connect = null;
-            if (willBeOAuth && (!wasOAuth || remoteUrlChanging))
+            // Switching TO oauth, or an oauth server's RemoteUrl just changed: (re-)establish
+            // consent — the row must not keep serving a token minted for a different host/mode.
+            var needsConsent = willBeOAuth && (!wasOAuth || remoteUrlChanging);
+            if (needsConsent)
             {
-                // Switching TO oauth, or an oauth server's RemoteUrl just changed: (re-)establish
-                // consent — the row must not keep serving a token minted for a different host/mode.
                 updated = await serverGrain.MarkNeedsReauthAsync();
-                var publicOrigin = Korat.Cloud.Web.Mcp.McpOAuthConnectActionBuilder.ResolveOrigin(cliOptions.Value, ctx.Request);
-                connect = await Korat.Cloud.Web.Mcp.McpOAuthConnectActionBuilder.BuildAsync(
-                    updated, body.ClientId, body.ClientSecret, userId.Value, publicOrigin,
-                    discovery, registrar, repository, envelopeCrypto, clusterClient, ct);
             }
             else if (wasOAuth && !willBeOAuth && updated.Status == McpServerStatus.NeedsReauth)
             {
@@ -466,6 +502,13 @@ public static class McpServerEndpoints
             // secret change, since a stale cached RemoteUrl is the identical staleness bug.
             await clusterClient.GetGrain<IHttpMcpProxyGrain>(serverId).EvictAsync();
 
+            // Р26: permissions were given for the previous URL and auth settings. Admission refuses
+            // them from now on; suspend them so consumers ask again and the owner can approve, and
+            // stop the sessions still running under them.
+            var affected = await clusterClient.GetGrain<ISpaceGrain>(spaceId.Value.Value)
+                .SuspendOutdatedGrantsAsync(mcpServerId);
+            var unconfirmed = await terminator.TerminateSessionsAsync(affected, SessionCloseReason.Revoked);
+
             await auditLog.RecordAsync(new AuditEvent(
                 Action: AuditActions.McpServerPatch,
                 TargetType: "mcp_server",
@@ -477,9 +520,22 @@ public static class McpServerEndpoints
                 {
                     remoteUrlChanged = body.RemoteUrl is not null,
                     authModeChanged = body.AuthMode is not null,
-                    secretChanged
+                    secretChanged,
+                    terminatedSessions = affected.Count - unconfirmed,
+                    unconfirmedSessions = unconfirmed
                 })),
-                required: true, ct);
+                required: true, CancellationToken.None);
+
+            // Last, because it calls the provider: the change above is complete without it, and the
+            // owner can start the consent again later.
+            object? connect = null;
+            if (needsConsent)
+            {
+                var publicOrigin = Korat.Cloud.Web.Mcp.McpOAuthConnectActionBuilder.ResolveOrigin(cliOptions.Value, ctx.Request);
+                connect = await Korat.Cloud.Web.Mcp.McpOAuthConnectActionBuilder.BuildAsync(
+                    updated, body.ClientId, body.ClientSecret, userId.Value, publicOrigin,
+                    discovery, registrar, repository, envelopeCrypto, clusterClient, ct);
+            }
 
             return Results.Ok(new
             {
@@ -555,7 +611,7 @@ public static class McpServerEndpoints
                         SpaceId: spaceId.Value.Value,
                         ActorType: AuditActorTypes.User,
                         ActorId: userId.Value.ToString()),
-                        required: true, ct);
+                        required: true, CancellationToken.None);
                 }
                 return Results.NoContent();
             }
@@ -609,7 +665,7 @@ public static class McpServerEndpoints
                         SpaceId: spaceId.Value.Value,
                         ActorType: AuditActorTypes.User,
                         ActorId: userId.Value.ToString()),
-                        required: true, ct);
+                        required: true, CancellationToken.None);
                 }
                 return Results.NoContent();
             }
@@ -646,8 +702,10 @@ public static class McpServerEndpoints
                 var result = await grain.DeleteMcpServerAsync(new McpServerId(serverId), userId);
                 if (!result.Deleted)
                     return Results.NotFound(); // not in Space → 404
-                foreach (var sessionId in result.AffectedSessionIds)
-                    await terminator.TerminateSessionAsync(sessionId, SessionCloseReason.ServerUnavailable, ct);
+                // The server is gone, so there is nothing to repeat: a session whose close was not
+                // confirmed is refused by the relay already, and the background sweeps finish it.
+                var unconfirmed = await terminator.TerminateSessionsAsync(
+                    result.AffectedSessionIds, SessionCloseReason.ServerUnavailable);
                 // 032 C1: audited fail-closed; the terminated-session count doubles as the
                 // session.force_close record for this teardown (plan §1.3).
                 await auditLog.RecordAsync(new AuditEvent(
@@ -657,8 +715,12 @@ public static class McpServerEndpoints
                     SpaceId: spaceId.Value.Value,
                     ActorType: AuditActorTypes.User,
                     ActorId: userId.Value.ToString(),
-                    DetailsJson: AuditDetails.Json(new { terminatedSessions = result.AffectedSessionIds.Count })),
-                    required: true, ct);
+                    DetailsJson: AuditDetails.Json(new
+                    {
+                        terminatedSessions = result.AffectedSessionIds.Count - unconfirmed,
+                        unconfirmedSessions = unconfirmed
+                    })),
+                    required: true, CancellationToken.None);
                 return Results.NoContent();
             }
             catch (Exception ex)
@@ -803,8 +865,8 @@ public static class NodeEndpoints
 
                 // Grant revocation (inside PruneAgentNodesAsync) may have left live sessions
                 // pointing at a revoked grant — tear them down, same as GrantRevoke/McpServerDelete.
-                foreach (var sessionId in result.AffectedSessionIds)
-                    await terminator.TerminateSessionAsync(sessionId, SessionCloseReason.Revoked, ct);
+                var unconfirmed = await terminator.TerminateSessionsAsync(
+                    result.AffectedSessionIds, SessionCloseReason.Revoked);
 
                 // 032 C1: audited fail-closed, even on a zero-match prune (mirrors McpServerDelete —
                 // "nothing matched" is still an owner-initiated action worth a durable record).
@@ -820,9 +882,15 @@ public static class NodeEndpoints
                         kind = body.Kind,
                         olderThanDays,
                         prunedCount = result.PrunedNames.Count,
-                        terminatedSessions = result.AffectedSessionIds.Count
+                        failedCount = result.FailedNames.Count,
+                        terminatedSessions = result.AffectedSessionIds.Count - unconfirmed,
+                        unconfirmedSessions = unconfirmed
                     })),
-                    required: true, ct);
+                    required: true, CancellationToken.None);
+
+                if (result.FailedNames.Count > 0)
+                    return TeardownResults.Incomplete(
+                        $"Removed {result.PrunedNames.Count} runtime(s), but could not remove: {string.Join(", ", result.FailedNames)}. Run the prune again to finish.");
 
                 return Results.Ok(new
                 {
@@ -867,7 +935,8 @@ public static class AccessRequestEndpoints
             var requestsTask = grain.ListAccessRequestsAsync();
             var serversTask  = grain.ListMcpServersAsync();
             var nodesTask    = grain.ListNodesAsync();
-            await Task.WhenAll(requestsTask, serversTask, nodesTask).WaitAsync(ct);
+            var grantsTask   = grain.ListGrantsAsync();
+            await Task.WhenAll(requestsTask, serversTask, nodesTask, grantsTask).WaitAsync(ct);
 
             var pendingRequests = requestsTask.Result.Where(r => r.Status == AccessRequestStatus.Pending).ToList();
             var listServerNames = serversTask.Result.ToDictionary(s => s.Id.Value, s => s.DisplayName);
@@ -915,6 +984,8 @@ public static class AccessRequestEndpoints
                 // definition moved after a previous approval — the case that must never be a
                 // one-click yes.
                 definitionChange = ProjectDefinitionChange(
+                    r.Status, listServerDefinitions.GetValueOrDefault(r.McpServerId.Value), grantsTask.Result),
+                definition = ProjectDefinition(
                     r.Status, listServerDefinitions.GetValueOrDefault(r.McpServerId.Value))
             }));
         }).RequireSpaceOwner()
@@ -942,6 +1013,7 @@ public static class AccessRequestEndpoints
             // Resolve display names from the grain's in-memory state (G4: no repo injection).
             var servers = await grain.ListMcpServersAsync();
             var nodes = await grain.ListNodesAsync();
+            var grants = await grain.ListGrantsAsync();
             var server = servers.FirstOrDefault(s => s.Id == request.McpServerId);
             var agentNode = nodes.FirstOrDefault(n => n.Id == request.RequestedByNodeId);
             var publisherNode = nodes.FirstOrDefault(n => n.Id == request.PublisherNodeId);
@@ -972,7 +1044,8 @@ public static class AccessRequestEndpoints
                 publisherNodeName = server is not null && Korat.Domain.McpServerTransports.IsHttpCloud(server.Transport)
                     ? null : (publisherNode?.DisplayName ?? request.PublisherNodeId.Value),
                 requestedAt = request.RequestedAt,
-                definitionChange = ProjectDefinitionChange(request.Status, server)
+                definitionChange = ProjectDefinitionChange(request.Status, server, grants),
+                definition = ProjectDefinition(request.Status, server)
             });
         }).RequireSpaceOwner()
           .RequireRateLimiting(RateLimiterRegistration.OwnerManagementPolicy);
@@ -996,12 +1069,18 @@ public static class AccessRequestEndpoints
             if (!requests.Any(r => r.Id.Value == requestId))
                 return Results.NotFound(); // cross-Space attempt → 404
 
+            // Optional: which definition the owner was looking at. Older clients send no body.
+            var (validBody, reviewedDigest) = await ReadReviewedDigestAsync(ctx.Request, ct);
+            if (!validBody)
+                return Results.Json(new { error = "invalid JSON body." }, statusCode: 400);
+
             try
             {
                 // Pass the resolved userId so the audit trail records a real identity.
-                var grant = await grain.ApproveAccessRequestAsync(
+                var grant = await grain.ApproveReviewedAccessRequestAsync(
                     new AccessRequestId(requestId),
-                    userId);
+                    userId,
+                    reviewedDigest);
                 // 032 C1: privileged mutation — audited fail-closed (after grain success).
                 await auditLog.RecordAsync(new AuditEvent(
                     Action: AuditActions.AccessRequestApprove,
@@ -1011,7 +1090,7 @@ public static class AccessRequestEndpoints
                     ActorType: AuditActorTypes.User,
                     ActorId: userId.Value.ToString(),
                     DetailsJson: AuditDetails.Json(new { grantId = grant.Id.Value })),
-                    required: true, ct);
+                    required: true, CancellationToken.None);
                 // Return a slim DTO — full Grant graph hits Orleans/JSON serialization edges in tests.
                 return Results.Ok(new { id = grant.Id.Value, status = grant.Status.ToString() });
             }
@@ -1057,7 +1136,7 @@ public static class AccessRequestEndpoints
                     SpaceId: spaceId.Value.Value,
                     ActorType: AuditActorTypes.User,
                     ActorId: userId.Value.ToString()),
-                    required: true, ct);
+                    required: true, CancellationToken.None);
                 return Results.NoContent();
             }
             catch (Exception ex)
@@ -1071,9 +1150,58 @@ public static class AccessRequestEndpoints
           .RequireRateLimiting(RateLimiterRegistration.OwnerManagementPolicy);
     }
 
-    private static DefinitionChange? ProjectDefinitionChange(AccessRequestStatus status, Domain.Entities.McpServer? server)
+    /// <summary>
+    /// The definition moved and the owner has not approved the current one for anybody yet. Judged
+    /// by the permissions rather than by <c>DefinitionChangedAt</c> alone: that timestamp stays set
+    /// after the approval, and a warning that never goes away teaches the owner to ignore it.
+    /// </summary>
+    internal static bool HasUnreviewedDefinition(
+        Domain.Entities.McpServer server, IReadOnlyList<Domain.Entities.Grant> grants)
     {
-        if (status != AccessRequestStatus.Pending || server?.DefinitionChangedAt is not { } changedAt)
+        if (server.DefinitionChangedAt is null)
+            return false;
+        var digest = McpServerDefinition.Digest(server);
+        return !grants.Any(g => g.McpServerId == server.Id
+            && string.Equals(g.ApprovedDefinitionDigest, digest, StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// Identifies the definition a pending request would be approved for. The client sends the
+    /// digest back with the approval, so a definition replaced in the meantime is not approved
+    /// unseen. The launch command is deliberately not included.
+    /// </summary>
+    private static ReviewedDefinition? ProjectDefinition(AccessRequestStatus status, Domain.Entities.McpServer? server) =>
+        status != AccessRequestStatus.Pending || server is null
+            ? null
+            : new ReviewedDefinition(McpServerDefinition.Digest(server), server.Transport, server.RemoteUrl);
+
+    private static async Task<(bool Valid, string? Digest)> ReadReviewedDigestAsync(HttpRequest request, CancellationToken ct)
+    {
+        using var reader = new StreamReader(request.Body);
+        var text = await reader.ReadToEndAsync(ct);
+        if (string.IsNullOrWhiteSpace(text))
+            return (true, null);
+        try
+        {
+            using var body = JsonDocument.Parse(text);
+            if (body.RootElement.ValueKind != JsonValueKind.Object)
+                return (false, null);
+            if (!body.RootElement.TryGetProperty("definitionDigest", out var digest)
+                || digest.ValueKind == JsonValueKind.Null)
+                return (true, null);
+            return digest.ValueKind == JsonValueKind.String ? (true, digest.GetString()) : (false, null);
+        }
+        catch (JsonException)
+        {
+            return (false, null);
+        }
+    }
+
+    private static DefinitionChange? ProjectDefinitionChange(
+        AccessRequestStatus status, Domain.Entities.McpServer? server, IReadOnlyList<Domain.Entities.Grant> grants)
+    {
+        if (status != AccessRequestStatus.Pending || server?.DefinitionChangedAt is not { } changedAt
+            || !HasUnreviewedDefinition(server, grants))
             return null;
 
         return new DefinitionChange(
@@ -1083,6 +1211,8 @@ public static class AccessRequestEndpoints
             server.LaunchCommand,
             server.LaunchArguments);
     }
+
+    private sealed record ReviewedDefinition(string Digest, string Transport, string? RemoteUrl);
 
     private sealed record DefinitionChange(
         DateTimeOffset ChangedAt,
@@ -1165,8 +1295,7 @@ public static class GrantEndpoints
             {
                 // 022/Step-A: flip the grant and terminate every live session it backed.
                 var affected = await grain.RevokeGrantAsync(new GrantId(grantId), userId);
-                foreach (var sessionId in affected)
-                    await terminator.TerminateSessionAsync(sessionId, SessionCloseReason.Revoked, ct);
+                var unconfirmed = await terminator.TerminateSessionsAsync(affected, SessionCloseReason.Revoked);
                 // 032 C1: audited fail-closed; the terminated-session count doubles as the
                 // session.force_close record for this teardown (plan §1.3).
                 await auditLog.RecordAsync(new AuditEvent(
@@ -1176,8 +1305,15 @@ public static class GrantEndpoints
                     SpaceId: spaceId.Value.Value,
                     ActorType: AuditActorTypes.User,
                     ActorId: userId.Value.ToString(),
-                    DetailsJson: AuditDetails.Json(new { terminatedSessions = affected.Count })),
-                    required: true, ct);
+                    DetailsJson: AuditDetails.Json(new
+                    {
+                        terminatedSessions = affected.Count - unconfirmed,
+                        unconfirmedSessions = unconfirmed
+                    })),
+                    required: true, CancellationToken.None);
+                if (unconfirmed > 0)
+                    return TeardownResults.Incomplete(
+                        $"The permission is revoked, but {unconfirmed} open session(s) could not be confirmed as closed. Revoke it again to finish.");
                 return Results.NoContent();
             }
             catch (Exception ex)

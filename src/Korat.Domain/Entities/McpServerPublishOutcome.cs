@@ -43,7 +43,17 @@ public sealed record McpServerRedefinition(
 /// Р26/Р27: the result of a declarative re-sync — the servers it asserted, plus every redefinition
 /// it performed along the way. Redefinitions are collected rather than summarised because each one
 /// carries its own before/after pair and its own set of sessions to terminate.
+///
+/// <para><see cref="ConflictingNames"/> lists the declared servers whose name already belongs to
+/// another runtime. One such name must not reject the rest of the declaration, so the caller
+/// reports it on its own.</para>
+///
+/// <para><see cref="Incomplete"/> means the store failed part-way. The redefinitions performed
+/// before that point are still returned: their permissions are already suspended, so their live
+/// sessions have to be closed even though the caller must treat the sync itself as failed.</para>
 /// </summary>
 public sealed record McpServerSyncOutcome(
     IReadOnlyList<McpServer> Servers,
-    IReadOnlyList<McpServerRedefinition> Redefinitions);
+    IReadOnlyList<McpServerRedefinition> Redefinitions,
+    IReadOnlyList<string> ConflictingNames,
+    bool Incomplete = false);

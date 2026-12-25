@@ -1,3 +1,4 @@
+using Korat.Domain;
 using Korat.Domain.Persistence;
 using Korat.Relay.V1;
 
@@ -118,7 +119,7 @@ public sealed partial class HttpMcpProxyGrain
         // stalled push, read or notification retry delay before cancelling both.
         if (!_consumers.TryGetValue(consumer.SessionId.Value, out var current) ||
             !ReferenceEquals(current, consumer) || !consumer.TryRetire()) return;
-        try { routingTable.CloseSession(consumer.SessionId); }
+        try { routingTable.EndSession(consumer.SessionId, SessionCloseReason.Completed); }
         catch (Exception) { logger.LogWarning("HttpMcpProxyGrain: notification route cleanup failed"); }
         await PersistClosedAsync(consumer);
         if (!_consumers.TryRemove(new KeyValuePair<string, ConsumerUpstream>(consumer.SessionId.Value, consumer))) return;

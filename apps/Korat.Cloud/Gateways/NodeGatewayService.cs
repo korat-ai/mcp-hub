@@ -151,6 +151,12 @@ public sealed class NodeGatewayService(
         // can attribute messages to the correct node without re-reading the proto field.
         var conn = new ConnectionContext();
 
+        // gRPC allows one write at a time per stream. Replies written here (Hello, heartbeat,
+        // publish and session acks) and frames written by the routing table share this lock; two
+        // writes at once fail the stream and drop every session on it.
+        var writer = new PublisherWriter(responseStream);
+        responseStream = writer;
+
         // Reconnect safety (fix #1/#2): each accepted Hello issues a unique epoch from
         // RegisterStreamAsync. The epoch is passed to UnregisterStreamAsync in the finally
         // block so an old stream's teardown cannot evict the newer stream's registration
@@ -228,8 +234,6 @@ public sealed class NodeGatewayService(
                                     repository is IMemberPublisherStopStore stops &&
                                     SupportsPublisherChecks(conn, message.Hello, authority))
                                 {
-                                    // Heartbeats and publication replies share the same physical writer.
-                                    responseStream = new PublisherWriter(responseStream);
                                     var connection = conn.ConnectionId;
                                     registration = new(conn.SpaceId, authority, stops,
                                         id => clusterClient.GetGrain<IPublisherSessionGrain>(id),
@@ -412,22 +416,9 @@ public sealed class NodeGatewayService(
                         // other three paths (peer CloseSession, revoke/delete, payload-limit
                         // violation).
                         var route = await routingTable.GetRouteAsync(sessionId, CancellationToken.None);
-                        routingTable.CloseSession(sessionId);
+                        await routingTable.EndSessionAsync(sessionId, SessionCloseReason.Completed);
                         if (route is { IsHttpCloud: true } r)
                             await routingTable.CloseHttpCloudConsumerSessionAsync(r.McpServerId, sessionId, CancellationToken.None);
-
-                        try
-                        {
-                            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-                            await clusterClient.GetGrain<ISessionGrain>(sessionId.Value)
-                                .CloseAsync(SessionCloseReason.Completed)
-                                .WaitAsync(cts.Token);
-                        }
-                        catch (Exception ex)
-                        {
-                            logger.LogWarning("Session close on agent teardown failed session={SessionId} errorType={ErrorType}",
-                                sessionId.Value, ex.GetType().Name);
-                        }
                     }
                     // No MarkOfflineAsync for agents (LOCKED #1, 022).
                 }
@@ -547,7 +538,7 @@ public sealed class NodeGatewayService(
         }
 
         // Drop routing entry first so any in-flight ForwardFrameAsync returns false.
-        routingTable.CloseSession(sessionId);
+        routingTable.EndSession(sessionId, SessionCloseReason.Completed);
 
         // Increment 1 (Crux Finding 5): for an http_cloud session there is no publisher stream
         // to forward CloseSession to — release this consumer's upstream MCP session inside
@@ -880,7 +871,7 @@ public sealed class NodeGatewayService(
                 string.Join(' ', publish.Args));
             var server = publishOutcome.Server;
             if (publishOutcome.Redefinition is not null)
-                await HandleRedefinitionAsync(publishOutcome.Redefinition, cancellationToken);
+                await HandleRedefinitionAsync(publishOutcome.Redefinition);
 
             if (server is null) // Tombstoned (node,name): refuse re-publish — see delete-tombstone design.
             {
@@ -954,8 +945,7 @@ public sealed class NodeGatewayService(
     /// happened inside the grain, before this runs — so the security property holds even if
     /// everything here throws.</para>
     /// </summary>
-    private async Task HandleRedefinitionAsync(
-        Korat.Domain.Entities.McpServerRedefinition redefinition, CancellationToken cancellationToken)
+    private async Task HandleRedefinitionAsync(Korat.Domain.Entities.McpServerRedefinition redefinition)
     {
         logger.LogWarning(
             "MCP server redefined under an approved name — {Count} permission(s) suspended "
@@ -965,20 +955,9 @@ public sealed class NodeGatewayService(
             redefinition.DisplayName,
             redefinition.SessionsToTerminate.Count);
 
-        foreach (var sessionId in redefinition.SessionsToTerminate)
-        {
-            try
-            {
-                await sessionTerminator.TerminateSessionAsync(
-                    sessionId, SessionCloseReason.Revoked, cancellationToken);
-            }
-            catch (Exception ex)
-            {
-                logger.LogError(
-                    "Failed to terminate session after redefinition sessionId={SessionId} errorType={ErrorType}",
-                    sessionId.Value, ex.GetType().Name);
-            }
-        }
+        // Not tied to the runtime's stream: disconnecting right after the publish must not leave
+        // sessions running under suspended permissions.
+        await sessionTerminator.TerminateSessionsAsync(redefinition.SessionsToTerminate, SessionCloseReason.Revoked);
 
         try
         {
@@ -998,7 +977,7 @@ public sealed class NodeGatewayService(
                     suspendedGrants = redefinition.SuspendedGrantIds.Count,
                     terminatedSessions = redefinition.SessionsToTerminate.Count,
                 })),
-                required: false, cancellationToken);
+                required: false, CancellationToken.None);
         }
         catch (Exception ex)
         {
@@ -1034,7 +1013,9 @@ public sealed class NodeGatewayService(
             var syncOutcome = await spaceGrain.SyncMcpServersWithOutcomeAsync(conn.NodeId, specs);
             var servers = syncOutcome.Servers;
             foreach (var redefinition in syncOutcome.Redefinitions)
-                await HandleRedefinitionAsync(redefinition, cancellationToken);
+                await HandleRedefinitionAsync(redefinition);
+            if (syncOutcome.Incomplete)
+                throw new InvalidOperationException("SyncMcpServers stopped part-way.");
 
             logger.LogInformation(
                 "SyncMcpServers: upserted {Count} servers node={NodeId}",
@@ -1054,6 +1035,17 @@ public sealed class NodeGatewayService(
                         DisplayName = server.DisplayName
                     }
                 }, cancellationToken);
+            }
+
+            // One name taken by another runtime no longer rejects the whole declaration, so say
+            // which one was refused. RequestId is empty like the acks above.
+            foreach (var name in syncOutcome.ConflictingNames)
+            {
+                logger.LogWarning("SyncMcpServers: duplicate server name node={NodeId} displayName={DisplayName}",
+                    conn.NodeId.Value, name);
+                await DenyAsync(responseStream,
+                    $"MCP server '{name}' was not published: another runtime already uses this name.",
+                    cancellationToken: cancellationToken);
             }
         }
         catch (Exception ex)

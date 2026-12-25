@@ -132,6 +132,12 @@ public sealed class McpServer
     public DateTimeOffset? LastSeenAt { get; set; }
     public DateTimeOffset CreatedAt { get; init; }
     public DateTimeOffset UpdatedAt { get; set; }
+
+    /// <summary>
+    /// A copy to change and persist before it replaces the original, so a failed write never
+    /// leaves in-memory state that the database does not have.
+    /// </summary>
+    public McpServer Copy() => (McpServer)MemberwiseClone();
 }
 
 /// <summary>
@@ -181,6 +187,9 @@ public sealed class AccessRequest
     public DateTimeOffset RequestedAt { get; init; }
     public DateTimeOffset? ResolvedAt { get; set; }
     public UserId? ResolvedByUserId { get; set; }
+
+    /// <inheritdoc cref="McpServer.Copy"/>
+    public AccessRequest Copy() => (AccessRequest)MemberwiseClone();
 }
 
 /// <summary>Выданное разрешение: пара (агент, MCP-сервер) может открыть relay-сессию.</summary>
@@ -206,6 +215,9 @@ public sealed class Grant
     public DateTimeOffset ApprovedAt { get; init; }
     public DateTimeOffset? RevokedAt { get; set; }
     public UserId? RevokedByUserId { get; set; }
+
+    /// <inheritdoc cref="McpServer.Copy"/>
+    public Grant Copy() => (Grant)MemberwiseClone();
 }
 
 /// <summary>Операционная история relay-сессии. Содержимое MCP-пакетов не хранится — только метаданные.</summary>

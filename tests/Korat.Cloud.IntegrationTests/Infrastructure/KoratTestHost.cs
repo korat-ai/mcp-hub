@@ -516,7 +516,8 @@ public sealed class KoratIntegrationFixture : IAsyncLifetime
                 services.AddSerializer(serializerBuilder =>
                     serializerBuilder.AddJsonSerializer(isSupported: type => type.Namespace?.StartsWith("Korat") == true));
                 services.AddDbContextFactory<KoratDbContext>(options =>
-                    options.UseInMemoryDatabase(KoratTestDatabase.Name, KoratTestDatabase.Root));
+                    options.UseInMemoryDatabase(KoratTestDatabase.Name, KoratTestDatabase.Root)
+                        .AddInterceptors(SaveFailureInjector.Instance));
                 services.AddSingleton<IMetadataRepository, EfMetadataRepository>();
                 // PR-2 Task 3: ThreadGrain needs IEnvelopeCrypto — the silo has its OWN DI
                 // container (separate from the web host's), so it needs its own KEK. See

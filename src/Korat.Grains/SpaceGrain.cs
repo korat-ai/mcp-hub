@@ -101,7 +101,12 @@ public sealed class SpaceGrain(IMetadataRepository repository) : Grain, ISpaceGr
                 {
                     var serverGrain = GrainFactory.GetGrain<IMcpServerGrain>(existing.Id.Value);
                     var beforeDigest = McpServerDefinition.Digest(existing);
-                    var updated = await serverGrain.UpdateCommandAsync(command, args);
+                    // Р27: the diff the owner sees must start from what was last APPROVED. Several
+                    // changes in a row before the next approval would otherwise show only the last,
+                    // harmless-looking step.
+                    var currentWasApproved = _grants.Any(g => g.McpServerId == existing.Id
+                        && string.Equals(g.ApprovedDefinitionDigest, beforeDigest, StringComparison.Ordinal));
+                    var updated = await serverGrain.UpdateCommandAsync(command, args, currentWasApproved);
                     _mcpServerIds.Add(updated.Id);
                     McpServerRedefinition? redefinition = null;
 
@@ -117,7 +122,11 @@ public sealed class SpaceGrain(IMetadataRepository repository) : Grain, ISpaceGr
                     // about. Live sessions are returned to the caller for termination — a session
                     // opened against the old definition must not keep running against the new one.
                     var afterDigest = McpServerDefinition.Digest(updated);
-                    if (!string.Equals(beforeDigest, afterDigest, StringComparison.Ordinal))
+                    // The second condition finishes a redefinition that failed between saving the
+                    // new definition and suspending the permissions: the daemon's retry declares the
+                    // same definition, so comparing before and after alone would find nothing to do.
+                    if (!string.Equals(beforeDigest, afterDigest, StringComparison.Ordinal)
+                        || _grants.Any(g => IsActiveForOtherDefinition(g, updated.Id, afterDigest)))
                         redefinition = await SuspendGrantsForRedefinedServerAsync(
                             existing, updated, beforeDigest, afterDigest);
 
@@ -236,32 +245,58 @@ public sealed class SpaceGrain(IMetadataRepository repository) : Grain, ISpaceGr
         var now = DateTimeOffset.UtcNow;
         var suspended = new List<GrantId>();
 
-        foreach (var grant in _grants.Where(g => g.McpServerId == after.Id && g.Status == GrantStatus.Active).ToList())
+        foreach (var grant in _grants.Where(g => g.McpServerId == after.Id
+                     && g.Status == GrantStatus.Active
+                     // A permission already given for the new definition stays (retry of a
+                     // half-finished redefinition after the owner approved again).
+                     && !string.Equals(g.ApprovedDefinitionDigest, afterDigest, StringComparison.Ordinal)).ToList())
         {
-            StateTransitions.SuspendGrantForRedefinition(grant, now);
-            await repository.UpsertGrantAsync(grant);
-            UpsertCachedGrant(grant);
+            await ChangeGrantAsync(grant, g => StateTransitions.SuspendGrantForRedefinition(g, now));
             suspended.Add(grant.Id);
         }
 
-        // Sessions are looked up per suspended grant (not per server) so the returned set is
-        // exactly "sessions that were running under a permission we just took away".
-        var sessions = new List<SessionId>();
-        foreach (var grantId in suspended)
-            sessions.AddRange(await FindLiveSessionsForGrantAsync(grantId));
+        // Every session still running under a permission for this server that is no longer in
+        // force. Not only the ones suspended a moment ago: an earlier attempt may have suspended
+        // the permission and failed before its sessions were closed.
+        var sessions = await FindLiveSessionsForRevokedGrantsAsync(after.Id);
 
+        // On a retry `before` is already the new definition; the saved history has the old one.
+        var retried = string.Equals(beforeDigest, afterDigest, StringComparison.Ordinal);
         return new McpServerRedefinition(
             ServerId: after.Id,
             SpaceId: after.SpaceId,
             DisplayName: after.DisplayName,
-            PreviousCommand: before.LaunchCommand,
-            PreviousArguments: before.LaunchArguments,
+            PreviousCommand: retried ? after.PreviousLaunchCommand ?? before.LaunchCommand : before.LaunchCommand,
+            PreviousArguments: retried ? after.PreviousLaunchArguments ?? before.LaunchArguments : before.LaunchArguments,
             NewCommand: after.LaunchCommand,
             NewArguments: after.LaunchArguments,
             PreviousDigest: beforeDigest,
             NewDigest: afterDigest,
             SuspendedGrantIds: suspended,
-            SessionsToTerminate: sessions.Distinct().ToList());
+            SessionsToTerminate: sessions);
+    }
+
+    private static bool IsActiveForOtherDefinition(Grant grant, McpServerId serverId, string currentDigest) =>
+        grant.McpServerId == serverId
+        && grant.Status == GrantStatus.Active
+        // An empty digest is a permission from before Р26. Admission already refuses it, and a
+        // daemon that merely reconnects must not raise a redefinition for it.
+        && grant.ApprovedDefinitionDigest.Length > 0
+        && !string.Equals(grant.ApprovedDefinitionDigest, currentDigest, StringComparison.Ordinal);
+
+    public async Task<IReadOnlyList<SessionId>> SuspendOutdatedGrantsAsync(McpServerId serverId)
+    {
+        await HydrateAsync(CancellationToken.None);
+        if (!_mcpServerIds.Contains(serverId))
+            return [];
+
+        var server = await GrainFactory.GetGrain<IMcpServerGrain>(serverId.Value).GetAsync();
+        var digest = McpServerDefinition.Digest(server);
+        var now = DateTimeOffset.UtcNow;
+        foreach (var grant in _grants.Where(g => IsActiveForOtherDefinition(g, serverId, digest)).ToList())
+            await ChangeGrantAsync(grant, g => StateTransitions.SuspendGrantForRedefinition(g, now));
+
+        return await FindLiveSessionsForRevokedGrantsAsync(serverId);
     }
 
     /// <summary>
@@ -284,10 +319,29 @@ public sealed class SpaceGrain(IMetadataRepository repository) : Grain, ISpaceGr
         // — skip those so a passive re-declaration cannot resurrect a deleted server.
         var upserted = new List<McpServer>(servers.Count);
         var redefinitions = new List<McpServerRedefinition>();
+        var conflictingNames = new List<string>();
         foreach (var spec in servers)
         {
-            var outcome = await PublishMcpServerWithOutcomeAsync(
-                publisherNodeId, spec.DisplayName, spec.Command, spec.Args);
+            McpServerPublishOutcome outcome;
+            try
+            {
+                outcome = await PublishMcpServerWithOutcomeAsync(
+                    publisherNodeId, spec.DisplayName, spec.Command, spec.Args);
+            }
+            catch (KoratDomainException ex) when (ex.Code == KoratErrorCode.DuplicateServerName)
+            {
+                // Another runtime owns this one name. The other servers in the declaration are
+                // unaffected, so they must still be published.
+                conflictingNames.Add(spec.DisplayName);
+                continue;
+            }
+            catch (Exception) when (redefinitions.Count > 0)
+            {
+                // Permissions are already suspended for these servers. Hand them back so their
+                // sessions are closed now; the caller fails the sync itself.
+                return new McpServerSyncOutcome(upserted, redefinitions, conflictingNames, Incomplete: true);
+            }
+
             if (outcome.Server is not null)
                 upserted.Add(outcome.Server);
             if (outcome.Redefinition is not null)
@@ -331,7 +385,7 @@ public sealed class SpaceGrain(IMetadataRepository repository) : Grain, ISpaceGr
                 await repository.RemoveTombstoneAsync(spaceId, publisherNodeId, tombstone.DisplayName);
         }
 
-        return new McpServerSyncOutcome(upserted, redefinitions);
+        return new McpServerSyncOutcome(upserted, redefinitions, conflictingNames);
     }
 
     public async Task<DeleteMcpServerResult> DeleteMcpServerAsync(McpServerId serverId, UserId userId, bool writeTombstone = true)
@@ -351,33 +405,32 @@ public sealed class SpaceGrain(IMetadataRepository repository) : Grain, ISpaceGr
         var toDelete = await serverGrain.GetAsync();
 
         // 022/Step-A: revoke all Active grants for this server so no orphaned Active grant rows
-        // linger on the deleted id. Collect affected live sessions across those grants.
-        var affected = new List<SessionId>();
-        var liveSessions = await repository.ListSessionsAsync(spaceId, includeClosed: false, CancellationToken.None);
+        // linger on the deleted id.
         var now = DateTimeOffset.UtcNow;
         foreach (var grant in _grants
             .Where(g => g.McpServerId == serverId && g.Status == GrantStatus.Active)
             .ToList())
         {
-            StateTransitions.RevokeGrant(grant, userId, now);
-            await repository.UpsertGrantAsync(grant);
-            UpsertCachedGrant(grant);
-            affected.AddRange(liveSessions
-                .Where(s => s.GrantId == grant.Id
-                    && s.Status is SessionStatus.Active or SessionStatus.Opening)
-                .Select(s => s.Id));
+            await ChangeGrantAsync(grant, g => StateTransitions.RevokeGrant(g, userId, now));
         }
 
-        await serverGrain.RemoveAsync();
-        _mcpServerIds.Remove(serverId);
+        // Read the sessions BEFORE the row goes away, and match on the revoked state rather than on
+        // the grants revoked just now: a retry of a delete that failed half-way finds the grants
+        // already revoked and must still return their sessions.
+        var affected = await FindLiveSessionsForRevokedGrantsAsync(serverId);
 
         // Step-B: write the tombstone (owner delete only — NOT the reaper). A returning node
         // whose server was reaped should be allowed to re-publish; an owner-deleted server should
         // not be silently resurrected by a passive SyncMcpServers re-declaration.
+        // Written before the row is removed: once the row is gone a retry answers 404, so a
+        // tombstone that failed afterwards could never be added.
         if (writeTombstone)
             await repository.AddTombstoneAsync(spaceId, toDelete.PublisherNodeId, toDelete.DisplayName, userId);
 
-        return new DeleteMcpServerResult(true, affected.Distinct().ToList());
+        await serverGrain.RemoveAsync();
+        _mcpServerIds.Remove(serverId);
+
+        return new DeleteMcpServerResult(true, affected);
     }
 
     // TTL reaper (#17, shipped in 024): a Published server whose owner node has been Offline past
@@ -432,68 +485,72 @@ public sealed class SpaceGrain(IMetadataRepository repository) : Grain, ISpaceGr
             .ToList();
 
         var prunedNames = new List<string>();
+        var failedNames = new List<string>();
         var affectedSessions = new HashSet<SessionId>();
-
-        if (candidates.Count > 0)
+        foreach (var node in candidates)
         {
-            var now = DateTimeOffset.UtcNow;
-            // Fetched once, reused across every candidate below (mirrors DeleteMcpServerAsync).
-            var liveSessions = await repository.ListSessionsAsync(spaceId, includeClosed: false, CancellationToken.None);
-
-            foreach (var node in candidates)
+            try
             {
-                // A Grant only ever exists via an approved AccessRequest, and AccessRequest
-                // records RequestedByNodeId — the node the agent connected FROM. So walking
-                // _accessRequests for this NodeId reaches every ConsumerId that could hold a
-                // Grant tied to this node, without a separate Consumer-by-NodeId repository
-                // lookup. Revoke all their Active grants so no orphaned Active grant survives
-                // the node's deletion (mirrors DeleteMcpServerAsync's grant sweep).
-                var agentClientIds = _accessRequests
-                    .Where(r => r.RequestedByNodeId == node.Id)
-                    .Select(r => r.ConsumerId)
-                    .ToHashSet();
-
-                if (agentClientIds.Count > 0)
-                {
-                    foreach (var grant in _grants
-                        .Where(g => agentClientIds.Contains(g.ConsumerId) && g.Status == GrantStatus.Active)
-                        .ToList())
-                    {
-                        StateTransitions.RevokeGrant(grant, userId, now);
-                        await repository.UpsertGrantAsync(grant);
-                        UpsertCachedGrant(grant);
-                        foreach (var sessionId in liveSessions
-                            .Where(s => s.GrantId == grant.Id
-                                && s.Status is SessionStatus.Active or SessionStatus.Opening)
-                            .Select(s => s.Id))
-                        {
-                            affectedSessions.Add(sessionId);
-                        }
-                    }
-                }
-
-                // #167 review (fix 2): also deny any still-Pending AccessRequests filed FROM this
-                // node — otherwise they're left dangling after the node is deleted, and the owner's
-                // approvals UI would show a pending approval attributed to a now-gone NodeId with no
-                // way to resolve it. Mirrors DenyAccessRequestAsync's own StateTransitions call, but
-                // filtered to Pending only — StateTransitions.DenyAccessRequest throws on a request
-                // that isn't Pending, and Approved/Denied requests here don't need touching.
-                foreach (var request in _accessRequests
-                    .Where(r => r.RequestedByNodeId == node.Id && r.Status == AccessRequestStatus.Pending)
-                    .ToList())
-                {
-                    StateTransitions.DenyAccessRequest(request, userId, now);
-                    await repository.UpsertAccessRequestAsync(request);
-                    UpsertCachedRequest(request);
-                }
-
-                await GrainFactory.GetGrain<INodeGrain>(node.Id.Value).RemoveAsync();
-                _nodes.RemoveAll(n => n.Id == node.Id);
+                affectedSessions.UnionWith(await PruneAgentNodeAsync(node, userId));
                 prunedNames.Add(node.DisplayName);
+            }
+            catch (Exception) when (node.Id != default)
+            {
+                // One failed node must not lose the result of the ones already pruned: their
+                // permissions are revoked, so the caller has to close their sessions. The failed
+                // node stays registered and the next prune finishes it.
+                _hydrated = false;
+                failedNames.Add(node.DisplayName);
             }
         }
 
-        return new PruneAgentNodesResult(prunedNames, affectedSessions.ToList());
+        return new PruneAgentNodesResult(prunedNames, affectedSessions.ToList(), failedNames);
+    }
+
+    private async Task<IReadOnlyList<SessionId>> PruneAgentNodeAsync(Node node, UserId userId)
+    {
+        await HydrateAsync(CancellationToken.None);
+        var now = DateTimeOffset.UtcNow;
+
+        // A Grant only ever exists via an approved AccessRequest, and AccessRequest records
+        // RequestedByNodeId — the node the agent connected FROM. So walking _accessRequests for
+        // this NodeId reaches every ConsumerId that could hold a Grant tied to this node, without
+        // a separate Consumer-by-NodeId repository lookup. Revoke all their Active grants so no
+        // orphaned Active grant survives the node's deletion (mirrors DeleteMcpServerAsync's
+        // grant sweep).
+        var agentClientIds = _accessRequests
+            .Where(r => r.RequestedByNodeId == node.Id)
+            .Select(r => r.ConsumerId)
+            .ToHashSet();
+
+        foreach (var grant in _grants
+            .Where(g => agentClientIds.Contains(g.ConsumerId) && g.Status == GrantStatus.Active)
+            .ToList())
+        {
+            await ChangeGrantAsync(grant, g => StateTransitions.RevokeGrant(g, userId, now));
+        }
+
+        // Matched on the revoked state, so a retry after a half-finished prune still returns the
+        // sessions of permissions the first attempt revoked.
+        var sessions = await FindLiveSessionsAsync(g => agentClientIds.Contains(g.ConsumerId)
+            && g.Status == GrantStatus.Revoked);
+
+        // #167 review (fix 2): also deny any still-Pending AccessRequests filed FROM this node —
+        // otherwise they're left dangling after the node is deleted, and the owner's approvals UI
+        // would show a pending approval attributed to a now-gone NodeId with no way to resolve it.
+        // Mirrors DenyAccessRequestAsync's own StateTransitions call, but filtered to Pending only
+        // — StateTransitions.DenyAccessRequest throws on a request that isn't Pending, and
+        // Approved/Denied requests here don't need touching.
+        foreach (var request in _accessRequests
+            .Where(r => r.RequestedByNodeId == node.Id && r.Status == AccessRequestStatus.Pending)
+            .ToList())
+        {
+            await ChangeRequestAsync(request, r => StateTransitions.DenyAccessRequest(r, userId, now));
+        }
+
+        await GrainFactory.GetGrain<INodeGrain>(node.Id.Value).RemoveAsync();
+        _nodes.RemoveAll(n => n.Id == node.Id);
+        return sessions;
     }
 
     public async Task<IReadOnlyList<McpServer>> ListMcpServersAsync()
@@ -618,16 +675,29 @@ public sealed class SpaceGrain(IMetadataRepository repository) : Grain, ISpaceGr
         return new CreateAccessRequestResult(request, Created: true);
     }
 
-    public async Task<Grant> ApproveAccessRequestAsync(AccessRequestId accessRequestId, UserId userId)
+    public Task<Grant> ApproveAccessRequestAsync(AccessRequestId accessRequestId, UserId userId) =>
+        ApproveReviewedAccessRequestAsync(accessRequestId, userId, reviewedDefinitionDigest: null);
+
+    public async Task<Grant> ApproveReviewedAccessRequestAsync(
+        AccessRequestId accessRequestId, UserId userId, string? reviewedDefinitionDigest)
     {
         await HydrateAsync(CancellationToken.None);
-        var request = await FindAccessRequestAsync(accessRequestId);
+        var request = (await FindAccessRequestAsync(accessRequestId)).Copy();
 
         // Статус Disabled читаем из grain сервера, а не только из Postgres.
         var serverGrain = GrainFactory.GetGrain<IMcpServerGrain>(request.McpServerId.Value);
         var server = await serverGrain.GetAsync();
+        if (server.Id == default)
+            throw new KoratDomainException(KoratErrorCode.NotFound); // deleted since the request
         if (server.Status == McpServerStatus.Disabled)
             throw new KoratDomainException(KoratErrorCode.ServerDisabled);
+
+        // The owner approves what the screen showed. If the definition moved between rendering it
+        // and the click, pinning the current one would approve something nobody looked at.
+        var currentDigest = McpServerDefinition.Digest(server);
+        if (reviewedDefinitionDigest is not null
+            && !string.Equals(reviewedDefinitionDigest, currentDigest, StringComparison.Ordinal))
+            throw new KoratDomainException(KoratErrorCode.DefinitionChanged);
 
         var now = DateTimeOffset.UtcNow;
         var transitioned = StateTransitions.ApproveAccessRequest(request, userId, now);
@@ -637,7 +707,10 @@ public sealed class SpaceGrain(IMetadataRepository repository) : Grain, ISpaceGr
             // Request was already Approved — return the existing active grant (idempotent path).
             var spaceId = new SpaceId(this.GetPrimaryKeyString());
             var existingGrant = await repository.GetActiveGrantAsync(spaceId, request.ConsumerId, request.McpServerId);
-            if (existingGrant is not null)
+            // Only a permission that admission would apply counts as "already approved". Returning
+            // one pinned to an older definition would report success for access that is refused.
+            if (existingGrant is not null
+                && string.Equals(existingGrant.ApprovedDefinitionDigest, currentDigest, StringComparison.Ordinal))
                 return existingGrant;
 
             // Defense-in-depth: approved request with no active grant is an inconsistent state.
@@ -655,14 +728,23 @@ public sealed class SpaceGrain(IMetadataRepository repository) : Grain, ISpaceGr
             // server grain a few lines above, so this is the definition the owner is looking at
             // when they click approve. If it changes later, SessionAdmission refuses to apply
             // this grant and the owner is asked again.
-            ApprovedDefinitionDigest = McpServerDefinition.Digest(server),
+            ApprovedDefinitionDigest = currentDigest,
             CreatedFromAccessRequestId = request.Id,
             ApprovedByUserId = userId,
             ApprovedAt = now
         };
 
-        await repository.ApproveAccessRequestAsync(request, grant);
+        await PersistAsync(() => repository.ApproveAccessRequestAsync(request, grant));
         UpsertCachedRequest(request);
+        // The repository replaced any permission pinned to an older definition in the same write.
+        foreach (var replaced in _grants.Where(g => g.ConsumerId == grant.ConsumerId
+                     && g.McpServerId == grant.McpServerId
+                     && g.Status == GrantStatus.Active).ToList())
+        {
+            var revoked = replaced.Copy();
+            StateTransitions.SuspendGrantForRedefinition(revoked, now);
+            UpsertCachedGrant(revoked);
+        }
         _grants.Add(grant);
         return grant;
     }
@@ -671,9 +753,7 @@ public sealed class SpaceGrain(IMetadataRepository repository) : Grain, ISpaceGr
     {
         await HydrateAsync(CancellationToken.None);
         var request = await FindAccessRequestAsync(accessRequestId);
-        StateTransitions.DenyAccessRequest(request, userId, DateTimeOffset.UtcNow);
-        await repository.UpsertAccessRequestAsync(request);
-        UpsertCachedRequest(request);
+        await ChangeRequestAsync(request, r => StateTransitions.DenyAccessRequest(r, userId, DateTimeOffset.UtcNow));
     }
 
     public async Task<IReadOnlyList<AccessRequest>> ListAccessRequestsAsync()
@@ -702,27 +782,74 @@ public sealed class SpaceGrain(IMetadataRepository repository) : Grain, ISpaceGr
         if (grant is null || grant.SpaceId != thisSpaceId)
             throw new KoratDomainException(KoratErrorCode.NotFound);
 
-        StateTransitions.RevokeGrant(grant, userId, DateTimeOffset.UtcNow);
-        await repository.UpsertGrantAsync(grant);
-        UpsertCachedGrant(grant);
+        // Already revoked is not an error: closing the sessions happens after this call and can
+        // fail, so the owner's retry must get the sessions that are still open.
+        if (grant.Status == GrantStatus.Active)
+            await ChangeGrantAsync(grant, g => StateTransitions.RevokeGrant(g, userId, DateTimeOffset.UtcNow));
+        else
+            UpsertCachedGrant(grant);
 
-        return await FindLiveSessionsForGrantAsync(grant.Id);
+        return await FindLiveSessionsAsync(g => g.Id == grantId);
     }
 
     /// <summary>
-    /// 022/Step-A: returns the Active/Opening session ids opened under a specific grant,
-    /// matched on the persisted RelaySession.GrantId. Used by the endpoint to terminate them
-    /// after a revoke so no session remains live against a revoked grant.
+    /// 022/Step-A: returns the Active/Opening session ids opened under the matching grants, by the
+    /// persisted RelaySession.GrantId. The caller terminates them so that no session remains live
+    /// against a revoked grant.
     /// </summary>
-    private async Task<IReadOnlyList<SessionId>> FindLiveSessionsForGrantAsync(GrantId grantId)
+    private async Task<IReadOnlyList<SessionId>> FindLiveSessionsAsync(Func<Grant, bool> match)
     {
+        var grantIds = _grants.Where(match).Select(g => g.Id).ToHashSet();
+        if (grantIds.Count == 0)
+            return [];
+
         var spaceId = new SpaceId(this.GetPrimaryKeyString());
         var sessions = await repository.ListSessionsAsync(spaceId, includeClosed: false, CancellationToken.None);
         return sessions
-            .Where(s => s.GrantId == grantId
+            .Where(s => grantIds.Contains(s.GrantId)
                 && s.Status is SessionStatus.Active or SessionStatus.Opening)
             .Select(s => s.Id)
             .ToList();
+    }
+
+    private Task<IReadOnlyList<SessionId>> FindLiveSessionsForRevokedGrantsAsync(McpServerId serverId) =>
+        FindLiveSessionsAsync(g => g.McpServerId == serverId && g.Status == GrantStatus.Revoked);
+
+    /// <summary>
+    /// Changes a copy, saves it, and only then shows it in the cache. Changing the cached object
+    /// first would make a failed write look like success: the console would show the permission as
+    /// revoked while the database, which admission reads, still grants it.
+    /// </summary>
+    private async Task ChangeGrantAsync(Grant current, Action<Grant> change)
+    {
+        var next = current.Copy();
+        change(next);
+        await PersistAsync(() => repository.UpsertGrantAsync(next));
+        UpsertCachedGrant(next);
+    }
+
+    /// <inheritdoc cref="ChangeGrantAsync"/>
+    private async Task ChangeRequestAsync(AccessRequest current, Action<AccessRequest> change)
+    {
+        var next = current.Copy();
+        change(next);
+        await PersistAsync(() => repository.UpsertAccessRequestAsync(next));
+        UpsertCachedRequest(next);
+    }
+
+    private async Task PersistAsync(Func<Task> write)
+    {
+        try
+        {
+            await write();
+        }
+        catch
+        {
+            // The write may have been committed even though its reply was lost. Re-read the
+            // database on the next call instead of guessing.
+            _hydrated = false;
+            throw;
+        }
     }
 
     // ── Inference Points (029) ─────────────────────────────────────────────────

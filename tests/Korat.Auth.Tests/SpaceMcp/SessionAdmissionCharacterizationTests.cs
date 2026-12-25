@@ -297,6 +297,8 @@ public partial class SessionAdmissionCharacterizationTests
         public Task<McpServer> CreateHttpMcpServerAsync(string displayName, string remoteUrl, string authMode, string? authHeaderName, string? secretHint) => throw new NotSupportedException();
         public Task<Grant> ApproveAccessRequestAsync(AccessRequestId accessRequestId, Korat.Domain.Auth.UserId userId) => throw new NotSupportedException();
         public Task DenyAccessRequestAsync(AccessRequestId accessRequestId, Korat.Domain.Auth.UserId userId) => throw new NotSupportedException();
+        public Task<Grant> ApproveReviewedAccessRequestAsync(AccessRequestId accessRequestId, Korat.Domain.Auth.UserId userId, string? reviewedDefinitionDigest) => throw new NotSupportedException();
+        public Task<IReadOnlyList<SessionId>> SuspendOutdatedGrantsAsync(McpServerId serverId) => throw new NotSupportedException();
         public Task<IReadOnlyList<Grant>> ListGrantsAsync() => throw new NotSupportedException();
         public Task<IReadOnlyList<SessionId>> RevokeGrantAsync(GrantId grantId, Korat.Domain.Auth.UserId userId) => throw new NotSupportedException();
         public Task<IReadOnlyList<AccessRequest>> ListAccessRequestsAsync() => throw new NotSupportedException();
