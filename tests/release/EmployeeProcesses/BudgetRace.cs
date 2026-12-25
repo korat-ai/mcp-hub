@@ -5,57 +5,18 @@ using Korat.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
-using static System.Net.HttpStatusCode;
 
 namespace Korat.Auth.Tests;
 
 public sealed partial class OrganizationPublicationWebTests
 {
     private static Task RunBudgetRaceAsync(BudgetRace race) =>
-        WithRegisteredDeploymentAsync(async (start, clock) =>
+        WithWriterPairAsync(sameGrant: false, capacity: false, async pair =>
         {
-            await using var setup = await start(true);
-            const string alternate = "synthetic-budget-editor";
-            await RegisterConsentClientAsync(setup, alternate);
-            using var north = await SignInAsync(setup, "owner");
-            using var south = await SignInAsync(setup, "other-owner");
-            using var reviewer = await SignInAsync(setup, "reviewer");
-            using var employee = await SignInAsync(setup, "employee");
-            using var browser = ConsentBrowser(setup, employee);
-            using var tokenClient = CreateRenewalClient(setup);
-            await using var db = Database(setup);
-
-            async Task<MemberToolScope> Open(Account owner, Guid publication, string client = ConsentClientId)
-            {
-                var request = await RequestRenewalApprovalAsync(browser, owner, employee, publication,
-                    offline: true, clientId: client);
-                var tokens = await ExchangeRenewalCodeAsync(tokenClient, await ConfirmRenewalAsync(browser, request), client);
-                AssertRenewalSuccess(tokens, offline: true);
-                var binding = await ValidateRenewalMemberAsync(setup, tokens.Access!, request, accessOffline: true);
-                var principal = await AssertMemberEntryAsync(setup, tokens.Access!, binding, owner.Id);
-                async Task Withdraw() => Assert.Equal(NoContent, await ActOnRequestAsync(employee, request, "withdraw"));
-                var opening = await RegisteredOwnerRecoveryOpeningAsync(setup, principal, clock, Withdraw);
-                var session = await OpenHttpDispatchSessionAsync(opening);
-                return new(opening.Pin, opening.Consumer, session.Id.Value, Guid.NewGuid());
-            }
-
-            Task<Guid> OriginalOrganization(MemberToolScope scope) => (
-                from activation in db.Set<MemberActivation>().AsNoTracking()
-                join request in db.Set<MemberServiceRequest>().AsNoTracking() on activation.RequestId equals request.Id
-                where activation.Id == scope.Pin.ActivationId && activation.GrantId == scope.Pin.GrantId
-                select request.OrganizationId).SingleAsync();
-
-            var publication = await PrepareEmployeeGrantPublicationAsync(setup, north, reviewer, employee,
-                await EnableAsync(north, "North"));
-            var local = await Open(north, publication);
-            var remote = await Open(north, publication, alternate);
-            var neighbor = await Open(south, await PrepareEmployeeGrantPublicationAsync(setup, south, reviewer, employee,
-                await EnableAsync(south, "South")));
-            var org = await OriginalOrganization(local);
-            Assert.Equal(org, await OriginalOrganization(remote));
-            var other = await OriginalOrganization(neighbor);
-            Assert.NotEqual(org, other);
-
+            var (start, setup, clock, db, org, other, firstSession, secondSession, south) = pair;
+            var local = firstSession.NewScope();
+            var remote = secondSession.NewScope();
+            var neighbor = south.NewScope();
             var pause = new PauseBudgetWriter(race);
             await using var writer = await start(true, observer: pause);
             var services = setup.Services;
@@ -151,15 +112,10 @@ public sealed partial class OrganizationPublicationWebTests
                 await CheckBudgetReplayAfterRetirementAsync(services, db, org, local, localPending.Revision, initial + extra, extra);
                 Assert.Equal(neighborInitial + extra, await AssertEmployeeBudgetAsync(db, other));
             }
-            AssertNoClusterCalls(setup);
             AssertNoClusterCalls(writer);
             if (!race.BeforeCommit)
                 Signal(race.OperatorFirst ? "budget.admission-operator-first" : "budget.admission-recorder-first", "saved-full");
-        }, dcr: false, memberHttpCoverage: true, configureStartup: config =>
-        {
-            config["Organizations:MemberToolObservationsEnabled"] = "true";
-            config[$"{MemberToolReviewLimits.Section}:Default"] = RehearsalSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        }, maintenance: true, budget: true);
+        });
 
     private static async Task<string> ReplaceBudgetNeighborAsync(IServiceProvider services, KoratDbContext db,
         MemberToolScope scope, MemberToolObservation prior, bool control)

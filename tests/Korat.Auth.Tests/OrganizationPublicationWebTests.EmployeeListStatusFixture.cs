@@ -6,6 +6,7 @@ using Korat.Domain.Persistence;
 using Korat.GrainInterfaces;
 using Korat.Persistence;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Orleans;
@@ -21,12 +22,13 @@ public sealed partial class OrganizationPublicationWebTests
         PauseBeforeReviewAppend? pause = null, string initial = EmployeeListDefinition, string? latest = null,
         ConsentLog? log = null, bool secondGrant = false, int? reviewSeconds = null, int? ownerReviewSeconds = null,
         TimeSpan captureGap = default, bool maintenance = false, bool budget = false,
-        Func<KoratDbContext, MemberToolObserver, MemberToolScope, Guid, Task>? beforeFirst = null)
+        Func<KoratDbContext, MemberToolObserver, MemberToolScope, Guid, Task>? beforeFirst = null,
+        bool capacity = false, IInterceptor? writerInterceptor = null)
     {
         Guid? readerOrganization = null;
         return WithRegisteredDeploymentAsync(async (start, clock) =>
         {
-            await using var writer = await start(true);
+            await using var writer = await start(true, observer: writerInterceptor);
             using var owner = await SignInAsync(writer, "owner");
             using var reviewer = await SignInAsync(writer, "reviewer");
             using var employee = await SignInAsync(writer, "employee");
@@ -87,21 +89,30 @@ public sealed partial class OrganizationPublicationWebTests
                 await BindMaintenanceInstallationAsync(db, writer.Services, authorizedOrganization);
             }
             if (beforeFirst is not null) await beforeFirst(db, observer, scope, authorizedOrganization);
-            var pending = await observer.BeginAsync(scope, default);
-            Assert.Equal(MemberToolStatus.Pending, pending.Status);
-            var current = await observer.CompleteAsync(scope, pending.Revision,
-                ObserveDefinitions(initial), default);
-            Assert.Equal(MemberToolStatus.Current, current.Status);
+            async Task<MemberToolReading> SeedAsync(string listing)
+            {
+                var attempt = await observer.BeginAsync(scope, default);
+                Assert.Equal(MemberToolStatus.Pending, attempt.Status);
+                try
+                {
+                    var saved = await observer.CompleteAsync(scope, attempt.Revision, ObserveDefinitions(listing), default);
+                    Assert.Equal(MemberToolStatus.Current, saved.Status);
+                    return saved;
+                }
+                finally
+                {
+                    if (capacity) await observer.FinishObservationAsync(scope, attempt);
+                }
+            }
+            var current = await SeedAsync(initial);
             if (latest is not null)
             {
                 // Only the multi-page test needs room for real work between the
                 // two database deadlines while the application clock is frozen.
                 if (captureGap > TimeSpan.Zero) await Task.Delay(captureGap);
-                pending = await observer.BeginAsync(scope, default);
-                Assert.Equal(MemberToolStatus.Pending, pending.Status);
-                current = await observer.CompleteAsync(scope, pending.Revision, ObserveDefinitions(latest), default);
-                Assert.Equal(MemberToolStatus.Current, current.Status);
+                current = await SeedAsync(latest);
             }
+            if (capacity) Assert.Equal(0, await ActiveEmployeeObservationsAsync(db, authorizedOrganization));
             var row = await db.Set<MemberToolObservation>().AsNoTracking().SingleAsync();
             var completed = Assert.IsType<DateTimeOffset>(row.LastCompletedAt);
             clock.Now = completed.AddSeconds(1);
@@ -144,7 +155,7 @@ public sealed partial class OrganizationPublicationWebTests
                 if (ownerReviewSeconds is { } perOrganization && readerOrganization is { } id)
                     settings[$"Organizations:MemberToolReviewMaxAgeSeconds:{id:D}"] =
                         perOrganization.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            }, maintenance: maintenance, budget: budget);
+            }, maintenance: maintenance, budget: budget, capacity: capacity);
     }
 
     // Only used in a new disposable database created by WithFreshDatabaseAsync.
@@ -191,6 +202,8 @@ public sealed partial class OrganizationPublicationWebTests
                     ON public."SyntheticEmployeeBudgets"
                     FOR EACH STATEMENT EXECUTE FUNCTION public.fixed_maintenance_keys()
                 """);
+        if (gate.ObservationWorkerId is { } workerId)
+            await ProvisionEmployeeCapacityAsync(db, gate.InstallationId, workerId);
         await provisioning.CommitAsync();
     }
 

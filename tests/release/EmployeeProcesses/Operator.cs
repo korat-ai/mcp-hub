@@ -134,6 +134,8 @@ public sealed partial class OrganizationPublicationWebTests
         }
         foreach (var race in BudgetRaces) await RunBudgetOperatorAsync(race);
         Signal("budget.operator", "verified");
+        foreach (var order in CapacityOrders) await RunCapacityOperatorAsync(order);
+        Signal("capacity.operator", "verified");
     }
 
     // A private third process exits after the UPDATE and before COMMIT. The
@@ -157,10 +159,12 @@ public sealed partial class OrganizationPublicationWebTests
         }
     }
 
-    private static async Task<int> Main()
+    private static async Task<int> Main(string[] args)
     {
         // This entry point is compiled only in the alternate test artifact.
         RequireProcessFixture();
+        if (args is ["capacity-exit"]) return await RunCapacityExitChildAsync();
+        if (args.Length != 0) return 2;
         var plan = JsonSerializer.Deserialize<Plan>(await AwaitSignalAsync("exit.plan"))!;
         var interruption = new StopAfterUpdate();
         var host = await ConnectOperatorAsync("exit", plan, interruption);

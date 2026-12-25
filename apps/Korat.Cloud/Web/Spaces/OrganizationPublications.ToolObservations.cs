@@ -13,12 +13,40 @@ internal sealed partial class OrganizationPublications
     {
         public Guid Ticket { get; } = Guid.NewGuid();
         public bool Interrupted { get; set; }
+        public MemberToolObservationCapacity.Admission? Admission { get; set; }
     }
 
     // Reserve the grant before touching the stream and snapshot tables. A failed
     // installation must still retire other sessions' pending or completed reads.
-    internal async Task<MemberToolReading> ObserveMemberToolsAsync(MemberToolScope scope,
+    internal Task<MemberToolReading> ObserveMemberToolsAsync(MemberToolScope scope,
         MemberToolOperation operation, Guid revision, MemberToolDefinitions? definitions, CancellationToken ct)
+    {
+        if (maintenanceGate?.ObservationCapacity is not null &&
+            operation is MemberToolOperation.Begin or MemberToolOperation.Restart)
+            return BeginWithCapacityAsync();
+        return ObserveCoreAsync(scope, operation, revision, definitions, null, ct);
+
+        async Task<MemberToolReading> BeginWithCapacityAsync()
+        {
+            var claim = new ReadClaim();
+            try
+            {
+                var result = await ObserveCoreAsync(scope, operation, revision, definitions, claim, ct);
+                if (result.Status == MemberToolStatus.Pending && claim.Admission is { } permit)
+                    return result with { Admission = permit };
+                if (claim.Admission is { } unused) await unused.FinishAsync();
+                return result;
+            }
+            catch
+            {
+                if (claim.Admission is { } unacknowledged) await unacknowledged.FinishAsync();
+                throw;
+            }
+        }
+    }
+
+    private async Task<MemberToolReading> ObserveCoreAsync(MemberToolScope scope, MemberToolOperation operation,
+        Guid revision, MemberToolDefinitions? definitions, ReadClaim? claim, CancellationToken ct)
     {
         // In the disposable maintenance fixture, enter before either serializable
         // transaction. Release on return, including between upstream page fetches.
@@ -33,10 +61,9 @@ internal sealed partial class OrganizationPublications
         await using var coordination = maintenanceGate is null ? null :
             await MemberToolMaintenanceSession.AcquireAsync(factory, maintenanceGate.InstallationId, scope.Pin.ActivationId, ct,
                 budget: maintenanceGate.Budget && operation is MemberToolOperation.Complete or MemberToolOperation.CompleteDiscovery);
-        ReadClaim? claim = null;
         if (operation is MemberToolOperation.Begin or MemberToolOperation.Restart or MemberToolOperation.Change)
         {
-            claim = new ReadClaim();
+            claim ??= new ReadClaim();
             var reserved = await ObserveMemberToolStepAsync(scope, operation, revision, definitions, claim, true, coordination, ct);
             if (reserved.Status != MemberToolStatus.Pending) return reserved;
             if (claim.Interrupted)
@@ -170,6 +197,21 @@ internal sealed partial class OrganizationPublications
             row.Stamp != scope.Pin.Stamp)
             return MemberToolReading.Unavailable;
 
+        var capacity = maintenanceGate?.ObservationCapacity;
+        if (capacity is not null)
+        {
+            if (operation is MemberToolOperation.Begin or MemberToolOperation.Restart)
+            {
+                claim!.Admission = await capacity.TryAdmitAsync(db, factory, organization, scope, claim.Ticket, ct);
+                // The first transaction's durable read head continues to fence
+                // this activation on refusal, missing authority, or a failed commit.
+                if (claim.Admission is null) return MemberToolReading.Unavailable;
+            }
+            else if (operation is MemberToolOperation.Complete or MemberToolOperation.CompleteDiscovery &&
+                !await capacity.OwnsRevisionAsync(db, organization, row.ActivationId, revision, ct))
+                return MemberToolReading.Unavailable;
+        }
+
         var reviewLimit = ReviewLimit(organization);
         var capturedAt = row.SnapshotCapturedAt;
         var usableSnapshot = !reviewLimit.HasValue ||
@@ -187,7 +229,11 @@ internal sealed partial class OrganizationPublications
             await tx.CreateSavepointAsync("before_acceptance", ct);
         }
 
-        var result = ApplyObservation(row, scope, operation, revision, definitions, connected, usableSnapshot);
+        var result = ApplyObservation(row, scope, operation, revision, definitions, connected, usableSnapshot,
+            claim?.Admission?.Attempt);
+        if (capacity is not null && operation == MemberToolOperation.CompleteDiscovery &&
+            result.Status == MemberToolStatus.Pending)
+            await capacity.MoveRevisionAsync(db, organization, row.ActivationId, revision, result.Revision, ct);
         if (!verified.Within()) return MemberToolReading.Unavailable;
         if (db.ChangeTracker.HasChanges())
         {
@@ -255,7 +301,7 @@ internal sealed partial class OrganizationPublications
 
     private static MemberToolReading ApplyObservation(MemberToolObservation row, MemberToolScope scope,
         MemberToolOperation operation, Guid revision, MemberToolDefinitions? definitions, Guid? connected,
-        bool usableSnapshot)
+        bool usableSnapshot, Guid? initialRevision = null)
     {
         var sameStream = row.ObserverId == scope.ObserverId && row.SessionId == scope.SessionId;
         if (operation == MemberToolOperation.Change)
@@ -278,7 +324,7 @@ internal sealed partial class OrganizationPublications
                 operation != MemberToolOperation.Restart && (row.Status == "current" ||
                 row.Status == "unavailable" && revision != Guid.Empty && revision == row.Revision &&
                 row.Snapshot is not null);
-            row.Revision = Guid.NewGuid();
+            row.Revision = initialRevision ?? Guid.NewGuid();
             row.Status = "pending";
             row.ObserverId = scope.ObserverId;
             row.SessionId = scope.SessionId;

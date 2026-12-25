@@ -61,6 +61,28 @@ class EmployeeProcessTests(unittest.TestCase):
                             runner.verify_budget(pair)
                 item.write_bytes(expected)
 
+    def test_capacity_requires_both_hosts_every_order_and_recovery_after_exit(self):
+        with TemporaryDirectory() as directory:
+            pair = Path(directory)
+            for host in ("operator", "recorder"):
+                (pair / f"capacity.{host}").write_bytes(b"verified")
+                for grant in ("same", "distinct"):
+                    (pair / f"capacity.{grant}-{host}").write_bytes(b"isolated-fresh")
+            (pair / "capacity.exit-child").write_bytes(b"stopped")
+            (pair / "capacity.exit-recorder").write_bytes(b"fenced-fresh")
+            runner.verify_capacity(pair)
+            for item in sorted(pair.iterdir()):
+                with self.subTest(receipt=item.name):
+                    expected = item.read_bytes()
+                    item.unlink()
+                    with self.assertRaisesRegex(RuntimeError, "^Missing observation confirmation"):
+                        runner.verify_capacity(pair)
+                    for invalid in (b"", expected + b" trailing data", b"saved-full"):
+                        item.write_bytes(invalid)
+                        with self.assertRaisesRegex(RuntimeError, "^Unexpected observation confirmation for [a-z-]+$"):
+                            runner.verify_capacity(pair)
+                    item.write_bytes(expected)
+
     def test_report_requires_exactly_one_passing_expected_method(self):
         method = runner.METHODS[0]
         with TemporaryDirectory() as directory:

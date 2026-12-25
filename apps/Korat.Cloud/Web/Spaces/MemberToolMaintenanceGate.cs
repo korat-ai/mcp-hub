@@ -2,7 +2,8 @@ namespace Korat.Cloud.Web.Spaces;
 
 // Process-local gate for a disposable installation. PostgreSQL also coordinates
 // distinct processes that use the same installation marker and activation slots.
-internal sealed class MemberToolMaintenanceGate(Guid installationId, bool budget = false)
+internal sealed class MemberToolMaintenanceGate(Guid installationId, bool budget = false,
+    Guid? observationWorkerId = null) : IDisposable, IAsyncDisposable
 {
     private readonly object _gate = new();
     private readonly Dictionary<Guid, Entry> _entries = new();
@@ -12,6 +13,17 @@ internal sealed class MemberToolMaintenanceGate(Guid installationId, bool budget
         ? installationId : throw new ArgumentException("Installation ID is required.", nameof(installationId));
 
     internal bool Budget { get; } = budget;
+
+    internal Guid? ObservationWorkerId => ObservationCapacity?.WorkerId;
+
+    internal MemberToolObservationCapacity? ObservationCapacity { get; } = observationWorkerId is { } worker
+        ? budget && worker != Guid.Empty ? new(installationId, worker)
+            : throw new ArgumentException("An observation worker requires a budget and a nonempty ID.", nameof(observationWorkerId))
+        : null;
+
+    public void Dispose() => ObservationCapacity?.Stop();
+
+    public ValueTask DisposeAsync() => new(ObservationCapacity?.Stop() ?? Task.CompletedTask);
 
     internal int TrackedActivationCount
     {

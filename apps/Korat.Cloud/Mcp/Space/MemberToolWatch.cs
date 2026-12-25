@@ -40,16 +40,16 @@ internal sealed class MemberToolWatch(MemberToolObserver observer, MemberToolSco
         lock (_gate)
         {
             if (!Owns(attempt)) return Task.FromResult(MemberToolReading.Unavailable);
-            return _state = CompleteCoreAsync(attempt.Revision, definitions, ct, allowStreamRetry);
+            return _state = CompleteCoreAsync(attempt, definitions, ct, allowStreamRetry);
         }
     }
 
-    private async Task<MemberToolReading> CompleteCoreAsync(Guid revision, MemberToolDefinitions definitions,
+    private async Task<MemberToolReading> CompleteCoreAsync(MemberToolReading attempt, MemberToolDefinitions definitions,
         CancellationToken ct, bool allowStreamRetry)
     {
-        var result = await observer.CompleteAsync(scope, revision, definitions, ct, allowStreamRetry);
+        var result = await observer.CompleteAsync(scope, attempt.Revision, definitions, ct, allowStreamRetry);
         // Do not retain the full definitions for the lifetime of this task.
-        return result with { Snapshot = null };
+        return result with { Snapshot = null, Admission = result.Status == MemberToolStatus.Pending ? attempt.Admission : null };
     }
 
     internal bool IsPending(MemberToolReading attempt)
@@ -60,7 +60,7 @@ internal sealed class MemberToolWatch(MemberToolObserver observer, MemberToolSco
     internal async Task<MemberToolReadStamp?> ReadStampAsync(MemberToolReading attempt, CancellationToken ct)
     {
         if (!IsPending(attempt)) return null;
-        var stamp = await MemberToolWitness.ReadStampAsync(readStamp, ct);
+        var stamp = await MemberToolWitness.ReadStampAsync(readStamp, ct, attempt.Admission);
         return stamp is not null && IsPending(attempt) ? new(scope, attempt.Revision, stamp) : null;
     }
 
@@ -79,6 +79,8 @@ internal sealed class MemberToolWatch(MemberToolObserver observer, MemberToolSco
             return !_closed && !_changed && !_gap && _state.IsCompletedSuccessfully
                 ? witness.Confirm(scope, _state.Result, expected) : null;
     }
+
+    internal Task FinishObservationAsync(MemberToolReading attempt) => observer.FinishObservationAsync(scope, attempt);
 
     internal Task FailAsync(MemberToolReading attempt)
     {
