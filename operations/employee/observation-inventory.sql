@@ -6,7 +6,7 @@ SET LOCAL search_path = pg_catalog, pg_temp;
 
 WITH input AS (
     SELECT :'organization_id'::uuid AS organization_id, statement_timestamp() AS as_of
-), target AS (
+), target AS NOT MATERIALIZED (
     SELECT i.*, EXISTS (
         SELECT 1 FROM public."Organizations" o WHERE o."Id" = i.organization_id
     ) AS organization_present
@@ -22,13 +22,19 @@ WITH input AS (
     JOIN public."MemberActivations" a ON a."RequestId" = r."Id"
     JOIN public."Grants" g ON g."Id" = a."GrantId" AND g."MemberActivationId" = a."Id"
 ), observations AS (
-    -- Keep only scalar lengths in the intermediate result, and only for matching scopes.
-    SELECT a.ended, o."OrganizationId" IS DISTINCT FROM t.organization_id AS scope_mismatch,
-           CASE WHEN o."OrganizationId" = t.organization_id THEN octet_length(o."Snapshot") END AS current_length,
-           CASE WHEN o."OrganizationId" = t.organization_id THEN octet_length(o."Previous") END AS previous_length
+    -- ActivationId is the primary key. Look up at most one observation per selected
+    -- activation so a hash join need not buffer every organization's payloads.
+    SELECT a.ended, lengths.scope_mismatch, lengths.current_length, lengths.previous_length
     FROM target t
     CROSS JOIN activations a
-    JOIN public."MemberToolObservations" o ON o."ActivationId" = a."Id" AND o."GrantId" = a."GrantId"
+    CROSS JOIN LATERAL (
+        SELECT o."OrganizationId" IS DISTINCT FROM t.organization_id AS scope_mismatch,
+               CASE WHEN o."OrganizationId" = t.organization_id THEN octet_length(o."Snapshot") END AS current_length,
+               CASE WHEN o."OrganizationId" = t.organization_id THEN octet_length(o."Previous") END AS previous_length
+        FROM public."MemberToolObservations" o
+        WHERE o."ActivationId" = a."Id" AND o."GrantId" = a."GrantId"
+        LIMIT 1
+    ) lengths
 ), observation_totals AS (
     SELECT count(*) FILTER (WHERE scope_mismatch) AS scope_mismatches,
            count(*) FILTER (WHERE NOT scope_mismatch) AS observation_rows,

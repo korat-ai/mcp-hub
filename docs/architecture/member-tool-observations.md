@@ -266,6 +266,12 @@ header and at most one data row, without the input UUID or any names or payloads
   sealed receipts, disconnected streams and gaps before a first stream. These
   three counts are independent of observation rows and live sessions.
 
+Run this report on demand. It looks up observations by the selected activation's
+primary key to avoid buffering other organizations' lists in a large join.
+Repeated index lookups can cost more on small installations. Shared request,
+activation and history tables may still be scanned. Check the plan on representative
+data before scheduling repeated reports across an installation.
+
 A single report gives no estimate of physical disk or backup space. It does
 not reserve capacity, enforce a retention period or change collection.
 
