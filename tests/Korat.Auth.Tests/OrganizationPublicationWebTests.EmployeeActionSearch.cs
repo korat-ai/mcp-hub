@@ -430,10 +430,15 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Empty(card.Reads.Calls);
         }, initial: "[]");
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public Task EmployeeActionSearchWithholdsRowsWhenAccessChangesDuringRead(bool changesOnly) =>
+    [Fact]
+    public Task EmployeeActionSearchWithholdsRowsWhenAccessChangesDuringRead() =>
+        AssertSearchWithdrawalDuringReadAsync(changesOnly: false);
+
+    [Fact]
+    public Task EmployeeActionChangesOnlyWithholdsRowsWhenAccessChangesDuringRead() =>
+        AssertSearchWithdrawalDuringReadAsync(changesOnly: true);
+
+    private static Task AssertSearchWithdrawalDuringReadAsync(bool changesOnly) =>
         WithEmployeeListStatusAsync(async card =>
         {
             var paused = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
