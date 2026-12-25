@@ -71,7 +71,10 @@ account, login, membership, registration and publication checks. For an
 issuance, reconcile the original submission and the separate confirmation
 against the same request. The two receipts must have distinct roles even
 when they share a timestamp. A read never starts recovery. This projection
-needs no migration.
+needs no new migration. On a database that has yet to apply
+`AddMemberRemovalHistory`, preserve the inbox and omit the field. Recheck
+availability once per snapshot containing visible withdrawals, including
+after rollback. Missing storage on an already migrated database is an error.
 
 | Value | Evidence for this request |
 | --- | --- |

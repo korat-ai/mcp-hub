@@ -6,6 +6,8 @@ using Korat.Domain.Entities;
 using Korat.Domain.Persistence;
 using Korat.Persistence;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.Extensions.DependencyInjection;
 using static System.Net.HttpStatusCode;
 
@@ -14,7 +16,7 @@ namespace Korat.Auth.Tests;
 public sealed partial class OrganizationPublicationWebTests
 {
     private static async Task<RequestRow> AssertWithdrawalCheckAsync(Account owner, Account employee,
-        Guid requestId, string expected)
+        Guid requestId, string? expected)
     {
         var sent = Assert.Single((await ReadRequestsAsync(employee)).Sent, row => row.Id == requestId);
         var received = Assert.Single((await ReadRequestsAsync(owner)).Received, row => row.Id == requestId);
@@ -23,6 +25,49 @@ public sealed partial class OrganizationPublicationWebTests
         Assert.Equal(expected, sent.WithdrawalCheck);
         return sent;
     }
+
+    [Fact]
+    public Task WithdrawalCheckKeepsTheInboxReadableAcrossHistoryUpgradeAndRollback() =>
+        WithRenewalHostsAsync(async (writer, reader, clock) =>
+        {
+            using var owner = await SignInAsync(writer, "owner");
+            using var employee = await SignInAsync(writer, "employee");
+            using var browser = ConsentBrowser(writer, employee);
+            using var exchange = CreateRenewalClient(reader);
+            using var ownerOnReader = owner with { Client = ConsentBrowser(reader, owner) };
+            using var employeeOnReader = employee with { Client = ConsentBrowser(reader, employee) };
+            var initial = BeginRenewalAuthorization(AdmissionResource, offline: true);
+            var approved = await ApproveConfirmationAsync(writer, owner, employee, browser, initial.Url);
+            var tokens = await ExchangeRenewalCodeAsync(exchange, await ConfirmRenewalAsync(browser, approved));
+            AssertRenewalSuccess(tokens, offline: true);
+            Assert.Equal(NoContent, await ActOnRequestAsync(employee, approved, "withdraw"));
+
+            async Task<RequestRow> CheckAsync(Guid requestId, string? expected)
+            {
+                var row = await AssertWithdrawalCheckAsync(owner, employee, requestId, expected);
+                Assert.Equal(row, await AssertWithdrawalCheckAsync(ownerOnReader, employeeOnReader, requestId, expected));
+                return row;
+            }
+
+            var original = await CheckAsync(approved.Id, null);
+            await using var db = Database(reader);
+            var migrator = db.GetService<IMigrator>();
+            await migrator.MigrateAsync(OpeningCoverageMigration);
+            Assert.Equal(original, await CheckAsync(approved.Id, null));
+            clock.Now += TimeSpan.FromMilliseconds(10);
+            var next = await RequestRenewalApprovalAsync(browser, owner, employee, approved.PublicationId, offline: true);
+            Assert.NotEqual(approved.Id, next.Id);
+            Assert.Equal(NoContent, await ActOnRequestAsync(employee, next, "withdraw"));
+            var unissued = await CheckAsync(next.Id, null);
+
+            await migrator.MigrateAsync(RemovalHistoryMigration);
+            Assert.Equal(original with { WithdrawalCheck = "incomplete" }, await CheckAsync(approved.Id, "incomplete"));
+            Assert.Equal(unissued with { WithdrawalCheck = "no_grants" }, await CheckAsync(next.Id, "no_grants"));
+            Assert.False(await db.Set<MemberInvalidationObservation>().AnyAsync());
+            await migrator.MigrateAsync(OpeningCoverageMigration);
+            Assert.Equal(original, await CheckAsync(approved.Id, null));
+            Assert.Equal(unissued, await CheckAsync(next.Id, null));
+        }, EnableServiceEntry, initialMigration: TransferMigration);
 
     [Theory]
     [InlineData(false)]

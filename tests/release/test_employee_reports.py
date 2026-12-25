@@ -97,6 +97,7 @@ MEMBER_PILOT_EXPECTED = {
     "MemberPilotWaitsForTheWholeMigrationHistoryBeforeSeeding": ("",),
 }
 REQUEST_CASES = (
+    "WithdrawalCheckKeepsTheInboxReadableAcrossHistoryUpgradeAndRollback",
     "RequestAfterOwnerDenialNeedsANewRequestAndEmployeeConfirmation",
     "RequestReferenceRemainsTheSameWhenApprovalBecomesReadyAndIsConsumed",
     "RequestReturnStopsShowingApprovalAtItsOriginalDeadlineWithoutExpiringTheRowOnGet",

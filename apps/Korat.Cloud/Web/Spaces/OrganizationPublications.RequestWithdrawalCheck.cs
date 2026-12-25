@@ -11,6 +11,19 @@ internal sealed partial class OrganizationPublications
         Dictionary<Guid, MemberServiceRequest> withdrawn, CancellationToken ct)
     {
         if (withdrawn.Count == 0) return [];
+        // During a rolling upgrade the inbox can predate both evidence tables.
+        // Check once per snapshot, so a running host also notices an upgrade or
+        // a rollback. Missing storage after its migration remains an error.
+        var available = await db.Database.SqlQueryRaw<bool>("""
+            SELECT to_regclass('"MemberInvalidationObservations"') IS NOT NULL AS "Value"
+            """).SingleAsync(ct);
+        if (!available)
+        {
+            if ((await db.Database.GetAppliedMigrationsAsync(ct)).Contains("20261216115400_AddMemberRemovalHistory"))
+                throw new InvalidOperationException("Member invalidation observation storage is missing.");
+            return [];
+        }
+
         var ids = withdrawn.Keys.ToArray();
         // An activation permanently consumes exactly one request. Keep it even
         // when evidence is missing, or a broken link could look like no issuance.

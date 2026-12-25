@@ -801,6 +801,7 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
             (web, "PilotWebAnOpenConfirmationSurvivesHostReplacementWithoutReissuingPeerAccess"),
             (web, "PilotWebOwnerSeesOneCompletionAfterMissedStopAndInterruptedConfirmation"),
             (web, "RequestAfterOwnerDenialNeedsANewRequestAndEmployeeConfirmation"),
+            (web, "WithdrawalCheckKeepsTheInboxReadableAcrossHistoryUpgradeAndRollback"),
             (web, "RequestReferenceRemainsTheSameWhenApprovalBecomesReadyAndIsConsumed"),
             (web, "RequestReturnStopsShowingApprovalAtItsOriginalDeadlineWithoutExpiringTheRowOnGet"),
             (web, "EmployeeGrantReviewKeepsIndependentAppsWithoutAnOpenSessionAndClosesExactOldCards"),

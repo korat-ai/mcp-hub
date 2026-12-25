@@ -56,6 +56,7 @@ PRODUCT_CASES = {
         *MEMBER_PILOT_CASES,
         *QUEUED_REMOVAL_CASES,
         *WITHDRAWAL_CASES,
+        "WithdrawalCheckKeepsTheInboxReadableAcrossHistoryUpgradeAndRollback",
         "RequestAfterOwnerDenialNeedsANewRequestAndEmployeeConfirmation",
         "RequestReferenceRemainsTheSameWhenApprovalBecomesReadyAndIsConsumed",
         "RequestReturnStopsShowingApprovalAtItsOriginalDeadlineWithoutExpiringTheRowOnGet",

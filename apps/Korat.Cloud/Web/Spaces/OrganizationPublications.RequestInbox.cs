@@ -132,7 +132,7 @@ internal sealed partial class OrganizationPublications
                 request.OwnerId, selected.OwnerName, request.ClientId, app.DisplayName ?? request.ClientId,
                 listing.OrganizationName, listing.SpaceName, listing.Id, listing.Revision, listing.Name, listing.Mode,
                 listing.ApprovedAt, request.Resource, request.OfflineAccess, request.SubmittedAt, request.ExpiresAt, callbackNumber,
-                confirmation, status == "withdrawn" ? checks.GetValueOrDefault(request.Id, "incomplete") : null));
+                confirmation, status == "withdrawn" ? checks.GetValueOrDefault(request.Id) : null));
         }
         if (caller.ProofExpiresAt <= clock.GetUtcNow()) throw new SharingRejected(SharingFailure.Unauthenticated);
         return result;
