@@ -9,7 +9,7 @@ public static class SigninInitiationEndpoints
 {
     public static IEndpointRouteBuilder MapSigninInitiationEndpoints(this IEndpointRouteBuilder app)
     {
-        app.MapGet("/signin/{provider}", async (HttpContext ctx, string provider, IOAuthStateProtector state, IAuthResolver resolver, TimeProvider time, CancellationToken ct) =>
+        app.MapGet("/signin/{provider}", async (HttpContext ctx, string provider, IOAuthStateProtector state, IAuthResolver resolver, IAuthenticationSchemeProvider schemes, TimeProvider time, CancellationToken ct) =>
         {
             var returnUrl = ctx.Request.Query["returnUrl"].ToString();
             var isLink = ctx.Request.Query["link"].ToString() == "1";
@@ -43,6 +43,9 @@ public static class SigninInitiationEndpoints
                 _ => null,
             };
             if (scheme is null) return Results.NotFound();
+            // Registered only with credentials: a local hub runs without them, and SSO is optional.
+            if (await schemes.GetSchemeAsync(scheme) is null)
+                return Results.Redirect("/app/signin?error=provider_unavailable");
 
             var props = new AuthenticationProperties
             {

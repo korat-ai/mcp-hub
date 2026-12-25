@@ -10,7 +10,7 @@
  */
 import { Fragment, useEffect, type ReactNode } from 'react';
 import type { MeDto } from '@/types/api';
-import { createFileRoute, Outlet, Link, useRouterState } from '@tanstack/react-router';
+import { createFileRoute, Outlet, Link, redirect, useRouterState } from '@tanstack/react-router';
 import { AccountReadPaused } from '@/account/AccountReadPaused';
 import { useMe } from '@/account/hooks';
 import { ProfileSection } from '@/account/ProfileSection';
@@ -49,6 +49,10 @@ function useLinkErrorToast(): void {
 // ---------------------------------------------------------------------------
 
 export const Route = createFileRoute('/account')({
+  // The layout alone is only a row of tabs.
+  beforeLoad: ({ location }) => {
+    if (/\/account\/?$/.test(location.pathname)) throw redirect({ to: '/account/profile', replace: true });
+  },
   component: AccountLayout,
 });
 

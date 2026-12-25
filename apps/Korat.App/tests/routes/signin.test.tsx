@@ -114,6 +114,16 @@ describe('SignIn page', () => {
     expect(await screen.findByText(after)).toBeInTheDocument()
   })
 
+  it.each([
+    ['en', "This sign-in method isn't set up on this Hub. Use another one."],
+    ['ru', 'Этот способ входа не настроен на этом хабе. Выберите другой.'],
+    ['es', 'Este método de acceso no está configurado en este Hub. Usa otro.'],
+  ] as const)('explains a provider the Hub has no credentials for (%s)', async (locale, message) => {
+    setLanguage(locale)
+    renderSignIn('/signin?error=provider_unavailable')
+    expect(await screen.findByRole('alert')).toHaveTextContent(message)
+  })
+
   it('says nothing about returning when the sign-in started at the Overview', async () => {
     renderSignIn('/signin?returnUrl=%2Fapp%2F')
     await screen.findByRole('link', { name: /continue with github/i })

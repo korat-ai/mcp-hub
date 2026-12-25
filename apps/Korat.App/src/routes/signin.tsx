@@ -46,6 +46,8 @@ function getErrorMessage(error: string | undefined, t: typeof signinMessages.en)
       return t.githubFailed
     case 'google':
       return t.googleFailed
+    case 'provider_unavailable':
+      return t.providerUnavailable
     default:
       return t.signInFailed
   }

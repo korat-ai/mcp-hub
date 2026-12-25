@@ -1,4 +1,9 @@
-import { createRootRoute, Outlet, useRouterState } from '@tanstack/react-router';
+import { createRootRoute, Link, Outlet, useRouterState } from '@tanstack/react-router';
+import { SearchX } from 'lucide-react';
+import { EmptyState } from '@/components/domain/EmptyState';
+import { Button } from '@/components/ui/button';
+import { useMessages } from '@/i18n';
+import { shell } from '@/i18n/shell';
 import { AppShell } from '@/components/layout/AppShell';
 import { ErrorBoundary } from '@/components/layout/ErrorBoundary';
 import { AuthGate } from '@/components/layout/AuthGate';
@@ -12,7 +17,18 @@ import '@/styles/signin.css';
 
 export const Route = createRootRoute({
   component: RootLayout,
+  notFoundComponent: NotFoundPage,
 });
+
+export function NotFoundPage() {
+  const t = useMessages(shell);
+  return (
+    <div className="text-center">
+      <EmptyState icon={SearchX} title={t.notFound} hint={t.notFoundHint} />
+      <Button variant="outline" asChild><Link to="/">{t.toOverview}</Link></Button>
+    </div>
+  );
+}
 
 /** Public routes have their own masthead. No workspace data is needed to sign in. */
 export function RootLayout() {

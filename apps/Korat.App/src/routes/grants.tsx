@@ -21,7 +21,7 @@ import { useGrants } from '@/hooks/useGrants';
 import { unfinishedRevoke, useRevokeGrant } from '@/hooks/useRevokeGrant';
 import { formatTimestamp, relativeFromNow } from '@/lib/time';
 import { getIdValue } from '@/lib/api';
-import { shortId } from '@/lib/format';
+import { repeatedLabels, shortId } from '@/lib/format';
 import type { GrantDto, GrantStatus } from '@/types/api';
 
 function canRevoke(status: GrantStatus): boolean {
@@ -103,16 +103,23 @@ function GrantsTable({ grants }: { grants: ReturnType<typeof useGrants> }) {
       (!agent || getIdValue(g.consumerId) === agent),
   );
 
+  const sameNames = repeatedLabels(grants.data.map((g) => {
+    const id = getIdValue(g.consumerId);
+    return { id, label: g.agentName ?? shortId(id) };
+  }));
+  const consumerLabel = (id: string, name?: string) =>
+    name && sameNames.has(name) ? `${name} (${shortId(id)})` : name ?? shortId(id);
+
   // Resolve chip label from first match in full list, fallback to shortId.
   const chipLabel = server
     ? (grants.data.find((g) => getIdValue(g.mcpServerId) === server)?.serverName ?? shortId(server))
     : agent
-      ? (grants.data.find((g) => getIdValue(g.consumerId) === agent)?.agentName ?? shortId(agent))
+      ? consumerLabel(agent, grants.data.find((g) => getIdValue(g.consumerId) === agent)?.agentName)
       : '';
 
   const targetAgentId = target ? getIdValue(target.consumerId) : '';
   const targetServerId = target ? getIdValue(target.mcpServerId) : '';
-  const targetAgentName = target?.agentName ?? (targetAgentId ? shortId(targetAgentId) : '');
+  const targetAgentName = target ? consumerLabel(targetAgentId, target.agentName) : '';
   const targetProblem = target ? unfinished[getIdValue(target.id)] : undefined;
   const targetServerName = target?.serverName ?? (targetServerId ? shortId(targetServerId) : '');
 
@@ -169,6 +176,7 @@ function GrantsTable({ grants }: { grants: ReturnType<typeof useGrants> }) {
                     <EntityLink
                       name={g.agentName}
                       rawId={agentId}
+                      showId={g.agentName !== undefined && sameNames.has(g.agentName)}
                       to={g.agentName ? '/grants' : undefined}
                       search={g.agentName ? { agent: agentId } : undefined}
                     />

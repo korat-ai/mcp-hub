@@ -18,7 +18,7 @@ import { useDenyRequest } from '@/hooks/useDenyRequest';
 import { usePendingRequests } from '@/hooks/usePendingRequests';
 import { useReviewedRequest } from '@/hooks/useReviewedRequest';
 import { getIdValue } from '@/lib/api';
-import { isOpenSession, shortId } from '@/lib/format';
+import { repeatedLabels, isOpenSession, shortId } from '@/lib/format';
 import { computeSkew, deriveServerAvailability, isNodeOnline, type ServerAvailability } from '@/lib/presence';
 import { relativeFromNow } from '@/lib/time';
 import type { AccessRequestSummaryDto, PendingAccessRequestDto } from '@/types/api';
@@ -67,19 +67,6 @@ function statValue<TData>(
   if (query.isPending) return '—';
   if (query.isError) return '!';
   return query.data === undefined ? '—' : render(query.data);
-}
-
-/** Find identical display labels that refer to different identities. IDs are shown only
- * where the current overview data reveals an ambiguity. */
-function repeatedLabels(entries: { label: string; id: string }[]): Set<string> {
-  const first = new Map<string, string>();
-  const repeated = new Set<string>();
-  for (const { label, id } of entries) {
-    const other = first.get(label);
-    if (other !== undefined && other !== id) repeated.add(label);
-    else first.set(label, id);
-  }
-  return repeated;
 }
 
 /** A mutation observer for each request keeps independent rows actionable even when responses

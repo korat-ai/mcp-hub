@@ -19,7 +19,6 @@ import { useDenyRequest } from '@/hooks/useDenyRequest';
 import { useReviewedRequest } from '@/hooks/useReviewedRequest';
 import { ApiError } from '@/lib/api';
 import { cn } from '@/lib/utils';
-import { shortId } from '@/lib/format';
 import { formatTimestamp, relativeFromNow } from '@/lib/time';
 import { useNow } from '@/hooks/useNow';
 
@@ -243,7 +242,7 @@ function ApproveRequest({ requestId }: { requestId: string }) {
             disabled={busy}
             onClick={() => deny.mutate({
               requestId: r.id,
-              agentLabel: shortId(r.consumerId),
+              agentLabel: r.agentNodeName,
               serverLabel: r.mcpServerName,
             })}
           >
@@ -254,7 +253,7 @@ function ApproveRequest({ requestId }: { requestId: string }) {
             disabled={busy || changed}
             onClick={() => approve.mutate({
               requestId: r.id,
-              agentLabel: shortId(r.consumerId),
+              agentLabel: r.agentNodeName,
               serverLabel: r.mcpServerName,
               definitionDigest: r.definition?.digest,
             })}

@@ -145,6 +145,7 @@ describe('approve.$requestId route', () => {
     await waitFor(() =>
       expect(screen.getByText(/access approved/i)).toBeInTheDocument(),
     );
+    expect(screen.getByText(/access approved/i).closest('li')).toHaveTextContent('planner-node → postgres');
   });
 
   it('Approved status → renders "was approved" empty state', async () => {

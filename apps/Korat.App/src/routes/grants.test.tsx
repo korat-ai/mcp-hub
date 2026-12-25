@@ -282,6 +282,21 @@ describe('GrantsPage — agent cell self-filters /grants?agent=', () => {
   });
 });
 
+describe('GrantsPage — clients that share a name', () => {
+  it('prints the id beside each of them, and in the revoke question', async () => {
+    mockGrantsList.mockResolvedValue([
+      GRANT_1, { ...GRANT_2, agentName: 'Claude Agent' }, { ...GRANT_NO_NAMES, agentName: 'Planner' },
+    ]);
+    renderPage();
+    const rows = (await screen.findAllByRole('link', { name: 'Claude Agent' })).map(link => link.closest('tr')!);
+    expect(rows[0]).toHaveTextContent('agent-aaa');
+    expect(rows[1]).toHaveTextContent('agent-bbb');
+    expect(screen.getByRole('link', { name: 'Planner' }).closest('tr')).not.toHaveTextContent('agent-ccc');
+    fireEvent.click(within(rows[1]!).getByRole('button', { name: /revoke/i }));
+    expect(await screen.findByRole('dialog')).toHaveTextContent('Claude Agent (agent-bbb)');
+  });
+});
+
 // ---------------------------------------------------------------------------
 // Outgoing links: server cell → the server's own detail page /servers/$serverId
 // ---------------------------------------------------------------------------
