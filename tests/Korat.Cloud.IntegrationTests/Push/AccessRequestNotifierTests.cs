@@ -72,7 +72,7 @@ public sealed class AccessRequestNotifierTests
         public FakeNodeGrain GetFakeNodeGrain(string nodeId) => (FakeNodeGrain)GetNodeGrain(nodeId);
 
         public Task<Dictionary<string, string>> ResolveAgentNamesAsync(
-            IEnumerable<string> agentClientIds, Dictionary<string, string> nodeNames, CancellationToken ct)
+            string spaceId, IEnumerable<string> agentClientIds, Dictionary<string, string> nodeNames, CancellationToken ct)
             => Task.FromResult(AgentNames);
     }
 

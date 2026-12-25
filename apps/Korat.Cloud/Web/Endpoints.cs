@@ -1,3 +1,4 @@
+using Korat.Cloud.Mcp.Space;
 using System.Text.Json;
 using Korat.Cloud.Security.Audit;
 using Korat.Cloud.Web.Auth;
@@ -23,6 +24,7 @@ public static class SpaceOverviewEndpoints
         app.MapGet("/api/space", async (
             HttpContext ctx,
             IClusterClient clusterClient,
+            ConnectedClientNames clientNames,
             SpaceResolver spaceResolver,
             CancellationToken ct) =>
         {
@@ -70,7 +72,9 @@ public static class SpaceOverviewEndpoints
             var pendingOnly = pendingRequests.Where(r => r.Status == AccessRequestStatus.Pending).ToList();
             var agentNames = await FriendlyNameHelpers.ResolveAgentNamesAsync(
                 pendingOnly.Select(r => r.ConsumerId.Value).Distinct(),
+                spaceId.Value,
                 clusterClient,
+                clientNames,
                 nodeNames,
                 ct);
 
@@ -921,6 +925,7 @@ public static class AccessRequestEndpoints
         app.MapGet("/api/access-requests", async (
             HttpContext ctx,
             IClusterClient clusterClient,
+            ConnectedClientNames clientNames,
             SpaceResolver spaceResolver,
             CancellationToken ct) =>
         {
@@ -951,7 +956,9 @@ public static class AccessRequestEndpoints
             var listNodeNames   = nodesTask.Result.ToDictionary(n => n.Id.Value, n => n.DisplayName);
             var listAgentNames  = await FriendlyNameHelpers.ResolveAgentNamesAsync(
                 pendingRequests.Select(r => r.ConsumerId.Value).Distinct(),
+                spaceId.Value.Value,
                 clusterClient,
+                clientNames,
                 listNodeNames,
                 ct);
 
@@ -995,6 +1002,7 @@ public static class AccessRequestEndpoints
             string requestId,
             HttpContext ctx,
             IClusterClient clusterClient,
+            ConnectedClientNames clientNames,
             SpaceResolver spaceResolver,
             CancellationToken ct) =>
         {
@@ -1020,7 +1028,9 @@ public static class AccessRequestEndpoints
             var nodeNames = nodes.ToDictionary(n => n.Id.Value, n => n.DisplayName);
             var agentNames = await FriendlyNameHelpers.ResolveAgentNamesAsync(
                 [request.ConsumerId.Value],
+                spaceId.Value.Value,
                 clusterClient,
+                clientNames,
                 nodeNames,
                 ct);
             var agentDisplayName = agentNames.GetValueOrDefault(
@@ -1232,6 +1242,7 @@ public static class GrantEndpoints
         app.MapGet("/api/grants", async (
             HttpContext ctx,
             IClusterClient clusterClient,
+            ConnectedClientNames clientNames,
             SpaceResolver spaceResolver,
             CancellationToken ct) =>
         {
@@ -1253,7 +1264,9 @@ public static class GrantEndpoints
             // agentClientId → agentName: resolve each unique agentClientId once.
             var agentNames = await FriendlyNameHelpers.ResolveAgentNamesAsync(
                 grants.Select(g => g.ConsumerId.Value).Distinct(),
+                spaceId.Value.Value,
                 clusterClient,
+                clientNames,
                 nodeNames,
                 ct);
 
@@ -1338,6 +1351,7 @@ public static class SessionEndpoints
         app.MapGet("/api/sessions", async (
             HttpContext ctx,
             IClusterClient clusterClient,
+            ConnectedClientNames clientNames,
             SpaceResolver spaceResolver,
             CancellationToken ct) =>
         {
@@ -1381,7 +1395,9 @@ public static class SessionEndpoints
             // agentClientId → agentName: resolve each unique agentClientId once.
             var agentNames = await FriendlyNameHelpers.ResolveAgentNamesAsync(
                 sessions.Select(s => s.ConsumerId.Value).Distinct(),
+                spaceId.Value.Value,
                 clusterClient,
+                clientNames,
                 nodeNames,
                 ct);
 
@@ -1456,22 +1472,26 @@ internal static class FriendlyNameHelpers
     }
 
     /// <summary>
-    /// Resolves a set of agentClientIds to friendly names using a two-step lookup:
+    /// Resolves a set of agentClientIds to friendly names using this lookup:
     ///   1. If the agentClientId matches a NodeId in <paramref name="nodeNames"/> (pre-017 grants
     ///      where agentClientId == publisher NodeId), return that node's DisplayName directly.
-    ///   2. Otherwise call IConsumerGrain.GetAsync() to obtain the Consumer's NodeId,
+    ///   2. If it belongs to an OAuth MCP client of the Space owner, return the client's name.
+    ///   3. Otherwise call IConsumerGrain.GetAsync() to obtain the Consumer's NodeId,
     ///      then look up the node's DisplayName from the map. If no real node exists (for
     ///      example Space-MCP's cagg-sentinel), use Consumer.DisplayName instead.
     /// Falls back to the first 8 chars of the id when resolution fails.
-    /// At most one grain call per distinct agentClientId — never N calls per row.
+    /// At most one grain call per distinct agentClientId and one query for all OAuth clients.
     /// </summary>
     public static async Task<Dictionary<string, string>> ResolveAgentNamesAsync(
         IEnumerable<string> agentClientIds,
+        string spaceId,
         IClusterClient clusterClient,
+        ConnectedClientNames clientNames,
         Dictionary<string, string> nodeNames,
         CancellationToken ct)
     {
         var result = new Dictionary<string, string>(StringComparer.Ordinal);
+        IReadOnlyDictionary<string, string>? registeredNames = null;
 
         // Fan-out grain calls in parallel for all unique ids not already resolved via nodeNames.
         var grainTasks = new List<(string ConsumerId, Task<Domain.Entities.Consumer> Task)>();
@@ -1488,6 +1508,17 @@ internal static class FriendlyNameHelpers
             {
                 result[id] = directName;
                 continue;
+            }
+
+            // An OAuth client: the name it registered with, so the owner can tell clients apart.
+            if (id.StartsWith("cagg_", StringComparison.Ordinal))
+            {
+                registeredNames ??= await clientNames.ListAsync(spaceId, ct);
+                if (registeredNames.TryGetValue(id, out var registeredName))
+                {
+                    result[id] = registeredName;
+                    continue;
+                }
             }
 
             // Post-017: need to look up Consumer → NodeId → DisplayName.

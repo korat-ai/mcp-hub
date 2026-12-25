@@ -49,8 +49,8 @@ internal sealed partial class OrganizationPublications
             (input.RedirectUri == null && (input.ActivationId != null || position != null)) ||
             (input.RedirectUri != null && input.OwnerCallbackDigest != null) ||
             !PermitsExchange(saved.Permissions, input.OfflineAccess) ||
-            // The owner descriptor omits CreationDate. ReadBindingAsync requires
-            // an exact match to the activation instant for member grants.
+            // Owner consents from before their date was recorded have none. ReadBindingAsync
+            // requires an exact match to the activation instant for member grants.
             saved.CreationDate is { } created && new DateTimeOffset(created).ToUnixTimeSeconds() > input.IssuedAt.ToUnixTimeSeconds() ||
             redeemed != saved.RedemptionDate.HasValue || saved.RedemptionDate < input.IssuedAt.UtcDateTime ||
             saved.RedemptionDate > clock.GetUtcNow().UtcDateTime) return null;

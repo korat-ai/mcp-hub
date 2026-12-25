@@ -41,11 +41,11 @@ public sealed class DcrEndToEndTests(KoratIntegrationFixture fixture) : IClassFi
         return request;
     }
 
-    private static async Task<string> RegisterDcrClientAsync(HttpClient http)
+    private static async Task<string> RegisterDcrClientAsync(HttpClient http, string name = "Zero-config MCP client")
     {
         var response = await http.PostAsync("/connect/register", new StringContent(new JsonObject
         {
-            ["client_name"] = "Zero-config MCP client",
+            ["client_name"] = name,
             ["redirect_uris"] = new JsonArray { DcrRedirectUri },
             ["token_endpoint_auth_method"] = "none",
         }.ToJsonString(), Encoding.UTF8, "application/json"));
@@ -53,6 +53,44 @@ public sealed class DcrEndToEndTests(KoratIntegrationFixture fixture) : IClassFi
         var doc = JsonNode.Parse(await response.Content.ReadAsStringAsync())!.AsObject();
         Assert.False(doc.ContainsKey("client_secret"));
         return doc["client_id"]!.GetValue<string>();
+    }
+
+    [Fact]
+    public async Task Console_NamesEachConnectedClient_AndDatesItsConsent()
+    {
+        var seeded = await fixture.SeedUserAsync($"dcr-names-{Guid.NewGuid():N}@example.com", "DCR Names");
+        var spaceId = new SpaceId(seeded.SpaceId);
+        var space = fixture.ClusterClient.GetGrain<ISpaceGrain>(seeded.SpaceId);
+        var server = (await space.PublishMcpServerAsync(NodeId.New(), $"names-{Guid.NewGuid():N}", "echo", "demo"))!;
+        var http = fixture.Factory.CreateClient();
+        var browser = await fixture.CreateAuthenticatedNoRedirectClientAsync(seeded.UserId);
+        var started = DateTimeOffset.UtcNow;
+        var requests = new Dictionary<string, string>();
+        foreach (var name in new[] { "Planner", "Research client" })
+        {
+            var clientId = await RegisterDcrClientAsync(http, name);
+            var (_, challenge) = OAuthFlowHelper.NewPkcePair();
+            await OAuthFlowHelper.AuthorizeAndConsentAsync(browser, OAuthFlowHelper.AuthorizeUrl(
+                $"http://localhost/mcp/{seeded.SpaceId}", challenge, clientId, DcrRedirectUri), DcrRedirectUri);
+            var identity = SpaceMcpConsumerIdentity.DeriveOAuth(clientId, seeded.UserId, spaceId);
+            requests[name] = (await space.CreateAccessRequestAsync(identity, server.Id, NodeId.New())).Id.Value;
+        }
+
+        var console = await fixture.CreateAuthenticatedClientAsync(seeded.UserId);
+        async Task<JsonArray> ListAsync(string url) => JsonNode.Parse(await console.GetStringAsync(url))!.AsArray();
+
+        var pending = await ListAsync("/api/access-requests");
+        foreach (var (name, requestId) in requests)
+        {
+            Assert.Equal(name, (string?)pending.Single(r => (string?)r!["id"]!["value"] == requestId)!["consumerDisplayName"]);
+            await space.ApproveAccessRequestAsync(new AccessRequestId(requestId), seeded.UserId);
+        }
+        Assert.Equal(["Planner", "Research client"],
+            (await ListAsync("/api/grants")).Select(g => (string?)g!["agentName"]).Order());
+        var consents = await ListAsync("/api/oauth/consents");
+        Assert.Equal(2, consents.Count);
+        Assert.All(consents, c => Assert.InRange(
+            DateTimeOffset.Parse((string)c!["createdAt"]!), started.AddSeconds(-1), DateTimeOffset.UtcNow));
     }
 
     [Fact]

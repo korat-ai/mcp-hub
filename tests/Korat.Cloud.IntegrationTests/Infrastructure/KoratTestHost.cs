@@ -576,6 +576,7 @@ public sealed class KoratIntegrationFixture : IAsyncLifetime
                 // resolve here regardless. NullAlertPushSender mirrors Program.cs's degrade-when-
                 // unconfigured fallback (no Korat:Apns/Korat:Fcm secrets in test config) — the
                 // notify itself is fire-and-forget best-effort either way.
+                services.AddSingleton<Korat.Cloud.Mcp.Space.ConnectedClientNames>();
                 services.AddSingleton<Korat.Cloud.Push.IAccessRequestGrainLocator, Korat.Cloud.Push.ClusterAccessRequestGrainLocator>();
                 services.AddSingleton<Korat.Cloud.Push.IAlertPushSender, Korat.Cloud.Push.NullAlertPushSender>();
                 services.Configure<Korat.Cloud.Push.AccessRequestNotifyOptions>(_ => { });

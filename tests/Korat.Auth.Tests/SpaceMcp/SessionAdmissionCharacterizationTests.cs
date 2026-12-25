@@ -509,7 +509,7 @@ public partial class SessionAdmissionCharacterizationTests
             public INodeGrain GetNodeGrain(string nodeId) => throw new NotSupportedException();
 
             public Task<Dictionary<string, string>> ResolveAgentNamesAsync(
-                IEnumerable<string> agentClientIds, Dictionary<string, string> nodeNames, CancellationToken ct) =>
+                string spaceId, IEnumerable<string> agentClientIds, Dictionary<string, string> nodeNames, CancellationToken ct) =>
                 Task.FromResult(new Dictionary<string, string>(StringComparer.Ordinal));
         }
     }

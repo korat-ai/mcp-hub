@@ -470,6 +470,7 @@ builder.Services.AddSingleton<Korat.Cloud.Gateways.Admission.ISessionAdmission, 
 // ClusterNodeGrainLocator — production adapter over IClusterClient; tests substitute a fake.
 builder.Services.Configure<Korat.Cloud.Push.AccessRequestNotifyOptions>(
     builder.Configuration.GetSection(Korat.Cloud.Push.AccessRequestNotifyOptions.SectionName));
+builder.Services.AddSingleton<Korat.Cloud.Mcp.Space.ConnectedClientNames>();
 builder.Services.AddSingleton<Korat.Cloud.Push.IAccessRequestGrainLocator, Korat.Cloud.Push.ClusterAccessRequestGrainLocator>();
 builder.Services.AddSingleton<Korat.Cloud.Push.AccessRequestNotifier>();
 

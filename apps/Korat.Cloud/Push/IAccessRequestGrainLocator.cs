@@ -1,3 +1,4 @@
+using Korat.Cloud.Mcp.Space;
 using Korat.Domain.Entities;
 using Korat.GrainInterfaces;
 using Orleans;
@@ -24,14 +25,14 @@ public interface IAccessRequestGrainLocator
 
     /// <summary>Resolves agentClientIds to friendly display names (delegates to FriendlyNameHelpers in production).</summary>
     Task<Dictionary<string, string>> ResolveAgentNamesAsync(
-        IEnumerable<string> agentClientIds, Dictionary<string, string> nodeNames, CancellationToken ct);
+        string spaceId, IEnumerable<string> agentClientIds, Dictionary<string, string> nodeNames, CancellationToken ct);
 }
 
 /// <summary>
 /// Production adapter: resolves grains via the Orleans cluster client. Mirrors
 /// <see cref="ClusterNodeGrainLocator"/>.
 /// </summary>
-public sealed class ClusterAccessRequestGrainLocator(IClusterClient cluster) : IAccessRequestGrainLocator
+public sealed class ClusterAccessRequestGrainLocator(IClusterClient cluster, ConnectedClientNames clientNames) : IAccessRequestGrainLocator
 {
     public Task<IReadOnlyList<Node>> ListNodesAsync(string spaceId) =>
         cluster.GetGrain<ISpaceGrain>(spaceId).ListNodesAsync();
@@ -42,6 +43,7 @@ public sealed class ClusterAccessRequestGrainLocator(IClusterClient cluster) : I
     public INodeGrain GetNodeGrain(string nodeId) => cluster.GetGrain<INodeGrain>(nodeId);
 
     public Task<Dictionary<string, string>> ResolveAgentNamesAsync(
-        IEnumerable<string> agentClientIds, Dictionary<string, string> nodeNames, CancellationToken ct)
-        => Korat.Cloud.Web.FriendlyNameHelpers.ResolveAgentNamesAsync(agentClientIds, cluster, nodeNames, ct);
+        string spaceId, IEnumerable<string> agentClientIds, Dictionary<string, string> nodeNames, CancellationToken ct)
+        => Korat.Cloud.Web.FriendlyNameHelpers.ResolveAgentNamesAsync(
+            agentClientIds, spaceId, cluster, clientNames, nodeNames, ct);
 }
