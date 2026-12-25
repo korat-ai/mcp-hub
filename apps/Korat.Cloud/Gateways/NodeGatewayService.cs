@@ -1134,6 +1134,16 @@ public sealed class NodeGatewayService(
                     $"MCP server '{name}' was not published: another runtime already uses this name.",
                     cancellationToken: cancellationToken);
             }
+
+            // A name deleted in the console stays deleted while the runtime still declares it. Every
+            // declared name gets an answer: the runtime would otherwise wait for this one.
+            foreach (var name in specs.Select(s => s.DisplayName)
+                         .Except(servers.Select(s => s.DisplayName), StringComparer.Ordinal)
+                         .Except(syncOutcome.ConflictingNames, StringComparer.Ordinal))
+                await DenyAsync(responseStream,
+                    $"MCP server '{name}' was not published: it was deleted in the console. " +
+                    "Remove it from this runtime too; add it again to publish it as a new server.",
+                    cancellationToken: cancellationToken);
         }
         catch (Exception ex)
         {
