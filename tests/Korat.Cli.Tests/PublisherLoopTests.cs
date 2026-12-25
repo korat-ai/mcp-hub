@@ -217,6 +217,27 @@ public sealed class PublisherLoopTests
         await korat.SaysAsync("online ->");
     }
 
+    [Fact]
+    public async Task A_command_outside_the_daemons_own_PATH_is_found()
+    {
+        if (OperatingSystem.IsWindows()) return; // the script needs a Unix shell
+        await using var hub = await FakeHub.StartAsync();
+        await using var home = new KoratHome();
+        var command = Path.Combine(home.Directory, ".local", "bin", "notes-mcp");
+        Directory.CreateDirectory(Path.GetDirectoryName(command)!);
+        await File.WriteAllTextAsync(command, "#!/bin/sh\nexec cat\n");
+        File.SetUnixFileMode(command, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        home.Environment["PATH"] = "/usr/bin:/bin"; // what a service manager hands over
+        await hub.SignInAsync(home, new LocalMcpServer { DisplayName = "notes", LaunchCommand = "notes-mcp" });
+        var korat = home.Start("service", "run");
+        var connection = await hub.NextConnectionAsync();
+        await korat.SaysAsync("sync ack: 'notes'");
+
+        await connection.SendFrameAsync("a", "notes", "hello\n");
+
+        Assert.Equal("hello\n", await connection.ReadUntilAsync("a", "\n"));
+    }
+
     private static IEnumerable<GatewayToNodeMessage>? Refuse(NodeToGatewayMessage message) =>
         message.PayloadCase == Kind.Hello ? [FakeHub.Deny("Invalid node auth token")] : null;
 

@@ -117,6 +117,8 @@ internal sealed class McpServerProcess : IMcpServerProcess
             var toAdd = extraDirs.Where(d => !pathParts.Contains(d));
             var augmented = string.Join(';', toAdd.Concat(pathParts));
             psi.Environment["PATH"] = augmented;
+            if (!needsCmdWrapper)
+                psi.FileName = FindExecutable(launchCommand, pathParts, extraDirs);
         }
         else
         {
@@ -161,6 +163,7 @@ internal sealed class McpServerProcess : IMcpServerProcess
             var augmented = string.Join(':', toAdd.Concat(pathParts));
 
             psi.Environment["PATH"] = augmented;
+            psi.FileName = FindExecutable(launchCommand, pathParts, extraDirs);
         }
 
         _process = new Process { StartInfo = psi };
@@ -189,6 +192,24 @@ internal sealed class McpServerProcess : IMcpServerProcess
             try { await DrainDiagnosticsAsync(_stderr, Console.Error, member: beforeStart is not null); }
             catch { /* best-effort */ }
         });
+    }
+
+    /// <summary>
+    /// The child gets the extended PATH, but the OS looks the executable itself up in ours.
+    /// So a bare command that only the extra directories have is given its full path.
+    /// </summary>
+    private static string FindExecutable(string command, IEnumerable<string> ownPath, IEnumerable<string> extraDirs)
+    {
+        if (command.Contains('/') || command.Contains('\\') || In(ownPath) is not null)
+            return command;
+        return In(extraDirs) ?? command;
+
+        string? In(IEnumerable<string> directories) =>
+            directories.Select(directory => Path.Combine(directory, command)).FirstOrDefault(IsExecutable);
+
+        static bool IsExecutable(string file) => File.Exists(file) && (OperatingSystem.IsWindows() ||
+            (File.GetUnixFileMode(file) &
+             (UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute)) != 0);
     }
 
     internal static async Task DrainDiagnosticsAsync(StreamReader input, TextWriter output, bool member)
