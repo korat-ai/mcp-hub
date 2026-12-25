@@ -26,17 +26,16 @@ internal sealed class KoratHome : IAsyncDisposable
     public LocalIdentityStore Config => new(ConfigPath);
     public Dictionary<string, string?> Environment { get; } = [];
 
-    // The CLI's own build output, not the copy beside the tests: the tests run on the ASP.NET
-    // framework, so their directory lacks the assemblies that framework provides.
-    private static string Executable
+    /// <summary>
+    /// The executable in an app's own build output, not the copy beside the tests. The tests run
+    /// on the ASP.NET framework, so their directory lacks assemblies that framework provides.
+    /// </summary>
+    public static string BuiltExecutable(string app)
     {
-        get
-        {
-            var output = new DirectoryInfo(AppContext.BaseDirectory); // …/tests/Korat.Cli.Tests/bin/<configuration>/<framework>
-            var project = output.Parent!.Parent!.Parent!;
-            return Path.Combine(project.Parent!.Parent!.FullName, "apps", "Korat.Cli", "bin",
-                output.Parent.Name, output.Name, OperatingSystem.IsWindows() ? "Korat.Cli.exe" : "Korat.Cli");
-        }
+        var output = new DirectoryInfo(AppContext.BaseDirectory); // …/tests/Korat.Cli.Tests/bin/<configuration>/<framework>
+        var project = output.Parent!.Parent!.Parent!;
+        return Path.Combine(project.Parent!.Parent!.FullName, "apps", app, "bin",
+            output.Parent.Name, output.Name, OperatingSystem.IsWindows() ? app + ".exe" : app);
     }
 
     public async Task<KoratRun> RunAsync(params string[] arguments)
@@ -49,7 +48,7 @@ internal sealed class KoratHome : IAsyncDisposable
 
     public RunningKorat Start(params string[] arguments)
     {
-        var start = new ProcessStartInfo(Executable, arguments)
+        var start = new ProcessStartInfo(BuiltExecutable("Korat.Cli"), arguments)
         {
             RedirectStandardInput = true,
             RedirectStandardOutput = true,

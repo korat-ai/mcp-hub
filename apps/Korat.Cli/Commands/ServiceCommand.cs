@@ -268,6 +268,18 @@ public static class ServiceCommand
             try { cts.Cancel(); } catch (ObjectDisposedException) { /* already shutting down */ }
         };
 
+        if (OperatingSystem.IsWindows())
+        {
+            try
+            {
+                ScheduledTaskController.RecordCurrentProcess();
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"[service] `korat service uninstall` will not find this process: {ex.Message}");
+            }
+        }
+
         var nodeName = Environment.MachineName;
 
         // Determine config.json path for the watcher once (path does not change across reconnects).
