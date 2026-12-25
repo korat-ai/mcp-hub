@@ -24,6 +24,9 @@ public sealed class MemberToolObservation
     public DateTimeOffset UpdatedAt { get; set; }
     // PostgreSQL acceptance time of the last complete list for this binding, if known.
     public DateTimeOffset? LastCompletedAt { get; private set; }
+    // Acceptance of each retained instance. A repeat read does not renew either date.
+    public DateTimeOffset? SnapshotCapturedAt { get; private set; }
+    public DateTimeOffset? PreviousCapturedAt { get; private set; }
     public Guid? SnapshotId { get; set; }
     public byte[]? Snapshot { get; set; }
     public Guid? PreviousId { get; set; }
@@ -70,6 +73,8 @@ public sealed class MemberToolObservation
             b.Property(x => x.ActivationId).ValueGeneratedNever();
             b.Property(x => x.Revision).IsConcurrencyToken();
             b.Property(x => x.LastCompletedAt).ValueGeneratedOnAddOrUpdate();
+            b.Property(x => x.SnapshotCapturedAt).ValueGeneratedOnAddOrUpdate();
+            b.Property(x => x.PreviousCapturedAt).ValueGeneratedOnAddOrUpdate();
             b.Property(x => x.GrantId).HasMaxLength(64);
             b.Property(x => x.SpaceId).HasMaxLength(64);
             b.Property(x => x.ServerId).HasMaxLength(64);

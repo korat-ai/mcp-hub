@@ -24,13 +24,17 @@ WITH input AS (
 ), observations AS (
     -- ActivationId is the primary key. Look up at most one observation per selected
     -- activation so a hash join need not buffer every organization's payloads.
-    SELECT a.ended, lengths.scope_mismatch, lengths.current_length, lengths.previous_length
+    SELECT a.ended, lengths.*
     FROM target t
     CROSS JOIN activations a
     CROSS JOIN LATERAL (
         SELECT o."OrganizationId" IS DISTINCT FROM t.organization_id AS scope_mismatch,
                CASE WHEN o."OrganizationId" = t.organization_id THEN octet_length(o."Snapshot") END AS current_length,
-               CASE WHEN o."OrganizationId" = t.organization_id THEN octet_length(o."Previous") END AS previous_length
+               CASE WHEN o."OrganizationId" = t.organization_id THEN octet_length(o."Previous") END AS previous_length,
+               CASE WHEN o."OrganizationId" = t.organization_id AND isfinite(o."SnapshotCapturedAt")
+                         AND o."SnapshotCapturedAt" <= t.as_of THEN o."SnapshotCapturedAt" END AS current_capture_at,
+               CASE WHEN o."OrganizationId" = t.organization_id AND isfinite(o."PreviousCapturedAt")
+                         AND o."PreviousCapturedAt" <= t.as_of THEN o."PreviousCapturedAt" END AS previous_capture_at
         FROM public."MemberToolObservations" o
         WHERE o."ActivationId" = a."Id" AND o."GrantId" = a."GrantId"
         LIMIT 1
@@ -46,7 +50,13 @@ WITH input AS (
            count(current_length) FILTER (WHERE ended) AS ended_current_count,
            coalesce(sum(current_length) FILTER (WHERE ended), 0) AS ended_current_bytes,
            count(previous_length) FILTER (WHERE ended) AS ended_previous_count,
-           coalesce(sum(previous_length) FILTER (WHERE ended), 0) AS ended_previous_bytes
+           coalesce(sum(previous_length) FILTER (WHERE ended), 0) AS ended_previous_bytes,
+           min(current_capture_at) FILTER (WHERE current_length IS NOT NULL) AS oldest_current_capture_at,
+           count(current_length) FILTER (WHERE current_capture_at IS NULL) AS undated_current_count,
+           coalesce(sum(current_length) FILTER (WHERE current_capture_at IS NULL), 0) AS undated_current_bytes,
+           min(previous_capture_at) FILTER (WHERE previous_length IS NOT NULL) AS oldest_previous_capture_at,
+           count(previous_length) FILTER (WHERE previous_capture_at IS NULL) AS undated_previous_count,
+           coalesce(sum(previous_length) FILTER (WHERE previous_capture_at IS NULL), 0) AS undated_previous_bytes
     FROM observations
 ), receipts AS (
     -- History is durable even if the backend never had a live session or observation.
@@ -56,13 +66,17 @@ WITH input AS (
     JOIN public."MemberBackendIntents" b ON b."Handle" = h."Handle"
     JOIN public."MemberSessionReceipts" r ON r."SessionId" = b."SessionId"
 )
-SELECT t.as_of, t.organization_present, o.*,
+SELECT t.as_of, t.organization_present, o.scope_mismatches, o.observation_rows,
+       o.current_count, o.current_bytes, o.previous_count, o.previous_bytes, o.ended_rows,
+       o.ended_current_count, o.ended_current_bytes, o.ended_previous_count, o.ended_previous_bytes,
        (SELECT count(*) FROM activations a
         JOIN public."MemberToolReadHeads" h ON h."ActivationId" = a."Id" AND h."GrantId" = a."GrantId") AS read_heads,
        (SELECT count(*) FROM receipts r
         JOIN public."MemberToolStreams" s ON s."SessionId" = r."SessionId") AS stream_markers,
        (SELECT count(*) FROM receipts r
-        JOIN public."MemberToolStreamGaps" g ON g."SessionId" = r."SessionId") AS stream_gaps
+        JOIN public."MemberToolStreamGaps" g ON g."SessionId" = r."SessionId") AS stream_gaps,
+       o.oldest_current_capture_at, o.undated_current_count, o.undated_current_bytes,
+       o.oldest_previous_capture_at, o.undated_previous_count, o.undated_previous_bytes
 FROM target t
 CROSS JOIN observation_totals o
 -- The organization record may have been removed while its activation history survives.

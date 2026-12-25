@@ -1587,6 +1587,10 @@ namespace Korat.Persistence.Migrations
                     b.Property<byte[]>("Previous")
                         .HasColumnType("bytea");
 
+                    b.Property<DateTimeOffset?>("PreviousCapturedAt")
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<Guid?>("PreviousId")
                         .HasColumnType("uuid");
 
@@ -1606,6 +1610,10 @@ namespace Korat.Persistence.Migrations
 
                     b.Property<byte[]>("Snapshot")
                         .HasColumnType("bytea");
+
+                    b.Property<DateTimeOffset?>("SnapshotCapturedAt")
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<Guid?>("SnapshotId")
                         .HasColumnType("uuid");

@@ -24,23 +24,12 @@ public sealed partial class MemberActivationStorageTests
             legacy.PreviousId = Guid.NewGuid();
             legacy.Previous = [2];
 
-            // A writer using the old model knows only these columns.
-            Assert.Equal(1, await db.Database.ExecuteSqlInterpolatedAsync($"""
-                INSERT INTO "MemberToolObservations" ("ActivationId", "GrantId", "ActivationVersion",
-                    "OrganizationId", "SpaceId", "ServerId", "ConsumerId", "SourceRevision", "ExecutionBinding",
-                    "Stamp", "SessionId", "StreamId", "ObserverId", "Revision", "Status", "CanCompare",
-                    "UpdatedAt", "SnapshotId", "Snapshot", "PreviousId", "Previous")
-                VALUES ({legacy.ActivationId}, {legacy.GrantId}, {legacy.ActivationVersion}, {legacy.OrganizationId},
-                    {legacy.SpaceId}, {legacy.ServerId}, {legacy.ConsumerId}, {legacy.SourceRevision},
-                    {legacy.ExecutionBinding}, {legacy.Stamp}, {legacy.SessionId}, {legacy.StreamId},
-                    {legacy.ObserverId}, {legacy.Revision}, {legacy.Status}, {legacy.CanCompare},
-                    {legacy.UpdatedAt}, {legacy.SnapshotId}, {legacy.Snapshot}, {legacy.PreviousId}, {legacy.Previous})
-                """));
+            await InsertLegacyObservationAsync(db, legacy);
 
             await migrator.MigrateAsync(CompletionMigration);
             Assert.Equal(CompletionMigration, (await db.Database.GetAppliedMigrationsAsync()).Last());
             Assert.False(db.Database.HasPendingModelChanges());
-            var upgraded = await db.Set<MemberToolObservation>().AsNoTracking().SingleAsync();
+            var upgraded = await ReadCompletionEvidenceAsync(db);
             AssertLegacyEvidence(upgraded);
             Assert.Null(upgraded.LastCompletedAt);
 
@@ -50,7 +39,7 @@ public sealed partial class MemberActivationStorageTests
                     "Revision" = {attempt}, "UpdatedAt" = {Now.AddMinutes(1)}
                 WHERE "ActivationId" = {legacy.ActivationId}
                 """));
-            Assert.Null((await db.Set<MemberToolObservation>().AsNoTracking().SingleAsync()).LastCompletedAt);
+            Assert.Null((await ReadCompletionEvidenceAsync(db)).LastCompletedAt);
             var before = await CompletionDatabaseClockAsync(db);
             Assert.Equal(1, await db.Database.ExecuteSqlInterpolatedAsync($"""
                 UPDATE "MemberToolObservations" SET "Status" = 'current', "CanCompare" = false,
@@ -58,8 +47,8 @@ public sealed partial class MemberActivationStorageTests
                 WHERE "ActivationId" = {legacy.ActivationId} AND "Revision" = {attempt}
                 """));
             var after = await CompletionDatabaseClockAsync(db);
-            var completed = await db.Set<MemberToolObservation>().AsNoTracking().SingleAsync();
-            AssertCompletionInstant(completed, before, after);
+            var completed = await ReadCompletionEvidenceAsync(db);
+            AssertCompletionInstant(completed.LastCompletedAt, before, after);
             AssertLegacyEvidence(completed, attempt, Now.AddMinutes(2));
 
             await migrator.MigrateAsync(ObservationMigration);
@@ -75,7 +64,7 @@ public sealed partial class MemberActivationStorageTests
                 """));
             await migrator.MigrateAsync(CompletionMigration);
             Assert.Equal(CompletionMigration, (await db.Database.GetAppliedMigrationsAsync()).Last());
-            var reapplied = await db.Set<MemberToolObservation>().AsNoTracking().SingleAsync();
+            var reapplied = await ReadCompletionEvidenceAsync(db);
             AssertLegacyEvidence(reapplied, attempt, Now.AddMinutes(3));
             Assert.Null(reapplied.LastCompletedAt);
             Assert.Equal(scope.Grant.Id, await db.Grants.Select(x => x.Id).SingleAsync());
@@ -92,11 +81,11 @@ public sealed partial class MemberActivationStorageTests
                 WHERE "ActivationId" = {legacy.ActivationId} AND "Revision" = {nextAttempt}
                 """));
             var recoveredAfter = await CompletionDatabaseClockAsync(db);
-            var recovered = await db.Set<MemberToolObservation>().AsNoTracking().SingleAsync();
+            var recovered = await ReadCompletionEvidenceAsync(db);
             AssertLegacyEvidence(recovered, nextAttempt, Now.AddMinutes(3));
-            AssertCompletionInstant(recovered, recoveredBefore, recoveredAfter);
+            AssertCompletionInstant(recovered.LastCompletedAt, recoveredBefore, recoveredAfter);
 
-            void AssertLegacyEvidence(MemberToolObservation row, Guid? revision = null, DateTimeOffset? updatedAt = null)
+            void AssertLegacyEvidence(CompletionEvidence row, Guid? revision = null, DateTimeOffset? updatedAt = null)
             {
                 Assert.Equal(legacy.ActivationId, row.ActivationId);
                 Assert.Equal(legacy.ActivationVersion, row.ActivationVersion);
@@ -126,7 +115,7 @@ public sealed partial class MemberActivationStorageTests
         WithPostgresAsync(async factory =>
         {
             await using var db = factory.CreateDbContext();
-            await db.Database.MigrateAsync(CompletionMigration);
+            await db.Database.MigrateAsync(CaptureMigration);
             var scope = AddActivation(db, "release-runbooks");
             var row = ToolObservation(scope);
             db.Add(row);
@@ -216,7 +205,7 @@ public sealed partial class MemberActivationStorageTests
         WithPostgresAsync(async factory =>
         {
             await using var db = factory.CreateDbContext();
-            await db.Database.MigrateAsync(CompletionMigration);
+            await db.Database.MigrateAsync(CaptureMigration);
             var scope = AddActivation(db, "release-runbooks");
             var row = ToolObservation(scope);
             row.Status = "current";
@@ -309,12 +298,45 @@ public sealed partial class MemberActivationStorageTests
             }
         });
 
+    private sealed record CompletionEvidence(
+        Guid ActivationId, Guid ActivationVersion, string GrantId, Guid OrganizationId, string SpaceId,
+        string ServerId, string ConsumerId, Guid SourceRevision, Guid ExecutionBinding, string Stamp,
+        string SessionId, Guid ObserverId, Guid? StreamId, Guid Revision, string Status, DateTimeOffset UpdatedAt,
+        Guid? SnapshotId, byte[]? Snapshot, Guid? PreviousId, byte[]? Previous, DateTimeOffset? LastCompletedAt);
+
+    private static Task<CompletionEvidence> ReadCompletionEvidenceAsync(KoratDbContext db) =>
+        db.Set<MemberToolObservation>().AsNoTracking().Select(x => new CompletionEvidence(
+            x.ActivationId, x.ActivationVersion, x.GrantId, x.OrganizationId, x.SpaceId, x.ServerId,
+            x.ConsumerId, x.SourceRevision, x.ExecutionBinding, x.Stamp, x.SessionId, x.ObserverId, x.StreamId,
+            x.Revision, x.Status, x.UpdatedAt, x.SnapshotId, x.Snapshot, x.PreviousId, x.Previous, x.LastCompletedAt))
+            .SingleAsync();
+
+    private static async Task InsertLegacyObservationAsync(KoratDbContext db, MemberToolObservation row)
+    {
+        // A writer using the old model knows only these columns.
+        Assert.Equal(1, await db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO "MemberToolObservations" ("ActivationId", "GrantId", "ActivationVersion",
+                "OrganizationId", "SpaceId", "ServerId", "ConsumerId", "SourceRevision", "ExecutionBinding",
+                "Stamp", "SessionId", "StreamId", "ObserverId", "Revision", "Status", "CanCompare",
+                "UpdatedAt", "SnapshotId", "Snapshot", "PreviousId", "Previous")
+            VALUES ({row.ActivationId}, {row.GrantId}, {row.ActivationVersion}, {row.OrganizationId},
+                {row.SpaceId}, {row.ServerId}, {row.ConsumerId}, {row.SourceRevision},
+                {row.ExecutionBinding}, {row.Stamp}, {row.SessionId}, {row.StreamId},
+                {row.ObserverId}, {row.Revision}, {row.Status}, {row.CanCompare},
+                {row.UpdatedAt}, {row.SnapshotId}, {row.Snapshot}, {row.PreviousId}, {row.Previous})
+            """));
+
+    }
+
     private static Task<DateTimeOffset> CompletionDatabaseClockAsync(KoratDbContext db) =>
         db.Database.SqlQueryRaw<DateTimeOffset>("SELECT clock_timestamp() AS \"Value\"").SingleAsync();
 
     private static DateTimeOffset AssertCompletionInstant(MemberToolObservation row, DateTimeOffset before, DateTimeOffset after)
+        => AssertCompletionInstant(row.LastCompletedAt, before, after);
+
+    private static DateTimeOffset AssertCompletionInstant(DateTimeOffset? completed, DateTimeOffset before, DateTimeOffset after)
     {
-        var value = Assert.IsType<DateTimeOffset>(row.LastCompletedAt);
+        var value = Assert.IsType<DateTimeOffset>(completed);
         Assert.InRange(value, before, after);
         Assert.Equal(TimeSpan.Zero, value.Offset);
         Assert.Equal(0, value.Ticks % 10);
