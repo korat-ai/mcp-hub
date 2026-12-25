@@ -20,7 +20,8 @@ public sealed partial class OrganizationPublicationWebTests
     private static Task WithEmployeeListStatusAsync(Func<EmployeeListCard, Task> run, bool stream = true,
         PauseBeforeReviewAppend? pause = null, string initial = EmployeeListDefinition, string? latest = null,
         ConsentLog? log = null, bool secondGrant = false, int? reviewSeconds = null, int? ownerReviewSeconds = null,
-        TimeSpan captureGap = default, bool maintenance = false)
+        TimeSpan captureGap = default, bool maintenance = false, bool budget = false,
+        Func<KoratDbContext, MemberToolObserver, MemberToolScope, Guid, Task>? beforeFirst = null)
     {
         Guid? readerOrganization = null;
         return WithRegisteredDeploymentAsync(async (start, clock) =>
@@ -85,6 +86,7 @@ public sealed partial class OrganizationPublicationWebTests
                     select original.OrganizationId).SingleAsync();
                 await BindMaintenanceInstallationAsync(db, writer.Services, authorizedOrganization);
             }
+            if (beforeFirst is not null) await beforeFirst(db, observer, scope, authorizedOrganization);
             var pending = await observer.BeginAsync(scope, default);
             Assert.Equal(MemberToolStatus.Pending, pending.Status);
             var current = await observer.CompleteAsync(scope, pending.Revision,
@@ -128,7 +130,8 @@ public sealed partial class OrganizationPublicationWebTests
                 Assert.Equal(writer.Services.GetRequiredService<MemberToolReviewLimits>().For(authorizedOrganization),
                     reader.Services.GetRequiredService<MemberToolReviewLimits>().For(authorizedOrganization));
             }
-            await run(new(viewer, viewerSession, path, db, completed, reads, Withdraw, observer, scope, clock, writer.Services, otherPath));
+            await run(new(viewer, viewerSession, path, db, completed, reads, Withdraw, observer, scope, clock,
+                writer.Services, otherPath, opening, reader.Services));
             AssertNoClusterCalls(writer);
             Assert.Empty(reads.Unexpected);
         }, dcr: false, memberHttpCoverage: true,
@@ -141,7 +144,7 @@ public sealed partial class OrganizationPublicationWebTests
                 if (ownerReviewSeconds is { } perOrganization && readerOrganization is { } id)
                     settings[$"Organizations:MemberToolReviewMaxAgeSeconds:{id:D}"] =
                         perOrganization.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            }, maintenance: maintenance);
+            }, maintenance: maintenance, budget: budget);
     }
 
     // Only used in a new disposable database created by WithFreshDatabaseAsync.
@@ -151,6 +154,7 @@ public sealed partial class OrganizationPublicationWebTests
         var gate = services.GetRequiredService<MemberToolMaintenanceGate>();
         var limit = services.GetRequiredService<MemberToolReviewLimits>().For(organization);
         var seconds = (int)(limit?.TotalSeconds ?? 0);
+        await using var provisioning = await db.Database.BeginTransactionAsync();
         await db.Database.ExecuteSqlRawAsync("""
             CREATE TABLE public."SyntheticEmployeeMaintenance" (
                 "InstallationId" uuid PRIMARY KEY,
@@ -167,6 +171,7 @@ public sealed partial class OrganizationPublicationWebTests
             INSERT INTO public."SyntheticEmployeeMaintenanceKeys" ("ActivationId", "InstallationId")
             SELECT "Id", {gate.InstallationId} FROM public."MemberActivations" ORDER BY "Id"
             """);
+        if (gate.Budget) await ProvisionEmployeeBudgetsAsync(db, gate.InstallationId);
         // The fixture provisions a finite set once. A new activation cannot
         // silently join that set or reuse a slot while a recorder is active.
         await db.Database.ExecuteSqlRawAsync("""
@@ -179,6 +184,14 @@ public sealed partial class OrganizationPublicationWebTests
                 ON public."SyntheticEmployeeMaintenanceKeys"
                 FOR EACH STATEMENT EXECUTE FUNCTION public.fixed_maintenance_keys()
             """);
+        if (gate.Budget)
+            await db.Database.ExecuteSqlRawAsync("""
+                CREATE TRIGGER fixed_budget_keys
+                    BEFORE INSERT OR UPDATE OF "InstallationId", "OrganizationId", "Slot" OR DELETE OR TRUNCATE
+                    ON public."SyntheticEmployeeBudgets"
+                    FOR EACH STATEMENT EXECUTE FUNCTION public.fixed_maintenance_keys()
+                """);
+        await provisioning.CommitAsync();
     }
 
     private sealed class EmployeeListReads(MemberToolWitnessKey key, MemberToolWorkerStamp stamp)

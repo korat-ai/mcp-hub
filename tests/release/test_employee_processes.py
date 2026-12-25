@@ -28,6 +28,39 @@ def trx(method, *, outcome="Passed", total=1, extra_result=False):
 
 
 class EmployeeProcessTests(unittest.TestCase):
+    def test_each_process_and_each_budget_order_requires_its_own_receipt(self):
+        with TemporaryDirectory() as directory:
+            pair = Path(directory)
+            for role in ("recorder", "operator"):
+                (pair / f"budget.{role}").write_bytes(b"verified")
+            for name in ("control", "control-reverse"):
+                (pair / f"budget.{name}").write_bytes(b"committed")
+            admissions = ("admission-recorder-first", "admission-operator-first")
+            with self.assertRaisesRegex(RuntimeError, "Missing"):
+                runner.verify_budget(pair)
+            for name in admissions:
+                (pair / f"budget.{name}").write_bytes(b"saved-full")
+            runner.verify_budget(pair)
+            for name in ("recorder", "operator", "control", "control-reverse", *admissions):
+                item = pair / f"budget.{name}"
+                expected = item.read_bytes()
+                item.unlink()
+                with self.assertRaisesRegex(RuntimeError, "Missing"):
+                    runner.verify_budget(pair)
+                item.write_bytes(expected + b" unexpected value")
+                with self.assertRaisesRegex(RuntimeError, "^Unexpected employee budget confirmation$"):
+                    runner.verify_budget(pair)
+                if name.startswith("control") or name in admissions:
+                    item.write_bytes(b"committed" if name in admissions else b"saved-full")
+                    with self.assertRaisesRegex(RuntimeError, "^Unexpected employee budget confirmation$"):
+                        runner.verify_budget(pair)
+                    kind = "shared table control" if name.startswith("control") else "budget admission"
+                    for outcome in ("first-40001", "second-40001", "neighbor-40001"):
+                        item.write_text(outcome)
+                        with self.assertRaisesRegex(RuntimeError, f"Interrupted {kind} .* {outcome}"):
+                            runner.verify_budget(pair)
+                item.write_bytes(expected)
+
     def test_report_requires_exactly_one_passing_expected_method(self):
         method = runner.METHODS[0]
         with TemporaryDirectory() as directory:

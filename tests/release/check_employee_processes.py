@@ -141,6 +141,28 @@ def run_tests(folder: Path, env: dict[str, str], properties: list[str]) -> None:
         stop(processes)
 
 
+def verify_budget(pair: Path) -> None:
+    # Global role receipts cannot prove that a particular order was exercised.
+    receipts = (
+        ("admission-recorder-first", "budget admission recorder-first", b"saved-full"),
+        ("admission-operator-first", "budget admission operator-first", b"saved-full"),
+        ("control", "shared table control recorder-first", b"committed"),
+        ("control-reverse", "shared table control operator-first", b"committed"),
+    )
+    try:
+        for role in ("recorder", "operator"):
+            if (pair / f"budget.{role}").read_bytes() != b"verified":
+                raise RuntimeError("Unexpected employee budget confirmation")
+        for name, description, expected in receipts:
+            outcome = (pair / f"budget.{name}").read_bytes()
+            if outcome in (b"first-40001", b"second-40001", b"neighbor-40001"):
+                raise RuntimeError(f"Interrupted {description} {outcome.decode('ascii')}")
+            if outcome != expected:
+                raise RuntimeError("Unexpected employee budget confirmation")
+    except OSError:
+        raise RuntimeError("Missing employee budget confirmation") from None
+
+
 def rehearse(postgres_bin: Path) -> None:
     validate_postgres(postgres_bin)
     if os.geteuid() == 0:
@@ -165,7 +187,9 @@ def rehearse(postgres_bin: Path) -> None:
             pair = private_pair(database)
             env.update(KORAT_TEST_POSTGRES=database, LOCAL_PAIR_DIR=str(pair))
             run_tests(folder, env, properties)
+            verify_budget(pair)
     print("Verified both employee maintenance processes")
+    print("Verified both organization budget orders and both shared table controls")
 
 
 if __name__ == "__main__":

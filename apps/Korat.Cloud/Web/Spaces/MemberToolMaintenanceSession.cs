@@ -10,23 +10,27 @@ namespace Korat.Cloud.Web.Spaces;
 internal sealed class MemberToolMaintenanceSession : IAsyncDisposable
 {
     internal const int KeyNamespace = 1263358804;
+    internal const int BudgetNamespace = 1263358805;
+    internal MemberToolBudget? Budget { get; }
     private readonly NpgsqlConnection _connection;
     private readonly int _backendPid;
     private readonly int _slot;
     private readonly Guid _installationId;
     private readonly Guid _activationId;
 
-    private MemberToolMaintenanceSession(NpgsqlConnection connection, int slot, Guid installationId, Guid activationId)
+    private MemberToolMaintenanceSession(NpgsqlConnection connection, int slot, Guid installationId, Guid activationId,
+        MemberToolBudget? budget)
     {
         _connection = connection;
         _backendPid = connection.ProcessID;
         _slot = slot;
         _installationId = installationId;
         _activationId = activationId;
+        Budget = budget;
     }
 
     internal static async Task<MemberToolMaintenanceSession> AcquireAsync(IDbContextFactory<KoratDbContext> factory,
-        Guid installationId, Guid activationId, CancellationToken ct)
+        Guid installationId, Guid activationId, CancellationToken ct, bool budget = false)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
         if (db.Database.GetDbConnection() is not NpgsqlConnection template) throw Unavailable();
@@ -47,10 +51,14 @@ internal sealed class MemberToolMaintenanceSession : IAsyncDisposable
                 SET idle_in_transaction_session_timeout = '5s';
                 SET idle_session_timeout = '5s';
                 """, ct);
+            var account = budget ? await MemberToolBudget.ForActivationAsync(db, installationId, activationId, ct) : null;
+            if (account is not null)
+                await db.Database.ExecuteSqlAsync(
+                    $"SELECT pg_catalog.pg_advisory_lock({BudgetNamespace}, {account.Slot})", ct);
             var slot = await ResolveSlotAsync(db, installationId, activationId, ct);
             await db.Database.ExecuteSqlAsync(
                 $"SELECT pg_catalog.pg_advisory_lock_shared({KeyNamespace}, {slot})", ct);
-            return new(connection, slot, installationId, activationId);
+            return new(connection, slot, installationId, activationId, account);
         }
         catch
         {
@@ -73,22 +81,35 @@ internal sealed class MemberToolMaintenanceSession : IAsyncDisposable
     internal async Task VerifyStepAsync(KoratDbContext db, CancellationToken ct)
     {
         if (await ResolveSlotAsync(db, _installationId, _activationId, ct) != _slot ||
-            !await db.Database.SqlQuery<bool>($"""
-                SELECT pg_catalog.pg_backend_pid() = {_backendPid} AND EXISTS (
-                    SELECT 1 FROM pg_catalog.pg_locks
-                    WHERE locktype = 'advisory' AND pid = {_backendPid} AND granted
-                      AND database = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())
-                      AND classid = {KeyNamespace}::oid AND objid = {_slot}::oid
-                      AND objsubid = 2 AND mode = 'ShareLock') AS "Value"
-                """).SingleAsync(ct))
-            throw Unavailable();
+            !await OwnsLockAsync(db, KeyNamespace, _slot, "ShareLock", ct)) throw Unavailable();
+        if (Budget is { } account)
+        {
+            if (!await OwnsLockAsync(db, BudgetNamespace, account.Slot, "ExclusiveLock", ct)) throw Unavailable();
+            await account.VerifyBindingAsync(db, _installationId, _activationId, ct);
+        }
     }
+
+    private Task<bool> OwnsLockAsync(KoratDbContext db, int keyNamespace, int slot, string mode,
+        CancellationToken ct) =>
+        db.Database.SqlQuery<bool>($"""
+            SELECT pg_catalog.pg_backend_pid() = {_backendPid} AND EXISTS (
+                SELECT 1 FROM pg_catalog.pg_locks
+                WHERE locktype = 'advisory' AND pid = {_backendPid} AND granted
+                  AND database = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())
+                  AND classid = {keyNamespace}::oid AND objid = {slot}::oid
+                  AND objsubid = 2 AND mode = {mode}) AS "Value"
+            """).SingleAsync(ct);
 
     // Maintenance uses a nonblocking transaction lock. PostgreSQL releases it
     // only when this very transaction commits or rolls back.
     internal static Task<bool> TryMaintainAsync(KoratDbContext db, int slot, CancellationToken ct) =>
         db.Database.SqlQuery<bool>($"""
             SELECT pg_catalog.pg_try_advisory_xact_lock({KeyNamespace}, {slot}) AS "Value"
+            """).SingleAsync(ct);
+
+    internal static Task<bool> TryMaintainBudgetAsync(KoratDbContext db, int slot, CancellationToken ct) =>
+        db.Database.SqlQuery<bool>($"""
+            SELECT pg_catalog.pg_try_advisory_xact_lock({BudgetNamespace}, {slot}) AS "Value"
             """).SingleAsync(ct);
 
     private static async Task<int> ResolveSlotAsync(KoratDbContext db, Guid installationId,
@@ -108,16 +129,23 @@ internal sealed class MemberToolMaintenanceSession : IAsyncDisposable
         {
             if (_connection.State != ConnectionState.Open) return;
             using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(1));
-            await using var command = _connection.CreateCommand();
-            command.CommandText = "SELECT pg_catalog.pg_advisory_unlock_shared($1, $2)";
-            command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = KeyNamespace });
-            command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = _slot });
-            if (await command.ExecuteScalarAsync(budget.Token) is not true) throw Unavailable();
+            await UnlockAsync("SELECT pg_catalog.pg_advisory_unlock_shared($1, $2)", KeyNamespace, _slot, budget.Token);
+            if (Budget is { } account)
+                await UnlockAsync("SELECT pg_catalog.pg_advisory_unlock($1, $2)", BudgetNamespace, account.Slot, budget.Token);
         }
         finally
         {
             await _connection.DisposeAsync();
         }
+    }
+
+    private async Task UnlockAsync(string sql, int keyNamespace, int slot, CancellationToken ct)
+    {
+        await using var command = _connection.CreateCommand();
+        command.CommandText = sql;
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = keyNamespace });
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = slot });
+        if (await command.ExecuteScalarAsync(ct) is not true) throw Unavailable();
     }
 
     private static InvalidOperationException Unavailable() =>
