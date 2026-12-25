@@ -58,6 +58,13 @@ propio Espacio. Para usar Codex, pide al administrador la configuración de
 trabajo para este servicio con la dirección de retorno exacta que registró tu
 organización.
 
+Abre **Codex CLI (perfil de trabajo)**. Compara la dirección del perfil de
+trabajo que te dio TI con la de la ficha compartida. Si no coinciden, detente
+y consulta con TI. En el terminal de ese perfil ejecuta `codex mcp login <name>`
+sustituyendo `<name>` por el nombre de la conexión que te dio TI. Tras la
+aprobación, repite el comando en el mismo perfil y confirma la solicitud
+original. Conserva los ajustes de tu Espacio personal.
+
 Si tu organización ha habilitado la prueba, empieza en la aplicación
 registrada e inicia sesión con tu cuenta de trabajo. Comprueba la aplicación,
 el propietario del Espacio, la organización, la versión del servicio y los

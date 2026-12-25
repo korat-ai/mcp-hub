@@ -52,6 +52,13 @@ the shared MCP address. The URL under **Your services** connects your own
 Space. For Codex, ask your administrator for the work configuration for
 this service with the exact return address your organization registered.
 
+Open **Codex CLI (work profile)**. Compare the address in the work profile
+from IT with the shared listing. If they differ, stop and contact IT.
+In a terminal using that profile, run `codex mcp login <name>`, replacing
+`<name>` with the entry name from IT. After approval, repeat the command
+in the same profile and confirm the original request. Leave your personal
+Space settings unchanged.
+
 If your organization has enabled the trial, start in the registered app and
 sign in with your work account. Check the app, Space owner, organization,
 service revision and requested permissions. When two listings have the same
