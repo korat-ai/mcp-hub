@@ -277,11 +277,21 @@ public sealed partial class OrganizationPublicationWebTests
             var peerTokens = await ExchangeRenewalCodeAsync(exchange, await ConfirmRenewalAsync(peerBrowser, peer));
             AssertRenewalSuccess(peerTokens, offline: true);
             var peerBinding = await ValidateRenewalMemberAsync(writer, peerTokens.Access!, peer, accessOffline: true);
-            var otherSource = await AddSourceAsync(writer, space.SpaceId);
-            var otherPublication = await PublishForRenewalAsync(owner, reviewer, review, assignment, otherSource.Id.Value);
-            var other = await RequestRenewalApprovalAsync(browser, owner, employee, otherPublication, offline: true);
+            // Display names are unique inside a Space. Test both a sibling on the
+            // same assignment and an actual namesake in a different Space.
+            var siblingSource = await AddSourceAsync(writer, space.SpaceId, name: SourceName + " alternate");
+            var siblingPublication = await PublishForRenewalAsync(owner, reviewer, review, assignment, siblingSource.Id.Value);
+            var sibling = await RequestRenewalApprovalAsync(browser, owner, employee, siblingPublication, offline: true);
+            var siblingTokens = await ExchangeRenewalCodeAsync(exchange, await ConfirmRenewalAsync(browser, sibling));
+            AssertRenewalSuccess(siblingTokens, offline: true);
+            var siblingBinding = await ValidateRenewalMemberAsync(reader, siblingTokens.Access!, sibling, accessOffline: true);
+            Assert.Equal(assignment, siblingBinding.Path.Id);
+            using var otherOwner = await SignInAsync(writer, "other-owner");
+            var otherPublication = await ShareForConsentAsync(writer, otherOwner, reviewer, employee, "South");
+            var other = await RequestRenewalApprovalAsync(browser, otherOwner, employee, otherPublication, offline: true);
             Assert.Equal(original.Name, other.Name);
             Assert.NotEqual(original.PublicationId, other.PublicationId);
+            Assert.Equal(NotFound, await ActOnRequestAsync(owner, other, "revoke"));
             var otherTokens = await ExchangeRenewalCodeAsync(exchange, await ConfirmRenewalAsync(browser, other));
             AssertRenewalSuccess(otherTokens, offline: true);
             var otherBinding = await ValidateRenewalMemberAsync(reader, otherTokens.Access!, other, accessOffline: true);
@@ -294,7 +304,11 @@ public sealed partial class OrganizationPublicationWebTests
             var requests = db.Set<MemberServiceRequest>().AsNoTracking();
             var before = await requests.SingleAsync(r => r.Id == original.Id);
             var beforePeer = await requests.SingleAsync(r => r.Id == peer.Id);
+            var beforeSibling = await requests.SingleAsync(r => r.Id == sibling.Id);
             var beforeOther = await requests.SingleAsync(r => r.Id == other.Id);
+            Assert.Equal(before.SpaceId, beforeSibling.SpaceId);
+            Assert.NotEqual(before.SpaceId, beforeOther.SpaceId);
+            Assert.NotEqual(before.OrganizationId, beforeOther.OrganizationId);
             var activation = await db.Set<MemberActivation>().AsNoTracking().SingleAsync(a => a.RequestId == original.Id);
             Assert.Equal(oldInput.AuthorizationId, activation.AuthorizationId);
             Assert.Equal(original.Version, activation.ApprovedVersion);
@@ -310,7 +324,8 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Equal(withdrawn, await AssertWithdrawalCheckAsync(ownerOnReader, employee, original.Id, "pending"));
             await AssertRevocationOfferAsync(owner, "received", original.Id, false);
             await AssertRevocationOfferAsync(owner, "received", peer.Id, true);
-            await AssertRevocationOfferAsync(owner, "received", other.Id, true);
+            await AssertRevocationOfferAsync(owner, "received", sibling.Id, true);
+            await AssertRevocationOfferAsync(otherOwner, "received", other.Id, true);
             Assert.Equal(Conflict, await ActOnRequestAsync(owner, original, "revoke"));
             Assert.Equal(Conflict, await ActOnRequestAsync(ownerOnReader, withdrawn, "revoke"));
             await AssertOwnerRevokedRequestAsync(db, before, owner, revokedAt);
@@ -344,8 +359,10 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Null(await ReadOwnerAssignmentCloseAsync(db, assignment));
             Assert.Null(await ReadOwnerAssignmentCloseAsync(db, peerAssignment));
             Assert.Equivalent(beforePeer, await requests.SingleAsync(r => r.Id == peer.Id), strict: true);
+            Assert.Equivalent(beforeSibling, await requests.SingleAsync(r => r.Id == sibling.Id), strict: true);
             Assert.Equivalent(beforeOther, await requests.SingleAsync(r => r.Id == other.Id), strict: true);
             await AssertRenewalGrantStatusAsync(reader, peerBinding.Key.ActivationId, GrantStatus.Active);
+            await AssertRenewalGrantStatusAsync(reader, siblingBinding.Key.ActivationId, GrantStatus.Active);
             await AssertRenewalGrantStatusAsync(reader, otherBinding.Key.ActivationId, GrantStatus.Active);
             Assert.DoesNotContain("member_activate", await ReadReturnPageAsync(browser,
                 BeginRenewalAuthorization(original.Resource, offline: true).Url));
@@ -377,6 +394,9 @@ public sealed partial class OrganizationPublicationWebTests
             var continuedPeer = await RotateRenewalAsync(exchange, peerTokens.Refresh!);
             AssertRenewalSuccess(continuedPeer, offline: true);
             Assert.Equal(peerBinding, await ValidateRenewalMemberAsync(reader, continuedPeer.Access!, peer, accessOffline: true));
+            var continuedSibling = await RotateRenewalAsync(exchange, siblingTokens.Refresh!);
+            AssertRenewalSuccess(continuedSibling, offline: true);
+            Assert.Equal(siblingBinding, await ValidateRenewalMemberAsync(reader, continuedSibling.Access!, sibling, accessOffline: true));
             var continuedOther = await RotateRenewalAsync(exchange, otherTokens.Refresh!);
             AssertRenewalSuccess(continuedOther, offline: true);
             Assert.Equal(otherBinding, await ValidateRenewalMemberAsync(reader, continuedOther.Access!, other, accessOffline: true));
