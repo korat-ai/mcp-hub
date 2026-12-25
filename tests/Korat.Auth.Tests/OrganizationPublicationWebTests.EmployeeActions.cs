@@ -101,6 +101,13 @@ public sealed partial class OrganizationPublicationWebTests
                 Assert.Equal(160, row.GetProperty("current").GetProperty("title").GetString()!.Length);
                 Assert.Equal(160, row.GetProperty("previous").GetProperty("title").GetString()!.Length);
             }
+
+            var filtered = await SearchActionsAsync(card, changesOnly: true);
+            Assert.Equal(20, filtered.GetProperty("rows").GetArrayLength());
+            Assert.Equal(21, filtered.GetProperty("totalCount").GetInt32());
+            Assert.Equal(21, filtered.GetProperty("unfilteredTotalCount").GetInt32());
+            var filteredLast = await SearchActionsAsync(card, after: filtered.GetProperty("next").GetString(), changesOnly: true);
+            Assert.Single(filteredLast.GetProperty("rows").EnumerateArray());
         }, initial: WideListing('Я'), latest: WideListing('Ж'));
 
     private static string WideListing(char letter) =>

@@ -78,6 +78,16 @@ public sealed class EmployeeActionComparisonTests
             Assert.NotNull(row.Current);
             Assert.Null(row.Previous);
         });
+
+        var filtered = EmployeeActionComparisonDto.Create(current, baseline, 0, _ => "cursor", changesOnly: true);
+        Assert.True(filtered.ChangesOnly);
+        Assert.True(filtered.HasBaseline);
+        Assert.Equal(5, filtered.UnfilteredTotalCount);
+        Assert.Equal(3, filtered.TotalCount);
+        Assert.Equal(new[] { "added", "changed", "removed" }, filtered.Rows.Select(row => row.Status));
+        Assert.Equal(new[] { "added", "changed", "removed" }, filtered.Rows.Select(row => row.Name));
+        Assert.Null(filtered.Next);
+        Assert.Empty(EmployeeActionComparisonDto.Create(current, baseline, 0, _ => "cursor", "gap", true).Rows);
     }
 
     [Fact]
@@ -98,6 +108,32 @@ public sealed class EmployeeActionComparisonTests
         Assert.Equal("added", Assert.Single(Page(filled, empty).Rows).Status);
         Assert.Equal("removed", Assert.Single(Page(empty, filled).Rows).Status);
         Assert.Throws<InvalidDataException>(() => Page(empty, offset: 20));
+
+        var missing = EmployeeActionComparisonDto.Create(filled, null, 0, _ => "cursor", changesOnly: true);
+        Assert.True(missing.ChangesOnly);
+        Assert.False(missing.HasBaseline);
+        Assert.Equal(1, missing.UnfilteredTotalCount);
+        Assert.Equal(0, missing.TotalCount);
+        Assert.Empty(missing.Rows);
+        Assert.Null(missing.Next);
+
+        var fromEmpty = EmployeeActionComparisonDto.Create(filled, empty, 0, _ => "cursor", changesOnly: true);
+        Assert.True(fromEmpty.HasBaseline);
+        Assert.Equal("added", Assert.Single(fromEmpty.Rows).Status);
+        Assert.Equal(1, fromEmpty.UnfilteredTotalCount);
+        Assert.Equal(1, fromEmpty.TotalCount);
+
+        var emptyComparison = EmployeeActionComparisonDto.Create(empty, empty, 0, _ => "cursor", changesOnly: true);
+        Assert.True(emptyComparison.HasBaseline);
+        Assert.Equal(0, emptyComparison.UnfilteredTotalCount);
+        Assert.Equal(0, emptyComparison.TotalCount);
+        Assert.Empty(emptyComparison.Rows);
+
+        var noChanges = EmployeeActionComparisonDto.Create(filled, filled, 0, _ => "cursor", changesOnly: true);
+        Assert.True(noChanges.HasBaseline);
+        Assert.Equal(1, noChanges.UnfilteredTotalCount);
+        Assert.Equal(0, noChanges.TotalCount);
+        Assert.Empty(noChanges.Rows);
     }
 
     [Fact]
@@ -160,6 +196,14 @@ public sealed class EmployeeActionComparisonTests
         Assert.All(lastPage.Rows, row => Assert.Equal("added", row.Status));
         Assert.Null(lastPage.Next);
         Assert.Throws<InvalidDataException>(() => Page(latestSnapshot, previousSnapshot, offset: 20_000));
+
+        var filtered = EmployeeActionComparisonDto.Create(latestSnapshot, previousSnapshot, 19_980, _ => "cursor", changesOnly: true);
+        Assert.Equal(20_000, filtered.UnfilteredTotalCount);
+        Assert.Equal(20_000, filtered.TotalCount);
+        Assert.Equal(lastPage.Rows.Select(row => (row.Name, row.Status)), filtered.Rows.Select(row => (row.Name, row.Status)));
+        Assert.Null(filtered.Next);
+        Assert.Throws<InvalidDataException>(() =>
+            EmployeeActionComparisonDto.Create(latestSnapshot, previousSnapshot, 20_000, _ => "cursor", changesOnly: true));
     }
 
     [Fact]
@@ -283,6 +327,8 @@ public sealed class EmployeeActionComparisonTests
         var changed = Snapshot(earlier.ToJsonString().Replace("first", "second"), baseline);
         Assert.Throws<InvalidOperationException>(() =>
             EmployeeActionComparisonDto.Create(changed, baseline, 0, _ => throw new Exception("Unexpected continuation.")));
+        Assert.Throws<InvalidOperationException>(() =>
+            EmployeeActionComparisonDto.Create(changed, baseline, 0, _ => throw new Exception("Unexpected continuation."), changesOnly: true));
     }
 
     private static EmployeeActionComparisonDto Page(MemberToolSnapshot current, MemberToolSnapshot? previous = null,

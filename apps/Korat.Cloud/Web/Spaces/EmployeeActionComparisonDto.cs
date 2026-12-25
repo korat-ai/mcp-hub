@@ -12,21 +12,22 @@ internal sealed record EmployeeActionComparisonDto(
     bool HasBaseline,
     IReadOnlyList<EmployeeActionRowDto> Rows,
     string? Next,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? UnfilteredTotalCount = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? UnfilteredTotalCount = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool ChangesOnly = false)
 {
     internal const int PageSize = 20;
 
     internal static EmployeeActionComparisonDto Create(
         MemberToolSnapshot current, MemberToolSnapshot? previous, int offset, Func<int, string> continuation,
-        string? query = null)
+        string? query = null, bool changesOnly = false)
     {
         if (offset < 0 || offset % PageSize != 0)
             throw new InvalidDataException("Invalid action comparison offset.");
 
         // Construction compares the entire bounded union before any page can escape.
         var comparison = new MemberToolComparison(current, previous);
-        if (query is not null)
-            return Search(comparison, current, previous, offset, continuation, query);
+        if (query is not null || changesOnly)
+            return Search(comparison, current, previous, offset, continuation, query, changesOnly);
 
         var page = comparison.GetPage(PageSize);
         if (offset != 0 && offset >= page.TotalCount)
@@ -42,7 +43,7 @@ internal sealed record EmployeeActionComparisonDto(
 
     private static EmployeeActionComparisonDto Search(MemberToolComparison comparison,
         MemberToolSnapshot current, MemberToolSnapshot? previous, int offset, Func<int, string> continuation,
-        string query)
+        string? query, bool changesOnly)
     {
         // Match only the final display projection, including its suppression rules.
         // Count the entire ordered union, but retain only the requested result page.
@@ -53,8 +54,10 @@ internal sealed record EmployeeActionComparisonDto(
         {
             foreach (var candidate in page.Rows)
             {
+                if (changesOnly && candidate.Status is not (MemberToolComparisonStatus.Added or
+                    MemberToolComparisonStatus.ChangedDefinition or MemberToolComparisonStatus.Removed)) continue;
                 var row = EmployeeActionRowDto.Create(candidate, current, previous);
-                if (!Matches(row.Name) && !Matches(row.Current?.Title) && !Matches(row.Previous?.Title)) continue;
+                if (query is not null && !Matches(row.Name) && !Matches(row.Current?.Title) && !Matches(row.Previous?.Title)) continue;
                 if (matchedCount >= offset && rows.Count < PageSize) rows.Add(row);
                 matchedCount++;
             }
@@ -65,9 +68,9 @@ internal sealed record EmployeeActionComparisonDto(
             throw new InvalidDataException("Invalid action comparison offset.");
 
         return new(offset, matchedCount, page.HasBaseline, rows,
-            offset + PageSize < matchedCount ? continuation(offset + PageSize) : null, page.TotalCount);
+            offset + PageSize < matchedCount ? continuation(offset + PageSize) : null, page.TotalCount, changesOnly);
 
-        bool Matches(string? text) => text?.Contains(query, StringComparison.OrdinalIgnoreCase) == true;
+        bool Matches(string? text) => query is not null && text?.Contains(query, StringComparison.OrdinalIgnoreCase) == true;
     }
 
     public override string ToString() =>

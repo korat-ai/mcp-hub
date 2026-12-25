@@ -23,7 +23,7 @@ export type GrantReviewTarget =
   | { kind: 'page'; after: string | null }
   | RequestGrantTarget
   | { kind: 'details'; activationId: string; grantId: string }
-  | ({ kind: 'actions'; query: string | null; after: string | null; offset: number; request?: ServiceRequestDto } & GrantReference);
+  | ({ kind: 'actions'; query: string | null; changesOnly: boolean; after: string | null; offset: number; request?: ServiceRequestDto } & GrantReference);
 
 type Snapshot = {
   checkedAt: string;
@@ -134,8 +134,17 @@ function comparisonOf(
     || typeof hasBaseline !== 'boolean' || !Array.isArray(rows)
     || rows.length !== Math.min(actionPageSize, totalCount - target.offset)
     || !rows.every(row => validRow(row, hasBaseline))) throw new Error('Invalid action comparison page');
-  if (target.query !== null && (typeof unfilteredTotalCount !== 'number' || !Number.isInteger(unfilteredTotalCount)
-    || unfilteredTotalCount < totalCount || unfilteredTotalCount > 20_000 || rows.some(row => row.name === null))) {
+  if (target.changesOnly ? value.changesOnly !== true : 'changesOnly' in value) {
+    throw new Error('Invalid action comparison mode');
+  }
+  if (target.changesOnly && (!hasBaseline ? rows.length !== 0 : rows.some(row =>
+    row.status !== 'added' && row.status !== 'changed' && row.status !== 'removed'))) {
+    throw new Error('Invalid changes-only comparison');
+  }
+  const filtered = target.changesOnly || target.query !== null;
+  if (filtered && (typeof unfilteredTotalCount !== 'number' || !Number.isInteger(unfilteredTotalCount)
+    || unfilteredTotalCount < totalCount || unfilteredTotalCount > 20_000
+    || (target.query !== null && rows.some(row => row.name === null)))) {
     throw new Error('Invalid action search count');
   }
   const hasMore = target.offset + rows.length < totalCount;
@@ -144,7 +153,8 @@ function comparisonOf(
   }
   return {
     offset: target.offset, totalCount, hasBaseline, rows, next: hasMore ? next as string : null,
-    ...(target.query !== null ? { unfilteredTotalCount: unfilteredTotalCount as number } : {}),
+    ...(filtered ? { unfilteredTotalCount: unfilteredTotalCount as number } : {}),
+    ...(target.changesOnly ? { changesOnly: true as const } : {}),
   };
 }
 
@@ -226,9 +236,9 @@ function readEmployeeGrant(accountId: string, target: GrantReviewTarget, signal:
     case 'page': return grants.list(accountId, target.after, signal);
     case 'request': return grants.byRequest(accountId, target.request.id, signal);
     case 'details': return grants.details(accountId, target.activationId, target.grantId, signal);
-    case 'actions': return target.query === null
+    case 'actions': return target.query === null && !target.changesOnly
       ? grants.actions(accountId, target.activationId, target.grantId, target.after, signal)
-      : grants.searchActions(accountId, target.activationId, target.grantId, target.query, target.after, signal);
+      : grants.searchActions(accountId, target.activationId, target.grantId, target.query, target.changesOnly, target.after, signal);
   }
 }
 

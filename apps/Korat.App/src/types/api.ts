@@ -512,6 +512,7 @@ export interface EmployeeActionComparison {
   offset: number;
   totalCount: number;
   unfilteredTotalCount?: number;
+  changesOnly?: true;
   hasBaseline: boolean;
   rows: EmployeeActionRow[];
   next: string | null;

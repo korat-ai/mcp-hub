@@ -39,6 +39,14 @@ both `A → empty → A` and `empty → empty → A` end with the pair `empty �
 Likewise, `A → B → A` and `C → B → A` both yield `B → A`.
 Never infer restoration, continuous availability or the exact time of a change.
 
+The owner [changes filter](employee-grant-review.md#showing-only-changes)
+in [#286](https://github.com/korat-ai/mcp-hub/issues/286) selects added,
+changed and removed rows after comparing the whole union. Equal definitions
+across a generation change remain available in the full view. A suppressed
+name does not remove a qualifying row from this filter or its count.
+Without a baseline, the owner cannot compare versions. An empty saved
+baseline is valid evidence and can establish additions.
+
 Names match and sort by ordinal source name. Display labels have no role in
 identity. Compare complete JSON definitions using `JsonElement.DeepEquals`.
 Property order is immaterial, while a missing property differs from JSON null.
