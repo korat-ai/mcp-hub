@@ -226,6 +226,8 @@ PRODUCT_CASES = {
         "ToolObservationCannotRevalidateDuringAnUnrecordedDisconnect",
         "ToolObservationWithoutAStreamRequiresFreshGenerationsAndExpiresAtFirstGet",
         "ToolObservationLosesCurrentStatusWhenEvidenceStorageIsTemporarilyUnavailable",
+        "ToolObservationReservationInterruptedBegin",
+        "ToolObservationReservationInterruptedChange",
         "ToolObservationReportsApprovedLocalProfileAsUnsupportedWithoutAccessChanges",
     ),
     f"{AUTH_PROJECT}.MemberToolWorkerTests": (

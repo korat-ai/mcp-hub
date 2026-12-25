@@ -302,6 +302,19 @@ class EmployeeProcessTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, message):
                 runner.verify_discovery(pair, rounds=3)
 
+    def test_overlapping_reservations_need_their_own_confirmation(self):
+        with TemporaryDirectory() as directory:
+            pair = Path(directory)
+            with self.assertRaisesRegex(RuntimeError, "^Missing employee reservation confirmation$"):
+                runner.verify_reservation_order(pair)
+            receipt = pair / "reservation-order"
+            for value in (b"verified", b"isolated-fresh", b"both-confirmed\n"):
+                receipt.write_bytes(value)
+                with self.assertRaisesRegex(RuntimeError, "^Unexpected employee reservation confirmation$"):
+                    runner.verify_reservation_order(pair)
+            receipt.write_bytes(b"both-confirmed")
+            runner.verify_reservation_order(pair)
+
     def test_rehearsal_validates_both_modes_before_emitting_one_aggregate_line(self):
         for measure_discovery, rounds in ((False, 3), (True, 64)):
             with self.subTest(measure_discovery=measure_discovery), TemporaryDirectory() as directory:
@@ -319,12 +332,14 @@ class EmployeeProcessTests(unittest.TestCase):
                         patch.object(runner, "run_tests") as run, \
                         patch.object(runner, "verify_budget") as budget, \
                         patch.object(runner, "verify_capacity") as capacity, \
+                        patch.object(runner, "verify_reservation_order") as reserved, \
                         patch.object(runner, "verify_discovery", return_value=expected) as discovery, \
                         redirect_stdout(output), redirect_stderr(io.StringIO()):
                     runner.rehearse(Path("/bin"), measure_discovery=measure_discovery)
                 self.assertEqual(run.call_args.kwargs, {"measure_discovery": measure_discovery})
                 self.assertEqual(budget.call_count, int(not measure_discovery))
                 self.assertEqual(capacity.call_count, int(not measure_discovery))
+                reserved.assert_called_once_with(pair)
                 discovery.assert_called_once_with(pair, rounds=rounds)
                 self.assertEqual(output.getvalue(), json.dumps(expected, sort_keys=True, separators=(",", ":")) + "\n")
 

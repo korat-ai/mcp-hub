@@ -4,6 +4,7 @@ using Korat.Domain;
 using Korat.Persistence;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using static System.Net.HttpStatusCode;
 
 namespace Korat.Auth.Tests;
@@ -23,10 +24,10 @@ public sealed partial class OrganizationPublicationWebTests
         WriterEndpoint Local, WriterEndpoint Remote, WriterEndpoint Neighbor);
 
     private static Task WithWriterPairAsync(bool sameGrant, bool capacity, Func<WriterPair, Task> run,
-        bool capture = true) =>
+        bool capture = true, IInterceptor? observer = null) =>
         WithRegisteredDeploymentAsync(async (start, clock) =>
         {
-            await using var setup = await start(true);
+            await using var setup = await start(true, observer: observer);
             const string alternate = "synthetic-budget-editor";
             await RegisterConsentClientAsync(setup, alternate);
             using var north = await SignInAsync(setup, "owner");

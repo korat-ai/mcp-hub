@@ -1,7 +1,9 @@
+using System.Data.Common;
 using Korat.Cloud.Mcp.Space;
 using Korat.Cloud.Web.Spaces;
 using Korat.Persistence;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
@@ -67,9 +69,10 @@ public sealed partial class OrganizationPublicationWebTests
         }, maintenance: true, reviewSeconds: 120);
 
     // Observe the real recorder at the factory boundary before it begins each transaction.
-    // The monitor uses the fixture connection. SavingChanges samples the actual writer.
+    // The monitor uses the fixture connection. Sample the actual reservation
+    // command and the subsequent EF installation on the writer connection.
     private sealed class ObservationConnectionProbe(IDbContextFactory<KoratDbContext> original,
-        EmployeeListCard card, int slot, MaintenanceLoss loss) : IDbContextFactory<KoratDbContext>
+        EmployeeListCard card, int slot, MaintenanceLoss loss) : DbCommandInterceptor, IDbContextFactory<KoratDbContext>
     {
         private int _contexts;
         private NpgsqlConnection? _writer;
@@ -79,6 +82,27 @@ public sealed partial class OrganizationPublicationWebTests
         internal int ReopensAfterLoss { get; private set; }
 
         public KoratDbContext CreateDbContext() => throw new NotSupportedException();
+
+        private void ObserveWrite(DbConnection? writer, DbTransaction? transaction)
+        {
+            var connection = Assert.IsType<NpgsqlConnection>(writer);
+            Assert.False(new NpgsqlConnectionStringBuilder(connection.ConnectionString).Pooling);
+            _writer ??= connection;
+            Assert.Same(_writer, connection);
+            using var command = connection.CreateCommand();
+            command.Transaction = Assert.IsType<NpgsqlTransaction>(transaction);
+            command.CommandText = "SELECT pg_backend_pid() WHERE current_setting('transaction_isolation') = 'serializable'";
+            WritePids.Add(Assert.IsType<int>(command.ExecuteScalar()));
+        }
+
+        public override ValueTask<int> NonQueryExecutedAsync(DbCommand command, CommandExecutedEventData eventData,
+            int result, CancellationToken cancellationToken = default)
+        {
+            if (result == 1 && (command.CommandText.StartsWith("INSERT INTO \"MemberToolReadHeads\"", StringComparison.Ordinal) ||
+                                command.CommandText.StartsWith("UPDATE \"MemberToolReadHeads\"", StringComparison.Ordinal)))
+                ObserveWrite(command.Connection, command.Transaction);
+            return ValueTask.FromResult(result);
+        }
 
         public async Task<KoratDbContext> CreateDbContextAsync(CancellationToken cancellationToken = default)
         {
@@ -122,18 +146,14 @@ public sealed partial class OrganizationPublicationWebTests
                 }
             }
 
-            var db = await original.CreateDbContextAsync(cancellationToken);
-            db.SavingChanges += (_, _) =>
+            if (step == 2)
             {
-                var connection = Assert.IsType<NpgsqlConnection>(db.Database.GetDbConnection());
-                Assert.False(new NpgsqlConnectionStringBuilder(connection.ConnectionString).Pooling);
-                _writer ??= connection;
-                Assert.Same(_writer, connection);
-                using var command = connection.CreateCommand();
-                command.Transaction = Assert.IsType<NpgsqlTransaction>(db.Database.CurrentTransaction!.GetDbTransaction());
-                command.CommandText = "SELECT pg_backend_pid() WHERE current_setting('transaction_isolation') = 'serializable'";
-                WritePids.Add(Assert.IsType<int>(command.ExecuteScalar()));
-            };
+                var options = card.WriterServices.GetRequiredService<DbContextOptions<KoratDbContext>>();
+                return new KoratDbContext(new DbContextOptionsBuilder<KoratDbContext>(options).AddInterceptors(this).Options);
+            }
+            var db = await original.CreateDbContextAsync(cancellationToken);
+            db.SavingChanges += (_, _) => ObserveWrite(db.Database.GetDbConnection(),
+                db.Database.CurrentTransaction!.GetDbTransaction());
             return db;
         }
     }

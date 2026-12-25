@@ -187,6 +187,14 @@ def verify_capacity(pair: Path) -> None:
         raise RuntimeError(f"Missing observation confirmation for {name}") from None
 
 
+def verify_reservation_order(pair: Path) -> None:
+    try:
+        if (pair / "reservation-order").read_bytes() != b"both-confirmed":
+            raise RuntimeError("Unexpected employee reservation confirmation")
+    except OSError:
+        raise RuntimeError("Missing employee reservation confirmation") from None
+
+
 def rehearse(postgres_bin: Path, *, measure_discovery: bool = False) -> None:
     validate_postgres(postgres_bin)
     if os.geteuid() == 0:
@@ -214,7 +222,9 @@ def rehearse(postgres_bin: Path, *, measure_discovery: bool = False) -> None:
             if not measure_discovery:
                 verify_budget(pair)
                 verify_capacity(pair)
+            verify_reservation_order(pair)
             discovery = verify_discovery(pair, rounds=64 if measure_discovery else 3)
+    print("Verified both organizations during overlapping reservations", file=sys.stderr)
     if not measure_discovery:
         print("Verified both employee maintenance processes", file=sys.stderr)
         print("Verified both organization budget orders and both shared table controls", file=sys.stderr)

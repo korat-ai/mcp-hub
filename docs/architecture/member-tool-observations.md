@@ -42,7 +42,13 @@ a new activation/grant and an independent observation record.
    the observation transaction. A fresh observer ID belongs to each new backend.
 3. Each [observation operation](../../apps/Korat.Cloud/Web/Spaces/OrganizationPublications.ToolObservations.cs)
    uses serializable transactions and the existing opening lock order, with shared receipt
-   and session locks. A start first commits a unique ticket for the grant. While that
+   and session locks. A start first commits a unique ticket for the grant. The
+   recorder tries the insert directly using the activation key. Searching
+   for a missing ticket before writing it could cause a serialization failure
+   between unrelated activations in a small shared table. If the insert reports
+   an existing key, the recorder must update exactly one row for the original
+   activation and grant. It records the interruption in that case. There is
+   no retry of a failed reservation. While that
    ticket exists, even another session on another host cannot claim a previous result
    is current or complete an older attempt. The installer rechecks authority and locks
    the ticket, stream marker and observation. It consumes its own ticket atomically

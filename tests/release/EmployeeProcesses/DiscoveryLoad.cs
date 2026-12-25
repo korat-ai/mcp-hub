@@ -17,6 +17,8 @@ public sealed partial class OrganizationPublicationWebTests
     private static async Task MeasureDiscoveryAsync(int rounds)
     {
         RequireProcessFixture();
+        await CheckReservationOrderAsync();
+        Signal("reservation-order", "both-confirmed");
         var off = await MeasureDiscoveryModeAsync(rounds, false);
         var on = await MeasureDiscoveryModeAsync(rounds, true);
         Signal("discovery.json", JsonSerializer.Serialize(new { rounds, off, on }));

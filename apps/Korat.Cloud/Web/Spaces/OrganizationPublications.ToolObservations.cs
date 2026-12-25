@@ -111,47 +111,58 @@ internal sealed partial class OrganizationPublications
             """).SingleOrDefaultAsync(ct);
         if (active != scope.SessionId || !verified.Within()) return MemberToolReading.Unavailable;
 
-        if (reserve) await tx.CreateSavepointAsync("before_head", ct);
-        MemberToolReadHead? head;
-        try
+        if (reserve)
         {
-            head = await db.Set<MemberToolReadHead>().FromSql($"""
-                SELECT * FROM "MemberToolReadHeads" WHERE "ActivationId" = {scope.Pin.ActivationId} FOR UPDATE
-                """).SingleOrDefaultAsync(ct);
-            if (head is not null && head.GrantId != session.GrantId.Value) return MemberToolReading.Unavailable;
-            if (reserve)
+            await tx.CreateSavepointAsync("before_head", ct);
+            try
             {
-                claim!.Interrupted = head is not null;
-                if (head is null)
-                    db.Add(new MemberToolReadHead
-                    {
-                        ActivationId = binding.Key.ActivationId, GrantId = session.GrantId.Value, Revision = claim.Ticket
-                    });
-                else
-                    head.Revision = claim.Ticket;
-                await db.SaveChangesAsync(ct);
+                // A serializable search for a missing ticket can conflict with
+                // inserts for unrelated activations in the same small index.
+                // Let the unique key arbitrate the common, empty case first.
+                var inserted = await db.Database.ExecuteSqlAsync($"""
+                    INSERT INTO "MemberToolReadHeads" ("ActivationId", "GrantId", "Revision")
+                    VALUES ({binding.Key.ActivationId}, {session.GrantId.Value}, {claim!.Ticket})
+                    ON CONFLICT ("ActivationId") DO NOTHING
+                    """, ct);
+                if (inserted == 0)
+                {
+                    // An outstanding ticket breaks continuity. Never replay a
+                    // failed reservation or replace another grant's ticket.
+                    var updated = await db.Database.ExecuteSqlAsync($"""
+                        UPDATE "MemberToolReadHeads" SET "Revision" = {claim.Ticket}
+                        WHERE "ActivationId" = {binding.Key.ActivationId}
+                          AND "GrantId" COLLATE "C" = {session.GrantId.Value}
+                        """, ct);
+                    if (updated != 1) return MemberToolReading.Unavailable;
+                    claim.Interrupted = true;
+                }
+                else if (inserted != 1) return MemberToolReading.Unavailable;
                 if (!verified.Within()) return MemberToolReading.Unavailable;
                 await tx.CommitAsync(ct);
                 return verified.Within() ? new(MemberToolStatus.Pending, claim.Ticket) : MemberToolReading.Unavailable;
             }
-        }
-        catch (Exception e) when (reserve && e.GetBaseException() is PostgresException
-                                 { SqlState: PostgresErrorCodes.LockNotAvailable })
-        {
-            // If the reservation table itself is busy, retire the old revision
-            // directly under the same grant locks. Do not publish this attempt.
-            await tx.RollbackToSavepointAsync("before_head", ct);
-            await db.Database.ExecuteSqlAsync($"""
-                UPDATE "MemberToolObservations" SET "Revision" = {Guid.NewGuid()},
-                    "Status" = 'unavailable', "CanCompare" = FALSE, "UpdatedAt" = {clock.GetUtcNow()}
-                WHERE "ActivationId" = {scope.Pin.ActivationId} AND "GrantId" = {session.GrantId.Value}
-                """, ct);
-            if (verified.Within()) await tx.CommitAsync(ct);
-            return MemberToolReading.Unavailable;
+            catch (Exception e) when (e.GetBaseException() is PostgresException
+                                     { SqlState: PostgresErrorCodes.LockNotAvailable })
+            {
+                // If the reservation table itself is busy, retire the old revision
+                // directly under the same grant locks. Do not publish this attempt.
+                await tx.RollbackToSavepointAsync("before_head", ct);
+                await db.Database.ExecuteSqlAsync($"""
+                    UPDATE "MemberToolObservations" SET "Revision" = {Guid.NewGuid()},
+                        "Status" = 'unavailable', "CanCompare" = FALSE, "UpdatedAt" = {clock.GetUtcNow()}
+                    WHERE "ActivationId" = {scope.Pin.ActivationId} AND "GrantId" = {session.GrantId.Value}
+                    """, ct);
+                if (verified.Within()) await tx.CommitAsync(ct);
+                return MemberToolReading.Unavailable;
+            }
         }
 
         // A superseded installer, reader or callback cannot publish through
         // an outstanding claim. Consume the winning claim with the pending row.
+        var head = await db.Set<MemberToolReadHead>().FromSql($"""
+            SELECT * FROM "MemberToolReadHeads" WHERE "ActivationId" = {scope.Pin.ActivationId} FOR UPDATE
+            """).SingleOrDefaultAsync(ct);
+        if (head is not null && head.GrantId != session.GrantId.Value) return MemberToolReading.Unavailable;
         if (claim is null ? head is not null : head?.Revision != claim.Ticket)
             return MemberToolReading.Unavailable;
         if (claim is not null) db.Remove(head!);
