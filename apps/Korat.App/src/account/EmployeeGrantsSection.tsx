@@ -12,6 +12,7 @@ import { visibleName } from '@/lib/format';
 import type { EmployeeActionComparison, EmployeeActionFieldChange, EmployeeActionFieldSummary, EmployeeActionProjection, EmployeeActionRow, EmployeeActionSource, EmployeeGrant, EmployeeGrantActionList } from '@/types/api';
 import { useMe } from './hooks';
 import { normalizeAccountId } from './organizationSharing';
+import { OwnerRevocationCheckingContext } from './serviceRequests';
 import { RequestGrantReviewContext, snapshotIsCurrent, useEmployeeGrantSnapshot, watchSnapshotLifetime } from './employeeGrants';
 import type { GrantReference, GrantReviewTarget, SnapshotLifetime } from './employeeGrants';
 
@@ -54,6 +55,8 @@ export function EmployeeGrantsSection({ me, onRefreshRequests, decisionAccountId
 function ReviewForAccount({ accountId, me, onRefreshRequests, decisionAccountId }: ReviewProps & { accountId: string }) {
   const t = useMessages(employeeGrantMessages);
   const review = useContext(RequestGrantReviewContext);
+  const revocationCheck = useContext(OwnerRevocationCheckingContext);
+  const requestText = useMessages(serviceRequestMessages);
   const requestReview = review && normalizeAccountId(review.target.request.ownerId) === accountId ? review : undefined;
   const headingId = useId();
   const heading = useRef<HTMLHeadingElement>(null);
@@ -260,8 +263,9 @@ function ReviewForAccount({ accountId, me, onRefreshRequests, decisionAccountId 
         </Button>
       )}
       {accountProblem ? <p role="alert" className="text-sm text-destructive">{accountProblem}</p>
-        : !visible || accountChecking || requestReview?.availability === 'checking' ? <p role="status" className="text-sm text-muted-foreground">{t.checking}</p>
+        : !visible || accountChecking || revocationCheck === 'checking' || requestReview?.availability === 'checking' ? <p role="status" className="text-sm text-muted-foreground">{t.checking}</p>
         : requestReview?.availability === 'unavailable' ? <p role="alert" className="text-sm text-destructive">{t.requestUnavailable}</p>
+        : revocationCheck === 'unverified' && !requestReview ? <p role="status" className="text-sm">{requestText.revocationAwaitingRead}</p>
         : me.isSuccess && <>
           {target.kind === 'actions' && !actionSearchExpired && actionSearchState === 'active' && <ActionSearch draft={searchDraft} query={target.query} changesOnly={target.changesOnly} hasBaseline={hasActionBaseline}
             projection={actionProjection ?? 'legacy'}

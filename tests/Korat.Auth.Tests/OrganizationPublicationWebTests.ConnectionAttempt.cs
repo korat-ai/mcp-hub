@@ -53,6 +53,11 @@ public sealed partial class OrganizationPublicationWebTests
                         Assert.False(row.TryGetProperty(AttemptProperty, out _));
                     }
                 }
+                Assert.False(sent.TryGetProperty("canRevokeApproval", out _));
+                if (status == "approved")
+                    Assert.Equal(JsonValueKind.True, received.GetProperty("canRevokeApproval").ValueKind);
+                else
+                    Assert.False(received.TryGetProperty("canRevokeApproval", out _));
                 Assert.Equal(OtherRequestProperties(sent), OtherRequestProperties(received));
                 return sent;
             }
@@ -191,6 +196,6 @@ public sealed partial class OrganizationPublicationWebTests
     }
 
     private static KeyValuePair<string, string>[] OtherRequestProperties(JsonElement row) =>
-        row.EnumerateObject().Where(p => p.Name != AttemptProperty).OrderBy(p => p.Name, StringComparer.Ordinal)
+        row.EnumerateObject().Where(p => p.Name is not (AttemptProperty or "canRevokeApproval")).OrderBy(p => p.Name, StringComparer.Ordinal)
             .Select(p => KeyValuePair.Create(p.Name, p.Value.GetRawText())).ToArray();
 }

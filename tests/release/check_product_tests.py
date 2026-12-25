@@ -45,6 +45,17 @@ WITHDRAWAL_CASES = tuple(
     ("WithdrawalCheckUsesOnlyTheOriginalRequestAndStoredDecisionOnBothHosts", f"legacyExecution: {legacy}")
     for legacy in (False, True)
 )
+OWNER_REVOCATION_CASES = (
+    "OwnerRevocationRetiresTheConfirmationCommittedWhileItWaited",
+    "OwnerRevocationRequiresCurrentOwnerAndApprovedVersion",
+    "OwnerRevocationBeforeConfirmationRejectsOldFormAndAllowsFreshApproval",
+    *(("OwnerRevocationRejectsStaleAuthority", f'changed: "{change}"')
+      for change in ("publication", "recipient", "registration")),
+    *(("OwnerRevocationRetiresOnlySelectedApprovalAndPreservesIndependentAccess", f"exchanged: {exchanged}")
+      for exchanged in (False, True)),
+    *(("OwnerRevocationStopsQueuedDeliveryForOneApproval", f"scheduled: {scheduled}, interrupted: {interrupted}")
+      for scheduled in (False, True) for interrupted in (False, True)),
+)
 # The full product gate must require these individual scenarios even when the
 # other tests in their partial classes still pass. Theory entries pair the
 # method name with the exact VSTest argument display. The publication review
@@ -56,6 +67,7 @@ PRODUCT_CASES = {
         *MEMBER_PILOT_CASES,
         *QUEUED_REMOVAL_CASES,
         *WITHDRAWAL_CASES,
+        *OWNER_REVOCATION_CASES,
         "WithdrawalCheckKeepsTheInboxReadableAcrossHistoryUpgradeAndRollback",
         "ConnectionAttemptRecordsOnlyTheExactConfirmedRequestForBothInboxReaders",
         "RequestAfterOwnerDenialNeedsANewRequestAndEmployeeConfirmation",

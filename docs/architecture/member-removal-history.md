@@ -59,13 +59,15 @@ In [the queued reply tests](../../tests/Korat.Auth.Tests/OrganizationPublication
 
 - **Marina removed Anna from the Space.** The history retains the closed assignment and its original issuance. The pending detail shows the last committed check time and the reason for waiting. A new invitation and approval do not settle the old write. After a successful check, the completion time comes from that original activation. An interrupted write with no confirmation stays pending across retries.
 - **Anna withdrew her request.** Membership stays in place. The owner's removal history stays empty. In [both request histories](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.QueuedRemovalAccounts.cs), match the withdrawn and newly approved requests by their distinct IDs for the same publication. Check the other employee's approval independently.
+- **Marina revoked one approval.** The same membership and publication stay active. Both inboxes show the original request as withdrawn. Verify the actor in the audit log and the [owner command](member-connection.md#revoking-one-approval-as-owner) against the original version.
 
-Run both paths with direct and scheduled recovery, each with a finished and an interrupted write. The eight cases use synthetic markers and signed-in test accounts. They verify the recorded decision, the withheld second marker, and delivery to the surviving and newly approved test receivers. What an installed employee app displays needs a separate check.
+Run all three paths with direct and scheduled recovery, each with a finished and an interrupted write. The twelve cases use synthetic markers and signed-in test accounts. They verify the recorded decision, the withheld second marker, and delivery to the surviving and newly approved test receivers. What an installed employee app displays needs a separate check.
 
 ## Employee withdrawal
 
 The existing service request inbox shows an optional `withdrawalCheck` on each
-visible withdrawn request. Read the original activation by unique request ID
+visible withdrawn request, including an approval revoked by its owner.
+Read the original activation by unique request ID
 in one batch in the inbox's repeatable-read transaction. Keep the existing
 account, login, membership, registration and publication checks. For an
 issuance, reconcile the original submission and the separate confirmation

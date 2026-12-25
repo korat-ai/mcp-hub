@@ -30,7 +30,7 @@ public sealed partial class OrganizationPublicationWebTests
         Guid OwnerId, string? OwnerName, string ClientId, string ClientName, string OrganizationName, string SpaceName,
         Guid PublicationId, Guid Revision, string Name, string Mode, DateTimeOffset ApprovedAt, string Resource,
         bool OfflineAccess, DateTimeOffset SubmittedAt, DateTimeOffset ExpiresAt, int? CallbackNumber, string? Confirmation = null,
-        string? WithdrawalCheck = null, bool? ConnectionAttemptRecorded = null);
+        string? WithdrawalCheck = null, bool? ConnectionAttemptRecorded = null, bool? CanRevokeApproval = null);
 
     private static async Task<Inbox> ReadRequestsAsync(Account account)
     {
@@ -48,6 +48,12 @@ public sealed partial class OrganizationPublicationWebTests
         foreach (var row in document.RootElement.GetProperty("sent").EnumerateArray()
                      .Concat(document.RootElement.GetProperty("received").EnumerateArray()))
         {
+            if (row.TryGetProperty("canRevokeApproval", out var revoke))
+            {
+                Assert.Equal(JsonValueKind.True, revoke.ValueKind);
+                Assert.Equal(account.Id, row.GetProperty("ownerId").GetGuid());
+                Assert.Equal("approved", row.GetProperty("status").GetString());
+            }
             if (row.TryGetProperty("connectionAttemptRecorded", out var attempt))
             {
                 Assert.Equal(JsonValueKind.True, attempt.ValueKind);
@@ -59,7 +65,9 @@ public sealed partial class OrganizationPublicationWebTests
             else if (row.TryGetProperty("withdrawalCheck", out var check))
                 Assert.Contains(check.GetString(), new[] { "no_grants", "pending", "incomplete", "completed" });
         }
-        return inbox;
+        // These fixtures compare the common request facts across both roles.
+        // OwnerRevocation also asserts the owner-only offer on the wire.
+        return inbox with { Received = inbox.Received.Select(r => r with { CanRevokeApproval = null }).ToArray() };
     }
 
     private static Task<HttpStatusCode> ActOnRequestAsync(Account actor, RequestRow row, string action) =>

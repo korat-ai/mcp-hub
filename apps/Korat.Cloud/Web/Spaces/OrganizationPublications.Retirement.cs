@@ -93,6 +93,19 @@ internal sealed partial class OrganizationPublications
         mirrors.Add(await RetireAndRequeueAsync(db, chain, request, activation, caller.Identity.User, now, reason, ct));
     }
 
+    // The approved request is already pinned by DecideRequestAsync. Confirmation
+    // touches the same row without changing its version. A conflicting transaction
+    // must retry with a new snapshot before deciding that no grant was issued.
+    private static async Task RetireOwnerApprovalAsync(KoratDbContext db, ITransactionalAuditLog chain,
+        MemberServiceRequest request, List<Action> mirrors, SharingActor caller, DateTimeOffset now, CancellationToken ct)
+    {
+        if (request.OwnerId != caller.Identity.User.Value || request.OwnerLoginId != caller.LoginId ||
+            request.DecidedBy != request.OwnerId || request.Status != "approved") throw new SharingRejected(Conflict);
+        var activation = await db.Set<MemberActivation>().SingleOrDefaultAsync(a => a.RequestId == request.Id, ct);
+        if (activation is null || activation.RevokedAt is not null) return;
+        mirrors.Add(await RetireAndRequeueAsync(db, chain, request, activation, caller.Identity.User, now, "owner_revoked", ct));
+    }
+
     private static async Task<Action> RetireAndRequeueAsync(KoratDbContext db, ITransactionalAuditLog chain,
         MemberServiceRequest request, MemberActivation activation, UserId? revokedBy, DateTimeOffset now,
         string reason, CancellationToken ct)

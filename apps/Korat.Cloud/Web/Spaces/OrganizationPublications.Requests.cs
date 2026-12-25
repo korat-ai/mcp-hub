@@ -105,11 +105,12 @@ internal sealed partial class OrganizationPublications
         };
     }
 
-    private static async Task RequireRegistrationAsync(KoratDbContext db, MemberServiceRequest request, CancellationToken ct)
+    private static async Task<RequestRegistration> RequireRegistrationAsync(KoratDbContext db, MemberServiceRequest request, CancellationToken ct)
     {
         var current = await RegistrationsAsync(db, [request.ApplicationId], ct);
         if (!current.TryGetValue(request.ApplicationId, out var registration) || !registration.Matches(request, out _))
             throw new SharingRejected(Unavailable);
+        return registration;
     }
 
     private static async Task<MemberServiceRequest> StageRequestAsync(KoratDbContext db, ITransactionalAuditLog chain,
@@ -192,9 +193,17 @@ internal sealed partial class OrganizationPublications
             request.ReviewerGeneration == row.ReviewerGeneration;
     }
 
+    private static bool CanRevokeApproval(SharingActor caller, MemberServiceRequest request,
+        RequestRegistration registration, PublicationAuthority authority, RecipientPublication selected, DateTimeOffset now)
+    {
+        if (request.Status != "approved" || !authority.Owner.Matches(caller) || !authority.IsCurrent(now)) return false;
+        var intent = new MemberRequestIntent(request.Resource, request.RedirectDigest, request.OfflineAccess);
+        return ValidIntent(intent) && MatchRequest(request, registration, intent, authority, selected, now) is { Approved: true };
+    }
+
     internal async Task DecideRequestAsync(SharingActor caller, Guid id, Guid version, string action, CancellationToken ct)
     {
-        if (id == Guid.Empty || version == Guid.Empty || action is not ("approve" or "deny" or "withdraw"))
+        if (id == Guid.Empty || version == Guid.Empty || action is not ("approve" or "deny" or "withdraw" or "revoke"))
             throw new SharingRejected(Invalid);
         if (audit is not ITransactionalAuditLog chain)
             throw new InvalidOperationException("Member service requests require transactional audit.");
@@ -216,7 +225,7 @@ internal sealed partial class OrganizationPublications
                     ?? throw new SharingRejected(Unavailable);
 
                 await PinRegistrationAsync(db, request.ApplicationId, request.ClientId, request.ApplicationVersion, ct);
-                await RequireRegistrationAsync(db, request, ct);
+                var registration = await RequireRegistrationAsync(db, request, ct);
                 var authority = await PinPublicationAsync(db, caller, request.PublicationId, request.EmployeeId, ct);
                 var selected = employee ? await authority.ForRecipientAsync(caller, ct)
                     : await authority.ForOwnerReviewAsync(caller, ct);
@@ -231,7 +240,17 @@ internal sealed partial class OrganizationPublications
                     """, ct);
                 var now = clock.GetUtcNow();
                 if (now < request.SubmittedAt || now >= request.ExpiresAt) throw new SharingRejected(Conflict);
-                if (employee)
+                if (action == "revoke")
+                {
+                    // The owner must have seen this approval. A pending version is
+                    // valid only for the employee's own withdrawal racing approval.
+                    if (request.Version != version || !CanRevokeApproval(caller, request, registration, authority, selected, now))
+                        throw new SharingRejected(Conflict);
+                    await RetireOwnerApprovalAsync(db, chain, request, mirrors, caller, now, ct);
+                    request.Status = "withdrawn";
+                    request.WithdrawnAt = now;
+                }
+                else if (employee)
                 {
                     // Withdrawal wins against concurrent approval, without
                     // accepting arbitrary versions or targeting a later request.

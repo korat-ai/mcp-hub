@@ -67,7 +67,7 @@ function renderRequests(role: 'sent' | 'received', entries = [request()], retryA
   };
   const reads = vi.fn((): Response | Promise<Response> => HttpResponse.json(response));
   const calls: Call[] = [];
-  const statuses = { approve: 'approved', deny: 'denied', withdraw: 'withdrawn' } as const;
+  const statuses = { approve: 'approved', deny: 'denied', withdraw: 'withdrawn', revoke: 'withdrawn' } as const;
   const decision = vi.fn((id: string, action: string): Response | Promise<Response> => {
     response[role] = response[role].map(row => row.id === id ? {
       ...row, status: statuses[action as keyof typeof statuses],
@@ -178,6 +178,174 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   document.cookie = '__Host-XSRF-TOKEN=; Max-Age=0; path=/; Secure';
+});
+
+describe('Space owner approval revocation', () => {
+  const ownerAction = serviceRequestMessages.en.revoke;
+  const newerVersion = '55000000-1111-4111-a111-111111111122';
+  const approved = (overrides: Partial<ServiceRequestDto> = {}) => request({
+    status: 'approved', confirmation: 'confirmed', canRevokeApproval: true, ...overrides,
+  });
+  const revoked = (row: ServiceRequestDto): ServiceRequestDto => ({ ...row, status: 'withdrawn', version: newerVersion,
+    confirmation: null, canRevokeApproval: undefined, withdrawalCheck: 'pending' });
+
+  it('confirms exactly one same-named approval by keyboard, localizes its scope, and reads its withdrawal check separately', async () => {
+    document.cookie = '__Host-XSRF-TOKEN=synthetic-owner; path=/; Secure';
+    const first = approved();
+    const selected = approved({ id: '44000000-1111-4111-a111-111111111112', employeeId: otherAccount, offlineAccess: true, callbackNumber: 2 });
+    const fixture = renderRequests('received', [first, selected]);
+    const disclosure = await summary(receivedHeading, selected.id);
+    act(() => disclosure.focus());
+    await fixture.user.keyboard('{Enter}');
+    const button = within(disclosure.parentElement!).getByRole('button', { name: ownerAction });
+    act(() => button.focus());
+    await fixture.user.keyboard('{Enter}');
+    const modal = await screen.findByRole('dialog');
+    const confirm = within(modal).getByRole('button', { name: ownerAction });
+    expect(within(modal).getByText(selected.id)).toBeVisible();
+    expect(within(modal).getByText(selected.employeeId)).toBeVisible();
+    expect(within(modal).queryByText(first.employeeId)).toBeNull();
+    expect(within(modal).getByText(selected.clientId)).toBeVisible();
+    expect(within(modal).getByText('korat:mcp')).toBeVisible();
+    expect(within(modal).getByText('offline_access')).toBeVisible();
+    expect(within(modal).getByText(selected.resource)).toBeVisible();
+    expect(within(modal).getByText(selected.revision)).toBeVisible();
+    act(() => confirm.focus());
+    for (const locale of ['en', 'ru', 'es'] as const) {
+      act(() => setLanguage(locale));
+      const t = serviceRequestMessages[locale];
+      expect(modal).toHaveAccessibleName(t.revokeTitle.replace('{service}', selected.name));
+      expect(modal).toHaveAccessibleDescription(t.revokeHint);
+      expect(within(modal).getByRole('button', { name: t.revoke })).toHaveFocus();
+      expectRequestTimes(within(modal), selected, locale);
+    }
+    fixture.decision.mockImplementationOnce(() => {
+      fixture.response.received = [first, revoked(selected)];
+      return new HttpResponse(null, { status: 204 });
+    });
+    await fixture.user.keyboard('{Enter}');
+    expect(await screen.findByText(serviceRequestMessages.es.approvalRevoked)).toBeVisible();
+    act(() => setLanguage('en'));
+    expect(await summary(receivedHeading, first.id)).toHaveTextContent('Approved');
+    const result = await summary(receivedHeading, selected.id);
+    expect(result).toHaveTextContent(serviceRequestMessages.en.withdrawn);
+    await fixture.user.click(result);
+    expect(within(result.parentElement!).getByText(serviceRequestMessages.en.withdrawalPending)).toBeVisible();
+    expect(within(result.parentElement!).queryByRole('button', { name: ownerAction })).toBeNull();
+    expect(fixture.calls).toEqual([{ id: selected.id, action: 'revoke', body: { accountId: owner, version: selected.version }, csrf: 'synthetic-owner' }]);
+  });
+
+  it('fails closed for missing, malformed and stale capability fields', async () => {
+    const positive = approved({ confirmation: 'returnToApp' });
+    const unsuitable = [
+      { canRevokeApproval: undefined }, { canRevokeApproval: null }, { canRevokeApproval: false }, { canRevokeApproval: 'true' },
+      { status: 'pending' }, { status: 'denied' }, { status: 'withdrawn' }, { status: 'expired' },
+      { expiresAt: new Date(Date.now() - 1_000).toISOString() }, { withdrawalCheck: 'pending' },
+    ].map((fields, index) => ({ ...positive, id: `44000000-1111-4111-a111-${111111111120 + index}`, ...fields })) as ServiceRequestDto[];
+    const fixture = renderRequests('received', [positive, ...unsuitable]);
+    for (const row of [positive, ...unsuitable]) {
+      const disclosure = await summary(receivedHeading, row.id);
+      await fixture.user.click(disclosure);
+      expect(Boolean(within(disclosure.parentElement!).queryByRole('button', { name: ownerAction }))).toBe(row === positive);
+    }
+    expect(fixture.calls).toEqual([]);
+  });
+
+  it('keeps employee withdrawal distinct even if a sent request incorrectly advertises the owner capability', async () => {
+    const row = approved();
+    const fixture = renderRequests('sent', [row]);
+    const disclosure = await summary(sentHeading, row.id);
+    await fixture.user.click(disclosure);
+    expect(within(disclosure.parentElement!).queryByRole('button', { name: ownerAction })).toBeNull();
+    expect(within(disclosure.parentElement!).getByRole('button', { name: serviceRequestMessages.en.withdraw })).toBeVisible();
+    expect(fixture.calls).toEqual([]);
+  });
+
+  it.each([
+    { version: newerVersion }, { canRevokeApproval: undefined }, { offlineAccess: true }, { clientId: 'changed-app' },
+    { employeeId: otherAccount }, { employeeName: 'Sam Renamed' }, { spaceName: 'Operations Renamed' },
+    { confirmation: 'returnToApp' }, { status: 'withdrawn' }, { expiresAt: new Date(Date.now() - 1_000).toISOString() },
+  ] satisfies Partial<ServiceRequestDto>[])('revalidates the selected approval before posting (%j)', async fields => {
+    const row = approved();
+    const fixture = renderRequests('received', [row]);
+    const dialog = within(await openDialog(fixture, row.id, receivedHeading, ownerAction));
+    fixture.response.received = [{ ...row, ...fields }];
+    await fixture.user.click(dialog.getByRole('button', { name: ownerAction }));
+    expect(await screen.findByText(serviceRequestMessages.en.changed)).toBeVisible();
+    expect(fixture.calls).toEqual([]);
+  });
+
+  it('holds an acknowledged revocation against a delayed approval or a substituted result until the original terminal read', async () => {
+    const row = approved({ connectionAttemptRecorded: true });
+    const fixture = renderRequests('received', [row]);
+    const dialog = within(await openDialog(fixture, row.id, receivedHeading, ownerAction));
+    fixture.decision.mockImplementationOnce(() => new HttpResponse(null, { status: 204 }));
+    await fixture.user.click(dialog.getByRole('button', { name: ownerAction }));
+    expect(await screen.findByText(serviceRequestMessages.en.approvalRevoked)).toBeVisible();
+    let result = await summary(receivedHeading, row.id);
+    expect(result).toHaveTextContent(serviceRequestMessages.en.revocationAwaitingRead);
+    expect(result).not.toHaveTextContent('Approved');
+    expect(result).not.toHaveTextContent(confirmationRecorded);
+    await fixture.user.click(result);
+    expect(within(result.parentElement!).queryByRole('button', { name: ownerAction })).toBeNull();
+    fixture.response.received = [{ ...revoked(row), employeeId: otherAccount, employeeName: 'Substitute' }];
+    await fixture.user.click(screen.getByRole('button', { name: serviceRequestMessages.en.refresh }));
+    result = await summary(receivedHeading, row.id);
+    expect(result).toHaveTextContent(serviceRequestMessages.en.revocationAwaitingRead);
+    expect(result).not.toHaveTextContent('Substitute');
+    expect(result).not.toHaveTextContent('Withdrawn');
+    fixture.response.received = [
+      { ...revoked(row), employeeName: 'Sam Renamed', spaceName: 'Operations Renamed' },
+      approved({ id: '44000000-1111-4111-a111-111111111113' }),
+    ];
+    await fixture.user.click(screen.getByRole('button', { name: serviceRequestMessages.en.refresh }));
+    result = await waitFor(async () => {
+      const current = await summary(receivedHeading, row.id);
+      expect(current).toHaveTextContent('Withdrawn');
+      expect(current).toHaveTextContent('Sam Renamed');
+      expect(current).toHaveTextContent('Operations Renamed');
+      return current;
+    });
+    await fixture.user.click(result);
+    expect(within(result.parentElement!).getByText(serviceRequestMessages.en.withdrawalPending)).toBeVisible();
+    expect(fixture.calls).toHaveLength(1);
+  });
+
+  it('hides an approval after an unknown POST result and reconciles only by a fresh read', async () => {
+    const row = approved();
+    const fixture = renderRequests('received', [row]);
+    const dialog = within(await openDialog(fixture, row.id, receivedHeading, ownerAction));
+    fixture.decision.mockImplementationOnce(() => {
+      fixture.response.received = [{ ...revoked(row), employeeId: otherAccount, employeeName: 'Substitute' }];
+      return HttpResponse.error();
+    });
+    await fixture.user.click(dialog.getByRole('button', { name: ownerAction }));
+    const queue = within(await screen.findByRole('region', { name: receivedHeading }));
+    expect(await queue.findByText(serviceRequestMessages.en.writeFailed)).toBeVisible();
+    expect(queue.queryByText('Approved')).toBeNull();
+    expect(queue.queryByText(serviceRequestMessages.en.approvalRevoked)).toBeNull();
+    expect(fixture.calls).toHaveLength(1);
+    expect(fixture.reads).toHaveBeenCalledTimes(2);
+    await fixture.user.click(queue.getByRole('button', { name: serviceRequestMessages.en.refresh }));
+    let result = await summary(receivedHeading, row.id);
+    expect(result).toHaveTextContent(serviceRequestMessages.en.revocationAwaitingRead);
+    expect(result).not.toHaveTextContent('Substitute');
+    expect(result).not.toHaveTextContent('Withdrawn');
+    fixture.response.received = [{ ...revoked(row), employeeName: 'Sam Renamed', spaceName: 'Operations Renamed' }];
+    await fixture.user.click(queue.getByRole('button', { name: serviceRequestMessages.en.refresh }));
+    result = await waitFor(async () => {
+      const current = await summary(receivedHeading, row.id);
+      expect(current).toHaveTextContent('Withdrawn');
+      expect(current).toHaveTextContent('Sam Renamed');
+      expect(current).toHaveTextContent('Operations Renamed');
+      return current;
+    });
+    await fixture.user.click(result);
+    expect(within(result.parentElement!).getByText(serviceRequestMessages.en.withdrawalPending)).toBeVisible();
+    expect(fixture.calls).toHaveLength(1);
+    expect(fixture.reads).toHaveBeenCalledTimes(4);
+    expect(queue.queryByText(serviceRequestMessages.en.approvalRevoked)).toBeNull();
+  });
 });
 
 describe('recorded connection attempt in the request inbox', () => {

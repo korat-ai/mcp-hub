@@ -12,7 +12,7 @@ public sealed partial class OrganizationPublicationWebTests
 
     private static async Task<QueuedRemovalAccounts> OpenQueuedRemovalAccountsAsync(WebApplication writer,
         WebApplication reader, HttpClient client, Account owner, Account reviewer, Account employee,
-        Account colleague, ReviewClock clock, bool self)
+        Account colleague, ReviewClock clock, RemovalScope removal)
     {
         var space = await EnableAsync(owner);
         var review = await InviteAsync(owner, space, reviewer);
@@ -28,7 +28,13 @@ public sealed partial class OrganizationPublicationWebTests
             RequestRow? request = null;
             async Task RevokeApprovalAsync()
             {
-                if (self)
+                if (removal == RemovalScope.OwnerRevocation)
+                {
+                    var current = Assert.Single((await ReadRequestsAsync(owner)).Received, row => row.Id == request!.Id);
+                    Assert.Equal("approved", current.Status);
+                    Assert.Equal(NoContent, await ActOnRequestAsync(owner, current, "revoke"));
+                }
+                else if (removal == RemovalScope.EmployeeWithdrawal)
                 {
                     var current = Assert.Single((await ReadRequestsAsync(employee)).Sent, row => row.Id == request!.Id);
                     Assert.Equal("approved", current.Status);
@@ -86,7 +92,7 @@ public sealed partial class OrganizationPublicationWebTests
 
         async Task AssertWithdrawalHistoryAsync()
         {
-            if (!self) return;
+            if (removal == RemovalScope.Assignment) return;
             var expected = new List<(Guid Id, string Status, Guid PublicationId)>
             {
                 (originalRequest.Id, "withdrawn", publication)
@@ -115,8 +121,8 @@ public sealed partial class OrganizationPublicationWebTests
         async Task RevokeAsync()
         {
             await member.Opening.Withdraw();
-            await AssertMembershipAsync(self ? assignment : null);
-            if (self)
+            await AssertMembershipAsync(removal == RemovalScope.Assignment ? null : assignment);
+            if (removal != RemovalScope.Assignment)
             {
                 await AssertWithdrawalHistoryAsync();
                 Assert.Equal(publication, Assert.Single((await ReadServicesAsync(employee)).Catalog).Id);
@@ -131,7 +137,7 @@ public sealed partial class OrganizationPublicationWebTests
         {
             var nextAssignment = assignment;
             var nextPublication = publication;
-            if (!self)
+            if (removal == RemovalScope.Assignment)
             {
                 await WithdrawStaleAsync(owner, publication);
                 nextAssignment = await InviteAsync(owner, space, employee);
