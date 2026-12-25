@@ -2,7 +2,7 @@ namespace Korat.Cloud.Web.Spaces;
 
 // Process-local gate for a disposable installation. PostgreSQL also coordinates
 // distinct processes that use the same installation marker and activation slots.
-internal sealed class MemberToolMaintenanceGate(Guid installationId)
+internal sealed class MemberToolMaintenanceGate(Guid installationId, bool budget = false)
 {
     private readonly object _gate = new();
     private readonly Dictionary<Guid, Entry> _entries = new();
@@ -10,6 +10,8 @@ internal sealed class MemberToolMaintenanceGate(Guid installationId)
 
     internal Guid InstallationId { get; } = installationId != Guid.Empty
         ? installationId : throw new ArgumentException("Installation ID is required.", nameof(installationId));
+
+    internal bool Budget { get; } = budget;
 
     internal int TrackedActivationCount
     {

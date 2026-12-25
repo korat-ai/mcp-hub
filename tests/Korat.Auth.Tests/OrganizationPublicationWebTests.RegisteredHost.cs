@@ -58,11 +58,12 @@ public sealed partial class OrganizationPublicationWebTests
 
     private static Task WithRegisteredDeploymentAsync(Func<StartRegisteredHost, ReviewClock, Task> run,
         bool dcr = true, bool memberHttpCoverage = false, bool useHttps = false,
-        Action<IConfiguration>? configureStartup = null, bool maintenance = false) =>
+        Action<IConfiguration>? configureStartup = null, bool maintenance = false, bool budget = false) =>
         WithFreshDatabaseAsync(async connection =>
         {
             // Both registered hosts belong to this disposable installation only.
-            var maintenanceGate = maintenance ? new MemberToolMaintenanceGate(Guid.NewGuid()) : null;
+            if (budget && !maintenance) throw new ArgumentException("A budget requires an isolated maintenance fixture.");
+            var maintenanceGate = maintenance ? new MemberToolMaintenanceGate(Guid.NewGuid(), budget) : null;
             await using var maintenancePool = maintenance
                 ? CreateMaintenancePool(connection, "employee-recorder") : null;
             using var rsa = RSA.Create(2048);

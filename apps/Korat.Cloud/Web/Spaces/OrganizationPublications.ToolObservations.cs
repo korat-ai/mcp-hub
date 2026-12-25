@@ -31,7 +31,8 @@ internal sealed partial class OrganizationPublications
         using var observation = maintenanceGate is null ? null :
             await maintenanceGate.ObserveAsync(scope.Pin.ActivationId, ct);
         await using var coordination = maintenanceGate is null ? null :
-            await MemberToolMaintenanceSession.AcquireAsync(factory, maintenanceGate.InstallationId, scope.Pin.ActivationId, ct);
+            await MemberToolMaintenanceSession.AcquireAsync(factory, maintenanceGate.InstallationId, scope.Pin.ActivationId, ct,
+                budget: maintenanceGate.Budget && operation is MemberToolOperation.Complete or MemberToolOperation.CompleteDiscovery);
         ReadClaim? claim = null;
         if (operation is MemberToolOperation.Begin or MemberToolOperation.Restart or MemberToolOperation.Change)
         {
@@ -145,6 +146,8 @@ internal sealed partial class OrganizationPublications
             WHERE "ActivationId" = {scope.Pin.ActivationId} FOR UPDATE
             """).SingleOrDefaultAsync(ct);
         var organization = binding.Approval.Client.Session.Organization.Value;
+        var account = coordination?.Budget;
+        if (account is not null && account.OrganizationId != organization) return MemberToolReading.Unavailable;
         if (row is null)
         {
             if (operation is not (MemberToolOperation.Begin or MemberToolOperation.Restart))
@@ -177,7 +180,12 @@ internal sealed partial class OrganizationPublications
             definitions is not null && row.Status == "pending" && row.Revision == revision &&
             row.ObserverId == scope.ObserverId && row.SessionId == scope.SessionId && row.StreamId == connected;
         var inherited = accepting && usableSnapshot && row.CanCompare;
-        if (accepting && reviewLimit.HasValue) await tx.CreateSavepointAsync("before_acceptance", ct);
+        var beforeBytes = 0L;
+        if (accepting && (reviewLimit.HasValue || account is not null))
+        {
+            if (account is not null) beforeBytes = (row.Snapshot?.LongLength ?? 0) + (row.Previous?.LongLength ?? 0);
+            await tx.CreateSavepointAsync("before_acceptance", ct);
+        }
 
         var result = ApplyObservation(row, scope, operation, revision, definitions, connected, usableSnapshot);
         if (!verified.Within()) return MemberToolReading.Unavailable;
@@ -209,6 +217,28 @@ internal sealed partial class OrganizationPublications
                 row.Previous = null;
                 await db.SaveChangesAsync(ct);
             }
+        }
+        if (accepting && account is not null)
+        {
+            var saved = await account.AdmitPairAsync(db, maintenanceGate!.InstallationId, row.ActivationId,
+                revision, beforeBytes, ct);
+            if (!saved)
+            {
+                // This also restores the completion and both dates written by BEFORE triggers.
+                // Retire just the exact pending attempt. Keep its retained pair, charges and dates.
+                await tx.RollbackToSavepointAsync("before_acceptance", ct);
+                var retired = await db.Database.ExecuteSqlAsync($"""
+                    UPDATE public."MemberToolObservations" SET "Status" = 'unavailable', "CanCompare" = FALSE,
+                        "Revision" = {Guid.NewGuid()}
+                    WHERE "ActivationId" = {row.ActivationId} AND "GrantId" = {scope.Pin.GrantId}
+                        AND "OrganizationId" = {organization} AND "Status" = 'pending' AND "Revision" = {revision}
+                        AND "ObserverId" = {scope.ObserverId} AND "SessionId" = {scope.SessionId}
+                        AND "StreamId" IS NOT DISTINCT FROM {connected}
+                    """, ct);
+                if (retired != 1) return MemberToolReading.Unavailable;
+                result = MemberToolReading.Unavailable;
+            }
+            await account.RecordDecisionAsync(db, row.ActivationId, revision, saved, ct);
         }
         if (!await ReviewableAsync() || !verified.Within()) return MemberToolReading.Unavailable;
         await tx.CommitAsync(ct);

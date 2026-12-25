@@ -34,8 +34,9 @@ separate processes with independent service providers and connection pools
 of up to eight connections each. The recorder uses an additional unpooled
 connection for each coordinated call. The test controls concurrency itself.
 The pair has five minutes to finish. Both named tests must pass exactly once.
-Success prints `Verified both employee maintenance processes`. The extra
-entry point and process tests exist only in this temporary build.
+Success prints `Verified both employee maintenance processes` and
+`Verified both organization budget orders and both shared table controls`.
+The extra entry point and process tests exist only in this temporary build.
 
 The pair observes actual database waits in both arrival orders for starting
 and completing a list. It also exercises a pending reservation, competition
@@ -45,6 +46,38 @@ state. Separate cases cover another organization making progress and a missed
 notification from a second session of the same grant. The first runner also
 checks loss of the recorder connection and loss of just its shared lock
 between two transactions.
+
+## Read the budget checks
+
+The same commands exercise a separate [test-only storage policy](../architecture/member-tool-observations.md#rehearse-a-per-organization-byte-limit).
+The first command checks an initial refusal one byte below the required
+size, an exact fit, repeated reads and rotation, expiry during acceptance,
+interruption before commit, a lost reply, owner searches and four stale
+cursors. An earlier listing from a second authorized session completes
+late after a refusal, during a new attempt and after recovery. Both completion
+paths must preserve the winning state. Withdrawal retains bytes and only a
+committed cleanup releases space. The fixture changes the limit only between attempts.
+
+The second command places two writers in separate processes on a single
+database with shared tables. Organization A has room for one additional
+list. Both arrival orders must show one acceptance and one recorded refusal.
+While one writer waits, B must read, replace and reread its own list.
+In the operator-first run a cleanup frees enough space on the winning
+activation. With the limit unchanged, the refused callback remains refused
+and a new listing of the same actions succeeds. The controls repeat both
+orders with a pause immediately before commit.
+
+Require six distinct receipts, one for each process, one for each admission
+order and one for each control. A missing receipt, serialization failure or
+unrecognized result fails the command. An admission interrupted by PostgreSQL
+`40001` stops before its success receipt. In a control, the aggregate can
+identify the interrupted writer and order. Check the committed state before
+starting another observation. Do not replay the old callback.
+
+This scenario proves the specified interleavings on a small private dataset.
+It provides no default allowance, production capacity estimate or guarantee
+for a saturated installation. The fixed marker permits retirement only
+for A. Both organizations have independent recording limits.
 
 ## What the two operations do
 
@@ -115,6 +148,6 @@ reclamation, secure erasure or expiry of backups.
 
 The exercise excludes transaction poolers, failover, mixed versions,
 dynamic registration and production load. Keep current-slot removal, unknown
-dates, policy transitions, restore protection, fair scheduling and quotas with
+dates, policy transitions, restore protection, fair scheduling and production limits with
 [#288](https://github.com/korat-ai/mcp-hub/issues/288). Do not copy the test
 marker or enable this rehearsal on shared infrastructure.

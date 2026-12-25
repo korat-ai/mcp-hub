@@ -403,6 +403,53 @@ completion from a sibling session must still yield to that newer revision.
 These guarantees assume the fixture's fixed mapping and a single PostgreSQL
 database with participating writers. The exercise measures no tenant capacity.
 
+## Rehearse a per-organization byte limit
+
+[The budget exercise](../operations/employee-observation-retirement.md#read-the-budget-checks)
+is confined to explicitly provisioned test hosts. It limits the combined
+logical length of the two stored payloads across all activations of one
+organization. Expired and withdrawn records still occupy space until their
+bytes are removed. The count excludes receipt data, stream markers, audit
+events, table overhead, temporary writes and backups. A normal host retains
+its previous behavior and has no budget table or configuration switch.
+
+1. Before starting recorders, the fixture resolves each activation through its
+   original request and verifies the initial usage against the stored rows.
+   Only this fixed set participates. A separate key space identifies the
+   organization's slot. The writer revalidates the mapping inside its
+   transaction and must match the organization in the authorized binding.
+2. Both completion paths obtain exclusive ownership of the organization's
+   slot on the dedicated connection **before** taking the activation lock
+   and the first serializable snapshot. This order lets the next writer see
+   the previous commitment. Upstream reads and page fetches hold neither
+   lock. PostgreSQL may still [interrupt a transaction](https://www.postgresql.org/docs/16/transaction-iso.html#XACT-SERIALIZABLE).
+   An interruption does not establish a refusal.
+3. The [writer](../../apps/Korat.Cloud/Web/Spaces/OrganizationPublications.ToolObservations.cs)
+   saves tentatively, including normal timestamp triggers, a possible
+   re-evaluation on expiry and removal of an expired predecessor. For the
+   locked activation the [budget check](../../apps/Korat.Cloud/Web/Spaces/MemberToolBudget.cs)
+   subtracts the previously occupied bytes once and tests the actual final
+   pair against the remaining space. Acceptance commits usage, evidence and
+   the decision together. Separate retirement tries the organization lock
+   before any activation and releases the exact removed bytes in the same
+   transaction. A busy organization is skipped.
+4. On insufficient space, roll back to the [savepoint](https://learn.microsoft.com/ef/core/saving/transactions#savepoints)
+   before the tentative acceptance, close only the exact pending attempt
+   and commit its refusal. Both stored payloads and their capture dates
+   survive. The owner sees an unconfirmed list. No old comparison, matches
+   or counts are returned. A stale cursor conflicts. Existing permissions
+   and the independent access audit are preserved.
+5. One decision per activation records the last committed attempt and its
+   outcome. It is superseded on the next committed decision. Authorization
+   and the exact pending revision are still required for every completion.
+   A repeated callback cannot restore an older result even if space becomes
+   available. Recovery requires a fresh listing.
+
+All participants must use the same provisioning. This fixture does not
+implement live budget edits, backfill, repair, rolling upgrades, fair
+scheduling or limits on in-flight work. Track those separately in
+[#288](https://github.com/korat-ai/mcp-hub/issues/288).
+
 ## Test coverage
 
 - [Inventory tests](../../tests/Korat.Persistence.Tests/MemberToolInventoryTests.cs)

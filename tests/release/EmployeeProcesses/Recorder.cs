@@ -57,6 +57,8 @@ public sealed partial class OrganizationPublicationWebTests
         });
         Assert.Equal(2, attempts);
         await WithDueObservationAsync(CheckWorkerExitAsync, RehearsalSeconds, TimeSpan.FromSeconds(7));
+        foreach (var race in BudgetRaces) await RunBudgetRaceAsync(race);
+        Signal("budget.recorder", "verified");
     }
 
     private static async Task CheckOrderingAsync(string name, EmployeeListCard card, MemberToolObservation before)

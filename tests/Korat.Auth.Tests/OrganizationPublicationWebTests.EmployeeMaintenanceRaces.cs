@@ -278,7 +278,7 @@ public sealed partial class OrganizationPublicationWebTests
         });
 
     private static Task WithDueObservationAsync(Func<EmployeeListCard, MemberToolObservation, Task> run,
-        int seconds = 4, TimeSpan? captureGap = null)
+        int seconds = 4, TimeSpan? captureGap = null, bool budget = false)
     {
         return WithEmployeeListStatusAsync(async card =>
         {
@@ -304,7 +304,7 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Equal(0, card.MaintenanceGate.WaitingObserverCount);
             Assert.Equal(0, card.MaintenanceGate.TrackedActivationCount);
         }, latest: """[{"name":"synthetic_private_definition","title":"second"}]""", reviewSeconds: seconds,
-            captureGap: captureGap ?? TimeSpan.FromSeconds(2.5), maintenance: true);
+            captureGap: captureGap ?? TimeSpan.FromSeconds(2.5), maintenance: true, budget: budget);
     }
 
     private static async Task<Guid> BeginMaintenanceListingAsync(EmployeeListCard card)

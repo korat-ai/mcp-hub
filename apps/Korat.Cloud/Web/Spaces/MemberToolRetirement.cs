@@ -50,7 +50,13 @@ internal sealed class MemberToolRetirement(IDbContextFactory<KoratDbContext> dat
             await using var db = await databases.CreateDbContextAsync(token);
             if (!db.Database.IsNpgsql()) throw NotReady();
             await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, token);
-            await CheckInstallationAsync(db, organizationId, limit, batchLimit > 0, token);
+            await ConfigureTransactionAsync(db, batchLimit == 0, token);
+            var account = batchLimit > 0 && gate.Budget
+                ? await MemberToolBudget.ForOrganizationAsync(db, gate.InstallationId, organizationId, token)
+                : null;
+            var budgetBusy = account is not null &&
+                !await MemberToolMaintenanceSession.TryMaintainBudgetAsync(db, account.Slot, token);
+            await CheckInstallationAsync(db, organizationId, limit, batchLimit > 0 && !budgetBusy, token);
 
             // A preview conveys no write authority. Each invocation reads a new,
             // bounded set and never asks PostgreSQL for the descriptions.
@@ -78,6 +84,11 @@ internal sealed class MemberToolRetirement(IDbContextFactory<KoratDbContext> dat
                 due++;
                 dueBytes += slot.Bytes;
                 if (leases.Count == batchLimit) continue;
+                if (budgetBusy)
+                {
+                    busy++;
+                    continue;
+                }
                 var lease = gate.TryMaintain(slot.ActivationId);
                 if (lease is null)
                 {
@@ -112,7 +123,11 @@ internal sealed class MemberToolRetirement(IDbContextFactory<KoratDbContext> dat
                 var now = await ClocksAsync(db, token);
                 if (now.Application < time.Application || now.Database < time.Database ||
                     at + limit > now.Earlier) throw NotReady();
+                if (account is not null)
+                    await account.VerifyBindingAsync(db, gate.InstallationId, slot.ActivationId, token);
                 await ClearAsync(db, slot, at, token);
+                if (account is not null)
+                    await account.ReleaseBytesAsync(db, gate.InstallationId, slot.Bytes, token);
                 retired++;
                 retiredBytes += slot.Bytes;
             }
@@ -144,16 +159,20 @@ internal sealed class MemberToolRetirement(IDbContextFactory<KoratDbContext> dat
     private static InvalidOperationException NotReady() =>
         new("Employee history maintenance is unavailable. Verify the isolated installation and review policy.");
 
-    private async Task CheckInstallationAsync(KoratDbContext db, Guid organizationId, TimeSpan limit,
-        bool writing, CancellationToken ct)
+    private static async Task ConfigureTransactionAsync(KoratDbContext db, bool readOnly, CancellationToken ct)
     {
-        if (!writing) await db.Database.ExecuteSqlRawAsync("SET TRANSACTION READ ONLY", ct);
+        if (readOnly) await db.Database.ExecuteSqlRawAsync("SET TRANSACTION READ ONLY", ct);
         await db.Database.ExecuteSqlRawAsync("""
             SET LOCAL search_path = pg_catalog, public, pg_temp;
             SET LOCAL lock_timeout = '1500ms';
             SET LOCAL statement_timeout = '2s';
             SET LOCAL idle_in_transaction_session_timeout = '4s';
             """, ct);
+    }
+
+    private async Task CheckInstallationAsync(KoratDbContext db, Guid organizationId, TimeSpan limit,
+        bool writing, CancellationToken ct)
+    {
         if (writing)
         {
             // Keep the marker, migration list and trigger configuration stable.

@@ -132,6 +132,8 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Equal(0, host.GetRequiredService<MemberToolMaintenanceGate>().TrackedActivationCount);
             Signal(name + ".result", result);
         }
+        foreach (var race in BudgetRaces) await RunBudgetOperatorAsync(race);
+        Signal("budget.operator", "verified");
     }
 
     // A private third process exits after the UPDATE and before COMMIT. The

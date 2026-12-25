@@ -178,7 +178,8 @@ public sealed partial class OrganizationPublicationWebTests
 
     private sealed record EmployeeListCard(Account Owner, Guid ViewerSession, string Path, KoratDbContext Db,
         DateTimeOffset CompletedAt, EmployeeListReads Reads, Func<Task> Withdraw,
-        MemberToolObserver Observer, MemberToolScope Scope, ReviewClock Clock, IServiceProvider WriterServices, string? OtherPath = null)
+        MemberToolObserver Observer, MemberToolScope Scope, ReviewClock Clock, IServiceProvider WriterServices,
+        string? OtherPath, ApprovedOpening Opening, IServiceProvider ReaderServices)
     {
         internal MemberToolRetirement Retirement => WriterServices.GetRequiredService<MemberToolRetirement>();
         internal MemberToolMaintenanceGate MaintenanceGate => WriterServices.GetRequiredService<MemberToolMaintenanceGate>();
