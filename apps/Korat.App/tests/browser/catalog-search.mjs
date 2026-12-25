@@ -73,6 +73,7 @@ const requestLanguages = {
     listingDescription: 'The listing itself does not grant access to tools. Permissions depend on your account and app.',
     firstStep: 'To request access, start in a registered app and choose this service.', requestGuide: 'How to request access',
     work: 'Codex CLI (work profile)', firstProfile: /provided by IT/, sameProfile: /same Codex work profile/,
+    copyProfile: 'Copy work settings', compareProfile: 'Copy settings for comparison',
     reapply: 'How to request again', afterDenial: /If your reason for needing access has changed/,
     confirmed: 'Confirmation for this service was recorded.',
     check: 'Check whether the service works in that app. If it does, you don’t need a new request.',
@@ -92,6 +93,7 @@ const requestLanguages = {
     listingDescription: 'Сама карточка не даёт доступа к инструментам. Права зависят от учётной записи и приложения.',
     firstStep: 'Чтобы запросить доступ, начните подключение в зарегистрированном приложении и выберите этот сервис.', requestGuide: 'Как запросить доступ',
     work: 'Codex CLI (рабочий профиль)', firstProfile: /рабочий профиль от ИТ/, sameProfile: /тот же рабочий профиль Codex/,
+    copyProfile: 'Копировать рабочие настройки', compareProfile: 'Копировать настройки для сверки',
     reapply: 'Как подать новую заявку', afterDenial: /Если причина запроса изменилась/,
     confirmed: 'Подтверждение этого сервиса зафиксировано.',
     check: 'Проверьте, работает ли сервис в этом приложении. Если работает, новая заявка не нужна.',
@@ -111,6 +113,7 @@ const requestLanguages = {
     listingDescription: 'La ficha por sí sola no da acceso a las herramientas. Los permisos dependen de tu cuenta y de la aplicación.',
     firstStep: 'Para solicitar acceso, inicia la conexión en una aplicación registrada y elige este servicio.', requestGuide: 'Cómo solicitar acceso',
     work: 'Codex CLI (perfil de trabajo)', firstProfile: /te dio TI/, sameProfile: /mismo perfil de trabajo de Codex/,
+    copyProfile: 'Copiar los ajustes de trabajo', compareProfile: 'Copiar los ajustes para comparar',
     reapply: 'Cómo volver a solicitar acceso', afterDenial: /Si ha cambiado el motivo por el que necesitas acceso/,
     confirmed: 'Se registró la confirmación de este servicio.',
     check: 'Comprueba si el servicio funciona en esa aplicación. Si funciona, no hace falta otra solicitud.',
@@ -133,6 +136,12 @@ async function mockRequests(context, responses, expectedOrigin, requests, failur
     if (url.origin === expectedOrigin && request.method() === 'GET' && !request.postData()) {
       const key = path + url.search;
       if (Object.hasOwn(responses, key)) {
+        const profile = request.headers()['x-korat-codex-profile'];
+        if ((path !== listingPath && profile !== undefined)
+          || (path === listingPath && responses[key]?.codexWorkProfile && profile !== '1')) {
+          failures.push(`Unexpected profile negotiation on ${path}`);
+          return route.abort();
+        }
         if (path !== listingPath || request.headers()['x-korat-request-guide'] === '1') {
           requests.push(key);
           return route.fulfill({ json: await responses[key], headers: { 'cache-control': 'no-store' } });
@@ -362,7 +371,16 @@ async function checkReadableText(field, expected, label, reportCheck) {
       if (!node.parentElement.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return false;
       const range = document.createRange();
       range.selectNodeContents(node);
-      for (const rect of range.getClientRects()) {
+      // A line feed in preformatted settings has a zero-width rectangle in
+      // Chrome. Check the rendered runs on both sides, including wrapped text.
+      const rectangles = node.parentElement.closest('pre')
+        ? Array.from(node.textContent.matchAll(/[^\n]+/g)).flatMap(match => {
+            range.setStart(node, match.index);
+            range.setEnd(node, match.index + match[0].length);
+            return Array.from(range.getClientRects());
+          })
+        : range.getClientRects();
+      for (const rect of rectangles) {
         if (rect.width <= 0 || rect.height <= 0 || rect.left < -1 || rect.right > document.documentElement.clientWidth + 1) return false;
         lines++;
         for (let parent = node.parentElement; parent && parent !== document.body && parent !== document.documentElement; parent = parent.parentElement) {
@@ -456,6 +474,36 @@ async function checkWorkProfile(page, guide, requests, locale, width, phase) {
   if (!mobile) await page.keyboard.press('Shift+Tab');
 }
 
+async function checkPreparedProfile(page, guide, requests, locale, width, phase) {
+  const labels = requestLanguages[locale];
+  const details = guide.locator('details');
+  const summary = details.locator('summary');
+  const before = requests.length;
+  const expected = [
+    'mcp_oauth_callback_port = 45127', '', '[mcp_servers.work_catalog]',
+    `url = "${listing.requestEndpoint}"`, 'scopes = ["korat:mcp"]', '',
+    '[mcp_servers.work_catalog.oauth]', `client_id = "${replacement.clientId}"`, '',
+  ].join('\n');
+  await checkReadableText(summary, labels.work, 'Prepared work profile heading');
+  await activate(page, summary, width === 320);
+  const setup = details.locator('p').first();
+  assert.match(await setup.innerText(), /0\.144\.5/);
+  if (phase === 'first') assert.match(await setup.innerText(), /config\.toml/);
+  await checkReadableText(details.locator('pre code'), expected, 'Standalone profile');
+  await checkReadableText(details.getByText('codex mcp login work_catalog', { exact: true }),
+    'codex mcp login work_catalog', 'Work entry command');
+  const label = phase === 'first' ? labels.copyProfile : labels.compareProfile;
+  const copy = details.getByRole('button', { name: label, exact: true });
+  await checkReadableText(copy, label, 'Copy work settings');
+  assert.deepEqual(await page.evaluate(() => window.copiedProfiles), []);
+  await activate(page, copy, width === 320);
+  assert.deepEqual(await page.evaluate(() => window.copiedProfiles), [expected]);
+  assert.equal(await guide.getByRole('button', { name: labels.copyAddress, exact: true }).count(), 1);
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  if (process.argv[3]) await guide.screenshot({ path: join(process.argv[3], `prepared-${phase}-${locale}-${width}.png`) });
+  assert.deepEqual(requests.slice(before).filter(path => path !== '/api/space'), []);
+}
+
 async function exerciseWithdrawalCheck(browser, locale, width, owner) {
   const mobile = width === 320;
   const labels = requestLanguages[locale];
@@ -503,7 +551,7 @@ async function exerciseWithdrawalCheck(browser, locale, width, owner) {
   } finally { await context.close(); }
 }
 
-async function exerciseServiceRequests(browser, locale, width, first = false) {
+async function exerciseServiceRequests(browser, locale, width, first = false, prepared = false) {
   const mobile = width === 320;
   const labels = requestLanguages[locale];
   const expectedUrl = requestOrigin + '/app/catalog';
@@ -514,6 +562,18 @@ async function exerciseServiceRequests(browser, locale, width, first = false) {
     const responses = { ...requestFixture };
     const inboxPath = '/api/organization-sharing/service-requests';
     if (first) responses[inboxPath] = { ...responses[inboxPath], sent: [] };
+    if (prepared) {
+      responses[listingPath] = { ...listing, codexWorkProfile: {
+        cliVersion: '0.144.5', clientId: replacement.clientId, callbackPort: 45127,
+        ...(first ? {} : { requestId: replacement.id, requestVersion: replacement.version }),
+      } };
+      await context.addInitScript(() => {
+        window.copiedProfiles = [];
+        Object.defineProperty(navigator, 'clipboard', {
+          value: { writeText: async value => { window.copiedProfiles.push(value); } },
+        });
+      });
+    }
     await mockRequests(context, responses, requestOrigin, requests, failures);
     const page = await context.newPage();
     observePage(page, expectedUrl, failures);
@@ -529,6 +589,11 @@ async function exerciseServiceRequests(browser, locale, width, first = false) {
       const request = listingRequests.getByRole('button', { name: labels.requestGuide, exact: true });
       await activate(page, request, mobile);
       const guide = page.locator(`[id="${await request.getAttribute('aria-controls')}"]`);
+      if (prepared) {
+        await checkPreparedProfile(page, guide, requests, locale, width, 'first');
+        assert.deepEqual(failures, []);
+        return;
+      }
       await checkWorkProfile(page, guide, requests, locale, width, 'first');
       await activate(page, request, mobile);
       assert.ok(await guide.isHidden());
@@ -557,6 +622,11 @@ async function exerciseServiceRequests(browser, locale, width, first = false) {
     assert.equal(await resume.getAttribute('aria-expanded'), 'true');
     assert.ok(await guide.isVisible(), 'Expanded resume guidance must be visible');
     assert.ok(await guide.getByText(labels.review).isVisible(), 'Request reference and UTC guidance must be visible');
+    if (prepared) {
+      await checkPreparedProfile(page, guide, requests, locale, width, 'resume');
+      assert.deepEqual(failures, []);
+      return;
+    }
     await checkWorkProfile(page, guide, requests, locale, width, 'resume');
     await activate(page, resume, mobile);
     assert.equal(await resume.getAttribute('aria-expanded'), 'false');
@@ -1087,6 +1157,12 @@ try {
     catch (error) { failed.push(`${locale} ${width}px ${scale}%: ${error.message}`); }
   }
   for (const locale of Object.keys(requestLanguages)) for (const width of [320, 1280]) {
+    for (const phase of ['first', 'resume']) {
+      const title = `Prepared work profile · ${phase} · ${locale} · ${width}px`;
+      console.log(title);
+      try { await exerciseServiceRequests(browser, locale, width, phase === 'first', true); }
+      catch (error) { failed.push(`${title}: ${error.message}`); }
+    }
     console.log(`First work profile · ${locale} · ${width}px`);
     try { await exerciseServiceRequests(browser, locale, width, true); }
     catch (error) { failed.push(`First work profile ${locale} ${width}px: ${error.message}`); }

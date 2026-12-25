@@ -49,6 +49,20 @@ can predate a concurrent withdrawal. Every later action needs a new read.
    hostname and no explicit default port. A trailing root slash is fine.
    The server preserves the configured spelling for authorization. The
    browser offers copying only for an exact same-origin HTTPS match.
+5. A second single header, `X-Korat-Codex-Profile: 1`, asks for optional
+   `codexWorkProfile` on that selected listing only. Both headers and an
+   [explicit pilot setting](../operations/member-pilot.md#offer-settings-in-the-employee-catalog)
+   are required. In the listing's repeatable-read transaction match the
+   organization, Space, server, source revision, shared endpoint and current
+   pre-registered public app. Verify the exact registered callback including
+   its path, the allowed scope and the pilot's callback. A callback number
+   in request history is an ordinal and cannot supply the port.
+   For first use with no previous request return only `cliVersion`, `clientId`
+   and `callbackPort`. For a single live, unused approval also require the
+   current registration, employee login, consent proof, original intent and
+   `returnToApp` hint. Include its `requestId` and `requestVersion` as a pair.
+   Omit the extension on uncertainty. A profile never grants access and
+   does not change the consent or exchange contract.
 
 Return 404 for a missing or ineligible listing. Check the response account,
 selected ID and request lifetime before display. Drop late or invalid data,

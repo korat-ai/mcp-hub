@@ -26,13 +26,20 @@ internal static partial class OrganizationSharingEndpoints
             // This selection is bound exclusively to the browser SSO session.
             if (ctx.Request.Headers.ContainsKey("Authorization"))
                 return Results.StatusCode(StatusCodes.Status403Forbidden);
-            var resource = await ctx.RequestServices.GetRequiredService<OrganizationPublications>()
-                .ResolveRecipientAsync(Caller(ctx), id, ct);
+            var requestEndpoint = ListingRequestEndpoint(ctx);
+            var profileVersion = ctx.Request.Headers["X-Korat-Codex-Profile"];
+            var codexEndpoint = profileVersion.Count == 1 && profileVersion[0] == "1" ? requestEndpoint : null;
+            var (resource, profile) = await ctx.RequestServices.GetRequiredService<OrganizationPublications>()
+                .ResolveListingAsync(Caller(ctx), id, codexEndpoint, ct);
             if (resource is null) return Results.NotFound();
             var listing = resource.Listing;
-            var requestEndpoint = ListingRequestEndpoint(ctx);
             // PublicationListingDto also participates in the consent fingerprint.
             // Keep the additive guide address confined to this HTTP response.
+            if (requestEndpoint != null && profile != null) return Results.Ok(new
+            {
+                listing.AccountId, listing.Id, listing.Name, listing.SpaceName, listing.OrganizationName,
+                listing.Mode, listing.Revision, listing.ApprovedAt, RequestEndpoint = requestEndpoint, CodexWorkProfile = profile
+            });
             return requestEndpoint is null ? Results.Ok(listing) : Results.Ok(new
             {
                 listing.AccountId, listing.Id, listing.Name, listing.SpaceName, listing.OrganizationName,

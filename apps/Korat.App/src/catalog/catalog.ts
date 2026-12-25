@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { normalizeAccountId } from '@/account/organizationSharing';
 import { api, ApiError } from '@/lib/api';
 import { visibleName } from '@/lib/format';
+import { readCodexWorkProfile } from './codexWorkProfile';
 import type { CatalogDto, SharedServiceMode } from '@/types/api';
 
 interface CatalogEntryBase {
@@ -65,7 +66,7 @@ export function useSharedListing({ accountId, entry, visit, catalogUpdatedAt, re
         const actualAccountId = typeof data?.accountId === 'string' ? normalizeAccountId(data.accountId) : undefined;
         if (!actualAccountId) throw new Error('Invalid service listing account');
         if (actualAccountId !== accountId) throw new ApiError(401, 'Account changed');
-        if (Object.keys(data).some(key => !['accountId', 'id', 'revision', 'name', 'spaceName', 'organizationName', 'mode', 'approvedAt', 'requestEndpoint'].includes(key))
+        if (Object.keys(data).some(key => !['accountId', 'id', 'revision', 'name', 'spaceName', 'organizationName', 'mode', 'approvedAt', 'requestEndpoint', 'codexWorkProfile'].includes(key))
           || data.id !== entry.id || data.mode !== entry.sharedMode
           || data.name !== entry.name || data.spaceName !== entry.spaceName || !hasText(data.organizationName)
           || !isGuid(data.revision) || !isUtcTimestamp(data.approvedAt)) {
@@ -74,7 +75,9 @@ export function useSharedListing({ accountId, entry, visit, catalogUpdatedAt, re
         // Opening the guide pins the revision without changing this visit's query key.
         const revision = expectedRevision();
         if (revision && data.revision !== revision) throw new ApiError(404, 'Publication changed');
-        return data;
+        const { codexWorkProfile, ...listing } = data;
+        const profile = readCodexWorkProfile(codexWorkProfile, listing);
+        return profile ? { ...listing, codexWorkProfile: profile } : listing;
       } catch (error) {
         if (!signal.aborted) {
           const unavailable = error instanceof ApiError && error.status === 404;

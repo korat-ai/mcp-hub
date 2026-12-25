@@ -695,7 +695,8 @@ function RequestsForAccount({
   const refresh = busy || feedback?.kind === 'blocked' ? undefined : refreshCurrentRequests;
   return (
     <>
-      <SentRequestsContext.Provider value={{ accountId, now, state, withdrawalReceipts, refresh, isCurrent, open: openRequest }}>
+      <SentRequestsContext.Provider value={{ accountId, now, state, withdrawalReceipts, refresh,
+        reviewingWithdrawal: Boolean(active), isCurrent, open: openRequest }}>
         {children}
       </SentRequestsContext.Provider>
       {section}

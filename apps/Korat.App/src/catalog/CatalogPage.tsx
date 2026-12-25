@@ -803,7 +803,12 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
           void refreshCatalog();
         }
       }}
-      onRequestsRefreshed={() => { if (instructionsFailed && !catalogBlocked && selected === null) clearInstructions(); }}>
+      onRequestsRefreshed={() => {
+        if (instructionsFailed && !catalogBlocked && selected === null) clearInstructions();
+        // A fast account check can be batched away. Recheck the selected
+        // service explicitly, even when the previous response had no profile.
+        if (sharedEntry && latestListingVisit.current === listingVisit) startListingVisit();
+      }}>
       {content}
     </ServiceRequestsSection>
   );

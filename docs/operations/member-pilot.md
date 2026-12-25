@@ -112,6 +112,29 @@ with the same configuration after approval. Follow the
 [two-role check](#verify-both-roles-and-the-mcp-result) below.
 Preparing a profile alone cannot establish authorization or a successful read.
 
+## Offer settings in the employee catalog
+
+For an existing eligible pilot, opt in at startup with
+`Organizations__MemberPilot__CodexCliVersion=0.144.5`. First use the offline
+steps above to confirm the exact public client, address and registered
+callback on this installation. Keep the registration unchanged while requests
+are in flight. The setting alone cannot enable the pilot or register a client.
+
+1. As the eligible employee, choose the reviewed service in **Catalog** →
+   **Shared with you**. Open **How to request access** and expand the Codex
+   instructions. Before the first request, compare the copied configuration
+   with the offline output. Use only a separate, empty work configuration.
+2. While the request is pending, expect no configuration. After approval,
+   refresh sent requests. The return guide offers a copy to compare with
+   the original. Continue from the same work configuration. Stop and check
+   with IT if the values differ. After confirmation or withdrawal the
+   comparison must disappear.
+3. Older tabs still use the ordinary guide. Reload to request the new option.
+   If the version, application or callback cannot be verified, follow the
+   ordinary IT instructions. To disable the option restore the previous
+   setting and restart. Refresh open listings. This does not withdraw
+   requests, revoke access or erase copies the employee already made.
+
 ## Check owner access on the pilot build
 
 For stage 7, the owner may connect the app again after an upgrade or a
