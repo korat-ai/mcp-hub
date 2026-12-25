@@ -10,7 +10,8 @@ namespace Korat.Cloud.Web.Spaces;
 
 // A cursor only records a position and a fingerprint. It cannot select
 // an observation or substitute for authorization or a new live check.
-internal sealed record EmployeeActionRequest(IDataProtector Protector, EmployeeActionRequest.Cursor? After, string? Query = null)
+internal sealed record EmployeeActionRequest(IDataProtector Protector, EmployeeActionRequest.Cursor? After, string? Query = null,
+    bool ChangesOnly = false)
 {
     internal const int MaxBytes = 96 * 1024;
     private const int MaxSearchRequestBytes = 8 * 1024;
@@ -55,6 +56,7 @@ internal sealed record EmployeeActionRequest(IDataProtector Protector, EmployeeA
             string? query = null;
             string? after = null;
             var hasAfter = false;
+            var changesOnly = false;
             foreach (var property in root.EnumerateObject())
             {
                 switch (property.Name)
@@ -66,12 +68,15 @@ internal sealed record EmployeeActionRequest(IDataProtector Protector, EmployeeA
                         after = property.Value.GetString();
                         hasAfter = true;
                         break;
+                    case "changesOnly" when !changesOnly && property.Value.ValueKind == JsonValueKind.True:
+                        changesOnly = true;
+                        break;
                     default:
                         throw new SharingRejected(Invalid);
                 }
             }
-            if (query is null || query.Length is 0 or > 256) throw new SharingRejected(Invalid);
-            return Parse(provider, after) with { Query = query };
+            if ((query is null && !changesOnly) || query is { Length: 0 or > 256 }) throw new SharingRejected(Invalid);
+            return Parse(provider, after) with { Query = query, ChangesOnly = changesOnly };
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException)
         {
@@ -124,7 +129,9 @@ internal sealed partial class OrganizationPublications
             current = SHA256.HashData(slots.Snapshot),
             previous = slots.Previous is null ? null : SHA256.HashData(slots.Previous)
         })));
-        if (request.Query is { } query)
+        if (request.ChangesOnly)
+            scope = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new { scope, changesOnly = true, query = request.Query })));
+        else if (request.Query is { } query)
             scope = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new { scope, query })));
         if (request.After is { } after && after.Scope != scope) throw new SharingRejected(Conflict);
 
@@ -134,7 +141,7 @@ internal sealed partial class OrganizationPublications
             var current = MemberToolSnapshot.Decode(slots.Snapshot);
             var previous = slots.Previous is null ? null : MemberToolSnapshot.Decode(slots.Previous);
             return EmployeeActionComparisonDto.Create(current, previous, request.After?.Offset ?? 0,
-                offset => request.Next(scope, offset), request.Query);
+                offset => request.Next(scope, offset), request.Query, request.ChangesOnly);
         }
         catch (Exception ex) when (ex is InvalidOperationException or InvalidDataException or JsonException)
         {

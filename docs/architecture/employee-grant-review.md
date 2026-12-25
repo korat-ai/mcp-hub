@@ -132,17 +132,18 @@ on each request and retains only the requested page of up to 20 matches.
 performs a read with the same rollout flag, identity and grant checks,
 live evidence, response budget and audit as the comparison above. The
 normal antiforgery header is required. The JSON body is limited to 8 KiB.
-It contains only `query` (1–256 UTF-16 code units after trimming) and an
-optional `after` string from the prior result. The cursor is bound to
-the exact trimmed query as well as the comparison. Change the filter or
-return to the unfiltered view by starting from the first page.
+It accepts `query` (1–256 UTF-16 code units after trimming), an optional
+`after` string from the prior result (or null), and the changes filter below.
+Plain search requires `query`. The cursor is bound to the submitted mode,
+exact trimmed query (including its absence) and the comparison. Change
+either filter or return to the unfiltered view by starting from the first page.
 
-For an available comparison, `totalCount` counts matches and
+For plain text search, `totalCount` counts matches and
 `unfilteredTotalCount` counts all comparison positions. A zero match count
 with a positive unfiltered count means nothing matched. Two zero counts
 mean an empty comparison. A null comparison means evidence is unavailable.
 On a stale continuation the browser hides previous results and offers a
-fresh first page. Clearing the filter uses the ordinary GET.
+fresh first page. Clearing both filters uses the ordinary GET.
 
 Typing changes only a draft. Submit or press Enter to apply it. Paging
 uses the last submitted filter and keeps any unsent draft separate. The
@@ -152,6 +153,53 @@ records the existing comparison outcome. Keep request bodies out of logs
 and external tracing, including any customer-operated reverse proxy.
 The [search tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.EmployeeActionSearch.cs)
 check this contract with synthetic observations and real database reads.
+
+### Showing only changes
+
+In [#286](https://github.com/korat-ai/mcp-hub/issues/286), **Only changes**
+uses the same POST with `changesOnly: true`. The field must be true or absent.
+Reject false, null, other types, unknown fields and duplicate fields.
+Only this mode permits an omitted `query`. A supplied query must still be
+a nonblank string within the existing limit. Ordinary POST search and GET
+retain their response shape and behavior.
+
+Compare the full bounded union before filtering and paging. Include only
+`added`, `changed` and `removed`, in the existing order, even when the name
+is suppressed. An optional text query narrows these rows using only the
+existing displayed fields. Suppressed names and titles cannot match it.
+`same` and `sameAfterGap` remain in the full view. This filter does not
+establish a return, change time, uninterrupted access or an action call.
+
+An available filtered `comparison` must echo `changesOnly: true` and include
+`totalCount` for matches and `unfilteredTotalCount` for the entire union.
+It keeps the 20-position page limit and the 96 KiB whole-response limit,
+including the added field, escaping, grant and continuation. It does not
+reduce the cost of reading and comparing the saved versions.
+
+| Evidence | Meaning in this mode |
+| --- | --- |
+| `hasBaseline: false` | No previous saved version. Return zero rows and matches, `next: null`, and the unfiltered count. Explain that comparison is unavailable even when the current list is empty. |
+| Known empty baseline | Every entry in the current list counts as an addition. |
+| Baseline present and unfiltered count zero | Both saved lists are empty. |
+| Baseline present, positive unfiltered count and zero matches | No changes match the applied filters. |
+| Null comparison | Evidence is unavailable. Hide previous rows. |
+
+Omit the option on initial review without a baseline. If a filtered refresh
+loses its baseline, keep the applied mode visible and explain the missing
+version. A changed continuation still requires a fresh first page. Reject
+old or malformed responses without the matching mode echo, valid counts
+and permitted row statuses. A failed read cannot fall back to the full list.
+
+Toggling the mode immediately restarts at page one with the last submitted
+query. Paging leaves unsent edits in the input. Clearing text keeps the
+selected mode. Reset both on account or grant changes. Keep the permission
+scope and match count visible while displaying results.
+Every page and explicit refresh repeats authorization and evidence checks.
+
+The [browser component tests](../../apps/Korat.App/tests/routes/employee-grants.test.tsx)
+cover missing baselines, stale responses and paging with unsent edits.
+The server tests check which definitions count as changes, including
+suppressed names and equal definitions after a gap.
 
 ## What the owner can confirm
 
@@ -247,5 +295,8 @@ The [component tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTes
 exercise worker changes and cold activations on separate silos. A successful
 end-to-end check against both live endpoints still needs verification.
 A history of returns, metadata retention and organization capacity limits
-remain open. [Per-action decisions](tool-permissions.md) and call enforcement
-are outside this read contract.
+remain open under [#143](https://github.com/korat-ai/mcp-hub/issues/143).
+[Per-action decisions](tool-permissions.md) and call enforcement under
+[#9](https://github.com/korat-ai/mcp-hub/issues/9) are outside this read contract.
+The changes filter adds no storage, dispatch, approval, permission, schema
+or rollout change.

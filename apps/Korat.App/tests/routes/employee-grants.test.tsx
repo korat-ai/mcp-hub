@@ -807,6 +807,332 @@ describe('employee grant review on /grants', () => {
     expect(fixture.actions).toHaveBeenLastCalledWith(owner, fixture.second.activationId, secondGrant, null);
   });
 
+  it('filters all changed definitions, including suppressed names, and combines paging with the applied text only', async () => {
+    const fixture = renderReview();
+    fixture.details.mockImplementation(() => HttpResponse.json(verifiedDetail(fixture.second)));
+    fixture.actions.mockImplementation(() => HttpResponse.json({ ...verifiedDetail(fixture.second), comparison: {
+      offset: 0, totalCount: 43, hasBaseline: true, next: actionCursor,
+      rows: Array.from({ length: 20 }, (_, i) => actionRow(`unchanged-${i}`, { status: i === 0 ? 'sameAfterGap' : 'same' })),
+    } }));
+    const removed = actionRow('last-change', { status: 'removed', current: null, previous: source({ title: 'Retired guide' }) });
+    const added = actionRow('added-result', { status: 'added', previous: null });
+    const changed = actionRow('changed-result', { status: 'changed', changes: ['titles'] });
+    const unnamed = actionRow('', { name: null, status: 'removed', current: null });
+    const pending = deferred();
+    fixture.search.mockImplementation(async (_account, _activation, _grant, body) => {
+      const { changesOnly, query, after } = body as { changesOnly?: true; query?: string; after?: string };
+      if (!query && !after) await pending.pending;
+      const rows = query || after ? [removed] : [added, changed, unnamed, ...Array.from({ length: 17 }, (_, i) =>
+        actionRow(`added-${i}`, { status: 'added', previous: null }))];
+      return HttpResponse.json({ ...verifiedDetail(fixture.second), comparison: {
+        offset: after ? 20 : 0, totalCount: query ? 1 : 21, unfilteredTotalCount: 43, hasBaseline: true,
+        ...(changesOnly ? { changesOnly } : {}), rows, next: query || after ? null : actionCursor,
+      } });
+    });
+    const view = await region();
+    await fixture.user.click(await openButton(view, secondGrant));
+    await fixture.user.click(await view.findByRole('button', { name: t.viewActions }));
+    expect(await view.findByText('unchanged-0')).toBeVisible();
+    expect(view.getByText(t.sameAfterGap)).toBeVisible();
+    let toggle = await view.findByRole('button', { name: t.actionChangesOnly });
+    let input = view.getByRole('textbox', { name: t.actionSearchLabel });
+    expect(toggle).toHaveAttribute('aria-pressed', 'false');
+    toggle.focus();
+    try {
+      await fixture.user.keyboard('[Space]');
+      expect(toggle).toHaveFocus();
+      expect(toggle).toHaveAttribute('aria-pressed', 'true');
+      expect(view.getByText(t.actionAppliedChangesOnly)).toBeVisible();
+      expect(view.queryByText('unchanged-0')).toBeNull();
+      await waitFor(() => expect(fixture.search).toHaveBeenCalledExactlyOnceWith(owner, fixture.second.activationId, secondGrant, { changesOnly: true }));
+      await fixture.user.tab();
+      expect(input).toHaveFocus();
+      await fixture.user.type(input, ' Retired guide ');
+      expect(fixture.search).toHaveBeenCalledTimes(1);
+      pending.release();
+      expect(await view.findByText('added-result')).toBeVisible();
+      expect(view.getByText('changed-result')).toBeVisible();
+      expect(view.getByText(t.nameUnavailable)).toBeVisible();
+      expect(view.queryByText(t.sameAfterGap)).toBeNull();
+      expect(view.getByText('Matched 21 of 43 · Showing 1–20')).toBeVisible();
+      expect(input).toHaveFocus();
+      expect(input).toHaveValue(' Retired guide ');
+      expect(view.queryByText(t.actionAppliedSearch, { exact: false })).toBeNull();
+      expect(view.getByText(t.actionScope)).toBeVisible();
+    } finally {
+      pending.release();
+    }
+    await fixture.user.click(view.getByRole('button', { name: t.next }));
+    expect(await view.findByText('last-change')).toBeVisible();
+    expect(view.getByText('Matched 21 of 43 · Showing 21')).toBeVisible();
+    expect(fixture.search).toHaveBeenLastCalledWith(owner, fixture.second.activationId, secondGrant, { changesOnly: true, after: actionCursor });
+    expect(input).toHaveValue(' Retired guide ');
+    expect(toggle).toHaveAttribute('aria-pressed', 'true');
+    await fixture.user.click(view.getByRole('button', { name: t.refresh }));
+    expect(await view.findByText('added-result')).toBeVisible();
+    expect(fixture.search).toHaveBeenLastCalledWith(owner, fixture.second.activationId, secondGrant, { changesOnly: true });
+    input = view.getByRole('textbox', { name: t.actionSearchLabel });
+    toggle = view.getByRole('button', { name: t.actionChangesOnly });
+    expect(input).toHaveValue(' Retired guide ');
+    await fixture.user.click(view.getByRole('button', { name: t.actionSearch }));
+    expect(input).toHaveFocus();
+    expect(await view.findByText('last-change')).toBeVisible();
+    expect(view.getByText('Matched 1 of 43')).toBeVisible();
+    expect(within(input.closest('form')!).getByText('Retired guide', { selector: 'bdi' })).toBeVisible();
+    expect(fixture.search).toHaveBeenLastCalledWith(owner, fixture.second.activationId, secondGrant, { query: 'Retired guide', changesOnly: true });
+    expect(view.queryByRole('button', { name: t.first })).toBeNull();
+    await fixture.user.click(view.getByRole('button', { name: t.actionClearSearch }));
+    expect(await view.findByText('added-result')).toBeVisible();
+    expect(input).toHaveValue('');
+    expect(toggle).toHaveAttribute('aria-pressed', 'true');
+    expect(fixture.search).toHaveBeenLastCalledWith(owner, fixture.second.activationId, secondGrant, { changesOnly: true });
+    await fixture.user.type(input, 'Retired guide');
+    await fixture.user.keyboard('{Enter}');
+    expect(await view.findByText('last-change')).toBeVisible();
+    await fixture.user.click(toggle);
+    expect(await view.findByText('last-change')).toBeVisible();
+    expect(toggle).toHaveAttribute('aria-pressed', 'false');
+    expect(fixture.search).toHaveBeenLastCalledWith(owner, fixture.second.activationId, secondGrant, { query: 'Retired guide' });
+    await fixture.user.click(view.getByRole('button', { name: t.actionClearSearch }));
+    expect(await view.findByText('unchanged-0')).toBeVisible();
+    expect(fixture.actions).toHaveBeenLastCalledWith(owner, fixture.second.activationId, secondGrant, null);
+    expect(fixture.decide).not.toHaveBeenCalled();
+  });
+
+  it.each(['en', 'ru', 'es'] as const)('localizes the changes filter and distinguishes no baseline from zero matches (%s)', async locale => {
+    act(() => setLanguage(locale));
+    const m = employeeGrantMessages[locale];
+    const fixture = renderReview();
+    fixture.details.mockImplementation(() => HttpResponse.json(verifiedDetail(fixture.second)));
+    const missing = { offset: 0, totalCount: 1, hasBaseline: false, next: null,
+      rows: [actionRow('first-observation', { status: 'noBaseline', previous: null })] };
+    fixture.actions.mockImplementationOnce(() => HttpResponse.json({ ...verifiedDetail(fixture.second), comparison: missing }))
+      .mockImplementationOnce(() => HttpResponse.json({ ...verifiedDetail(fixture.second), comparison: {
+        ...missing, hasBaseline: true, rows: [actionRow('equal-after-gap', { status: 'sameAfterGap' })],
+      } }))
+      .mockImplementation(() => HttpResponse.json({ ...verifiedDetail(fixture.second), comparison: missing }));
+    fixture.search.mockImplementationOnce(() => HttpResponse.json({ ...verifiedDetail(fixture.second), comparison: {
+      offset: 0, totalCount: 0, unfilteredTotalCount: 1, hasBaseline: true, changesOnly: true, rows: [], next: null,
+    } })).mockImplementationOnce(() => HttpResponse.json({ ...verifiedDetail(fixture.second), comparison: {
+      offset: 0, totalCount: 0, unfilteredTotalCount: 0, hasBaseline: true, changesOnly: true, rows: [], next: null,
+    } })).mockImplementationOnce(() => HttpResponse.json({ ...verifiedDetail(fixture.second), comparison: {
+      offset: 0, totalCount: 0, unfilteredTotalCount: 1, hasBaseline: false, changesOnly: true, rows: [], next: null,
+    } })).mockImplementationOnce(() => HttpResponse.json({ ...verifiedDetail(fixture.second), comparison: {
+      offset: 0, totalCount: 0, unfilteredTotalCount: 0, hasBaseline: false, changesOnly: true, rows: [], next: null,
+    } }));
+    const view = within(await screen.findByRole('region', { name: m.title }));
+    await fixture.user.click(await openButton(view, secondGrant));
+    await fixture.user.click(await view.findByRole('button', { name: m.viewActions }));
+    expect(await view.findByText('first-observation')).toBeVisible();
+    expect(view.queryByRole('button', { name: m.actionChangesOnly })).toBeNull();
+    await fixture.user.click(view.getByRole('button', { name: m.refresh }));
+    expect(await view.findByText('equal-after-gap')).toBeVisible();
+    let toggle = await view.findByRole('button', { name: m.actionChangesOnly });
+    await fixture.user.click(toggle);
+    const noMatches = m.actionNoMatchingChanges.replace('{all}', '1');
+    expect(await view.findByText(noMatches)).toBeVisible();
+    expect(view.getByText(m.actionAppliedChangesOnly)).toBeVisible();
+    expect(view.queryByText('equal-after-gap')).toBeNull();
+    expect(view.queryByRole('button', { name: m.actionGoToResults })).toBeNull();
+    await fixture.user.click(view.getByRole('button', { name: m.refresh }));
+    expect(await view.findByText(m.actionEmpty)).toBeVisible();
+    await fixture.user.click(view.getByRole('button', { name: m.refresh }));
+    expect(await view.findByText(m.actionChangesNoBaseline.replace('{all}', '1'))).toBeVisible();
+    expect(view.getByText(m.actionNoBaseline)).toBeVisible();
+    expect(view.queryByText(m.actionEmpty)).toBeNull();
+    expect(view.queryByText(noMatches)).toBeNull();
+    await fixture.user.click(view.getByRole('button', { name: m.refresh }));
+    expect(await view.findByText(m.actionChangesNoBaseline.replace('{all}', '0'))).toBeVisible();
+    expect(view.queryByText(m.actionEmpty)).toBeNull();
+    expect(view.queryByText(noMatches)).toBeNull();
+    toggle = view.getByRole('button', { name: m.actionChangesOnly });
+    expect(toggle).toHaveAttribute('aria-pressed', 'true');
+    toggle.focus();
+    await fixture.user.keyboard('{Enter}');
+    expect(view.getByRole('textbox', { name: m.actionSearchLabel })).toHaveFocus();
+    expect(await view.findByText('first-observation')).toBeVisible();
+    expect(view.queryByRole('button', { name: m.actionChangesOnly })).toBeNull();
+    expect(fixture.actions).toHaveBeenLastCalledWith(owner, fixture.second.activationId, secondGrant, null);
+  });
+
+  it('explains how to recover the full list when an old title stops matching after the baseline disappears', async () => {
+    const fixture = renderReview();
+    fixture.details.mockImplementation(() => HttpResponse.json(verifiedDetail(fixture.second)));
+    const row = actionRow('manual', { status: 'changed', changes: ['titles'],
+      current: source({ title: 'Guide' }), previous: source({ title: 'Retired manual' }) });
+    const page = { offset: 0, totalCount: 1, hasBaseline: true, next: null, rows: [row] };
+    const respond = (comparison: EmployeeActionComparison) => HttpResponse.json({ ...verifiedDetail(fixture.second), comparison });
+    fixture.actions.mockImplementationOnce(() => respond(page)).mockImplementation(() =>
+      respond({ ...page, hasBaseline: false, rows: [{ ...row, status: 'noBaseline', changes: [], previous: null }] }));
+    const absent = { ...page, hasBaseline: false, unfilteredTotalCount: 1, totalCount: 0, rows: [] };
+    fixture.search.mockImplementationOnce(() => respond({ ...page, changesOnly: true, unfilteredTotalCount: 1 }))
+      .mockImplementationOnce(() => respond({ ...absent, changesOnly: true }))
+      .mockImplementationOnce(() => respond(absent));
+    const view = await region();
+    await fixture.user.click(await openButton(view, secondGrant));
+    await fixture.user.click(await view.findByRole('button', { name: t.viewActions }));
+    await fixture.user.click(await view.findByRole('button', { name: t.actionChangesOnly }));
+    expect(await view.findByText('Matched 1 of 1')).toBeVisible();
+    await fixture.user.type(view.getByRole('textbox', { name: t.actionSearchLabel }), 'Retired manual{Enter}');
+    expect(await view.findByText(/turn off .*only changes.* and clear .*search/i)).toBeVisible();
+    expect(view.queryByText('manual')).toBeNull();
+    await fixture.user.click(view.getByRole('button', { name: t.actionChangesOnly }));
+    expect(await view.findByText(t.actionNoMatches.replace('{all}', '1'))).toBeVisible();
+    expect(fixture.search).toHaveBeenLastCalledWith(owner, fixture.second.activationId, secondGrant, { query: 'Retired manual' });
+    await fixture.user.click(view.getByRole('button', { name: t.actionClearSearch }));
+    expect(await view.findByText('manual')).toBeVisible();
+    expect(view.getByText(t.actionNoBaseline)).toBeVisible();
+    expect(fixture.actions).toHaveBeenLastCalledWith(owner, fixture.second.activationId, secondGrant, null);
+  });
+
+  it.each(['missing flag', 'false flag', 'same', 'sameAfterGap', 'missing baseline with rows', 'suppressed text match', 'missing count'] as const)(
+    'rejects an incompatible changes-only response (%s)', async problem => {
+      const fixture = renderReview();
+      fixture.details.mockImplementation(() => HttpResponse.json(verifiedDetail(fixture.second)));
+      fixture.actions.mockImplementation(() => HttpResponse.json({ ...verifiedDetail(fixture.second), comparison: firstActionPage() }));
+      const row = problem === 'same' || problem === 'sameAfterGap' ? actionRow('unexpected-row', { status: problem })
+        : problem === 'missing baseline with rows' ? actionRow('unexpected-row', { status: 'noBaseline', previous: null })
+          : actionRow('unexpected-row', { name: problem === 'suppressed text match' ? null : 'unexpected-row', status: 'added', previous: null });
+      const comparison = {
+        offset: 0, totalCount: 1, unfilteredTotalCount: problem === 'missing count' ? undefined : 21,
+        changesOnly: problem === 'false flag' ? false : problem === 'missing flag' ? undefined : true,
+        hasBaseline: problem !== 'missing baseline with rows', rows: [row], next: null,
+      };
+      fixture.search.mockImplementationOnce(() => HttpResponse.json({ ...verifiedDetail(fixture.second), comparison: problem === 'suppressed text match' ? {
+        ...comparison, rows: [actionRow('unexpected-row', { status: 'added', previous: null })],
+      } : comparison })).mockImplementation(() => HttpResponse.json({ ...verifiedDetail(fixture.second), comparison }));
+      const view = await region();
+      await fixture.user.click(await openButton(view, secondGrant));
+      await fixture.user.click(await view.findByRole('button', { name: t.viewActions }));
+      expect(await view.findByText('changed-action')).toBeVisible();
+      await fixture.user.click(await view.findByRole('button', { name: t.actionChangesOnly }));
+      if (problem === 'suppressed text match') {
+        expect(await view.findByText('unexpected-row')).toBeVisible();
+        await fixture.user.type(view.getByRole('textbox', { name: t.actionSearchLabel }), 'unexpected');
+        await fixture.user.keyboard('{Enter}');
+      }
+      expect(await view.findByText(t.failed)).toBeVisible();
+      expect(view.queryByText('changed-action')).toBeNull();
+      expect(view.queryByText('unexpected-row')).toBeNull();
+      expect(view.queryByText(t.nameUnavailable)).toBeNull();
+      expect(view.queryByRole('button', { name: t.actionGoToResults })).toBeNull();
+    });
+
+  it.each(['GET', 'search'] as const)('rejects a changes-only response in ordinary %s mode', async mode => {
+    const fixture = renderReview();
+    fixture.details.mockImplementation(() => HttpResponse.json(verifiedDetail(fixture.second)));
+    const incompatible = { offset: 0, totalCount: 1, unfilteredTotalCount: 21, changesOnly: true,
+      hasBaseline: true, rows: [actionRow('unexpected-row', { status: 'added', previous: null })], next: null };
+    fixture.actions.mockImplementation(() => HttpResponse.json({ ...verifiedDetail(fixture.second),
+      comparison: mode === 'GET' ? incompatible : firstActionPage(),
+    }));
+    fixture.search.mockImplementation(() => HttpResponse.json({ ...verifiedDetail(fixture.second), comparison: incompatible }));
+    const view = await region();
+    await fixture.user.click(await openButton(view, secondGrant));
+    await fixture.user.click(await view.findByRole('button', { name: t.viewActions }));
+    if (mode === 'search') {
+      expect(await view.findByText('changed-action')).toBeVisible();
+      await fixture.user.type(view.getByRole('textbox', { name: t.actionSearchLabel }), 'unexpected');
+      await fixture.user.keyboard('{Enter}');
+    }
+    expect(await view.findByText(t.failed)).toBeVisible();
+    expect(view.queryByText('unexpected-row')).toBeNull();
+    expect(view.queryByText('changed-action')).toBeNull();
+  });
+
+  it('hides the applied changes filter and draft while rechecking the account, then clears them on account change', async () => {
+    const fixture = renderReview();
+    fixture.details.mockImplementation(() => HttpResponse.json({ ...verifiedDetail(fixture.second), accountId: fixture.account.id }));
+    fixture.actions.mockImplementation(() => HttpResponse.json({ ...verifiedDetail(fixture.second), accountId: fixture.account.id, comparison: firstActionPage() }));
+    fixture.search.mockImplementation(() => HttpResponse.json({ ...verifiedDetail(fixture.second), comparison: {
+      offset: 0, totalCount: 1, unfilteredTotalCount: 21, hasBaseline: true, changesOnly: true, next: null,
+      rows: [actionRow('private-result', { status: 'added', previous: null })],
+    } }));
+    const view = await region();
+    await fixture.user.click(await openButton(view, secondGrant));
+    await fixture.user.click(await view.findByRole('button', { name: t.viewActions }));
+    await fixture.user.click(await view.findByRole('button', { name: t.actionChangesOnly }));
+    expect(await view.findByText('private-result')).toBeVisible();
+    const input = view.getByRole('textbox', { name: t.actionSearchLabel });
+    await fixture.user.type(input, 'private-search');
+    await fixture.user.keyboard('{Enter}');
+    expect(await view.findByText('private-result')).toBeVisible();
+    await fixture.user.clear(input);
+    await fixture.user.type(input, 'private-draft');
+    const pending = deferred();
+    server.use(http.get('/api/auth/me', async () => {
+      await pending.pending;
+      return HttpResponse.json({ userId: fixture.account.id, employeeGrantReviewEnabled: true,
+        displayName: 'Marina', primaryEmail: 'fixture@example.test', providers: [], pendingEmailChange: null });
+    }));
+    try {
+      await fixture.user.click(view.getByRole('button', { name: t.refresh }));
+      expect(view.getByText(t.checking)).toBeVisible();
+      expect(view.queryByText(t.actionAppliedChangesOnly)).toBeNull();
+      expect(view.queryByText('private-search')).toBeNull();
+      expect(view.queryByText('private-result')).toBeNull();
+      expect(view.queryByRole('textbox', { name: t.actionSearchLabel })).toBeNull();
+      expect(view.queryByRole('button', { name: t.actionChangesOnly })).toBeNull();
+      expect(fixture.search).toHaveBeenCalledTimes(2);
+      fixture.account.id = otherOwner;
+    } finally {
+      pending.release();
+    }
+    await waitFor(() => expect(fixture.lists).toHaveBeenLastCalledWith(otherOwner, null));
+    const fresh = await region();
+    await fixture.user.click(await openButton(fresh, secondGrant));
+    await fixture.user.click(await fresh.findByRole('button', { name: t.viewActions }));
+    expect(await fresh.findByText('changed-action')).toBeVisible();
+    expect(fresh.getByRole('textbox', { name: t.actionSearchLabel })).toHaveValue('');
+    expect(await fresh.findByRole('button', { name: t.actionChangesOnly })).toHaveAttribute('aria-pressed', 'false');
+    expect(fixture.actions).toHaveBeenLastCalledWith(otherOwner, fixture.second.activationId, secondGrant, null);
+  });
+
+  it('hides the applied changes filter while the received request is rechecked and withdrawn', async () => {
+    const fixture = renderReview();
+    const request = serviceRequest(fixture.second, { confirmation: 'confirmed' });
+    fixture.requests.push(request);
+    fixture.byRequest.mockImplementation(() => HttpResponse.json({ ...verifiedDetail(fixture.second), requestId: request.id }));
+    fixture.actions.mockImplementation(() => HttpResponse.json({ ...verifiedDetail(fixture.second), comparison: firstActionPage() }));
+    fixture.search.mockImplementation(() => HttpResponse.json({ ...verifiedDetail(fixture.second), comparison: {
+      offset: 0, totalCount: 1, unfilteredTotalCount: 21, hasBaseline: true, changesOnly: true, next: null,
+      rows: [actionRow('private-result', { status: 'removed', current: null })],
+    } }));
+    const row = await expandReceivedRequest(fixture, request);
+    const view = await region();
+    await fixture.user.click(row.getByRole('button', { name: checkPermission }));
+    await fixture.user.click(await view.findByRole('button', { name: t.viewActions }));
+    await fixture.user.click(await view.findByRole('button', { name: t.actionChangesOnly }));
+    expect(await view.findByText('private-result')).toBeVisible();
+    const input = view.getByRole('textbox', { name: t.actionSearchLabel });
+    await fixture.user.type(input, 'private-search');
+    await fixture.user.keyboard('{Enter}');
+    expect(await view.findByText('private-result')).toBeVisible();
+    const pending = deferred();
+    fixture.inbox.mockImplementationOnce(async accountId => {
+      await pending.pending;
+      return HttpResponse.json({ accountId, sent: [], received: [{ ...request, status: 'withdrawn', confirmation: null }] });
+    });
+    try {
+      await fixture.user.click(view.getByRole('button', { name: t.refresh }));
+      await waitFor(() => expect(fixture.client.getQueryState(queryKeys.auth.me())?.fetchStatus).toBe('idle'));
+      expect(view.getByText(t.checking)).toBeVisible();
+      expect(view.queryByText(t.actionAppliedChangesOnly)).toBeNull();
+      expect(view.queryByText('private-search')).toBeNull();
+      expect(view.queryByText('private-result')).toBeNull();
+      expect(view.queryByRole('textbox', { name: t.actionSearchLabel })).toBeNull();
+      expect(view.queryByRole('button', { name: t.actionChangesOnly })).toBeNull();
+      expect(fixture.search).toHaveBeenCalledTimes(2);
+    } finally {
+      pending.release();
+    }
+    expect(await view.findByText(t.requestUnavailable)).toBeVisible();
+    expect(view.queryByText('private-result')).toBeNull();
+    expect(view.queryByText('private-search')).toBeNull();
+    expect(view.queryByRole('button', { name: t.actionChangesOnly })).toBeNull();
+    expect(fixture.search).toHaveBeenCalledTimes(2);
+  });
+
   it('pages with the applied filter until a new search is submitted and restarts at the first match on refresh', async () => {
     const fixture = renderReview();
     fixture.details.mockImplementation(() => HttpResponse.json(verifiedDetail(fixture.second)));

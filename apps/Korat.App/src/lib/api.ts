@@ -308,10 +308,13 @@ export const api = {
           cache: 'no-store', redirect: 'error', expectedStatus: 200, signal,
         });
       },
-      searchActions: (accountId: string, activationId: string, grantId: string, query: string, after: string | null, signal: AbortSignal) => {
+      searchActions: (accountId: string, activationId: string, grantId: string, query: string | null, changesOnly: boolean, after: string | null, signal: AbortSignal) => {
         const params = new URLSearchParams({ accountId, grantId });
         return request<EmployeeGrantActions>(`${ORGANIZATION_SHARING_PATH}/employee-grants/${encodeURIComponent(activationId)}/actions/search?${params}`, {
-          method: 'POST', json: { query, ...(after === null ? {} : { after }) },
+          method: 'POST', json: {
+            ...(query === null ? {} : { query }), ...(changesOnly ? { changesOnly: true } : {}),
+            ...(after === null ? {} : { after }),
+          },
           cache: 'no-store', redirect: 'error', expectedStatus: 200, signal,
         });
       },

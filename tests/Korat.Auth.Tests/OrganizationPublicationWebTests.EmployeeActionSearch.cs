@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Korat.Cloud.Mcp.Space;
 using Korat.Cloud.Security.Audit;
+using Korat.Persistence;
 using Microsoft.EntityFrameworkCore;
 using static System.Net.HttpStatusCode;
 
@@ -15,10 +16,14 @@ public sealed partial class OrganizationPublicationWebTests
     private static string ActionSearchPath(string detail) =>
         detail.Replace("?accountId=", "/actions/search?accountId=", StringComparison.Ordinal);
 
-    private static async Task<JsonElement> SearchActionsAsync(EmployeeListCard card, string query, string? after = null)
+    private static async Task<JsonElement> SearchActionsAsync(EmployeeListCard card, string? query = null, string? after = null,
+        bool changesOnly = false)
     {
         card.Reads.Calls.Clear();
-        using var response = await card.Owner.Client.PostAsJsonAsync(ActionSearchPath(card.Path), new { query, after });
+        var body = new Dictionary<string, object?> { ["after"] = after };
+        if (query is not null) body.Add("query", query);
+        if (changesOnly) body.Add("changesOnly", true);
+        using var response = await card.Owner.Client.PostAsJsonAsync(ActionSearchPath(card.Path), body);
         Assert.Equal(OK, response.StatusCode);
         AssertPrivateEmployeeGrantResponse(response);
         Assert.Equal("application/json", response.Content.Headers.ContentType?.MediaType);
@@ -34,7 +39,12 @@ public sealed partial class OrganizationPublicationWebTests
         Assert.Equal("verified", root.GetProperty("actionList").GetProperty("status").GetString());
         Assert.Equal(["observer", "worker", "observer", "worker"], card.Reads.Calls);
         var page = root.GetProperty("comparison");
-        AssertEmployeeGrantProperties(page, "offset", "totalCount", "unfilteredTotalCount", "hasBaseline", "rows", "next");
+        if (changesOnly)
+        {
+            AssertEmployeeGrantProperties(page, "offset", "totalCount", "unfilteredTotalCount", "hasBaseline", "rows", "next", "changesOnly");
+            Assert.True(page.GetProperty("changesOnly").GetBoolean());
+        }
+        else AssertEmployeeGrantProperties(page, "offset", "totalCount", "unfilteredTotalCount", "hasBaseline", "rows", "next");
         return page.Clone();
     }
 
@@ -115,6 +125,91 @@ public sealed partial class OrganizationPublicationWebTests
             }
         }, initial: SearchListing(true), latest: SearchListing(false));
 
+    private const int ChangesFiller = MemberToolComparison.MaxPageSize + 5;
+    private const int ChangesUnionCount = ChangesFiller + 25;
+
+    private static string ChangesListing(bool previous)
+    {
+        var listing = JsonNode.Parse(ActionListing(ChangesFiller))!.AsArray();
+        listing[0]!["title"] = "Release unchanged";
+        for (var i = 0; i < 21; i++)
+            listing.Add(new JsonObject { ["name"] = $"z_revision_{i:D2}",
+                ["title"] = previous ? $"Release old {i:D2}" : $"Release new {i:D2}" });
+        listing.Add(new JsonObject { ["name"] = previous ? "z_removed" : "z_added" });
+        listing.Add(new JsonObject { ["name"] = "z_hidden\u200b", ["title"] = previous ? "Old hidden title" : "New hidden title" });
+        listing.Add(new JsonObject { ["name"] = "z_private", ["title"] = "private-title\u200b",
+            ["description"] = previous ? "original private-description" : "new private-description" });
+        return listing.ToJsonString();
+    }
+
+    [Fact]
+    public Task EmployeeActionChangesOnlyFindsAllDifferencesAndCombinesDisplayedTextBeforePaging() =>
+        WithEmployeeListStatusAsync(async card =>
+        {
+            var full = await ReadActionsAsync(card);
+            Assert.Equal(ChangesUnionCount, full.GetProperty("totalCount").GetInt32());
+            Assert.All(full.GetProperty("rows").EnumerateArray(), row => Assert.Equal("same", row.GetProperty("status").GetString()));
+
+            var first = await SearchActionsAsync(card, changesOnly: true);
+            var next = Assert.IsType<string>(first.GetProperty("next").GetString());
+            var last = await SearchActionsAsync(card, after: next, changesOnly: true);
+            Assert.Equal(20, last.GetProperty("offset").GetInt32());
+            Assert.Equal(JsonValueKind.Null, last.GetProperty("next").ValueKind);
+            foreach (var page in new[] { first, last })
+            {
+                Assert.True(page.GetProperty("hasBaseline").GetBoolean());
+                Assert.Equal(ChangesUnionCount, page.GetProperty("unfilteredTotalCount").GetInt32());
+                Assert.Equal(25, page.GetProperty("totalCount").GetInt32());
+            }
+            var rows = first.GetProperty("rows").EnumerateArray().Concat(last.GetProperty("rows").EnumerateArray()).ToArray();
+            Assert.Equal(25, rows.Length);
+            var names = rows.Select(row => row.GetProperty("name").GetString());
+            Assert.Equal(new string?[] { "z_added", null, "z_private", "z_removed" }
+                .Concat(Enumerable.Range(0, 21).Select(i => $"z_revision_{i:D2}")), names);
+            Assert.Equal("added", rows[0].GetProperty("status").GetString());
+            Assert.Equal("changed", rows[1].GetProperty("status").GetString());
+            Assert.Equal(JsonValueKind.Null, rows[1].GetProperty("current").GetProperty("title").ValueKind);
+            Assert.Equal("changed", rows[2].GetProperty("status").GetString());
+            Assert.Equal("removed", rows[3].GetProperty("status").GetString());
+            Assert.All(rows.Skip(4), row => Assert.Equal("changed", row.GetProperty("status").GetString()));
+            Assert.DoesNotContain("hidden title", first.GetRawText());
+            Assert.DoesNotContain("private-description", first.GetRawText());
+
+            var plain = await SearchActionsAsync(card, "release");
+            Assert.Equal(22, plain.GetProperty("totalCount").GetInt32());
+            var matching = await SearchActionsAsync(card, "  release  ", changesOnly: true);
+            var lastMatch = await SearchActionsAsync(card, "release", matching.GetProperty("next").GetString(), changesOnly: true);
+            Assert.Equal(21, matching.GetProperty("totalCount").GetInt32());
+            Assert.Equal(21, lastMatch.GetProperty("totalCount").GetInt32());
+            Assert.Equal(ChangesUnionCount, lastMatch.GetProperty("unfilteredTotalCount").GetInt32());
+            Assert.Equal(20, lastMatch.GetProperty("offset").GetInt32());
+            Assert.Equal(JsonValueKind.Null, lastMatch.GetProperty("next").ValueKind);
+            Assert.Equal(Enumerable.Range(0, 21).Select(i => $"z_revision_{i:D2}"),
+                matching.GetProperty("rows").EnumerateArray().Concat(lastMatch.GetProperty("rows").EnumerateArray())
+                    .Select(row => row.GetProperty("name").GetString()));
+            foreach (var title in new[] { "release OLD 20", "release NEW 20" })
+            {
+                var match = await SearchActionsAsync(card, title, changesOnly: true);
+                Assert.Equal("z_revision_20", Assert.Single(match.GetProperty("rows").EnumerateArray()).GetProperty("name").GetString());
+            }
+            foreach (var term in new[] { "release unchanged", "hidden title", "private-" })
+            {
+                var none = await SearchActionsAsync(card, term, changesOnly: true);
+                Assert.True(none.GetProperty("hasBaseline").GetBoolean());
+                Assert.Equal(0, none.GetProperty("totalCount").GetInt32());
+                Assert.Equal(ChangesUnionCount, none.GetProperty("unfilteredTotalCount").GetInt32());
+                Assert.Empty(none.GetProperty("rows").EnumerateArray());
+                Assert.Equal(JsonValueKind.Null, none.GetProperty("next").ValueKind);
+            }
+            var audits = await card.Db.AuditEvents.Where(e => e.Action == AuditActions.EmployeeGrantReview).ToListAsync();
+            Assert.Equal(11, audits.Count);
+            foreach (var audit in audits)
+            {
+                using var detail = JsonDocument.Parse(audit.DetailsJson!);
+                AssertEmployeeGrantProperties(detail.RootElement, "organizationId", "activationIds", "actionListStatus", "comparisonStatus");
+            }
+        }, initial: ChangesListing(true), latest: ChangesListing(false));
+
     [Fact]
     public Task EmployeeActionSearchRejectsMalformedRequestsAndStaleContinuations() =>
         WithEmployeeListStatusAsync(async card =>
@@ -126,11 +221,20 @@ public sealed partial class OrganizationPublicationWebTests
                 "{\"query\":\"   \"}", "{\"query\":\"runbook\",\"after\":\"\"}",
                 "{\"query\":\"runbook\",\"after\":13}", "{\"query\":\"runbook\",\"revision\":1}",
                 "{\"query\":\"runbook\",\"query\":\"other\"}",
-                "{\"query\":\"runbook\",\"after\":null,\"after\":null}"
+                "{\"query\":\"runbook\",\"after\":null,\"after\":null}",
+                "{\"changesOnly\":false}", "{\"changesOnly\":null}", "{\"changesOnly\":\"true\"}",
+                "{\"changesOnly\":1}", "{\"changesOnly\":true,\"changesOnly\":true}",
+                "{\"query\":\"runbook\",\"changesOnly\":false}",
+                "{\"changesOnly\":true,\"query\":null}", "{\"changesOnly\":true,\"query\":\"\"}",
+                "{\"changesOnly\":true,\"query\":\"   \"}",
+                "{\"changesOnly\":true,\"query\":42}", "{\"changesOnly\":true,\"after\":\"\"}",
+                "{\"changesOnly\":true,\"query\":\"x\",\"query\":\"y\"}",
+                "{\"changesOnly\":true,\"after\":null,\"after\":null}"
             })
                 await AssertSearchRejectedAsync(card, path, new StringContent(body, Encoding.UTF8, "application/json"), BadRequest);
 
             await AssertSearchRejectedAsync(card, path, JsonContent.Create(new { query = new string('x', 257) }), BadRequest);
+            await AssertSearchRejectedAsync(card, path, JsonContent.Create(new { changesOnly = true, query = new string('x', 257) }), BadRequest);
             await AssertSearchRejectedAsync(card, path, JsonContent.Create(new { query = string.Concat(Enumerable.Repeat("😀", 129)) }), BadRequest);
             await AssertSearchRejectedAsync(card, path, JsonContent.Create(new { query = "runbook", after = new string('x', 1025) }), BadRequest);
             using (var oversized = JsonContent.Create(new { query = new string('x', 8192) }))
@@ -142,6 +246,7 @@ public sealed partial class OrganizationPublicationWebTests
             await AssertSearchRejectedAsync(card, path, new StringContent("runbook"), BadRequest);
             await AssertSearchRejectedAsync(card, path + "&after=unused", JsonContent.Create(new { query = "runbook" }), BadRequest);
             await AssertSearchRejectedAsync(card, path + "&query=unused", JsonContent.Create(new { query = "runbook" }), BadRequest);
+            await AssertSearchRejectedAsync(card, path + "&changesOnly=true", JsonContent.Create(new { changesOnly = true }), BadRequest);
             await AssertSearchRejectedAsync(card, path.Replace(card.Owner.Id.ToString("D"), Guid.NewGuid().ToString("D")),
                 JsonContent.Create(new { query = "runbook" }), Conflict);
             Assert.Empty(card.Reads.Calls);
@@ -193,6 +298,118 @@ public sealed partial class OrganizationPublicationWebTests
         }, initial: ActionListing(21));
 
     [Fact]
+    public Task EmployeeActionChangesOnlyRevalidatesAndRejectsIncompatibleContinuations() =>
+        WithEmployeeListStatusAsync(async card =>
+        {
+            var path = ActionSearchPath(card.Path);
+            var plain = await SearchActionsAsync(card, "runbook");
+            var plainAfter = Assert.IsType<string>(plain.GetProperty("next").GetString());
+            var full = await ReadActionsAsync(card);
+            var fullAfter = Assert.IsType<string>(full.GetProperty("next").GetString());
+            var filtered = await SearchActionsAsync(card, changesOnly: true);
+            var filteredAfter = Assert.IsType<string>(filtered.GetProperty("next").GetString());
+            var combined = await SearchActionsAsync(card, "  runbook  ", changesOnly: true);
+            var combinedAfter = Assert.IsType<string>(combined.GetProperty("next").GetString());
+            var last = await SearchActionsAsync(card, "runbook", combinedAfter, changesOnly: true);
+            Assert.Equal(20, last.GetProperty("offset").GetInt32());
+            Assert.Single(last.GetProperty("rows").EnumerateArray());
+
+            async Task RejectAfterCheckAsync(object body)
+            {
+                await AssertSearchRejectedAsync(card, path, JsonContent.Create(body), Conflict);
+                Assert.Equal(["observer", "worker", "observer", "worker"], card.Reads.Calls);
+            }
+
+            await RejectAfterCheckAsync(new { changesOnly = true, after = fullAfter });
+            await RejectAfterCheckAsync(new { changesOnly = true, query = "runbook", after = plainAfter });
+            await RejectAfterCheckAsync(new { changesOnly = true, query = "runbook", after = filteredAfter });
+            await RejectAfterCheckAsync(new { changesOnly = true, after = combinedAfter });
+            await RejectAfterCheckAsync(new { changesOnly = true, query = "RUNBOOK", after = combinedAfter });
+            await RejectAfterCheckAsync(new { query = "runbook", after = combinedAfter });
+            card.Reads.Calls.Clear();
+            await AssertNoActionPageAsync(card, ActionPath(card.Path) + "&after=" + Uri.EscapeDataString(filteredAfter), Conflict);
+            Assert.Equal(["observer", "worker", "observer", "worker"], card.Reads.Calls);
+
+            var stamp = card.Reads.Stamp;
+            card.Reads.Stamp = stamp with { ChangeVersion = Guid.NewGuid() };
+            await RejectAfterCheckAsync(new { changesOnly = true, after = filteredAfter });
+            var revalidated = await SearchActionsAsync(card, changesOnly: true);
+            Assert.Equal(0, revalidated.GetProperty("offset").GetInt32());
+            Assert.Equal(21, revalidated.GetProperty("totalCount").GetInt32());
+            var currentAfter = Assert.IsType<string>(revalidated.GetProperty("next").GetString());
+
+            // A synthetic loss of the previous slot invalidates the old page,
+            // even with the current witness and snapshot otherwise unchanged.
+            Assert.Equal(1, await card.Db.Set<MemberToolObservation>()
+                .ExecuteUpdateAsync(s => s.SetProperty(o => o.PreviousId, (Guid?)null).SetProperty(o => o.Previous, (byte[]?)null)));
+            await RejectAfterCheckAsync(new { changesOnly = true, after = currentAfter });
+            var lostBaseline = await SearchActionsAsync(card, changesOnly: true);
+            Assert.False(lostBaseline.GetProperty("hasBaseline").GetBoolean());
+            Assert.Equal(21, lostBaseline.GetProperty("unfilteredTotalCount").GetInt32());
+            Assert.Empty(lostBaseline.GetProperty("rows").EnumerateArray());
+            Assert.Equal(0, lostBaseline.GetProperty("totalCount").GetInt32());
+            Assert.Equal(JsonValueKind.Null, lostBaseline.GetProperty("next").ValueKind);
+
+            await card.Observer.BeginAsync(card.Scope, default);
+            await AssertSearchRejectedAsync(card, path, JsonContent.Create(new { changesOnly = true, after = currentAfter }), Conflict);
+            Assert.Empty(card.Reads.Calls);
+            using (var response = await card.Owner.Client.PostAsJsonAsync(path, new { changesOnly = true }))
+            {
+                Assert.Equal(OK, response.StatusCode);
+                AssertPrivateEmployeeGrantResponse(response);
+                using var json = JsonDocument.Parse(await response.Content.ReadAsStreamAsync());
+                Assert.Equal("unconfirmed", json.RootElement.GetProperty("actionList").GetProperty("status").GetString());
+                Assert.Equal(JsonValueKind.Null, json.RootElement.GetProperty("comparison").ValueKind);
+            }
+            Assert.Empty(card.Reads.Calls);
+            await card.Withdraw();
+            await AssertSearchRejectedAsync(card, path, JsonContent.Create(new { changesOnly = true, after = currentAfter }), NotFound);
+            await AssertSearchRejectedAsync(card, path, JsonContent.Create(new { changesOnly = true }), NotFound);
+            Assert.Empty(card.Reads.Calls);
+            Assert.Equal(8, await card.Db.AuditEvents.CountAsync(e => e.Action == AuditActions.EmployeeGrantReview));
+        }, initial: "[]", latest: ActionListing(21));
+
+    [Fact]
+    public Task EmployeeActionChangesOnlyReportsMissingBaselineWithoutReclassifyingRows() =>
+        WithEmployeeListStatusAsync(async card =>
+        {
+            var filtered = await SearchActionsAsync(card, changesOnly: true);
+            Assert.False(filtered.GetProperty("hasBaseline").GetBoolean());
+            Assert.Equal(21, filtered.GetProperty("unfilteredTotalCount").GetInt32());
+            Assert.Equal(0, filtered.GetProperty("totalCount").GetInt32());
+            Assert.Empty(filtered.GetProperty("rows").EnumerateArray());
+            Assert.Equal(JsonValueKind.Null, filtered.GetProperty("next").ValueKind);
+            var full = await ReadActionsAsync(card);
+            Assert.False(full.GetProperty("hasBaseline").GetBoolean());
+            Assert.Equal(21, full.GetProperty("totalCount").GetInt32());
+            Assert.All(full.GetProperty("rows").EnumerateArray(), row => Assert.Equal("noBaseline", row.GetProperty("status").GetString()));
+        }, initial: ActionListing(21));
+
+    [Fact]
+    public Task EmployeeActionChangesOnlyDistinguishesCompleteRemovalsFromDamagedEvidence() =>
+        WithEmployeeListStatusAsync(async card =>
+        {
+            var removed = await SearchActionsAsync(card, changesOnly: true);
+            Assert.True(removed.GetProperty("hasBaseline").GetBoolean());
+            Assert.Equal(1, removed.GetProperty("totalCount").GetInt32());
+            Assert.Equal(1, removed.GetProperty("unfilteredTotalCount").GetInt32());
+            var row = Assert.Single(removed.GetProperty("rows").EnumerateArray());
+            Assert.Equal("removed", row.GetProperty("status").GetString());
+            Assert.Equal(JsonValueKind.Null, row.GetProperty("current").ValueKind);
+
+            Assert.Equal(1, await card.Db.Set<MemberToolObservation>()
+                .ExecuteUpdateAsync(s => s.SetProperty(o => o.Previous, new byte[] { 0x01 })));
+            card.Reads.Calls.Clear();
+            using var response = await card.Owner.Client.PostAsJsonAsync(ActionSearchPath(card.Path), new { changesOnly = true });
+            Assert.Equal(OK, response.StatusCode);
+            AssertPrivateEmployeeGrantResponse(response);
+            using var json = JsonDocument.Parse(await response.Content.ReadAsStreamAsync());
+            Assert.Equal("unconfirmed", json.RootElement.GetProperty("actionList").GetProperty("status").GetString());
+            Assert.Equal(JsonValueKind.Null, json.RootElement.GetProperty("comparison").ValueKind);
+            Assert.Equal(["observer", "worker", "observer", "worker"], card.Reads.Calls);
+        }, latest: "[]");
+
+    [Fact]
     public Task EmployeeActionSearchDistinguishesAnEmptyListFromUnavailableEvidence() =>
         WithEmployeeListStatusAsync(async card =>
         {
@@ -215,6 +432,13 @@ public sealed partial class OrganizationPublicationWebTests
 
     [Fact]
     public Task EmployeeActionSearchWithholdsRowsWhenAccessChangesDuringRead() =>
+        AssertSearchWithdrawalDuringReadAsync(changesOnly: false);
+
+    [Fact]
+    public Task EmployeeActionChangesOnlyWithholdsRowsWhenAccessChangesDuringRead() =>
+        AssertSearchWithdrawalDuringReadAsync(changesOnly: true);
+
+    private static Task AssertSearchWithdrawalDuringReadAsync(bool changesOnly) =>
         WithEmployeeListStatusAsync(async card =>
         {
             var paused = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -225,7 +449,8 @@ public sealed partial class OrganizationPublicationWebTests
                 await resume.Task;
                 return stamp;
             };
-            var search = card.Owner.Client.PostAsJsonAsync(ActionSearchPath(card.Path), new { query = "runbook" });
+            object body = changesOnly ? new { query = "runbook", changesOnly } : new { query = "runbook" };
+            var search = card.Owner.Client.PostAsJsonAsync(ActionSearchPath(card.Path), body);
             try
             {
                 Assert.Same(paused.Task, await Task.WhenAny(paused.Task, search).WaitAsync(TimeSpan.FromSeconds(10)));
@@ -239,7 +464,7 @@ public sealed partial class OrganizationPublicationWebTests
             AssertPrivateEmployeeGrantResponse(response);
             Assert.Empty(await response.Content.ReadAsByteArrayAsync());
             Assert.False(await card.Db.AuditEvents.AnyAsync(e => e.Action == AuditActions.EmployeeGrantReview));
-        }, initial: ActionListing(21));
+        }, initial: "[]", latest: ActionListing(21));
 
     [Fact]
     public Task EmployeeActionSearchDoesNotLogSearchText()
@@ -250,6 +475,8 @@ public sealed partial class OrganizationPublicationWebTests
         {
             var valid = await SearchActionsAsync(card, query);
             Assert.Equal(0, valid.GetProperty("totalCount").GetInt32());
+            var filtered = await SearchActionsAsync(card, query, changesOnly: true);
+            Assert.Equal(0, filtered.GetProperty("totalCount").GetInt32());
             await AssertSearchRejectedAsync(card, ActionSearchPath(card.Path),
                 JsonContent.Create(new { query, unknown = true }), BadRequest);
             await AssertSearchRejectedAsync(card, ActionSearchPath(card.Path),
@@ -257,8 +484,9 @@ public sealed partial class OrganizationPublicationWebTests
 
             Assert.True(log.Includes("Search logging control"));
             Assert.False(log.Includes(query), "Search text was logged.");
-            var audit = await card.Db.AuditEvents.AsNoTracking().SingleAsync(e => e.Action == AuditActions.EmployeeGrantReview);
-            Assert.DoesNotContain(query, audit.DetailsJson);
+            var audits = await card.Db.AuditEvents.AsNoTracking().Where(e => e.Action == AuditActions.EmployeeGrantReview).ToListAsync();
+            Assert.Equal(2, audits.Count);
+            Assert.All(audits, audit => Assert.DoesNotContain(query, audit.DetailsJson));
         }, log: log);
     }
 
