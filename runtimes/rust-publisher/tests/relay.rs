@@ -807,6 +807,26 @@ async fn gateway_sized_payload_refusal_preserves_the_publisher_stream() {
     assert_eq!(next.response(&mut relay).await["id"], 1);
 }
 
+#[tokio::test]
+async fn message_of_a_newer_gateway_is_ignored() {
+    let mut fixture = Fixture::start().await;
+    let marker = fixture.marker();
+    let _publisher = fixture.spawn(&marker, BEARER, "v1", SPACE);
+    let mut relay = fixture.connection().await;
+    relay.register().await;
+
+    // A message kind this build does not know decodes to an empty payload.
+    relay
+        .send
+        .send(Ok(GatewayToNodeMessage { payload: None }))
+        .await
+        .unwrap();
+
+    let mut agent = relay.confirm(SESSION, true).await;
+    agent.send(&relay, INIT).await;
+    assert_eq!(agent.response(&mut relay).await["id"], 1);
+}
+
 async fn send_padded_calls(agent: &mut Agent, relay: &Connection, count: u32) {
     for id in 2..2 + count {
         let call = json!({
