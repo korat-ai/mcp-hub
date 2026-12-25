@@ -90,6 +90,7 @@ public static class UpCommand
         // On stream loss (cloud restart) reconnect rather than exiting — mirrors
         // the daemon's reconnect loop. Exit ONLY on real Ctrl+C / SIGTERM.
         var backoff = new ReconnectBackoff();
+        var credentialRejected = false; // why the hub ended the last stream
 
         while (!cts.IsCancellationRequested)
         {
@@ -107,6 +108,16 @@ public static class UpCommand
             }
             catch (OperationCanceledException) when (cts.IsCancellationRequested)
             {
+                break;
+            }
+            catch (GatewayRefusedException ex) when (credentialRejected)
+            {
+                // The hub ended the last stream because of its credential and turned down the one
+                // on disk now, renewed or not. Only a person can fix that.
+                Console.Error.WriteLine(
+                    $"The hub at {identity.CloudUrl} no longer accepts this sign-in: {ex.Reason}. " +
+                    "Run `korat login` to sign in again.");
+                Environment.ExitCode = 1;
                 break;
             }
             catch (Exception ex)
@@ -214,6 +225,7 @@ public static class UpCommand
             if (!lostConnection || cts.IsCancellationRequested)
                 break;
 
+            credentialRejected = connection.CredentialRejected;
             var retryDelay = backoff.OnDisconnect();
             Console.Error.WriteLine(
                 $"Disconnected from cloud — reconnecting in {retryDelay.TotalSeconds:F0}s");

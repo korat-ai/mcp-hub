@@ -19,6 +19,16 @@ public sealed class GatewayDisconnectedException : Exception
     public GatewayDisconnectedException(string message, Exception inner) : base(message, inner) { }
 }
 
+/// <summary>
+/// The gateway answered the hello with a denial. It also denies a good token while it cannot
+/// check it, for example when the sign-in provider is down, so on its own this is not final.
+/// </summary>
+public sealed class GatewayRefusedException(string reason) : Exception(
+    $"The gateway refused this runtime: {reason.TrimEnd('.')}. Run `korat login` if this continues.")
+{
+    public string Reason { get; } = reason;
+}
+
 /// <summary>How long the CLI waits before it treats the gateway as gone and reconnects.</summary>
 /// <param name="Hello">Connecting and exchanging hellos.</param>
 /// <param name="Heartbeat">
@@ -95,6 +105,11 @@ internal sealed class NodeGatewayConnection : IAsyncDisposable, Korat.Cli.Mcp.Ag
     public GatewayHello GatewayHello { get; }
     public CancellationToken Disconnected => _readLoopCts.Token;
     public bool MemberDispatchEnabled { get; private init; }
+
+    /// <summary>
+    /// The gateway ended the stream because the credential that opened it was revoked or expired.
+    /// </summary>
+    public bool CredentialRejected { get; private set; }
 
     internal static bool SupportsMemberDispatch(LocalIdentity identity, string nodeKind)
         => nodeKind == "publisher" && identity.McpServers.Any(s =>
@@ -233,6 +248,9 @@ internal sealed class NodeGatewayConnection : IAsyncDisposable, Korat.Cli.Mcp.Ag
 
         if (!await call.ResponseStream.MoveNext(cancellationToken))
             throw new InvalidOperationException("Cloud closed stream before GatewayHello.");
+
+        if (call.ResponseStream.Current.PayloadCase == GatewayToNodeMessage.PayloadOneofCase.AccessDenied)
+            throw new GatewayRefusedException(call.ResponseStream.Current.AccessDenied.Reason);
 
         if (call.ResponseStream.Current.PayloadCase != GatewayToNodeMessage.PayloadOneofCase.Hello)
             throw new InvalidOperationException($"Expected GatewayHello, got {call.ResponseStream.Current.PayloadCase}.");
@@ -559,6 +577,7 @@ internal sealed class NodeGatewayConnection : IAsyncDisposable, Korat.Cli.Mcp.Ag
         {
             // Stream died for any other reason — surface as ChannelClosedException
             // to anyone waiting on a read.
+            CredentialRejected = ex is RpcException { StatusCode: StatusCode.Unauthenticated };
             _readLoopCts.Cancel();
             _heartbeatAcks.Writer.TryComplete(ex);
             _incoming.Writer.TryComplete(ex);

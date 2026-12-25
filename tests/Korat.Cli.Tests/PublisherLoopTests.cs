@@ -1,5 +1,7 @@
+using Grpc.Core;
 using Korat.Cli.Auth;
 using Korat.Cli.Commands;
+using Korat.Relay.V1;
 using Microsoft.AspNetCore.Http;
 using Kind = Korat.Relay.V1.NodeToGatewayMessage.PayloadOneofCase;
 
@@ -161,6 +163,62 @@ public sealed class PublisherLoopTests
         Assert.Equal("Bearer " + first.Token, (await first.NextConnectionAsync()).Authorization);
         Assert.Empty(second.Authorizations);
     }
+
+    [Theory]
+    [InlineData("service", "run")]
+    [InlineData("up")]
+    public async Task A_revoked_sign_in_stops_the_publisher_and_asks_to_sign_in_again(params string[] command)
+    {
+        await using var hub = await FakeHub.StartAsync();
+        await using var home = new KoratHome();
+        await hub.SignInAsync(home);
+        var korat = home.Start(command);
+        var connection = await hub.NextConnectionAsync();
+
+        hub.Answer = Refuse;
+        connection.Drop(StatusCode.Unauthenticated);
+
+        await korat.Process.WaitForExitAsync().WaitAsync(FakeHub.Deadline);
+        Assert.Equal(1, korat.Process.ExitCode);
+        await korat.SaysAsync("Run `korat login` to sign in again.");
+        Assert.Equal(2, hub.Authorizations.Count);
+    }
+
+    [Fact]
+    public async Task A_new_sign_in_outlives_the_revoked_one()
+    {
+        await using var hub = await FakeHub.StartAsync();
+        await using var home = new KoratHome();
+        await hub.SignInAsync(home);
+        var korat = home.Start("service", "run");
+        var connection = await hub.NextConnectionAsync();
+
+        await new CredentialStore(home.KoratDirectory).SaveAsync(hub.Credentials() with { AccessToken = "new" });
+        connection.Drop(StatusCode.Unauthenticated);
+
+        Assert.Equal("Bearer new", (await hub.NextConnectionAsync()).Authorization);
+        Assert.False(korat.Process.HasExited);
+    }
+
+    [Fact]
+    public async Task A_refused_hello_alone_is_retried()
+    {
+        // The hub also refuses while it cannot reach the sign-in provider to check the token.
+        await using var hub = await FakeHub.StartAsync();
+        await using var home = new KoratHome();
+        await hub.SignInAsync(home);
+        hub.Answer = Refuse;
+        var korat = home.Start("service", "run");
+
+        await korat.SaysAsync("The gateway refused this runtime: Invalid node auth token. Run `korat login`");
+        hub.Answer = _ => null;
+
+        // The refused streams are listed too, so wait for the one that got its hello.
+        await korat.SaysAsync("online ->");
+    }
+
+    private static IEnumerable<GatewayToNodeMessage>? Refuse(NodeToGatewayMessage message) =>
+        message.PayloadCase == Kind.Hello ? [FakeHub.Deny("Invalid node auth token")] : null;
 
     private static LocalMcpServer Notes => new() { DisplayName = "notes", LaunchCommand = "cat" };
 }

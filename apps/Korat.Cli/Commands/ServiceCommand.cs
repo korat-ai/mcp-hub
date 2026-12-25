@@ -280,6 +280,7 @@ public static class ServiceCommand
         // real cancellation (SIGINT/SIGTERM). The backoff resets after a connection
         // that was live for at least 60 s (normal cloud restart scenario).
         var backoff = new ReconnectBackoff();
+        var credentialRejected = false; // why the hub ended the last stream
 
         while (!cts.IsCancellationRequested)
         {
@@ -300,6 +301,16 @@ public static class ServiceCommand
             }
             catch (OperationCanceledException) when (cts.IsCancellationRequested)
             {
+                break;
+            }
+            catch (GatewayRefusedException ex) when (credentialRejected)
+            {
+                // The hub ended the last stream because of its credential and turned down the one
+                // on disk now, renewed or not. Only a person can fix that.
+                Console.Error.WriteLine(
+                    $"[service] The hub at {identity.CloudUrl} no longer accepts this sign-in: {ex.Reason}. " +
+                    "Run `korat login` to sign in again.");
+                Environment.ExitCode = 1;
                 break;
             }
             catch (Exception ex)
@@ -515,6 +526,7 @@ public static class ServiceCommand
             if (!lostConnection || cts.IsCancellationRequested)
                 break;
 
+            credentialRejected = connection.CredentialRejected;
             var retryDelay = backoff.OnDisconnect();
             Console.Error.WriteLine(
                 $"[service] Disconnected from cloud — reconnecting in {retryDelay.TotalSeconds:F0}s");
