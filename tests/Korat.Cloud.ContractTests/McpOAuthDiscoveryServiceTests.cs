@@ -82,7 +82,7 @@ public sealed class McpOAuthDiscoveryServiceTests
     public async Task DiscoverAsync_MetadataNamesAnotherIssuer_Throws(string claimed)
     {
         var service = DiscoveryWithIssuer("https://as.example.test/tenant-1",
-            "/.well-known/oauth-authorization-server/tenant-1", claimed);
+            "/tenant-1/.well-known/oauth-authorization-server", claimed);
 
         await Assert.ThrowsAsync<McpOAuthDiscoveryException>(() => service.DiscoverAsync("https://mcp.example.test/mcp", default));
     }

@@ -124,6 +124,47 @@ public sealed class SpaceMcpSentinelReaperPostgresTests : IAsyncLifetime
     }
 
     /// <summary>
+    /// The teardown after a revoke can be interrupted. A session whose permission is revoked is
+    /// picked up by the next sweep even though both peers are healthy.
+    /// </summary>
+    [SkippableFact]
+    public async Task ListReapableSessions_SessionOfARevokedGrant_IsReaped()
+    {
+        Skip.If(_dockerUnavailableReason is not null, _dockerUnavailableReason);
+        var spaceId = SpaceId.New();
+        await SeedSpaceAsync(spaceId);
+        var now = DateTimeOffset.UtcNow;
+        Node Healthy(string name) => new()
+        {
+            Id = NodeId.New(), SpaceId = spaceId, DisplayName = name, Status = NodeStatus.Online,
+            LastSeenAt = now, CreatedAt = now, UpdatedAt = now
+        };
+        var (client, publisher) = (Healthy("revoked-client"), Healthy("revoked-publisher"));
+        await _repo!.UpsertNodeAsync(client);
+        await _repo.UpsertNodeAsync(publisher);
+        var grant = new Grant
+        {
+            Id = GrantId.New(), SpaceId = spaceId, ConsumerId = ConsumerId.New(), McpServerId = McpServerId.New(),
+            ApprovedByUserId = Korat.Domain.Auth.UserId.New(), ApprovedAt = now
+        };
+        await _repo.UpsertGrantAsync(grant);
+        var session = new RelaySession
+        {
+            Id = SessionId.New(), SpaceId = spaceId, GrantId = grant.Id, ConsumerId = grant.ConsumerId,
+            McpServerId = grant.McpServerId, ClientNodeId = client.Id, PublisherNodeId = publisher.Id,
+            HomeGatewayId = GatewayId.New(), Status = SessionStatus.Active, StartedAt = now
+        };
+        await _repo.UpsertSessionAsync(session);
+        var cutoff = now - SessionReaperRules.ReapGrace;
+        var ageCutoff = now - SessionReaperRules.DefaultSpaceMcpSessionMaxAge;
+
+        Assert.DoesNotContain(await _repo.ListReapableSessionsAsync(cutoff, ageCutoff), r => r.Id == session.Id);
+        StateTransitions.RevokeGrant(grant, grant.ApprovedByUserId, now);
+        await _repo.UpsertGrantAsync(grant);
+        Assert.Contains(await _repo.ListReapableSessionsAsync(cutoff, ageCutoff), r => r.Id == session.Id);
+    }
+
+    /// <summary>
     /// MUST-FIX F2 (i)/(ii): a sentinel session with a PERFECTLY HEALTHY publisher (fresh
     /// LastSeenAt, never stale) must still become reap-eligible once its StartedAt crosses the
     /// absolute-age backstop — proving the new third clause is an INDEPENDENT net, not merely a
