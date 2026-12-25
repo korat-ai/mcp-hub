@@ -955,6 +955,36 @@ describe('employee grant review on /grants', () => {
     expect(fixture.actions).toHaveBeenLastCalledWith(owner, fixture.second.activationId, secondGrant, null);
   });
 
+  it('explains how to recover the full list when an old title stops matching after the baseline disappears', async () => {
+    const fixture = renderReview();
+    fixture.details.mockImplementation(() => HttpResponse.json(verifiedDetail(fixture.second)));
+    const row = actionRow('manual', { status: 'changed', changes: ['titles'],
+      current: source({ title: 'Guide' }), previous: source({ title: 'Retired manual' }) });
+    const page = { offset: 0, totalCount: 1, hasBaseline: true, next: null, rows: [row] };
+    const respond = (comparison: EmployeeActionComparison) => HttpResponse.json({ ...verifiedDetail(fixture.second), comparison });
+    fixture.actions.mockImplementationOnce(() => respond(page)).mockImplementation(() =>
+      respond({ ...page, hasBaseline: false, rows: [{ ...row, status: 'noBaseline', changes: [], previous: null }] }));
+    const absent = { ...page, hasBaseline: false, unfilteredTotalCount: 1, totalCount: 0, rows: [] };
+    fixture.search.mockImplementationOnce(() => respond({ ...page, changesOnly: true, unfilteredTotalCount: 1 }))
+      .mockImplementationOnce(() => respond({ ...absent, changesOnly: true }))
+      .mockImplementationOnce(() => respond(absent));
+    const view = await region();
+    await fixture.user.click(await openButton(view, secondGrant));
+    await fixture.user.click(await view.findByRole('button', { name: t.viewActions }));
+    await fixture.user.click(await view.findByRole('button', { name: t.actionChangesOnly }));
+    expect(await view.findByText('Matched 1 of 1')).toBeVisible();
+    await fixture.user.type(view.getByRole('textbox', { name: t.actionSearchLabel }), 'Retired manual{Enter}');
+    expect(await view.findByText(/turn off .*only changes.* and clear .*search/i)).toBeVisible();
+    expect(view.queryByText('manual')).toBeNull();
+    await fixture.user.click(view.getByRole('button', { name: t.actionChangesOnly }));
+    expect(await view.findByText(t.actionNoMatches.replace('{all}', '1'))).toBeVisible();
+    expect(fixture.search).toHaveBeenLastCalledWith(owner, fixture.second.activationId, secondGrant, { query: 'Retired manual' });
+    await fixture.user.click(view.getByRole('button', { name: t.actionClearSearch }));
+    expect(await view.findByText('manual')).toBeVisible();
+    expect(view.getByText(t.actionNoBaseline)).toBeVisible();
+    expect(fixture.actions).toHaveBeenLastCalledWith(owner, fixture.second.activationId, secondGrant, null);
+  });
+
   it.each(['missing flag', 'false flag', 'same', 'sameAfterGap', 'missing baseline with rows', 'suppressed text match', 'missing count'] as const)(
     'rejects an incompatible changes-only response (%s)', async problem => {
       const fixture = renderReview();
