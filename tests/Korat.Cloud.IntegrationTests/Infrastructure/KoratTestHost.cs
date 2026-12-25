@@ -371,7 +371,6 @@ public sealed class KoratIntegrationFixture : IAsyncLifetime
 
         // Extract the cookie token value from the Set-Cookie header.
         // Format: "__Secure-korat_xsrf=<value>; path=/; samesite=strict; httponly"
-        // (CookieSecurePolicy is overridden to SameAsRequest in the test host.)
         string? cookieToken = null;
         foreach (var setCookie in ctx.Response.Headers.SetCookie)
         {
@@ -721,16 +720,6 @@ public sealed class KoratTestHost : WebApplicationFactory<Program>
             // calls to the Resend API.
             services.RemoveAll<IEmailChangeEmailSender>();
             services.AddSingleton<IEmailChangeEmailSender>(EmailChangeEmailSender);
-
-            // Antiforgery is configured with SecurePolicy=Always for production (HTTPS).
-            // The test HTTP client runs over plain HTTP, so antiforgery's SSL guard fires
-            // before the token check and throws InvalidOperationException instead of
-            // AntiforgeryValidationException. Override to SameAsRequest so the filter
-            // can reach the token-presence check and return 400 as expected.
-            services.PostConfigure<AntiforgeryOptions>(opts =>
-            {
-                opts.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
-            });
 
             // Fable plan-review, Blocker 1: same façade-host decorator as the silo's
             // SiloConfigurator.Configure above — the web host has no override for

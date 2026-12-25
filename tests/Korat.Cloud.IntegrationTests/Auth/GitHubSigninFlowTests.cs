@@ -4,7 +4,6 @@ using Korat.Cloud.Web.Auth;
 using Korat.Domain.Auth;
 using Korat.Domain.Persistence;
 using Korat.Persistence;
-using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authentication.OAuth;
@@ -302,12 +301,6 @@ public sealed class GitHubOAuthTestFactory : WebApplicationFactory<Program>
             services.AddDbContextFactory<KoratDbContext>(opts =>
                 opts.UseInMemoryDatabase(_dbName, _dbRoot));
             services.AddSingleton<IMetadataRepository, EfMetadataRepository>();
-
-            // Override antiforgery secure policy — test client uses plain HTTP.
-            services.PostConfigure<AntiforgeryOptions>(opts =>
-            {
-                opts.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
-            });
 
             // Override the intermediate cookie's SecurePolicy so it is sent back
             // over plain HTTP by the test client (the production setting is Always).
