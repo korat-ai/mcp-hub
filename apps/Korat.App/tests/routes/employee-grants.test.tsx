@@ -1,6 +1,6 @@
 import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRouter, RouterProvider } from '@tanstack/react-router';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -12,6 +12,7 @@ import { employeeGrantMessages } from '@/i18n/employeeGrants';
 import { queryKeys } from '@/lib/queryKeys';
 import { api } from '@/lib/api';
 import { serviceRequestsKey } from '@/account/serviceRequests';
+import { useEmployeeGrantSnapshot, type GrantReviewTarget } from '@/account/employeeGrants';
 import { serviceRequestMessages } from '@/i18n/serviceRequests';
 import { routeTree } from '@/routeTree.gen';
 import type { EmployeeActionComparison, EmployeeActionRow, EmployeeActionSource, EmployeeGrant, ServiceRequestDto } from '@/types/api';
@@ -97,6 +98,47 @@ function lastActionPage(): EmployeeActionComparison {
   return { offset: 20, totalCount: 21, hasBaseline: true, rows: [actionRow('last-page-action')], next: null };
 }
 
+const separateProjection = {
+  projection: 'separateTitles', callScope: 'service', hintPolicy: 'asReported',
+} as const;
+
+function separateSource(overrides: Partial<EmployeeActionSource> = {}): EmployeeActionSource {
+  return source({ annotationTitle: null, ...overrides });
+}
+
+function separateRow(name: string, overrides: Partial<EmployeeActionRow> = {}): EmployeeActionRow {
+  return actionRow(name, { current: separateSource(), previous: separateSource(), ...overrides });
+}
+
+const oldAnnotationTitle = 'Guía anterior · Откат релиза';
+const newAnnotationTitle = 'Guía actual · Откат релиза';
+const longTitle = 'Жá中'.repeat(53) + 'ñ';
+const longName = 'ИмяAcción'.repeat(28) + 'знак';
+
+function separateFirstPage(): EmployeeActionComparison {
+  const rows = [
+    separateRow('only-annotation-changed', {
+      status: 'changed', changes: ['titles', 'annotations'],
+      previous: separateSource({ title: 'Same title', annotationTitle: oldAnnotationTitle, readOnlyHint: false, destructiveHint: null, idempotentHint: true }),
+      current: separateSource({ title: 'Same title', annotationTitle: newAnnotationTitle, readOnlyHint: false, destructiveHint: null, idempotentHint: true }),
+    }),
+    separateRow('primary-missing', {
+      status: 'added', previous: null, current: separateSource({ title: null, annotationTitle: longTitle }),
+    }),
+    separateRow('retired-action', {
+      status: 'removed', current: null, previous: separateSource({ title: 'Retired title', annotationTitle: 'Retired annotation' }),
+    }),
+    separateRow('', { name: null }),
+    ...Array.from({ length: 6 }, (_, index) => separateRow(`first-separate-${index}`)),
+  ];
+  return { ...separateProjection, offset: 0, totalCount: 11, hasBaseline: true, rows, next: actionCursor };
+}
+
+function separateLastPage(): EmployeeActionComparison {
+  return { ...separateProjection, offset: 10, totalCount: 11, hasBaseline: true, next: null,
+    rows: [separateRow(longName, { current: separateSource({ title: longTitle, annotationTitle: 'Fin de la liste' }) })] };
+}
+
 function renderReview(enabled: unknown = true) {
   const first = grant();
   const second = grant({
@@ -173,6 +215,38 @@ function renderReview(enabled: unknown = true) {
 
 async function region() {
   return within(await screen.findByRole('region', { name: t.title }));
+}
+
+async function resumeReviewAfterSameOwnerCheck(
+  fixture: ReturnType<typeof renderReview>, view: ReturnType<typeof within>, trigger: 'offline' | 'account recheck',
+) {
+  if (trigger === 'offline') {
+    try {
+      act(() => onlineManager.setOnline(false));
+      expect(await view.findByText(t.offline)).toBeVisible();
+      expect(view.queryByText(fixture.second.grantId)).toBeNull();
+    } finally {
+      act(() => onlineManager.setOnline(true));
+    }
+    return;
+  }
+  const pending = deferred();
+  server.use(http.get('/api/auth/me', async () => {
+    await pending.pending;
+    return HttpResponse.json({
+      userId: owner, employeeGrantReviewEnabled: true, displayName: 'Marina',
+      primaryEmail: 'fixture@example.test', providers: [], pendingEmailChange: null,
+    });
+  }));
+  let recheck!: Promise<unknown>;
+  act(() => { recheck = fixture.client.invalidateQueries({ queryKey: queryKeys.auth.me() }); });
+  try {
+    expect(await view.findByText(t.checking)).toBeVisible();
+    expect(view.queryByText(fixture.second.grantId)).toBeNull();
+  } finally {
+    pending.release();
+    await act(async () => { await recheck; });
+  }
 }
 
 async function openButton(view: ReturnType<typeof within>, id: string) {
@@ -737,6 +811,496 @@ describe('employee grant review on /grants', () => {
     await fixture.user.click(added.getByText(t.actionMetadata));
     expect(added.getByText(t.absentSource)).toBeVisible();
     expect(added.queryByText(t.noPreviousSource)).toBeNull();
+  });
+
+  it.each(['en', 'ru', 'es'] as const)(
+    'compares both reported titles independently, their precise source flags and service-wide scope (%s)', async locale => {
+      act(() => setLanguage(locale));
+      const m = employeeGrantMessages[locale];
+      const fixture = renderReview();
+      fixture.details.mockImplementation(() => HttpResponse.json(verifiedDetail(fixture.second)));
+      fixture.actions.mockImplementation((_account, _activation, _grant, after) => HttpResponse.json({
+        ...verifiedDetail(fixture.second), comparison: after === null ? separateFirstPage() : separateLastPage(),
+      }));
+      const view = within(await screen.findByRole('region', { name: m.title }));
+      await fixture.user.click(await openButton(view, secondGrant));
+      await fixture.user.click(await view.findByRole('button', { name: m.viewActions }));
+      const changed = (await view.findByText('only-annotation-changed')).closest('li')!;
+      const row = within(changed);
+      const comparison = changed.closest('[data-employee-action-view]')!;
+      expect(comparison).toHaveAttribute('data-employee-action-view', 'separateTitles');
+      expect(comparison.querySelectorAll('[data-employee-action-row]')).toHaveLength(10);
+      expect(view.getByText(m.actionRange.replace('{from}', '1').replace('{to}', '10').replace('{total}', '11'))).toBeVisible();
+      expect(view.getAllByText(m.actionScope)).toHaveLength(1);
+      expect(view.getByText(m.hintPolicyAsReported)).toBeVisible();
+      expect(view.getByText(m.separateSearchScope)).toBeVisible();
+      expect(view.queryByText(m.legacySearchScope)).toBeNull();
+      expect(row.getByText(m.sourceRoutingName)).toBeVisible();
+      expect(row.getByText([m.titles, m.annotations].join(', '))).toBeVisible();
+      const summary = row.getByText(m.actionMetadata);
+      summary.focus();
+      expect(summary).toHaveFocus();
+      // jsdom does not implement keyboard activation of native summaries.
+      await fixture.user.click(summary);
+      expect(summary.closest('details')).toHaveAttribute('open');
+      const previous = within(changed.querySelector('[data-employee-action-source="previous"]')!);
+      const current = within(changed.querySelector('[data-employee-action-source="current"]')!);
+      expect(previous.getByText(m.previousSource)).toBeVisible();
+      expect(current.getByText(m.currentSource)).toBeVisible();
+      function field(version: string, name: string) {
+        return changed.querySelector(`[data-employee-action-source="${version}"] [data-employee-action-title="${name}"]`)!;
+      }
+      expect(field('previous', 'title')).toHaveTextContent(m.sourceTitleSeparate + 'Same title');
+      expect(field('current', 'title')).toHaveTextContent(m.sourceTitleSeparate + 'Same title');
+      expect(field('previous', 'annotationTitle')).toHaveTextContent(m.sourceAnnotationTitle + oldAnnotationTitle);
+      expect(field('current', 'annotationTitle')).toHaveTextContent(m.sourceAnnotationTitle + newAnnotationTitle);
+      expect(previous.getByText(m.hintNo)).toBeVisible();
+      expect(current.getByText(m.hintNo)).toBeVisible();
+      expect(current.getAllByText(m.unknown)).toHaveLength(2);
+      expect(previous.getByText(m.hintYes)).toBeVisible();
+      expect(current.getByText(m.hintYes)).toBeVisible();
+      expect(changed.querySelector('[data-employee-action-title="legacy"]')).toBeNull();
+
+      const missing = (view.getByText('primary-missing')).closest('li')!;
+      await fixture.user.click(within(missing).getByText(m.actionMetadata));
+      expect(missing.querySelector('[data-employee-action-title="title"]')).toHaveTextContent(m.sourceTitleSeparate + m.unknown);
+      expect(missing.querySelector('[data-employee-action-title="annotationTitle"]')).toHaveTextContent(longTitle);
+      const removed = within(view.getByText('retired-action').closest('li')!);
+      expect(removed.getByText(m.removedHistorical)).toBeVisible();
+      await fixture.user.click(removed.getByText(m.actionMetadata));
+      expect(removed.getByText(m.absentSource)).toBeVisible();
+
+      await fixture.user.click(view.getByRole('button', { name: m.next }));
+      expect(view.queryByText(oldAnnotationTitle)).toBeNull();
+      expect((await view.findByText(longName)).closest('li')!.querySelector('details')).not.toHaveAttribute('open');
+      expect(view.getByText(m.actionRange.replace('{from}', '11').replace('{to}', '11').replace('{total}', '11'))).toBeVisible();
+      expect(view.queryByRole('button', { name: m.next })).toBeNull();
+      expect(fixture.actions.mock.calls).toEqual([
+        [owner, fixture.second.activationId, secondGrant, null],
+        [owner, fixture.second.activationId, secondGrant, actionCursor],
+      ]);
+      const actionReads = fixture.reads.filter(read => new URL(read.url).pathname.endsWith('/actions'));
+      expect(actionReads).toHaveLength(2);
+      for (const read of actionReads) expect(read.headers.get('X-Korat-Action-View')).toBe('2');
+      for (const read of fixture.reads.filter(read => !new URL(read.url).pathname.endsWith('/actions'))) {
+        expect(read.headers.get('X-Korat-Action-View')).toBeNull();
+      }
+      expect(fixture.decide).not.toHaveBeenCalled();
+    },
+  );
+
+  it('keeps the extended search projection across changes-only and subsequent pages', async () => {
+    const fixture = renderReview();
+    fixture.details.mockImplementation(() => HttpResponse.json(verifiedDetail(fixture.second)));
+    fixture.actions.mockImplementation(() => HttpResponse.json({ ...verifiedDetail(fixture.second), comparison: separateFirstPage() }));
+    const matches = Array.from({ length: 11 }, (_, index) => separateRow(`match-${index}`, {
+      status: 'changed', changes: ['titles', 'annotations'],
+      current: separateSource({ title: 'Unchanged', annotationTitle: 'New annotation' }),
+      previous: separateSource({ title: 'Unchanged', annotationTitle: oldAnnotationTitle }),
+    }));
+    fixture.search.mockImplementation((_account, _activation, _grant, body) => {
+      const after = (body as { after?: string }).after;
+      return HttpResponse.json({ ...verifiedDetail(fixture.second), comparison: {
+        ...separateProjection, offset: after ? 10 : 0, totalCount: 11, unfilteredTotalCount: 40,
+        hasBaseline: true, next: after ? null : actionCursor, changesOnly: true,
+        rows: after ? matches.slice(10) : matches.slice(0, 10),
+      } });
+    });
+    const view = await region();
+    await fixture.user.click(await openButton(view, secondGrant));
+    await fixture.user.click(await view.findByRole('button', { name: t.viewActions }));
+    expect(await view.findByText('only-annotation-changed')).toBeVisible();
+    await fixture.user.click(view.getByRole('button', { name: t.actionChangesOnly }));
+    expect(await view.findByText('match-0')).toBeVisible();
+    const input = view.getByRole('textbox', { name: t.actionSearchLabelSeparate });
+    await fixture.user.type(input, oldAnnotationTitle);
+    await fixture.user.keyboard('{Enter}');
+    await waitFor(() => expect(fixture.search).toHaveBeenLastCalledWith(owner, fixture.second.activationId, secondGrant,
+      { changesOnly: true, query: oldAnnotationTitle }));
+    expect(await view.findByText('Matched 11 of 40 · Showing 1–10')).toBeVisible();
+    const row = within(view.getByText('match-0').closest('li')!);
+    await fixture.user.click(row.getByText(t.actionMetadata));
+    expect(row.getByText(oldAnnotationTitle)).toBeVisible();
+    await fixture.user.click(view.getByRole('button', { name: t.next }));
+    expect(view.queryByText('match-0')).toBeNull();
+    expect((await view.findByText('match-10')).closest('li')!.querySelector('details')).not.toHaveAttribute('open');
+    expect(view.getByText('Matched 11 of 40 · Showing 11')).toBeVisible();
+    expect(fixture.search).toHaveBeenLastCalledWith(owner, fixture.second.activationId, secondGrant,
+      { query: oldAnnotationTitle, changesOnly: true, after: actionCursor });
+    const posts = fixture.reads.filter(read => read.method === 'POST');
+    expect(posts).toHaveLength(3);
+    expect(posts.every(read => read.headers.get('X-Korat-Action-View') === '2')).toBe(true);
+    expect(posts.every(read => read.cache === 'no-store' && read.redirect === 'error')).toBe(true);
+  });
+
+  it('keeps old labels unclassified and replaces open details when a fresh read upgrades the view', async () => {
+    const fixture = renderReview();
+    fixture.details.mockImplementation(() => HttpResponse.json(verifiedDetail(fixture.second)));
+    fixture.actions.mockImplementationOnce(() => HttpResponse.json({ ...verifiedDetail(fixture.second), comparison: firstActionPage() }))
+      .mockImplementation(() => HttpResponse.json({ ...verifiedDetail(fixture.second), comparison: separateFirstPage() }));
+    const view = await region();
+    await fixture.user.click(await openButton(view, secondGrant));
+    await fixture.user.click(await view.findByRole('button', { name: t.viewActions }));
+    const legacy = (await view.findByText('changed-action')).closest('li')!;
+    expect(legacy.closest('[data-employee-action-view]')).toHaveAttribute('data-employee-action-view', 'legacy');
+    expect(view.getByText(t.legacySearchScope)).toBeVisible();
+    await fixture.user.click(within(legacy).getByText(t.actionMetadata));
+    expect(legacy.querySelector('[data-employee-action-title="legacy"]')).toHaveTextContent(t.sourceLegacyLabel + 'Previous title');
+    expect(legacy.querySelector('[data-employee-action-title="title"]')).toBeNull();
+    expect(legacy.querySelector('[data-employee-action-title="annotationTitle"]')).toBeNull();
+    await fixture.user.click(view.getByRole('button', { name: t.refresh }));
+    expect(view.queryByText('Previous title')).toBeNull();
+    const changed = (await view.findByText('only-annotation-changed')).closest('li')!;
+    expect(changed.closest('[data-employee-action-view]')).toHaveAttribute('data-employee-action-view', 'separateTitles');
+    expect(changed.querySelector('details')).not.toHaveAttribute('open');
+    await fixture.user.click(within(changed).getByText(t.actionMetadata));
+    expect(within(changed).getByText(oldAnnotationTitle)).toBeVisible();
+    await fixture.user.selectOptions(screen.getByRole('combobox', { name: shell.en.language }), 'ru');
+    const ru = employeeGrantMessages.ru;
+    const translated = view.getByText('only-annotation-changed').closest('li')!;
+    expect(translated.querySelector('details')).not.toHaveAttribute('open');
+    expect(within(translated).getByText(oldAnnotationTitle)).not.toBeVisible();
+    await fixture.user.click(within(translated).getByText(ru.actionMetadata));
+    expect(within(translated).getByText(oldAnnotationTitle)).toBeVisible();
+    expect(within(translated).getAllByText(ru.sourceAnnotationTitle)).toHaveLength(2);
+    expect(fixture.actions).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ['legacy', 'separateTitles', 'search'],
+    ['separateTitles', 'legacy', 'search'],
+    ['legacy', 'separateTitles', 'next'],
+    ['separateTitles', 'legacy', 'next'],
+  ] as const)('locks the comparison on a mixed-version response (%s to %s, %s)', async (initial, next, mode) => {
+    const fixture = renderReview();
+    fixture.details.mockImplementation(() => HttpResponse.json(verifiedDetail(fixture.second)));
+    const initialPage = initial === 'legacy' ? firstActionPage() : separateFirstPage();
+    const row = next === 'legacy' ? actionRow('mixed-row') : separateRow('mixed-row');
+    const offset = mode === 'search' ? 0 : initialPage.rows.length;
+    const mixed = { ...(next === 'legacy' ? {} : separateProjection), offset, totalCount: offset + 1,
+      ...(mode === 'search' ? { unfilteredTotalCount: 40 } : {}), hasBaseline: true, rows: [row], next: null };
+    fixture.actions.mockImplementation((_account, _activation, _grant, after) => HttpResponse.json({
+      ...verifiedDetail(fixture.second), comparison: after === null ? initialPage : mixed,
+    }));
+    fixture.search.mockImplementation(() => HttpResponse.json({ ...verifiedDetail(fixture.second), comparison: mixed }));
+    const view = await region();
+    await fixture.user.click(await openButton(view, secondGrant));
+    await fixture.user.click(await view.findByRole('button', { name: t.viewActions }));
+    const name = initialPage.rows[0].name!;
+    const initialRow = within((await view.findByText(name)).closest('li')!);
+    await fixture.user.click(initialRow.getByText(t.actionMetadata));
+    if (mode === 'search') {
+      const label = initial === 'legacy' ? t.actionSearchLabel : t.actionSearchLabelSeparate;
+      await fixture.user.type(view.getByRole('textbox', { name: label }), 'mixed-row{Enter}');
+    } else await fixture.user.click(view.getByRole('button', { name: t.next }));
+    expect(await view.findByText(t.failed)).toBeVisible();
+    expect(view.queryByText(name)).toBeNull();
+    expect(view.queryByText('mixed-row')).toBeNull();
+    expect(view.queryByText(oldAnnotationTitle)).toBeNull();
+    expect(view.queryByRole('textbox')).toBeNull();
+    expect(view.queryByRole('button', { name: t.next })).toBeNull();
+    expect(view.queryByRole('button', { name: t.first })).toBeNull();
+    await fixture.user.click(view.getByRole('button', { name: t.refresh }));
+    expect(await view.findByText(name)).toBeVisible();
+  });
+
+  it.each(['offline', 'account recheck'] as const)(
+    'blocks automatic action reads after an invalid filtered response during %s', async trigger => {
+      const fixture = renderReview();
+      fixture.details.mockImplementation(() => HttpResponse.json(verifiedDetail(fixture.second)));
+      fixture.actions.mockImplementation(() => HttpResponse.json({
+        ...verifiedDetail(fixture.second), comparison: separateFirstPage(),
+      }));
+      fixture.search.mockImplementationOnce(() => HttpResponse.json({
+        ...verifiedDetail(fixture.second), comparison: {
+          offset: 0, totalCount: 1, unfilteredTotalCount: 24, hasBaseline: true,
+          rows: [actionRow('my-query')], next: null,
+        },
+      })).mockImplementation((_account, _activation, _grant, body) => HttpResponse.json({
+        ...verifiedDetail(fixture.second), comparison: {
+          ...separateProjection, offset: 0, totalCount: 1, unfilteredTotalCount: 24, hasBaseline: true,
+          rows: [separateRow((body as { query: string }).query + '-primary')], next: null,
+        },
+      }));
+      const view = await region();
+      await fixture.user.click(await openButton(view, secondGrant));
+      await fixture.user.click(await view.findByRole('button', { name: t.viewActions }));
+      await fixture.user.type(await view.findByRole('textbox', { name: t.actionSearchLabelSeparate }), 'my-query{Enter}');
+      expect(await view.findByText(t.failed)).toBeVisible();
+      expect(view.queryByRole('textbox')).toBeNull();
+      expect(fixture.search).toHaveBeenCalledExactlyOnceWith(owner, fixture.second.activationId, secondGrant, { query: 'my-query' });
+
+      await resumeReviewAfterSameOwnerCheck(fixture, view, trigger);
+      expect(await view.findByText(t.failed)).toBeVisible();
+      expect(fixture.search).toHaveBeenCalledTimes(1);
+      expect(fixture.actions).toHaveBeenCalledTimes(1);
+      expect(view.queryByText('my-query-primary')).toBeNull();
+      expect(view.queryByRole('textbox')).toBeNull();
+
+      if (trigger === 'offline') {
+        await fixture.user.click(view.getByRole('button', { name: t.refresh }));
+      } else {
+        act(() => window.dispatchEvent(new Event('focus')));
+      }
+      expect(await view.findByText('only-annotation-changed')).toBeVisible();
+      expect(fixture.actions).toHaveBeenCalledTimes(2);
+      expect(fixture.actions).toHaveBeenLastCalledWith(owner, fixture.second.activationId, secondGrant, null);
+      expect(fixture.search).toHaveBeenCalledTimes(1);
+      const input = view.getByRole('textbox', { name: t.actionSearchLabelSeparate });
+      expect(input).toHaveValue('');
+      expect(view.queryByText('my-query')).toBeNull();
+      await fixture.user.type(input, 'new-query{Enter}');
+      expect(await view.findByText('new-query-primary')).toBeVisible();
+      expect(fixture.search).toHaveBeenLastCalledWith(owner, fixture.second.activationId, secondGrant, { query: 'new-query' });
+    },
+  );
+
+  it('discards the invalid filtered continuation on reconnect and reads a fresh target when reopened', async () => {
+    const fixture = renderReview();
+    fixture.details.mockImplementation(() => HttpResponse.json(verifiedDetail(fixture.second)));
+    fixture.actions.mockImplementation(() => HttpResponse.json({
+      ...verifiedDetail(fixture.second), comparison: separateFirstPage(),
+    }));
+    const filtered = {
+      ...separateProjection, offset: 0, totalCount: 11, unfilteredTotalCount: 24, hasBaseline: true,
+      rows: Array.from({ length: 10 }, (_, i) => separateRow(`filtered-${i}`)), next: actionCursor,
+    };
+    const continuation = {
+      ...filtered, offset: 10, rows: [separateRow('filtered-10')], next: null,
+    };
+    fixture.search.mockImplementationOnce(() => HttpResponse.json({ ...verifiedDetail(fixture.second), comparison: filtered }))
+      .mockImplementationOnce(() => HttpResponse.json({
+        ...verifiedDetail(fixture.second), comparison: { ...continuation, hintPolicy: 'unknown' },
+      })).mockImplementation(() => HttpResponse.json({ ...verifiedDetail(fixture.second), comparison: continuation }));
+    const view = await region();
+    await fixture.user.click(await openButton(view, secondGrant));
+    await fixture.user.click(await view.findByRole('button', { name: t.viewActions }));
+    await fixture.user.type(await view.findByRole('textbox', { name: t.actionSearchLabelSeparate }), 'filtered{Enter}');
+    expect(await view.findByText('filtered-0')).toBeVisible();
+    await fixture.user.click(view.getByRole('button', { name: t.next }));
+    expect(await view.findByText(t.failed)).toBeVisible();
+    expect(fixture.search).toHaveBeenLastCalledWith(owner, fixture.second.activationId, secondGrant,
+      { query: 'filtered', after: actionCursor });
+    await resumeReviewAfterSameOwnerCheck(fixture, view, 'offline');
+    expect(await view.findByText(t.failed)).toBeVisible();
+    expect(fixture.search).toHaveBeenCalledTimes(2);
+    expect(fixture.actions).toHaveBeenCalledTimes(1);
+    expect(view.queryByRole('button', { name: t.first })).toBeNull();
+    expect(view.queryByText('filtered-10')).toBeNull();
+
+    await fixture.user.click(view.getByRole('button', { name: t.backToDetail }));
+    await fixture.user.click(await view.findByRole('button', { name: t.viewActions }));
+    expect(await view.findByText('only-annotation-changed')).toBeVisible();
+    expect(view.getByRole('textbox', { name: t.actionSearchLabelSeparate })).toHaveValue('');
+    expect(fixture.search).toHaveBeenCalledTimes(2);
+    expect(fixture.actions).toHaveBeenCalledTimes(2);
+    expect(fixture.actions).toHaveBeenLastCalledWith(owner, fixture.second.activationId, secondGrant, null);
+  });
+
+  it.each(['offline', 'account recheck', 'owner change'] as const)(
+    'rechecks an unavailable filtered comparison with a clean target after %s', async trigger => {
+      const fixture = renderReview();
+      const unavailable = { ...envelope(), grant: fixture.second,
+        actionList: { status: 'unconfirmed', lastCompletedAt: null }, comparison: null };
+      fixture.details.mockImplementation(() => HttpResponse.json(verifiedDetail(fixture.second)));
+      fixture.actions.mockImplementationOnce(() => HttpResponse.json({
+        ...verifiedDetail(fixture.second), comparison: separateFirstPage(),
+      })).mockImplementation(() => HttpResponse.json(unavailable));
+      fixture.search.mockImplementationOnce(() => HttpResponse.json(unavailable))
+        .mockImplementation(() => HttpResponse.json({
+          ...verifiedDetail(fixture.second), comparison: {
+            ...separateProjection, offset: 0, totalCount: 1, unfilteredTotalCount: 24, hasBaseline: true,
+            rows: [separateRow('closed-query-primary')], next: null,
+          },
+        }));
+      const view = await region();
+      await fixture.user.click(await openButton(view, secondGrant));
+      await fixture.user.click(await view.findByRole('button', { name: t.viewActions }));
+      await fixture.user.type(await view.findByRole('textbox', { name: t.actionSearchLabelSeparate }), 'closed-query{Enter}');
+      const noComparison = await view.findByText(t.actionUnavailable);
+      expect(noComparison.compareDocumentPosition(view.getByText(t.actionScope)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(view.getByText(secondGrant)).toBeVisible();
+      expect(view.getByText(t.actionListUnconfirmed)).toBeVisible();
+      expect(view.queryByRole('textbox')).toBeNull();
+      expect(fixture.actions).toHaveBeenCalledTimes(1);
+      expect(fixture.search).toHaveBeenCalledExactlyOnceWith(owner, fixture.second.activationId, secondGrant, { query: 'closed-query' });
+
+      if (trigger !== 'owner change') {
+        await resumeReviewAfterSameOwnerCheck(fixture, view, trigger);
+      } else {
+        fixture.account.id = otherOwner;
+        fixture.rows.splice(0, 2, grant({ grantId: replacementGrant, employeeName: 'Next owner employee' }));
+        await act(() => fixture.client.invalidateQueries({ queryKey: queryKeys.auth.me() }));
+        expect(await screen.findByText('Next owner employee')).toBeVisible();
+        const fresh = await region();
+        expect(fresh.getByText('Next owner employee')).toBeVisible();
+        expect(fresh.queryByText(secondGrant)).toBeNull();
+        expect(fresh.queryByText(t.actionUnavailable)).toBeNull();
+        expect(fixture.actions).toHaveBeenCalledTimes(1);
+        expect(fixture.search).toHaveBeenCalledTimes(1);
+        return;
+      }
+      expect(await view.findByText(t.actionUnavailable)).toBeVisible();
+      expect(view.getByText(secondGrant)).toBeVisible();
+      expect(view.getByText(t.actionListUnconfirmed)).toBeVisible();
+      expect(view.queryByText('closed-query')).toBeNull();
+      expect(view.queryByText('closed-query-primary')).toBeNull();
+      expect(view.queryByRole('textbox')).toBeNull();
+      expect(fixture.search).toHaveBeenCalledTimes(1);
+      expect(fixture.actions).toHaveBeenCalledTimes(2);
+      expect(fixture.actions).toHaveBeenLastCalledWith(owner, fixture.second.activationId, secondGrant, null);
+    },
+  );
+
+  it('drops the checked unavailable comparison when its received request is withdrawn', async () => {
+    const fixture = renderReview();
+    const request = serviceRequest(fixture.second, { confirmation: 'confirmed' });
+    fixture.requests.push(request);
+    fixture.byRequest.mockImplementation(() => HttpResponse.json({ ...verifiedDetail(fixture.second), requestId: request.id }));
+    fixture.actions.mockImplementation(() => HttpResponse.json({
+      ...verifiedDetail(fixture.second), comparison: separateFirstPage(),
+    }));
+    fixture.search.mockImplementation(() => HttpResponse.json({
+      ...envelope(), grant: fixture.second, actionList: { status: 'unconfirmed', lastCompletedAt: null }, comparison: null,
+    }));
+    const row = await expandReceivedRequest(fixture, request);
+    const view = await region();
+    await fixture.user.click(row.getByRole('button', { name: checkPermission }));
+    await fixture.user.click(await view.findByRole('button', { name: t.viewActions }));
+    await fixture.user.type(await view.findByRole('textbox', { name: t.actionSearchLabelSeparate }), 'closed-query{Enter}');
+    expect(await view.findByText(t.actionUnavailable)).toBeVisible();
+    expect(view.getByText(secondGrant)).toBeVisible();
+    fixture.requests[0] = { ...request, status: 'withdrawn', confirmation: null };
+    await fixture.user.click(view.getByRole('button', { name: t.refresh }));
+    expect(await view.findByText(t.requestUnavailable)).toBeVisible();
+    expect(view.queryByText(secondGrant)).toBeNull();
+    expect(view.queryByText(t.actionUnavailable)).toBeNull();
+    expect(fixture.actions).toHaveBeenCalledTimes(1);
+    expect(fixture.search).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    'missing projection', 'missing hint policy', 'wrong scope', 'missing secondary title', 'wrong secondary title',
+    'suppressed name with secondary title', 'wrong hint', 'hidden secondary title', 'legacy with secondary title', 'wrong page size',
+  ] as const)('rejects invalid extended comparison shape (%s)', async problem => {
+    const fixture = renderReview();
+    fixture.details.mockImplementation(() => HttpResponse.json(verifiedDetail(fixture.second)));
+    const comparison = separateFirstPage();
+    const row = comparison.rows[0];
+    const current = row.current!;
+    if (problem === 'missing projection') delete comparison.projection;
+    if (problem === 'missing hint policy') delete comparison.hintPolicy;
+    if (problem === 'wrong scope') Object.assign(comparison, { callScope: 'action' });
+    if (problem === 'missing secondary title') delete row.previous!.annotationTitle;
+    if (problem === 'wrong secondary title') Object.assign(current, { annotationTitle: true });
+    if (problem === 'suppressed name with secondary title') Object.assign(row, {
+      name: null, current: separateSource({ annotationTitle: newAnnotationTitle }), previous: separateSource(),
+    });
+    if (problem === 'wrong hint') Object.assign(current, { readOnlyHint: 'false' });
+    if (problem === 'hidden secondary title') current.annotationTitle = 'hidden\u200b';
+    if (problem === 'legacy with secondary title') {
+      delete comparison.projection;
+      delete comparison.callScope;
+      delete comparison.hintPolicy;
+      Object.assign(comparison, { totalCount: 10, next: null });
+    }
+    if (problem === 'wrong page size') Object.assign(comparison, { ...firstActionPage(), rows: [...comparison.rows, ...comparison.rows] });
+    fixture.actions.mockImplementation(() => HttpResponse.json({ ...verifiedDetail(fixture.second), comparison }));
+    const view = await region();
+    await fixture.user.click(await openButton(view, secondGrant));
+    await fixture.user.click(await view.findByRole('button', { name: t.viewActions }));
+    expect(await view.findByText(t.failed)).toBeVisible();
+    expect(view.queryByText('only-annotation-changed')).toBeNull();
+    expect(view.queryByText(newAnnotationTitle)).toBeNull();
+    expect(view.queryByRole('textbox')).toBeNull();
+  });
+
+  it('drops the extended continuation on account change and starts a fresh legacy review for the next owner', async () => {
+    const fixture = renderReview();
+    const pending = deferred();
+    const replacement = grant({ mode: 'anonymousHttp', grantId: replacementGrant, employeeName: 'Next owner employee' });
+    fixture.details.mockImplementation((_account, _activation, id) => HttpResponse.json({
+      ...verifiedDetail(id === secondGrant ? fixture.second : replacement), accountId: fixture.account.id,
+    }));
+    fixture.actions.mockImplementationOnce(() => HttpResponse.json({ ...verifiedDetail(fixture.second), comparison: separateFirstPage() }))
+      .mockImplementationOnce(async () => {
+        await pending.pending;
+        return HttpResponse.json({ ...verifiedDetail(fixture.second), comparison: separateLastPage() });
+      })
+      .mockImplementation(() => HttpResponse.json({ ...verifiedDetail(replacement), accountId: otherOwner, comparison: firstActionPage() }));
+    const view = await region();
+    await fixture.user.click(await openButton(view, secondGrant));
+    await fixture.user.click(await view.findByRole('button', { name: t.viewActions }));
+    const initialRow = within((await view.findByText('only-annotation-changed')).closest('li')!);
+    await fixture.user.click(initialRow.getByText(t.actionMetadata));
+    expect(initialRow.getByText(oldAnnotationTitle)).toBeVisible();
+    await fixture.user.click(view.getByRole('button', { name: t.next }));
+    await waitFor(() => expect(fixture.actions).toHaveBeenLastCalledWith(owner, fixture.second.activationId, secondGrant, actionCursor));
+    try {
+      fixture.account.id = otherOwner;
+      fixture.rows.splice(0, 2, replacement);
+      await act(() => fixture.client.invalidateQueries({ queryKey: queryKeys.auth.me() }));
+      expect(await screen.findByText('Next owner employee')).toBeVisible();
+      expect(screen.queryByText(oldAnnotationTitle)).toBeNull();
+    } finally {
+      pending.release();
+    }
+    const fresh = await region();
+    await fixture.user.click(await openButton(fresh, replacementGrant));
+    await fixture.user.click(await fresh.findByRole('button', { name: t.viewActions }));
+    const legacy = (await fresh.findByText('changed-action')).closest('li')!;
+    expect(legacy.closest('[data-employee-action-view]')).toHaveAttribute('data-employee-action-view', 'legacy');
+    expect(fresh.queryByText(longName)).toBeNull();
+    expect(fresh.queryByText(oldAnnotationTitle)).toBeNull();
+    expect(fixture.actions).toHaveBeenLastCalledWith(otherOwner, replacement.activationId, replacementGrant, null);
+  });
+
+  it.each(['legacy', 'separateTitles'] as const)('keeps only permitted snapshot fields (%s)', async projection => {
+    const item = grant({ mode: 'anonymousHttp' });
+    const comparison = projection === 'legacy' ? firstActionPage() : separateFirstPage();
+    const sentinel = 'synthetic excluded field';
+    const extended = {
+      ...comparison,
+      implementationHint: sentinel,
+      rows: comparison.rows.map(row => ({
+        ...row, inputSchema: { description: sentinel }, extension: sentinel,
+        current: row.current === null ? null : { ...row.current, description: sentinel, verifiedCall: true },
+        previous: row.previous === null ? null : { ...row.previous, extra: sentinel },
+      })),
+    };
+    server.use(http.get(`${endpoint}/:activationId/actions`, () => HttpResponse.json({
+      ...verifiedDetail(item), grant: { ...item, extra: sentinel },
+      actionList: { ...verifiedDetail(item).actionList, extra: sentinel },
+      comparison: extended, extra: sentinel,
+    })));
+    const target: GrantReviewTarget = { kind: 'actions', activationId: item.activationId, grantId: item.grantId,
+      query: null, changesOnly: false, after: null, offset: 0 };
+    const hook = renderHook(() => useEmployeeGrantSnapshot(owner, target));
+    await waitFor(() => expect(hook.result.current.status).toBe('ready'));
+    const result = hook.result.current;
+    if (result.status !== 'ready') throw new Error('Expected a checked snapshot');
+    expect(result.snapshot.comparison).toEqual(comparison);
+    expect(result.snapshot.grants).toEqual([item]);
+    expect(result.snapshot.actionList).toEqual(verifiedDetail(item).actionList);
+    expect(JSON.stringify(result.snapshot)).not.toContain(sentinel);
+  });
+
+  it('identifies an empty extended comparison and clears it when the permission is withdrawn', async () => {
+    const fixture = renderReview();
+    fixture.details.mockImplementation(() => HttpResponse.json(verifiedDetail(fixture.second)));
+    fixture.actions.mockImplementationOnce(() => HttpResponse.json({ ...verifiedDetail(fixture.second), comparison: {
+      ...separateProjection, offset: 0, totalCount: 0, rows: [], next: null, hasBaseline: true,
+    } })).mockImplementationOnce(() => new HttpResponse(null, { status: 404 }));
+    const view = await region();
+    await fixture.user.click(await openButton(view, secondGrant));
+    await fixture.user.click(await view.findByRole('button', { name: t.viewActions }));
+    expect(await view.findByText(t.actionEmpty)).toBeVisible();
+    expect(view.getByText(t.hintPolicyAsReported)).toBeVisible();
+    expect(view.getByRole('textbox', { name: t.actionSearchLabelSeparate })).toBeVisible();
+    await fixture.user.click(view.getByRole('button', { name: t.refresh }));
+    expect(await view.findByText(t.actionUnavailable)).toBeVisible();
+    expect(view.queryByText(t.hintPolicyAsReported)).toBeNull();
+    expect(view.queryByRole('textbox')).toBeNull();
   });
 
   it('explicitly searches all comparison rows and clears back to the first unfiltered page', async () => {

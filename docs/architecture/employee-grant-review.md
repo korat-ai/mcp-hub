@@ -95,8 +95,8 @@ detail keep their previous contracts.
   the checked permission and a null comparison. A valid empty comparison
   has an empty array and a total of zero.
 - A page contains `offset`, `totalCount`, `hasBaseline`, `rows` and `next`.
-  There are up to 20 positions, including suppressed names. The last page
-  has a null continuation. The server measures the entire escaped JSON
+  The selected view determines the page size. Suppressed names occupy
+  positions. The last page has a null continuation. The server measures the entire escaped JSON
   response before staging the audit. More than 96 KiB fails with an empty 503.
   See the [display fields and limits](member-tool-comparison.md#owner-display).
 - The [reader](../../apps/Korat.Cloud/Web/Spaces/OrganizationPublications.EmployeeActions.cs)
@@ -116,6 +116,40 @@ detail keep their previous contracts.
   check delayed replies and the difference between an absent action and an
   absent comparison version.
 
+### Reading both titles
+
+The [owner screen](../../apps/Korat.App/src/account/EmployeeGrantsSection.tsx)
+sends `X-Korat-Action-View: 2` on the comparison GET and search POST, including
+refresh and continuation. The owner can compare both service titles even
+when only the annotation changed. Removed rows refer to the previous list.
+
+| Request | Fields in a present source | Positions per page |
+| --- | --- | --- |
+| Header absent | `title` is a single display label of unspecified origin. | 20 |
+| One header with value `2` | `title` and `annotationTitle` are independent nullable fields. | 10 |
+
+Version 2 marks every available comparison, including one with zero rows,
+with `projection: "separateTitles"`, `hintPolicy: "asReported"` and
+`callScope: "service"`. These describe the current catalog and grant.
+There are no decisions on individual actions. The four source flags retain
+explicit false and unknown values. The catalog passes through valid flags
+and omits unknown ones. This check cannot confirm delivery to a client or
+an action call. A null comparison makes no claims about the view.
+
+An older server can ignore the header. The browser labels its single
+display field accordingly and limits the search explanation to that field
+and the routing name. It rejects partial markers, mixed source shapes and
+a switch of view during a search or continuation. After an invalid response
+the browser clears the applied filter and continuation as well as the draft.
+Reconnecting or checking the same account again must never repeat a discarded
+search. A fresh unfiltered first page can establish the view again.
+The server rejects other header values,
+duplicate values and cursors protected for the other view with 400.
+The smaller page leaves space for four escaped titles per row within the
+same 96 KiB response budget. The [contract tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.EmployeeActionTitles.cs)
+and [paging tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.EmployeeActionTitlesPaging.cs)
+exercise the two views through the ordinary owner endpoints.
+
 ### Finding an action
 
 In [#219](https://github.com/korat-ai/mcp-hub/issues/219), the owner can
@@ -126,7 +160,9 @@ applies the display restrictions first. Hidden names, hidden titles, detailed
 descriptions, schemas, extension data and hints cannot produce matches.
 The search uses literal substring matching with `OrdinalIgnoreCase`, in
 the same order as the comparison. It scans the complete bounded union
-on each request and retains only the requested page of up to 20 matches.
+on each request and retains only the requested page. With view 2 the
+search includes both displayed titles on both versions. A match on several
+fields still counts once. Legacy searches keep the single displayed label.
 
 `POST /api/organization-sharing/employee-grants/{activationId}/actions/search?accountId=…&grantId=…`
 performs a read with the same rollout flag, identity and grant checks,
@@ -172,7 +208,7 @@ establish a return, change time, uninterrupted access or an action call.
 
 An available filtered `comparison` must echo `changesOnly: true` and include
 `totalCount` for matches and `unfilteredTotalCount` for the entire union.
-It keeps the 20-position page limit and the 96 KiB whole-response limit,
+It keeps the selected view's page size and the 96 KiB whole-response limit,
 including the added field, escaping, grant and continuation. It does not
 reduce the cost of reading and comparing the saved versions.
 

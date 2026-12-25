@@ -90,9 +90,13 @@ The possible change labels are `inputSchema`, `outputSchema`, `titles`,
 `annotations` and `other`. No schema, examples, descriptions, extension
 contents, arguments or results are copied.
 
-Each source has its four nullable boolean hints and one optional title.
-Use `title` if present, otherwise `annotations.title`. Suppress an invalid
-title or one over 160 UTF-16 units. Suppress titles on both sides if the
+Each source has four nullable boolean hints. The [requested view](employee-grant-review.md#reading-both-titles)
+determines which text is visible. The original view uses `title` if that
+key is present, even when its value is invalid. Only an absent key allows
+fallback to `annotations.title`. The extended view validates the two fields
+independently and returns them as `title` and `annotationTitle`. A missing,
+invalid or overlong title becomes null. Each limit is 160 UTF-16 units.
+Suppress all titles on both sides if the
 name is suppressed. Controls, formatting and selected invisible characters
 are excluded. Render text literally with isolated direction and preserve
 spaces. This cannot recognize sensitive text embedded in a valid label or
