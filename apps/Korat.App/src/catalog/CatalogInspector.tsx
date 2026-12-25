@@ -221,8 +221,10 @@ function CurrentListingRequests({ listing, onGuideAction, shortcut, onInstructio
 }) {
   const instructionsTarget = shortcut?.request;
   const inbox = useContext(SentRequestsContext);
-  const refresh = inbox?.refresh;
   const [checked, setChecked] = useState<{ listing: SharedServiceListing; verified: boolean }>();
+  // A late listing must not dismiss a pending withdrawal by refreshing the
+  // inbox. Leave an already checked listing alone when the dialog closes.
+  const refresh = inbox?.reviewingWithdrawal && checked?.listing !== listing ? undefined : inbox?.refresh;
 
   // This component mounts only after the exact listing has been verified.
   // A previous selection's queue must never drive the new instructions.

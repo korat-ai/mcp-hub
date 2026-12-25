@@ -118,6 +118,7 @@ export const SentRequestsContext = createContext<{
   withdrawalReceipts: readonly ServiceRequestDto[];
   isCurrent: () => boolean;
   now: number;
+  reviewingWithdrawal: boolean;
   refresh?: () => Promise<boolean>;
   open: (request: ServiceRequestDto) => void;
 } | null>(null);

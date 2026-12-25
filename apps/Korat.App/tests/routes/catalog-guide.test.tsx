@@ -164,6 +164,68 @@ describe('IT-approved Codex settings', () => {
     + 'scopes = ["korat:mcp"]\n\n[mcp_servers.work_catalog.oauth]\nclient_id = "release-console"\n';
   const approvedProfile = (row: ServiceRequestDto) => ({ ...profile, requestId: row.id, requestVersion: row.version });
 
+  it('retains focus without another inbox read when withdrawal is cancelled on an already checked listing', async () => {
+    const approved = request('approved');
+    const read = vi.fn();
+    server.use(http.get(listingPath, () => HttpResponse.json({ ...listing, codexWorkProfile: approvedProfile(approved) })),
+      http.get(requestsPath, () => { read(); return inbox([approved]); }));
+    const { user } = renderCatalog();
+    const hints = await selectListing(user);
+    await hints.findByRole('button', { name: t.resumeGuideTitle });
+    const sent = within(screen.getByRole('region', { name: requests.sent }));
+    await user.click(sent.getByText(approved.name));
+    const trigger = sent.getByRole('button', { name: requests.withdraw });
+    read.mockClear();
+    await user.click(trigger);
+    const dialog = await screen.findByRole('dialog');
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+    await waitFor(() => expect(trigger).toHaveFocus());
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('defers a late listing check until the employee dismisses withdrawal (profile: %s)', async enabled => {
+    const approved = request('approved');
+    const read = vi.fn();
+    const writes = vi.fn();
+    const checking = vi.fn();
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    server.use(http.get(requestsPath, () => { read(); return inbox([approved]); }),
+      http.post(requestsPath + '/:id/withdraw', () => { writes(); return new HttpResponse(null, { status: 204 }); }));
+    const { user } = renderCatalog();
+    const hints = await selectListing(user);
+    await hints.findByRole('button', { name: t.resumeGuideTitle });
+    server.use(http.get(listingPath, async () => {
+      checking();
+      await pending;
+      return HttpResponse.json(enabled ? { ...listing, codexWorkProfile: approvedProfile(approved) } : listing);
+    }));
+    const sent = within(screen.getByRole('region', { name: requests.sent }));
+    try {
+      await user.click(sent.getByRole('button', { name: requests.refresh }));
+      await waitFor(() => expect(checking).toHaveBeenCalled());
+      await user.click(await sent.findByText(approved.name));
+      await user.click(await sent.findByRole('button', { name: requests.withdraw }));
+      const dialog = await screen.findByRole('dialog');
+      read.mockClear();
+      release();
+      // Wait for this listing to mount behind the dialog, without a timer.
+      await screen.findByText(t.listingRequests);
+      expect(dialog).toBeVisible();
+      expect(read).not.toHaveBeenCalled();
+      await user.keyboard('{Escape}');
+      await waitFor(() => expect(dialog).not.toBeInTheDocument());
+      await waitFor(() => expect(read).toHaveBeenCalled());
+      await user.click(await screen.findByRole('button', { name: t.resumeGuideTitle }));
+      await user.click(screen.getByText(t.codexWorkGuideTitle, { selector: 'summary' }));
+      expect(Boolean(screen.queryByText(/mcp_oauth_callback_port/))).toBe(enabled);
+      expect(writes).not.toHaveBeenCalled();
+    } finally {
+      release();
+    }
+  });
+
   it.each(['setup', 'pending'] as const)('rechecks the selected service on a manual inbox refresh from %s', async stage => {
     const approved = request('approved');
     const pending = request('pending', { version: revision });
