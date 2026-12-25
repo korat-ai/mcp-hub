@@ -94,6 +94,9 @@ public sealed partial class OrganizationPublicationWebTests
             });
             await db.SaveChangesAsync();
             Assert.Null(await Read());
+            var disputed = await MemberOpeningRecovery.InspectOpeningsAsync(db, client.Session.Organization.Value,
+                pin.ActivationId, pin.GrantId, default);
+            Assert.Equal(MemberOpeningRecovery.OpeningHistory.Unknown, disputed.History);
             Assert.Null((await db.Set<MemberActivation>().AsNoTracking().SingleAsync()).InvalidationCompletedAt);
         });
 

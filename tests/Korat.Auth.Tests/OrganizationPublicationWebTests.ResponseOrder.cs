@@ -58,10 +58,13 @@ public sealed partial class OrganizationPublicationWebTests
                 await read.WaitAsync(ct);
             }
             Assert.Equal((404, 0, 0), (await read).Summary);
+            var attempts = observer.Set<MemberResponseWrite>().AsNoTracking().Where(w => w.Handle == handle);
+            Assert.Equal(1, await attempts.CountAsync(ct));
             using var renewal = CreateRenewalClient(writer);
             var fresh = await RotateRenewalAsync(renewal, member.Tokens.Refresh!);
             AssertRenewalSuccess(fresh, offline: true);
             AssertRunbook(await ReadRegisteredRunbookAsync(client, "/mcp", fresh.Access!, handle, ct));
+            Assert.Equal(2, await attempts.CountAsync(w => w.ConfirmedAt != null, ct));
             Assert.Equal(2, Volatile.Read(ref reads));
         }, readerCluster: routes.Cluster);
     }
@@ -103,9 +106,8 @@ public sealed partial class OrganizationPublicationWebTests
             // Exercise the authority directly so the dispatcher's binding check cannot mask a wrong handle.
             var admit = member.Principal.AdmitResponse;
             Assert.NotNull(admit);
-            Assert.False(await admit(sibling, ct));
-            Assert.False(await admit(MintIntentHandle(), ct));
-            Assert.True(await admit(handle, ct));
+            Assert.Null(await admit(sibling, ct));
+            Assert.Null(await admit(MintIntentHandle(), ct));
 
             await using var observer = Database(reader);
             var activation = member.Opening.Pin.ActivationId;
@@ -161,7 +163,10 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.NotNull(await ReadOwnerAssignmentCloseAsync(observer, assignment));
             var queued = await observer.Set<MemberInvalidationProgress>().Select(i => i.ActivationId).SingleAsync(ct);
             Assert.True(queued == activation);
-            Assert.False(await admit(handle, ct));
+            Assert.Null(await admit(handle, ct));
+            var attempts = observer.Set<MemberResponseWrite>().AsNoTracking().Where(w => w.Handle == handle);
+            Assert.Equal(closeFirst ? 1 : 2, await attempts.CountAsync(ct));
+            Assert.False(await attempts.AnyAsync(w => w.ConfirmedAt == null, ct));
             AssertRunbook(await ReadRegisteredRunbookAsync(client, "/mcp", peer.Tokens.Access!, sibling, ct), alternate: true);
         }, readerCluster: routes.Cluster);
     }

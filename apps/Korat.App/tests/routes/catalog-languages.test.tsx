@@ -54,7 +54,7 @@ function catalog(): CatalogDto {
   };
 }
 
-function renderCatalog(options: { mobile?: boolean } = {}) {
+function renderCatalog(options: { mobile?: boolean; serviceRequests?: () => Response } = {}) {
   vi.stubGlobal('matchMedia', (media: string) => ({
     matches: media === '(min-width: 1024px)' && !options.mobile,
     media, addEventListener: vi.fn(), removeEventListener: vi.fn(),
@@ -64,7 +64,7 @@ function renderCatalog(options: { mobile?: boolean } = {}) {
       userId: accountId, displayName: 'Synthetic User', primaryEmail: 'synthetic@example.test',
     })),
     http.get('/api/version', () => HttpResponse.json({ version: 'test' })),
-    http.get('/api/organization-sharing/service-requests', () => new HttpResponse(null, { status: 404 })),
+    http.get('/api/organization-sharing/service-requests', options.serviceRequests ?? (() => new HttpResponse(null, { status: 404 }))),
     http.get(listingPath, () => HttpResponse.json({
       accountId, id: serviceId, name: serviceName, spaceName: sharedSpace, organizationName,
       mode: 'localProfile', revision: '33110000-1111-4111-a111-333333333333', approvedAt,
@@ -100,9 +100,10 @@ const cases = [
     owned: 'Your services',
     shared: 'Shared with you',
     details: 'Service details',
-    listingOnly: 'Listing only',
+    listingStatus: 'Service listing',
+    listingDescription: 'The listing itself does not grant access to tools. Permissions depend on your account and app.',
     organization: 'Organization',
-    approval: 'Approved at',
+    approval: 'Publication approved at',
     execution: /publisher’s local runtime/,
     setup: 'Space connection instructions',
     dialogName: 'Connect an MCP client to your Space',
@@ -118,6 +119,8 @@ const cases = [
     noMatches: 'No matching services',
     refresh: 'Refresh catalog',
     unauthorized: 'Sign in again to view your catalog.',
+    registrationChanged: 'An app registration changed on your account.',
+    registeredAppGuidance: 'To continue, start the connection in a registered app, then choose the service you need.',
   },
   {
     locale: 'ru',
@@ -126,9 +129,10 @@ const cases = [
     owned: 'Ваши сервисы',
     shared: 'Поделились с вами',
     details: 'Сведения о сервисе',
-    listingOnly: 'Только карточка',
+    listingStatus: 'Карточка сервиса',
+    listingDescription: 'Сама карточка не даёт доступа к инструментам. Права зависят от учётной записи и приложения.',
     organization: 'Организация',
-    approval: 'Дата и время одобрения',
+    approval: 'Публикация одобрена',
     execution: /локальной среде публикатора/,
     setup: 'Как подключить Пространство',
     dialogName: 'Подключение MCP-клиента к Пространству',
@@ -144,6 +148,8 @@ const cases = [
     noMatches: 'Сервисы не найдены',
     refresh: 'Обновить каталог',
     unauthorized: 'Войдите снова, чтобы открыть каталог.',
+    registrationChanged: 'В вашей учётной записи изменилась регистрация одного из приложений.',
+    registeredAppGuidance: 'Чтобы продолжить, начните подключение в зарегистрированном приложении, затем выберите нужный сервис.',
   },
   {
     locale: 'es',
@@ -152,9 +158,10 @@ const cases = [
     owned: 'Tus servicios',
     shared: 'Compartidos contigo',
     details: 'Detalles del servicio',
-    listingOnly: 'Solo ficha del catálogo',
+    listingStatus: 'Ficha del servicio',
+    listingDescription: 'La ficha por sí sola no da acceso a las herramientas. Los permisos dependen de tu cuenta y de la aplicación.',
     organization: 'Organización',
-    approval: 'Fecha y hora de aprobación',
+    approval: 'Aprobación de la publicación',
     execution: /entorno de ejecución local del publicador/,
     setup: 'Instrucciones para conectar el Espacio',
     dialogName: 'Conectar un cliente MCP a tu Espacio',
@@ -170,12 +177,29 @@ const cases = [
     noMatches: 'No hay servicios que coincidan',
     refresh: 'Actualizar catálogo',
     unauthorized: 'Vuelve a iniciar sesión para ver tu catálogo.',
+    registrationChanged: 'Cambió el registro de una aplicación en tu cuenta.',
+    registeredAppGuidance: 'Para continuar, inicia la conexión en una aplicación registrada y elige el servicio que necesitas.',
   },
 ] as const;
 
 describe('Catalog in English, Russian and Spanish', () => {
+  it.each(cases)('$locale offers the registered app step separately from the account-wide notice', async ({
+    locale, shared, details, listingStatus, registrationChanged, registeredAppGuidance,
+  }) => {
+    setLanguage(locale);
+    server.use(http.get('/api/catalog', () => HttpResponse.json(catalog())));
+    const { user } = renderCatalog({ serviceRequests: () => HttpResponse.json({
+      accountId, sent: [], received: [], registrationChanged: true,
+    }) });
+    const results = within(await screen.findByRole('region', { name: shared }));
+    await user.click(results.getByRole('button', { name: `${serviceName}, ${sharedSpace}, ${listingStatus}` }));
+    const inspector = within(await screen.findByRole('region', { name: details }));
+    expect(await inspector.findByText(registrationChanged)).toHaveAttribute('role', 'status');
+    expect(inspector.getByText(registeredAppGuidance)).toBeVisible();
+  });
+
   it.each(cases)('$locale keeps identical URLs, setup payloads and ownership boundaries', async ({
-    locale, heading, search, owned, shared, details, listingOnly, organization, approval, execution, setup, dialogName, tomlOption,
+    locale, heading, search, owned, shared, details, listingStatus, listingDescription, organization, approval, execution, setup, dialogName, tomlOption,
     otherClients, copyUrl, copyToml, copyJson, copied, copyFailed, offline, serverDetails, noMatches, refresh, unauthorized,
   }) => {
     setLanguage(locale);
@@ -188,14 +212,18 @@ describe('Catalog in English, Russian and Spanish', () => {
     const ownedServices = within(await screen.findByRole('region', { name: owned }));
     const sharedServices = within(screen.getByRole('region', { name: shared }));
 
-    await user.click(sharedServices.getByRole('button', { name: `${serviceName}, ${sharedSpace}, ${listingOnly}` }));
+    await user.click(sharedServices.getByRole('button', { name: `${serviceName}, ${sharedSpace}, ${listingStatus}` }));
     const inspector = () => within(screen.getByRole('region', { name: details }));
     expect(await inspector().findByRole('heading', { name: serviceName })).toBeVisible();
+    expect(inspector().getByText(listingStatus)).toBeVisible();
+    expect(inspector().getByText(listingDescription)).toBeVisible();
     expect(inspector().getByText(sharedSpace)).toBeVisible();
     expect(inspector().getByText(organization)).toBeVisible();
     expect(inspector().getByText(organizationName)).toBeVisible();
     expect(inspector().getByText(approval)).toBeVisible();
-    expect(inspector().getByText(new Date(approvedAt).toLocaleString(locale))).toHaveAttribute('datetime', approvedAt);
+    const publicationTime = inspector().getByText(approval).nextElementSibling?.querySelector('time');
+    expect(publicationTime).toHaveAttribute('datetime', approvedAt);
+    expect(publicationTime).toHaveTextContent(new Date(approvedAt).toLocaleString(locale));
     expect(inspector().getByText(execution)).toBeVisible();
     expect(inspector().queryByRole('button', { name: setup })).toBeNull();
     expect(inspector().queryByRole('link')).toBeNull();
@@ -258,7 +286,7 @@ describe('Catalog in English, Russian and Spanish', () => {
     act(() => setLanguage('ru'));
     const details = within(screen.getByRole('region', { name: 'Сведения о сервисе' }));
     expect(details.getByText(sharedSpace)).toBeVisible();
-    expect(details.getByText('Только карточка')).toBeVisible();
+    expect(details.getByText('Карточка сервиса')).toBeVisible();
     expect(details.getByText(new Date(approvedAt).toLocaleString('ru'))).toBeVisible();
     await user.click(details.getByRole('button', { name: 'Вернуться к результатам' }));
     expect(screen.getByRole('searchbox', { name: 'Поиск сервисов' })).toHaveValue('ОТКАТ');

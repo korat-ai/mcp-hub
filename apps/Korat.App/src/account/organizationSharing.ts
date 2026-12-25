@@ -2,7 +2,7 @@ import { createContext, useContext } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import type { FetchStatus } from '@tanstack/react-query';
 import { api, ApiError } from '@/lib/api';
-import type { OrganizationSharingDto, SharingInvitationDto } from '@/types/api';
+import type { OrganizationSharingDto, SharingInvitationDto, SharingRemovalScope, SharingSpaceDto } from '@/types/api';
 
 export function normalizeAccountId(value: string): string | undefined {
   const trimmed = value.trim();
@@ -22,6 +22,29 @@ export function invitationIsExpired(invitation: SharingInvitationDto, now: numbe
   return !Number.isFinite(expires) || expires <= now;
 }
 
+export function removalScopeKey({ accountId, organizationId, spaceId, bindingId }: SharingRemovalScope) {
+  return [accountId, organizationId, spaceId, bindingId] as const;
+}
+
+export function removalScopeForSpace(
+  accountId: string,
+  organizations: OrganizationSharingDto['organizations'],
+  { spaceId, organizationId, bindingId, needsReset }: SharingSpaceDto,
+): SharingRemovalScope | undefined {
+  if (needsReset || !organizationId || !bindingId || !organizations.some(({ id }) => id === organizationId)) return;
+  return { accountId, organizationId, spaceId, bindingId };
+}
+
+export type ConfirmedRemoval = { scopeKey: string; assignmentId: string };
+
+export function isTemporarySharingReadError(error: unknown) {
+  if (error instanceof ApiError) {
+    return error.status === 408 || error.status === 429 || (error.status >= 500 && error.status < 600);
+  }
+  // Browser fetch rejects with TypeError when the network request fails.
+  return error instanceof TypeError;
+}
+
 export function useOrganizationSharing(accountId: string | undefined) {
   const expectedAccountId = accountId && normalizeAccountId(accountId);
   return useQuery({
@@ -29,7 +52,7 @@ export function useOrganizationSharing(accountId: string | undefined) {
     enabled: Boolean(expectedAccountId),
     queryFn: async ({ signal }) => {
       const overview = await api.organizationSharing.overview(signal);
-      if (!overview || normalizeAccountId(overview.accountId) !== expectedAccountId) {
+      if (typeof overview?.accountId !== 'string' || normalizeAccountId(overview.accountId) !== expectedAccountId) {
         throw new ApiError(401, 'Account changed');
       }
       return overview;
@@ -44,7 +67,7 @@ export const OrganizationSharingContext = createContext<{
   data: OrganizationSharingDto | undefined;
   error: Error | null;
   fetchStatus: FetchStatus;
-  refresh: () => Promise<unknown>;
+  refresh: (options?: { cancelRefetch: boolean }) => Promise<unknown>;
 } | null>(null);
 
 export function useOrganizationSharingPage() {

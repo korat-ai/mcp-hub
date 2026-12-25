@@ -42,8 +42,29 @@ public static class SpaceMcpOAuthClientSeeder
         var existing = await manager.FindByClientIdAsync(options.ClientId, ct);
         if (existing is null)
             await manager.CreateAsync(descriptor, ct);
-        else
+        else if (!await MatchesSeedAsync(manager, existing, descriptor, ct))
             await manager.UpdateAsync(existing, descriptor, ct); // converge config changes (e.g. redirect URIs)
+    }
+
+    // Even an identical UpdateAsync rotates the version pinned by member requests.
+    // Compare every field the public client seed writes or clears before updating.
+    private static async Task<bool> MatchesSeedAsync(IOpenIddictApplicationManager manager, object existing,
+        OpenIddictApplicationDescriptor seed, CancellationToken ct)
+    {
+        var current = new OpenIddictApplicationDescriptor();
+        await manager.PopulateAsync(current, existing, ct);
+
+        // The descriptor's HashSet<Uri> can merge distinct registered strings.
+        // Match the exact callback strings OpenIddict persists, regardless of order.
+        var callbacks = await manager.GetRedirectUrisAsync(existing, ct);
+        return current.ClientId == seed.ClientId && current.DisplayName == seed.DisplayName &&
+            current.ApplicationType == seed.ApplicationType && current.ClientType == seed.ClientType &&
+            current.ConsentType == seed.ConsentType && current.ClientSecret is null && current.JsonWebKeySet is null &&
+            current.DisplayNames.Count == 0 && current.PostLogoutRedirectUris.Count == 0 &&
+            current.Properties.Count == 0 && current.Settings.Count == 0 &&
+            current.Permissions.SetEquals(seed.Permissions) && current.Requirements.SetEquals(seed.Requirements) &&
+            callbacks.Length == seed.RedirectUris.Count &&
+            seed.RedirectUris.Select(uri => uri.OriginalString).ToHashSet(StringComparer.Ordinal).SetEquals(callbacks);
     }
 
     public static OpenIddictApplicationDescriptor BuildDescriptor(SpaceMcpOAuthOptions options)

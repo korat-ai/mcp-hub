@@ -6,6 +6,7 @@ import { shell } from '@/i18n/shell';
 import { useSpace } from '@/hooks/useSpace';
 import { SignOutButton } from '@/components/UserMenu';
 import { agentPlatformEnabled } from '@/lib/features';
+import { accessNavigationCurrent } from './navigationCurrent';
 import { NavLink } from './NavLink';
 
 const CORE_NAV_ITEMS = [
@@ -41,14 +42,15 @@ function matchesPath(pathname: string, route: string) {
   return pathname === route || (route !== '/' && pathname.startsWith(`${route}/`));
 }
 
-function resolveActiveSection(pathname: string) {
-  if (matchesPath(pathname, '/connected-apps')) return '/grants';
+function resolveActiveSection(path: string) {
+  const pathname = path.toLowerCase();
+  if (accessNavigationCurrent(pathname)) return '/grants';
   if (matchesPath(pathname, '/approve')) return '/';
-  return NAV_ITEMS.find(item => matchesPath(pathname, item.to))?.to;
+  return NAV_ITEMS.find(item => item.to !== '/grants' && matchesPath(pathname, item.to))?.to;
 }
 
 /** Shared responsive console navigation. Every available section is a normal link. */
-export function ConsoleNavigation() {
+export function ConsoleNavigation({ showPending = true }: { showPending?: boolean }) {
   const t = useMessages(shell);
   const pathname = useRouterState({ select: state => state.location.pathname });
   const { data: space } = useSpace();
@@ -58,7 +60,7 @@ export function ConsoleNavigation() {
   const panelId = useId();
   const active = resolveActiveSection(pathname);
   const activeExtra = EXTRA_MOBILE_ITEMS.find(item => item.to === active);
-  const pending = space?.pendingAccessRequests?.length ?? 0;
+  const pending = showPending ? space?.pendingAccessRequests?.length ?? 0 : 0;
 
   function closeMenu() {
     if (!expanded) return;
@@ -73,7 +75,8 @@ export function ConsoleNavigation() {
         to={item.to}
         icon={item.icon}
         label={t[item.label]}
-        active={item.to === active}
+        current={item.to === '/grants' ? accessNavigationCurrent(pathname)
+          : item.to === active ? 'page' : undefined}
         badge={item.to === '/' ? pending : undefined}
         onClick={closeMenu}
       />

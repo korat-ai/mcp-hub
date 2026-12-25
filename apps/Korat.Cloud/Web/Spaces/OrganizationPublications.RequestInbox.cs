@@ -1,4 +1,6 @@
 using System.Data;
+using System.Text.Json.Serialization;
+using Korat.Domain;
 using Korat.Persistence;
 using Microsoft.EntityFrameworkCore;
 
@@ -9,10 +11,46 @@ internal sealed record MemberRequestsDto(Guid AccountId, List<MemberRequestDto> 
 internal sealed record MemberRequestDto(Guid Id, Guid Version, string Status, Guid EmployeeId, string? EmployeeName,
     Guid OwnerId, string? OwnerName, string ClientId, string ClientName, string OrganizationName, string SpaceName,
     Guid PublicationId, Guid Revision, string Name, string Mode, DateTimeOffset ApprovedAt, string Resource,
-    bool OfflineAccess, DateTimeOffset SubmittedAt, DateTimeOffset ExpiresAt, int? CallbackNumber);
+    bool OfflineAccess, DateTimeOffset SubmittedAt, DateTimeOffset ExpiresAt, int? CallbackNumber,
+    string? Confirmation,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? WithdrawalCheck = null);
 
 internal sealed partial class OrganizationPublications
 {
+    // This projection is guidance only. The form and the transaction separately
+    // check the fresh client request, the person and the current publication.
+    internal async Task<Dictionary<Guid, string>> ConfirmationHintsAsync(KoratDbContext db,
+        Guid[] approvals, Guid? employee, CancellationToken ct)
+    {
+        if (approvals.Length == 0) return [];
+        var candidates = from row in db.Set<MemberServiceRequest>().AsNoTracking()
+                         join receipt in db.Set<MemberConsentDecision>() on row.ConsentRevision equals receipt.Revision
+                         join original in db.Set<MemberConsentProof>() on receipt.AttemptId equals original.AttemptId
+                         where approvals.Contains(row.Id) && (employee == null || row.EmployeeId == employee)
+                         select row;
+        // Different scope sets can be approved separately. They share the same
+        // consumer slot, so do not offer to replace another live confirmation.
+        var now = clock.GetUtcNow();
+        var replacements = WithdrawnPublicationReplacements(db, now);
+        var active = from a in db.Set<MemberActivation>()
+                     join prior in db.Set<MemberServiceRequest>() on a.RequestId equals prior.Id
+                     join grant in db.Grants on a.GrantId equals grant.Id
+                     where grant.MemberActivationId == a.Id && grant.Status == GrantStatus.Active &&
+                         a.RevokedAt == null && a.ExpiresAt > now && a.PathExpiresAt > now &&
+                         prior.RegistrationInvalidatedAt == null
+                     select new { ActivationId = a.Id, Request = prior };
+        var choices = await candidates.Select(row => new
+        {
+            Request = row,
+            Other = active.Any(prior => prior.Request.Id != row.Id && prior.Request.AssignmentId == row.AssignmentId &&
+                prior.Request.EmployeeId == row.EmployeeId && prior.Request.ClientId == row.ClientId &&
+                prior.Request.SpaceId == row.SpaceId && prior.Request.ServerId == row.ServerId &&
+                !replacements.Any(p => p.RequestId == row.Id && p.ActivationId == prior.ActivationId))
+        }).ToListAsync(ct);
+        return choices.Where(choice => pilot == null || pilot.Includes(choice.Request))
+            .ToDictionary(choice => choice.Request.Id, choice => choice.Other ? "otherConfirmed" : "returnToApp");
+    }
+
     internal async Task<MemberRequestsDto> ServiceRequestsAsync(SharingActor caller, CancellationToken ct)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
@@ -26,6 +64,14 @@ internal sealed partial class OrganizationPublications
                 || r.OwnerId == account && r.OwnerLoginId == caller.LoginId && r.RegistrationInvalidatedAt == null)
             .OrderByDescending(r => r.SubmittedAt).ThenBy(r => r.Id).ToListAsync(ct);
         var applications = await RegistrationsAsync(db, requests.Select(r => r.ApplicationId).Distinct().ToArray(), ct);
+        var approvals = requests.Where(r => pilot != null && r.Status == "approved" && r.ExpiresAt > readAt &&
+                r.RegistrationInvalidatedAt == null && pilot.Includes(r))
+            .Select(r => r.Id).ToArray();
+        var hints = await ConfirmationHintsAsync(db, approvals, null, ct);
+        // A committed confirmation consumes an approval. It does not say that
+        // the application exchanged its code, connected or read the service.
+        var consumed = approvals.Length == 0 ? [] : await db.Set<MemberActivation>()
+            .Where(a => approvals.Contains(a.RequestId)).Select(a => a.RequestId).ToHashSetAsync(ct);
 
         // Reconcile each visible publication once per binding. No saved labels
         // or historical access can stand in for current recipient eligibility.
@@ -49,6 +95,11 @@ internal sealed partial class OrganizationPublications
             }
         }
 
+        var withdrawn = requests.Where(r => r.Status == "withdrawn" && r.RegistrationInvalidatedAt == null &&
+            visible.TryGetValue(r.PublicationId, out var target) && MatchesPublication(r, target.Authority, target.Selected) &&
+            target.Authority.IsCurrent() && r.SubmittedAt <= clock.GetUtcNow() &&
+            applications.TryGetValue(r.ApplicationId, out var app) && app.Matches(r, out _)).ToDictionary(r => r.Id);
+        var checks = await WithdrawalChecksAsync(db, withdrawn, ct);
         await sharing.ValidatePublicationCallerAsync(db, caller, false, ct);
         await tx.CommitAsync(ct);
         var result = new MemberRequestsDto(account, [], [], false);
@@ -73,11 +124,15 @@ internal sealed partial class OrganizationPublications
             var selected = target.Selected;
             var listing = selected.Listing;
             var status = request.ExpiresAt <= now && request.Status is "pending" or "approved" ? "expired" : request.Status;
+            var confirmation = status != "approved" || pilot == null ? null
+                : consumed.Contains(request.Id) ? "confirmed"
+                : hints.GetValueOrDefault(request.Id, "unavailable");
             var destination = request.EmployeeId == account ? result.Sent : result.Received;
             destination.Add(new(request.Id, request.Version, status, request.EmployeeId, selected.AccountName,
                 request.OwnerId, selected.OwnerName, request.ClientId, app.DisplayName ?? request.ClientId,
                 listing.OrganizationName, listing.SpaceName, listing.Id, listing.Revision, listing.Name, listing.Mode,
-                listing.ApprovedAt, request.Resource, request.OfflineAccess, request.SubmittedAt, request.ExpiresAt, callbackNumber));
+                listing.ApprovedAt, request.Resource, request.OfflineAccess, request.SubmittedAt, request.ExpiresAt, callbackNumber,
+                confirmation, status == "withdrawn" ? checks.GetValueOrDefault(request.Id) : null));
         }
         if (caller.ProofExpiresAt <= clock.GetUtcNow()) throw new SharingRejected(SharingFailure.Unauthenticated);
         return result;

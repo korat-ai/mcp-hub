@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text.RegularExpressions;
 using Korat.Cloud.Web.Auth;
 using Korat.Cloud.Web.Auth.Security;
 using Korat.Domain.Auth;
@@ -202,6 +203,8 @@ public sealed class KoratAuthorizeConsentPageTests(KoratIntegrationFixture fixtu
         Assert.StartsWith("text/html", response.Content.Headers.ContentType!.ToString());
         var html = await response.Content.ReadAsStringAsync();
         Assert.Contains("Korat MCP client", html);                       // client display name
+        Assert.Contains("<bdi>korat-mcp</bdi>", html);
+        Assert.Contains($">{seeded.SpaceId}<", html);
         Assert.Contains("__RequestVerificationToken", html);             // antiforgery field
         Assert.Contains("korat:mcp", html);                              // scope shown to the owner
         Assert.Contains($"name=\"resource\"", html);                     // original params re-emitted as hidden inputs
@@ -220,10 +223,20 @@ public sealed class KoratAuthorizeConsentPageTests(KoratIntegrationFixture fixtu
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.True(response.Headers.CacheControl?.NoStore);
         var html = await response.Content.ReadAsStringAsync();
-        Assert.Contains("name=\"korat_space\" required", html);
-        Assert.Contains("<option value=\"\" selected disabled>", html);
-        Assert.Contains($"<option value=\"{owner.SpaceId}\">", html);
-        Assert.Contains($"<option value=\"{second}\">Second-Space-&lt;Second&gt;</option>", html);
+        var rows = Regex.Matches(html, @"<label\b[^>]*>.*?</label>", RegexOptions.Singleline);
+        Assert.Equal(2, rows.Count);
+        foreach (var id in new[] { owner.SpaceId, second })
+        {
+            var row = Assert.Single(rows.Cast<Match>(),
+                item => item.Value.Contains($"value=\"{id}\"", StringComparison.Ordinal)).Value;
+            Assert.Contains("type=\"radio\"", row);
+            Assert.Contains("name=\"korat_space\"", row);
+            Assert.Contains(" required", row);
+            Assert.DoesNotContain(" checked", row);
+            Assert.Contains($">{id}<", row);
+            if (id == second)
+                Assert.Contains(">Second-Space-&lt;Second&gt;<", row);
+        }
         Assert.DoesNotContain(other.SpaceId, html);
     }
 

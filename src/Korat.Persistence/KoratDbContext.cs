@@ -64,11 +64,17 @@ public sealed class KoratDbContext(DbContextOptions<KoratDbContext> options) : D
         MemberConsentProof.Configure(modelBuilder);
         MemberServiceRequest.Configure(modelBuilder);
         MemberActivation.Configure(modelBuilder);
+        MemberOpeningCoverage.Configure(modelBuilder);
         MemberHandleIntent.Configure(modelBuilder);
         MemberSessionReceipt.Configure(modelBuilder);
         MemberHttpExecution.Configure(modelBuilder);
+        MemberResponseWrite.Configure(modelBuilder);
+        MemberReceiverStop.Configure(modelBuilder);
+        MemberConsumerRegistration.Configure(modelBuilder);
+        MemberTransferAttempt.Configure(modelBuilder);
         MemberPublisherStop.Configure(modelBuilder);
         MemberInvalidationProgress.Configure(modelBuilder);
+        MemberInvalidationObservation.Configure(modelBuilder);
         modelBuilder.Entity<SpaceRecord>(e =>
         {
             e.HasKey(x => x.Id);

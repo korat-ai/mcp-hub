@@ -19,12 +19,16 @@ export const queryKeys = {
   accessRequests: {
     all: ['access-requests'] as const,
     byId: (id: string) => [...queryKeys.accessRequests.all, 'detail', id] as const,
+    forViewer: (id: string, accountId?: string, spaceId?: string) =>
+      [...queryKeys.accessRequests.byId(id), accountId, spaceId] as const,
   },
   pendingLink: {
     all: ['pendingLink'] as const,
+    view: (attempt: string | null, viewId: string) => [...queryKeys.pendingLink.all, attempt, viewId] as const,
   },
   // Account UI (SP3) — auth self-service + CLI token management
   auth: {
+    signinOptions: () => ['auth', 'signin-options'] as const,
     me:       () => ['auth', 'me'] as const,
     sessions: () => ['auth', 'sessions'] as const,
     sessionsFor: (accountId: string) => [...queryKeys.auth.sessions(), accountId] as const,

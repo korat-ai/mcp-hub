@@ -56,6 +56,7 @@ internal sealed partial class OrganizationPublications
         await PinRegistrationAsync(db, consent.ApplicationId, consent.ClientId, consent.ApplicationVersion, ct);
         var authority = await PinPublicationAsync(db, caller, publicationId, caller.Identity.User.Value, ct);
         var request = await LockApprovalAsync(db, command, caller, ct);
+        if (pilot != null && !pilot.Includes(request)) throw new SharingRejected(Unavailable);
         var registrations = await RegistrationsAsync(db, [consent.ApplicationId], ct);
         if (!registrations.TryGetValue(consent.ApplicationId, out var registration) ||
             !registration.Matches(new MemberRequestLookup(consent.ApplicationId, consent.ClientId,

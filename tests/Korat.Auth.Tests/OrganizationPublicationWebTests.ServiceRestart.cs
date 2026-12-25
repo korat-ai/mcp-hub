@@ -295,7 +295,8 @@ public sealed partial class OrganizationPublicationWebTests
             {
                 BackendCalls.Add(id);
                 return Task.CompletedTask;
-            }) { OperationTimeout = operationTimeout ?? TimeSpan.FromSeconds(3) })
+            }) { OperationTimeout = operationTimeout ?? TimeSpan.FromSeconds(3) },
+            RecoveryPublications(opening.Databases, opening.Clock))
         {
             PageSize = pageSize,
             PageTimeout = TimeSpan.FromMinutes(1), ClaimLifetime = TimeSpan.FromMinutes(2),

@@ -2,14 +2,14 @@ namespace Korat.Cloud.Web.Oauth;
 
 internal static class ConsentDocument
 {
-    public static string Render(string language, string title, string body, bool includeContentSecurityPolicy = true) => $$"""
+    public static string Render(string language, string title, string body) => $$"""
         <!doctype html>
         <html lang="{{language}}">
         <head>
           <meta charset="utf-8">
           <meta name="viewport" content="width=device-width, initial-scale=1">
-          {{(includeContentSecurityPolicy ? """<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'">""" : "")}}
-          <title>{{title}}</title>
+          <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'">
+          <title>{{title}} · Korat Hub</title>
           <style>
             :root {
               color-scheme: light;
@@ -158,14 +158,22 @@ internal static class ConsentDocument
             .owned .effect { margin-top: 0; }
             .permissions { margin-block: 12px; }
             .permissions div + div { margin-top: 8px; }
-            .owner-context { padding: 12px; }
+            {{OwnerConsentFields.Styles}}
+            /* Match the same visual language on the owner fields while preserving the tested picker layout. */
+            .owner-context { gap: 8px; padding: 12px; }
+            .owner-context .scope { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
             .owner-permissions { margin-block: 16px; font-size: 0.9375rem; }
-            label[for="korat-space"] { font-weight: 650; }
-            select {
-              display: block; inline-size: 100%; min-inline-size: 0; max-inline-size: 100%;
-              min-height: 46px; margin-top: 4px; padding: 8px 12px; border: 1px solid var(--stroke);
-              border-radius: 4px; font: inherit; color: var(--ink); background: var(--paper);
+            #korat-space legend { margin-bottom: 8px; }
+            .consent-space-options { gap: 8px; }
+            .consent-space-option { padding: 8px 12px; gap: 4px 12px; border-color: var(--stroke); border-radius: 4px; }
+            .consent-space-option:has(input:checked) { background: var(--selected); border-color: var(--accent); }
+            .consent-space-option input { inline-size: 16px; block-size: 16px; }
+            .consent-space-option-id { color: var(--muted); }
+            .consent-space-option-id code { color: var(--ink); }
+            .consent-space-confirmation, .consent-fixed-confirmation, .consent-client-confirmation {
+              margin-block-start: 8px; padding: 8px 12px; border-radius: 0 2px 2px 0;
             }
+            .consent-reconnect-hint { margin-block: 12px; }
             @media (max-width: 759px) {
               .brand { min-height: 56px; width: calc(100% - 32px); }
               main { width: min(100% - 32px, 632px); padding-block: 20px 28px; }
@@ -180,8 +188,8 @@ internal static class ConsentDocument
             }
             @media (forced-colors: active) {
               .brand::before { forced-color-adjust: none; --hub-mark: CanvasText; --hub-bars: Canvas; }
-              .option:has(input:checked) { border-color: Highlight; }
-              :focus-visible, .option:focus-within { outline-color: Highlight; }
+              .option:has(input:checked), .consent-space-option:has(input:checked) { border-color: Highlight; }
+              :focus-visible, .option:focus-within, .consent-space-option:focus-within { outline-color: Highlight; }
             }
           </style>
         </head>

@@ -49,6 +49,7 @@ public sealed class MemberActivation
             b.Property(x => x.GrantId).HasMaxLength(64);
             b.Property(x => x.RevocationReason).HasMaxLength(64);
             b.HasIndex(x => x.RequestId).IsUnique();
+            b.HasIndex(x => new { x.AssignmentId, x.IssuedAt, x.Id });
             b.HasIndex(x => x.ConsentRevision).IsUnique();
             b.HasIndex(x => x.AuthorizationId).IsUnique();
             b.HasIndex(x => x.GrantId).IsUnique();

@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - '.github/workflows/test-http-consumer.yml'
+      - '.github/workflows/publish-image.yml'
       - 'global.json'
       - 'Directory.Build.props'
       - 'Directory.Packages.props'
@@ -18,54 +19,57 @@ on:
       - 'apps/Korat.Cloud/Gateways/IRelayBackplane.cs'
       - 'apps/Korat.Cloud/Gateways/NatsRelayBackplane.cs'
       - 'apps/Korat.Cloud/Gateways/CallbackServerStreamWriter.cs'
-      - 'apps/Korat.Cloud/Gateways/SessionRoutingTable.cs'
+      - 'apps/Korat.Cloud/Gateways/SessionRoutingTable*.cs'
       - 'apps/Korat.Cloud/Gateways/SessionTerminator.cs'
       - 'apps/Korat.Cloud/Mcp/Http/**'
-      - 'apps/Korat.Cloud/Mcp/Space/SpaceMcpAggregatorGrain*.cs'
-      - 'apps/Korat.Cloud/Mcp/Space/MemberServicePolicy.cs'
-      - 'apps/Korat.Cloud/Mcp/Space/MemberSessionAuthority.cs'
-      - 'apps/Korat.Cloud/Mcp/Space/MemberInvalidationQueue.cs'
-      - 'apps/Korat.Cloud/Mcp/Space/MemberInvalidationRunner.cs'
-      - 'apps/Korat.Cloud/Mcp/Space/MemberOpeningRecovery.cs'
-      - 'apps/Korat.Cloud/Mcp/Space/MemberSessionInvalidation.cs'
-      - 'apps/Korat.Cloud/Maintenance/MemberExpiryService.cs'
-      - 'apps/Korat.Cloud/Maintenance/MemberInvalidationService.cs'
+      - 'apps/Korat.Cloud/Mcp/Space/**'
+      - 'apps/Korat.Cloud/Maintenance/Member*.cs'
       - 'apps/Korat.Cloud/Program.cs'
+      - 'apps/Korat.Cloud/Korat.Cloud.csproj'
+      - 'apps/Korat.Cloud/appsettings*.json'
       - 'apps/Korat.Cloud/Web/SpaceWebEntry.cs'
-      - 'apps/Korat.Cloud/Web/Auth/BrowserSignInRegistration.cs'
-      - 'apps/Korat.Cloud/Web/Oauth/SpaceAuthorizationRegistration.cs'
+      - 'apps/Korat.Cloud/Web/Endpoints.cs'
+      - 'apps/Korat.Cloud/Web/WebLanguage.cs'
+      - 'apps/Korat.Cloud/Web/RequireAuthExtensions.cs'
+      - 'apps/Korat.Cloud/Web/Auth/**'
+      - 'apps/Korat.Cloud/Web/Security/**'
+      - 'apps/Korat.Cloud/Web/SecurityHeadersMiddleware.cs'
+      - 'src/Korat.GrainInterfaces/IWorkAppReturnGrain.cs'
+      - 'src/Korat.Grains/WorkAppReturnGrain.cs'
+      - 'apps/Korat.Cloud/Web/Oauth/**'
       - 'apps/Korat.Cloud/Web/Mcp/Space/**'
-      - 'apps/Korat.Cloud/Web/Spaces/OrganizationPublications.Expiry.cs'
-      - 'apps/Korat.Cloud/Web/Spaces/OrganizationPublications.Response.cs'
-      - 'apps/Korat.Cloud/Web/Spaces/OrganizationPublications.Retirement.cs'
-      - 'apps/Korat.Cloud/Web/Spaces/OrganizationPublications.SessionWrite.cs'
+      - 'apps/Korat.Cloud/Web/Spaces/**'
+      - 'apps/Korat.Cloud/Security/Audit/AuditActions.cs'
+      - 'apps/Korat.Cloud/Observability/*Telemetry*.cs'
+      - 'src/Korat.Domain/DisplayNameRules.cs'
+      - 'src/Korat.Domain/Auth/**'
+      - 'src/Korat.Domain/Organizations/**'
+      - 'src/Korat.Domain/Korat.Domain.csproj'
       - 'src/Korat.Domain/IHttpDispatchAuthority.cs'
-      - 'src/Korat.Domain/IMemberHttpExecutionStore.cs'
-      - 'src/Korat.Domain/IMemberPublisherAuthority.cs'
-      - 'src/Korat.Domain/IMemberPublisherStopStore.cs'
+      - 'src/Korat.Domain/IMember*.cs'
+      - 'src/Korat.Persistence/EfOrganizationDirectory*.cs'
       - 'src/Korat.Persistence/EfOrganizationSharing*.cs'
-      - 'src/Korat.Persistence/SharingRecords.cs'
-      - 'src/Korat.Persistence/MemberActivation.cs'
-      - 'src/Korat.Persistence/MemberServiceRequest.cs'
-      - 'src/Korat.Persistence/MemberInvalidationProgress.cs'
-      - 'src/Korat.Persistence/RecipientAssignmentInvalidation.cs'
-      - 'src/Korat.Persistence/PublicationRecords.cs'
+      - 'src/Korat.Persistence/Korat.Persistence.csproj'
+      - 'src/Korat.Persistence/Organization*.cs'
+      - 'src/Korat.Persistence/Sharing*.cs'
+      - 'src/Korat.Persistence/Member*.cs'
+      - 'src/Korat.Persistence/RecipientAssignment*.cs'
+      - 'src/Korat.Persistence/Publication*.cs'
       - 'src/Korat.Persistence/EfMetadataRepository.Publisher*.cs'
-      - 'src/Korat.Persistence/MemberPublisherStop.cs'
       - 'src/Korat.Persistence/Migrations/**'
       - 'src/Korat.Persistence/EfMetadataRepository.Http*.cs'
+      - 'src/Korat.Persistence/EfMetadataRepository.ConsumerDispatch.cs'
       - 'src/Korat.Persistence/EfMetadataRepository.cs'
       - 'src/Korat.Persistence/EfMetadataRepository.SessionState.cs'
       - 'src/Korat.Persistence/KoratDbContext.cs'
-      - 'src/Korat.Persistence/MemberSessionReceipt.cs'
-      - 'src/Korat.Persistence/MemberHttpExecution.cs'
-      - 'src/Korat.Persistence/IMemberSessionAuthority.cs'
+      - 'src/Korat.Persistence/IMember*.cs'
       - 'sdks/conformance/runbooks-v1.json'
       - 'tests/Korat.Auth.Tests/**'
+      - 'tests/Korat.Cloud.IntegrationTests/**'
       - 'tests/Korat.Cloud.ContractTests/MemberPublisherContractTests*.cs'
       - 'tests/Korat.Protocol.Tests/RelayFrameLegacyCompatTests.cs'
-      - 'tests/Korat.Persistence.Tests/MemberActivationStorageTests*.cs'
-      - 'tests/release/check_product_tests.py'
+      - 'tests/Korat.Persistence.Tests/**'
+      - 'tests/release/**'
 
 permissions:
   contents: read
@@ -91,29 +95,95 @@ jobs:
       - name: Test publisher protocol, gateway and PostgreSQL persistence
         run: |
           set -eu
-          for project in Korat.Protocol.Tests Korat.Cloud.ContractTests Korat.Persistence.Tests; do
+          for project in Korat.Protocol.Tests Korat.Cloud.ContractTests; do
             python3 tests/release/check_product_tests.py "$RUNNER_TEMP/$project" --project "$project"
           done
+          python3 tests/release/check_product_tests.py "$RUNNER_TEMP/Korat.Persistence.Tests" \
+            --project Korat.Persistence.Tests --persistence-postgres-bin /usr/lib/postgresql/16/bin
 
-  http_consumer:
+  product_tests:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 50
+    permissions:
+      contents: read
     steps:
-      - name: Check out pull request
+      - name: Check out reviewed source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
 
-      - name: Install .NET SDK
+      - name: Install reviewed .NET SDK
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         env:
           DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
         with:
           global-json-file: global.json
 
-      - name: Test HTTP consumer and Auth
+      - name: Install Node 24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Prepare the test broker
+        run: bash tests/release/prepare-test-nats.sh "$RUNNER_TEMP/test-nats"
+
+      - name: Test sharing, catalog and persistence
+        env:
+          KORAT_TEST_NATS_SERVER: ${{ runner.temp }}/test-nats/nats-server
         run: |
           set -eu
           test "$(dotnet --version)" = "$(jq -er .sdk.version global.json)"
-          python3 tests/release/check_product_tests.py "$RUNNER_TEMP/http-consumer-results" \
-            --project Korat.Auth.Tests --auth-postgres-bin /usr/lib/postgresql/16/bin
+          python3 tests/release/check_product_tests.py "$RUNNER_TEMP/product-results" \
+            --partition-auth --auth-postgres-bin /usr/lib/postgresql/16/bin \
+            --persistence-postgres-bin /usr/lib/postgresql/16/bin
+
+      - name: Test frontend
+        working-directory: apps/Korat.App
+        run: |
+          set -eu
+          echo "Starting frontend"
+          SECONDS=0
+          trap 'printf "Finished frontend in %ss\n" "$SECONDS"' EXIT
+          npm ci
+          npm run build
+          npm test -- --maxWorkers 4 --passWithNoTests=false
+
+  release_validation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out pull request
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Prepare release test environment
+        run: |
+          set -eu
+          python3 -m venv "$RUNNER_TEMP/release-tests-venv"
+          "$RUNNER_TEMP/release-tests-venv/bin/python" -m pip install --disable-pip-version-check \
+            --only-binary=:all: --no-deps PyYAML==6.0.3
+
+      - name: Test employee report validation
+        run: |
+          "$RUNNER_TEMP/release-tests-venv/bin/python" -B -m unittest discover -s tests/release
+
+  http_consumer:
+    needs: [product_tests, publisher_contracts, release_validation]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require successful product and release validation checks
+        env:
+          PRODUCT_TESTS: ${{ needs.product_tests.result }}
+          PUBLISHER_CONTRACTS: ${{ needs.publisher_contracts.result }}
+          RELEASE_VALIDATION: ${{ needs.release_validation.result }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for result in "$PRODUCT_TESTS" "$PUBLISHER_CONTRACTS" "$RELEASE_VALIDATION"; do
+            [[ "$result" == success ]] || { echo "::error::Required product or release validation check did not succeed."; exit 1; }
+          done

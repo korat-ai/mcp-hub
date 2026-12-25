@@ -4,6 +4,29 @@ import { server } from '../setup';
 import { ApiError, api, getIdValue } from '@/lib/api';
 
 describe('api wrapper', () => {
+  it('opts in to the request guide only on the selected shared listing', async () => {
+    const header = 'X-Korat-Request-Guide';
+    const id = '66110000-1111-4111-a111-111111111111';
+    const services = '/api/organization-sharing/services';
+    const calls: Array<[string, string | null]> = [];
+    server.use(...['/api/catalog', services, `${services}/${id}/listing`, '/api/organization-sharing/service-requests']
+      .map(path => http.get(path, ({ request }) => {
+        calls.push([path, request.headers.get(header)]);
+        return HttpResponse.json({});
+      })));
+    const signal = new AbortController().signal;
+    await api.catalog.list(signal);
+    await api.organizationSharing.services.list(signal);
+    await api.organizationSharing.services.listing(id, signal);
+    await api.organizationSharing.serviceRequests.list(signal);
+    expect(calls).toEqual([
+      ['/api/catalog', null],
+      [services, null],
+      [`${services}/${id}/listing`, '1'],
+      ['/api/organization-sharing/service-requests', null],
+    ]);
+  });
+
   it('returns parsed JSON on 200', async () => {
     const data = await api.space.get();
     expect(data.displayName).toBe('Test Space');
@@ -22,6 +45,22 @@ describe('api wrapper', () => {
     server.use(http.post('/api/grants/g1/revoke', () => new HttpResponse(null, { status: 204 })));
     const out = await api.grants.revoke('g1');
     expect(out).toBeUndefined();
+  });
+
+  it('only acknowledges the direct no-content response to a sharing decision', async () => {
+    const statuses = [200, 202, 204];
+    const modes: RequestRedirect[] = [];
+    server.use(http.post('/api/organization-sharing/invitations/invite/revoke', ({ request }) => {
+      modes.push(request.redirect);
+      return new HttpResponse(null, { status: statuses.shift() });
+    }));
+    const revoke = () => api.organizationSharing.respond('invite', 'revoke', {
+      accountId: 'owner', operationId: 'operation',
+    });
+    await expect(revoke()).rejects.toThrow('Unexpected response status');
+    await expect(revoke()).rejects.toThrow('Unexpected response status');
+    await expect(revoke()).resolves.toBeUndefined();
+    expect(modes).toEqual(['error', 'error', 'error']);
   });
 
   it('accepts IdValue or string in mutations', async () => {

@@ -77,7 +77,7 @@ public sealed partial class OrganizationPublicationWebTests
             }
             var runner = new MemberInvalidationRunner(new(original.Databases), new(original.Databases,
                 _ => Unexpected<ISpaceMcpConsumerSessionsGrain>(), _ => Unexpected<ISpaceMcpAggregatorGrain>(),
-                (_, _) => Unexpected<Task>()));
+                (_, _) => Unexpected<Task>()), RecoveryPublications(original.Databases, original.Clock));
             var turn = Assert.IsType<MemberInvalidationRunner.Turn>(await runner.RunOnceAsync(ct));
             Assert.Equal((organization, queued.ActivationId), (turn.OrganizationId, turn.ActivationId));
             Assert.True(turn.Saved);

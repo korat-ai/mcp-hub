@@ -16,7 +16,7 @@ import { useMe } from '@/account/hooks';
 import { ProfileSection } from '@/account/ProfileSection';
 import { SecuritySection } from '@/account/SecuritySection';
 import { CliTokensSection } from '@/account/CliTokensSection';
-import { OrganizationSharingContext, useOrganizationSharing } from '@/account/organizationSharing';
+import { isTemporarySharingReadError, OrganizationSharingContext, useOrganizationSharing } from '@/account/organizationSharing';
 import { useMessages } from '@/i18n';
 import { accountNavMessages } from '@/i18n/accountNav';
 import { sharingMessages } from '@/i18n/sharing';
@@ -73,12 +73,14 @@ export function AccountLayout() {
   const sharing = useOrganizationSharing(me.isSuccess ? me.data.userId : undefined);
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const sharingData = sharing.isSuccess && sharing.isFetchedAfterMount ? sharing.data : undefined;
+  // A temporary read failure hides the verified overview while its action result stays mounted.
+  const retainSharingState = me.isSuccess && sharing.isFetchedAfterMount && isTemporarySharingReadError(sharing.error);
   const sharingError = me.error ?? sharing.error;
   const sharingFetchStatus = me.isPaused || sharing.isPaused ? 'paused'
     : me.isFetching || sharing.isFetching ? 'fetching' : 'idle';
-  const refreshSharing = () => {
-    const refetch = me.isError || me.isPaused ? me.refetch : sharing.refetch;
-    return refetch({ cancelRefetch: false });
+  const refreshSharing = (options = { cancelRefetch: false }) => {
+    if (me.isError || me.isPaused) return me.refetch({ cancelRefetch: false });
+    return sharing.refetch(options);
   };
   const sharingNeedsSignIn = sharingError instanceof ApiError && sharingError.status === 403;
   const tabs = TAB_ITEMS.map(({ to, key }) => ({ to, label: t[key] }));
@@ -135,7 +137,8 @@ export function AccountLayout() {
 
       {/* ── Section content ───────────────────────────────────────── */}
       <OrganizationSharingContext.Provider value={{
-        data: sharingData, error: sharingError, fetchStatus: sharingFetchStatus, refresh: refreshSharing,
+        data: sharingData ?? (retainSharingState ? sharing.data : undefined),
+        error: sharingError, fetchStatus: sharingFetchStatus, refresh: refreshSharing,
       }}>
         <Outlet />
       </OrganizationSharingContext.Provider>

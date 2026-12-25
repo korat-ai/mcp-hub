@@ -3,7 +3,8 @@ import { formatMessage, useLocale } from '@/i18n';
 import { serversMessages } from '@/i18n/servers';
 import { registryMessages } from '@/i18n/registry';
 import { statusMessages } from '@/i18n/status';
-import { useMemo } from 'react';
+import { useContext, useMemo } from 'react';
+import { PersonalWorkspacePending } from '@/hooks/personalWorkspace';
 import { ChevronRight, Cloud, Info, Server, Plus, Terminal } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/domain/EmptyState';
@@ -62,6 +63,7 @@ export function ServersPage() {
   const atDetail = useAtChildRoute('/servers/$serverId');
 
   const space = useSpace();
+  const hideRequests = useContext(PersonalWorkspacePending);
   const disable = useDisableServer();
   const enable = useEnableServer();
   const deleteSrv = useDeleteServer();
@@ -182,7 +184,7 @@ export function ServersPage() {
                   m.status, m.isAsserted ?? true, m.publisherNodeStatus, m.publisherNodeLastSeenAt,
                   presenceStaleSeconds, skewMs, nowMs, m.transport,
                 );
-                const pending = space.data.pendingAccessRequests.filter((r) =>
+                const pending = hideRequests ? [] : space.data.pendingAccessRequests.filter((r) =>
                   r.status === 'Pending' && getIdValue(r.mcpServerId) === serverId,
                 );
                 return (

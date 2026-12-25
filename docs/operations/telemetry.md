@@ -22,6 +22,7 @@ Supply any required collector credentials through deployment secrets using the e
 | --- | --- | --- |
 | `korat.space_mcp.tool.calls` | Counter of observed calls | `korat.outcome` |
 | `korat.space_mcp.tool.duration` | Histogram in seconds, from session gating to the server handling result | `korat.outcome` |
+| `korat.space_mcp.member.tool_responses` | Counter of [buffered employee responses](#buffered-employee-responses) | `korat.response`, `korat.dispatch.reason` |
 | `korat.mcp.tool_calls` | Legacy relay frame observation counter | None |
 
 The outcome labels are `succeeded`, `denied`, and `failed`. The legacy relay count has no outcome and may include the same logical call or a delivery retry. Queries on its former Space, server, or tool labels should use the Space-MCP traces for attribution.
@@ -32,7 +33,7 @@ The structured completion span has the following attributes.
 | --- | --- |
 | `korat.outcome`, `korat.reason` | Bounded classification shown below |
 | `korat.space.id` | Space from the authenticated request |
-| `korat.caller.user.id` | Authenticated OAuth user ID. The current Space-MCP route checks that this user owns the Space. |
+| `korat.caller.user.id` | Employee account for member requests, otherwise the Space owner |
 | `korat.caller.consumer.id` | Durable authorization identity derived from the OAuth client, user and Space |
 | `korat.application.id` | Validated OAuth registration ID or `unknown`. A registration can represent a shared client, and the ID does not establish the application product or instance. |
 | `korat.upstream.identity` | `unknown` until a trusted source can establish an effective upstream identity |
@@ -49,9 +50,56 @@ Unresolved tools include unknown names and names hidden by the caller's catalog.
 
 Keep completion spans and their identifiers in a restricted trace or log destination with customer-defined retention. The signal omits raw session IDs, credentials, arbitrary request IDs, raw tool names, arguments, results and exception text. Legacy relay spans remain a separate signal with Space ID, server ID and relay direction.
 
+## Buffered employee responses
+
+Use `korat.space_mcp.member.tool_responses` to investigate gaps between a
+tool result and the server writing its reply. The same collector and
+`ExportToolOutcomes` settings enable this counter. It covers member
+`tools/call` requests that produce a buffered response and reach the final
+delivery decision. It excludes owner requests, initialization, notifications,
+early refusals and dispatch failures that never produce a response body.
+
+| `korat.response` | What the server observed |
+| --- | --- |
+| `withheld` | Final admission was refused or uncertain. The server returned HTTP 404 without writing the tool reply. |
+| `write_interrupted` | The HTTP write threw or was cancelled. Some bytes may have left the server. |
+| `write_returned_confirmed` | The write returned and storage reported one matching receipt update within the confirmation wait. |
+| `write_returned_confirmation_unknown` | The write returned, but the server could not confirm that update. The row may already have been committed. |
+
+`korat.dispatch.reason` retains the tool classification from the table above.
+For example, `completed` with `withheld` means the tool finished and the reply
+was held back. A `backend_error` response can be written and confirmed. The
+two measurement tags allow up to 4 × 13 combinations per resource. They
+carry no user, session, application, service or tool identifiers. There is
+no additional span. Operators can group these observations across replicas
+without exposing completion spans.
+
+The existing tool counter and duration keep their previous meaning. A
+withheld reply counts as `denied` with reason `grant_unavailable`. An
+interrupted write contributes no completion. When a write returns, completion
+precedes the separate receipt wait. Do not add the two counters together.
+
+The server waits up to three seconds for confirmation. A retry only attempts
+to record the original receipt. If the first update committed but its reply
+was lost, the retry can match zero rows. That observation stays unknown even
+if recovery later finds a confirmed receipt. Check the original receipt
+before acting. No measurement proves device receipt or user action. Missing
+samples can also reflect a stopped process, an exporter failure or a disabled
+flag. Use durable records for individual investigations.
+
+For a Prometheus exporter translating dots to underscores and adding the
+counter suffix, the following query groups changes over ten minutes.
+Check the actual scrape names before installing a dashboard.
+
+```promql
+sum by (korat_response, korat_dispatch_reason) (
+  increase(korat_space_mcp_member_tool_responses_total[10m])
+)
+```
+
 ## Collector and log integration
 
-- **Prometheus.** Configure the collector's OTLP receiver and Prometheus exporter, then scrape the exporter's endpoint with Prometheus. Use the exported instrument names shown by your collector. The exporter can translate dots, counter suffixes, and units according to its naming configuration. Aggregate replicas by `korat_outcome` for the Space-MCP instruments. [Prometheus exporter configuration](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/main/exporter/prometheusexporter)
+- **Prometheus.** Configure the collector's OTLP receiver and Prometheus exporter, then scrape the exporter's endpoint with Prometheus. Use the exported instrument names shown by your collector. The exporter can translate dots, counter suffixes, and units according to its naming configuration. Aggregate replicas by `korat_outcome` for call counts and durations. [Prometheus exporter configuration](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/main/exporter/prometheusexporter)
 - **Grafana.** Query the Prometheus data source for dashboards or alerts and send the trace pipeline to Tempo with an OTLP exporter. Use Grafana Explore to inspect the completion span and, where available, follow trace-to-logs links. [Grafana telemetry pipelines](https://grafana.com/docs/grafana-cloud/send-data/alloy/collect/opentelemetry-to-lgtm-stack/), [Tempo trace-to-logs configuration](https://grafana.com/docs/grafana/latest/datasources/tempo/configure-tempo-data-source/configure-trace-to-logs/)
 - **Azure Monitor.** Forward the collector's metrics and traces using Azure Monitor's OTLP ingestion instructions for a configured Application Insights resource and managed workspace. Map the workspace and region in the collector, then query metrics in the Azure Monitor workspace and find individual spans in Application Insights. [Azure Monitor OTLP ingestion](https://learn.microsoft.com/azure/azure-monitor/containers/opentelemetry-protocol-ingestion)
 - **Log integration.** The completion record is an OTLP span. To centralize this record in a log store, configure collector-side span-to-log conversion with a filter for `korat.space_mcp.tool.call`, a field allowlist matching the table above, and the trace ID retained as a structured field. For Grafana Alloy, use its span logging connector and Loki trace correlation. Keep user, Space, app, server, tool and trace IDs out of log index labels. Application stdout and error tracking have their own configuration. [Grafana Alloy span logging](https://grafana.com/docs/tempo/latest/set-up-for-tracing/instrument-send/set-up-collector/grafana-alloy/automatic-logging/)
@@ -68,9 +116,16 @@ tag is `korat.outcome`.
 | --- | --- |
 | `idle` | The worker found no claimable work. Another worker might hold a lease. |
 | `checkpointed` | A page was saved with no unknown operations reported for that page. |
+| `completed` | The optional [full decision](../architecture/member-invalidation-completion.md) committed for one original approval. |
 | `uncertain` | A page was saved with one or more unresolved operations. |
 | `lost_claim` | The checkpoint was refused. Another worker may now own the task. |
 | `failed` | The turn ended with an error or exceeded its cancellation budget. |
+
+The final decision reads a new snapshot. Its `completed` outcome takes
+precedence when a missing confirmation has arrived since the last page.
+All other page counters describe only that page. A clean tail can be
+`checkpointed` while an earlier item still requires attention. The saved
+completion time and audit event are the durable result for that approval.
 
 During [opening recovery](../architecture/member-opening.md#evidence-for-an-individual-attempt),
 a previously admitted session still needs transport confirmation, even
@@ -93,6 +148,65 @@ confirmed contributes `confirmed`. A covered zero with no rows contributes
 `no_registered_work`. Uncertain evidence contributes `pending`. A repeat
 pass can observe the same session again. No identifiers or payloads are
 included. The counter cannot establish final delivery to an employee.
+
+The [employee response history](../architecture/member-response-history.md)
+uses `korat.member.recovery.response.handles`. Each saved page counts one
+observation per handle, even when it has several upstream sessions. The
+only tag is `korat.outcome`. A value of `no_writes` requires explicit
+coverage from opening and zero attempts. A value of `returned` requires
+every write to have returned at the Hub. Unconfirmed writes contribute
+`pending`. Missing coverage or inconsistent totals contribute `unknown`.
+Both cause an `uncertain` turn. One handle can be present on several
+pages. A lost checkpoint emits no response measurements. No label
+identifies the user, request or connection.
+
+The [original Space receiver](../architecture/member-receiver-stop.md)
+reports `korat.member.recovery.receiver.stops`. The only tag is
+`korat.outcome`. A plan prevented from starting contributes `blocked`.
+An original registration with confirmed local cleanup contributes `drained`.
+An unsealed plan or unconfirmed start contributes `pending`. An opening
+without verifiable receiver history contributes `unknown`. The last two
+make the turn `uncertain` even when HTTP output has finished. Each handle
+counts once per saved page. Repeated scans can count it again. A lost
+checkpoint emits no observations. A drained receiver does not establish
+client delivery or completion of the entire withdrawal.
+
+The [consumer index](../architecture/member-consumer-index.md) reports
+`korat.member.recovery.registrations` with the single tag `korat.outcome`.
+Each verified handle contributes once per saved opening page. A durable
+closure contributes `closed`. Missing or unverified registration history
+contributes `unknown` and makes the turn `uncertain`. A later scan can count
+the same handle again. Index closure alone says nothing about local delivery.
+
+For inter-node employee replies, `korat.member.recovery.transfer.handles` counts
+each handle once per saved opening page. Its only tag is `korat.outcome`.
+A covered handle with zero attempts contributes `no_transfers`. When every
+attempt matches the original receiver and backend, unfinished work contributes
+`pending`. The handle contributes `all_settled` once each attempt has a
+recorded outcome. The sender can withhold before publication without a claim.
+The original receiver can withhold after a claim or confirm that the callback
+returned. A publication alone leaves the attempt pending. Missing coverage,
+inconsistent totals or disputed identities contribute `unknown`. Both
+`pending` and `unknown` make the turn `uncertain`. A repeat scan can count
+the handle again. Device receipt remains unobserved.
+
+For [employee openings](../architecture/member-opening-history.md),
+`korat.member.recovery.openings` records one observation at the end of a
+saved grant scan, including an empty scan. The only tag is `korat.outcome`.
+For a retired approval, `no_openings` means verified coverage from issuance
+with zero reservations. `recorded` means a positive matching count. Neither
+outcome proves the entire withdrawal has finished. `awaiting_retirement`
+means a closed assignment still has its original approval. An enabled
+[recovery worker](../architecture/member-assignment-retirement.md) normally
+retires a matching approval before measuring the first page. Missing or
+inconsistent history and measurement timeouts contribute `unknown`. The
+last two outcomes make the turn `uncertain`. A later pass can observe the
+same grant again. A lost claim contributes no opening observation.
+
+An owner investigating one case can open [removal history](../architecture/member-removal-history.md)
+on the sharing page. The last saved observation and the next worker retry have separate
+timestamps. A timeout describes the Hub's check. It cannot establish how long the
+upstream service took. Keep these per-person details out of metric tags.
 
 In the external monitoring system, look for sustained failures or uncertainty
 and for the disappearance of all turns on an enabled worker. A stopped worker

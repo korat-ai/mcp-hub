@@ -1,5 +1,6 @@
 import { useMessages, useLocale, formatMessage } from '@/i18n';
 import { accessMessages } from '@/i18n/access';
+import { serviceRequestMessages } from '@/i18n/serviceRequests';
 import { overviewMessages } from '@/i18n/overview';
 import { createFileRoute, Link } from '@tanstack/react-router';
 import { useMemo, type ReactNode } from 'react';
@@ -13,10 +14,10 @@ import { useSpace } from '@/hooks/useSpace';
 import { useNow } from '@/hooks/useNow';
 import { useGrants } from '@/hooks/useGrants';
 import { useSessions } from '@/hooks/useSessions';
-import { useApproveRequest } from '@/hooks/useApproveRequest';
-import { useDenyRequest } from '@/hooks/useDenyRequest';
+import { usePersonalDecision } from '@/hooks/usePersonalDecision';
+import { useMe } from '@/account/hooks';
 import { getIdValue } from '@/lib/api';
-import { isOpenSession, shortId } from '@/lib/format';
+import { isOpenSession, shortId, visibleName } from '@/lib/format';
 import { computeSkew, deriveServerAvailability, isNodeOnline, type ServerAvailability } from '@/lib/presence';
 import { relativeFromNow } from '@/lib/time';
 import type { AccessRequestSummaryDto } from '@/types/api';
@@ -69,20 +70,25 @@ function statValue<TData>(
 
 /** Find identical display labels that refer to different identities. IDs are shown only
  * where the current overview data reveals an ambiguity. */
-function repeatedLabels(entries: { label: string; id: string }[]): Set<string> {
+function repeatedLabels(entries: { label: string; id: string }[], normalize: (text: string) => string = visibleName) {
   const first = new Map<string, string>();
   const repeated = new Set<string>();
-  for (const { label, id } of entries) {
+  for (const { label: raw, id } of entries) {
+    const label = normalize(raw);
     const other = first.get(label);
     if (other !== undefined && other !== id) repeated.add(label);
     else first.set(label, id);
   }
-  return repeated;
+  return (raw: string) => {
+    const label = normalize(raw);
+    return !label || repeated.has(label);
+  };
 }
 
-/** A mutation observer for each request keeps independent rows actionable even when responses
- * arrive out of order. Until the Space query refreshes, a successful row shows its receipt. */
-function PendingRequest({ request, nowMs, focused, spaceName, availability, showClientId, showServerId, showRequestId }: {
+function PendingRequest({ accountId, profileRefreshing, spaceId, request, nowMs, focused, spaceName, availability, showClientId, showServerId, showRequestId }: {
+  accountId?: string;
+  profileRefreshing: boolean;
+  spaceId: string;
   request: AccessRequestSummaryDto;
   nowMs: number;
   focused: boolean;
@@ -92,16 +98,14 @@ function PendingRequest({ request, nowMs, focused, spaceName, availability, show
   showServerId: boolean;
   showRequestId: boolean;
 }) {
-  const approve = useApproveRequest();
-  const deny = useDenyRequest();
   const requestId = getIdValue(request.id);
+  const { decision, decide, unavailable } = usePersonalDecision(accountId, spaceId, requestId);
   const agentId = getIdValue(request.consumerId);
   const serverId = getIdValue(request.mcpServerId);
   const agentLabel = request.consumerDisplayName ?? shortId(agentId);
   const serverLabel = request.mcpServerDisplayName || serverId;
   // Keep the toast receipt as distinguishable as the row that triggered it.
-  const args = {
-    requestId,
+  const labels = {
     agentLabel: showClientId ? `${agentLabel} (${agentId})` : agentLabel,
     serverLabel: showServerId ? `${serverLabel} (${serverId})` : serverLabel,
   };
@@ -109,12 +113,13 @@ function PendingRequest({ request, nowMs, focused, spaceName, availability, show
     <AccessRequestCard request={request} nowMs={nowMs} focused={focused}
       spaceName={spaceName} serverAvailability={availability}
       showClientId={showClientId} showServerId={showServerId} showRequestId={showRequestId}
-      onApprove={() => { deny.reset(); approve.mutate(args); }}
-      onDeny={() => { approve.reset(); deny.mutate(args); }}
-      approvePending={approve.isPending}
-      denyPending={deny.isPending}
-      outcome={approve.isSuccess ? 'approved' : deny.isSuccess ? 'denied' : undefined}
-      failure={approve.isError ? 'approve' : deny.isError ? 'deny' : undefined}
+      onApprove={() => void decide('approve', labels)}
+      onDeny={() => void decide('deny', labels)}
+      disabled={unavailable || profileRefreshing}
+      approvePending={decision?.status === 'pending' && decision.action === 'approve'}
+      denyPending={decision?.status === 'pending' && decision.action === 'deny'}
+      outcome={decision?.status === 'success' ? (decision.action === 'approve' ? 'approved' : 'denied') : undefined}
+      failure={decision?.status === 'error' ? decision.action : undefined}
     />
   );
 }
@@ -122,8 +127,10 @@ function PendingRequest({ request, nowMs, focused, spaceName, availability, show
 export function Overview() {
   const t = useMessages(accessMessages);
   const v = useMessages(overviewMessages);
+  const requests = useMessages(serviceRequestMessages);
   const locale = useLocale();
   const space = useSpace();
+  const me = useMe();
   const nowMs = useNow(8_000);
   const grants = useGrants();
   const sessions = useSessions();
@@ -131,7 +138,10 @@ export function Overview() {
   // Skew is stable between fetches — derive once per serverTime change.
   const skewMs = useMemo(() => computeSkew(space.data?.serverTime), [space.data?.serverTime]);
 
-  if (space.isPaused) return <ErrorState message={t.offline} onRetry={() => void space.refetch()} />;
+  // If Retry already belongs to the profile, keep that control mounted while
+  // both reads pause. Do not reveal any cached Space summaries while offline.
+  const retryingProfile = !me.isSuccess && me.isFetched && space.isSuccess && space.data.pendingAccessRequests.length > 0;
+  if (space.isPaused && !retryingProfile) return <ErrorState message={t.offline} onRetry={() => void space.refetch()} />;
 
   if (space.isPending) {
     return (
@@ -181,7 +191,7 @@ export function Overview() {
     : 0;
   const offlineCount = runtimes.length - onlineRuntimes;
 
-  const clientLabels = repeatedLabels([
+  const ambiguousClient = repeatedLabels([
     ...pending.map(request => ({
       id: getIdValue(request.consumerId),
       label: request.consumerDisplayName ?? shortId(getIdValue(request.consumerId)),
@@ -191,17 +201,17 @@ export function Overview() {
       label: grant.agentName ?? shortId(grant.consumerId),
     })),
   ]);
-  const serverLabels = repeatedLabels([
+  const ambiguousServer = repeatedLabels([
     ...pending.map(request => ({
       id: getIdValue(request.mcpServerId),
       label: request.mcpServerDisplayName ?? shortId(getIdValue(request.mcpServerId)),
     })),
     ...s.mcpServers.map(server => ({ id: getIdValue(server.id), label: server.displayName })),
   ]);
-  const requestPrefixes = repeatedLabels(pending.map(request => {
+  const ambiguousPrefix = repeatedLabels(pending.map(request => {
     const id = getIdValue(request.id);
     return { id, label: id.slice(0, 8) };
-  }));
+  }), prefix => prefix);
 
   const tasks: ReactNode = (
     <section className="overview-tasks" aria-labelledby="overview-task-heading">
@@ -219,7 +229,7 @@ export function Overview() {
         )}
         {servers.filter(({ availability }) => availability === 'NeedsReauth' || availability === 'Unavailable').map(({ server, availability }) => {
           const serverId = getIdValue(server.id);
-          const label = serverLabels.has(server.displayName) ? `${server.displayName} · ${serverId}` : server.displayName;
+          const label = ambiguousServer(server.displayName) ? `${server.displayName} · ${serverId}` : server.displayName;
           return (
             <Link to="/servers/$serverId" params={{ serverId }} key={serverId} className="overview-row">
               <TaskContent
@@ -253,7 +263,27 @@ export function Overview() {
       : formatMessage(t.waitingReview, { time: relativeFromNow(new Date(oldestPendingMs).toISOString(), nowMs) })
     : undefined;
 
-  const pendingSection = (
+  // Space polling cannot recover a failed profile read. Keep the retry mounted
+  // through a second attempt and keep the rest of the overview available.
+  const accountId = me.isSuccess && !me.isPaused ? me.data.userId : undefined;
+  const profileOffline = me.isPaused || space.isPaused;
+  const canRetryAccount = !me.isFetching && !profileOffline;
+  const pendingSection = pending.length > 0 && !accountId ? (
+    <section id="pending-requests" className="overview-pending" aria-label={t.pending}>
+      <h1>{t.pending}</h1>
+      {!me.isFetched && !me.isPaused ? (
+        <Skeleton className="h-32" aria-busy="true" />
+      ) : (
+        <div role="alert" className="space-y-3">
+          <p>{profileOffline ? t.offline : requests.accountLoadFailed}</p>
+          <Button type="button" variant="outline" aria-busy={me.isFetching} aria-disabled={!canRetryAccount}
+            onClick={() => { if (canRetryAccount) void me.refetch({ cancelRefetch: false }); }}>
+            {t.retry}
+          </Button>
+        </div>
+      )}
+    </section>
+  ) : (
     <section id="pending-requests" className="overview-pending" aria-label={t.pending}>
       {pending.length > 1 && (
         <header className="overview-queue-header">
@@ -266,14 +296,17 @@ export function Overview() {
           {pending.map((request) => (
             <PendingRequest
               key={`${getIdValue(s.id)}:${getIdValue(request.id)}`}
+              accountId={accountId}
+              profileRefreshing={me.isFetching}
+              spaceId={getIdValue(s.id)}
               request={request}
               nowMs={nowMs}
               focused={pending.length === 1}
               spaceName={s.displayName}
               availability={serverAvailability.get(getIdValue(request.mcpServerId))}
-              showClientId={clientLabels.has(request.consumerDisplayName ?? shortId(getIdValue(request.consumerId)))}
-              showServerId={serverLabels.has(request.mcpServerDisplayName ?? shortId(getIdValue(request.mcpServerId)))}
-              showRequestId={requestPrefixes.has(getIdValue(request.id).slice(0, 8))}
+              showClientId={ambiguousClient(request.consumerDisplayName ?? shortId(getIdValue(request.consumerId)))}
+              showServerId={ambiguousServer(request.mcpServerDisplayName ?? shortId(getIdValue(request.mcpServerId)))}
+              showRequestId={ambiguousPrefix(getIdValue(request.id).slice(0, 8))}
             />
           ))}
         </div>
@@ -296,8 +329,10 @@ export function Overview() {
         <SummaryRow label={t.active} value={statValue(grants, data => data.filter(g => g.status === 'Active').length)} sub={grants.isError ? t.loadPermissions : t.across} to="/grants" />
         <SummaryRow label={t.open} value={statValue(sessions, data => data.filter(session => isOpenSession(session.effectiveStatus)).length)}
           sub={sessions.isError ? t.loadSessions : statValue(sessions, data => formatMessage(t.total, { count: data.length.toLocaleString(locale) }))} to="/sessions" />
-        <SummaryRow label={t.requests} value={pending.length} sub={t.awaiting}
-          onClick={() => document.getElementById('pending-requests')?.scrollIntoView({ behavior: 'smooth', block: 'start' })} />
+        {accountId && (
+          <SummaryRow label={t.requests} value={pending.length} sub={t.awaiting}
+            onClick={() => document.getElementById('pending-requests')?.scrollIntoView({ behavior: 'smooth', block: 'start' })} />
+        )}
       </div>
     </section>
   );
@@ -318,7 +353,7 @@ export function Overview() {
   return (
     <div className="overview-layout">
       {pending.length ? (
-        <>{pendingSection}<aside className="overview-aside">{tasks}{summary}</aside></>
+        <>{pendingSection}{!space.isPaused && <aside className="overview-aside">{tasks}{summary}</aside>}</>
       ) : (
         <>{tasks}<aside className="overview-aside">{pendingSection}{summary}</aside></>
       )}

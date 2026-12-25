@@ -1,13 +1,18 @@
-import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { focusManager, onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRouter, RouterProvider } from '@tanstack/react-router';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ThemeProvider } from '@/components/layout/ThemeProvider';
-import { setLanguage } from '@/i18n';
+import { setLanguage, type Locale } from '@/i18n';
+import { serviceRequestMessages } from '@/i18n/serviceRequests';
+import { serviceRequestsKey, withdrawalReceiptsKey } from '@/account/serviceRequests';
+import { queryKeys } from '@/lib/queryKeys';
+import { api } from '@/lib/api';
 import { routeTree } from '@/routeTree.gen';
 import type { ServiceRequestDto, ServiceRequestsDto } from '@/types/api';
+import { expectAccessReviewTime } from '../expectAccessReviewTime';
 import { server } from '../setup';
 
 const employee = '11000000-1111-4111-a111-111111111111';
@@ -17,7 +22,14 @@ const serviceName = 'Runbooks';
 const endpoint = '/api/organization-sharing/service-requests';
 const receivedHeading = 'Service access requests';
 const sentHeading = 'Your service requests';
-const approvalLimit = 'Approved. Connection is not available yet.';
+const approvalSaved = 'Request approved.';
+const employeeNextStep = 'Start the connection again in the same app, then select and confirm this service.';
+const ownerNextStep = 'The employee needs to start the connection again in the same app, then select and confirm this service.';
+const confirmationRecorded = 'Confirmation for this service was recorded.';
+const confirmedAppCheck = 'Check whether the service works in that app. If it does, you don’t need a new request.';
+const otherRequestConfirmed = 'Another request for this service is already confirmed in this app. It won’t be replaced automatically.';
+const confirmationUnavailable = 'This request can’t be confirmed in the app yet.';
+const employeeConfirmationUnavailable = `${confirmationUnavailable} Ask your administrator to check the app registration and exact return address.`;
 
 function request(overrides: Partial<ServiceRequestDto> = {}): ServiceRequestDto {
   const now = Date.now();
@@ -48,7 +60,7 @@ function request(overrides: Partial<ServiceRequestDto> = {}): ServiceRequestDto 
 
 type Call = { id: string; action: string; body: unknown; csrf: string | null };
 
-function renderRequests(role: 'sent' | 'received', entries = [request()]) {
+function renderRequests(role: 'sent' | 'received', entries = [request()], retryAccount = false) {
   let accountId = role === 'sent' ? employee : owner;
   const response: ServiceRequestsDto = {
     accountId, sent: role === 'sent' ? entries : [], received: role === 'received' ? entries : [],
@@ -78,7 +90,7 @@ function renderRequests(role: 'sent' | 'received', entries = [request()]) {
       return decision(id, action);
     }),
   );
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: retryAccount ? 1 : false, retryDelay: 0 } } });
   const history = createMemoryHistory({ initialEntries: [role === 'sent' ? '/app/catalog' : '/app/grants'] });
   const router = createRouter({ routeTree, history, basepath: '/app' });
   const user = userEvent.setup();
@@ -88,7 +100,7 @@ function renderRequests(role: 'sent' | 'received', entries = [request()]) {
       <ThemeProvider><RouterProvider router={router} /></ThemeProvider>
     </QueryClientProvider>,
   );
-  return { user, response, calls, reads, decision, changeAccount: (id: string) => { accountId = id; } };
+  return { user, response, calls, reads, decision, router, client, changeAccount: (id: string) => { accountId = id; } };
 }
 
 async function summary(heading: string, id: string) {
@@ -105,7 +117,62 @@ async function openDialog(fixture: ReturnType<typeof renderRequests>, id: string
   return screen.findByRole('dialog');
 }
 
+function expectRequestTimes(view: ReturnType<typeof within>, row: ServiceRequestDto, locale: Locale) {
+  for (const key of ['approvedAt', 'submittedAt', 'expiresAt'] as const) {
+    const label = key === 'approvedAt' ? 'reviewedAt' : key;
+    const time = view.getByText(serviceRequestMessages[locale][label]).nextElementSibling?.querySelector('time');
+    expectAccessReviewTime(time, row[key], locale);
+  }
+}
+
+function deferred() {
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  return { pending, release };
+}
+
+async function holdWithdrawal() {
+  const row = request({ status: 'approved', confirmation: 'returnToApp' });
+  const fixture = renderRequests('sent', [row]);
+  const dialog = within(await openDialog(fixture, row.id, sentHeading, 'Withdraw request'));
+  const post = deferred();
+  fixture.decision.mockImplementationOnce(async () => {
+    await post.pending;
+    // Leave the original approval in the first read after the acknowledgement.
+    return new HttpResponse(null, { status: 204 });
+  });
+  await fixture.user.click(dialog.getByRole('button', { name: 'Withdraw request' }));
+  await waitFor(() => expect(fixture.calls).toMatchObject([{ id: row.id, action: 'withdraw',
+    body: { accountId: employee, version: row.version } }]));
+  return { ...fixture, row, post };
+}
+
+async function holdOwnerDecision(status = 204) {
+  const row = request();
+  const fixture = renderRequests('received', [row]);
+  server.use(http.get('/api/grants', () => HttpResponse.json([])));
+  const dialog = within(await openDialog(fixture, row.id, receivedHeading, 'Deny'));
+  const post = deferred();
+  fixture.decision.mockImplementationOnce(async () => {
+    await post.pending;
+    if (status === 204) fixture.response.received = [{ ...row, status: 'denied' }];
+    return new HttpResponse(null, { status });
+  });
+  await fixture.user.click(dialog.getByRole('button', { name: 'Deny' }));
+  await waitFor(() => expect(fixture.calls).toMatchObject([{ id: row.id, action: 'deny', body: { accountId: owner, version: row.version } }]));
+  return { ...fixture, row, post };
+}
+
+async function revisitRequests(user: ReturnType<typeof userEvent.setup>) {
+  const nav = within(screen.getByRole('navigation', { name: 'Main' }));
+  await user.click(nav.getByRole('link', { name: 'Activity' }));
+  await waitFor(() => expect(screen.queryByRole('region', { name: receivedHeading })).toBeNull());
+  await user.click(nav.getByRole('link', { name: 'Access' }));
+  return within(await screen.findByRole('region', { name: receivedHeading }));
+}
+
 afterEach(() => {
+  act(() => focusManager.setFocused(undefined));
   act(() => setLanguage('auto'));
   onlineManager.setOnline(true);
   vi.unstubAllGlobals();
@@ -113,12 +180,368 @@ afterEach(() => {
   document.cookie = '__Host-XSRF-TOKEN=; Max-Age=0; path=/; Secure';
 });
 
+describe('withdrawal check in the original request details', () => {
+  it.each(['sent', 'received'] as const)('shows each check independently in the %s history across languages', async role => {
+    const checks = ['no_grants', 'pending', 'incomplete', 'completed'] as const;
+    const messages = ['withdrawalNoGrants', 'withdrawalPending', 'withdrawalIncomplete', 'withdrawalCompleted'] as const;
+    const rows = checks.map((withdrawalCheck, index) => request({
+      id: `44000000-1111-4111-a111-11111111111${index}`, status: 'withdrawn', withdrawalCheck,
+    }));
+    const later = request({ id: '44000000-1111-4111-a111-111111111119', status: 'approved' });
+    const fixture = renderRequests(role, [...rows, later]);
+    const heading = role === 'sent' ? sentHeading : receivedHeading;
+    for (const [index, row] of rows.entries()) {
+      const disclosure = await summary(heading, row.id);
+      const details = within(disclosure.parentElement!);
+      expect(disclosure).toHaveTextContent('Withdrawn');
+      expect(disclosure).not.toHaveTextContent('Check after withdrawal');
+      expect(details.getByText('Check after withdrawal')).not.toBeVisible();
+      await fixture.user.click(disclosure);
+      for (const locale of ['en', 'ru', 'es'] as const) {
+        act(() => setLanguage(locale));
+        const text = serviceRequestMessages[locale];
+        expect(details.getByText(text.withdrawalCheck)).toBeVisible();
+        expect(details.getByText(text[messages[index]])).toBeVisible();
+        expect(disclosure).toHaveTextContent(text.withdrawn);
+      }
+      act(() => setLanguage('en'));
+    }
+    const laterSummary = await summary(heading, later.id);
+    await fixture.user.click(laterSummary);
+    expect(within(laterSummary.parentElement!).queryByText('Check after withdrawal')).toBeNull();
+    expect(fixture.calls).toEqual([]);
+  });
+
+  it.each(['sent', 'received'] as const)('ignores old or contradictory %s responses without hiding request history', async role => {
+    const cases: Partial<ServiceRequestDto>[] = [
+      { status: 'withdrawn' },
+      { status: 'withdrawn', withdrawalCheck: 'unknown' },
+      { status: 'withdrawn', withdrawalCheck: 'constructor' },
+      { status: 'withdrawn', withdrawalCheck: 'completed', confirmation: 'confirmed' },
+      { status: 'approved', withdrawalCheck: 'completed' },
+      { status: 'approved', withdrawalCheck: 'completed', confirmation: 'returnToApp' },
+      { status: 'approved', withdrawalCheck: 'pending', confirmation: 'confirmed' },
+    ];
+    const rows = cases.map((fields, index) => request({
+      id: `44000000-1111-4111-a111-11111111111${index}`, ...fields,
+    }));
+    const fixture = renderRequests(role, rows);
+    for (const row of rows) {
+      const disclosure = await summary(role === 'sent' ? sentHeading : receivedHeading, row.id);
+      await fixture.user.click(disclosure);
+      const details = within(disclosure.parentElement!);
+      expect(details.queryByText('Check after withdrawal')).toBeNull();
+      expect(details.queryByText(serviceRequestMessages.en.employeeReturnToApp)).toBeNull();
+      expect(details.queryByText(serviceRequestMessages.en.ownerReturnToApp)).toBeNull();
+      expect(details.queryByText(serviceRequestMessages.en.confirmationRecorded)).toBeNull();
+    }
+    expect(fixture.calls).toEqual([]);
+  });
+
+  it.each(['sent', 'received'] as const)('does not reuse a %s check after switching accounts', async role => {
+    const row = request({ status: 'withdrawn', withdrawalCheck: 'completed' });
+    const fixture = renderRequests(role, [row]);
+    const heading = role === 'sent' ? sentHeading : receivedHeading;
+    await fixture.user.click(await summary(heading, row.id));
+    expect(screen.getByText('Hub has completed its check for this request. The app may still have responses it already received.')).toBeVisible();
+    fixture.changeAccount(otherAccount);
+    fixture.response.accountId = otherAccount;
+    fixture.response[role] = [request({
+      ...row, [role === 'sent' ? 'employeeId' : 'ownerId']: otherAccount,
+      withdrawalCheck: undefined,
+    })];
+    await act(() => fixture.client.invalidateQueries({ queryKey: queryKeys.auth.me() }));
+    const disclosure = await summary(heading, row.id);
+    await fixture.user.click(disclosure);
+    expect(screen.queryByText('Check after withdrawal')).toBeNull();
+    expect(fixture.calls).toEqual([]);
+  });
+
+  it('suppresses conflicting receipt evidence for the sent request', async () => {
+    const row = request({ status: 'approved' });
+    const withdrawn = { ...row, status: 'withdrawn' as const, withdrawalCheck: 'completed' };
+    const fixture = renderRequests('sent', [withdrawn]);
+    await act(async () => {
+      fixture.client.setQueryData(withdrawalReceiptsKey(employee), [row]);
+    });
+    const disclosure = await summary(sentHeading, withdrawn.id);
+    await fixture.user.click(disclosure);
+    expect(disclosure).toHaveTextContent('Withdrawn');
+    expect(screen.queryByText('Check after withdrawal')).toBeNull();
+  });
+
+  it.each(['sent', 'received'] as const)('hides %s results during refresh and when registration or inbox verification fails', async role => {
+    const row = request({ status: 'withdrawn', withdrawalCheck: 'completed' });
+    const fixture = renderRequests(role, [row]);
+    const heading = role === 'sent' ? sentHeading : receivedHeading;
+    const disclosure = await summary(heading, row.id);
+    await fixture.user.click(disclosure);
+    expect(screen.getByText('Hub has completed its check for this request. The app may still have responses it already received.')).toBeVisible();
+    const read = deferred();
+    fixture.reads.mockImplementation(async () => {
+      await read.pending;
+      return HttpResponse.json(fixture.response);
+    });
+    await fixture.user.click(screen.getByRole('button', { name: 'Refresh requests' }));
+    expect(await screen.findByText('Checking service requests…')).toBeVisible();
+    expect(screen.queryByText('Check after withdrawal')).toBeNull();
+    fixture.response.registrationChanged = true;
+    read.release();
+    await fixture.user.click(await summary(heading, row.id));
+    expect(screen.queryByText('Check after withdrawal')).toBeNull();
+    fixture.reads.mockImplementation(() => new HttpResponse(null, { status: 503 }));
+    await fixture.user.click(screen.getByRole('button', { name: 'Refresh requests' }));
+    expect(await screen.findByText('Could not verify service requests. Refresh to check again.')).toBeVisible();
+    expect(screen.queryByText('Check after withdrawal')).toBeNull();
+    expect(fixture.calls).toEqual([]);
+  });
+});
+
 describe('employee and owner service requests', () => {
+  it.each([
+    ['sent', sentHeading, false],
+    ['sent', sentHeading, true],
+    ['received', receivedHeading, false],
+    ['received', receivedHeading, true],
+  ] as const)('reveals the complete %s request reference in expanded facts (%s, same-name entries: %s)', async (role, heading, repeated) => {
+    const first = request({ callbackNumber: 1 });
+    const second = request({
+      id: '44000000-1111-4111-a111-111111111112',
+      publicationId: '66000000-1111-4111-a111-111111111112',
+      callbackNumber: 2,
+    });
+    const rows = repeated ? [second, first] : [first];
+    const fixture = renderRequests(role, rows);
+    const pane = await screen.findByRole('region', { name: heading });
+    expect(Array.from(pane.querySelectorAll('[data-request-id]'), element => element.getAttribute('data-request-id')))
+      .toEqual(rows.map(row => row.id));
+    for (const row of rows) {
+      const disclosure = await summary(heading, row.id);
+      const details = disclosure.parentElement!;
+      expect(details).not.toHaveAttribute('open');
+      if (repeated) expect(disclosure).toHaveTextContent(row.id);
+      else expect(disclosure).not.toHaveTextContent(row.id);
+      await fixture.user.click(disclosure);
+      expect(details).toHaveAttribute('open');
+      const facts = within(details.querySelector('dl')!);
+      for (const locale of ['en', 'ru', 'es'] as const) {
+        act(() => setLanguage(locale));
+        const labels = serviceRequestMessages[locale];
+        const reference = facts.getByText(labels.requestReference, { selector: 'dt' }).nextElementSibling;
+        expect(reference).toBeVisible();
+        expect(reference?.querySelector('code')?.textContent).toBe(row.id);
+        expect(reference?.querySelector('code')).toHaveClass('wrap-anywhere');
+        expect(facts.getByText(labels.publication, { selector: 'dt' }).nextElementSibling).toHaveTextContent(row.publicationId);
+        expect(facts.getByText(labels.callbackNumber, { selector: 'dt' }).nextElementSibling).toHaveTextContent(String(row.callbackNumber));
+        expect(facts.getByText(labels.client, { selector: 'dt' }).nextElementSibling).toHaveTextContent(row.clientId);
+        expectRequestTimes(facts, row, locale);
+      }
+      expect(screen.queryByRole('dialog')).toBeNull();
+      await fixture.user.click(disclosure);
+      expect(details).not.toHaveAttribute('open');
+      act(() => setLanguage('en'));
+    }
+    expect(fixture.calls).toEqual([]);
+  });
+
+  it('scopes empty personal grants next to a confirmed employee request and links to sharing', async () => {
+    const row = request({ status: 'approved', confirmation: 'confirmed' });
+    const fixture = renderRequests('received', [row]);
+    server.use(
+      http.get('/api/grants', () => HttpResponse.json([])),
+      http.get('/api/organization-sharing', () => HttpResponse.json({
+        accountId: owner, organizations: [], ownedSpaces: [], sent: [], received: [],
+      })),
+    );
+
+    expect(await screen.findByText(confirmationRecorded)).toBeVisible();
+    expect(await screen.findByText('No personal permissions yet')).toBeVisible();
+    expect(screen.queryByText('No permissions yet')).not.toBeInTheDocument();
+    for (const [language, personal, hint, link] of [
+      ['en', 'No personal permissions yet', /personal Space.*approve a request/,
+        'Manage employee access in Team sharing'],
+      ['ru', 'Личных разрешений пока нет', /личного Пространства.*одобрите заявку/,
+        'Управлять доступом сотрудника в разделе «Общий доступ»'],
+      ['es', 'Aún no hay permisos personales', /Espacio personal.*apruebes una solicitud/,
+        'Administrar el acceso del empleado en Acceso del equipo'],
+    ] as const) {
+      act(() => setLanguage(language));
+      expect(screen.getByText(personal)).toBeVisible();
+      expect(screen.getByText(hint)).toBeVisible();
+      expect(screen.getByRole('link', { name: link })).toHaveAttribute('href', '/app/account/sharing');
+    }
+    act(() => setLanguage('en'));
+    await fixture.user.click(screen.getByRole('link', { name: 'Manage employee access in Team sharing' }));
+    expect(fixture.router.history.location.pathname).toBe('/app/account/sharing');
+    expect(await screen.findByRole('heading', { name: 'Team sharing' })).toBeVisible();
+  });
+
+  it.each([403, 404])('preserves the personal permissions empty state without organizational access (%i)', async (status) => {
+    const fixture = renderRequests('received', []);
+    fixture.reads.mockReturnValue(new HttpResponse(null, { status }));
+    server.use(http.get('/api/grants', () => HttpResponse.json([])));
+    expect(await screen.findByText('No personal permissions yet')).toBeVisible();
+    await waitFor(() => expect(fixture.reads).toHaveBeenCalledOnce());
+    if (status === 403) {
+      expect(await screen.findByRole('link', { name: 'Continue with work sign-in' })).toBeVisible();
+    } else {
+      expect(screen.queryByRole('region', { name: receivedHeading })).not.toBeInTheDocument();
+    }
+    expect(screen.queryByRole('link', { name: 'Manage employee access in Team sharing' })).not.toBeInTheDocument();
+  });
+
+  it('lets the owner retry the initial account read without losing the personal grants', async () => {
+    const row = request();
+    const fixture = renderRequests('received', [row], true);
+    const account = vi.fn()
+      .mockReturnValueOnce(new HttpResponse(null, { status: 503 }))
+      .mockReturnValueOnce(new HttpResponse(null, { status: 503 }))
+      .mockImplementation(() => HttpResponse.json({
+        userId: owner, primaryEmail: 'fixture@example.test', displayName: null,
+        providers: [], pendingEmailChange: null,
+      }));
+    const grants = vi.fn(() => HttpResponse.json([{
+      id: 'personal-grant', consumerId: 'personal-app', mcpServerId: 'personal-server',
+      agentName: 'Personal App', serverName: 'Personal Server',
+      status: 'Active', approvedAt: '2026-07-14T13:12:13Z', revokedAt: null,
+    }]));
+    server.use(http.get('/api/auth/me', account), http.get('/api/grants', grants));
+
+    const personal = await screen.findByRole('link', { name: 'Personal App' });
+    await waitFor(() => expect(account).toHaveBeenCalledTimes(2));
+    const note = await screen.findByText('Could not check your account for service requests.');
+    expect(note).toHaveRole('alert');
+    expect(screen.queryByText(row.name)).not.toBeInTheDocument();
+    expect(fixture.reads).not.toHaveBeenCalled();
+
+    act(() => setLanguage('ru'));
+    expect(screen.getByRole('button', { name: 'Повторить проверку учётной записи' })).toBeVisible();
+    act(() => setLanguage('es'));
+    expect(screen.getByRole('button', { name: 'Volver a verificar la cuenta' })).toBeVisible();
+    act(() => setLanguage('en'));
+    await fixture.user.click(screen.getByRole('button', { name: 'Retry account check' }));
+    expect(await summary(receivedHeading, row.id)).toHaveTextContent(row.name);
+    expect(screen.getByRole('link', { name: 'Personal App' })).toBe(personal);
+    expect(account).toHaveBeenCalledTimes(3);
+    expect(grants).toHaveBeenCalledOnce();
+  });
+
+  it('holds a withdrawal across Activity and back to Catalog, then honors its receipt on a stale read', async () => {
+    const { user, row, post, reads, calls, client, response } = await holdWithdrawal();
+    const result = deferred();
+    try {
+      const nav = within(screen.getByRole('navigation', { name: 'Main' }));
+      await user.click(nav.getByRole('link', { name: 'Activity' }));
+      await waitFor(() => expect(screen.queryByRole('region', { name: sentHeading })).toBeNull());
+      await user.click(nav.getByRole('link', { name: 'Catalog' }));
+      const sent = within(await screen.findByRole('region', { name: sentHeading }));
+      expect(sent.queryByText(row.name)).toBeNull();
+      const refresh = sent.getByRole('button', { name: 'Refresh requests' });
+      expect(refresh).toHaveAttribute('aria-disabled', 'true');
+      await user.click(refresh);
+      expect(reads).toHaveBeenCalledTimes(2);
+      reads.mockImplementationOnce(async () => {
+        await result.pending;
+        return HttpResponse.json(response);
+      });
+      await act(async () => post.release());
+      await waitFor(() => expect(reads).toHaveBeenCalledTimes(3));
+      expect(client.getQueryData(withdrawalReceiptsKey(employee))).toEqual([row]);
+      expect(refresh).toHaveAttribute('aria-disabled', 'true');
+      await act(async () => result.release());
+      await user.click(await sent.findByText(row.name));
+      expect(sent.queryByRole('button', { name: 'Withdraw request' })).toBeNull();
+      expect(sent.queryByRole('button', { name: 'How to continue' })).toBeNull();
+      expect(refresh).toHaveAttribute('aria-disabled', 'false');
+      expect(reads).toHaveBeenCalledTimes(3);
+      expect(calls).toHaveLength(1);
+    } finally {
+      post.release();
+      result.release();
+    }
+  });
+
+  it('keeps received decisions independent of the same account’s pending withdrawal', async () => {
+    const fixture = await holdWithdrawal();
+    const { user, calls, post, response } = fixture;
+    const received = request({ id: 'aa000000-1111-4111-a111-111111111111', ownerId: employee, employeeId: otherAccount });
+    response.received = [received];
+    server.use(http.get('/api/grants', () => HttpResponse.json([])));
+    try {
+      const nav = within(screen.getByRole('navigation', { name: 'Main' }));
+      await user.click(nav.getByRole('link', { name: 'Access' }));
+      const dialog = within(await openDialog(fixture, received.id, receivedHeading, 'Deny'));
+      fixture.decision.mockImplementationOnce(() => {
+        response.received = [{ ...received, status: 'denied' }];
+        return new HttpResponse(null, { status: 204 });
+      });
+      await user.click(dialog.getByRole('button', { name: 'Deny' }));
+      expect(await screen.findByText('Denied')).toBeVisible();
+      await user.click(nav.getByRole('link', { name: 'Catalog' }));
+      expect(await screen.findByText('Checking and saving your decision…')).toBeVisible();
+      await act(async () => post.release());
+      expect(await screen.findByText(/this request changed/i)).toBeVisible();
+      expect(calls.map(call => call.action)).toEqual(['withdraw', 'deny']);
+    } finally {
+      post.release();
+    }
+  });
+
+  it('credits a late withdrawal only to the original employee while another account is active', async () => {
+    const { changeAccount, response, client, user, post, row, calls } = await holdWithdrawal();
+    async function switchTo(next: ServiceRequestDto) {
+      changeAccount(next.employeeId);
+      response.accountId = next.employeeId;
+      response.sent = [next];
+      await act(() => client.invalidateQueries({ queryKey: queryKeys.auth.me() }));
+      await user.click(await screen.findByText(next.name));
+    }
+    try {
+      await switchTo({ ...row, employeeId: otherAccount, name: 'Other service' });
+      expect(screen.getByRole('button', { name: 'Withdraw request' })).toBeEnabled();
+      await act(async () => post.release());
+      await waitFor(() => expect(client.getQueryData(withdrawalReceiptsKey(employee))).toEqual([row]));
+      expect(client.getQueryData(withdrawalReceiptsKey(otherAccount))).toEqual([]);
+      expect(screen.getByRole('button', { name: 'Withdraw request' })).toBeEnabled();
+      await switchTo(row);
+      expect(screen.queryByRole('button', { name: 'Withdraw request' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'How to continue' })).toBeNull();
+      expect(calls).toHaveLength(1);
+    } finally {
+      post.release();
+    }
+  });
+
+  it('rejects a withdrawal receipt from before sign-out even when the employee signs in again', async () => {
+    const updates = vi.spyOn(api.organizationSharing.serviceRequests, 'update');
+    const { user, router, client, post, row } = await holdWithdrawal();
+    try {
+      server.use(http.post('/api/auth/signout', () => new HttpResponse(null, { status: 204 })));
+      await user.click(screen.getByRole('button', { name: 'Sign out' }));
+      await waitFor(() => expect(router.state.location.pathname).toBe('/signin'));
+      await act(() => router.navigate({ to: '/catalog' }));
+      await user.click(await screen.findByText(row.name));
+      await act(async () => {
+        post.release();
+        await updates.mock.results[0].value;
+      });
+      expect(client.getQueryData(withdrawalReceiptsKey(employee))).toEqual([]);
+      expect(screen.getByRole('button', { name: 'Withdraw request' })).toBeEnabled();
+    } finally {
+      post.release();
+    }
+  });
+
   it.each(['pending', 'approved'] as const)('withdraws a %s employee request even when ordinary catalog is denied', async (status) => {
     document.cookie = '__Host-XSRF-TOKEN=synthetic-csrf; path=/; Secure';
     const row = request({ status, offlineAccess: true, mode: 'localProfile' });
     const fixture = renderRequests('sent', [row]);
-    const dialog = within(await openDialog(fixture, row.id, sentHeading, 'Withdraw request'));
+    const disclosure = await summary(sentHeading, row.id);
+    await fixture.user.click(disclosure);
+    const card = within(disclosure.parentElement!);
+    expectRequestTimes(card, row, 'en');
+    await fixture.user.click(card.getByRole('button', { name: 'Withdraw request' }));
+    const dialog = within(await screen.findByRole('dialog'));
 
     expect(dialog.getByText(row.employeeName!)).toBeVisible();
     expect(dialog.getByText(row.ownerName!)).toBeVisible();
@@ -131,8 +554,7 @@ describe('employee and owner service requests', () => {
     expect(dialog.getByText('Local execution through the publisher')).toBeVisible();
     expect(dialog.getByText('korat:mcp')).toBeVisible();
     expect(dialog.getByText('offline_access')).toBeVisible();
-    expect(dialog.getByText(new Date(row.approvedAt).toLocaleString('en'))).toHaveAttribute('datetime', row.approvedAt);
-    expect(dialog.getByText(new Date(row.expiresAt).toLocaleString('en'))).toHaveAttribute('datetime', row.expiresAt);
+    expectRequestTimes(dialog, row, 'en');
     expect(fixture.calls).toEqual([]);
 
     await fixture.user.click(dialog.getByRole('button', { name: 'Withdraw request' }));
@@ -145,10 +567,149 @@ describe('employee and owner service requests', () => {
     expect(screen.queryByRole('button', { name: 'Withdraw request' })).toBeNull();
   });
 
+  it('shows different employees for the same service without opening their requests', async () => {
+    const first = request();
+    const second = request({
+      id: '44000000-1111-4111-a111-111111111112',
+      employeeId: otherAccount,
+      employeeName: 'ليلى Laila — ' + 'ДлинноеИмя'.repeat(12),
+    });
+    const fixture = renderRequests('received', [first, second]);
+    for (const row of [first, second]) {
+      const disclosure = await summary(receivedHeading, row.id);
+      expect(disclosure.parentElement).not.toHaveAttribute('open');
+      expect(disclosure).toHaveTextContent('Employee:');
+      const name = within(disclosure).getByText(row.employeeName!);
+      expect(name.tagName).toBe('BDI');
+      expect(name).toHaveClass('wrap-anywhere');
+      expect(name.textContent).toBe(row.employeeName);
+      expect(disclosure).toHaveTextContent(row.id);
+      expect(disclosure).not.toHaveTextContent(row.employeeId);
+    }
+    expect(fixture.calls).toEqual([]);
+    expect(fixture.reads).toHaveBeenCalledOnce();
+  });
+
+  it('shows a single named requester but preserves its more detailed identity in the card', async () => {
+    const row = request();
+    const fixture = renderRequests('received', [row]);
+    const disclosure = await summary(receivedHeading, row.id);
+    expect(disclosure).toHaveTextContent('Employee: Sam Example');
+    expect(disclosure).not.toHaveTextContent(row.employeeId);
+    expect(disclosure).not.toHaveTextContent(row.id);
+    await fixture.user.click(disclosure);
+    const employeeFact = within(disclosure.parentElement!).getByText('Employee', { selector: 'dt' }).nextElementSibling;
+    expect(employeeFact).toHaveTextContent(row.employeeName!);
+    expect(employeeFact).toHaveTextContent(row.employeeId);
+  });
+
+  it.each([null, '\u200b', '\u200d', '\u200e', '\u2067\u2069', '\u034f', '\u{e0100}'])('shows the exact employee ID when the visible name is unavailable (%j)', async (employeeName) => {
+    const row = request({ employeeName });
+    renderRequests('received', [row]);
+    const disclosure = await summary(receivedHeading, row.id);
+    expect(disclosure).toHaveTextContent('Employee:');
+    expect(disclosure.querySelector('bdi:not([dir])')).toBeNull();
+    expect(disclosure.querySelector('bdi[dir="ltr"]')).toHaveTextContent(row.employeeId);
+    expect(disclosure).not.toHaveTextContent(row.id);
+  });
+
+  it.each(['\u200d', '\u200e', '\u2067\u2069', '\u{e0100}'])('preserves names with default-ignorable characters and disambiguates their visible matches (%j)', async (invisible) => {
+    const first = request();
+    const second = request({
+      id: '44000000-1111-4111-a111-111111111112',
+      employeeId: otherAccount, employeeName: `${first.employeeName}${invisible}`,
+    });
+    renderRequests('received', [first, second]);
+    for (const row of [first, second]) {
+      const disclosure = await summary(receivedHeading, row.id);
+      expect(disclosure.querySelector('bdi:not([dir])')?.textContent).toBe(row.employeeName);
+      expect(disclosure.querySelector('bdi[dir="ltr"]')).toHaveTextContent(row.employeeId);
+      expect(disclosure).toHaveTextContent(row.id);
+    }
+  });
+
+  it('distinguishes a visible name that matches another employee’s fallback ID', async () => {
+    const unnamed = request({ employeeName: '\u200e\u200d' });
+    const named = request({
+      id: '44000000-1111-4111-a111-111111111112',
+      employeeId: otherAccount, employeeName: `${unnamed.employeeId}\u200e`,
+    });
+    renderRequests('received', [unnamed, named]);
+    const unnamedDisclosure = await summary(receivedHeading, unnamed.id);
+    expect(unnamedDisclosure.querySelector('bdi:not([dir])')).toBeNull();
+    expect(unnamedDisclosure.querySelector('bdi[dir="ltr"]')).toHaveTextContent(unnamed.employeeId);
+    const namedDisclosure = await summary(receivedHeading, named.id);
+    expect(namedDisclosure.querySelector('bdi:not([dir])')?.textContent).toBe(named.employeeName);
+    expect(namedDisclosure.querySelector('bdi[dir="ltr"]')).toHaveTextContent(named.employeeId);
+    expect(namedDisclosure).toHaveTextContent(named.id);
+  });
+
+  it('distinguishes visually matching names, while repeated requests by one account keep just the name', async () => {
+    const first = request({ employeeName: 'Sam José\u200b' });
+    const second = request({
+      id: '44000000-1111-4111-a111-111111111112', employeeId: otherAccount, employeeName: ' Sam  Jose\u0301 ',
+    });
+    const third = request({
+      id: '44000000-1111-4111-a111-111111111113', employeeName: 'Another Name',
+    });
+    const fourth = request({
+      ...third, id: '44000000-1111-4111-a111-111111111114', employeeId: employee.replaceAll('-', ''),
+    });
+    renderRequests('received', [first, second, third, fourth]);
+
+    for (const row of [first, second]) {
+      const disclosure = await summary(receivedHeading, row.id);
+      expect(disclosure.querySelector('bdi:not([dir])')?.textContent).toBe(row.employeeName);
+      expect(disclosure.querySelector('bdi[dir="ltr"]')).toHaveTextContent(row.employeeId);
+      expect(disclosure).toHaveTextContent(row.id);
+    }
+    for (const row of [third, fourth]) {
+      const disclosure = await summary(receivedHeading, row.id);
+      expect(disclosure).toHaveTextContent('Another Name');
+      expect(disclosure).not.toHaveTextContent(row.employeeId);
+      expect(disclosure).toHaveTextContent(row.id);
+    }
+  });
+
+  it('keeps employee identity out of sent request summaries', async () => {
+    const row = request();
+    const fixture = renderRequests('sent', [row]);
+    const disclosure = await summary(sentHeading, row.id);
+    expect(disclosure).not.toHaveTextContent(row.employeeName!);
+    expect(disclosure).not.toHaveTextContent(row.employeeId);
+    expect(disclosure).not.toHaveTextContent('Employee:');
+    await fixture.user.click(disclosure);
+    expect(within(disclosure.parentElement!).getByText(row.employeeName!)).toBeVisible();
+  });
+
+  it('hides requester names while refreshing the owner account', async () => {
+    const row = request();
+    const fixture = renderRequests('received', [row]);
+    const disclosure = await summary(receivedHeading, row.id);
+    expect(disclosure).toHaveTextContent(row.employeeName!);
+    const accountRead = deferred();
+    server.use(http.get('/api/auth/me', async () => {
+      await accountRead.pending;
+      return HttpResponse.json({ userId: owner, primaryEmail: 'fixture@example.test', displayName: null,
+        providers: [], pendingEmailChange: null });
+    }));
+    try {
+      act(() => { void fixture.client.invalidateQueries({ queryKey: queryKeys.auth.me() }); });
+      await waitFor(() => expect(screen.queryByText(row.employeeName!)).not.toBeInTheDocument());
+      expect(screen.queryByText(row.employeeId)).not.toBeInTheDocument();
+      expect(fixture.calls).toEqual([]);
+    } finally {
+      await act(async () => accountRead.release());
+    }
+    expect(await summary(receivedHeading, row.id)).toHaveTextContent(row.employeeName!);
+  });
+
   it('reviews an exact namesake by keyboard in three languages even when owner grants fail', async () => {
     const first = request({ callbackNumber: 1 });
     const second = request({
       id: '44000000-1111-4111-a111-111111111112',
+      version: '55000000-1111-4111-a111-111111111112',
+      employeeId: otherAccount,
       publicationId: '66000000-1111-4111-a111-111111111112',
       revision: '77000000-1111-4111-a111-111111111112',
       callbackNumber: 2,
@@ -157,7 +718,18 @@ describe('employee and owner service requests', () => {
     const disclosure = await summary(receivedHeading, second.id);
     expect(disclosure).toHaveTextContent(second.id);
     expect(disclosure).toHaveTextContent(second.organizationName);
-    expect(await summary(receivedHeading, first.id)).toHaveTextContent(first.id);
+    const firstDisclosure = await summary(receivedHeading, first.id);
+    expect(firstDisclosure).toHaveTextContent(first.id);
+    for (const [lang, label] of [['en', 'Employee'], ['ru', 'Сотрудник'], ['es', 'Empleado']] as const) {
+      act(() => setLanguage(lang));
+      expect(firstDisclosure).toHaveTextContent(`${label}: ${first.employeeName}`);
+      expect(firstDisclosure).toHaveTextContent(first.employeeId);
+      expect(firstDisclosure).not.toHaveTextContent(second.employeeId);
+      expect(disclosure).toHaveTextContent(`${label}: ${second.employeeName}`);
+      expect(disclosure).toHaveTextContent(second.employeeId);
+      expect(disclosure).not.toHaveTextContent(first.employeeId);
+    }
+    act(() => setLanguage('en'));
     act(() => disclosure.focus());
     await fixture.user.keyboard('{Enter}');
     expect(within(disclosure.parentElement!).getByText('Callback number').nextElementSibling).toHaveTextContent('2');
@@ -165,29 +737,281 @@ describe('employee and owner service requests', () => {
     act(() => approve.focus());
     await fixture.user.keyboard('{Enter}');
     const modal = await screen.findByRole('dialog', { name: 'Approve the request for Runbooks?' });
+    expect(modal).toHaveAccessibleDescription('This records your approval. The employee can see your decision in their service requests.');
+    expect(within(modal).getByText('Request reference').nextElementSibling).toHaveTextContent(second.id);
+    expect(within(modal).queryByText(first.id)).not.toBeInTheDocument();
     expect(within(modal).getByText(second.revision)).toBeVisible();
+    expect(within(modal).getByText(second.employeeId)).toBeVisible();
+    expect(within(modal).queryByText(first.employeeId)).toBeNull();
     expect(within(modal).getByText('Callback number').nextElementSibling).toHaveTextContent('2');
     expect(within(modal).queryByText(first.revision)).toBeNull();
     expect(within(modal).queryByText('offline_access')).toBeNull();
+    expectRequestTimes(within(modal), second, 'en');
     const confirm = within(modal).getByRole('button', { name: 'Approve' });
     act(() => confirm.focus());
 
     act(() => setLanguage('ru'));
     expect(screen.getByRole('dialog', { name: 'Одобрить запрос к сервису «Runbooks»?' })).toBe(modal);
+    expect(modal).toHaveAccessibleDescription('Одобрение сохранится. Сотрудник увидит ваше решение в списке своих запросов.');
+    expect(within(modal).getByText('Идентификатор запроса').nextElementSibling).toHaveTextContent(second.id);
     expect(within(modal).getByRole('button', { name: 'Одобрить' })).toBe(confirm);
     expect(within(modal).getByText('Номер адреса возврата').nextElementSibling).toHaveTextContent('2');
+    expectRequestTimes(within(modal), second, 'ru');
     expect(confirm).toHaveFocus();
     act(() => setLanguage('es'));
     expect(screen.getByRole('dialog', { name: '¿Aprobar la solicitud para Runbooks?' })).toBe(modal);
+    expect(modal).toHaveAccessibleDescription('Se guardará tu aprobación. El empleado podrá ver tu decisión en su lista de solicitudes.');
+    expect(within(modal).getByText('Referencia de la solicitud').nextElementSibling).toHaveTextContent(second.id);
     expect(within(modal).getByRole('button', { name: 'Aprobar' })).toHaveFocus();
     expect(within(modal).getByText('Número de URL de retorno').nextElementSibling).toHaveTextContent('2');
+    expectRequestTimes(within(modal), second, 'es');
     expect(within(modal).getByText(second.revision)).toBeVisible();
 
+    fixture.decision.mockImplementationOnce(() => {
+      fixture.response.received = [first, { ...second, status: 'approved', confirmation: 'returnToApp' }];
+      return new HttpResponse(null, { status: 204 });
+    });
     await fixture.user.keyboard('{Enter}');
-    expect(await screen.findByText('Solicitud aprobada. La conexión aún no está disponible.')).toBeVisible();
+    expect(await screen.findByText('Solicitud aprobada.')).toBeVisible();
     expect(await summary('Solicitudes de acceso a servicios', first.id)).toHaveTextContent('Pendiente');
-    expect(await summary('Solicitudes de acceso a servicios', second.id)).toHaveTextContent('Aprobada');
+    const approved = await summary('Solicitudes de acceso a servicios', second.id);
+    expect(approved).toHaveTextContent('Aprobada');
+    expect(within(approved).getByText('El empleado debe volver a iniciar la conexión desde la misma aplicación y, después, seleccionar y confirmar este servicio.')).toBeVisible();
+    expect(within(approved.parentElement!).queryByRole('link', { hidden: true })).not.toBeInTheDocument();
+    act(() => setLanguage('ru'));
+    expect(within(approved).getByText('Сотруднику нужно заново начать подключение в том же приложении, затем выбрать и подтвердить этот сервис.')).toBeVisible();
+    act(() => setLanguage('en'));
+    expect(within(approved).getByText(ownerNextStep)).toBeVisible();
     expect(fixture.calls).toMatchObject([{ id: second.id, action: 'approve', body: { accountId: owner, version: second.version } }]);
+  });
+
+  it('carries the reference and confirmation of each same-service withdrawal into the dialog', async () => {
+    const confirmed = request({ status: 'approved', confirmation: 'confirmed', offlineAccess: true });
+    const other = request({
+      ...confirmed,
+      id: '44000000-1111-4111-a111-111111111112',
+      version: '55000000-1111-4111-a111-111111111112',
+      confirmation: 'otherConfirmed',
+      offlineAccess: false,
+    });
+    const fixture = renderRequests('sent', [confirmed, other]);
+    const firstSummary = await summary(sentHeading, confirmed.id);
+    act(() => firstSummary.focus());
+    await fixture.user.keyboard('{Enter}');
+    const firstWithdraw = within(firstSummary.parentElement!).getByRole('button', { name: 'Withdraw request' });
+    act(() => firstWithdraw.focus());
+    await fixture.user.keyboard('{Enter}');
+    const firstDialog = within(await screen.findByRole('dialog'));
+    expect(firstDialog.getByText('Request reference').nextElementSibling).toHaveTextContent(confirmed.id);
+    expect(firstDialog.getByText('App confirmation').nextElementSibling).toHaveTextContent(confirmationRecorded);
+    expect(firstDialog.getByText('offline_access')).toBeVisible();
+
+    await fixture.user.keyboard('{Escape}');
+    await waitFor(() => expect(firstWithdraw).toHaveFocus());
+    expect(fixture.calls).toEqual([]);
+
+    const otherDialog = within(await openDialog(fixture, other.id, sentHeading, 'Withdraw request'));
+    expect(otherDialog.getByText('Request reference').nextElementSibling).toHaveTextContent(other.id);
+    expect(otherDialog.getByText('App confirmation').nextElementSibling).toHaveTextContent(otherRequestConfirmed);
+    expect(otherDialog.queryByText(confirmed.id)).not.toBeInTheDocument();
+    expect(otherDialog.queryByText('offline_access')).not.toBeInTheDocument();
+    expect(otherDialog.queryByText(employeeNextStep)).not.toBeInTheDocument();
+
+    act(() => setLanguage('ru'));
+    expect(otherDialog.getByText('Идентификатор запроса').nextElementSibling).toHaveTextContent(other.id);
+    expect(otherDialog.getByText('Подтверждение в приложении').nextElementSibling)
+      .toHaveTextContent('В этом приложении уже подтверждён другой запрос к тому же сервису. Автоматической замены не будет.');
+    act(() => setLanguage('es'));
+    expect(otherDialog.getByText('Referencia de la solicitud').nextElementSibling).toHaveTextContent(other.id);
+    expect(otherDialog.getByText('Confirmación en la aplicación').nextElementSibling)
+      .toHaveTextContent('En esta aplicación ya se confirmó otra solicitud para el mismo servicio. No se sustituirá automáticamente.');
+    act(() => setLanguage('en'));
+
+    await fixture.user.click(otherDialog.getByRole('button', { name: 'Withdraw request' }));
+    expect(await screen.findByText('Request withdrawn.')).toBeVisible();
+    expect(await summary(sentHeading, confirmed.id)).toHaveTextContent(confirmationRecorded);
+    expect(fixture.calls).toMatchObject([{ id: other.id, action: 'withdraw', body: { accountId: employee, version: other.version } }]);
+  });
+
+  it('tells the employee to start again in the same app and replaces that instruction after confirmation', async () => {
+    const row = request({ status: 'approved', confirmation: 'returnToApp' });
+    const fixture = renderRequests('sent', [row]);
+    const approved = await summary(sentHeading, row.id);
+
+    expect(approved).toHaveTextContent('Approved');
+    expect(approved).toHaveTextContent(row.clientName);
+    expect(within(approved).getByText(employeeNextStep)).toBeVisible();
+    expect(within(approved.parentElement!).queryByRole('link', { hidden: true })).not.toBeInTheDocument();
+
+    act(() => setLanguage('ru'));
+    expect(within(approved).getByText('Заново начните подключение в том же приложении, затем выберите и подтвердите этот сервис.')).toBeVisible();
+    act(() => setLanguage('es'));
+    expect(within(approved).getByText('Vuelve a iniciar la conexión desde la misma aplicación. Luego selecciona y confirma este servicio.')).toBeVisible();
+
+    act(() => setLanguage('en'));
+    fixture.response.sent = [{ ...row, confirmation: 'confirmed' }];
+    await fixture.user.click(screen.getByRole('button', { name: 'Refresh requests' }));
+    expect(await screen.findByText(confirmationRecorded)).toBeVisible();
+    expect(screen.getByText(confirmedAppCheck)).toBeVisible();
+    expect(screen.queryByText(employeeNextStep)).not.toBeInTheDocument();
+    expect(fixture.calls).toEqual([]);
+  });
+
+  it.each([
+    ['sent', sentHeading],
+    ['received', receivedHeading],
+  ] as const)('shows recorded confirmation with app-check guidance only for the employee (%s)', async (role, heading) => {
+    const row = request({ status: 'approved', confirmation: 'confirmed' });
+    const fixture = renderRequests(role, [row]);
+    const approved = await summary(heading, row.id);
+
+    expect(within(approved).getByText(confirmationRecorded)).toBeVisible();
+    expect(approved).toHaveTextContent('Approved');
+    await fixture.user.click(approved);
+    const card = within(approved.parentElement!);
+    expect(card.queryByText(/start the connection again|connected|application cannot connect/i)).not.toBeInTheDocument();
+    expect(card.queryByRole('link')).not.toBeInTheDocument();
+    if (role === 'sent') {
+      expect(screen.getByText('Personal catalog unavailable. This account has no personal Space.')).toBeVisible();
+      expect(card.getAllByRole('button')).toEqual([
+        card.getByRole('button', { name: 'View service' }),
+        card.getByRole('button', { name: 'Withdraw request' }),
+      ]);
+    } else {
+      expect(card.queryByRole('button')).not.toBeInTheDocument();
+    }
+
+    for (const [language, recorded, appCheck] of [
+      ['en', confirmationRecorded, confirmedAppCheck],
+      ['ru', 'Подтверждение этого сервиса зафиксировано.',
+        'Проверьте, работает ли сервис в этом приложении. Если работает, новая заявка не нужна.'],
+      ['es', 'Se registró la confirmación de este servicio.',
+        'Comprueba si el servicio funciona en esa aplicación. Si funciona, no hace falta otra solicitud.'],
+    ] as const) {
+      act(() => setLanguage(language));
+      expect(within(approved).getByText(recorded)).toBeVisible();
+      if (role === 'sent') expect(within(approved).getByText(appCheck)).toBeVisible();
+      else expect(card.queryByText(appCheck)).not.toBeInTheDocument();
+    }
+    expect(fixture.calls).toEqual([]);
+    if (role === 'sent') {
+      act(() => setLanguage('en'));
+      fixture.response.sent = [{ ...row, status: 'withdrawn' }];
+      await fixture.user.click(screen.getByRole('button', { name: 'Refresh requests' }));
+      expect(await screen.findByText('Withdrawn')).toBeVisible();
+      const closed = await summary(sentHeading, row.id);
+      const closedCard = within(closed.parentElement!);
+      expect(closedCard.queryByText(confirmationRecorded)).not.toBeInTheDocument();
+      expect(closedCard.queryByText(confirmedAppCheck)).not.toBeInTheDocument();
+      expect(closedCard.queryByRole('button', { hidden: true })).not.toBeInTheDocument();
+      expect(fixture.calls).toEqual([]);
+    }
+  });
+
+  it.each([
+    ['sent', sentHeading],
+    ['received', receivedHeading],
+  ] as const)('gives unavailable-confirmation guidance and drops it on expiry for %s requests', async (role, heading) => {
+    const expiresAt = new Date(Date.now() + 3_600_000).toISOString();
+    const confirmed = request({ status: 'approved', confirmation: 'confirmed', offlineAccess: true });
+    const other = request({
+      id: '44000000-1111-4111-a111-111111111112',
+      status: 'approved', confirmation: 'otherConfirmed', expiresAt,
+    });
+    const unavailable = request({
+      id: '44000000-1111-4111-a111-111111111113', publicationId: '66000000-1111-4111-a111-111111111113',
+      name: 'Release notes', status: 'approved', confirmation: 'unavailable', expiresAt,
+    });
+    const fixture = renderRequests(role, [confirmed, other, unavailable]);
+    const confirmedSummary = await summary(heading, confirmed.id);
+    const otherSummary = await summary(heading, other.id);
+    const unavailableSummary = await summary(heading, unavailable.id);
+
+    expect(within(confirmedSummary).getByText(confirmationRecorded)).toBeVisible();
+    expect(within(otherSummary).getByText(otherRequestConfirmed)).toBeVisible();
+    const unavailableMessage = role === 'sent' ? employeeConfirmationUnavailable : confirmationUnavailable;
+    expect(within(unavailableSummary).getByText(unavailableMessage)).toBeVisible();
+    for (const card of [otherSummary, unavailableSummary]) {
+      expect(card).toHaveTextContent('Approved');
+      expect(within(card).queryByText(confirmationRecorded)).not.toBeInTheDocument();
+      expect(within(card).queryByText(confirmedAppCheck)).not.toBeInTheDocument();
+      expect(within(card.parentElement!).queryByRole('link', { hidden: true })).not.toBeInTheDocument();
+    }
+
+    act(() => setLanguage('ru'));
+    expect(within(otherSummary).getByText('В этом приложении уже подтверждён другой запрос к тому же сервису. Автоматической замены не будет.')).toBeVisible();
+    expect(within(unavailableSummary).getByText(role === 'sent'
+      ? 'Этот запрос пока нельзя подтвердить в приложении. Уточните у администратора регистрацию приложения и точный адрес возврата.'
+      : 'Этот запрос пока нельзя подтвердить в приложении.')).toBeVisible();
+    act(() => setLanguage('es'));
+    expect(within(otherSummary).getByText('En esta aplicación ya se confirmó otra solicitud para el mismo servicio. No se sustituirá automáticamente.')).toBeVisible();
+    expect(within(unavailableSummary).getByText(role === 'sent'
+      ? 'Esta solicitud aún no se puede confirmar en la aplicación. Pide al administrador que compruebe el registro de la aplicación y la dirección de retorno exacta.'
+      : 'Esta solicitud aún no se puede confirmar en la aplicación.')).toBeVisible();
+    act(() => setLanguage('en'));
+
+    vi.spyOn(Date, 'now').mockReturnValue(Date.parse(expiresAt));
+    await waitFor(() => {
+      expect(otherSummary).toHaveTextContent('Expired');
+      expect(unavailableSummary).toHaveTextContent('Expired');
+    }, { timeout: 2_000 });
+    expect(within(otherSummary).queryByText(otherRequestConfirmed)).not.toBeInTheDocument();
+    expect(within(unavailableSummary).queryByText(unavailableMessage)).not.toBeInTheDocument();
+    expect(within(confirmedSummary).getByText(confirmationRecorded)).toBeVisible();
+    expect(fixture.calls).toEqual([]);
+  });
+
+  it.each([undefined, null, 'futureState'])('keeps approval visible without instructions for confirmation %s', async (confirmation) => {
+    const row = request({ status: 'approved' });
+    const fixture = renderRequests('sent', [row]);
+    fixture.reads.mockImplementation(() => HttpResponse.json({
+      ...fixture.response, sent: [{ ...row, confirmation }],
+    }));
+    const approved = await summary(sentHeading, row.id);
+    expect(approved).toHaveTextContent('Approved');
+    await fixture.user.click(approved);
+    const card = within(approved.parentElement!);
+    expect(card.getByRole('button', { name: 'Withdraw request' })).toBeVisible();
+    expect(card.queryByText(/start the connection again|confirmation for this service|application cannot connect/i)).not.toBeInTheDocument();
+    expect(card.queryByText(otherRequestConfirmed)).not.toBeInTheDocument();
+    expect(card.queryByText(employeeConfirmationUnavailable)).not.toBeInTheDocument();
+    expect(card.queryByText(confirmationUnavailable)).not.toBeInTheDocument();
+    expect(card.queryByRole('link')).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['returnToApp', employeeNextStep],
+    ['confirmed', confirmedAppCheck],
+  ] as const)('removes %s guidance when the deadline passes on the open page', async (confirmation, guidance) => {
+    const row = request({ status: 'approved', confirmation });
+    const fixture = renderRequests('sent', [row]);
+    const approved = await summary(sentHeading, row.id);
+    expect(within(approved).getByText(guidance)).toBeVisible();
+    await fixture.user.click(approved);
+    const card = within(approved.parentElement!);
+    expect(card.getByRole('button', { name: 'Withdraw request' })).toBeVisible();
+
+    vi.spyOn(Date, 'now').mockReturnValue(Date.parse(row.expiresAt));
+    await waitFor(() => expect(approved).toHaveTextContent('Expired'), { timeout: 2_000 });
+    expect(card.queryByText(guidance)).not.toBeInTheDocument();
+    expect(card.queryByRole('button', { name: 'Withdraw request' })).not.toBeInTheDocument();
+    expect(fixture.calls).toEqual([]);
+  });
+
+  describe.each([
+    ['sent', sentHeading],
+    ['received', receivedHeading],
+  ] as const)('%s requests', (role, heading) => {
+    it.each(['pending', 'denied', 'withdrawn', 'expired'] as const)('ignores confirmation on a %s request', async (status) => {
+      const row = request({ status, confirmation: 'confirmed' });
+      const fixture = renderRequests(role, [row]);
+      const disclosure = await summary(heading, row.id);
+      await fixture.user.click(disclosure);
+      const card = within(disclosure.parentElement!);
+      expect(card.queryByText(confirmationRecorded)).not.toBeInTheDocument();
+      expect(card.queryByText(ownerNextStep)).not.toBeInTheDocument();
+      expect(card.queryByText(confirmedAppCheck)).not.toBeInTheDocument();
+    });
   });
 
   it('closes and restores focus on cancellation without sending a decision', async () => {
@@ -211,21 +1035,50 @@ describe('employee and owner service requests', () => {
     expect(fixture.calls).toEqual([]);
   });
 
-  it('rejects the same name and request version if the candidate changed', async () => {
+  it.each([
+    { revision: '77000000-1111-4111-a111-111111111199' },
+    { name: 'New title' },
+    { employeeName: null },
+    { ownerName: 'Different owner label' },
+    { clientName: 'Another app label' },
+  ])('requires a fresh review when displayed facts change at the same version (%j)', async changed => {
     const row = request();
     const fixture = renderRequests('received', [row]);
     const dialog = within(await openDialog(fixture, row.id, receivedHeading, 'Approve'));
-    fixture.response.received = [{ ...row, revision: '77000000-1111-4111-a111-111111111199' }];
+    fixture.response.received = [{ ...row, ...changed }];
     await fixture.user.click(dialog.getByRole('button', { name: 'Approve' }));
     expect(await screen.findByText(/this request changed/i)).toBeVisible();
     expect(fixture.calls).toEqual([]);
+  });
+
+  it('requires a new withdrawal review after confirmation changes without a request version change', async () => {
+    const row = request({ status: 'approved', confirmation: 'returnToApp' });
+    const fixture = renderRequests('sent', [row]);
+    const dialog = within(await openDialog(fixture, row.id, sentHeading, 'Withdraw request'));
+    const previousConfirmation = dialog.queryByText('App confirmation')?.nextElementSibling;
+    expect(dialog.queryByText(employeeNextStep)).not.toBeInTheDocument();
+
+    fixture.response.sent = [{ ...row, confirmation: 'confirmed' }];
+    await fixture.user.click(dialog.getByRole('button', { name: 'Withdraw request' }));
+    expect(await screen.findByText(/this request changed/i)).toBeVisible();
+    expect(fixture.calls).toEqual([]);
+    expect(previousConfirmation).toHaveTextContent('Confirmation for this request has not been recorded yet.');
+    expect(await summary(sentHeading, row.id)).toHaveTextContent(confirmationRecorded);
+
+    const updated = within(await openDialog(fixture, row.id, sentHeading, 'Withdraw request'));
+    expect(updated.getByText('App confirmation').nextElementSibling).toHaveTextContent(confirmationRecorded);
+    await fixture.user.click(updated.getByRole('button', { name: 'Withdraw request' }));
+    expect(await screen.findByText('Request withdrawn.')).toBeVisible();
+    expect(fixture.calls).toMatchObject([{ id: row.id, action: 'withdraw', body: { accountId: employee, version: row.version } }]);
   });
 
   it('withdraws after a concurrent approval using the originally confirmed version', async () => {
     const row = request();
     const fixture = renderRequests('sent', [row]);
     const dialog = within(await openDialog(fixture, row.id, sentHeading, 'Withdraw request'));
-    fixture.response.sent = [{ ...row, status: 'approved', version: '55000000-1111-4111-a111-111111111122' }];
+    fixture.response.sent = [{
+      ...row, status: 'approved', version: '55000000-1111-4111-a111-111111111122', confirmation: 'returnToApp',
+    }];
     await fixture.user.click(dialog.getByRole('button', { name: 'Withdraw request' }));
     expect(await screen.findByText('Request withdrawn.')).toBeVisible();
     expect(fixture.calls).toMatchObject([{ id: row.id, action: 'withdraw', body: { accountId: employee, version: row.version } }]);
@@ -310,7 +1163,7 @@ describe('employee and owner service requests', () => {
     await fixture.user.click(dialog.getByRole('button', { name: 'Approve' }));
     expect(await screen.findByText(/this request changed/i)).toBeVisible();
     expect(await summary(receivedHeading, row.id)).toHaveTextContent('Denied');
-    expect(screen.queryByText(approvalLimit)).toBeNull();
+    expect(screen.queryByText(approvalSaved)).toBeNull();
     expect(fixture.calls).toMatchObject([{ id: row.id, action: 'approve', body: { accountId: owner, version: row.version } }]);
   });
 
@@ -364,6 +1217,160 @@ describe('employee and owner service requests', () => {
     expect(fixture.calls).toEqual([]);
   });
 
+  it('keeps one POST through Activity and back, then reads the result exactly once', async () => {
+    const fixture = await holdOwnerDecision();
+    const { user, row, post, reads, calls, response } = fixture;
+    const result = deferred();
+    try {
+      const inbox = await revisitRequests(user);
+      // Reproduce the original opposite confirmation if a remount exposes the pending request.
+      if (inbox.queryByText('Pending')) {
+        const opposite = within(await openDialog(fixture, row.id, receivedHeading, 'Approve'));
+        await user.click(opposite.getByRole('button', { name: 'Approve' }));
+        await waitFor(() => expect(calls).toHaveLength(2));
+      }
+      expect(calls).toHaveLength(1);
+      expect(inbox.queryByText(row.name)).toBeNull();
+      const refresh = inbox.getByRole('button', { name: 'Refresh requests' });
+      expect(refresh).toHaveAttribute('aria-disabled', 'true');
+      await user.click(refresh);
+      expect(reads).toHaveBeenCalledTimes(2);
+      reads.mockImplementationOnce(async () => {
+        await result.pending;
+        return HttpResponse.json(response);
+      });
+      await act(async () => post.release());
+      await waitFor(() => expect(reads).toHaveBeenCalledTimes(3));
+      expect(refresh).toHaveAttribute('aria-disabled', 'true');
+      await user.click(refresh);
+      expect(inbox.queryByText(row.name)).toBeNull();
+      await act(async () => result.release());
+      expect(await inbox.findByText('Denied')).toBeVisible();
+      expect(refresh).toHaveAttribute('aria-disabled', 'false');
+      expect(reads).toHaveBeenCalledTimes(3);
+      expect(calls).toHaveLength(1);
+    } finally {
+      post.release();
+      result.release();
+    }
+  });
+
+  it('replaces a stale focus read when reconnecting before the owner POST returns', async () => {
+    const { row, post, response, reads, calls } = await holdOwnerDecision();
+    const stale = deferred();
+    try {
+      act(() => onlineManager.setOnline(false));
+      expect(await screen.findByText('Reconnect to check these requests.')).toBeVisible();
+      act(() => onlineManager.setOnline(true));
+      expect(await screen.findByText('Checking and saving your decision…')).toBeVisible();
+      reads.mockImplementationOnce(async () => {
+        await stale.pending;
+        return HttpResponse.json({ ...response, received: [row] });
+      });
+      act(() => { focusManager.setFocused(false); focusManager.setFocused(true); });
+      await waitFor(() => expect(reads).toHaveBeenCalledTimes(3));
+      await act(async () => post.release());
+      expect(await screen.findByText('Denied')).toBeVisible();
+      await act(async () => stale.release());
+      expect(screen.queryByText('Pending')).toBeNull();
+      expect(screen.getByText('Denied')).toBeVisible();
+      expect(reads).toHaveBeenCalledTimes(4);
+      expect(calls).toHaveLength(1);
+    } finally {
+      stale.release();
+      post.release();
+    }
+  });
+
+  it.each([owner, otherAccount])('waits for focus revalidation during the owner precheck (account %s)', async account => {
+    const row = request();
+    const fixture = renderRequests('received', [row]);
+    const { user, reads, client, calls } = fixture;
+    const checking = deferred();
+    const identity = deferred();
+    try {
+      const dialog = within(await openDialog(fixture, row.id, receivedHeading, 'Deny'));
+      reads.mockImplementationOnce(async () => {
+        await checking.pending;
+        return HttpResponse.json({ accountId: owner, received: [row], sent: [] });
+      });
+      await user.click(dialog.getByRole('button', { name: 'Deny' }));
+      await waitFor(() => expect(reads).toHaveBeenCalledTimes(2));
+      server.use(http.get('/api/auth/me', async () => {
+        await identity.pending;
+        return HttpResponse.json({ userId: account, primaryEmail: 'fixture@example.test',
+          displayName: null, providers: [], pendingEmailChange: null });
+      }));
+      act(() => { focusManager.setFocused(false); focusManager.setFocused(true); });
+      await waitFor(() => expect(client.getQueryState(queryKeys.auth.me())?.fetchStatus).toBe('fetching'));
+      await act(async () => checking.release());
+      await waitFor(() => expect(client.getQueryState(serviceRequestsKey(owner))?.fetchStatus).toBe('idle'));
+      expect(calls).toHaveLength(0);
+      await act(async () => identity.release());
+      if (account === owner) {
+        expect(await screen.findByText('Denied')).toBeVisible();
+        expect(calls).toMatchObject([{ id: row.id, action: 'deny', body: { accountId: owner, version: row.version } }]);
+      } else {
+        expect(await screen.findByRole('link', { name: 'Continue with work sign-in' })).toBeVisible();
+        expect(calls).toHaveLength(0);
+      }
+    } finally {
+      checking.release();
+      identity.release();
+    }
+  });
+
+  it('offers manual recovery when a late decision and the account check both fail', async () => {
+    const { user, calls, post, client, row } = await holdOwnerDecision(503);
+    const nav = within(screen.getByRole('navigation', { name: 'Main' }));
+    try {
+      await user.click(nav.getByRole('link', { name: 'Activity' }));
+      await waitFor(() => expect(screen.queryByRole('region', { name: receivedHeading })).toBeNull());
+      await act(async () => post.release());
+      let available = false;
+      server.use(http.get('/api/auth/me', () => available ? HttpResponse.json({
+        userId: owner, primaryEmail: 'fixture@example.test', displayName: null, providers: [], pendingEmailChange: null,
+      }) : new HttpResponse(null, { status: 503 })));
+      act(() => focusManager.setFocused(false));
+      act(() => focusManager.setFocused(true));
+      await waitFor(() => expect(client.getQueryState(queryKeys.auth.me())?.status).toBe('error'));
+      await user.click(nav.getByRole('link', { name: 'Access' }));
+      const inbox = within(await screen.findByRole('region', { name: receivedHeading }));
+      expect(await inbox.findByText(/could not confirm the result/i)).toBeVisible();
+      expect(inbox.queryByText(row.name)).toBeNull();
+      available = true;
+      await user.click(inbox.getByRole('button', { name: 'Refresh requests' }));
+      expect(await inbox.findByText(row.name)).toBeVisible();
+      expect(inbox.queryByText(/could not confirm the result/i)).toBeNull();
+      expect(calls).toHaveLength(1);
+    } finally {
+      post.release();
+    }
+  });
+
+  it('requires a manual inbox refresh and new confirmation after a late 503 across visits', async () => {
+    const fixture = await holdOwnerDecision(503);
+    const { user, row, post, reads, calls } = fixture;
+    try {
+      await revisitRequests(user);
+      await act(async () => post.release());
+      expect(await screen.findByText(/could not confirm the result/i)).toBeVisible();
+      const inbox = await revisitRequests(user);
+      expect(await inbox.findByText(/could not confirm the result/i)).toBeVisible();
+      expect(inbox.queryByText(row.name)).toBeNull();
+      const before = reads.mock.calls.length;
+      await user.click(inbox.getByRole('button', { name: 'Refresh requests' }));
+      const dialog = within(await openDialog(fixture, row.id, receivedHeading, 'Deny'));
+      expect(reads).toHaveBeenCalledTimes(before + 1);
+      expect(calls).toHaveLength(1);
+      await user.click(dialog.getByRole('button', { name: 'Deny' }));
+      expect(await inbox.findByText('Denied')).toBeVisible();
+      expect(calls).toHaveLength(2);
+    } finally {
+      post.release();
+    }
+  });
+
   it('requires re-reading an ambiguous write result before retrying manually', async () => {
     const row = request();
     const fixture = renderRequests('received', [row]);
@@ -378,7 +1385,7 @@ describe('employee and owner service requests', () => {
     const retry = within(await openDialog(fixture, row.id, receivedHeading, 'Approve'));
     expect(fixture.calls).toHaveLength(1);
     await fixture.user.click(retry.getByRole('button', { name: 'Approve' }));
-    expect(await screen.findByText(approvalLimit)).toBeVisible();
+    expect(await screen.findByText(approvalSaved)).toBeVisible();
     expect(fixture.calls).toHaveLength(2);
   });
 

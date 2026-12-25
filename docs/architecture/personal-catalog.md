@@ -51,6 +51,123 @@ the search term in memory. A similarly named service must never take the
 place of the original selection. The approval time is the decision time,
 displayed in the browser's time zone and chosen UI language.
 
+### Finding the right application
+
+If two shared rows have the same visible service and Space names, the list
+and inspector show a publication reference. Use the first eight hex digits
+as on the app's review form, or the full reference when the prefix repeats
+in the catalog. Keep the opaque publication ID as the selection key. When
+the listing's names have changed since selection, offer fresh results.
+
+After the listing check, refresh the same inbox used by **Your service
+requests**. An earlier read cannot establish the next step for this visit.
+Wait for an explicit refresh or decision already in progress to settle.
+Keep the inspector free of instructions while the inbox is loading or
+the result of an update is uncertain. Hide the previous inbox when a
+catalog or listing read detects an account change. A user without a
+personal Space can still review requests through the independent inbox.
+
+**Requests for this service** displays only the current employee's sent
+rows for this publication and revision. The reviewed timestamp, service
+name, organization, Space and mode must also match. Preserve each request
+ID even when several apps share a display name or a client has requested
+multiple scopes. **View request** expands and focuses that exact disclosure
+in the existing queue. Opening it sends no decision. A registration change
+applies to the account, so it cannot identify the affected service. Keep
+that notice separate. If a fresh read has no matching requests, explain how
+to start a connection in a registered app and select the service. Withhold
+that guidance while loading or after a failed read.
+
+**How to request access** appears when the current inbox has no match,
+the app registration is unchanged and the [listing response](member-connection.md)
+includes the shared address for this installation. Check the exact browser
+origin and the path `/mcp` before offering Copy. Keep the ordinary
+instructions when the address is absent or unsuitable. The employee opens
+a registered app, enters that address and checks the organization, Space,
+service and publication reference before submitting. The guide neither
+selects a client nor checks that its callback is configured. Opening it
+and copying the address make no request to the server.
+
+Opening a guide to submit a request starts a 30-minute return window. Keep only the
+account, publication and reviewed revision IDs and an expiry time in tab
+session storage. A second guide replaces the first. If storage is blocked,
+the employee can still select a service manually. The reminder contains
+no service name. Show it only after checking the current account and
+catalog. **Return to service** checks them again, opens the exact publication,
+verifies the reviewed revision and refreshes the inbox. Never follow a
+replacement by name. A dismissed or expired hint conveys no access.
+No application credentials, consent or sign-in state travel in the hint.
+
+Only an unexpired approval with an explicit `returnToApp` hint directs the
+employee to confirm in the same app. Check expiry at receipt and while
+the page remains open. An approval on its own establishes the
+owner's decision. A confirmation records a browser decision. Check the client
+and the service independently for a connection and a completed read. The
+[employee pilot](../operations/member-pilot.md) describes these checks.
+
+## Returning from an app or an upgrade
+
+An upgrade can end a session. Preserve the owner's decision, the original
+deadline and the employee's request history. A lost client connection alone
+does not change the request state. Use the fresh listing and inbox above to
+decide what the employee can do next.
+
+- **Resume in this app** belongs to one unexpired approval with
+  `returnToApp`. Keep it beside the app and request references, including
+  when two apps have the same name. To offer a copy action, require the
+  installation's verified address to match the request resource exactly.
+  Copy the listing address. Never construct a link from an app name,
+  callback, or saved request. The employee can compare the original app
+  settings in **View request**. Expiry or revalidation closes the disclosure.
+- **Confirmation recorded** means the employee has already used that
+  approval. Check the original app for a connection before taking further
+  action. A different scope with `otherConfirmed` cannot replace it.
+  These states do not offer another confirmation.
+- **How to request again** is available when every matching request has
+  expired or been withdrawn. Keep the earlier decisions visible. A new
+  submission in the app requires a fresh owner decision.
+- **Denial** stays in the history. If the employee's business need changes,
+  a short note explains how to start a separate request in a registered
+  app. Show it once, only when all matching requests are denied, withdrawn
+  or expired, at least one was denied and every resource matches the
+  verified address. The note offers no address, copy button or resume
+  action. A pending request or live approval suppresses it.
+
+When an open shortcut loses its original action, keep the instructions
+closed. Offer **Review requests for this service** only if the verified
+inbox still identifies the same request and settings. A recorded confirmation
+can replace `returnToApp` on the same unexpired version. A withdrawal needs
+a new version. Expiry needs the server's expired status and the original
+deadline to have passed. A local clock tick alone closes the guide.
+Unresolved withdrawal receipts and registration changes block this shortcut.
+Keep the latest matching inbox decision for that visit, even if a temporary
+error hid the listing. It can suppress old instructions but cannot supply
+listing data. An older approval cannot replace a confirmation, withdrawal
+or expiry. A retry can still check a server-reported expiry after the deadline.
+Match the request by identity even when a newer request sorts first.
+Remember a local submission on that open shortcut before the write starts.
+If the response is lost, a later withdrawn row alone cannot release it.
+On activation, check the current visit and reads again, keep the revision
+pinned and focus the history heading. The ordinary listing rules then apply
+to all matching requests. A verified local withdrawal keeps its existing
+automatic return.
+
+The listing and the inbox are two reads. If a label, mode or approval
+timestamp disagrees for the same publication and revision, keep the full
+inbox available and ask for a catalog refresh. Do not interpret the mismatch
+as permission to start again. On open and copy, check the current account,
+catalog, listing and request states even if a refresh has just started and
+the previous controls are still visible. Opening either guide keeps the
+selected revision fixed for this visit. A replacement needs a new selection.
+
+The application checks the account, client, callback, resource, scope and
+approval again during [confirmation](member-connection.md). Help never
+launches a client, submits a form or alters a decision. Resuming an
+approval does not write a new return reminder. The account-wide
+registration warning suppresses copy actions across the listing because
+the inbox does not identify which application changed. Older servers
+without an address keep their existing text guidance.
+
 ## Verification and limits
 
 Run the `OrganizationPublicationWebTests` class with a disposable PostgreSQL

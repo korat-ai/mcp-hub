@@ -113,8 +113,9 @@ describe('ConsoleNavigation', () => {
     await screen.findByTestId('current-page');
     const nav = within(screen.getByRole('navigation', { name: 'Main' }));
     const active = path.startsWith('/servers/') ? 'Servers' : path === '/connected-apps' ? 'Access' : 'Overview';
-    const activeLinks = nav.getAllByRole('link').filter(link => link.getAttribute('aria-current') === 'page');
+    const activeLinks = nav.getAllByRole('link').filter(link => link.hasAttribute('aria-current'));
     expect(activeLinks).toHaveLength(1);
+    expect(activeLinks[0]).toHaveAttribute('aria-current', path === '/connected-apps' ? 'location' : 'page');
     expect(activeLinks[0]).toHaveTextContent(active);
     expect(activeLinks[0]).toHaveAttribute('data-active', 'true');
   });
@@ -167,5 +168,15 @@ describe('ConsoleNavigation', () => {
     const region = within(screen.getByRole('navigation', { name: nav }));
     await user.click(region.getByRole('button', { name: more }));
     expect(region.getByRole('link', { name: activity })).toHaveAttribute('aria-current', 'page');
+  });
+
+  it.each([
+    ['/SESSIONS/', 'Activity'], ['/Sessions', 'Activity'], ['/CATALOG', 'Catalog'],
+    ['/GRANTS', 'Access'], ['/CONNECTED-APPS', 'Access'],
+  ])('names the current group in More after following %s', async (path, section) => {
+    renderAt(path);
+    await screen.findByTestId('current-page');
+    const nav = within(screen.getByRole('navigation', { name: 'Mobile navigation' }));
+    expect(nav.getByRole('button', { name: 'More · ' + section })).toHaveAttribute('aria-current', 'location');
   });
 });

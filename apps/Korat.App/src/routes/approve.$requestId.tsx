@@ -12,9 +12,10 @@ import { AccessRequestStatusBadge } from '@/components/domain/StatusBadges';
 import { DefinitionChangeNotice } from '@/components/domain/DefinitionChangeNotice';
 import { EntityLink } from '@/components/domain/EntityLink';
 import { useAccessRequest } from '@/hooks/useAccessRequest';
-import { useApproveRequest } from '@/hooks/useApproveRequest';
-import { useDenyRequest } from '@/hooks/useDenyRequest';
-import { ApiError } from '@/lib/api';
+import { usePersonalDecision } from '@/hooks/usePersonalDecision';
+import { useMe } from '@/account/hooks';
+import { useSpace } from '@/hooks/useSpace';
+import { ApiError, getIdValue } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { shortId } from '@/lib/format';
 import { formatTimestamp, relativeFromNow } from '@/lib/time';
@@ -29,9 +30,12 @@ export function ApprovePage() {
   const t = useMessages(accessMessages);
   const { requestId } = Route.useParams();
 
-  const req = useAccessRequest(requestId);
-  const approve = useApproveRequest();
-  const deny = useDenyRequest();
+  const me = useMe();
+  const space = useSpace();
+  const accountId = me.isSuccess ? me.data.userId : undefined;
+  const spaceId = space.isSuccess ? getIdValue(space.data.id) : undefined;
+  const req = useAccessRequest(requestId, accountId, spaceId);
+  const { decision, decide, unavailable } = usePersonalDecision(accountId, spaceId, requestId);
   const nowMs = useNow(8_000);
 
   // "← Overview" affordance shown above the request card in every state
@@ -48,7 +52,11 @@ export function ApprovePage() {
     </Link>
   );
 
-  if (req.isPaused) return <ErrorState message={t.offline} onRetry={() => void req.refetch()} />;
+  const prerequisite = me.isPaused || me.isError ? me : space.isPaused || space.isError ? space : null;
+  if (prerequisite || req.isPaused) {
+    const failed = prerequisite ?? req;
+    return <ErrorState message={failed.isPaused ? t.offline : t.requestError} onRetry={() => void failed.refetch()} />;
+  }
 
   if (req.isPending || (!req.isFetchedAfterMount && req.isFetching)) {
     return (
@@ -93,8 +101,10 @@ export function ApprovePage() {
 
   const r = req.data;
 
-  if (r.status !== 'Pending') {
-    const isApproved = r.status === 'Approved';
+  const status = r.status === 'Pending' && decision?.status === 'success'
+    ? (decision.action === 'approve' ? 'Approved' : 'Denied') : r.status;
+  if (status !== 'Pending') {
+    const isApproved = status === 'Approved';
     const outcome = { Approved: t.approved, Denied: t.denied, Canceled: t.canceled, Expired: t.expired };
     return (
       <div className="max-w-2xl mx-auto space-y-4">
@@ -110,7 +120,7 @@ export function ApprovePage() {
               ? <CheckCircle2 className="size-6" aria-hidden="true" />
               : <XCircle className="size-6" aria-hidden="true" />}
           </span>
-          <h3 className="text-base font-semibold">{outcome[r.status] ?? t.resolved}</h3>
+          <h3 className="text-base font-semibold">{outcome[status] ?? t.resolved}</h3>
           <p className="font-mono text-xs text-muted-foreground">
             {r.agentNodeName} → {r.mcpServerName} · {r.id}
           </p>
@@ -124,7 +134,8 @@ export function ApprovePage() {
 
   // Note: deliberately excludes req.isFetching — the 5s background poll on a
   // Pending request would otherwise briefly disable Deny/Allow on every tick.
-  const busy = approve.isPending || deny.isPending;
+  const busy = unavailable || me.isFetching || decision?.status === 'pending';
+  const labels = { agentLabel: shortId(r.consumerId), serverLabel: r.mcpServerName };
 
   const relTime = relativeFromNow(r.requestedAt, nowMs);
   // "just now" → "requester is waiting now"; otherwise "requester has been waiting N ago"
@@ -215,24 +226,16 @@ export function ApprovePage() {
           <Button
             variant="outline"
             disabled={busy}
-            onClick={() => deny.mutate({
-              requestId: r.id,
-              agentLabel: shortId(r.consumerId),
-              serverLabel: r.mcpServerName,
-            })}
+            onClick={() => void decide('deny', labels)}
           >
             {t.deny}
           </Button>
           <Button
             aria-label={t.allow}
             disabled={busy}
-            onClick={() => approve.mutate({
-              requestId: r.id,
-              agentLabel: shortId(r.consumerId),
-              serverLabel: r.mcpServerName,
-            })}
+            onClick={() => void decide('approve', labels)}
           >
-            {approve.isPending ? t.approving : t.allow}
+            {decision?.status === 'pending' && decision.action === 'approve' ? t.approving : t.allow}
           </Button>
         </footer>
       </Card>

@@ -4,8 +4,6 @@ using Korat.Persistence.Tests.Infrastructure;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
-using Npgsql;
-using Testcontainers.PostgreSql;
 
 namespace Korat.Persistence.Tests;
 
@@ -209,61 +207,26 @@ public sealed class OrganizationDirectoryTests
     [SkippableFact]
     public async Task Postgres_MigrationRollbackAndConcurrentWritesPreservePersonalOwner()
     {
-        PostgreSqlContainer? container = null;
-        string connection;
-        // An explicitly supplied local socket is useful on development machines without Docker.
-        // Always create a new, randomly named database. Never migrate the supplied default database.
-        if (Environment.GetEnvironmentVariable("KORAT_TEST_POSTGRES_SOCKET") is { } socket)
-        {
-            Assert.True(Path.IsPathFullyQualified(socket));
-            connection = new NpgsqlConnectionStringBuilder
-                { Host = socket, Database = "postgres", Username = Environment.UserName, Pooling = false }.ConnectionString;
-        }
-        else
-        {
-            try
-            {
-                container = new PostgreSqlBuilder("postgres:16-alpine").Build();
-                await container.StartAsync();
-            }
-            catch (Exception ex)
-            {
-                if (container != null) await container.DisposeAsync();
-                Skip.If(true, $"Docker unavailable ({ex.GetType().Name})");
-                return;
-            }
-            connection = container.GetConnectionString();
-        }
+        await using var database = new PostgresTestDatabase();
+        var connectionString = await database.StartAsync();
+        database.SkipIfDockerUnavailable();
 
-        await using var cleanup = container;
-        await using var admin = new NpgsqlConnection(connection);
-        await admin.OpenAsync();
-        var name = "directory_" + Guid.NewGuid().ToString("N");
-        await new NpgsqlCommand($"CREATE DATABASE {name}", admin).ExecuteNonQueryAsync();
-        try
-        {
-            var options = new DbContextOptionsBuilder<KoratDbContext>().UseNpgsql(
-                new NpgsqlConnectionStringBuilder(connection) { Database = name, Pooling = false }.ConnectionString).Options;
-            var factory = new Factory(options);
-            await using var db = factory.CreateDbContext();
-            var migrator = db.GetService<IMigrator>();
-            const string baseline = "20260803135012_AddMcpServerPreviousDefinition";
-            await migrator.MigrateAsync(baseline);
-            await SeedPersonalAccountAsync(factory);
-            await AssertPersonalAccountAsync(factory);
-            await migrator.MigrateAsync();
-            Assert.Contains("20261214061447_AddOrganizationDirectory", await db.Database.GetAppliedMigrationsAsync());
-            await ExerciseAsync(factory);
-            await VerifyTransactionsAsync(factory);
-            await VerifyLastAdminAsync(factory);
-            await migrator.MigrateAsync(baseline);
-            await AssertPersonalAccountAsync(factory);
-            Assert.Equal(baseline, (await db.Database.GetAppliedMigrationsAsync()).Last());
-        }
-        finally
-        {
-            await new NpgsqlCommand($"DROP DATABASE {name} WITH (FORCE)", admin).ExecuteNonQueryAsync();
-        }
+        var options = new DbContextOptionsBuilder<KoratDbContext>().UseNpgsql(connectionString).Options;
+        var factory = new Factory(options);
+        await using var db = factory.CreateDbContext();
+        var migrator = db.GetService<IMigrator>();
+        const string baseline = "20260803135012_AddMcpServerPreviousDefinition";
+        await migrator.MigrateAsync(baseline);
+        await SeedPersonalAccountAsync(factory);
+        await AssertPersonalAccountAsync(factory);
+        await migrator.MigrateAsync();
+        Assert.Contains("20261214061447_AddOrganizationDirectory", await db.Database.GetAppliedMigrationsAsync());
+        await ExerciseAsync(factory);
+        await VerifyTransactionsAsync(factory);
+        await VerifyLastAdminAsync(factory);
+        await migrator.MigrateAsync(baseline);
+        await AssertPersonalAccountAsync(factory);
+        Assert.Equal(baseline, (await db.Database.GetAppliedMigrationsAsync()).Last());
     }
 
     private async Task VerifyTransactionsAsync(Factory factory)

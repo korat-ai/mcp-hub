@@ -11,7 +11,7 @@ public sealed partial class OrganizationPublicationWebTests
 {
     [Fact]
     public Task ServiceFairnessSkipsLockedOrganizationAndYieldsWithOlderWorkStillDue() =>
-        WithServiceFairnessAsync(async (databases, north, south) =>
+        WithServiceFairnessAsync(async (databases, north, south, clock) =>
         {
             var busy = north[0];
             var waiting = north[1];
@@ -50,7 +50,7 @@ public sealed partial class OrganizationPublicationWebTests
                 {
                     backendCloses.Add(id.Value);
                     return Task.CompletedTask;
-                })) { PageSize = 1 };
+                }), RecoveryPublications(databases, clock)) { PageSize = 1 };
 
             await using (var db = await databases.CreateDbContextAsync())
             await using (var locked = await db.Database.BeginTransactionAsync())
@@ -91,7 +91,7 @@ public sealed partial class OrganizationPublicationWebTests
 
     [Fact]
     public Task ServiceFairnessOtherOrganizationSavesWhileFirstWorkerAwaitsRegistry() =>
-        WithServiceFairnessAsync(async (databases, north, south) =>
+        WithServiceFairnessAsync(async (databases, north, south, clock) =>
         {
             var busy = Assert.Single(north);
             await OrderFairnessWorkAsync(databases, busy, south);
@@ -115,7 +115,7 @@ public sealed partial class OrganizationPublicationWebTests
                 }),
                 _ => throw new InvalidOperationException("The registry page is empty."),
                 (_, _) => throw new InvalidOperationException("Only the registry phase is due."))
-                { OperationTimeout = TimeSpan.FromMinutes(1) })
+                { OperationTimeout = TimeSpan.FromMinutes(1) }, RecoveryPublications(databases, clock))
             {
                 PageTimeout = TimeSpan.FromMinutes(1),
                 ClaimLifetime = TimeSpan.FromMinutes(2),
@@ -165,7 +165,7 @@ public sealed partial class OrganizationPublicationWebTests
     [InlineData(false)]
     [InlineData(true)]
     public Task ServiceFairnessReorderedOrganizationsCloseOnlyTheirMatchingBindings(bool southFirst) =>
-        WithServiceFairnessAsync(async (databases, north, south) =>
+        WithServiceFairnessAsync(async (databases, north, south, clock) =>
         {
             var first = southFirst ? south : Assert.Single(north);
             var second = southFirst ? Assert.Single(north) : south;
@@ -243,7 +243,7 @@ public sealed partial class OrganizationPublicationWebTests
                     var row = await db.Sessions.SingleAsync(session => session.Id == id.Value, ct);
                     row.Status = SessionStatus.Closed;
                     await db.SaveChangesAsync(ct);
-                }));
+                }), RecoveryPublications(databases, clock));
 
             await OrderFairnessWorkAsync(databases, first, second);
             foreach (var target in new[] { first, second })
@@ -285,8 +285,9 @@ public sealed partial class OrganizationPublicationWebTests
     }
 
     private static Task WithServiceFairnessAsync(
-        Func<IDbContextFactory<KoratDbContext>, FairnessActivation[], FairnessActivation, Task> run, int northCount = 1) =>
-        WithRenewalHostsAsync(async (writer, reader, _) =>
+        Func<IDbContextFactory<KoratDbContext>, FairnessActivation[], FairnessActivation, TimeProvider, Task> run,
+        int northCount = 1) =>
+        WithRenewalHostsAsync(async (writer, reader, clock) =>
         {
             using var north = await SignInAsync(writer, "owner");
             using var south = await SignInAsync(writer, "south");
@@ -323,7 +324,7 @@ public sealed partial class OrganizationPublicationWebTests
             var peer = Assert.Single(await WithdrawAsync(south, "South", 1));
             Assert.NotEqual(oldWork[0].Organization, peer.Organization);
             var databases = reader.Services.GetRequiredService<IDbContextFactory<KoratDbContext>>();
-            await run(databases, oldWork, peer);
+            await run(databases, oldWork, peer, clock);
         }, EnableServiceEntry);
 
     private static async Task OrderFairnessWorkAsync(IDbContextFactory<KoratDbContext> databases,

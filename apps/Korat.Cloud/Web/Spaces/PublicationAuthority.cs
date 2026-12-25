@@ -46,10 +46,7 @@ internal sealed class PublicationAuthority : IOrganizationMembershipReader, IPub
         EligibleSource? current, TimeProvider time)
     {
         if (row.BindingId != scope.BindingId || row.WithdrawnAt != null || row.InvalidatedAt != null || current is null ||
-            current.Snapshot.Server.Id.Value != row.ServerId || current.Snapshot.Server.SpaceId.Value != scope.SpaceId ||
-            current.Snapshot.Revision != row.SourceRevision || current.Identity.Binding != row.ExecutionBinding ||
-            current.Mode != row.Mode || current.PublisherNode != row.PublisherNode ||
-            McpServerDefinition.Digest(current.Snapshot.Server) != row.DefinitionDigest ||
+            !current.MatchesDefinition(scope, row) ||
             scope.Participant(row.PublisherAssignmentId) is not { } publisher || publisher.AccountId != row.PublisherId ||
             publisher.Session.Generation != row.PublisherGeneration ||
             scope.Participant(row.ReviewerAssignmentId) is not { } reviewer || reviewer.AccountId != row.ReviewerId ||

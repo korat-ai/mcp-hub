@@ -13,6 +13,8 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.Extensions.DependencyInjection;
 using static Korat.Auth.Tests.TestPostgres;
 using static System.Net.HttpStatusCode;
@@ -27,6 +29,29 @@ public sealed partial class OrganizationPublicationWebTests
     private const string SourceUrl = "https://fixture.invalid/private-source-marker";
     private const string SourceName = "Synthetic release handbook";
     private static readonly JsonSerializerOptions WebJson = new(JsonSerializerDefaults.Web);
+
+    [Theory]
+    [InlineData(Sharing)]
+    [InlineData(Services)]
+    public Task OwnerOverviewChecksProofWhenTheReadCommits(string path) =>
+        WithFreshDatabaseAsync(async connection =>
+        {
+            var clock = new ReviewClock();
+            var observer = new AdvanceLiveBindingClockOnCommit(clock);
+            await using var app = await StartAsync(connection, clock, observer);
+            using var owner = await SignInAsync(app, "owner");
+            using var employee = await SignInAsync(app, "employee");
+            var space = await EnableAsync(owner);
+            await InviteAsync(owner, space, employee);
+            clock.Now += OrganizationSsoProof.Lifetime - TimeSpan.FromSeconds(3);
+            using var before = await owner.Client.GetAsync(path);
+            Assert.Equal(OK, before.StatusCode);
+            observer.Armed = true;
+            using var expired = await owner.Client.GetAsync(path);
+            Assert.False(observer.Armed);
+            Assert.Equal(Forbidden, expired.StatusCode);
+            Assert.Empty(await expired.Content.ReadAsByteArrayAsync());
+        });
 
     [Fact]
     public Task OnlyDesignatedAccountsSeeOrActOnThePublicationAndApprovalGrantsNothing() =>
@@ -211,6 +236,8 @@ public sealed partial class OrganizationPublicationWebTests
             var staleReview = Assert.Single((await ReadServicesAsync(reviewer)).Work);
             Assert.True(staleReview.CanWithdraw);
             Assert.False(staleReview.CanDecide);
+            Assert.Null(staleReview.RetainedSourceName);
+            Assert.Null(Assert.Single((await ReadServicesAsync(owner)).Work).RetainedSourceName);
             Assert.DoesNotContain(SourceName, await reviewer.Client.GetStringAsync(Services));
             await WithdrawStaleAsync(reviewer, original);
 
@@ -231,6 +258,13 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.NotEqual(recipientAssignment, replacement);
             await AssertListingDeniedAsync(recipient.Client, fresh);
             Assert.Empty((await ReadServicesAsync(recipient)).Catalog);
+            var stale = Assert.Single((await ReadServicesAsync(owner)).Work);
+            Assert.Equal((fresh, "stale", SourceName), (stale.Id, stale.Status, stale.RetainedSourceName));
+            Assert.Null(stale.RecipientName);
+            Assert.False(stale.CanSubmit || stale.CanDecide);
+            var reviewerView = Assert.Single((await ReadServicesAsync(reviewer)).Work);
+            Assert.True(reviewerView.CanWithdraw);
+            Assert.Null(reviewerView.RetainedSourceName);
             await WithdrawStaleAsync(owner, fresh);
             var next = await SubmitAsync(owner, owner, await AssignmentAsync(owner, reviewerAssignment, replacement));
             Assert.Equal(NoContent, await ActAsync(reviewer, next, "approve"));
@@ -243,7 +277,8 @@ public sealed partial class OrganizationPublicationWebTests
     private static async Task<WebApplication> StartAsync(string connection, TimeProvider? clock = null,
         Microsoft.EntityFrameworkCore.Diagnostics.IInterceptor? observer = null,
         ICatalogSpaceReader? catalog = null, bool sharingEnabled = true,
-        Action<WebApplicationBuilder>? configureConsent = null, Func<HttpContext, Task>? onStarting = null)
+        Action<WebApplicationBuilder>? configureConsent = null, Func<HttpContext, Task>? onStarting = null,
+        string? initialMigration = null)
     {
         var builder = OrganizationSsoHost.CreateBuilder();
         if (clock != null) builder.Services.AddSingleton(clock);
@@ -278,7 +313,7 @@ public sealed partial class OrganizationPublicationWebTests
         app.MapGet("/test/csrf", (HttpContext context, IAntiforgery csrf) =>
             Results.Text(csrf.GetAndStoreTokens(context).RequestToken!));
         await using var db = Database(app);
-        await db.Database.MigrateAsync();
+        await db.GetService<IMigrator>().MigrateAsync(initialMigration);
         await app.StartAsync();
         return app;
     }
@@ -445,7 +480,7 @@ public sealed partial class OrganizationPublicationWebTests
     private sealed record Member(Guid AssignmentId, Guid AccountId);
     private sealed record Source(string ServerId, Guid SourceRevision, string Name, string Mode, Guid? ProfileRevision);
     private sealed record Work(Guid Id, Guid SourceRevision, Guid PublisherId, Guid ReviewerId, Guid RecipientId,
-        string Status, bool CanSubmit, bool CanDecide, bool CanWithdraw);
+        string Status, bool CanSubmit, bool CanDecide, bool CanWithdraw, string? RetainedSourceName, string? RecipientName);
 
     [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
     private sealed record CatalogEntry(Guid Id, string SpaceName, string Name, string Mode);

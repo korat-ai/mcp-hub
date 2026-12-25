@@ -43,6 +43,7 @@ export function AgentConnectSteps({ endpoint, spaceId, empty }: Props) {
   const config = JSON.stringify({ mcpServers: { korat: { type: 'http', url: endpoint } } }, null, 2);
   return (
     <div className="flex min-w-0 flex-col gap-4">
+      <p className="text-sm text-muted-foreground">{t.personalSetupChoice}</p>
       <div role="group" aria-label={t.clientSetup} className="flex flex-wrap gap-2">
         <Button type="button" size="sm" aria-pressed={codex}
           variant={codex ? 'default' : 'outline'} onClick={() => setCodex(true)}>

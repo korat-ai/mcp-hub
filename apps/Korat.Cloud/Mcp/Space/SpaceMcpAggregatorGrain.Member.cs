@@ -11,7 +11,7 @@ public sealed partial class SpaceMcpAggregatorGrain
     // A denied generation never recovers on this activation, even if cleanup is delayed or
     // another approval is issued. The client must initialize a fresh session with its new pin.
     private bool _memberInvalidated;
-    private Func<Task>? _memberDropConsumer;
+    private MemberReceiverReservation? _memberRegistration;
 
     private bool HasActiveMemberDelivery(MemberServicePin pin) =>
         !_tornDown && !_memberInvalidated && Member == pin && _delivery is { IsActive: true };
@@ -27,7 +27,15 @@ public sealed partial class SpaceMcpAggregatorGrain
                 && pin.OwnerId == _owner.Value && pin.AccountId != Guid.Empty && pin.ActivationId != Guid.Empty
                 && !string.IsNullOrWhiteSpace(pin.Stamp) && !string.IsNullOrWhiteSpace(pin.AuthorizationId)
                 && !string.IsNullOrWhiteSpace(pin.ApplicationId) && !string.IsNullOrWhiteSpace(pin.ClientId))
-                target = await memberPolicy.ResolveAsync(pin, _consumerIdentity, _spaceId, new McpServerId(serverId), ct);
+            {
+                var resolved = await memberPolicy.ResolveAsync(pin, _consumerIdentity, _spaceId, new McpServerId(serverId), ct);
+                // A consumer-wide close can leave the underlying approval valid.
+                // The first check precedes reservation. Every subsequent check
+                // must also observe this opening's own durable registration.
+                if (resolved != null && (_memberRegistration is not { } registration ||
+                    await registration.IsIndexedAsync(ct)))
+                    target = resolved;
+            }
         }
         catch (Exception)
         {
@@ -76,66 +84,57 @@ public sealed partial class SpaceMcpAggregatorGrain
         _ = CleanupMemberConsumerAsync();
     }
 
-    private async Task ReserveMemberHandleAsync(MemberServicePin pin, string handle, CancellationToken ct)
+    private async Task<MemberReceiverReservation> ReserveMemberHandleAsync(MemberServicePin pin, string handle,
+        CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        var reserved = false;
+        MemberReceiverReservation? reserved = null;
         try
         {
-            if (memberPolicy is not null)
-                reserved = await memberPolicy.ReserveHandleAsync(pin, _consumerIdentity, handle, ct);
+            if (memberPolicy is IMemberReceiverPolicy policy)
+                reserved = await policy.ReserveReceiverAsync(pin, _consumerIdentity, handle, ct);
         }
         catch (Exception)
         {
             // A failed or uncertain commit gives this activation no permission to register.
         }
 
+        // Arm the exact close even if teardown or cancellation won while the
+        // reservation reply was in flight. The failure path invalidates again.
+        _memberRegistration = reserved;
         ct.ThrowIfCancellationRequested();
         // Withdrawal can commit between the handle write and its acknowledgement.
         // A reservation records work to reconcile, it cannot renew authority.
-        if (!reserved || _tornDown || _memberInvalidated || Member != pin ||
-            await ResolveMemberTargetAsync(pin.ServerId, ct) is null)
+        var current = reserved is not null && !_tornDown && !_memberInvalidated && Member == pin
+            ? await ResolveMemberTargetAsync(pin.ServerId, ct) : null;
+        ct.ThrowIfCancellationRequested();
+        if (reserved is null || current is null || _tornDown || _memberInvalidated || Member != pin)
             throw new InvalidOperationException("Session authority is unavailable.");
+        return reserved;
     }
 
-    // Capture the exact compensating action even if registration partially succeeds
-    // and then throws. Re-arm after an interleaved invalidation: the consumer index
-    // entry may have been added after the first unregister already ran.
-    private async Task RegisterMemberConsumerAsync(MemberServicePin pin, Func<Task> register, Func<Task> undo,
-        CancellationToken ct)
+    private static async Task StartMemberReceiverAsync(MemberReceiverReservation receiver, CancellationToken ct)
     {
-        ct.ThrowIfCancellationRequested();
-        if (_tornDown || _memberInvalidated || Member != pin)
-            throw new InvalidOperationException("Session has ended.");
-        _memberDropConsumer = undo;
         try
         {
-            // Observe the actual completion before compensating. WaitAsync alone
-            // would miss a registration that installs its entry after cancellation.
-            await register();
-            ct.ThrowIfCancellationRequested();
-            if (_tornDown || _memberInvalidated || Member != pin)
-                throw new InvalidOperationException("Session has ended.");
+            if (await receiver.StartAsync(ct)) return;
         }
-        catch
+        catch (Exception)
         {
-            _memberDropConsumer = undo;
-            InvalidateMemberLocal();
-            throw;
+            // An uncertain start may already have committed. Never retry it or confirm it.
         }
-        if (await ResolveMemberTargetAsync(pin.ServerId, ct) is null)
-            throw new InvalidOperationException("Session has ended.");
+        ct.ThrowIfCancellationRequested();
+        throw new InvalidOperationException("Session authority is unavailable.");
     }
 
     private async Task CleanupMemberConsumerAsync()
     {
-        var consumer = _memberDropConsumer;
-        _memberDropConsumer = null;
-        if (consumer is not null)
-        {
-            try { await consumer(); }
-            catch (Exception) { logger.LogWarning("Space-MCP: member session registration cleanup failed."); }
-        }
+        var registration = _memberRegistration;
+        _memberRegistration = null;
+        if (registration is null) return;
+        using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        try { await registration.CloseIndexAsync(budget.Token); }
+        catch (Exception) { logger.LogWarning("Space-MCP: member session registration cleanup failed."); }
     }
 
     private async Task<IReadOnlyList<BackendServer>> DiscoverForSessionAsync(CancellationToken ct)
