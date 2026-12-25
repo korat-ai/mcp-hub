@@ -136,6 +136,17 @@ public class SessionServiceTests
     }
 
     [Fact]
+    public async Task CreateAsync_KeepsTheOtherComputer_WithTheSameBrowserVersion()
+    {
+        var (svc, _, _) = Build();
+        var user = UserId.New();
+        await svc.CreateAsync(user, "Chrome/148", "203.0.113.1", default);
+        await svc.CreateAsync(user, "Chrome/148", "198.51.100.7", default);
+
+        Assert.Equal(2, (await svc.ListActiveAsync(user, default)).Count);
+    }
+
+    [Fact]
     public async Task CreateAsync_DoesNotDedup_WhenUserAgentNull()
     {
         var (svc, _, _) = Build();

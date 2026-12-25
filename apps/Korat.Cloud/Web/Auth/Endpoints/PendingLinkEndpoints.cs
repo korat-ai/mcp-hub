@@ -26,12 +26,23 @@ public static class PendingLinkEndpoints
             var link = pending.TryRead(raw);
             if (link is null) return Results.BadRequest(new { error = "expired" });
 
-            var userIsActive = await db.Users.AnyAsync(
-                u => u.Id == link.ExistingUserId && u.Status == UserStatus.Active, ct);
-            if (!userIsActive)
+            var primaryEmail = await db.Users
+                .Where(u => u.Id == link.ExistingUserId && u.Status == UserStatus.Active)
+                .Select(u => u.PrimaryEmail)
+                .SingleOrDefaultAsync(ct);
+            if (primaryEmail is null)
             {
                 logger.LogWarning(
                     "Pending cross-IdP link rejected for inactive or missing user {UserId}",
+                    link.ExistingUserId);
+                return Results.BadRequest(new { error = "expired" });
+            }
+            // The account may have moved to another address after this link was offered.
+            if (link.Provider == LoginProvider.MagicLink
+                && !string.Equals(primaryEmail, link.Email, StringComparison.OrdinalIgnoreCase))
+            {
+                logger.LogWarning(
+                    "Pending magic-link login rejected: user {UserId} now uses another address",
                     link.ExistingUserId);
                 return Results.BadRequest(new { error = "expired" });
             }
@@ -60,6 +71,7 @@ public static class PendingLinkEndpoints
             }
 
             var session = await sessions.CreateAsync(link.ExistingUserId, ctx.Request.Headers.UserAgent.ToString(), ctx.Connection.RemoteIpAddress?.ToString(), ct);
+            await CanonicalSigninHandler.RevokeReplacedSessionAsync(ctx, sessions, ct);
             ctx.Response.Cookies.Append(CanonicalSigninHandler.SessionCookieName, session.Id.ToString("N"), new CookieOptions
             {
                 HttpOnly = true,

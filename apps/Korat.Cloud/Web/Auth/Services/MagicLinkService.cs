@@ -25,8 +25,11 @@ public sealed class MagicLinkService(
         var now = time.GetUtcNow();
 
         // Global per-email rate limit (NOT per-IP — prevents distributed mail-bomb against single inbox).
+        // A link that was already used does not count: only the mailbox owner can use one, and they
+        // must be able to sign in on another device or again after signing out.
         var recentForEmail = await db.MagicLinkTokens
-            .Where(t => t.Email == normalised && t.IssuedAt > now - GlobalPerEmailCooldown)
+            .Where(t => t.Email == normalised && t.ConsumedAt == null
+                && t.IssuedAt > now - GlobalPerEmailCooldown)
             .AnyAsync(ct);
         if (recentForEmail)
         {
@@ -152,6 +155,10 @@ public sealed class MagicLinkService(
 
     public static string NormaliseEmail(string email) =>
         (email ?? throw new ArgumentNullException(nameof(email))).Trim().ToLowerInvariant();
+
+    /// <summary>The <c>ExternalLogin.ProviderUserId</c> of the magic-link login for this address.</summary>
+    public static string ProviderUserId(string normalisedEmail) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(normalisedEmail)));
 
     private static string HashEmailForLog(string normalisedEmail)
     {

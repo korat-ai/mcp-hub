@@ -92,9 +92,7 @@ public static class MagicLinkEndpoints
             var consumed = await magicLink.TryConsumeAsync(rawToken, ip, uaHash, ct);
             if (consumed is null) return ExpiredLink(ctx);
 
-            // ProviderUserId for magic-link is the SHA256 hash of the consumed email (hex).
-            // Simplified from plan's tautological ternary (SHA256 always produces 32 bytes).
-            var providerUserId = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(consumed.Email)));
+            var providerUserId = MagicLinkService.ProviderUserId(consumed.Email);
 
             return await canonical.CompleteAsync(ctx, new CanonicalSigninRequest(
                 Provider: Korat.Domain.Auth.LoginProvider.MagicLink,

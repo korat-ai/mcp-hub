@@ -76,6 +76,24 @@ public sealed class CanonicalSigninHandler(
         var existing = await db.ExternalLogins
             .FirstOrDefaultAsync(x => x.Provider == req.Provider && x.ProviderUserId == req.ProviderUserId, ct);
 
+        // A magic link proves control of one mailbox, and it opens the account only while that is
+        // the account's address. Accounts that changed their email before the login moved with it
+        // still have a row for the old address: drop it and treat this as an unknown sign-in.
+        if (existing is { Provider: LoginProvider.MagicLink })
+        {
+            var currentEmail = await db.Users.Where(u => u.Id == existing.UserId)
+                .Select(u => u.PrimaryEmail).SingleAsync(ct);
+            if (!string.Equals(currentEmail, normalisedEmail, StringComparison.OrdinalIgnoreCase))
+            {
+                logger.LogWarning(
+                    "Magic-link sign-in no longer opens user {UserId}: the account uses another address",
+                    existing.UserId);
+                db.ExternalLogins.Remove(existing);
+                await db.SaveChangesAsync(ct);
+                existing = null;
+            }
+        }
+
         var loginId = existing?.Id ?? Guid.NewGuid();
         User? user;
         if (existing is not null)
@@ -163,6 +181,7 @@ public sealed class CanonicalSigninHandler(
         }
 
         var session = await sessions.CreateAsync(user.Id, ua, ip, ct);
+        await RevokeReplacedSessionAsync(ctx, sessions, ct);
         ctx.Response.Cookies.Append(SessionCookieName, session.Id.ToString("N"), new CookieOptions
         {
             HttpOnly = true,
@@ -176,6 +195,17 @@ public sealed class CanonicalSigninHandler(
 
         var safeReturn = IsSafeReturnUrl.Check(req.ReturnUrl) ? req.ReturnUrl : "/app/";
         return Results.Redirect(safeReturn);
+    }
+
+    /// <summary>
+    /// The new session cookie overwrites the one this browser sent. Nobody can use that session
+    /// from here any more, so it must not stay active in the owner's list.
+    /// </summary>
+    internal static async Task RevokeReplacedSessionAsync(
+        HttpContext ctx, ISessionService sessions, CancellationToken ct)
+    {
+        if (ctx.Request.Cookies.TryGetValue(SessionCookieName, out var raw) && Guid.TryParse(raw, out var replaced))
+            await sessions.RevokeAsync(replaced, ct);
     }
 
     /// <summary>

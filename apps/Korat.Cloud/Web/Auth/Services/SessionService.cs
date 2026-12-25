@@ -46,12 +46,16 @@ public sealed class SessionService(
         // Dedup by browser: revoke any OTHER active session for this user with the same
         // User-Agent, so re-logging-in from the same browser replaces it instead of piling up
         // (prevents the "6 active sessions after a day of re-logins" clutter).
+        // The address must match too: two computers with the same browser version send the same
+        // User-Agent, and signing in on one must not sign the other out. A browser that signs in
+        // again from a new address is recognised by its cookie (RevokeReplacedSessionAsync).
         if (!string.IsNullOrEmpty(session.UserAgent))
         {
             await RevokeWhereAsync(
                 db.AuthSessions.Where(s =>
                     s.UserId == userId
                     && s.UserAgent == session.UserAgent
+                    && s.CreatedFromIp == session.CreatedFromIp
                     && s.Id != session.Id
                     && s.RevokedAt == null),
                 now, ct);
@@ -141,7 +145,7 @@ public sealed class SessionService(
                  WHERE ""Id"" = {sessionId}
                    AND ""RevokedAt"" IS NULL", ct);
         }
-        logger.LogInformation("Session {SessionId} revoked", sessionId);
+        logger.LogInformation("Session {SessionHandle} revoked", SessionHandle.For(sessionId));
     }
 
     public async Task RevokeOthersAsync(UserId userId, Guid exceptSessionId, CancellationToken ct)
@@ -151,7 +155,8 @@ public sealed class SessionService(
             db.AuthSessions.Where(s =>
                 s.UserId == userId && s.Id != exceptSessionId && s.RevokedAt == null),
             now, ct);
-        logger.LogInformation("Revoked other sessions for user {UserId} (kept {SessionId})", userId, exceptSessionId);
+        logger.LogInformation("Revoked other sessions for user {UserId} (kept {SessionHandle})",
+            userId, SessionHandle.For(exceptSessionId));
     }
 
     // Bulk-revoke the sessions matched by <paramref name="query"/>. Mirrors RevokeAsync's dual
