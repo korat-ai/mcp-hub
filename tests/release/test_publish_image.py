@@ -522,6 +522,8 @@ esac""")
             "tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ToolObservations.cs",
             "tests/Korat.Auth.Tests/SpaceMcp/MemberToolSnapshotTests.cs",
             "tests/Korat.Persistence.Tests/MemberToolObservationMigrationTests.cs",
+            "tests/Korat.Persistence.Tests/MemberToolInventoryTests.cs",
+            "operations/employee/observation-inventory.sql",
             "tests/release/check_product_tests.py",
             "tests/release/test_publish_image.py",
         ]:
@@ -919,6 +921,9 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
             (storage, "MemberToolCompletionMigrationPreservesLegacyEvidenceAndAcceptsOldWriter"),
             (storage, "MemberToolCompletionRecordsAcceptedAttemptsAndRollback"),
             (storage, "MemberToolCompletionPreservesOnlyCompatibleHistory"),
+            (storage, "MemberToolInventoryCountsSlotsAndEndedActivations"),
+            (storage, "MemberToolInventoryScopesMismatchesAndDistinguishesEmptyFromUnknown"),
+            (storage, "MemberToolInventoryCountsIndependentDurableKeys"),
         ]
         ordinary = [(name, "OtherPassingTest", "Passed") for name in sorted(required - {overview})]
         # The employee report tests exercise the individual theory rows separately.
