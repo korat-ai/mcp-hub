@@ -382,9 +382,26 @@ not reserve capacity, enforce a retention period or change collection.
 
 The [disposable installation exercise](../operations/employee-observation-retirement.md)
 shows how to preview eligible predecessors and clear one small batch with
-the existing capture trigger. Only the test hosts share the required coordinator
-and installation marker. Ordinary installations have no such operation. A
-current list remains in storage even when it has expired for review.
+the existing capture trigger. Ordinary installations have no such operation.
+A current list remains in storage even when it has expired for review.
+
+Only the fixture provisions the installation marker and an immutable slot map.
+The [recorder](../../apps/Korat.Cloud/Web/Spaces/MemberToolMaintenanceSession.cs)
+uses a shared [session lock](https://www.postgresql.org/docs/16/explicit-locking.html#ADVISORY-LOCKS)
+on one dedicated, unpooled connection. It takes the lock before the first
+serializable snapshot. The two short transactions for one call borrow that
+same connection and each checks the backend, slot and held lock. Losing the
+session after a committed reservation leaves the read head in place. A new
+listing must establish its own revision. No lock spans an upstream page fetch.
+
+The operator attempts the [exclusive transaction lock](https://www.postgresql.org/docs/16/functions-admin.html#FUNCTIONS-ADVISORY-LOCKS)
+on the same two-integer key before locking the selected rows. It skips busy
+keys, rechecks the approval and predecessor under row locks, and holds the
+exclusive lock through commit or rollback. The independent stream-gap and
+read-head fallback writes remain available while the operator waits. A late
+completion from a sibling session must still yield to that newer revision.
+These guarantees assume the fixture's fixed mapping and a single PostgreSQL
+database with participating writers. The exercise measures no tenant capacity.
 
 ## Test coverage
 

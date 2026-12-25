@@ -1,7 +1,7 @@
 namespace Korat.Cloud.Web.Spaces;
 
-// Shared only by the hosts of a disposable, single-process installation.
-// Multiple observations may proceed together. Maintenance is opportunistic.
+// Process-local gate for a disposable installation. PostgreSQL also coordinates
+// distinct processes that use the same installation marker and activation slots.
 internal sealed class MemberToolMaintenanceGate(Guid installationId)
 {
     private readonly object _gate = new();

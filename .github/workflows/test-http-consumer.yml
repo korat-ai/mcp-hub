@@ -120,6 +120,9 @@ jobs:
           python3 tests/release/check_product_tests.py "$RUNNER_TEMP/Korat.Persistence.Tests" \
             --project Korat.Persistence.Tests --persistence-postgres-bin /usr/lib/postgresql/16/bin
 
+      - name: Check employee history across processes
+        run: python3 -B tests/release/check_employee_processes.py --postgres-bin /usr/lib/postgresql/16/bin
+
   product_tests:
     runs-on: ubuntu-24.04
     timeout-minutes: 50

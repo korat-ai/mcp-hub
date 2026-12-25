@@ -66,6 +66,7 @@ internal sealed class MemberToolRetirement(IDbContextFactory<KoratDbContext> dat
                     mismatch++;
                     continue;
                 }
+                if (slot.CoordinationSlot is not int key || key <= 0) throw NotReady();
                 if (slot.Captured is not { } at || at <= DateTimeOffset.MinValue ||
                     at > time.Earlier || limit >= DateTimeOffset.MaxValue - at)
                 {
@@ -83,9 +84,20 @@ internal sealed class MemberToolRetirement(IDbContextFactory<KoratDbContext> dat
                     busy++;
                     continue;
                 }
-                // Hold through commit or rollback. A recorder starting now must
-                // establish its serializable snapshot after this write finishes.
-                leases.Add(lease);
+                try
+                {
+                    if (!await MemberToolMaintenanceSession.TryMaintainAsync(db, key, token))
+                    {
+                        busy++;
+                        continue;
+                    }
+                    leases.Add(lease);
+                    lease = null; // The batch now owns the local lease through the transaction outcome.
+                }
+                finally
+                {
+                    lease?.Dispose();
+                }
                 var locked = await ReadAsync(db, organizationId, [slot.ActivationId], true, token);
                 if (locked is [{ Trusted: false }])
                 {
@@ -147,7 +159,8 @@ internal sealed class MemberToolRetirement(IDbContextFactory<KoratDbContext> dat
             // Keep the marker, migration list and trigger configuration stable.
             // ROW EXCLUSIVE is compatible with other row writers.
             await db.Database.ExecuteSqlRawAsync("""
-                LOCK TABLE public."SyntheticEmployeeMaintenance", public."__EFMigrationsHistory" IN SHARE MODE;
+                LOCK TABLE public."SyntheticEmployeeMaintenance", public."SyntheticEmployeeMaintenanceKeys",
+                    public."__EFMigrationsHistory" IN SHARE MODE;
                 LOCK TABLE public."MemberToolObservations" IN ROW EXCLUSIVE MODE;
                 """, ct);
             // The marker and copied IDs alone cannot outlive the organization.
@@ -197,7 +210,7 @@ internal sealed class MemberToolRetirement(IDbContextFactory<KoratDbContext> dat
     // version can change on revocation, even though this history still belongs
     // to that organization. Include only the length of a consistent slot.
     private sealed record Slot(Guid ActivationId, Guid RequestId, Guid Revision, Guid SnapshotId,
-        Guid PreviousId, DateTimeOffset? Captured, bool Trusted, int Bytes)
+        Guid PreviousId, DateTimeOffset? Captured, bool Trusted, int Bytes, int? CoordinationSlot)
     {
         public override string ToString() => nameof(Slot);
     }
@@ -208,7 +221,9 @@ internal sealed class MemberToolRetirement(IDbContextFactory<KoratDbContext> dat
                  AND o."PreviousCapturedAt" < timestamptz '10000-01-01 00:00:00+00'
                  THEN o."PreviousCapturedAt" END AS "Captured",
             ok.trusted AS "Trusted",
-            CASE WHEN ok.trusted THEN octet_length(o."Previous") ELSE 0 END AS "Bytes"
+            CASE WHEN ok.trusted THEN octet_length(o."Previous") ELSE 0 END AS "Bytes",
+            (SELECT k."Slot" FROM public."SyntheticEmployeeMaintenanceKeys" k
+             WHERE k."ActivationId" = a."Id" AND k."InstallationId" = {2}) AS "CoordinationSlot"
         FROM public."MemberActivations" a
         JOIN public."MemberServiceRequests" r ON r."Id" = a."RequestId"
         JOIN public."MemberToolObservations" o ON o."ActivationId" = a."Id"
@@ -245,11 +260,11 @@ internal sealed class MemberToolRetirement(IDbContextFactory<KoratDbContext> dat
         ORDER BY a."Id"
         """;
 
-    private static Task<List<Slot>> ReadAsync(KoratDbContext db, Guid organizationId, Guid[] keys,
+    private Task<List<Slot>> ReadAsync(KoratDbContext db, Guid organizationId, Guid[] keys,
         bool lockRow, CancellationToken ct) =>
         db.Database.SqlQueryRaw<Slot>(lockRow
             ? SelectSlots + " " + BindSlots + " FOR SHARE OF a, r, g, c FOR UPDATE OF o"
-            : SelectSlots + " LEFT " + BindSlots, keys, organizationId).ToListAsync(ct);
+            : SelectSlots + " LEFT " + BindSlots, keys, organizationId, gate.InstallationId).ToListAsync(ct);
 
     private static async Task ClearAsync(KoratDbContext db, Slot slot, DateTimeOffset at, CancellationToken ct)
     {
