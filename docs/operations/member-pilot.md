@@ -347,6 +347,35 @@ Reconnecting the employee creates a separate history and cannot settle an
 earlier response. A recorded return tells the owner that the server finished
 writing. Client receipt needs separate evidence from the app.
 
+### Revoke one approval as owner
+
+Run this separately from removing the employee from the Space. Use a
+build with [owner revocation](../architecture/member-connection.md#revoking-one-approval-as-owner)
+and synthetic accounts.
+
+1. As Marina, open **Access → Permissions → Service access requests**.
+   Expand Anna's approved request. Match the full request and publication
+   references, employee, application registration, service and scopes.
+   Keep Boris connected to the same service.
+2. Choose **Revoke approval**. Check the details and cancel once. Verify
+   both approvals are still present. Repeat and confirm only Anna's
+   original request. If the outcome is unclear, refresh the requests
+   before taking any further action.
+3. In both inboxes find that exact request. **Withdrawn** records the
+   decision. **Check after withdrawal** separately reports the status of
+   earlier work. A response already received can remain in the app.
+   Check that the original connection cannot start another read. Check
+   fresh responses for Boris and Marina without reconnecting.
+4. Anna stays in the Space and can submit a new request. Verify that a
+   new decision and confirmation are required. Check the earlier result
+   by its own reference. Repeat with an unused approval and verify that
+   the original form can no longer confirm it.
+
+The [server tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.OwnerRevocation.cs)
+and [queued response scenarios](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.QueuedRemoval.cs)
+exercise isolated fixtures. Record the separate installed-app results
+before accepting the pilot.
+
 ### Check the employee's next action
 
 Approval and confirmation have separate meanings. A recorded confirmation

@@ -22,7 +22,7 @@ internal static partial class OrganizationSharingEndpoints
             return Results.Ok(await ctx.RequestServices.GetRequiredService<OrganizationPublications>()
                 .ServiceRequestsAsync(Caller(ctx), ct));
         }).WithMetadata(new MemberRequestRoute());
-        foreach (var action in new[] { "approve", "deny", "withdraw" })
+        foreach (var action in new[] { "approve", "deny", "withdraw", "revoke" })
         {
             writes.MapPost(path + "/{id:guid}/" + action, async (HttpContext ctx, Guid id, RequestDecision body, CancellationToken ct) =>
             {

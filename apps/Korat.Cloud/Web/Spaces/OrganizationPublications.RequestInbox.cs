@@ -14,7 +14,8 @@ internal sealed record MemberRequestDto(Guid Id, Guid Version, string Status, Gu
     bool OfflineAccess, DateTimeOffset SubmittedAt, DateTimeOffset ExpiresAt, int? CallbackNumber,
     string? Confirmation,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? WithdrawalCheck = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? ConnectionAttemptRecorded = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? ConnectionAttemptRecorded = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? CanRevokeApproval = null);
 
 internal sealed partial class OrganizationPublications
 {
@@ -141,7 +142,8 @@ internal sealed partial class OrganizationPublications
                 listing.ApprovedAt, request.Resource, request.OfflineAccess, request.SubmittedAt, request.ExpiresAt, callbackNumber,
                 confirmation, status == "withdrawn" ? checks.GetValueOrDefault(request.Id) : null,
                 confirmation == "confirmed" && now >= readAt && attempts.TryGetValue(request.Id, out var until) &&
-                    now < until ? true : null));
+                    now < until ? true : null,
+                CanRevokeApproval(caller, request, app, target.Authority, selected, now) ? true : null));
         }
         if (caller.ProofExpiresAt <= clock.GetUtcNow()) throw new SharingRejected(SharingFailure.Unauthenticated);
         return result;

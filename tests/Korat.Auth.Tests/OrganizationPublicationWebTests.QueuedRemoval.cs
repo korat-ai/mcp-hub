@@ -23,13 +23,15 @@ namespace Korat.Auth.Tests;
 
 public sealed partial class OrganizationPublicationWebTests
 {
+    private enum RemovalScope { Assignment, EmployeeWithdrawal, OwnerRevocation }
+
     [SkippableTheory]
     [InlineData(false, false)]
     [InlineData(false, true)]
     [InlineData(true, false)]
     [InlineData(true, true)]
     public Task QueuedRemovalWorkerStopsTheOriginalReceiverAndKeepsFreshApproval(bool self, bool interrupted) =>
-        QueuedRemovalAsync(self, interrupted, scheduled: false);
+        QueuedRemovalAsync(self ? RemovalScope.EmployeeWithdrawal : RemovalScope.Assignment, interrupted, scheduled: false);
 
     [SkippableTheory]
     [InlineData(false, false)]
@@ -37,9 +39,17 @@ public sealed partial class OrganizationPublicationWebTests
     [InlineData(true, false)]
     [InlineData(true, true)]
     public Task QueuedRemovalScheduledRecoveryKeepsPeerAndFreshApproval(bool self, bool interrupted) =>
-        QueuedRemovalAsync(self, interrupted, scheduled: true);
+        QueuedRemovalAsync(self ? RemovalScope.EmployeeWithdrawal : RemovalScope.Assignment, interrupted, scheduled: true);
 
-    private static Task QueuedRemovalAsync(bool self, bool interrupted, bool scheduled) =>
+    [SkippableTheory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public Task OwnerRevocationStopsQueuedDeliveryForOneApproval(bool scheduled, bool interrupted) =>
+        QueuedRemovalAsync(RemovalScope.OwnerRevocation, interrupted, scheduled);
+
+    private static Task QueuedRemovalAsync(RemovalScope removal, bool interrupted, bool scheduled) =>
         Broker.WithBrokerAsync(url => WithRegisteredEntryAsync(async (writer, reader, _, clock) =>
         {
             using var owner = await SignInAsync(writer, "owner");
@@ -51,7 +61,7 @@ public sealed partial class OrganizationPublicationWebTests
             using var colleagueOnReader = colleague with { Client = ConsentBrowser(reader, colleague) };
             using var client = CreateRenewalClient(reader);
             var accounts = await OpenQueuedRemovalAccountsAsync(writer, reader, client, owner, reviewer,
-                employee, colleague, clock, self);
+                employee, colleague, clock, removal);
             var (_, ownerSession, _) = await ApproveRegisteredRunbookOwnerAsync(writer, reader, client, owner, fixedUrl: false);
             var opening = accounts.Member.Opening;
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
@@ -216,7 +226,7 @@ public sealed partial class OrganizationPublicationWebTests
                 var closedAt = await ReadOwnerAssignmentCloseAsync(db, accounts.Assignment);
                 var list = await IssuedRemovalReadAsync<IssuedRemovalList>(owner, accounts.Space);
                 Assert.Null(list.Next);
-                if (self)
+                if (removal != RemovalScope.Assignment)
                 {
                     Assert.Null(closedAt);
                     Assert.Empty(list.Items);
@@ -279,7 +289,7 @@ public sealed partial class OrganizationPublicationWebTests
                     Assert.Equal(SessionStatus.Active, active.Status);
                 }
                 await accounts.Revoke();
-                if (self) await CheckWithdrawalAsync("pending");
+                if (removal != RemovalScope.Assignment) await CheckWithdrawalAsync("pending");
                 if (!scheduled) Assert.True(original.Route.IsActive);
                 Assert.False(await RecoverAsync(firstPass: true));
                 Assert.False(original.Route.IsActive);
@@ -344,7 +354,7 @@ public sealed partial class OrganizationPublicationWebTests
                 Assert.True(await accounts.Peer.Principal.CanDeliverAsync(ct));
                 Assert.True(await approved.Principal.CanDeliverAsync(ct));
                 await accounts.CheckReapproved();
-                if (self)
+                if (removal != RemovalScope.Assignment)
                 {
                     var current = (await ReadRequestsAsync(employeeOnReader)).Sent;
                     var ownerHistory = (await ReadRequestsAsync(ownerOnReader)).Received;

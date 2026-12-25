@@ -79,7 +79,7 @@ const requestLanguages = {
     attempted: 'Hub recorded a connection attempt for this request.',
     check: 'Check whether the service works in that app. If it does, you don’t need a new request.',
     shared: 'Shared with you', listing: 'Requests for this service', sent: 'Your service requests', view: 'View request',
-    denied: 'Denied', approved: 'Approved', withdrawn: 'Withdrawn',
+    denied: 'Denied', approved: 'Approved', withdrawn: 'Withdrawn', revoke: 'Revoke approval',
     received: 'Service access requests', checkLabel: 'Check after withdrawal',
     pendingCheck: 'This permission no longer allows new calls. Hub is still checking earlier activity.',
     completedCheck: 'Hub has completed its check for this request. The app may still have responses it already received.',
@@ -100,7 +100,7 @@ const requestLanguages = {
     attempted: 'Hub зафиксировал попытку подключения по этому запросу.',
     check: 'Проверьте, работает ли сервис в этом приложении. Если работает, новая заявка не нужна.',
     shared: 'Поделились с вами', listing: 'Заявки на этот сервис', sent: 'Мои запросы к сервисам', view: 'К заявке',
-    denied: 'Отклонено', approved: 'Одобрено', withdrawn: 'Отозвано',
+    denied: 'Отклонено', approved: 'Одобрено', withdrawn: 'Отозвано', revoke: 'Отозвать одобрение',
     received: 'Запросы доступа к сервисам', checkLabel: 'Проверка после отзыва',
     pendingCheck: 'По этому разрешению нельзя начать новые вызовы. Hub ещё проверяет предыдущие действия.',
     completedCheck: 'Hub завершил проверку по этой заявке. Уже полученные ответы могут остаться в приложении.',
@@ -121,7 +121,7 @@ const requestLanguages = {
     attempted: 'Hub registró un intento de conexión para esta solicitud.',
     check: 'Comprueba si el servicio funciona en esa aplicación. Si funciona, no hace falta otra solicitud.',
     shared: 'Compartidos contigo', listing: 'Solicitudes para este servicio', sent: 'Tus solicitudes de acceso a servicios', view: 'Ver solicitud',
-    denied: 'Rechazada', approved: 'Aprobada', withdrawn: 'Retirada',
+    denied: 'Rechazada', approved: 'Aprobada', withdrawn: 'Retirada', revoke: 'Revocar aprobación',
     received: 'Solicitudes de acceso a servicios', checkLabel: 'Comprobación tras la retirada',
     pendingCheck: 'Este permiso ya no permite nuevas llamadas. Hub sigue comprobando la actividad anterior.',
     completedCheck: 'Hub ha completado la comprobación de esta solicitud. La aplicación puede conservar las respuestas que ya recibió.',
@@ -550,6 +550,67 @@ async function exerciseWithdrawalCheck(browser, locale, width, owner) {
         `withdrawal-check-${owner ? 'owner' : 'employee'}-${phase}-${locale}-${width}.png`) });
     }
     assert.equal(requests.filter(path => path === inboxPath).length, 2);
+    assert.deepEqual(failures, []);
+  } finally { await context.close(); }
+}
+
+// Two employees with the same display name, app and service. The selection
+// must survive reordering during the final read. Only the selected request
+// changes and its completion is still pending after the POST.
+async function exerciseOwnerRevocation(browser, locale, width) {
+  const mobile = width === 320;
+  const labels = requestLanguages[locale];
+  const actor = replacement.ownerId;
+  const expectedUrl = requestOrigin + '/app/grants';
+  const context = await browser.newContext({ locale, viewport: { width, height: 844 }, isMobile: mobile,
+    hasTouch: mobile, reducedMotion: 'reduce', serviceWorkers: 'block', timezoneId: 'Europe/Madrid' });
+  const failures = [], requests = [], posts = [];
+  try {
+    const path = '/api/organization-sharing/service-requests';
+    const original = { ...replacement, offlineAccess: true, confirmation: 'confirmed', canRevokeApproval: true };
+    const peer = { ...original, id: denial.id, version: denial.version, employeeId: 'aa000000-1111-4111-a111-222222222222',
+      publicationId: 'aa010000-1111-4111-a111-333333333333' };
+    const inbox = received => ({ accountId: actor, sent: [], received, registrationChanged: false });
+    const responses = { ...requestFixture,
+      '/api/auth/me': { ...fixture['/api/auth/me'], userId: actor, displayName: 'Marina' },
+      '/api/organization-sharing': { ...fixture['/api/organization-sharing'], accountId: actor },
+      [path]: inbox([peer, original]),
+    };
+    await mockRequests(context, responses, requestOrigin, requests, failures);
+    await context.route(requestOrigin + path + '/' + original.id + '/revoke', async route => {
+      const req = route.request();
+      posts.push([req.method(), req.postDataJSON(), requests.filter(p => p === path).length]);
+      const closed = { ...replacement, offlineAccess: true, status: 'withdrawn', confirmation: null,
+        version: '55000000-1111-4111-a111-333333333333', withdrawalCheck: 'pending' };
+      responses[path] = inbox([peer, closed]);
+      await route.fulfill({ status: 204 });
+    });
+    const page = await context.newPage();
+    observePage(page, expectedUrl, failures);
+    await page.goto(expectedUrl);
+    const pane = page.getByRole('region', { name: labels.received, exact: true });
+    const selected = pane.locator(`details[data-request-id="${original.id}"]`);
+    const other = pane.locator(`details[data-request-id="${peer.id}"]`);
+    const revoke = scope => scope.getByRole('button', { name: labels.revoke, exact: true });
+    await activate(page, selected.locator('summary'), mobile);
+    await activate(page, revoke(selected), mobile);
+    const dialog = page.getByRole('dialog');
+    await checkRequestFacts(page, dialog, original, locale, labels, 'Owner revocation');
+    for (const text of [original.employeeId, 'offline_access']) assert.ok(await dialog.getByText(text, { exact: true }).isVisible());
+    assert.equal(await dialog.getByText(peer.employeeId, { exact: true }).count(), 0);
+    assert.equal(posts.length, 0);
+    assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'Dialog fits the viewport');
+    if (process.argv[3]) await page.screenshot({ path: join(process.argv[3], `owner-approval-${locale}-${width}.png`) });
+    responses[path] = inbox([original, peer]);
+    await activate(page, revoke(dialog), mobile);
+    await selected.locator('summary').getByText(labels.withdrawn, { exact: true }).waitFor();
+    assert.deepEqual(posts, [['POST', { accountId: actor, version: original.version }, 2]]);
+    assert.equal(requests.filter(p => p === path).length, 3, 'Initial read, recheck and reconciliation');
+    assert.ok(await other.locator('summary').getByText(labels.approved, { exact: true }).isVisible());
+    if (await selected.getAttribute('open') === null) await activate(page, selected.locator('summary'), mobile);
+    assert.equal(await revoke(selected).count(), 0);
+    await checkReadableText(fact(selected, labels.checkLabel), labels.pendingCheck, 'Original approval');
+    if (process.argv[3]) await selected.screenshot({ path: join(process.argv[3], `owner-pending-${locale}-${width}.png`) });
     assert.deepEqual(failures, []);
   } finally { await context.close(); }
 }
@@ -1261,6 +1322,9 @@ try {
     console.log(`Approved replacement · ${locale} · ${width}px`);
     try { await exerciseServiceRequests(browser, locale, width); }
     catch (error) { failed.push(`Approved replacement ${locale} ${width}px: ${error.message}`); }
+    console.log(`Owner revocation · ${locale} · ${width}px`);
+    try { await exerciseOwnerRevocation(browser, locale, width); }
+    catch (error) { failed.push(`Owner revocation ${locale} ${width}px: ${error.message}`); }
     for (const owner of [false, true]) {
       const title = `Withdrawal check · ${locale} · ${width}px · ${owner ? 'owner' : 'employee'}`;
       console.log(title);

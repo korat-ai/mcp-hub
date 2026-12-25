@@ -8,7 +8,7 @@ import { RequestGrantReviewContext } from '@/account/employeeGrants';
 import type { RequestGrantReview, RequestGrantTarget } from '@/account/employeeGrants';
 import { normalizeAccountId } from '@/account/organizationSharing';
 import { advanceDecision, decisionPending, requestDecision, useRequestDecision, type DecisionPhase } from '@/account/requestDecision';
-import { availableActions, connectionAttemptHint, confirmsWithdrawal, rememberWithdrawalReceipt, requestHint, requestStatus, sameRequestDetails, SentRequestsContext, serviceNavigationHint, serviceRequestsKey, stillReviewable, stillReviewableNow, useServiceRequests, useWithdrawalReceipts, withdrawalConfirmationHint, withdrawalReceiptFor, withdrawalReceiptsKey } from '@/account/serviceRequests';
+import { availableActions, connectionAttemptHint, confirmsOwnerRevocation, confirmsWithdrawal, forgetOwnerRevocationAttempt, ownerRevocationAttemptsKey, OwnerRevocationCheckingContext, reconcileOwnerRevocationAttempts, rememberOwnerRevocationAttempt, rememberWithdrawalReceipt, requestHint, requestStatus, sameRequestDetails, SentRequestsContext, serviceNavigationHint, serviceRequestsKey, stillReviewable, stillReviewableNow, useOwnerRevocationAttempts, useServiceRequests, useWithdrawalReceipts, withdrawalConfirmationHint, withdrawalReceiptFor, withdrawalReceiptsKey } from '@/account/serviceRequests';
 import type { SentRequestState, ServiceRequestDirection, ServiceRequestTarget } from '@/account/serviceRequests';
 import { AccessReviewTime } from '@/components/domain/AccessReviewTime';
 import { ConfirmDialog } from '@/components/domain/ConfirmDialog';
@@ -23,9 +23,9 @@ import { visibleName } from '@/lib/format';
 import { queryKeys } from '@/lib/queryKeys';
 import type { MeDto, ServiceRequestDto, ServiceRequestsDto } from '@/types/api';
 
-const titles = { approve: 'approveTitle', deny: 'denyTitle', withdraw: 'withdrawTitle' } as const;
-const hints = { approve: 'approveHint', deny: 'denyHint', withdraw: 'withdrawHint' } as const;
-const done = { approve: 'requestApproved', deny: 'requestDenied', withdraw: 'requestWithdrawn' } as const;
+const titles = { approve: 'approveTitle', deny: 'denyTitle', withdraw: 'withdrawTitle', revoke: 'revokeTitle' } as const;
+const hints = { approve: 'approveHint', deny: 'denyHint', withdraw: 'withdrawHint', revoke: 'revokeHint' } as const;
+const done = { approve: 'requestApproved', deny: 'requestDenied', withdraw: 'requestWithdrawn', revoke: 'approvalRevoked' } as const;
 type Feedback = { kind: 'notice' | 'blocked' | 'success'; message: keyof typeof serviceRequestMessages.en };
 
 // A fast read can replace a request without ever rendering the checking state.
@@ -272,6 +272,8 @@ function RequestsForAccount({
   const { refetch, isFetchedAfterMount } = query;
   const { data: withdrawalReceipts = noRequests } = useWithdrawalReceipts(accountId);
   const receiptKey = withdrawalReceiptsKey(accountId);
+  const { data: ownerRevocationAttempts = noRequests } = useOwnerRevocationAttempts(accountId);
+  const attemptKey = ownerRevocationAttemptsKey(accountId);
   // A request may already have expired between the previous tick and receipt.
   const now = Math.max(useNow(1_000), query.dataUpdatedAt);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -336,10 +338,14 @@ function RequestsForAccount({
   }
   if (!seen && visible) setSeen(true);
 
-  const active = confirmation && !withdrawalReceiptFor(withdrawalReceipts, confirmation.request)
+  const active = confirmation && !withdrawalReceiptFor(withdrawalReceipts, confirmation.request, direction)
+    && !(direction === 'received' && withdrawalReceiptFor(ownerRevocationAttempts, confirmation.request, direction))
     && stillReviewable(rows, direction, confirmation, now) ? confirmation : undefined;
   if (confirmation && !active) setConfirmation(undefined);
-  const confirmationHint = active?.action === 'withdraw' ? withdrawalConfirmationHint(active.request, now) : undefined;
+  const revocationHint = active?.action === 'revoke' ? requestHint(active.request, 'received', now) : undefined;
+  const confirmationHint = active?.action === 'withdraw' ? withdrawalConfirmationHint(active.request, now)
+    : revocationHint === 'ownerReturnToApp' ? 'confirmationNotRecorded'
+      : revocationHint === 'confirmationUnavailable' ? 'ownerConfirmationUnavailable' : revocationHint;
 
   const verifiedAccount = useCallback(() => {
     const account = queryClient.getQueryState<MeDto>(queryKeys.auth.me());
@@ -353,16 +359,21 @@ function RequestsForAccount({
   useEffect(() => {
     if (decision.phase !== 'checking' || !online || me.isPending) return;
     let active = true;
-    function finish() {
-      if (active && isOnline()) advanceDecision(queryClient, accountId, direction, decision, 'idle');
+    function finish(result?: Awaited<ReturnType<typeof refetch>>) {
+      if (!active || !isOnline() || requestDecision(queryClient, accountId, direction) !== decision) return;
+      if (direction === 'received' && result?.isSuccess && verifiedAccount()) {
+        reconcileOwnerRevocationAttempts(queryClient, accountId, result.data.received);
+      }
+      advanceDecision(queryClient, accountId, direction, decision, 'idle');
     }
     if (me.isError) finish();
-    else void refetch({ cancelRefetch: isFetchedAfterMount }).then(finish, finish);
+    else void refetch({ cancelRefetch: isFetchedAfterMount }).then(finish, () => finish());
     return () => { active = false; };
-  }, [decision, direction, online, me.isPending, me.isError, refetch, isFetchedAfterMount, queryClient, accountId]);
+  }, [decision, direction, online, me.isPending, me.isError, refetch, isFetchedAfterMount, queryClient, accountId, verifiedAccount]);
 
   function hasWithdrawalReceipt(row: ServiceRequestDto) {
-    return direction === 'sent' && Boolean(withdrawalReceiptFor(queryClient.getQueryData<readonly ServiceRequestDto[]>(receiptKey), row));
+    return Boolean(withdrawalReceiptFor(queryClient.getQueryData<readonly ServiceRequestDto[]>(receiptKey), row, direction)
+      || direction === 'received' && withdrawalReceiptFor(queryClient.getQueryData<readonly ServiceRequestDto[]>(attemptKey), row, direction));
   }
 
   async function recheck(target?: ServiceRequestTarget) {
@@ -370,7 +381,7 @@ function RequestsForAccount({
     const previous = requestDecision(queryClient, accountId, direction);
     if (decisionPending(previous) || (target && previous.phase !== 'idle')) return;
     if (target && (!ready || !verifiedAccount() || hasWithdrawalReceipt(target.request) || !stillReviewableNow(rows, direction, target))) return;
-    const operation = target ? advanceDecision(queryClient, accountId, direction, previous, 'pending') : undefined;
+    const operation = target ? advanceDecision(queryClient, accountId, direction, previous, 'pending', target.action === 'revoke' ? true : undefined) : undefined;
     if (target && !operation) return;
     running.current = true;
     let outcome: DecisionPhase = 'idle';
@@ -393,6 +404,7 @@ function RequestsForAccount({
       if (!current()) return;
       if (!target) {
         if (verifiedAccount()) {
+          if (direction === 'received' && latest.data) reconcileOwnerRevocationAttempts(queryClient, accountId, latest.data.received);
           if (previous.phase !== 'idle') advanceDecision(queryClient, accountId, direction, previous, 'idle');
           onRequestsRefreshed?.();
         }
@@ -408,7 +420,7 @@ function RequestsForAccount({
           throw new ApiError(401, 'Account changed');
         }
       }
-      if (!verifiedAccount()) throw new ApiError(401, 'Account changed');
+      if (!verifiedAccount() || requestDecision(queryClient, accountId, direction) !== operation) throw new ApiError(401, 'Account changed');
       const cached = queryClient.getQueryState<ServiceRequestsDto>(serviceRequestsKey(accountId));
       if (cached?.status !== 'success' || cached.fetchStatus !== 'idle' || cached.data !== latest.data
         || !latest.data || hasWithdrawalReceipt(target.request) || !stillReviewableNow(latest.data[direction], direction, target, true)) {
@@ -421,12 +433,14 @@ function RequestsForAccount({
       posting = true;
       outcome = 'writeFailed';
       if (direction === 'sent' && action === 'withdraw') onWithdrawalSubmitted?.(request);
+      if (action === 'revoke') rememberOwnerRevocationAttempt(queryClient, accountId, request);
       await api.organizationSharing.serviceRequests.update(request.id, action, { accountId, version: request.version });
       outcome = 'checking';
-      if (direction === 'sent' && action === 'withdraw' && requestDecision(queryClient, accountId, direction) === operation) {
+      if ((action === 'withdraw' || action === 'revoke') && requestDecision(queryClient, accountId, direction) === operation) {
         // The operation belongs to the initiating account, even if another
         // account is now visible. Sign-out clears the operation and receipts.
-        rememberWithdrawalReceipt(queryClient, accountId, request);
+        rememberWithdrawalReceipt(queryClient, accountId, request, direction);
+        if (action === 'revoke') forgetOwnerRevocationAttempt(queryClient, accountId, request);
       }
       if (!current()) return;
       setFeedback({ kind: 'success', message: done[action] });
@@ -443,8 +457,13 @@ function RequestsForAccount({
       } else if (status === 404 || status === 409) {
         setFeedback({ kind: 'notice', message: 'changed' });
         if (posting) {
-          await refetch();
-          if (current()) outcome = 'idle';
+          const result = await refetch();
+          if (current()) {
+            if (direction === 'received' && result.isSuccess && verifiedAccount()) {
+              reconcileOwnerRevocationAttempts(queryClient, accountId, result.data.received);
+            }
+            outcome = 'idle';
+          }
         }
       } else {
         setFeedback({ kind: 'blocked', message: posting ? 'writeFailed' : 'loadFailed' });
@@ -464,8 +483,13 @@ function RequestsForAccount({
     const before = queryClient.getQueryState(key)?.dataUpdateCount ?? 0;
     void queryClient.cancelQueries({ queryKey: key, exact: true });
     const result = await refetch();
-    return result.isSuccess && (queryClient.getQueryState(key)?.dataUpdateCount ?? 0) > before;
-  }, [accountId, queryClient, refetch]);
+    const success = result.isSuccess && (queryClient.getQueryState(key)?.dataUpdateCount ?? 0) > before;
+    if (direction === 'received' && success && result.data && verifiedAccount()
+      && requestDecision(queryClient, accountId, direction).phase === 'idle') {
+      reconcileOwnerRevocationAttempts(queryClient, accountId, result.data.received);
+    }
+    return success;
+  }, [accountId, direction, queryClient, refetch, verifiedAccount]);
 
   useEffect(() => {
     if (!pendingOwnerRefresh || !online || busy || running.current || !me.isSuccess || me.isFetching || !verifiedAccount()) return;
@@ -486,7 +510,8 @@ function RequestsForAccount({
     const current = queryClient.getQueryState<ServiceRequestsDto>(serviceRequestsKey(accountId));
     return ready && !running.current && isOnline() && verifiedAccount()
       && current?.status === 'success' && current.fetchStatus === 'idle' && current.data === query.data
-      && queryClient.getQueryData<readonly ServiceRequestDto[]>(receiptKey) === withdrawalReceipts;
+      && queryClient.getQueryData<readonly ServiceRequestDto[]>(receiptKey) === withdrawalReceipts
+      && (direction === 'sent' || queryClient.getQueryData<readonly ServiceRequestDto[]>(attemptKey) === ownerRevocationAttempts);
   }
 
   // The employee may refresh the inbox while the listing is unavailable.
@@ -515,7 +540,7 @@ function RequestsForAccount({
   function currentGrantRequest(target: RequestGrantTarget, time: number) {
     const { request } = target;
     return rows.some(row => row.id === request.id && row.version === request.version
-      && sameRequestDetails(row, request) && canCheckPermission(row, accountId, time));
+      && sameRequestDetails(row, request) && !hasWithdrawalReceipt(row) && canCheckPermission(row, accountId, time));
   }
 
   function isGrantRequestCurrent(time: number) {
@@ -565,10 +590,15 @@ function RequestsForAccount({
       )}
       {rows.length > 0 && (
         <ul ref={listRef} className="space-y-2">
-          {rows.map(row => {
+          {rows.map(observed => {
+            const receipt = withdrawalReceiptFor(withdrawalReceipts, observed, direction)
+              ?? (direction === 'received' ? withdrawalReceiptFor(ownerRevocationAttempts, observed, direction) : undefined);
+            const staleOwnerReceipt = direction === 'received' && receipt && !confirmsOwnerRevocation(observed, receipt);
+            // A namesake or mismatched read cannot stand in for the owner's original request.
+            const row = staleOwnerReceipt ? receipt : observed;
             const status = requestStatus(row, now);
-            const receipt = direction === 'sent' ? withdrawalReceiptFor(withdrawalReceipts, row) : undefined;
-            const check = !query.data?.registrationChanged && (!receipt || confirmsWithdrawal(row, receipt))
+            const check = !query.data?.registrationChanged && (!receipt || (direction === 'received'
+              ? confirmsOwnerRevocation(row, receipt) : confirmsWithdrawal(row, receipt)))
               ? withdrawalCheckMessage(row) : undefined;
             const hint = receipt ? undefined : requestHint(row, direction, now);
             const attempt = !receipt && !query.data?.registrationChanged
@@ -577,7 +607,7 @@ function RequestsForAccount({
               ? t.ownerConfirmationUnavailable : hint && t[hint];
             const nameKey = direction === 'received' ? employeeNameKey(row) : row.employeeId;
             const showEmployeeName = nameKey !== row.employeeId;
-            const showEmployeeId = !showEmployeeName || (employeeIdsByName.get(nameKey)?.size ?? 0) > 1;
+            const showEmployeeId = staleOwnerReceipt || !showEmployeeName || (employeeIdsByName.get(nameKey)?.size ?? 0) > 1;
             const summaryId = `${headingId}-${row.id}`;
             // An expiry tick updates the current summary in place. Only a new
             // response can invalidate its selection without a checking render.
@@ -613,15 +643,15 @@ function RequestsForAccount({
                           {showEmployeeId && <>{showEmployeeName && ' '}<bdi dir="ltr" className="font-mono wrap-anywhere">{row.employeeId}</bdi></>}
                         </span>
                       )}
-                      {(nameCounts.get(summaryKey(row)) ?? 0) > 1 && (
+                      {(staleOwnerReceipt || (nameCounts.get(summaryKey(row)) ?? 0) > 1) && (
                         <span className="block text-xs text-muted-foreground">{t.requestReference} <Reference id={row.id} /></span>
                       )}
                     </span>
-                    <span className="flex items-center gap-2">
-                      <Badge variant={status === 'pending' ? 'secondary' : 'outline'}>{t[status]}</Badge>
+                    <span className="flex min-w-0 max-w-full items-center gap-2">
+                      <Badge className="h-auto min-w-0 whitespace-normal wrap-anywhere" variant={status === 'pending' ? 'secondary' : 'outline'}>{staleOwnerReceipt ? t.revocationAwaitingRead : t[status]}</Badge>
                       <ChevronDown aria-hidden="true" className="size-4 text-muted-foreground group-open:rotate-180" />
                     </span>
-                    {receipt && !confirmsWithdrawal(row, receipt) && (
+                    {direction === 'sent' && receipt && !confirmsWithdrawal(row, receipt) && (
                       <span className="min-w-0 basis-full text-sm text-muted-foreground wrap-anywhere">{t.changed}</span>
                     )}
                     {hintMessage && (
@@ -638,7 +668,7 @@ function RequestsForAccount({
                     {hint === 'confirmationRecorded' && navigation}
                     <RequestFacts request={row} withdrawalMessage={check && t[check]} />
                     <div className="flex flex-wrap gap-2">
-                      {employeeReviewEnabled && canCheckPermission(row, accountId, now) && (
+                      {employeeReviewEnabled && !receipt && canCheckPermission(row, accountId, now) && (
                         <Button type="button" variant="outline" className="h-auto min-h-11 max-w-full whitespace-normal" onClick={() => {
                           if (!isCurrent() || queryClient.getQueryData<MeDto>(queryKeys.auth.me())?.employeeGrantReviewEnabled !== true
                             || !canCheckPermission(row, accountId, Date.now())) return;
@@ -650,12 +680,12 @@ function RequestsForAccount({
                       {hint === 'employeeReturnToApp' && navigation}
                       {!receipt && availableActions(row, direction, now).map(action => (
                         <Button key={action} type="button" variant={action === 'approve' ? 'default' : 'outline'}
-                          className="min-h-10 h-auto whitespace-normal" onClick={event => {
+                          className="min-h-11 h-auto max-w-full whitespace-normal wrap-anywhere" onClick={event => {
                             if (running.current || !isOnline() || !verifiedAccount() || hasWithdrawalReceipt(row)
-                              || !availableActions(row, direction, Date.now()).includes(action)) return;
+                              || (action === 'revoke' && !isCurrent()) || !availableActions(row, direction, Date.now()).includes(action)) return;
                             trigger.current = event.currentTarget;
                             onReviewStart?.();
-                            setConfirmation({ request: row, action });
+                            setConfirmation({ request: { ...row }, action });
                           }}>
                           {t[action]}
                         </Button>
@@ -687,12 +717,27 @@ function RequestsForAccount({
     </section>
   );
 
-  if (direction !== 'sent') return (
-    <>
-      {section}
-      <RequestGrantReviewContext.Provider value={grantReview}>{children}</RequestGrantReviewContext.Provider>
-    </>
-  );
+  if (direction !== 'sent') {
+    const ownerReceipts = withdrawalReceipts.filter(receipt => normalizeAccountId(receipt.ownerId) === accountId);
+    const ownerSelections = [...ownerReceipts, ...ownerRevocationAttempts];
+    // A disappeared request must not prevent the owner from reviewing other
+    // current grants. Keep its receipt to guard against a delayed return.
+    const staleSelection = rows.some(row => {
+      const receipt = withdrawalReceiptFor(ownerSelections, row, direction);
+      return receipt && !confirmsOwnerRevocation(row, receipt);
+    });
+    const checkingRevocation = decision.ownerRevocation && decisionPending(decision) || ownerSelections.length > 0 && refreshing
+      ? 'checking' : decision.ownerRevocation || staleSelection || ownerSelections.length > 0 && !ready
+        ? 'unverified' : undefined;
+    return (
+      <>
+        {section}
+        <OwnerRevocationCheckingContext.Provider value={checkingRevocation}>
+          <RequestGrantReviewContext.Provider value={grantReview}>{children}</RequestGrantReviewContext.Provider>
+        </OwnerRevocationCheckingContext.Provider>
+      </>
+    );
+  }
   const state: SentRequestState = hidden ? { kind: 'hidden' }
     : ready ? { kind: 'ready', rows, registrationChanged: query.data.registrationChanged === true }
       : problem ? { kind: 'unavailable' } : { kind: 'checking' };

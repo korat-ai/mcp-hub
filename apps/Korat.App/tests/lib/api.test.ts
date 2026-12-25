@@ -64,6 +64,22 @@ describe('api wrapper', () => {
     expect(modes).toEqual(['error', 'error', 'error']);
   });
 
+  it('posts the owner service approval revocation to its own endpoint and acknowledges only 204', async () => {
+    const id = '44000000-1111-4111-a111-111111111111';
+    const accountId = '22000000-1111-4111-a111-111111111111';
+    const version = '55000000-1111-4111-a111-111111111111';
+    const calls: Array<{ body: unknown; redirect: RequestRedirect }> = [];
+    const statuses = [202, 204];
+    server.use(http.post(`/api/organization-sharing/service-requests/${id}/revoke`, async ({ request }) => {
+      calls.push({ body: await request.json(), redirect: request.redirect });
+      return new HttpResponse(null, { status: statuses.shift() });
+    }));
+    const revoke = () => api.organizationSharing.serviceRequests.update(id, 'revoke', { accountId, version });
+    await expect(revoke()).rejects.toThrow('Unexpected response status');
+    await expect(revoke()).resolves.toBeUndefined();
+    expect(calls).toEqual([{ body: { accountId, version }, redirect: 'error' }, { body: { accountId, version }, redirect: 'error' }]);
+  });
+
   it('accepts IdValue or string in mutations', async () => {
     server.use(http.post('/api/grants/g2/revoke', () => new HttpResponse(null, { status: 204 })));
     await expect(api.grants.revoke('g2')).resolves.toBeUndefined();

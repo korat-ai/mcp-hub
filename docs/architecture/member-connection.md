@@ -374,6 +374,7 @@ requires a personal Space for the employee.
 | GET | Current account, sent and received rows and a registration change hint. For approved rows in a pilot, `confirmation` is `returnToApp` for a fresh attempt, `confirmed` for a saved confirmation, `otherConfirmed` for an existing confirmation with other scopes, or `unavailable` when ineligible. A missing or null field gives no guidance. Omit stale or unrelated rows. Revalidate the account and selected row before a write. |
 | POST `/{id}/approve` or `/{id}/deny` | Bound owner only. Require antiforgery, expected `accountId` and `version` in JSON. Return 204 on success. |
 | POST `/{id}/withdraw` | Bound employee only. Same body and protections. A withdrawn approval stays withdrawn after sign-in. |
+| POST `/{id}/revoke` | Bound Space owner only. Same protections, with the expected account and exact approved version. A successful 204 closes this approval. Check earlier work separately. |
 
 Use 400 for malformed commands, 401 or 403 for sign-in problems, 404 for
 absent or unavailable targets and 409 for a stale version, account or
@@ -381,6 +382,39 @@ expired decision. On conflict, rate limiting or an unknown outcome, read
 again before retrying. The audit event `organization.member_service_request`
 identifies the acting account, request, Space, publication, candidate and
 bounded action. Preserve operator evidence for database invalidations.
+
+### Revoking one approval as owner
+
+In [#322](https://github.com/korat-ai/mcp-hub/issues/322) Marina can stop
+Anna's app from using one service without removing Anna from the Space.
+The received queue can include `canRevokeApproval: true` for a current,
+approved request. The action stays hidden on an older server. Confirmation
+in the employee's app can change without changing the approved version.
+Refresh the exact choice before submitting. If its confirmation, scope,
+registration, participants or version changed, review the new facts first.
+After an uncertain response, read again without automatically resending.
+
+The [decision](../../apps/Korat.Cloud/Web/Spaces/OrganizationPublications.Requests.cs)
+requires the owner's own current SSO identity, current authority over
+the publication and the original employee, registration and approved
+request. The owner cannot act on the earlier pending version. The button
+and the response field confer no authority. The decision covers any
+confirmation of this exact approval, including a concurrent one.
+
+In the serializable transaction, lock the same request touched during
+[confirmation](../../apps/Korat.Cloud/Web/Spaces/OrganizationPublications.Activation.cs).
+When confirmation commits first, retry a serialization conflict with a
+fresh snapshot. Before rotating the request version, [retire](../../apps/Korat.Cloud/Web/Spaces/OrganizationPublications.Retirement.cs)
+only its live issuance with reason `owner_revoked` and the owner's ID.
+Keep an earlier retirement intact. If revocation commits first, the
+employee cannot use that approval. Neither path closes membership or
+another service's grant. An unissued approval has no cleanup to schedule.
+
+Preserve the original decision, record `revoke` and the owner in request
+audit and use the existing `withdrawn` status in both inboxes. The status
+alone does not identify who closed the request. The [completion check](member-removal-history.md#employee-withdrawal)
+belongs to the original request, even after reissue. No new migration or
+permission to publish is involved. See the [operator check](../operations/member-pilot.md#revoke-one-approval-as-owner).
 
 ### Request rollout and reversal
 
@@ -436,8 +470,8 @@ confirm from a fresh attempt in the original application before exchange.
    standalone writer stages a principal. The issuer coordinates code creation.
 5. [Withdrawal](../../apps/Korat.Cloud/Web/Spaces/OrganizationPublications.Retirement.cs)
    retires that activation, grant, authorization and associated token metadata
-   in one transaction. The approved version and the original reviewed version
-   both identify the same request. A late withdrawal cannot affect a new one.
+   in one transaction. Only the employee can also present the original
+   reviewed version. A late withdrawal cannot affect a new request.
    A new submission retires an expired matching request. A new activation
    can retire a conflicting expired path, invalidated registration or an
    exact assignment permanently closed before the replacement request.

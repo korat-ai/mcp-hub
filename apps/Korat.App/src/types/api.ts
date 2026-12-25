@@ -308,13 +308,14 @@ export interface SharingRemovalDetailsPage {
 export type SharedServiceMode = 'anonymousHttp' | 'localProfile';
 
 export type ServiceRequestStatus = 'pending' | 'approved' | 'denied' | 'withdrawn' | 'expired';
-export type ServiceRequestAction = 'approve' | 'deny' | 'withdraw';
+export type ServiceRequestAction = 'approve' | 'deny' | 'withdraw' | 'revoke';
 
 export interface ServiceRequestDto {
   id: string;
   version: string;
   status: ServiceRequestStatus;
   withdrawalCheck?: string;
+  canRevokeApproval?: true;
   confirmation?: 'returnToApp' | 'confirmed' | 'otherConfirmed' | 'unavailable' | null;
   connectionAttemptRecorded?: true | null;
   employeeId: string;

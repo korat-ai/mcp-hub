@@ -44,19 +44,66 @@ export function useWithdrawalReceipts(accountId: string) {
   });
 }
 
-export function withdrawalReceiptFor(receipts: readonly ServiceRequestDto[] | undefined, row: ServiceRequestDto) {
-  return receipts?.find(receipt => guid(receipt.id) === guid(row.id) && guid(receipt.employeeId) === guid(row.employeeId));
+export function withdrawalReceiptFor(receipts: readonly ServiceRequestDto[] | undefined, row: ServiceRequestDto,
+  direction: ServiceRequestDirection = 'sent') {
+  return receipts?.find(receipt => guid(receipt.id) === guid(row.id)
+    && (direction === 'received' ? guid(receipt.ownerId) === guid(row.ownerId) : guid(receipt.employeeId) === guid(row.employeeId)));
 }
 
-export function rememberWithdrawalReceipt(client: QueryClient, accountId: string, request: ServiceRequestDto) {
+export function rememberWithdrawalReceipt(client: QueryClient, accountId: string, request: ServiceRequestDto,
+  direction: ServiceRequestDirection = 'sent') {
   client.setQueryData<readonly ServiceRequestDto[]>(withdrawalReceiptsKey(accountId), previous =>
-    withdrawalReceiptFor(previous, request) ? previous : [...(previous ?? []), request]);
+    withdrawalReceiptFor(previous, request, direction) ? previous : [...(previous ?? []), request]);
 }
 
 export function confirmsWithdrawal(row: ServiceRequestDto, receipt: ServiceRequestDto) {
   return row.status === 'withdrawn' && guid(row.version) !== guid(receipt.version)
     && guid(row.id) === guid(receipt.id) && sameRequestDetails(row, receipt);
 }
+
+export function confirmsOwnerRevocation(row: ServiceRequestDto, receipt: ServiceRequestDto) {
+  return confirmsWithdrawal(row, receipt) && row.confirmation == null && row.canRevokeApproval !== true;
+}
+
+export const ownerRevocationAttemptsKey = (accountId: string) => ['owner-revocation-attempts', accountId] as const;
+
+// Keep the exact selection across navigation while a write may have committed.
+// A subsequent read is the only way to resolve an attempt with no reply.
+export function useOwnerRevocationAttempts(accountId: string) {
+  return useQuery<readonly ServiceRequestDto[]>({
+    queryKey: ownerRevocationAttemptsKey(accountId), queryFn: skipToken,
+    initialData: [], gcTime: Infinity, staleTime: Infinity,
+  });
+}
+
+export function rememberOwnerRevocationAttempt(client: QueryClient, accountId: string, request: ServiceRequestDto) {
+  client.setQueryData<readonly ServiceRequestDto[]>(ownerRevocationAttemptsKey(accountId), previous =>
+    withdrawalReceiptFor(previous, request, 'received') ? previous : [...(previous ?? []), request]);
+}
+
+export function forgetOwnerRevocationAttempt(client: QueryClient, accountId: string, request: ServiceRequestDto) {
+  client.setQueryData<readonly ServiceRequestDto[]>(ownerRevocationAttemptsKey(accountId), previous =>
+    previous?.filter(receipt => receipt !== request && receipt.id !== request.id));
+}
+
+export function reconcileOwnerRevocationAttempts(client: QueryClient, accountId: string, rows: readonly ServiceRequestDto[]) {
+  for (const attempt of client.getQueryData<readonly ServiceRequestDto[]>(ownerRevocationAttemptsKey(accountId)) ?? []) {
+    const observed = rows.find(row => guid(row.id) === guid(attempt.id));
+    if (!observed || !sameRequestDetails(observed, attempt)) continue;
+    if (confirmsOwnerRevocation(observed, attempt)) {
+      rememberWithdrawalReceipt(client, accountId, attempt, 'received');
+      forgetOwnerRevocationAttempt(client, accountId, attempt);
+    } else if (availableActions(observed, 'received', Date.now()).includes('revoke')
+      || requestStatus(observed, Date.now()) === 'expired') {
+      // A fresh approval can only be acted on with a new explicit selection.
+      forgetOwnerRevocationAttempt(client, accountId, attempt);
+    }
+  }
+}
+
+// A grant snapshot cannot identify a revoked request by its display names.
+// Hide earlier snapshots while the owner's decision is still being reconciled.
+export const OwnerRevocationCheckingContext = createContext<'checking' | 'unverified' | undefined>(undefined);
 
 export const serviceRequestsKey = (accountId: string) => ['member-service-requests', accountId] as const;
 
@@ -146,6 +193,7 @@ export function availableActions(
 ): ServiceRequestAction[] {
   const status = requestStatus(row, now);
   if (direction === 'received' && status === 'pending') return ['approve', 'deny'];
+  if (direction === 'received' && status === 'approved' && row.canRevokeApproval === true && row.withdrawalCheck == null) return ['revoke'];
   if (direction === 'sent' && (status === 'pending' || status === 'approved')) return ['withdraw'];
   return [];
 }
@@ -159,6 +207,7 @@ export function stillReviewable(
     && (row.version === expected.version && row.status === expected.status
         && (target.action !== 'withdraw'
           || withdrawalConfirmationHint(row, now) === withdrawalConfirmationHint(expected, now))
+        && (target.action !== 'revoke' || (row.confirmation ?? null) === (expected.confirmation ?? null))
       || allowConcurrentApproval && direction === 'sent' && target.action === 'withdraw'
         && expected.status === 'pending' && row.status === 'approved' && row.version !== expected.version)
     && sameRequestDetails(row, expected)
