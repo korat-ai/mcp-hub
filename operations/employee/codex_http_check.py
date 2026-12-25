@@ -1,0 +1,211 @@
+"""Run the Codex CLI directly against one temporary synthetic HTTP source."""
+
+import json
+import os
+from pathlib import Path
+import secrets
+import select
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+if __name__ == "__main__":  # Keep imports local even with python3 -I.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import runbooks_http
+
+SERVER = "synthetic_runbooks"
+VERSION = "codex-cli 0.144.5"
+
+
+class CheckFailed(Exception):
+    """Use only fixed diagnostics. Never echo paths, client output or RPC data."""
+
+
+def require(condition, message):
+    if not condition:
+        raise CheckFailed(message)
+
+
+def verify_listing(listing):
+    contract = runbooks_http.load_contract()
+    tool = contract["tool"]
+    require(contract["fixtureVersion"] == 1 and tool["name"] == "get_runbook",
+            "Expected the Runbooks v1 fixture.")
+    require(contract["result"]["marker"] not in json.dumps(listing), "Document returned during discovery.")
+    require(listing.get("nextCursor") is None and len(listing["data"]) == 1,
+            "Expected one complete listing.")
+    server = listing["data"][0]
+    require(server["name"] == SERVER and server["authStatus"] == "unsupported"
+            and list(server["tools"]) == [runbooks_http.TOOL], "Unexpected server or tool.")
+    found = server["tools"][runbooks_http.TOOL]
+    require(found["name"] == runbooks_http.TOOL and found["annotations"].get("readOnlyHint") is True
+            and json.dumps(found["inputSchema"], sort_keys=True) == json.dumps(tool["inputSchema"], sort_keys=True),
+            "Unexpected tool definition.")
+
+
+def verify_read(response, receipt):
+    expected = runbooks_http.load_contract()["result"]
+    content = response.get("content")
+    require((response.get("isError") is False or response.get("isError") is None)
+            and response.get("structuredContent") == expected and isinstance(content, list)
+            and len(content) == 1 and content[0].get("type") == "text", "Incomplete read.")
+    try:
+        document = json.loads(content[0]["text"], object_pairs_hook=runbooks_http.unique_object)
+    except (KeyError, ValueError, TypeError):
+        raise CheckFailed("Missing document in text.") from None
+    require(document == expected and document["title"] == "Synthetic release rollback runbook"
+            and document["marker"] == "SYNTHETIC-RUNBOOK-RELEASE-ROLLBACK-v1",
+            "Text differs from the fixture.")
+    meta = response.get("_meta")
+    require(isinstance(receipt, str) and receipt and isinstance(meta, dict)
+            and meta.get("sourceReceipt") == receipt, "Missing or mismatched read receipt.")
+    return document["title"], document["marker"]
+
+
+def verify_unavailable(response):
+    require(response.get("isError") is True and response.get("structuredContent") is None
+            and response.get("_meta") is None and response.get("content") == [
+                {"type": "text", "text": runbooks_http.UNAVAILABLE}
+            ], "Expected only the explicit unavailable result.")
+
+
+def exercise(rpc, source):
+    thread = rpc("thread/start", {"ephemeral": True})["thread"]["id"]
+    require(isinstance(thread, str) and thread, "Missing temporary thread.")
+    listing = rpc("mcpServerStatus/list", {"threadId": thread, "detail": "toolsAndAuthOnly"})
+    verify_listing(listing)
+    require(source.valid and "tools/list" in source.methods and source.calls == source.reads == 0
+            and source.receipt is None, "Expected discovery before any read.")
+
+    # A retry of the first call can also produce a total of two requests.
+    # Match each app-server request to its own HTTP delivery in order.
+    sent = []
+
+    def call():
+        require(source.valid and source.call_tags == sent, "Unexpected call before sending.")
+        sent.append(f"{len(sent) + 1}-{secrets.token_hex(16)}")
+        response = rpc("mcpServer/tool/call", {
+            "threadId": thread, "server": SERVER, "tool": runbooks_http.TOOL,
+            "arguments": {"runbook_id": "release-rollback"},
+            "_meta": {runbooks_http.REQUEST_TAG: sent[-1]},
+        })
+        require(source.valid and source.call_tags == sent, "Call did not match its HTTP request.")
+        return response
+
+    result = call()
+    require(source.reads == 1, "Expected one new read.")
+    verified = verify_read(result, source.receipt)
+    verify_unavailable(call())
+    require(source.valid and source.calls == 2 and source.reads == 1,
+            "Expected two distinct calls and just one read.")
+    return verified
+
+
+def reply(message, expected):
+    require(type(message.get("id")) is int and message["id"] == expected
+            and "method" not in message and "error" not in message
+            and isinstance(message.get("result"), dict), "Unexpected app-server reply.")
+    return message["result"]
+
+
+class Client:
+    """Serial app-server requests. Ignore notifications, never service requests."""
+
+    def __init__(self, process):
+        self.process = process
+        self.identifier = 0
+        self.pending = b""
+
+    def rpc(self, method, params):
+        self.identifier += 1
+        request = {"method": method, "params": params, "id": self.identifier}
+        self.process.stdin.write(json.dumps(request).encode() + b"\n")
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            if b"\n" not in self.pending:
+                if not select.select([self.process.stdout], [], [], 1)[0]:
+                    continue
+                chunk = os.read(self.process.stdout.fileno(), 65536)
+                require(chunk and len(self.pending) + len(chunk) <= 4 * 1024 * 1024,
+                        "Missing or oversized client reply.")
+                self.pending += chunk
+                continue
+            line, self.pending = self.pending.split(b"\n", 1)
+            message = json.loads(line, object_pairs_hook=runbooks_http.unique_object)
+            if "method" in message and "id" not in message:
+                continue
+            return reply(message, self.identifier)
+        raise CheckFailed("Timed out waiting for the client.")
+
+
+def run():
+    binary = shutil.which("codex")
+    require(sys.platform == "darwin" and binary and Path("/usr/bin/sandbox-exec").is_file(),
+            "The isolated client check needs macOS, sandbox-exec and Codex CLI 0.144.5.")
+    with tempfile.TemporaryDirectory(prefix="direct-read-", dir="/tmp") as directory, \
+            runbooks_http.fixture() as source:
+        root = Path(directory).resolve()
+        profile = root / "profile"
+        profile.mkdir()
+        env = {"PATH": "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+               "HOME": str(root), "TMPDIR": str(root), "CODEX_HOME": str(profile)}
+        policy = f'''(version 1)
+(allow default)
+(deny file-read* file-write* (subpath "/Users"))
+(deny network*)
+(allow network-outbound (remote ip "localhost:{source.port}"))'''
+        program = ["/usr/bin/sandbox-exec", "-p", policy, str(Path(binary).resolve())]
+        version = subprocess.check_output(program + ["--version"], cwd=root, env=env,
+                                          stderr=subprocess.DEVNULL, timeout=10)
+        require(version.strip() == VERSION.encode(), "Expected Codex CLI 0.144.5.")
+        (profile / "config.toml").write_text(
+            'cli_auth_credentials_store = "file"\nmcp_oauth_credentials_store = "file"\n'
+            'check_for_update_on_startup = false\n[analytics]\nenabled = false\n'
+            f'[mcp_servers.{SERVER}]\nurl = {json.dumps(source.url)}\n', encoding="utf-8")
+
+        with subprocess.Popen(program + ["app-server", "--listen", "stdio://"], cwd=root, env=env,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, bufsize=0) as process:
+            try:
+                client = Client(process)
+                client.rpc("initialize", {"clientInfo": {"name": "direct_read", "version": "1"},
+                                          "capabilities": {"experimentalApi": True}})
+                process.stdin.write(b'{"method":"initialized","params":{}}\n')
+                title, marker = exercise(client.rpc, source)
+            finally:
+                process.stdin.close()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    raise CheckFailed("Client did not stop after the check.") from None
+            require(process.returncode == 0, "Client did not exit normally.")
+
+    require(source.valid and source.calls == 2 and source.reads == 1, "Unexpected source activity.")
+    return {"client": VERSION, "transport": "direct loopback HTTP", "tool": runbooks_http.TOOL,
+            "title": title, "marker": marker,
+            "discoveryBeforeRead": True, "requestsMatched": True,
+            "textAndStructuredMatch": True, "receiptMatched": True,
+            "nextCallUnavailable": True, "calls": source.calls, "reads": source.reads,
+            "signInTested": False, "hubTested": False, "revocationTested": False}
+
+
+def main():
+    try:
+        print(json.dumps(run(), indent=2))
+    except CheckFailed as failure:
+        print(str(failure), file=sys.stderr)
+        return 1
+    except (OSError, subprocess.SubprocessError, ValueError, LookupError, TypeError, AttributeError):
+        print("Could not verify the local fixture or client response.", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 1:
+        sys.exit("This local client check accepts no arguments.")
+    sys.exit(main())
