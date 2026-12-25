@@ -245,7 +245,7 @@ function NodeDetailPage() {
         <DetailRow label={t.os} value={node.os ?? '—'} mono />
         <DetailRow label={t.architecture} value={node.arch ?? '—'} mono />
         <DetailRow label={t.cliVersion} value={node.cliVersion ?? '—'} mono />
-        <DetailRow label={common.status} value={node.status === 'Online' ? t.online : t.offline} mono />
+        <DetailRow label={common.status} value={online ? t.online : t.offline} mono />
         <DetailRow label={common.lastSeen} value={relativeFromNow(node.lastSeenAt, serverNowMs)} mono />
       </Card>
 
