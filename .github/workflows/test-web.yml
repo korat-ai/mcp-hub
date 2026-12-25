@@ -6,6 +6,7 @@ on:
       - '.github/workflows/test-web.yml'
       - 'apps/Korat.App/**'
       - 'operations/employee/**'
+      - 'sdks/conformance/runbooks-v1.json'
 
 permissions:
   contents: read
@@ -20,7 +21,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Check the offline work profile
+      - name: Test profile preparation and the local client check without a CLI
         run: python3 -IB -m unittest discover -v -s operations/employee
 
       - name: Install Node 24

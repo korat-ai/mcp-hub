@@ -59,6 +59,48 @@ exchange or runtime. The existing publication, employee assignment and app
 registration must also remain valid. Ordinary consent and request review can
 still be available outside the configured pilot scope.
 
+## Check the installed client before sign-in
+
+On a Mac with Python 3.11+, `sandbox-exec` and **Codex CLI 0.144.5** on
+`PATH`, IT can check the client from the repository root. Use a system
+installation outside `/Users`, such as the Homebrew cask. The client
+process cannot read files under `/Users` during the check. No work
+profile or login is needed.
+
+```sh
+python3 -IB operations/employee/codex_http_check.py
+```
+
+The check starts the installed [Codex app-server](https://learn.chatgpt.com/docs/app-server)
+in a temporary directory with a separate configuration and an ephemeral
+thread. It sends no prompt. The CLI connects over
+[Streamable HTTP](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports)
+to one temporary source on the loopback interface. The fixture accepts
+only the [synthetic document](../../sdks/conformance/runbooks-v1.json).
+There is no remote URL argument. The source has no login or token service.
+
+Expect a zero exit status and a short JSON report. Check these results in order.
+
+1. `discoveryBeforeRead` confirms the client listed only
+   `runbooks__get_runbook` with the expected input schema and read-only
+   hint. No document was read during listing.
+2. `textAndStructuredMatch` and `receiptMatched` confirm the complete
+   document in both representations and the unique source receipt. The
+   successful response leaves out `isError` on the wire.
+3. `nextCallUnavailable` checks that the same client received an explicit
+   tool error without the previous document. Expect two calls and one
+   successful read. This is a programmed fixture response.
+
+On failure check the CLI version and local prerequisites before trying the
+work setup. A timeout leaves the result inconclusive. The automated tests
+cover the fixture and response checks. Run the command above separately
+for evidence from an installed CLI.
+
+Keep this result separate from the employee pilot. It cannot establish
+desktop app behavior, work sign-in, an actual shared read or withdrawal.
+Run the live acceptance below with distinct accounts and check that a
+newly refused employee call causes **no** new read at the source.
+
 ## Prepare a Codex CLI work profile offline
 
 For an employee using **Codex CLI 0.144.5**, prepare a separate work
