@@ -22,7 +22,8 @@ public sealed partial class OrganizationPublicationWebTests
         KoratDbContext Database, Guid Organization, Guid OtherOrganization,
         WriterEndpoint Local, WriterEndpoint Remote, WriterEndpoint Neighbor);
 
-    private static Task WithWriterPairAsync(bool sameGrant, bool capacity, Func<WriterPair, Task> run) =>
+    private static Task WithWriterPairAsync(bool sameGrant, bool capacity, Func<WriterPair, Task> run,
+        bool capture = true) =>
         WithRegisteredDeploymentAsync(async (start, clock) =>
         {
             await using var setup = await start(true);
@@ -98,7 +99,7 @@ public sealed partial class OrganizationPublicationWebTests
             AssertNoClusterCalls(setup);
         }, dcr: false, memberHttpCoverage: true, configureStartup: config =>
         {
-            config["Organizations:MemberToolObservationsEnabled"] = "true";
+            config["Organizations:MemberToolObservationsEnabled"] = capture.ToString();
             config[$"{MemberToolReviewLimits.Section}:Default"] = (capacity ? CapacitySeconds : RehearsalSeconds).ToString(System.Globalization.CultureInfo.InvariantCulture);
         }, maintenance: true, budget: true, capacity: capacity);
 }

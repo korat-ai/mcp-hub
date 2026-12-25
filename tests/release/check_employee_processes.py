@@ -4,20 +4,24 @@ from __future__ import annotations
 import argparse
 from contextlib import contextmanager, redirect_stdout
 import io
+import json
 import os
 from pathlib import Path
 import re
 import signal
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import time
 import xml.etree.ElementTree as ET
 
 from check_product_tests import AUTH_PROJECT, PILOT_WEB_CLASS, auth_postgres, check_trx
+from employee_discovery import verify_discovery
 
 
 ROOT = Path(__file__).resolve().parents[2]
 METHODS = ("EmployeeProcessRecorder", "EmployeeProcessOperator")
+MEASUREMENT_METHOD = "EmployeeDiscoveryMeasurement"
 PROJECT = f"tests/{AUTH_PROJECT}/{AUTH_PROJECT}.csproj"
 
 
@@ -105,12 +109,13 @@ def verify_report(report: Path, method: str) -> None:
         raise RuntimeError("Employee process result was missing or unsuccessful") from None
 
 
-def run_tests(folder: Path, env: dict[str, str], properties: list[str]) -> None:
+def run_tests(folder: Path, env: dict[str, str], properties: list[str], *,
+              measure_discovery: bool = False) -> None:
     processes = []
     pending = {}
     deadline = time.monotonic() + 300
     try:
-        for method in METHODS:
+        for method in (MEASUREMENT_METHOD,) if measure_discovery else METHODS:
             target = folder / method
             target.mkdir(mode=0o700)
             process = start([
@@ -182,7 +187,7 @@ def verify_capacity(pair: Path) -> None:
         raise RuntimeError(f"Missing observation confirmation for {name}") from None
 
 
-def rehearse(postgres_bin: Path) -> None:
+def rehearse(postgres_bin: Path, *, measure_discovery: bool = False) -> None:
     validate_postgres(postgres_bin)
     if os.geteuid() == 0:
         raise RuntimeError("Run as a regular user")
@@ -205,15 +210,21 @@ def rehearse(postgres_bin: Path) -> None:
         with without_postgres_environment(), auth_postgres(postgres_bin) as database:
             pair = private_pair(database)
             env.update(KORAT_TEST_POSTGRES=database, LOCAL_PAIR_DIR=str(pair))
-            run_tests(folder, env, properties)
-            verify_budget(pair)
-            verify_capacity(pair)
-    print("Verified both employee maintenance processes")
-    print("Verified both organization budget orders and both shared table controls")
-    print("Verified both observation workers, four capacity orders and stopped worker recovery")
+            run_tests(folder, env, properties, measure_discovery=measure_discovery)
+            if not measure_discovery:
+                verify_budget(pair)
+                verify_capacity(pair)
+            discovery = verify_discovery(pair, rounds=64 if measure_discovery else 3)
+    if not measure_discovery:
+        print("Verified both employee maintenance processes", file=sys.stderr)
+        print("Verified both organization budget orders and both shared table controls", file=sys.stderr)
+        print("Verified both observation workers, four capacity orders and stopped worker recovery", file=sys.stderr)
+    print(json.dumps(discovery, sort_keys=True, separators=(",", ":")))
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--postgres-bin", required=True, type=Path, help="PostgreSQL 16 bin directory")
-    rehearse(parser.parse_args().postgres_bin.resolve())
+    parser.add_argument("--measure-discovery", action="store_true", help="Run the optional discovery measurement")
+    args = parser.parse_args()
+    rehearse(args.postgres_bin.resolve(), measure_discovery=args.measure_discovery)

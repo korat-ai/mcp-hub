@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -22,9 +23,10 @@ public sealed partial class OrganizationPublicationWebTests
     // Only the two page replies and optional worker stamp are synthetic. The
     // first stamp callback independently observes admission before page one.
     private static async Task<MemberToolListing> ReadCapacityCatalogAsync(IServiceProvider services,
-        MemberToolScope scope, string connection, bool expectObservation,
+        MemberToolScope scope, string connection, bool? expectObservation,
         Func<CancellationToken, Task>? beforeSecondPage = null, Action? entered = null,
-        MemberToolWorkerStamp? stamp = null, bool verifyRead = false)
+        MemberToolWorkerStamp? stamp = null, bool verifyRead = false,
+        bool captureEnabled = true, Action<TimeSpan>? elapsed = null, Action? listingStarted = null)
     {
         var store = new EfMetadataRepository(services.GetRequiredService<IDbContextFactory<KoratDbContext>>(),
             new MemberSessionAuthority(services.GetRequiredService<IServiceScopeFactory>()));
@@ -33,14 +35,18 @@ public sealed partial class OrganizationPublicationWebTests
         var target = HttpDispatchTarget.Capture(server);
         var probes = 0;
         var pages = 0;
+        var authorizedPages = 0;
         var reads = 0;
-        var watch = new MemberToolWatch(services.GetRequiredService<MemberToolObserver>(), scope, _ =>
+        var observer = services.GetService<MemberToolObserver>();
+        Assert.Equal(captureEnabled, observer is not null);
+        var watch = observer is null ? null : new MemberToolWatch(observer, scope, _ =>
         {
             if (++probes == 1) entered?.Invoke();
             return Task.FromResult(stamp);
         });
         var backend = await MemberToolDefinitionTests.CreateBackendAsync(request =>
         {
+            Assert.Equal(pages + 1, authorizedPages);
             var cursor = request.Params?["cursor"]?.GetValue<string>();
             Assert.Equal(++pages == 1 ? null : "next", cursor);
             return MemberToolDefinitionTests.ResultEnvelope(request, cursor is null
@@ -51,7 +57,9 @@ public sealed partial class OrganizationPublicationWebTests
             if (method == "tools/list" && args?["cursor"] is not null && beforeSecondPage is not null)
                 await beforeSecondPage(ct);
             var authorized = await store.CheckHttpDispatchAsync(new(scope.SessionId), new(connection), target, ct);
-            return authorized?.Invoke() == true;
+            var allowed = authorized?.Invoke() == true;
+            if (allowed && method == "tools/list") authorizedPages++;
+            return allowed;
         }, readOnlyReply: request =>
         {
             Assert.True(verifyRead);
@@ -60,8 +68,13 @@ public sealed partial class OrganizationPublicationWebTests
             return MemberToolDefinitionTests.ResultEnvelope(request,
                 """{"content":[{"type":"text","text":"Release rollback guide"}]}""");
         });
-        var listing = await backend.ReadToolListingAsync(true, default);
+        var started = Stopwatch.GetTimestamp();
+        var pending = backend.ReadToolListingAsync(true, default);
+        listingStarted?.Invoke();
+        var listing = await pending;
+        elapsed?.Invoke(Stopwatch.GetElapsedTime(started));
         Assert.Equal(2, pages);
+        Assert.Equal(2, authorizedPages);
         Assert.Equal(2, listing.Tools.Count);
         var expected = ObserveDefinitions(CapacityListing);
         var definitions = Assert.IsType<MemberToolDefinitions>(listing.Definitions);
@@ -72,8 +85,8 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.NotNull(definitions.VersionOf(name));
             Assert.Same(expected.VersionOf(name), reconciled.VersionOf(name));
         }
-        Assert.Equal(expectObservation, probes > 0);
-        if (!expectObservation) Assert.Null(listing.Witness);
+        if (expectObservation.HasValue) Assert.Equal(expectObservation.Value, probes > 0);
+        if (probes == 0) Assert.Null(listing.Witness);
         Assert.Equal(0, reads);
         if (verifyRead)
         {

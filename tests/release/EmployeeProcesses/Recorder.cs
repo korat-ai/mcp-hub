@@ -63,6 +63,7 @@ public sealed partial class OrganizationPublicationWebTests
         Signal("capacity.recorder", "verified");
         await WithEmployeeListStatusAsync(CheckCapacityExitAsync, reviewSeconds: CapacityExitReviewSeconds,
             maintenance: true, budget: true, capacity: true);
+        await MeasureDiscoveryAsync(3);
     }
 
     private static async Task CheckOrderingAsync(string name, EmployeeListCard card, MemberToolObservation before)

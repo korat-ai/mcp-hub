@@ -1,6 +1,7 @@
 """Validate the employee process rehearsal runner without starting .NET or PostgreSQL."""
-from contextlib import redirect_stdout
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
 import io
+import json
 import os
 from pathlib import Path
 import socket
@@ -25,6 +26,32 @@ def trx(method, *, outcome="Passed", total=1, extra_result=False):
         <Counters total="{total}" executed="1" passed="1" failed="0" notExecuted="0"/>
       </ResultSummary>
     </TestRun>"""
+
+
+def discovery_fixture(rounds):
+    result = {"rounds": rounds}
+    for mode in ("off", "on"):
+        measurements = {}
+        for name in ("busy", "quiet", "quiet_check", "held", "recovery"):
+            listed = rounds * (8 if name == "busy" else 1)
+            measurements[name] = {
+                "listed": listed,
+                "observed": listed if mode == "on" and name != "busy" else 0,
+                "skipped": listed if mode == "on" and name == "busy" else 0,
+                "p50_us": 1, "p95_us": 2, "max_us": 3,
+            }
+        for name in ("busy_store", "quiet_store"):
+            count = 2 if name == "busy_store" else 1
+            heads = int(mode == "on" and name == "busy_store")
+            markers = count if mode == "on" else 0
+            measurements[name] = {
+                "payload_bytes": 42 if mode == "on" else 0,
+                "receipts": count, "receipt_bytes": count * 12,
+                "heads": heads, "head_bytes": heads * 64, "streams": markers, "stream_bytes": markers * 49,
+                "gaps": 0, "gap_bytes": 0,
+            }
+        result[mode] = measurements
+    return result
 
 
 class EmployeeProcessTests(unittest.TestCase):
@@ -162,6 +189,144 @@ class EmployeeProcessTests(unittest.TestCase):
                 self.assertEqual(env, {"PATH": "/bin"})
             self.assertEqual([call.args[1] for call in verify.call_args_list], list(runner.METHODS))
             stop.assert_called_once_with([])
+
+    def test_optional_measurement_uses_single_exact_method(self):
+        process = Mock()
+        process.poll.return_value = 0
+        with TemporaryDirectory() as directory:
+            with patch.object(runner, "start", return_value=process) as start, \
+                    patch.object(runner, "verify_report") as verify, patch.object(runner, "stop") as stop:
+                runner.run_tests(Path(directory), {"PATH": "/bin"}, ["--artifacts-path", "/artifacts"],
+                                 measure_discovery=True)
+            start.assert_called_once()
+            command, env = start.call_args.args
+            self.assertEqual(command[:4], ["dotnet", "test", runner.PROJECT, "--no-build"])
+            self.assertEqual(command[command.index("--filter") + 1],
+                             f"FullyQualifiedName={runner.PILOT_WEB_CLASS}.EmployeeDiscoveryMeasurement")
+            self.assertIn("/artifacts", command)
+            self.assertEqual(env, {"PATH": "/bin"})
+            verify.assert_called_once_with(Path(directory) / runner.MEASUREMENT_METHOD / "pair.trx",
+                                           runner.MEASUREMENT_METHOD)
+            stop.assert_called_once_with([])
+
+    def test_discovery_receipt_requires_exact_aggregate_and_consistent_outcomes(self):
+        with TemporaryDirectory() as directory:
+            pair = Path(directory)
+            receipt = pair / "discovery.json"
+            for rounds in (3, 64):
+                expected = discovery_fixture(rounds)
+                receipt.write_text(json.dumps(expected))
+                self.assertEqual(runner.verify_discovery(pair, rounds=rounds), expected)
+            with self.assertRaisesRegex(RuntimeError, "^Missing or invalid employee discovery confirmation$"):
+                runner.verify_discovery(pair, rounds=3)
+            changes = [
+                ((), "rounds", True),
+                ((), "unknown", "private text"),
+                (("on",), "held", None),
+                (("off", "busy"), "observed", 1),
+                (("on", "busy"), "skipped", 0),
+                (("on", "quiet"), "listed", 0),
+                (("on", "quiet"), "observed", 4),
+                (("on", "quiet"), "skipped", 1),
+                (("on", "quiet_check"), "observed", 2),
+                (("off", "quiet_check"), "observed", 1),
+                (("on", "quiet_check"), "skipped", 1),
+                (("on", "quiet_check"), "listed", 2),
+                (("on", "recovery"), "observed", 1),
+                (("on", "busy"), "max_us", 1),
+                (("off", "quiet"), "p50_us", 0),
+                (("on", "quiet"), "p95_us", 2.0),
+                (("on", "quiet"), "unknown", "private text"),
+                (("off", "quiet_store"), "heads", 1),
+                (("off", "quiet_store"), "payload_bytes", 1),
+                (("on", "quiet_store"), "payload_bytes", 0),
+                (("on", "quiet_store"), "receipt_bytes", 0),
+                (("on", "busy_store"), "receipts", 1),
+                (("on", "busy_store"), "heads", 2),
+                (("on", "quiet_store"), "streams", 2),
+                (("on", "busy_store"), "gap_bytes", 1),
+                (("on", "busy_store"), "stream_bytes", -1),
+            ]
+            for path, key, value in changes:
+                with self.subTest(path=path, key=key):
+                    summary = discovery_fixture(3)
+                    item = summary
+                    for part in path:
+                        item = item[part]
+                    item[key] = value
+                    receipt.write_text(json.dumps(summary))
+                    with self.assertRaisesRegex(RuntimeError, "^Missing or invalid employee discovery confirmation$"):
+                        runner.verify_discovery(pair, rounds=3)
+
+    def test_quiet_first_attempt_can_miss_but_quiet_check_is_required_and_complete(self):
+        with TemporaryDirectory() as directory:
+            pair = Path(directory)
+            receipt = pair / "discovery.json"
+            for rounds in (3, 64):
+                for observed in (0, rounds - 1, rounds):
+                    with self.subTest(rounds=rounds, observed=observed):
+                        summary = discovery_fixture(rounds)
+                        summary["on"]["quiet"].update(observed=observed, skipped=rounds - observed)
+                        receipt.write_text(json.dumps(summary))
+                        self.assertEqual(runner.verify_discovery(pair, rounds=rounds), summary)
+            for mode in ("off", "on"):
+                summary = discovery_fixture(3)
+                del summary[mode]["quiet_check"]
+                receipt.write_text(json.dumps(summary))
+                with self.assertRaisesRegex(RuntimeError, "^Missing or invalid employee discovery confirmation$"):
+                    runner.verify_discovery(pair, rounds=3)
+
+    def test_discovery_rejects_invalid_or_untrusted_files_without_leaking_data(self):
+        with TemporaryDirectory() as directory:
+            pair = Path(directory)
+            receipt = pair / "discovery.json"
+            message = "^Missing or invalid employee discovery confirmation$"
+            with self.assertRaisesRegex(RuntimeError, message):
+                runner.verify_discovery(pair, rounds=3)
+            for data in (b"private text", b"\xff", b'{"private text":1,"private text":2}', b"x" * 8193):
+                receipt.write_bytes(data)
+                with self.assertRaisesRegex(RuntimeError, message):
+                    runner.verify_discovery(pair, rounds=3)
+            receipt.unlink()
+            other = pair / "other"
+            other.write_text(json.dumps(discovery_fixture(3)))
+            receipt.symlink_to(other)
+            with self.assertRaisesRegex(RuntimeError, message):
+                runner.verify_discovery(pair, rounds=3)
+            receipt.unlink()
+            os.link(other, receipt)
+            with self.assertRaisesRegex(RuntimeError, message):
+                runner.verify_discovery(pair, rounds=3)
+            receipt.unlink()
+            os.mkfifo(receipt)
+            with self.assertRaisesRegex(RuntimeError, message):
+                runner.verify_discovery(pair, rounds=3)
+
+    def test_rehearsal_validates_both_modes_before_emitting_one_aggregate_line(self):
+        for measure_discovery, rounds in ((False, 3), (True, 64)):
+            with self.subTest(measure_discovery=measure_discovery), TemporaryDirectory() as directory:
+                pair = Path(directory)
+                expected = discovery_fixture(rounds)
+                receipt = pair / "discovery.json"
+                receipt.write_text(json.dumps(expected))
+                build = Mock()
+                build.wait.return_value = 0
+                output = io.StringIO()
+                with patch.object(runner, "validate_postgres"), patch.object(runner.os, "geteuid", return_value=pair.stat().st_uid or 1000), \
+                        patch.object(runner, "start", return_value=build), \
+                        patch.object(runner, "auth_postgres", return_value=nullcontext("database")), \
+                        patch.object(runner, "private_pair", return_value=pair), \
+                        patch.object(runner, "run_tests") as run, \
+                        patch.object(runner, "verify_budget") as budget, \
+                        patch.object(runner, "verify_capacity") as capacity, \
+                        patch.object(runner, "verify_discovery", return_value=expected) as discovery, \
+                        redirect_stdout(output), redirect_stderr(io.StringIO()):
+                    runner.rehearse(Path("/bin"), measure_discovery=measure_discovery)
+                self.assertEqual(run.call_args.kwargs, {"measure_discovery": measure_discovery})
+                self.assertEqual(budget.call_count, int(not measure_discovery))
+                self.assertEqual(capacity.call_count, int(not measure_discovery))
+                discovery.assert_called_once_with(pair, rounds=rounds)
+                self.assertEqual(output.getvalue(), json.dumps(expected, sort_keys=True, separators=(",", ":")) + "\n")
 
     def test_failure_cleans_both_processes_without_waiting(self):
         failed = Mock()
