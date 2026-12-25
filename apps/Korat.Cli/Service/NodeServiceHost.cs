@@ -44,6 +44,10 @@ internal sealed class NodeServiceHost
     // use this constant — keep it in one place.
     private const int AckTimeoutSeconds = 30;
 
+    // A sync that was answered with a denial leaves servers without a reply. Once the gateway
+    // has been quiet for this long, ask about each of them on its own.
+    private static readonly TimeSpan SyncSettleTime = TimeSpan.FromSeconds(2);
+
     public NodeServiceHost(NodeGatewayConnection connection, SessionBridge bridge, string nodeId)
     {
         _connection = connection;
@@ -81,6 +85,9 @@ internal sealed class NodeServiceHost
     /// the method returns with whatever was buffered so far. The outer shutdown
     /// <see cref="CancellationToken"/> propagates normally.
     ///
+    /// <paramref name="shortenWait"/> is asked after each consumed message; once it returns a
+    /// time, the wait ends that long after the latest one.
+    ///
     /// Returns the list of non-ack messages buffered while waiting for acks.
     /// </summary>
     private static async Task<List<GatewayToNodeMessage>> CollectAcksAsync<TPending>(
@@ -88,7 +95,8 @@ internal sealed class NodeServiceHost
         System.Threading.Channels.ChannelReader<GatewayToNodeMessage> incomingMessages,
         Func<GatewayToNodeMessage, Dictionary<string, TPending>, bool> tryResolve,
         Action<Dictionary<string, TPending>> onTimeout,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Func<TimeSpan?>? shortenWait = null)
     {
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeoutCts.CancelAfter(TimeSpan.FromSeconds(AckTimeoutSeconds));
@@ -102,6 +110,8 @@ internal sealed class NodeServiceHost
                 var msg = await incomingMessages.ReadAsync(timeoutToken);
                 if (!tryResolve(msg, pending))
                     buffered.Add(msg);
+                else if (shortenWait?.Invoke() is { } remaining)
+                    timeoutCts.CancelAfter(remaining);
             }
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
@@ -238,6 +248,11 @@ internal sealed class NodeServiceHost
     /// This method clears both maps before collecting acks so a reconnect with the same
     /// config always produces a clean routing map from the fresh acks.
     ///
+    /// A denial carries an empty RequestId too, and names the server only in its reason. A cloud
+    /// that denies one server still acks the others; an older cloud answers the whole sync with
+    /// one denial and publishes nothing. So a denial never drops a server here: whatever is
+    /// left without a reply is published on its own, which yields an answer for each of them.
+    ///
     /// A hard timeout of 30 s is applied (same as <see cref="PublishAllAsync"/>); unresolved
     /// acks are logged and the method returns with whatever was successfully acked.
     ///
@@ -282,8 +297,10 @@ internal sealed class NodeServiceHost
 
         // Collect acks — one per server, matched by DisplayName (RequestId is empty for sync acks).
         // Build a pending set keyed by DisplayName; acks are matched by ack.DisplayName.
-        var pendingByName = new Dictionary<string, LocalMcpServer>(
-            servers.ToDictionary(s => s.DisplayName, StringComparer.OrdinalIgnoreCase));
+        var pendingByName = new Dictionary<string, LocalMcpServer>(StringComparer.OrdinalIgnoreCase);
+        foreach (var server in servers)
+            pendingByName[server.DisplayName] = server;
+        var denials = 0;
 
         var buffered = await CollectAcksAsync(
             pendingByName,
@@ -296,9 +313,8 @@ internal sealed class NodeServiceHost
                     {
                         var ack = msg.PublishMcpServerAck;
                         // Sync acks have empty RequestId — match by DisplayName.
-                        if (ack.RequestId.Length == 0 && pending.TryGetValue(ack.DisplayName, out var server))
+                        if (ack.RequestId.Length == 0 && pending.Remove(ack.DisplayName, out var server))
                         {
-                            pending.Remove(ack.DisplayName);
                             var spec = ResolveAck(server, ack);
                             _publishedByName[server.DisplayName] = ack.McpServerId;
                             _routingMap[ack.McpServerId] = spec;
@@ -306,38 +322,38 @@ internal sealed class NodeServiceHost
                                 $"[service] sync ack: '{ack.DisplayName}' mcp_server_id={ack.McpServerId}");
                         }
                         // Non-empty RequestId means it's a delta-publish ack from a previous connection — ignore but do not buffer.
-                        return true;
+                        break;
                     }
 
-                    case GatewayToNodeMessage.PayloadOneofCase.AccessDenied:
-                    {
-                        var denied = msg.AccessDenied;
-                        // A sync-level AccessDenied has empty RequestId; match by presence in our pending set.
-                        // If it has a RequestId it may be unrelated — buffer for caller.
-                        if (string.IsNullOrEmpty(denied.RequestId))
-                        {
-                            // The entire sync was rejected (e.g. node not found). Clear pending and log.
-                            Console.Error.WriteLine(
-                                $"[service] sync rejected by cloud: {denied.Reason} — skipping sync acks.");
-                            pending.Clear();
-                            return true;
-                        }
-                        return false;
-                    }
+                    case GatewayToNodeMessage.PayloadOneofCase.AccessDenied
+                        when string.IsNullOrEmpty(msg.AccessDenied.RequestId):
+                        denials++;
+                        Console.Error.WriteLine($"[service] sync denied by cloud: {msg.AccessDenied.Reason}");
+                        break;
 
+                    // An AccessDenied with a RequestId may be unrelated — buffer for caller.
                     default:
                         return false;
                 }
+
+                // One denial per server still waiting: every server has its answer.
+                if (pending.Count <= denials)
+                    pending.Clear();
+                return true;
             },
             onTimeout: remaining =>
             {
+                if (denials > 0) return; // published one by one below
                 foreach (var name in remaining.Keys)
                     Console.Error.WriteLine(
                         $"[service] sync ack timed out for '{name}' — proceeding without it.");
             },
-            cancellationToken);
+            cancellationToken,
+            shortenWait: () => denials > 0 ? SyncSettleTime : null);
 
         _bridge.UpdateRoutingMap(new Dictionary<string, McpServerSpec>(_routingMap));
+        if (denials > 0 && pendingByName.Count > 0)
+            buffered.AddRange(await PublishAllAsync([.. pendingByName.Values], incomingMessages, cancellationToken));
         return buffered;
     }
 
