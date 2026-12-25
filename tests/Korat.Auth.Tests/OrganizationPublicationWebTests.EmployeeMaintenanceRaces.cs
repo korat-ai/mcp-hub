@@ -277,9 +277,9 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Equal(EmptyMaintenance, await RetireObservationAsync(card, before));
         });
 
-    private static Task WithDueObservationAsync(Func<EmployeeListCard, MemberToolObservation, Task> run)
+    private static Task WithDueObservationAsync(Func<EmployeeListCard, MemberToolObservation, Task> run,
+        int seconds = 4, TimeSpan? captureGap = null)
     {
-        const int seconds = 4;
         return WithEmployeeListStatusAsync(async card =>
         {
             var before = await ReadToolObservationCompletionAsync(card.Db, card.Scope);
@@ -304,7 +304,7 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Equal(0, card.MaintenanceGate.WaitingObserverCount);
             Assert.Equal(0, card.MaintenanceGate.TrackedActivationCount);
         }, latest: """[{"name":"synthetic_private_definition","title":"second"}]""", reviewSeconds: seconds,
-            captureGap: TimeSpan.FromSeconds(2.5), maintenance: true);
+            captureGap: captureGap ?? TimeSpan.FromSeconds(2.5), maintenance: true);
     }
 
     private static async Task<Guid> BeginMaintenanceListingAsync(EmployeeListCard card)

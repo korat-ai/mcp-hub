@@ -73,6 +73,18 @@ public sealed partial class OrganizationPublicationWebTests
                     .OpenAsync(session.Id, session.AgentConnectionId, streamId, default));
             var observer = writer.Services.GetRequiredService<MemberToolObserver>();
             var scope = new MemberToolScope(opening.Pin, opening.Consumer, sessionId.Value, Guid.NewGuid());
+            await using var db = Database(writer);
+            Guid authorizedOrganization = default;
+            if (maintenance)
+            {
+                authorizedOrganization = await (
+                    from activation in db.Set<MemberActivation>().AsNoTracking()
+                    join original in db.Set<MemberServiceRequest>().AsNoTracking() on activation.RequestId equals original.Id
+                    where activation.Id == scope.Pin.ActivationId && activation.GrantId == scope.Pin.GrantId &&
+                          original.Id == request.Id && original.EmployeeId == employee.Id
+                    select original.OrganizationId).SingleAsync();
+                await BindMaintenanceInstallationAsync(db, writer.Services, authorizedOrganization);
+            }
             var pending = await observer.BeginAsync(scope, default);
             Assert.Equal(MemberToolStatus.Pending, pending.Status);
             var current = await observer.CompleteAsync(scope, pending.Revision,
@@ -88,7 +100,6 @@ public sealed partial class OrganizationPublicationWebTests
                 current = await observer.CompleteAsync(scope, pending.Revision, ObserveDefinitions(latest), default);
                 Assert.Equal(MemberToolStatus.Current, current.Status);
             }
-            await using var db = Database(writer);
             var row = await db.Set<MemberToolObservation>().AsNoTracking().SingleAsync();
             var completed = Assert.IsType<DateTimeOffset>(row.LastCompletedAt);
             clock.Now = completed.AddSeconds(1);
@@ -111,18 +122,11 @@ public sealed partial class OrganizationPublicationWebTests
             var otherPath = independent is null ? null : EmployeeGrantDetailPath(viewer, independent);
             if (maintenance)
             {
-                var authorizedOrganization = await (
-                    from activation in db.Set<MemberActivation>().AsNoTracking()
-                    join original in db.Set<MemberServiceRequest>().AsNoTracking() on activation.RequestId equals original.Id
-                    where activation.Id == scope.Pin.ActivationId && activation.GrantId == scope.Pin.GrantId &&
-                          original.Id == request.Id && original.EmployeeId == employee.Id
-                    select original.OrganizationId).SingleAsync();
                 Assert.Equal(authorizedOrganization, row.OrganizationId);
                 var gate = writer.Services.GetRequiredService<MemberToolMaintenanceGate>();
                 Assert.Same(gate, reader.Services.GetRequiredService<MemberToolMaintenanceGate>());
                 Assert.Equal(writer.Services.GetRequiredService<MemberToolReviewLimits>().For(authorizedOrganization),
                     reader.Services.GetRequiredService<MemberToolReviewLimits>().For(authorizedOrganization));
-                await BindMaintenanceInstallationAsync(db, writer.Services, authorizedOrganization);
             }
             await run(new(viewer, viewerSession, path, db, completed, reads, Withdraw, observer, scope, clock, writer.Services, otherPath));
             AssertNoClusterCalls(writer);
@@ -151,11 +155,29 @@ public sealed partial class OrganizationPublicationWebTests
             CREATE TABLE public."SyntheticEmployeeMaintenance" (
                 "InstallationId" uuid PRIMARY KEY,
                 "OrganizationId" uuid NOT NULL,
-                "ReviewSeconds" integer NOT NULL)
+                "ReviewSeconds" integer NOT NULL);
+            CREATE TABLE public."SyntheticEmployeeMaintenanceKeys" (
+                "ActivationId" uuid PRIMARY KEY,
+                "Slot" integer GENERATED ALWAYS AS IDENTITY UNIQUE NOT NULL CHECK ("Slot" > 0),
+                "InstallationId" uuid NOT NULL)
             """);
         await db.Database.ExecuteSqlAsync($"""
             INSERT INTO public."SyntheticEmployeeMaintenance" ("InstallationId", "OrganizationId", "ReviewSeconds")
-            VALUES ({gate.InstallationId}, {organization}, {seconds})
+            VALUES ({gate.InstallationId}, {organization}, {seconds});
+            INSERT INTO public."SyntheticEmployeeMaintenanceKeys" ("ActivationId", "InstallationId")
+            SELECT "Id", {gate.InstallationId} FROM public."MemberActivations" ORDER BY "Id"
+            """);
+        // The fixture provisions a finite set once. A new activation cannot
+        // silently join that set or reuse a slot while a recorder is active.
+        await db.Database.ExecuteSqlRawAsync("""
+            CREATE FUNCTION public.fixed_maintenance_keys() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                RAISE EXCEPTION 'The fixture activation set is fixed';
+            END
+            $$;
+            CREATE TRIGGER fixed_maintenance_keys BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE
+                ON public."SyntheticEmployeeMaintenanceKeys"
+                FOR EACH STATEMENT EXECUTE FUNCTION public.fixed_maintenance_keys()
             """);
     }
 

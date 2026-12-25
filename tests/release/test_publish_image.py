@@ -495,6 +495,7 @@ esac""")
             "tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ToolWitness.cs",
             "tests/Korat.Auth.Tests/OrganizationPublicationWebTests.EmployeeListStatus.cs",
             "tests/Korat.Auth.Tests/OrganizationPublicationWebTests.EmployeeListStatusFixture.cs",
+            "tests/Korat.Auth.Tests/OrganizationPublicationWebTests.RegisteredHost.cs",
             "tests/Korat.Auth.Tests/OrganizationPublicationWebTests.EmployeeReviewAge.cs",
             "tests/Korat.Auth.Tests/OrganizationPublicationWebTests.EmployeeReviewLimits.cs",
             "tests/Korat.Auth.Tests/OrganizationPublicationWebTests.EmployeeMaintenanceGate.cs",
@@ -503,6 +504,15 @@ esac""")
             "tests/Korat.Auth.Tests/OrganizationPublicationWebTests.EmployeeMaintenancePolicy.cs",
             "tests/Korat.Auth.Tests/OrganizationPublicationWebTests.EmployeeMaintenanceRaces.cs",
             "apps/Korat.Cloud/Web/Spaces/MemberToolMaintenanceGate.cs",
+            "apps/Korat.Cloud/Web/Spaces/MemberToolMaintenanceSession.cs",
+            "tests/Korat.Auth.Tests/OrganizationPublicationWebTests.EmployeeMaintenanceCoordination.cs",
+            "tests/Korat.Auth.Tests/OrganizationPublicationWebTests.EmployeeMaintenanceSibling.cs",
+            "tests/Korat.Auth.Tests/Korat.Auth.Tests.csproj",
+            "tests/release/check_employee_processes.py",
+            "tests/release/test_employee_processes.py",
+            "tests/release/EmployeeProcesses/Recorder.cs",
+            "tests/release/EmployeeProcesses/Operator.cs",
+            "tests/release/EmployeeProcesses/WorkerExit.cs",
             "apps/Korat.Cloud/Web/Spaces/MemberToolRetirement.cs",
             "tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ToolObservationReviewAge.cs",
             "apps/Korat.Cloud/Web/Spaces/MemberToolReviewLimits.cs",
@@ -610,6 +620,24 @@ exit "$PYTHON_EXIT"
                 })
                 self.assertEqual(result.returncode, exit_code)
                 self.assertEqual(python_call.read_text().splitlines(), ["-B", "-m", "unittest", "discover", "-s", "tests/release"])
+
+    def test_employee_process_step_is_required_and_propagates_failures(self):
+        jobs = yaml.safe_load(WORKFLOW.with_name("test-http-consumer.yml").read_text())["jobs"]
+        self.assertIn("publisher_contracts", jobs["http_consumer"]["needs"])
+        job = jobs["publisher_contracts"]
+        self.assertFalse(job.get("if"))
+        step, = [s for s in job["steps"] if "check_employee_processes.py" in s.get("run", "")]
+        self.assertFalse(step.get("if"))
+        self.assertFalse(step.get("continue-on-error"))
+        self.fake("python3", 'echo "$*" > "$RUNNER_TEMP/call"\nexit "$PYTHON_EXIT"')
+        for code in (0, 7):
+            with self.subTest(exit_code=code):
+                result = subprocess.run(["bash", "-c", step["run"]], cwd=self.root, env={
+                    **self.env, "PYTHON_EXIT": str(code),
+                })
+                self.assertEqual(result.returncode, code)
+                self.assertEqual((self.root / "call").read_text().strip(),
+                                 "-B tests/release/check_employee_processes.py --postgres-bin /usr/lib/postgresql/16/bin")
 
     def test_linux_jobs_require_a_private_storage_cluster_and_propagate_failures(self):
         pull_request = yaml.safe_load(WORKFLOW.with_name("test-http-consumer.yml").read_text())
@@ -893,6 +921,10 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
             (web, "EmployeeMaintenanceGateRepeatedConcurrentDisposeReleasesExactlyOnce"),
             (web, "EmployeeMaintenanceOrganizationsScopeTheWindowAndLetTheirNeighborFinish"),
             (web, "EmployeeMaintenanceOwnerReviewSurvivesRetirement"),
+            (web, "EmployeeMaintenanceCoordinationCancellationReleasesWaitingRecorder"),
+            (web, "EmployeeMaintenanceCoordinationPinsBothWritesAndRejectsLossAfterReservation"),
+            (web, "EmployeeMaintenanceCoordinationRejectsMissingSlotsForRecorderAndRetirement"),
+            (web, "EmployeeMaintenanceSiblingLostChangeSurvivesRetirementRetry"),
             (web, "EmployeeMaintenancePolicyDoesNotChangeAWithdrawnGrantOrReopenAccess"),
             (web, "EmployeeMaintenancePolicyDoesNotInferAgeOrTrustCopiedOwnership"),
             (web, "EmployeeMaintenancePolicyIsAbsentOnOrdinaryCaptureHosts"),

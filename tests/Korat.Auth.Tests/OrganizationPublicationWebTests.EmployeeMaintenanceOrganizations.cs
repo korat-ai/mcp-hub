@@ -11,7 +11,11 @@ namespace Korat.Auth.Tests;
 public sealed partial class OrganizationPublicationWebTests
 {
     [Fact]
-    public Task EmployeeMaintenanceOrganizationsScopeTheWindowAndLetTheirNeighborFinish()
+    public Task EmployeeMaintenanceOrganizationsScopeTheWindowAndLetTheirNeighborFinish() =>
+        RunMaintenanceOrganizationsAsync();
+
+    private static Task RunMaintenanceOrganizationsAsync(
+        Func<KoratDbContext, Guid, Guid, Guid, DateTimeOffset, int, Task<MemberToolRetirementReport>>? remote = null)
     {
         Guid? target = null;
         const int lifetime = 5;
@@ -103,10 +107,23 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Equal(due, await service.PreviewAsync(org, keys, default));
             Assert.Equal(EmptyMaintenance, await service.PreviewAsync(org, [before.ActivationId], default));
             await Assert.ThrowsAsync<InvalidOperationException>(() => worker.RetireBatchAsync(other, keys, 1, default));
-            var partial = await service.RetireBatchAsync(org, keys, 1, default);
-            Assert.Equal(due with { RetiredCount = 1, RetiredBytes = first.Previous.LongLength }, partial);
+            // Hold the first key in database order on a separate backend, without
+            // taking the in-process gate. A skip must not use the one available attempt.
+            var busy = await db.Set<MemberToolObservation>().AsNoTracking().Where(x => x.OrganizationId == org)
+                .OrderBy(x => x.ActivationId).Select(x => x.ActivationId).FirstAsync();
+            var gate = second.Services.GetRequiredService<MemberToolMaintenanceGate>();
+            using (var wait = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
+            await using (await MemberToolMaintenanceSession.AcquireAsync(
+                second.Services.GetRequiredService<IDbContextFactory<KoratDbContext>>(), gate.InstallationId, busy, wait.Token))
+            {
+                Assert.Equal(0, gate.TrackedActivationCount);
+                var partial = await service.RetireBatchAsync(org, keys, 1, wait.Token);
+                Assert.Equal(due with { BusyCount = 1, RetiredCount = 1, RetiredBytes = first.Previous.LongLength }, partial);
+                Assert.Equal(0, gate.TrackedActivationCount);
+            }
             var remaining = Assert.Single((await db.Set<MemberToolObservation>().AsNoTracking()
                 .Where(x => x.OrganizationId == org && x.PreviousId != null).ToListAsync()));
+            Assert.Equal(busy, remaining.ActivationId);
             AssertToolObservationReviewAgeSlots(before, await ReadToolObservationCompletionAsync(db, neighbor));
 
             // While the first company is genuinely waiting on a row, the same
@@ -118,8 +135,10 @@ public sealed partial class OrganizationPublicationWebTests
                 await otherConnection.Database.ExecuteSqlAsync($"""
                     SELECT 1 FROM "MemberToolObservations" WHERE "ActivationId" = {remaining.ActivationId} FOR UPDATE
                     """);
-                cleanup = worker.RetireBatchAsync(org, keys, 1, default);
-                await WaitForMaintenanceBlockAsync(otherConnection, cleanup);
+                cleanup = remote is null ? worker.RetireBatchAsync(org, keys, 1, default) :
+                    remote(db, host.Services.GetRequiredService<MemberToolMaintenanceGate>().InstallationId,
+                        org, remaining.ActivationId, clock.Now, lifetime);
+                await WaitForSiblingRetirementBlockAsync(otherConnection, cleanup);
                 // A second connection cannot remove the parent organization
                 // while the selected write is waiting on the observation.
                 var conflict = await Assert.ThrowsAnyAsync<Exception>(() => db.Database.ExecuteSqlAsync($"""

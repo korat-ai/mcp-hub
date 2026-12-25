@@ -22,13 +22,21 @@ internal sealed partial class OrganizationPublications
     {
         // In the disposable maintenance fixture, enter before either serializable
         // transaction. Release on return, including between upstream page fetches.
+        using var budget = maintenanceGate is null ? null : CancellationTokenSource.CreateLinkedTokenSource(ct);
+        if (budget is not null)
+        {
+            budget.CancelAfter(TimeSpan.FromSeconds(5));
+            ct = budget.Token;
+        }
         using var observation = maintenanceGate is null ? null :
             await maintenanceGate.ObserveAsync(scope.Pin.ActivationId, ct);
+        await using var coordination = maintenanceGate is null ? null :
+            await MemberToolMaintenanceSession.AcquireAsync(factory, maintenanceGate.InstallationId, scope.Pin.ActivationId, ct);
         ReadClaim? claim = null;
         if (operation is MemberToolOperation.Begin or MemberToolOperation.Restart or MemberToolOperation.Change)
         {
             claim = new ReadClaim();
-            var reserved = await ObserveMemberToolStepAsync(scope, operation, revision, definitions, claim, true, ct);
+            var reserved = await ObserveMemberToolStepAsync(scope, operation, revision, definitions, claim, true, coordination, ct);
             if (reserved.Status != MemberToolStatus.Pending) return reserved;
             if (claim.Interrupted)
             {
@@ -36,17 +44,20 @@ internal sealed partial class OrganizationPublications
                 else operation = MemberToolOperation.Restart;
             }
         }
-        return await ObserveMemberToolStepAsync(scope, operation, revision, definitions, claim, false, ct);
+        return await ObserveMemberToolStepAsync(scope, operation, revision, definitions, claim, false, coordination, ct);
     }
 
     // Both steps revalidate the exact authority. No transaction spans a page fetch.
     private async Task<MemberToolReading> ObserveMemberToolStepAsync(MemberToolScope scope,
         MemberToolOperation operation, Guid revision, MemberToolDefinitions? definitions,
-        ReadClaim? claim, bool reserve, CancellationToken ct)
+        ReadClaim? claim, bool reserve, MemberToolMaintenanceSession? coordination, CancellationToken ct)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
         if (!db.Database.IsNpgsql()) return MemberToolReading.Unsupported;
-        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        await using var pinned = coordination is null ? null : await coordination.BeginStepAsync(db, ct);
+        await using var tx = pinned is null ? await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct)
+            : (await db.Database.UseTransactionAsync(pinned, ct))!;
+        if (coordination is not null) await coordination.VerifyStepAsync(db, ct);
         await db.Database.ExecuteSqlRawAsync("SET LOCAL lock_timeout = '3s'", ct);
 
         var session = await MemberSessionReceipt.ReadActiveSessionAsync(db, scope.SessionId, ct);

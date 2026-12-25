@@ -1,0 +1,174 @@
+"""Rehearse employee maintenance in independent processes on disposable PostgreSQL 16."""
+from __future__ import annotations
+
+import argparse
+from contextlib import contextmanager, redirect_stdout
+import io
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+from tempfile import TemporaryDirectory
+import time
+import xml.etree.ElementTree as ET
+
+from check_product_tests import AUTH_PROJECT, PILOT_WEB_CLASS, auth_postgres, check_trx
+
+
+ROOT = Path(__file__).resolve().parents[2]
+METHODS = ("EmployeeProcessRecorder", "EmployeeProcessOperator")
+PROJECT = f"tests/{AUTH_PROJECT}/{AUTH_PROJECT}.csproj"
+
+
+def validate_postgres(bin_directory: Path) -> None:
+    for binary in ("postgres", "initdb", "pg_isready"):
+        result = subprocess.run(
+            [bin_directory / binary, "--version"], capture_output=True, text=True, timeout=10,
+        )
+        if result.returncode or not result.stdout.startswith(f"{binary} (PostgreSQL) 16."):
+            raise ValueError("This rehearsal requires PostgreSQL 16 binaries")
+
+
+@contextmanager
+def without_postgres_environment():
+    # libpq's PGHOSTADDR and service settings can override an explicit socket
+    # for the readiness probe in auth_postgres.
+    inherited = {key: value for key, value in os.environ.items() if key.startswith("PG")}
+    try:
+        for key in inherited:
+            del os.environ[key]
+        yield
+    finally:
+        os.environ.update(inherited)
+
+
+def child_environment() -> dict[str, str]:
+    # Keep normal SDK and package-cache discovery, without application settings,
+    # database connections, process coordination state or PostgreSQL defaults.
+    allowed = {"PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE",
+               "DOTNET_ROOT", "DOTNET_ROOT_ARM64", "DOTNET_ROOT_X64", "NUGET_PACKAGES",
+               "RestoreSources", "NuGetAudit", "CI", "DOTNET_CLI_HOME",
+               "DOTNET_CLI_TELEMETRY_OPTOUT", "DOTNET_GENERATE_ASPNET_CERTIFICATE",
+               "DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE", "DOTNET_NOLOGO",
+               "DOTNET_PROCESSOR_COUNT"}
+    return {key: value for key, value in os.environ.items() if key in allowed}
+
+
+def private_pair(database: str) -> Path:
+    match = re.fullmatch(
+        r"Host=(/tmp/auth-pg-[a-z0-9_]+);Port=5432;Username=postgres;Database=postgres",
+        database,
+    )
+    if match is None:
+        raise ValueError("Expected the disposable Auth PostgreSQL socket")
+    root = Path(match.group(1))
+    if (not root.is_dir() or root.is_symlink() or root.stat().st_uid != os.geteuid()
+            or root.stat().st_mode & 0o077 or not (root / ".s.PGSQL.5432").is_socket()):
+        raise ValueError("Expected an owned private Auth PostgreSQL socket")
+    pair = root / "pair"
+    pair.mkdir(mode=0o700)
+    return pair
+
+
+def start(command: list[str], env: dict[str, str]) -> subprocess.Popen:
+    return subprocess.Popen(
+        command, cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+    )
+
+
+def stop(processes: list[subprocess.Popen]) -> None:
+    # Kill the complete process group for incomplete or failed work, even if
+    # a failed dotnet driver has already exited and left a testhost behind.
+    for process in processes:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    for process in processes:
+        process.wait()
+
+
+def verify_report(report: Path, method: str) -> None:
+    try:
+        root = ET.parse(report).getroot()
+        if (root.tag.split("}")[-1] != "TestRun"
+                or len(root.findall("./{*}TestDefinitions")) != 1
+                or len(root.findall("./{*}Results")) != 1
+                or len(root.findall(".//{*}UnitTest")) != 1
+                or len(root.findall(".//{*}UnitTestResult")) != 1):
+            raise ValueError("Expected one result")
+        with redirect_stdout(io.StringIO()):
+            check_trx(report, {PILOT_WEB_CLASS}, required_cases={PILOT_WEB_CLASS: (method,)})
+    except (OSError, ET.ParseError, ValueError):
+        raise RuntimeError("Employee process result was missing or unsuccessful") from None
+
+
+def run_tests(folder: Path, env: dict[str, str], properties: list[str]) -> None:
+    processes = []
+    pending = {}
+    deadline = time.monotonic() + 300
+    try:
+        for method in METHODS:
+            target = folder / method
+            target.mkdir(mode=0o700)
+            process = start([
+                "dotnet", "test", PROJECT, "--no-build", *properties,
+                "--filter", f"FullyQualifiedName={PILOT_WEB_CLASS}.{method}",
+                "--results-directory", str(target), "--logger", "trx;LogFileName=pair.trx",
+            ], env)
+            processes.append(process)
+            pending[method] = process
+        while pending:
+            if time.monotonic() >= deadline:
+                raise TimeoutError("Employee process rehearsal exceeded five minutes")
+            for method, process in list(pending.items()):
+                status = process.poll()
+                if status is None:
+                    continue
+                if status != 0:
+                    raise RuntimeError(f"{method}: employee process test failed")
+                try:
+                    verify_report(folder / method / "pair.trx", method)
+                except RuntimeError:
+                    raise RuntimeError(f"{method}: employee process result was missing or unsuccessful") from None
+                processes.remove(process)
+                del pending[method]
+            if pending:
+                time.sleep(0.1)
+    finally:
+        stop(processes)
+
+
+def rehearse(postgres_bin: Path) -> None:
+    validate_postgres(postgres_bin)
+    if os.geteuid() == 0:
+        raise RuntimeError("Run as a regular user")
+    with TemporaryDirectory(prefix="employee-process-") as directory:
+        folder = Path(directory)
+        properties = [
+            "-p:EmployeeProcessRehearsal=true", "--artifacts-path", str(folder / "artifacts"),
+            "--disable-build-servers",
+        ]
+        env = child_environment()
+        env.update(MSBUILDDISABLENODEREUSE="1", UseSharedCompilation="false")
+        build = start(["dotnet", "build", PROJECT, "-m:1", *properties], env)
+        try:
+            if build.wait(timeout=360):
+                raise RuntimeError("Employee process test build failed")
+        except BaseException:
+            stop([build])
+            raise
+
+        with without_postgres_environment(), auth_postgres(postgres_bin) as database:
+            pair = private_pair(database)
+            env.update(KORAT_TEST_POSTGRES=database, LOCAL_PAIR_DIR=str(pair))
+            run_tests(folder, env, properties)
+    print("Verified both employee maintenance processes")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--postgres-bin", required=True, type=Path, help="PostgreSQL 16 bin directory")
+    rehearse(parser.parse_args().postgres_bin.resolve())

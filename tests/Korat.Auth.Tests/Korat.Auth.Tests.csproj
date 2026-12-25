@@ -1,7 +1,15 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
+  <!-- Only the disposable cross-process rehearsal supplies a worker entry point.
+       Normal test discovery and the product binaries never include it. -->
+  <PropertyGroup Condition="'$(EmployeeProcessRehearsal)' == 'true'">
+    <GenerateProgramFile>false</GenerateProgramFile>
+  </PropertyGroup>
+
   <ItemGroup>
     <Using Include="Xunit" />
+    <Compile Include="../release/EmployeeProcesses/*.cs"
+             Condition="'$(EmployeeProcessRehearsal)' == 'true'" />
     <None Include="../../sdks/conformance/runbooks-v1.json" Link="runbooks-v1.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 

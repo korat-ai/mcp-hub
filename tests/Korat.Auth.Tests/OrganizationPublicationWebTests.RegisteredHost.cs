@@ -26,6 +26,7 @@ using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
+using Npgsql;
 using OpenIddict.Server;
 using Orleans;
 using static Korat.Auth.Tests.TestPostgres;
@@ -62,6 +63,8 @@ public sealed partial class OrganizationPublicationWebTests
         {
             // Both registered hosts belong to this disposable installation only.
             var maintenanceGate = maintenance ? new MemberToolMaintenanceGate(Guid.NewGuid()) : null;
+            await using var maintenancePool = maintenance
+                ? CreateMaintenancePool(connection, "employee-recorder") : null;
             using var rsa = RSA.Create(2048);
             var clock = new ReviewClock();
             using var cert = EntryCertificate(rsa, clock.Now);
@@ -95,7 +98,8 @@ public sealed partial class OrganizationPublicationWebTests
                 }
                 services.AddDbContextFactory<KoratDbContext>(o =>
                 {
-                    o.UseNpgsql(connection);
+                    if (maintenancePool is null) o.UseNpgsql(connection);
+                    else o.UseNpgsql(maintenancePool);
                     if (observer is not null) o.AddInterceptors(observer);
                 });
                 services.AddHttpContextAccessor();
@@ -142,6 +146,12 @@ public sealed partial class OrganizationPublicationWebTests
             try { await run(StartHostAsync, clock); }
             finally { keyDirectory?.Delete(recursive: true); }
         });
+
+    private static NpgsqlDataSource CreateMaintenancePool(string connection, string name) =>
+        NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(connection)
+        {
+            Pooling = true, MaxPoolSize = 8, ApplicationName = name
+        }.ConnectionString);
 
     private static void AssertNoClusterCalls(WebApplication host) =>
         Assert.Equal(0, ((EntryClusterBoundary)host.Services.GetRequiredService<IClusterClient>()).Calls);
