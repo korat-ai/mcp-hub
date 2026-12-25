@@ -187,6 +187,7 @@ function ServerDetailPage() {
           enable={enable}
           deleteSrv={deleteSrv}
           reconnect={reconnect}
+          deletable={server.transport === 'http_cloud'}
           onDeleted={() => void navigate({ to: '/servers' })}
         />
       </div>
