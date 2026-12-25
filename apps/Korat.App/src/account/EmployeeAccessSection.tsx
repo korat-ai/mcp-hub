@@ -63,6 +63,12 @@ function hasMoreMembership(page: DirectoryMembershipPage, pageCount: number) {
   return pageCount * directoryPageSize < Math.max(page.departmentCount, page.groupCount);
 }
 
+// Older servers cannot bind a decision about a current member to an export.
+// An absent review is distinct from a verified empty department and group list.
+function missingDirectoryReview(details: EmployeeAccessDto) {
+  return details.directoryState === 'current' && !details.directoryMembership;
+}
+
 function canResume(details: EmployeeAccessDto) {
   return details.directoryState === 'local' || details.directoryState === 'current';
 }
@@ -294,7 +300,8 @@ function EmployeeAccessControl({ overview, visible, refresh, onSignInRequired }:
   }
 
   async function confirm() {
-    if (!visible || !scope || !confirmation || active.current || (confirmation.paused && !canResume(confirmation))) return;
+    if (!visible || !scope || !confirmation || active.current || missingDirectoryReview(confirmation)
+      || (confirmation.paused && !canResume(confirmation))) return;
     if (confirmation.directoryMembership && Date.parse(confirmation.directoryMembership.validUntil) <= Date.now()) {
       expireMembership();
       return;
@@ -376,7 +383,7 @@ function EmployeeAccessControl({ overview, visible, refresh, onSignInRequired }:
   }
 
   const updating = busy === 'updating';
-  const actionBlocked = Boolean(details?.paused && !canResume(details));
+  const resumeBlocked = Boolean(details?.paused && !canResume(details));
 
   return (
     <Card className="min-w-0">
@@ -436,9 +443,9 @@ function EmployeeAccessControl({ overview, visible, refresh, onSignInRequired }:
               loadMore={() => void loadMoreDirectory()}
               more={Boolean(details.directoryMembership && hasMoreMembership(details.directoryMembership, directoryPages.length + 1))}
               disabled={Boolean(busy) || Boolean(confirmation)} />
-            {actionBlocked && <p className="text-muted-foreground">{t.resumeBlocked}</p>}
+            {resumeBlocked && <p className="text-muted-foreground">{t.resumeBlocked}</p>}
             <Button type="button" size="sm" variant={details.paused ? 'outline' : 'destructive'}
-              className="h-auto min-h-10 whitespace-normal" disabled={actionBlocked || Boolean(busy)}
+              className="h-auto min-h-10 whitespace-normal" disabled={resumeBlocked || missingDirectoryReview(details) || Boolean(busy)}
               onClick={() => {
                 if (details.directoryMembership && Date.parse(details.directoryMembership.validUntil) <= Date.now()) expireMembership();
                 else setConfirmation(details);

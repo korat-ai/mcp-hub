@@ -266,6 +266,11 @@ public sealed partial class OrganizationSharingWebTests
     [InlineData("group")]
     [InlineData("cycle")]
     [InlineData("foreign-group")]
+    [InlineData("missing-revision")]
+    [InlineData("missing-digest")]
+    [InlineData("suspension")]
+    [InlineData("department-generation")]
+    [InlineData("group-generation")]
     public Task MemberDirectoryRejectsBrokenPersistedMembershipOnEveryPage(string broken) => WithFreshDatabaseAsync(async connection =>
     {
         var clock = new Clock();
@@ -289,13 +294,24 @@ public sealed partial class OrganizationSharingWebTests
         var person = new DirectoryPerson("staff-1", actor.Identity, leaf.Id, [.. groups.Select(g => g.Id)], true);
         await directory.ApplyAsync(Guid.NewGuid(), DirectorySnapshot(config.Source, 1, clock.Now, [root, leaf], [.. groups], person));
         var before = await ReadAccess(owner, manager.AccountId, organization, member, false, "current");
-        var original = await db.Database.SqlQuery<string>($"""
-            SELECT "StateJson"::text AS "Value" FROM "Organizations" WHERE "Id" = {organization}
-            """).SingleAsync();
+        var memberRow = broken is "department-generation" or "group-generation";
+        var original = memberRow
+            ? await db.Database.SqlQuery<string>($"""
+                SELECT "MemberJson"::text AS "Value" FROM "OrganizationMembers"
+                WHERE "OrganizationId" = {organization} AND "UserId" = {member}
+                """).SingleAsync()
+            : await db.Database.SqlQuery<string>($"""
+                SELECT "StateJson"::text AS "Value" FROM "Organizations" WHERE "Id" = {organization}
+                """).SingleAsync();
         // Simulate a damaged stored graph after a successful import; the last group would only be on the second page.
         var state = JsonNode.Parse(original)!;
         switch (broken)
         {
+            case "department-generation": state["DepartmentGeneration"] = 0; break;
+            case "group-generation": state["GroupGenerations"]![groups[^1].Id.ToString()] = long.MaxValue; break;
+            case "missing-revision": state["SnapshotRevision"] = 0; break;
+            case "missing-digest": state["SnapshotDigest"] = null; break;
+            case "suspension": state["Suspensions"]![person.ObjectId] = 1; break;
             case "department": state["Departments"]!.AsArray().RemoveAt(1); break;
             case "parent": state["Departments"]!.AsArray().RemoveAt(0); break;
             case "group": state["Groups"]!.AsArray().RemoveAt(32); break;
@@ -303,9 +319,15 @@ public sealed partial class OrganizationSharingWebTests
             case "foreign-group": state["Groups"]![32]!["Organization"]!["Value"] = Guid.NewGuid().ToString(); break;
         }
         var damaged = state.ToJsonString();
-        Assert.Equal(1, await db.Database.ExecuteSqlAsync($"""
-            UPDATE "Organizations" SET "StateJson" = {damaged}::jsonb WHERE "Id" = {organization}
-            """));
+        var changed = memberRow
+            ? await db.Database.ExecuteSqlAsync($"""
+                UPDATE "OrganizationMembers" SET "MemberJson" = {damaged}::jsonb
+                WHERE "OrganizationId" = {organization} AND "UserId" = {member}
+                """)
+            : await db.Database.ExecuteSqlAsync($"""
+                UPDATE "Organizations" SET "StateJson" = {damaged}::jsonb WHERE "Id" = {organization}
+                """);
+        Assert.Equal(1, changed);
         var route = Access(organization, member);
         foreach (var offset in new[] { 0, 32 })
         {

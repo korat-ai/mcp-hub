@@ -136,7 +136,10 @@ itself gives no access to a Space or service.
 **No departments** or **No direct groups** means the latest accepted export
 explicitly showed none. Local-only accounts, stale snapshots and directory
 suspensions have no membership view. A removed employee is unavailable.
-An older server may supply the current status alone. Refresh after an import
+An older server may supply the current status alone. The updated screen
+keeps that result read-only until a fresh check returns a full review.
+Update servers before clients and refresh older tabs. With an old client
+and server, the decision version does not cover a directory export. Refresh after an import
 or a transfer. An open tab reads on demand and hides the details at expiry
 using its clock. A new decision always rechecks the server.
 

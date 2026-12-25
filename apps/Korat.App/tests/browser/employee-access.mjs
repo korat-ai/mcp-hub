@@ -233,6 +233,13 @@ async function exercise(browser, locale, width) {
     await page.getByText(t.changed, { exact: true }).waitFor();
     assert.ok(reads.length > priorReads, 'Confirmation skipped a version check');
     assert.deepEqual(writes, [], 'Stale confirmation must not write');
+    if (mobile) {
+      // A legacy status without a versioned directory review stays read-only.
+      assert.ok(await button(t.pause).isDisabled());
+      state.get(organization).directoryMembership = {
+        observedAt, validUntil, offset: 0, departmentCount: 0, groupCount: 0, departments: [], groups: [],
+      };
+    }
     await press(button(t.check));
     await status(t.unpaused).waitFor();
 

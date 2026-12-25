@@ -376,6 +376,32 @@ describe('Employee access', () => {
     expect(screen.getByRole('button', { name: 'Check access' })).toBeEnabled();
   });
 
+  it.each([false, true])('keeps repeated legacy reads view-only until a full review arrives (paused %s)', async paused => {
+    const action = paused ? 'Resume access' : 'Pause access';
+    const post = vi.fn(() => new HttpResponse(null, { status: 204 }));
+    let provideMembership = false;
+    server.use(http.get(path(), () => HttpResponse.json({
+      ...access, paused, directoryState: 'current',
+      ...(provideMembership ? { directoryMembership: membership(0, 0, 0) } : {}),
+    })), http.post(`${path()}/${paused ? 'resume' : 'pause'}`, post));
+    mount();
+    selectOrganization();
+    enterMember();
+    for (let attempt = 0; attempt < 2; attempt++) {
+      check();
+      const decision = await screen.findByRole('button', { name: action });
+      expect(decision).toBeDisabled();
+      fireEvent.click(decision);
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(post).not.toHaveBeenCalled();
+    }
+    provideMembership = true;
+    check();
+    await screen.findByText('No direct groups');
+    expect(screen.getByRole('button', { name: action })).toBeEnabled();
+    expect(post).not.toHaveBeenCalled();
+  });
+
   it('distinguishes an older current response from confirmed empty lists, and translates the new labels', async () => {
     let current: EmployeeAccessDto = { ...access, directoryState: 'current' };
     server.use(http.get(path(), () => HttpResponse.json(current)));
@@ -383,8 +409,8 @@ describe('Employee access', () => {
     selectOrganization();
     enterMember();
     check();
-    expect(await screen.findByText('Directory membership unknown. Check access to refresh.')).toBeVisible();
-    expect(screen.getByRole('button', { name: 'Pause access' })).toBeEnabled();
+    expect(await screen.findByText('The server did not return department and group details. Check access again before making changes.')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Pause access' })).toBeDisabled();
     expect(screen.queryByText('No departments')).toBeNull();
     current = directoryAccess(membership(0, 0, 0));
     check();

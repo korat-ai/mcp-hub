@@ -17,8 +17,16 @@ public sealed partial class EfOrganizationSharing
     private static MemberDirectoryPage DirectoryPageFor(OrganizationDirectory directory, OrganizationMember member,
         DateTimeOffset now, int offset)
     {
-        if (SharingDirectoryStatus.Read(directory, now, null)?.Snapshot is not { State: "current" } snapshot ||
-            directory.Departments.IsDefault || directory.Groups.IsDefault || member.GroupGenerations is null)
+        var state = directory.State;
+        // A recent timestamp alone cannot establish an accepted export. A
+        // superseding suspension also wins over an inconsistent member copy.
+        if (state.SnapshotRevision <= 0 || state.SnapshotDigest is not { Length: 64 } digest ||
+            !digest.All(char.IsAsciiHexDigitUpper) || member.ObjectId is null ||
+            state.Suspensions.GetValueOrDefault(member.ObjectId) >= state.SnapshotRevision ||
+            SharingDirectoryStatus.Read(directory, now, null)?.Snapshot is not { State: "current" } snapshot ||
+            directory.Departments.IsDefault || directory.Groups.IsDefault || member.GroupGenerations is null ||
+            member.DepartmentGeneration <= 0 || member.DepartmentGeneration > state.PolicyRevision ||
+            member.GroupGenerations.Values.Any(g => g <= 0 || g > state.PolicyRevision))
             throw new SharingRejected(Unavailable);
 
         var source = directory.Configuration.Source;
