@@ -378,6 +378,14 @@ data before scheduling repeated reports across an installation.
 A single report gives no estimate of physical disk or backup space. It does
 not reserve capacity, enforce a retention period or change collection.
 
+## Rehearse previous-list removal
+
+The [disposable installation exercise](../operations/employee-observation-retirement.md)
+shows how to preview eligible predecessors and clear one small batch with
+the existing capture trigger. Only the test hosts share the required coordinator
+and installation marker. Ordinary installations have no such operation. A
+current list remains in storage even when it has expired for review.
+
 ## Test coverage
 
 - [Inventory tests](../../tests/Korat.Persistence.Tests/MemberToolInventoryTests.cs)

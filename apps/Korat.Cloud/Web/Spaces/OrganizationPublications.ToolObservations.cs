@@ -20,6 +20,10 @@ internal sealed partial class OrganizationPublications
     internal async Task<MemberToolReading> ObserveMemberToolsAsync(MemberToolScope scope,
         MemberToolOperation operation, Guid revision, MemberToolDefinitions? definitions, CancellationToken ct)
     {
+        // In the disposable maintenance fixture, enter before either serializable
+        // transaction. Release on return, including between upstream page fetches.
+        using var observation = maintenanceGate is null ? null :
+            await maintenanceGate.ObserveAsync(scope.Pin.ActivationId, ct);
         ReadClaim? claim = null;
         if (operation is MemberToolOperation.Begin or MemberToolOperation.Restart or MemberToolOperation.Change)
         {

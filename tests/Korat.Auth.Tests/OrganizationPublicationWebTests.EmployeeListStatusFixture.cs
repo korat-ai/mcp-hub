@@ -20,7 +20,7 @@ public sealed partial class OrganizationPublicationWebTests
     private static Task WithEmployeeListStatusAsync(Func<EmployeeListCard, Task> run, bool stream = true,
         PauseBeforeReviewAppend? pause = null, string initial = EmployeeListDefinition, string? latest = null,
         ConsentLog? log = null, bool secondGrant = false, int? reviewSeconds = null, int? ownerReviewSeconds = null,
-        TimeSpan captureGap = default)
+        TimeSpan captureGap = default, bool maintenance = false)
     {
         Guid? readerOrganization = null;
         return WithRegisteredDeploymentAsync(async (start, clock) =>
@@ -109,7 +109,22 @@ public sealed partial class OrganizationPublicationWebTests
             var viewerSession = Assert.Single((await db.AuthSessions.Select(s => s.Id).ToListAsync()).Except(before));
             var path = $"{EmployeeGrantReviewRoute}/{key.Pin.ActivationId:D}?accountId={viewer.Id:D}&grantId={key.Pin.GrantId}";
             var otherPath = independent is null ? null : EmployeeGrantDetailPath(viewer, independent);
-            await run(new(viewer, viewerSession, path, db, completed, reads, Withdraw, observer, scope, clock, otherPath));
+            if (maintenance)
+            {
+                var authorizedOrganization = await (
+                    from activation in db.Set<MemberActivation>().AsNoTracking()
+                    join original in db.Set<MemberServiceRequest>().AsNoTracking() on activation.RequestId equals original.Id
+                    where activation.Id == scope.Pin.ActivationId && activation.GrantId == scope.Pin.GrantId &&
+                          original.Id == request.Id && original.EmployeeId == employee.Id
+                    select original.OrganizationId).SingleAsync();
+                Assert.Equal(authorizedOrganization, row.OrganizationId);
+                var gate = writer.Services.GetRequiredService<MemberToolMaintenanceGate>();
+                Assert.Same(gate, reader.Services.GetRequiredService<MemberToolMaintenanceGate>());
+                Assert.Equal(writer.Services.GetRequiredService<MemberToolReviewLimits>().For(authorizedOrganization),
+                    reader.Services.GetRequiredService<MemberToolReviewLimits>().For(authorizedOrganization));
+                await BindMaintenanceInstallationAsync(db, writer.Services, authorizedOrganization);
+            }
+            await run(new(viewer, viewerSession, path, db, completed, reads, Withdraw, observer, scope, clock, writer.Services, otherPath));
             AssertNoClusterCalls(writer);
             Assert.Empty(reads.Unexpected);
         }, dcr: false, memberHttpCoverage: true,
@@ -122,7 +137,26 @@ public sealed partial class OrganizationPublicationWebTests
                 if (ownerReviewSeconds is { } perOrganization && readerOrganization is { } id)
                     settings[$"Organizations:MemberToolReviewMaxAgeSeconds:{id:D}"] =
                         perOrganization.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            });
+            }, maintenance: maintenance);
+    }
+
+    // Only used in a new disposable database created by WithFreshDatabaseAsync.
+    private static async Task BindMaintenanceInstallationAsync(KoratDbContext db, IServiceProvider services,
+        Guid organization)
+    {
+        var gate = services.GetRequiredService<MemberToolMaintenanceGate>();
+        var limit = services.GetRequiredService<MemberToolReviewLimits>().For(organization);
+        var seconds = (int)(limit?.TotalSeconds ?? 0);
+        await db.Database.ExecuteSqlRawAsync("""
+            CREATE TABLE public."SyntheticEmployeeMaintenance" (
+                "InstallationId" uuid PRIMARY KEY,
+                "OrganizationId" uuid NOT NULL,
+                "ReviewSeconds" integer NOT NULL)
+            """);
+        await db.Database.ExecuteSqlAsync($"""
+            INSERT INTO public."SyntheticEmployeeMaintenance" ("InstallationId", "OrganizationId", "ReviewSeconds")
+            VALUES ({gate.InstallationId}, {organization}, {seconds})
+            """);
     }
 
     private sealed class EmployeeListReads(MemberToolWitnessKey key, MemberToolWorkerStamp stamp)

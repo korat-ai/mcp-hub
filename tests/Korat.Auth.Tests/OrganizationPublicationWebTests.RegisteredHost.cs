@@ -12,6 +12,7 @@ using Korat.Cloud.Web.Auth;
 using Korat.Cloud.Web.Auth.Security;
 using Korat.Cloud.Web.Auth.Services;
 using Korat.Cloud.Web.Oauth;
+using Korat.Cloud.Web.Spaces;
 using Korat.Persistence;
 using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Builder;
@@ -56,9 +57,11 @@ public sealed partial class OrganizationPublicationWebTests
 
     private static Task WithRegisteredDeploymentAsync(Func<StartRegisteredHost, ReviewClock, Task> run,
         bool dcr = true, bool memberHttpCoverage = false, bool useHttps = false,
-        Action<IConfiguration>? configureStartup = null) =>
+        Action<IConfiguration>? configureStartup = null, bool maintenance = false) =>
         WithFreshDatabaseAsync(async connection =>
         {
+            // Both registered hosts belong to this disposable installation only.
+            var maintenanceGate = maintenance ? new MemberToolMaintenanceGate(Guid.NewGuid()) : null;
             using var rsa = RSA.Create(2048);
             var clock = new ReviewClock();
             using var cert = EntryCertificate(rsa, clock.Now);
@@ -85,6 +88,11 @@ public sealed partial class OrganizationPublicationWebTests
                     services.AddSingleton<IDataProtectionProvider>(keys!);
                 }
                 services.AddSingleton<TimeProvider>(clock);
+                if (maintenanceGate is not null)
+                {
+                    services.AddSingleton(maintenanceGate);
+                    services.AddSingleton<MemberToolRetirement>();
+                }
                 services.AddDbContextFactory<KoratDbContext>(o =>
                 {
                     o.UseNpgsql(connection);
