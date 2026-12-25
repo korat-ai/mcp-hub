@@ -43,6 +43,7 @@ const handlers = [
   http.get('/api/space', () => HttpResponse.json(emptySpace)),
   http.get('/api/grants', () => HttpResponse.json(emptyGrants)),
   http.get('/api/sessions', () => HttpResponse.json(emptySessions)),
+  http.get('/api/access-requests', () => HttpResponse.json([])),
 ];
 
 export const server = setupServer(...handlers);

@@ -8,6 +8,7 @@ import type {
   MeDto,
   OrganizationSharingDto,
   OAuthConsentDto,
+  PendingAccessRequestDto,
   PatchNodeRequest,
   PatchedNodeDto,
   SessionDto,
@@ -51,6 +52,16 @@ export function apiErrorCode(error: unknown, status: number): unknown {
   if (!(error instanceof ApiError) || error.status !== status) return undefined;
   try {
     return (JSON.parse(error.body) as { error?: unknown } | null)?.error;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Reads an application/problem+json answer with this status. */
+export function apiProblem(error: unknown, status: number): { code?: unknown; detail?: unknown } | undefined {
+  if (!(error instanceof ApiError) || error.status !== status) return undefined;
+  try {
+    return (JSON.parse(error.body) as { code?: unknown; detail?: unknown } | null) ?? undefined;
   } catch {
     return undefined;
   }
@@ -156,13 +167,15 @@ export const api = {
       request<void>(`/api/oauth/consents/${encodeURIComponent(id)}/revoke`, { method: 'POST' }),
   },
   accessRequests: {
+    listPending: () => request<PendingAccessRequestDto[]>('/api/access-requests'),
     get: async (id: IdValue | string) => normalizeConsumerId<AccessRequestDto>(
       await request<ConsumerWireDto<AccessRequestDto>>(`/api/access-requests/${encodeURIComponent(getIdValue(id))}`),
     ),
-    approve: (id: IdValue | string) =>
+    /** `definitionDigest` names the server definition the owner saw; a mismatch approves nothing. */
+    approve: (id: IdValue | string, definitionDigest?: string) =>
       request<ApproveAccessRequestResponseDto>(
         `/api/access-requests/${encodeURIComponent(getIdValue(id))}/approve`,
-        { method: 'POST' },
+        { method: 'POST', json: definitionDigest === undefined ? undefined : { definitionDigest } },
       ),
     deny: (id: IdValue | string) =>
       request<void>(`/api/access-requests/${encodeURIComponent(getIdValue(id))}/deny`, { method: 'POST' }),

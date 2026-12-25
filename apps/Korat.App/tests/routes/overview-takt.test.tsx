@@ -57,12 +57,18 @@ function open(initialSpace: SpaceDto) {
     })),
     http.get('/api/version', () => HttpResponse.json({})),
     http.get('/api/space', () => HttpResponse.json(initialSpace)),
+    http.get('/api/access-requests', () => HttpResponse.json(initialSpace.pendingAccessRequests)),
     http.get('/downloads/v1/manifest.json', () => new HttpResponse(null, { status: 404 })),
   );
   const result = render(<ThemeProvider><QueryClientProvider client={client}>
     <RouterProvider router={router} />
   </QueryClientProvider></ThemeProvider>);
   return { ...result, user: userEvent.setup(), client };
+}
+
+/** Approving waits for the definition of the server, which the Space overview does not carry. */
+async function approvable(row: ReturnType<typeof within>, name: string = 'Approve') {
+  await waitFor(() => expect(row.getByRole('button', { name })).toBeEnabled());
 }
 
 afterEach(() => act(() => setLanguage('auto')));
@@ -81,7 +87,7 @@ describe('Takt decision overview', () => {
     expect(decision.getByRole('link', { name: source.displayName })).toBeInTheDocument();
     expect(decision.getByText('Test Space')).toBeInTheDocument();
     expect(decision.getByText(scope)).toBeInTheDocument();
-    expect(decision.getByRole('button', { name: approve })).toBeEnabled();
+    await approvable(decision, approve);
     expect(decision.getByRole('button', { name: deny })).toBeEnabled();
     expect(decision.getByRole('link', { name: detail })).toHaveAttribute('href', '/app/approve/r1');
     expect(decision.getByText(warning)).toBeInTheDocument();
@@ -116,6 +122,7 @@ describe('Takt decision overview', () => {
     expect(rowA.getByRole('link', { name: 'Client A' })).toBeInTheDocument();
     expect(rowB.getByRole('link', { name: 'Client B' })).toBeInTheDocument();
     expect(screen.getByTestId('pending-waiting-hint')).toBeInTheDocument();
+    await approvable(rowA);
     await user.click(rowA.getByRole('button', { name: 'Approve' }));
     await waitFor(() => expect(rowA.getByRole('button', { name: 'Deny' })).toBeDisabled());
     await user.click(rowB.getByRole('button', { name: 'Deny' }));
@@ -156,6 +163,7 @@ describe('Takt decision overview', () => {
       }),
     );
     const [rowA, rowB] = (await screen.findAllByRole('article')).map(article => within(article));
+    await approvable(rowA);
     await user.click(rowA.getByRole('button', { name: 'Approve' }));
     await user.click(rowB.getByRole('button', { name: 'Deny' }));
     await waitFor(() => expect(rowB.getByRole('button', { name: 'Approve' })).toBeDisabled());
@@ -202,6 +210,7 @@ describe('Takt decision overview', () => {
     expect(rowB.getByText(/same-req-second/)).toBeVisible();
     expect(rowB.getByRole('button', { name: 'Approve' })).toHaveAccessibleDescription(/shared-client-id-b.*shared-server-id-b.*same-req-second/);
     expect(screen.getByRole('link', { name: /Check OAuth.*shared-server-id-b/ })).toHaveAttribute('href', '/app/servers/shared-server-id-b');
+    await approvable(rowB);
     await user.click(rowB.getByRole('button', { name: 'Approve' }));
     await waitFor(() => expect(writes).toEqual([b.id.value]));
     expect(client.getMutationCache().getAll()[0].state.variables).toEqual({

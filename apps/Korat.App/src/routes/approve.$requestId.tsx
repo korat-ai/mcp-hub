@@ -1,3 +1,4 @@
+import { useRef } from 'react';
 import { useMessages, formatMessage } from '@/i18n';
 import { accessMessages } from '@/i18n/access';
 import { createFileRoute, Link } from '@tanstack/react-router';
@@ -10,10 +11,12 @@ import { EmptyState } from '@/components/domain/EmptyState';
 import { ErrorState } from '@/components/domain/ErrorState';
 import { AccessRequestStatusBadge } from '@/components/domain/StatusBadges';
 import { DefinitionChangeNotice } from '@/components/domain/DefinitionChangeNotice';
+import { ServerChangedNotice } from '@/components/domain/ServerChangedNotice';
 import { EntityLink } from '@/components/domain/EntityLink';
 import { useAccessRequest } from '@/hooks/useAccessRequest';
 import { useApproveRequest } from '@/hooks/useApproveRequest';
 import { useDenyRequest } from '@/hooks/useDenyRequest';
+import { useReviewedRequest } from '@/hooks/useReviewedRequest';
 import { ApiError } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { shortId } from '@/lib/format';
@@ -26,13 +29,21 @@ export const Route = createFileRoute('/approve/$requestId')({
 });
 
 export function ApprovePage() {
-  const t = useMessages(accessMessages);
   const { requestId } = Route.useParams();
+  // Another request starts over: neither the version read nor an outcome carries across.
+  return <ApproveRequest key={requestId} requestId={requestId} />;
+}
 
+function ApproveRequest({ requestId }: { requestId: string }) {
+  const t = useMessages(accessMessages);
   const req = useAccessRequest(requestId);
   const approve = useApproveRequest();
   const deny = useDenyRequest();
   const nowMs = useNow(8_000);
+  const settled = req.isFetchedAfterMount || !req.isFetching;
+  const { shown, changed, review } = useReviewedRequest(
+    settled && req.data?.status === 'Pending' ? req.data : undefined, approve);
+  const headingRef = useRef<HTMLHeadingElement>(null);
 
   // "← Overview" affordance shown above the request card in every state
   // (loading/error/not-found/resolved/pending), mirroring the -3 prototype's back button.
@@ -50,7 +61,7 @@ export function ApprovePage() {
 
   if (req.isPaused) return <ErrorState message={t.offline} onRetry={() => void req.refetch()} />;
 
-  if (req.isPending || (!req.isFetchedAfterMount && req.isFetching)) {
+  if (req.isPending || !settled) {
     return (
       <div className="max-w-2xl mx-auto space-y-4">
         {backLink}
@@ -91,10 +102,10 @@ export function ApprovePage() {
     );
   }
 
-  const r = req.data;
+  const current = req.data;
 
-  if (r.status !== 'Pending') {
-    const isApproved = r.status === 'Approved';
+  if (current.status !== 'Pending') {
+    const isApproved = current.status === 'Approved';
     const outcome = { Approved: t.approved, Denied: t.denied, Canceled: t.canceled, Expired: t.expired };
     return (
       <div className="max-w-2xl mx-auto space-y-4">
@@ -110,9 +121,9 @@ export function ApprovePage() {
               ? <CheckCircle2 className="size-6" aria-hidden="true" />
               : <XCircle className="size-6" aria-hidden="true" />}
           </span>
-          <h3 className="text-base font-semibold">{outcome[r.status] ?? t.resolved}</h3>
+          <h3 className="text-base font-semibold">{outcome[current.status] ?? t.resolved}</h3>
           <p className="font-mono text-xs text-muted-foreground">
-            {r.agentNodeName} → {r.mcpServerName} · {r.id}
+            {current.agentNodeName} → {current.mcpServerName} · {current.id}
           </p>
           <Button variant="outline" asChild className="mt-1.5">
             <Link to="/">{t.back}</Link>
@@ -121,6 +132,8 @@ export function ApprovePage() {
       </div>
     );
   }
+
+  const r = shown ?? current;
 
   // Note: deliberately excludes req.isFetching — the 5s background poll on a
   // Pending request would otherwise briefly disable Deny/Allow on every tick.
@@ -138,7 +151,7 @@ export function ApprovePage() {
       <Card className="p-4 sm:p-8 space-y-6 [overflow-wrap:anywhere]">
         <header className="space-y-2">
           {/* Primary heading uses friendly consumer/server names; raw client id is secondary. */}
-          <h2 className="text-lg font-semibold">
+          <h2 ref={headingRef} tabIndex={-1} className="text-lg font-semibold">
             <span>{r.agentNodeName}</span>
             {' → '}
             <span>{r.mcpServerName}</span>
@@ -174,6 +187,12 @@ export function ApprovePage() {
               search={{ server: r.mcpServerId }}
             />
           </dd>
+          {r.definition?.remoteUrl && (
+            <>
+              <dt className="text-muted-foreground">{t.serverUrl}</dt>
+              <dd dir="ltr" className="font-mono text-xs">{r.definition.remoteUrl}</dd>
+            </>
+          )}
           <dt className="text-muted-foreground">{t.publisher}</dt>
           {/* #117: publisher node links to servers published by this node. Increment 1 (HTTP MCP
               direct-to-Space): publisherNodeId/-Name are null for an http_cloud server's request
@@ -211,6 +230,13 @@ export function ApprovePage() {
 
         {r.definitionChange && <DefinitionChangeNotice change={r.definitionChange} />}
 
+        {changed && !approve.isPending && (
+          <ServerChangedNotice onReview={() => {
+            review();
+            headingRef.current?.focus();
+          }} />
+        )}
+
         <footer className="flex flex-wrap justify-end gap-3">
           <Button
             variant="outline"
@@ -225,11 +251,12 @@ export function ApprovePage() {
           </Button>
           <Button
             aria-label={t.allow}
-            disabled={busy}
+            disabled={busy || changed}
             onClick={() => approve.mutate({
               requestId: r.id,
               agentLabel: shortId(r.consumerId),
               serverLabel: r.mcpServerName,
+              definitionDigest: r.definition?.digest,
             })}
           >
             {approve.isPending ? t.approving : t.allow}
