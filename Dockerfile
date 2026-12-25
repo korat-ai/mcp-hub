@@ -10,15 +10,20 @@
 # this pin along with package references when applying security servicing releases.
 ARG DOTNET_SDK_VERSION=10.0.405
 ARG ASPNET_RUNTIME_VERSION=10.0.16
+# Node 24 LTS. Update it like the .NET pins.
+ARG NODE_VERSION=24.24.0
+
+FROM node:${NODE_VERSION}-bookworm-slim AS node
 
 FROM mcr.microsoft.com/dotnet/sdk:${DOTNET_SDK_VERSION} AS build
 WORKDIR /src
 
-# Install supported Node 24 LTS for the frontend build (Node 20 is end-of-life).
-# `npm install` (not `npm ci`) runs by default; CI builds (where $CI=true) use `npm ci`.
-RUN curl -fsSL https://deb.nodesource.com/setup_24.x | bash - \
-    && apt-get install -y --no-install-recommends nodejs \
-    && rm -rf /var/lib/apt/lists/*
+# Node for the frontend build comes from the official image at a fixed version, not from an
+# install script fetched and run as root on every build.
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
+COPY --from=node /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+    && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
 
 # Restore layer — copy only the manifests the Cloud subgraph touches so a code-only
 # change doesn't bust the NuGet cache.
