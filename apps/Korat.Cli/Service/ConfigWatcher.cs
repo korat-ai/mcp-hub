@@ -87,12 +87,12 @@ internal sealed class ConfigWatcher : IDisposable
             LocalIdentity identity;
             try
             {
-                // B1: authoritative read — NEVER LoadOrCreate() here. On a parse error / empty
-                // mid-atomic-write read, LoadOrCreate mints a FRESH identity with empty server +
-                // inference-point sets, which the reconcile would interpret as "owner removed
-                // everything" and hard-delete every cloud server AND inference point (+ revoke
-                // keys). LoadAuthoritative throws instead; we suppress the reconcile and wait for
-                // the next file event once the file is whole again.
+                // B1: authoritative read — NEVER LoadOrCreate() here. A file that is missing for a
+                // moment (an editor replacing it) would make LoadOrCreate mint a FRESH identity
+                // with empty server + inference-point sets, which the reconcile would interpret as
+                // "owner removed everything" and hard-delete every cloud server AND inference
+                // point (+ revoke keys). LoadAuthoritative throws instead; we suppress the
+                // reconcile and wait for the next file event once the file is whole again.
                 identity = _store.LoadAuthoritative();
             }
             catch (Exception ex)

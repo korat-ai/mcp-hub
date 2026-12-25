@@ -351,8 +351,8 @@ public static class ServiceCommand
                     try
                     {
                         // Authoritative config read: try to read and parse config.json directly.
-                        // We do NOT use LocalIdentityStore.LoadOrCreate() here because on parse
-                        // error it mints a fresh identity (empty McpServers) that is
+                        // We do NOT use LocalIdentityStore.LoadOrCreate() here because for a
+                        // missing file it mints a fresh identity (empty McpServers) that is
                         // indistinguishable from a genuine authoritative-empty config — which
                         // would silently retire all cloud servers. Instead we attempt the raw
                         // read and only proceed with sync when it fully succeeds.

@@ -236,7 +236,7 @@ public static class DoctorCommand
         {
             checks.Add(new DoctorCheck("env-coherence", "fail",
                 $"could not read local runtime config: {ex.Message}",
-                "run `korat login` to recreate it"));
+                "repair config.json, or move it aside and run `korat login`"));
             return null;
         }
     }

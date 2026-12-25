@@ -26,37 +26,44 @@ public sealed class LocalIdentityStore
     /// </summary>
     public LocalIdentityStore(string configPathOverride) => _configPathOverride = configPathOverride;
 
+    /// <summary>
+    /// Returns the saved identity. A new identity is minted only when NO config.json exists.
+    ///
+    /// A file that exists but cannot be read is never replaced: it holds this machine's NodeId
+    /// and its server list, and the hub treats a fresh identity as a different runtime that
+    /// serves nothing. The file is left as it is and the caller gets a
+    /// <see cref="LocalConfigException"/> naming the path and the reason.
+    /// </summary>
+    /// <exception cref="LocalConfigException">config.json exists but cannot be read, or cannot be written.</exception>
     public LocalIdentity LoadOrCreate()
     {
-        var existingPath = _configPathOverride is not null
+        var existingPath = FindExistingPath();
+        if (existingPath is null)
+            return Save(CreateNew());
+
+        try
+        {
+            var json = File.ReadAllText(existingPath);
+            if (string.IsNullOrWhiteSpace(json))
+                throw new InvalidOperationException("the file is empty");
+            return JsonSerializer.Deserialize(json, KoratCliJsonContext.Default.LocalIdentity)
+                ?? throw new InvalidOperationException("the file contains no configuration");
+        }
+        catch (Exception ex)
+        {
+            throw LocalConfigException.Unreadable(existingPath, ex);
+        }
+    }
+
+    private string? FindExistingPath() =>
+        _configPathOverride is not null
             ? (File.Exists(_configPathOverride) ? _configPathOverride : null)
             : KoratConfigPaths.FindExistingConfigPath();
-        if (existingPath is not null)
-        {
-            try
-            {
-                var json = File.ReadAllText(existingPath);
-                var loaded = JsonSerializer.Deserialize(json, KoratCliJsonContext.Default.LocalIdentity);
-                if (loaded is not null)
-                    return loaded;
-            }
-            catch
-            {
-                // Corrupt file — back it up and mint a new identity.
-            }
-
-            // Back up the corrupt/unreadable file so the user can inspect it.
-            var backupPath = existingPath + $".bak.{DateTimeOffset.UtcNow:yyyyMMddHHmmss}";
-            try { File.Copy(existingPath, backupPath, overwrite: false); } catch { /* best-effort */ }
-        }
-
-        return Save(CreateNew());
-    }
 
     /// <summary>
     /// Strict load for the live-reconcile path: reads and parses config.json and returns the
     /// identity, or THROWS when the file is missing, empty, or unparseable. Unlike
-    /// <see cref="LoadOrCreate"/> it NEVER mints a fresh identity and never backs up — a
+    /// <see cref="LoadOrCreate"/> it NEVER mints a fresh identity, not even for a missing file — a
     /// transient/corrupt read (e.g. observing the file mid-atomic-save) must not be mistaken for
     /// "owner removed everything", which would drive the reconcile to unpublish every MCP server
     /// AND inference point (the latter is a hard delete + key revoke — see ConfigWatcher / B1).
@@ -65,9 +72,7 @@ public sealed class LocalIdentityStore
     /// </summary>
     public LocalIdentity LoadAuthoritative()
     {
-        var path = _configPathOverride is not null
-            ? (File.Exists(_configPathOverride) ? _configPathOverride : null)
-            : KoratConfigPaths.FindExistingConfigPath();
+        var path = FindExistingPath();
         if (path is null)
             throw new InvalidOperationException("config file not found");
 
@@ -92,14 +97,20 @@ public sealed class LocalIdentityStore
     {
         var configPath = _configPathOverride ?? KoratConfigPaths.GetWritePath();
         var configDir = Path.GetDirectoryName(configPath)!;
-        KoratConfigPaths.EnsureDirSecure(configDir);
+        try
+        {
+            KoratConfigPaths.EnsureDirSecure(configDir);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw LocalConfigException.Unwritable(configPath, ex);
+        }
 
         var json = JsonSerializer.Serialize(identity, KoratCliJsonContext.Default.LocalIdentity);
 
         // FIX-7: write atomically via a temp file in the same directory, then rename.
-        // A non-atomic write leaves a partial file on crash/SIGKILL; ConfigWatcher can
-        // read the half-written file, JSON parsing fails, and LoadOrCreate mints a fresh
-        // identity with a new NodeId, which triggers unpublish-all on the next reconcile.
+        // A non-atomic write leaves a partial file on crash/SIGKILL, and every command
+        // then refuses to run until someone repairs the file by hand.
         var tempPath = Path.Combine(configDir, $".config.tmp.{Path.GetRandomFileName()}");
         try
         {
@@ -123,10 +134,12 @@ public sealed class LocalIdentityStore
             // On Windows (when supported) File.Move with overwrite is best-effort atomic.
             File.Move(tempPath, configPath, overwrite: true);
         }
-        catch
+        catch (Exception ex)
         {
             // Clean up the temp file if the move fails; rethrow so the caller knows.
             try { File.Delete(tempPath); } catch { /* best-effort */ }
+            if (ex is IOException or UnauthorizedAccessException)
+                throw LocalConfigException.Unwritable(configPath, ex);
             throw;
         }
 
@@ -183,6 +196,24 @@ public sealed class LocalIdentityStore
         NodeId = NodeId.New().Value,
         CloudUrl = "http://localhost:5191",
     };
+}
+
+/// <summary>
+/// config.json cannot be read or written. The message is written for the person at the
+/// terminal: it names the file and the reason, and says that nothing was changed.
+/// </summary>
+public sealed class LocalConfigException : Exception
+{
+    private LocalConfigException(string message, Exception inner) : base(message, inner) { }
+
+    internal static LocalConfigException Unreadable(string path, Exception cause) => new(
+        $"Cannot read the Korat configuration at {path}: {Reason(cause)} The file was left unchanged. " +
+        "Repair it, or move it aside to start over with a new runtime identity.", cause);
+
+    internal static LocalConfigException Unwritable(string path, Exception cause) => new(
+        $"Cannot write the Korat configuration at {path}: {Reason(cause)} Nothing was changed.", cause);
+
+    private static string Reason(Exception cause) => cause.Message.TrimEnd('.') + ".";
 }
 
 /// <summary>

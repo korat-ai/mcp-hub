@@ -88,6 +88,11 @@ public static class LoginCommand
         var normalizedUrl = cloudUrl.TrimEnd('/');
         var issuer = SsoSettings.ResolveIssuer(issuerUrl);
 
+        // Прочитать config.json до входа, а не после: с испорченным файлом вход закончился бы
+        // ошибкой уже после подтверждения в браузере, и подтверждать пришлось бы второй раз.
+        var idStore = identityStore ?? new LocalIdentityStore();
+        idStore.LoadOrCreate();
+
         // Два адресата, один обработчик. Вход идёт к провайдеру, а «кто я» спрашивается у
         // хаба — это разные хосты, поэтому и клиента два; в тестах оба ходят через один
         // подставной обработчик.
@@ -142,7 +147,6 @@ public static class LoginCommand
         // login authenticates AND points this machine's node at the cloud it logged
         // into. Without this, `korat up`/`connect` would dial the localhost dev default
         // baked into config.json and never reach the real cloud.
-        var idStore = identityStore ?? new LocalIdentityStore();
         var identity = idStore.LoadOrCreate();
         identity.CloudUrl = normalizedUrl;
         identity.CloudGrpcUrl = ResolveGrpcUrl(normalizedUrl, grpcUrl);

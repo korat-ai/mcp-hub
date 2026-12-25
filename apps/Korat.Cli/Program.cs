@@ -1,4 +1,6 @@
 using System.CommandLine;
+using System.CommandLine.Builder;
+using System.CommandLine.Parsing;
 using Korat.Cli.Commands;
 using Korat.Cli.Telemetry;
 using Sentry;
@@ -11,12 +13,12 @@ using Sentry;
 //   or baked at publish time (-p:KoratSentryDsn=... in release.yml).
 // ---------------------------------------------------------------------------
 
-// Try to load the anonymous NodeId for non-PII Sentry tagging.
+// Try to load the anonymous NodeId for non-PII Sentry tagging. Read-only: this runs before
+// EVERY command, `--version` and `--help` included, so it must not create or touch config.json.
 string? nodeId = null;
 try
 {
-    var identity = new LocalIdentityStore().LoadOrCreate();
-    nodeId = identity.NodeId;
+    nodeId = new LocalIdentityStore().LoadAuthoritative().NodeId;
 }
 catch { /* best-effort; do not block startup */ }
 
@@ -111,10 +113,28 @@ root.AddCommand(runtime);
 // (they may carry secrets/paths).
 // ---------------------------------------------------------------------------
 
+// An unreadable config.json is the user's to repair, so report it as a plain message
+// instead of the default handler's stack trace.
+var parser = new CommandLineBuilder(root)
+    .UseDefaults()
+    .AddMiddleware(async (context, next) =>
+    {
+        try
+        {
+            await next(context);
+        }
+        catch (LocalConfigException ex)
+        {
+            Console.Error.WriteLine(ex.Message);
+            context.ExitCode = 1;
+        }
+    })
+    .Build();
+
 int exitCode;
 try
 {
-    exitCode = await root.InvokeAsync(args);
+    exitCode = await parser.InvokeAsync(args);
 }
 catch (Exception ex)
 {
