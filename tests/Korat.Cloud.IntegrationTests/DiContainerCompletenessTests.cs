@@ -49,6 +49,17 @@ public sealed class DiContainerCompletenessTests(KoratIntegrationFixture fixture
         RegexOptions.Compiled);
 
     /// <summary>
+    /// Registered together with an optional feature that is off in the default host, and asked for
+    /// only by that feature's own code. <see cref="EveryServiceTheCodeAsksForIsRegisteredInSource"/>
+    /// still covers them.
+    /// </summary>
+    private static readonly Type[] OnlyWithTheirFeature =
+    [
+        typeof(Korat.Cloud.Mcp.Space.MemberInvalidationRunner),
+        typeof(Korat.Cloud.Web.Oauth.MemberAuthorizationIssuer),
+    ];
+
+    /// <summary>
     /// Framework and BCL types are resolved by ASP.NET Core itself; a missing one would be a bug
     /// in the framework, not in our composition root. Skipping them keeps failures actionable.
     /// </summary>
@@ -113,6 +124,12 @@ public sealed class DiContainerCompletenessTests(KoratIntegrationFixture fixture
         var missing = new List<string>();
         foreach (var type in resolved.DistinctBy(t => t.FullName))
         {
+            if (OnlyWithTheirFeature.Contains(type))
+            {
+                Assert.True(sp.GetService(type) is null,
+                    $"{type.Name} is registered in the default host now. Remove it from {nameof(OnlyWithTheirFeature)}.");
+                continue;
+            }
             try
             {
                 if (sp.GetService(type) is null)
