@@ -1,7 +1,9 @@
+using System.Data.Common;
 using Korat.Cloud.Security.Audit;
 using Korat.Persistence;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using Testcontainers.PostgreSql;
@@ -124,6 +126,42 @@ public sealed class AuditChainPostgresTests : IAsyncLifetime
     }
 
     /// <summary>
+    /// An event recorded between the verifier's own queries is not tampering.
+    /// </summary>
+    [Fact]
+    public async Task Postgres_EventRecordedDuringVerification_IsNotReportedAsTampering()
+    {
+        SkipIfNoDocker();
+
+        var factory = await BuildMigratedFactoryAsync();
+        var logger = MakeLogger(factory);
+        await logger.RecordAsync(new AuditEvent("invite.create", "invite", "i-race"), required: true);
+        var recorded = 0;
+        var verifying = new PgDbContextFactory(_connectionString!, new AfterFirstQuery(async () =>
+        {
+            await logger.RecordAsync(new AuditEvent("invite.revoke", "invite", "i-race"), required: true);
+            recorded++;
+        }));
+
+        var result = await new AuditVerifier(verifying).VerifyAsync();
+
+        Assert.Equal(1, recorded);
+        Assert.True(result.Ok, $"headMismatch={result.HeadMismatch} firstBrokenSeq={result.FirstBrokenSeq}");
+    }
+
+    private sealed class AfterFirstQuery(Func<Task> action) : DbCommandInterceptor
+    {
+        private int _queries;
+
+        public override async ValueTask<InterceptionResult> DataReaderClosingAsync(
+            DbCommand command, DataReaderClosingEventData eventData, InterceptionResult result)
+        {
+            if (Interlocked.Increment(ref _queries) == 1) await action();
+            return result;
+        }
+    }
+
+    /// <summary>
     /// Verifies that OccurredAtUtc is stored and re-read with exactly microsecond precision —
     /// i.e. the written ticks are divisible by 10 (1 µs = 10 ticks) and the hash recomputed
     /// from the re-read row matches the stored RowHash exactly.
@@ -184,12 +222,13 @@ public sealed class AuditChainPostgresTests : IAsyncLifetime
 
     // ── Helpers ───────────────────────────────────────────────────────────────
 
-    private sealed class PgDbContextFactory(string connectionString) : IDbContextFactory<KoratDbContext>
+    private sealed class PgDbContextFactory(string connectionString, params IInterceptor[] interceptors) : IDbContextFactory<KoratDbContext>
     {
         public KoratDbContext CreateDbContext()
         {
             var options = new DbContextOptionsBuilder<KoratDbContext>()
                 .UseNpgsql(connectionString)
+                .AddInterceptors(interceptors)
                 .Options;
             return new KoratDbContext(options);
         }

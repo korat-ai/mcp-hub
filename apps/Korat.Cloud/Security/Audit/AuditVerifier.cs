@@ -28,6 +28,12 @@ public sealed class AuditVerifier(IDbContextFactory<KoratDbContext> dbFactory)
     {
         await using var db = await dbFactory.CreateDbContextAsync(ct);
 
+        // The head, the checkpoint and the pages are separate queries. Without one snapshot, an
+        // event recorded or a prune finished between them looks exactly like tampering.
+        await using var snapshot = db.Database.IsRelational()
+            ? await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct)
+            : null;
+
         var head = await db.AuditChainHead.AsNoTracking().SingleOrDefaultAsync(h => h.Id == 1, ct);
         var headSeq = head?.LastSeq ?? 0;
         var headHashHex = Convert.ToHexString(head?.LastHash ?? AuditHasher.GenesisHash);
