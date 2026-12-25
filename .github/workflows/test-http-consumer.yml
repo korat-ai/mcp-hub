@@ -81,6 +81,7 @@ on:
       - 'src/Korat.Persistence/EntityMapping.cs'
       - 'src/Korat.Persistence/KoratDbContext.cs'
       - 'src/Korat.Persistence/IMember*.cs'
+      - 'operations/employee/observation-inventory.sql'
       - 'sdks/conformance/runbooks-v1.json'
       - 'tests/Korat.Auth.Tests/**'
       - 'tests/Korat.Cloud.IntegrationTests/**'

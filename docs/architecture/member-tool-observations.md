@@ -216,8 +216,62 @@ has a wider effect. Its down migration drops the four tables and
 their evidence. Reapplying starts with empty tables. Keep authorized grants intact
 and treat schema downgrade as evidence deletion.
 
+## Measure one organization's stored lists
+
+A hosted or self-hosted database operator can run the
+[observation inventory](../../operations/employee/observation-inventory.sql)
+on a migrated PostgreSQL 16 database with the observation tables in `public`.
+Use a fresh [psql](https://www.postgresql.org/docs/16/app-psql.html) session
+with an existing restricted read-only connection to the intended database.
+The operator needs access to sensitive columns to measure their length.
+Keep this operation within the database administration team. Anyone with
+that access could query other organizations or read the source data directly.
+
+From the repository root, set `organization_id` to one authorized organization's
+UUID and run the command below with your usual connection settings.
+
+```sh
+psql -X -w -q --csv -v ON_ERROR_STOP=1 \
+  -v organization_id="${organization_id:?Set one organization UUID}" \
+  -f operations/employee/observation-inventory.sql
+```
+
+Check the exit status before using any result. Errors, including a malformed UUID,
+a two-second lock timeout or a 30-second statement timeout, give no measurement.
+The read-only transaction takes all counts from one statement. It returns a CSV
+header and at most one data row, without the input UUID or any names or payloads.
+
+* **No data row** means a nil UUID or no matching organization or activation
+  history. Check the target. An existing empty organization returns a row of zeros.
+  `organization_present=false` means that only historical activations identify
+  the organization. Confirm the history before interpreting those totals.
+* **Check `scope_mismatches` first.** Each activation belongs to the organization
+  on its original request. A conflicting organization on an observation counts
+  here only for that request's organization. The report excludes that observation
+  from all other observation totals. Any positive count means **incomplete figures**.
+  Investigate the discrepancy before using the result for planning.
+* `observation_rows` includes pending and unavailable rows, even without payloads.
+  `current_count` and `previous_count` count occupied slots. Add `current_bytes`
+  and `previous_bytes` for the [logical bytes](https://www.postgresql.org/docs/16/functions-binarystring.html)
+  retained across both slots. A current slot can hold an older list after a failed read.
+* `ended_rows`, `ended_current_bytes` and `ended_previous_bytes` are subsets of those
+  totals. Each row qualifies once if the activation or grant records revocation,
+  or either the activation or its assignment path has expired by `as_of` (database
+  statement time). A request's own deadline does not end its activation. These
+  figures cannot establish access, payload age or eligibility for deletion.
+* `read_heads` counts stored tickets, including stranded ones.
+  `stream_markers` and `stream_gaps` count rows linked to receipts, including
+  sealed receipts, disconnected streams and gaps before a first stream. These
+  three counts are independent of observation rows and live sessions.
+
+A single report gives no estimate of physical disk or backup space. It does
+not reserve capacity, enforce a retention period or change collection.
+
 ## Test coverage
 
+- [Inventory tests](../../tests/Korat.Persistence.Tests/MemberToolInventoryTests.cs)
+  run the operator SQL against migrated PostgreSQL data, including conflicting
+  organization references and independent receipt and read records.
 - [Snapshot tests](../../tests/Korat.Auth.Tests/SpaceMcp/MemberToolSnapshotTests.cs) cover
   full-definition comparison, Unicode, strict decoding, generations and bounds.
 - [Observation tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ToolObservations.cs)

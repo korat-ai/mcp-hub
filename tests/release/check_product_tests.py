@@ -218,6 +218,9 @@ PRODUCT_CASES = {
         "MemberToolCompletionMigrationPreservesLegacyEvidenceAndAcceptsOldWriter",
         "MemberToolCompletionRecordsAcceptedAttemptsAndRollback",
         "MemberToolCompletionPreservesOnlyCompatibleHistory",
+        "MemberToolInventoryCountsSlotsAndEndedActivations",
+        "MemberToolInventoryScopesMismatchesAndDistinguishesEmptyFromUnknown",
+        "MemberToolInventoryCountsIndependentDurableKeys",
     ),
 }
 # A method count alone would accept a different theory input in place of a

@@ -1,0 +1,258 @@
+using Korat.Domain;
+using Microsoft.EntityFrameworkCore;
+using Npgsql;
+
+namespace Korat.Persistence.Tests;
+
+public sealed partial class MemberActivationStorageTests
+{
+    [SkippableFact]
+    public Task MemberToolInventoryCountsSlotsAndEndedActivations() =>
+        WithPostgresAsync(async factory =>
+        {
+            await using var db = factory.CreateDbContext();
+            await db.Database.MigrateAsync();
+            var organization = Guid.NewGuid();
+            AddInventoryOrganization(db, organization);
+            var dbNow = await CompletionDatabaseClockAsync(db);
+            var issued = dbNow.AddDays(-2) < Now ? dbNow.AddDays(-2) : Now;
+            var future = dbNow.AddDays(1);
+            var past = dbNow.AddDays(-1);
+
+            (MemberActivation Activation, GrantRecord Grant, Guid OrganizationId) Scope(
+                string service, bool expired = false, bool pathExpired = false)
+            {
+                var scope = AddActivation(db, service, organizationId: organization);
+                // AddActivation uses a fixed date. Choose lifetimes on either side of the database clock.
+                var activation = db.Entry(scope.Activation);
+                activation.Property(a => a.IssuedAt).CurrentValue = issued;
+                activation.Property(a => a.ExpiresAt).CurrentValue = expired ? past : future;
+                activation.Property(a => a.PathExpiresAt).CurrentValue = pathExpired ? past : future;
+                return scope;
+            }
+
+            var activeCurrent = Scope("current");
+            var activePending = Scope("pending");
+            var activeUnavailable = Scope("unavailable");
+            var activationRevoked = Scope("activation-revoked");
+            var grantRevokedAt = Scope("grant-revoked-at");
+            var grantRevokedStatus = Scope("grant-revoked-status");
+            var expired = Scope("expired", expired: true);
+            var pathExpired = Scope("path-expired", pathExpired: true);
+            var overlap = Scope("overlap", expired: true, pathExpired: true);
+            await db.SaveChangesAsync();
+
+            var completed = InventoryObservation(activeCurrent, "pending", current: 3, previous: 2);
+            var pending = InventoryObservation(activePending, "pending", current: 4, previous: 1);
+            var revoked = InventoryObservation(activationRevoked, "pending", current: 5, previous: 2);
+            var unavailable = InventoryObservation(grantRevokedAt, "pending", current: 6);
+            db.AddRange(completed, pending, revoked, unavailable,
+                InventoryObservation(activeUnavailable, "unavailable"),
+                InventoryObservation(grantRevokedStatus, "current", current: 7, previous: 3),
+                InventoryObservation(expired, "pending"),
+                InventoryObservation(pathExpired, "unavailable", current: 8, previous: 4),
+                InventoryObservation(overlap, "current", current: 9, previous: 5));
+            await db.SaveChangesAsync();
+
+            // The real completion trigger timestamps accepted pending -> current updates.
+            // A later unavailable result can retain the last completion and both historical slots.
+            completed.Status = unavailable.Status = "current";
+            await db.SaveChangesAsync();
+            unavailable.Status = "unavailable";
+            activationRevoked.Activation.RevokedAt = issued.AddMinutes(1);
+            activationRevoked.Activation.RevocationReason = "withdrawn";
+            activationRevoked.Activation.Version = Guid.NewGuid();
+            grantRevokedAt.Grant.RevokedAt = issued.AddMinutes(1);
+            grantRevokedStatus.Grant.Status = GrantStatus.Revoked;
+            Revoke(overlap.Activation, overlap.Grant);
+            overlap.Activation.Version = Guid.NewGuid();
+            await db.SaveChangesAsync();
+            Assert.NotEqual(revoked.ActivationVersion, activationRevoked.Activation.Version);
+            Assert.NotNull(completed.LastCompletedAt);
+            Assert.NotNull(unavailable.LastCompletedAt);
+            Assert.Null(pending.LastCompletedAt);
+
+            Assert.Equal(new Inventory(true, ObservationRows: 9, CurrentCount: 7, CurrentBytes: 42,
+                PreviousCount: 6, PreviousBytes: 17, EndedRows: 6, EndedCurrentBytes: 35, EndedPreviousBytes: 14),
+                await ReadInventoryAsync(db, organization));
+        });
+
+    [SkippableFact]
+    public Task MemberToolInventoryScopesMismatchesAndDistinguishesEmptyFromUnknown() =>
+        WithPostgresAsync(async factory =>
+        {
+            await using var db = factory.CreateDbContext();
+            await db.Database.MigrateAsync();
+            var owner = Guid.NewGuid();
+            var copied = Guid.NewGuid();
+            var empty = Guid.NewGuid();
+            var history = Guid.NewGuid();
+            var historyWithoutEvidence = Guid.NewGuid();
+            foreach (var organization in new[] { owner, copied, empty, Guid.Empty })
+                AddInventoryOrganization(db, organization);
+
+            var first = AddActivation(db, "owner", revoked: true, organizationId: owner);
+            var mismatch = AddActivation(db, "mismatched", revoked: true, organizationId: owner);
+            var second = AddActivation(db, "copied-target", revoked: true, organizationId: copied);
+            var historical = AddActivation(db, "historical", revoked: true, organizationId: history);
+            AddActivation(db, "historical-no-evidence", revoked: true, organizationId: historyWithoutEvidence);
+            await db.SaveChangesAsync();
+            var corrupted = InventoryObservation(mismatch, "current", current: 77, previous: 33);
+            db.AddRange(corrupted, InventoryObservation(first, "current", current: 2),
+                InventoryObservation(second, "current", current: 3),
+                InventoryObservation(historical, "unavailable", current: 4, previous: 1),
+                new MemberToolReadHead { ActivationId = mismatch.Activation.Id, GrantId = mismatch.Grant.Id,
+                    Revision = Guid.NewGuid() });
+            await db.SaveChangesAsync();
+            Assert.Equal(1, await db.Database.ExecuteSqlAsync($"""
+                UPDATE "MemberToolObservations" SET "OrganizationId" = {copied}
+                WHERE "ActivationId" = {mismatch.Activation.Id}
+                """));
+
+            Assert.Equal(new Inventory(true, ScopeMismatches: 1, ObservationRows: 1, CurrentCount: 1,
+                CurrentBytes: 2, EndedRows: 1, EndedCurrentBytes: 2, ReadHeads: 1), await ReadInventoryAsync(db, owner));
+            Assert.Equal(new Inventory(true, ObservationRows: 1, CurrentCount: 1, CurrentBytes: 3,
+                EndedRows: 1, EndedCurrentBytes: 3), await ReadInventoryAsync(db, copied));
+            Assert.Equal(new Inventory(true), await ReadInventoryAsync(db, empty));
+            Assert.Equal(new Inventory(false, ObservationRows: 1, CurrentCount: 1, CurrentBytes: 4,
+                PreviousCount: 1, PreviousBytes: 1, EndedRows: 1, EndedCurrentBytes: 4, EndedPreviousBytes: 1),
+                await ReadInventoryAsync(db, history));
+            Assert.Equal(new Inventory(false), await ReadInventoryAsync(db, historyWithoutEvidence));
+            Assert.Null(await ReadInventoryAsync(db, Guid.NewGuid()));
+            Assert.Null(await ReadInventoryAsync(db, Guid.Empty));
+        });
+
+    [SkippableFact]
+    public Task MemberToolInventoryCountsIndependentDurableKeys() =>
+        WithPostgresAsync(async factory =>
+        {
+            await using var db = factory.CreateDbContext();
+            await db.Database.MigrateAsync();
+            var organization = Guid.NewGuid();
+            var other = Guid.NewGuid();
+            AddInventoryOrganization(db, organization);
+            AddInventoryOrganization(db, other);
+            var first = AddActivation(db, "observed", organizationId: organization);
+            var second = AddActivation(db, "ticket-only", organizationId: organization);
+            var foreign = AddActivation(db, "other-org", organizationId: other);
+            var firstHandle = HandleIntent(first.Activation, 'A');
+            var secondHandle = HandleIntent(second.Activation, 'B');
+            var otherHandle = HandleIntent(foreign.Activation, 'C');
+            var sealedSession = SessionId.New().Value;
+            var gapOnly = SessionId.New().Value;
+            var markerOnly = SessionId.New().Value;
+            var foreignSession = SessionId.New().Value;
+            var markerId = Guid.NewGuid();
+            db.AddRange(firstHandle, secondHandle, otherHandle,
+                BackendIntent(firstHandle.Handle, sealedSession), BackendIntent(firstHandle.Handle, gapOnly),
+                BackendIntent(secondHandle.Handle, markerOnly), BackendIntent(otherHandle.Handle, foreignSession),
+                new MemberSessionReceipt { SessionId = sealedSession, Sealed = true },
+                new MemberSessionReceipt { SessionId = gapOnly, Sealed = true },
+                new MemberSessionReceipt { SessionId = markerOnly },
+                new MemberSessionReceipt { SessionId = foreignSession });
+            await db.SaveChangesAsync();
+
+            var observation = InventoryObservation(first, "current", current: 2);
+            observation.SessionId = sealedSession;
+            observation.StreamId = Guid.NewGuid();
+            db.AddRange(observation,
+                new MemberToolReadHead { ActivationId = first.Activation.Id, GrantId = first.Grant.Id, Revision = Guid.NewGuid() },
+                new MemberToolReadHead { ActivationId = second.Activation.Id, GrantId = second.Grant.Id, Revision = Guid.NewGuid() },
+                new MemberToolReadHead { ActivationId = foreign.Activation.Id, GrantId = foreign.Grant.Id, Revision = Guid.NewGuid() },
+                new MemberToolStream { SessionId = sealedSession, StreamId = markerId, Connected = false },
+                new MemberToolStream { SessionId = markerOnly, StreamId = Guid.NewGuid(), Connected = true },
+                new MemberToolStream { SessionId = foreignSession, StreamId = Guid.NewGuid(), Connected = true },
+                new MemberToolStreamGap { SessionId = sealedSession, StreamId = Guid.Empty },
+                new MemberToolStreamGap { SessionId = sealedSession, StreamId = markerId },
+                new MemberToolStreamGap { SessionId = gapOnly, StreamId = Guid.Empty },
+                new MemberToolStreamGap { SessionId = gapOnly, StreamId = Guid.NewGuid() },
+                new MemberToolStreamGap { SessionId = foreignSession, StreamId = Guid.Empty });
+            await db.SaveChangesAsync();
+            Revoke(first.Activation, first.Grant);
+            first.Activation.Version = Guid.NewGuid();
+            await db.SaveChangesAsync();
+            Assert.NotEqual(firstHandle.ActivationVersion, first.Activation.Version);
+            Assert.False(await db.Sessions.AnyAsync());
+
+            Assert.Equal(new Inventory(true, ObservationRows: 1, CurrentCount: 1, CurrentBytes: 2,
+                EndedRows: 1, EndedCurrentBytes: 2, ReadHeads: 2, StreamMarkers: 2, StreamGaps: 4),
+                await ReadInventoryAsync(db, organization));
+            Assert.Equal(new Inventory(true, ReadHeads: 1, StreamMarkers: 1, StreamGaps: 1), await ReadInventoryAsync(db, other));
+        });
+
+    private static void AddInventoryOrganization(KoratDbContext db, Guid organizationId) =>
+        db.Add(new OrganizationRecord { Id = organizationId, PolicyRevision = 1, StateJson = "{}" });
+
+    private static MemberToolObservation InventoryObservation(
+        (MemberActivation Activation, GrantRecord Grant, Guid OrganizationId) scope,
+        string status, int current = 0, int previous = 0)
+    {
+        var row = ToolObservation(scope);
+        row.Status = status;
+        if (current > 0)
+        {
+            row.SnapshotId = Guid.NewGuid();
+            row.Snapshot = new byte[current];
+        }
+        if (previous > 0)
+        {
+            row.PreviousId = Guid.NewGuid();
+            row.Previous = new byte[previous];
+        }
+        return row;
+    }
+
+    private static async Task<Inventory?> ReadInventoryAsync(KoratDbContext db, Guid organizationId)
+    {
+        using var resource = typeof(MemberActivationStorageTests).Assembly
+            .GetManifestResourceStream("Employee.observation-inventory.sql");
+        Assert.NotNull(resource);
+        using var source = new StreamReader(resource);
+        var sql = await source.ReadToEndAsync();
+        const string psqlParameter = ":'organization_id'";
+        var parameterIndex = sql.IndexOf(psqlParameter, StringComparison.Ordinal);
+        Assert.True(parameterIndex >= 0);
+        Assert.Equal(parameterIndex, sql.LastIndexOf(psqlParameter, StringComparison.Ordinal));
+        sql = sql.Replace(psqlParameter, "@organization_id", StringComparison.Ordinal);
+
+        var before = await CompletionDatabaseClockAsync(db);
+        Inventory? result = null;
+        DateTimeOffset? asOf = null;
+        await db.Database.OpenConnectionAsync();
+        try
+        {
+            await using var command = new NpgsqlCommand(sql, (NpgsqlConnection)db.Database.GetDbConnection());
+            command.Parameters.AddWithValue("organization_id", organizationId);
+            await using var reader = await command.ExecuteReaderAsync();
+            Assert.Equal(new[] { "as_of", "organization_present", "scope_mismatches", "observation_rows",
+                "current_count", "current_bytes", "previous_count", "previous_bytes", "ended_rows", "ended_current_bytes",
+                "ended_previous_bytes", "read_heads", "stream_markers", "stream_gaps" },
+                Enumerable.Range(0, reader.FieldCount).Select(reader.GetName));
+            Assert.Equal("timestamp with time zone", reader.GetDataTypeName(0));
+            Assert.Equal(typeof(bool), reader.GetFieldType(1));
+            for (var i = 2; i < reader.FieldCount; i++)
+                Assert.Equal(typeof(long), reader.GetFieldType(i));
+            if (await reader.ReadAsync())
+            {
+                asOf = reader.GetFieldValue<DateTimeOffset>(0);
+                result = new Inventory(reader.GetBoolean(1), reader.GetInt64(2), reader.GetInt64(3), reader.GetInt64(4),
+                    reader.GetInt64(5), reader.GetInt64(6), reader.GetInt64(7), reader.GetInt64(8), reader.GetInt64(9),
+                    reader.GetInt64(10), reader.GetInt64(11), reader.GetInt64(12), reader.GetInt64(13));
+                Assert.False(await reader.ReadAsync());
+            }
+            Assert.False(await reader.NextResultAsync());
+        }
+        finally
+        {
+            await db.Database.CloseConnectionAsync();
+        }
+        if (asOf is { } value)
+            Assert.InRange(value, before, await CompletionDatabaseClockAsync(db));
+        return result;
+    }
+
+    private sealed record Inventory(bool OrganizationPresent, long ScopeMismatches = 0, long ObservationRows = 0,
+        long CurrentCount = 0, long CurrentBytes = 0, long PreviousCount = 0, long PreviousBytes = 0,
+        long EndedRows = 0, long EndedCurrentBytes = 0, long EndedPreviousBytes = 0,
+        long ReadHeads = 0, long StreamMarkers = 0, long StreamGaps = 0);
+}
