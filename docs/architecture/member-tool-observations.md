@@ -254,10 +254,12 @@ header and at most one data row, without the input UUID or any names or payloads
   `current_count` and `previous_count` count occupied slots. Add `current_bytes`
   and `previous_bytes` for the [logical bytes](https://www.postgresql.org/docs/16/functions-binarystring.html)
   retained across both slots. A current slot can hold an older list after a failed read.
-* `ended_rows`, `ended_current_bytes` and `ended_previous_bytes` are subsets of those
-  totals. Each row qualifies once if the activation or grant records revocation,
+* `ended_rows` counts the subset of observation rows on ended activations.
+  `ended_current_count` and `ended_previous_count` count occupied slots within
+  that subset. `ended_current_bytes` and `ended_previous_bytes` measure their
+  respective sizes. Each row qualifies once if the activation or grant records revocation,
   or either the activation or its assignment path has expired by `as_of` (database
-  statement time). A request's own deadline does not end its activation. These
+  statement time). The report does not test the request deadline separately. These
   figures cannot establish access, payload age or eligibility for deletion.
 * `read_heads` counts stored tickets, including stranded ones.
   `stream_markers` and `stream_gaps` count rows linked to receipts, including

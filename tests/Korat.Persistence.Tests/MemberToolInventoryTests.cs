@@ -73,7 +73,8 @@ public sealed partial class MemberActivationStorageTests
             Assert.Null(pending.LastCompletedAt);
 
             Assert.Equal(new Inventory(true, ObservationRows: 9, CurrentCount: 7, CurrentBytes: 42,
-                PreviousCount: 6, PreviousBytes: 17, EndedRows: 6, EndedCurrentBytes: 35, EndedPreviousBytes: 14),
+                PreviousCount: 6, PreviousBytes: 17, EndedRows: 6, EndedCurrentCount: 5, EndedCurrentBytes: 35,
+                EndedPreviousCount: 4, EndedPreviousBytes: 14),
                 await ReadInventoryAsync(db, organization));
         });
 
@@ -110,12 +111,14 @@ public sealed partial class MemberActivationStorageTests
                 """));
 
             Assert.Equal(new Inventory(true, ScopeMismatches: 1, ObservationRows: 1, CurrentCount: 1,
-                CurrentBytes: 2, EndedRows: 1, EndedCurrentBytes: 2, ReadHeads: 1), await ReadInventoryAsync(db, owner));
+                CurrentBytes: 2, EndedRows: 1, EndedCurrentCount: 1, EndedCurrentBytes: 2, ReadHeads: 1),
+                await ReadInventoryAsync(db, owner));
             Assert.Equal(new Inventory(true, ObservationRows: 1, CurrentCount: 1, CurrentBytes: 3,
-                EndedRows: 1, EndedCurrentBytes: 3), await ReadInventoryAsync(db, copied));
+                EndedRows: 1, EndedCurrentCount: 1, EndedCurrentBytes: 3), await ReadInventoryAsync(db, copied));
             Assert.Equal(new Inventory(true), await ReadInventoryAsync(db, empty));
             Assert.Equal(new Inventory(false, ObservationRows: 1, CurrentCount: 1, CurrentBytes: 4,
-                PreviousCount: 1, PreviousBytes: 1, EndedRows: 1, EndedCurrentBytes: 4, EndedPreviousBytes: 1),
+                PreviousCount: 1, PreviousBytes: 1, EndedRows: 1, EndedCurrentCount: 1, EndedCurrentBytes: 4,
+                EndedPreviousCount: 1, EndedPreviousBytes: 1),
                 await ReadInventoryAsync(db, history));
             Assert.Equal(new Inventory(false), await ReadInventoryAsync(db, historyWithoutEvidence));
             Assert.Null(await ReadInventoryAsync(db, Guid.NewGuid()));
@@ -175,7 +178,7 @@ public sealed partial class MemberActivationStorageTests
             Assert.False(await db.Sessions.AnyAsync());
 
             Assert.Equal(new Inventory(true, ObservationRows: 1, CurrentCount: 1, CurrentBytes: 2,
-                EndedRows: 1, EndedCurrentBytes: 2, ReadHeads: 2, StreamMarkers: 2, StreamGaps: 4),
+                EndedRows: 1, EndedCurrentCount: 1, EndedCurrentBytes: 2, ReadHeads: 2, StreamMarkers: 2, StreamGaps: 4),
                 await ReadInventoryAsync(db, organization));
             Assert.Equal(new Inventory(true, ReadHeads: 1, StreamMarkers: 1, StreamGaps: 1), await ReadInventoryAsync(db, other));
         });
@@ -225,8 +228,9 @@ public sealed partial class MemberActivationStorageTests
             command.Parameters.AddWithValue("organization_id", organizationId);
             await using var reader = await command.ExecuteReaderAsync();
             Assert.Equal(new[] { "as_of", "organization_present", "scope_mismatches", "observation_rows",
-                "current_count", "current_bytes", "previous_count", "previous_bytes", "ended_rows", "ended_current_bytes",
-                "ended_previous_bytes", "read_heads", "stream_markers", "stream_gaps" },
+                "current_count", "current_bytes", "previous_count", "previous_bytes", "ended_rows", "ended_current_count",
+                "ended_current_bytes", "ended_previous_count", "ended_previous_bytes", "read_heads", "stream_markers",
+                "stream_gaps" },
                 Enumerable.Range(0, reader.FieldCount).Select(reader.GetName));
             Assert.Equal("timestamp with time zone", reader.GetDataTypeName(0));
             Assert.Equal(typeof(bool), reader.GetFieldType(1));
@@ -237,7 +241,8 @@ public sealed partial class MemberActivationStorageTests
                 asOf = reader.GetFieldValue<DateTimeOffset>(0);
                 result = new Inventory(reader.GetBoolean(1), reader.GetInt64(2), reader.GetInt64(3), reader.GetInt64(4),
                     reader.GetInt64(5), reader.GetInt64(6), reader.GetInt64(7), reader.GetInt64(8), reader.GetInt64(9),
-                    reader.GetInt64(10), reader.GetInt64(11), reader.GetInt64(12), reader.GetInt64(13));
+                    reader.GetInt64(10), reader.GetInt64(11), reader.GetInt64(12), reader.GetInt64(13),
+                    reader.GetInt64(14), reader.GetInt64(15));
                 Assert.False(await reader.ReadAsync());
             }
             Assert.False(await reader.NextResultAsync());
@@ -253,6 +258,7 @@ public sealed partial class MemberActivationStorageTests
 
     private sealed record Inventory(bool OrganizationPresent, long ScopeMismatches = 0, long ObservationRows = 0,
         long CurrentCount = 0, long CurrentBytes = 0, long PreviousCount = 0, long PreviousBytes = 0,
-        long EndedRows = 0, long EndedCurrentBytes = 0, long EndedPreviousBytes = 0,
+        long EndedRows = 0, long EndedCurrentCount = 0, long EndedCurrentBytes = 0,
+        long EndedPreviousCount = 0, long EndedPreviousBytes = 0,
         long ReadHeads = 0, long StreamMarkers = 0, long StreamGaps = 0);
 }

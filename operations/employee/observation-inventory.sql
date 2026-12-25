@@ -37,7 +37,9 @@ WITH input AS (
            count(previous_length) AS previous_count,
            coalesce(sum(previous_length), 0) AS previous_bytes,
            count(*) FILTER (WHERE ended AND NOT scope_mismatch) AS ended_rows,
+           count(current_length) FILTER (WHERE ended) AS ended_current_count,
            coalesce(sum(current_length) FILTER (WHERE ended), 0) AS ended_current_bytes,
+           count(previous_length) FILTER (WHERE ended) AS ended_previous_count,
            coalesce(sum(previous_length) FILTER (WHERE ended), 0) AS ended_previous_bytes
     FROM observations
 ), receipts AS (
