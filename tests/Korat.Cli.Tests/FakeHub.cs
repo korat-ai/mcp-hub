@@ -86,8 +86,8 @@ internal sealed class FakeHub : IAsyncDisposable
     /// <summary>Signs <paramref name="home"/> in to this hub, as <c>korat login</c> would.</summary>
     public async Task SignInAsync(KoratHome home, params LocalMcpServer[] servers)
     {
-        home.Config.Save(Identity(servers));
         await new CredentialStore(home.KoratDirectory).SaveAsync(Credentials(), default);
+        home.Config.Save(Identity(servers));
     }
 
     /// <summary>The next runtime to complete its hello.</summary>
@@ -133,14 +133,20 @@ internal sealed class FakeHub : IAsyncDisposable
             IServerStreamWriter<GatewayToNodeMessage> responses, ServerCallContext context)
         {
             HubConnection? connection = null;
+            using var ended = CancellationTokenSource.CreateLinkedTokenSource(context.CancellationToken);
+            var status = StatusCode.OK;
             try
             {
-                while (await requests.MoveNext(context.CancellationToken))
+                while (await requests.MoveNext(ended.Token))
                 {
                     var message = requests.Current;
                     var isHello = message.PayloadCase == NodeToGatewayMessage.PayloadOneofCase.Hello;
                     if (isHello)
-                        connection = new HubConnection(message.Hello, context.RequestHeaders.GetValue("authorization"), responses);
+                        connection = new HubConnection(message.Hello, context.RequestHeaders.GetValue("authorization"), responses, code =>
+                        {
+                            status = code;
+                            ended.Cancel();
+                        });
                     foreach (var reply in hub.Reply(message))
                         await connection!.SendAsync(reply);
                     if (isHello)
@@ -150,18 +156,21 @@ internal sealed class FakeHub : IAsyncDisposable
             }
             catch (Exception ex) when (ex is IOException or OperationCanceledException or RpcException)
             {
-                // The runtime went away.
+                // The runtime went away, or a test dropped it.
             }
             finally
             {
                 connection?.Closed();
             }
+            if (status != StatusCode.OK)
+                throw new RpcException(new Status(status, "dropped"));
         }
     }
 }
 
 /// <summary>One runtime's stream, seen from the hub.</summary>
-internal sealed class HubConnection(NodeHello hello, string? authorization, IServerStreamWriter<GatewayToNodeMessage> responses)
+internal sealed class HubConnection(NodeHello hello, string? authorization,
+    IServerStreamWriter<GatewayToNodeMessage> responses, Action<StatusCode> drop)
 {
     private readonly SemaphoreSlim _writing = new(1, 1);
     private readonly ConcurrentDictionary<NodeToGatewayMessage.PayloadOneofCase, Channel<NodeToGatewayMessage>> _received = new();
@@ -171,6 +180,9 @@ internal sealed class HubConnection(NodeHello hello, string? authorization, ISer
     public string? Authorization { get; } = authorization;
     public Task Ended => _ended.Task.WaitAsync(FakeHub.Deadline);
     public bool IsOpen => !_ended.Task.IsCompleted;
+
+    /// <summary>Ends the stream from the hub's side. The default is what a hub restart looks like.</summary>
+    public void Drop(StatusCode status = StatusCode.Unavailable) => drop(status);
 
     public async Task SendAsync(GatewayToNodeMessage message)
     {

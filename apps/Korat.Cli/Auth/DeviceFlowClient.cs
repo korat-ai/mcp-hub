@@ -247,8 +247,10 @@ public sealed class DeviceFlowClient
         {
             endpoints = await DiscoverAsync(ct);
         }
-        catch
+        catch (Exception) when (!ct.IsCancellationRequested)
         {
+            // Срок HttpClient тоже приходит как отмена. Отменил ли обновление вызывающий,
+            // видно только по его токену.
             return null;
         }
 
@@ -265,7 +267,7 @@ public sealed class DeviceFlowClient
                 },
                 ct);
         }
-        catch (Exception exception) when (exception is not OperationCanceledException)
+        catch (Exception) when (!ct.IsCancellationRequested)
         {
             return null;
         }

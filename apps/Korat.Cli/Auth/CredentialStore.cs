@@ -200,7 +200,7 @@ public sealed class CredentialStore
             var client = new DeviceFlowClient(http, issuer: creds.Issuer, output: TextWriter.Null);
             return await client.RefreshAsync(creds, ct);
         }
-        catch (Exception exception) when (exception is not OperationCanceledException)
+        catch (Exception) when (!ct.IsCancellationRequested)
         {
             return null;
         }

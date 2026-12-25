@@ -487,6 +487,48 @@ public class DeviceFlowClientTests
         Assert.Null(refreshed);
     }
 
+    [Theory]
+    [InlineData(".well-known")]
+    [InlineData("token")]
+    public async Task RefreshAsync_returns_null_when_the_provider_hangs(string hangingEndpoint)
+    {
+        // Срок HttpClient приходит как отмена, но вызывающий ничего не отменял. Для службы
+        // исключение отсюда означало бы конец процесса.
+        using var http = new HttpClient(new HangingProvider(hangingEndpoint)) { Timeout = TimeSpan.FromMilliseconds(200) };
+        var client = new DeviceFlowClient(http, issuer: Issuer, output: TextWriter.Null);
+
+        var refreshed = await client.RefreshAsync(
+            new CliCredentials("stale", "openid", DateTimeOffset.UtcNow.AddMinutes(-5), CloudUrl, "refresh-1", Issuer),
+            default);
+
+        Assert.Null(refreshed);
+    }
+
+    [Theory]
+    [InlineData(".well-known")]
+    [InlineData("token")]
+    public async Task RefreshAsync_stops_when_the_caller_cancels(string hangingEndpoint)
+    {
+        using var http = new HttpClient(new HangingProvider(hangingEndpoint));
+        var client = new DeviceFlowClient(http, issuer: Issuer, output: TextWriter.Null);
+        using var cancel = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => client.RefreshAsync(
+            new CliCredentials("stale", "openid", DateTimeOffset.UtcNow.AddMinutes(-5), CloudUrl, "refresh-1", Issuer),
+            cancel.Token));
+    }
+
+    /// <summary>Провайдер, у которого одна из точек принимает запрос и не отвечает.</summary>
+    private sealed class HangingProvider(string hangingEndpoint) : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            if (request.RequestUri!.AbsolutePath.Contains(hangingEndpoint, StringComparison.Ordinal))
+                await Task.Delay(Timeout.Infinite, ct);
+            return Json(new { token_endpoint = $"{Issuer.TrimEnd('/')}/token" });
+        }
+    }
+
     /// <summary>Часы, которые стоят: срок пропуска должен считаться от них, а не от настоящих.</summary>
     internal sealed class FakeTimeProvider(DateTimeOffset now) : TimeProvider
     {

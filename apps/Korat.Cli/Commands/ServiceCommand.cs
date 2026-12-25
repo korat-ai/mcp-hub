@@ -283,17 +283,16 @@ public static class ServiceCommand
 
         while (!cts.IsCancellationRequested)
         {
-            // Пропуск перечитывается на каждой попытке, а не берётся снимком со старта.
-            // Демон живёт неделями, а пропуск провайдера — часы: со снимком служба после
-            // первого же истечения переподключалась бы с мёртвым пропуском и оставалась
-            // офлайн до перезапуска руками. Чтение заодно обновляет истёкший
-            // (см. CredentialStore.LoadAsync).
-            cliCreds = await credStore.LoadAsync(cts.Token) ?? cliCreds;
-
             // ── gRPC connection ──────────────────────────────────────────────
             NodeGatewayConnection connection;
             try
             {
+                // Пропуск перечитывается на каждой попытке, а не берётся снимком со старта.
+                // Демон живёт неделями, а пропуск провайдера — часы: со снимком служба после
+                // первого же истечения переподключалась бы с мёртвым пропуском и оставалась
+                // офлайн до перезапуска руками. Чтение заодно обновляет истёкший
+                // (см. CredentialStore.LoadAsync).
+                cliCreds = await credStore.LoadAsync(cts.Token) ?? cliCreds;
                 RefreshPublisherProfiles(identityStore, identity);
                 connection = await NodeGatewayConnection.ConnectAsync(
                     identity, nodeName, cts.Token, cliCreds, nodeKind: "publisher");
@@ -314,7 +313,15 @@ public static class ServiceCommand
             Korat.Cli.Util.UpgradeNotice.MaybeWarn(connection.GatewayHello.CurrentCliVersion);
             // fix/default-space-placeholder: persist the server-authoritative SpaceId on first
             // successful connect so the client no longer stores the "default" placeholder.
-            identityStore.PersistResolvedSpaceId(identity, connection.GatewayHello.ResolvedSpaceId);
+            try
+            {
+                identityStore.PersistResolvedSpaceId(identity, connection.GatewayHello.ResolvedSpaceId);
+            }
+            catch (Exception ex)
+            {
+                // The connection works without it. The next one tries again.
+                Console.Error.WriteLine($"[service] Could not save the Space id: {ex.Message}");
+            }
             Console.WriteLine(
                 $"[service] Publisher runtime {identity.NodeId} online -> {identity.CloudUrl}");
             Console.WriteLine(

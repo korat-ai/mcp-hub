@@ -93,15 +93,14 @@ public static class UpCommand
 
         while (!cts.IsCancellationRequested)
         {
-            // Пропуск перечитывается на каждой попытке, а не берётся снимком со старта.
-            // Провайдер выдаёт его на часы, а этот цикл живёт сутками: со снимком первое
-            // же переподключение после истечения ушло бы к шлюзу с мёртвым пропуском.
-            // Чтение заодно обновляет истёкший (см. CredentialStore.LoadAsync).
-            cliCreds = await credStore.LoadAsync(cts.Token) ?? cliCreds;
-
             NodeGatewayConnection connection;
             try
             {
+                // Пропуск перечитывается на каждой попытке, а не берётся снимком со старта.
+                // Провайдер выдаёт его на часы, а этот цикл живёт сутками: со снимком первое
+                // же переподключение после истечения ушло бы к шлюзу с мёртвым пропуском.
+                // Чтение заодно обновляет истёкший (см. CredentialStore.LoadAsync).
+                cliCreds = await credStore.LoadAsync(cts.Token) ?? cliCreds;
                 connection = await NodeGatewayConnection.ConnectAsync(
                     identity, nodeName, cts.Token, cliCreds, nodeKind: "publisher");
             }
@@ -121,7 +120,15 @@ public static class UpCommand
             Korat.Cli.Util.UpgradeNotice.MaybeWarn(connection.GatewayHello.CurrentCliVersion);
             // fix/default-space-placeholder: persist the server-authoritative SpaceId on first
             // successful connect so the client no longer stores the "default" placeholder.
-            store.PersistResolvedSpaceId(identity, connection.GatewayHello.ResolvedSpaceId);
+            try
+            {
+                store.PersistResolvedSpaceId(identity, connection.GatewayHello.ResolvedSpaceId);
+            }
+            catch (Exception ex)
+            {
+                // The connection works without it. The next one tries again.
+                Console.Error.WriteLine($"Could not save the Space id: {ex.Message}");
+            }
             Console.WriteLine($"Publisher runtime {identity.NodeId} ({nodeName}) online -> {identity.CloudUrl}");
             Console.WriteLine($"Serving {servers.Count} server(s). Press Ctrl+C to stop.");
             Console.WriteLine("Note: agents/inference points added after startup require a restart of 'korat up' (the daemon 'korat service' picks them up live).");

@@ -26,8 +26,18 @@ internal sealed class KoratHome : IAsyncDisposable
     public LocalIdentityStore Config => new(ConfigPath);
     public Dictionary<string, string?> Environment { get; } = [];
 
-    private static string Executable => Path.Combine(AppContext.BaseDirectory,
-        OperatingSystem.IsWindows() ? "Korat.Cli.exe" : "Korat.Cli");
+    // The CLI's own build output, not the copy beside the tests: the tests run on the ASP.NET
+    // framework, so their directory lacks the assemblies that framework provides.
+    private static string Executable
+    {
+        get
+        {
+            var output = new DirectoryInfo(AppContext.BaseDirectory); // …/tests/Korat.Cli.Tests/bin/<configuration>/<framework>
+            var project = output.Parent!.Parent!.Parent!;
+            return Path.Combine(project.Parent!.Parent!.FullName, "apps", "Korat.Cli", "bin",
+                output.Parent.Name, output.Name, OperatingSystem.IsWindows() ? "Korat.Cli.exe" : "Korat.Cli");
+        }
+    }
 
     public async Task<KoratRun> RunAsync(params string[] arguments)
     {
@@ -107,6 +117,24 @@ internal sealed class RunningKorat
     public Process Process { get; }
     public string Output { get { lock (_output) return _output.ToString(); } }
     public string Error { get { lock (_error) return _error.ToString(); } }
+
+    /// <summary>Waits until stdout or stderr contains <paramref name="text"/>.</summary>
+    public async Task SaysAsync(string text)
+    {
+        for (var waited = Stopwatch.StartNew(); waited.Elapsed < FakeHub.Deadline; await Task.Delay(50))
+            if (Output.Contains(text, StringComparison.Ordinal) || Error.Contains(text, StringComparison.Ordinal))
+                return;
+        Assert.Fail($"'{text}' never appeared.\n--- stdout\n{Output}\n--- stderr\n{Error}");
+    }
+
+    /// <summary>Presses Ctrl+C and returns the exit code. Unix only.</summary>
+    public async Task<int> InterruptAsync()
+    {
+        using (var kill = Process.Start("kill", ["-INT", Process.Id.ToString()]))
+            await kill.WaitForExitAsync();
+        await Process.WaitForExitAsync().WaitAsync(FakeHub.Deadline);
+        return Process.ExitCode;
+    }
 
     private static void Append(StringBuilder target, string? line)
     {
