@@ -230,7 +230,7 @@ public sealed partial class HttpMcpProxyGrain(
         return Task.CompletedTask;
     }
 
-    public Task DispatchRestrictedMemberToolAsync(byte[] frameBytes, ConnectionId consumerConnectionId,
+    public async Task DispatchRestrictedMemberToolAsync(byte[] frameBytes, ConnectionId consumerConnectionId,
         SessionId consumerSessionId, MemberActionDispatch dispatch, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -240,28 +240,44 @@ public sealed partial class HttpMcpProxyGrain(
         if (actionScopes is null || dispatch?.Evidence is not { } evidence ||
             !MemberActionOffer.Matches(dispatch, bytes, consumerConnectionId, consumerSessionId))
             throw new InvalidOperationException("The observed tool is unavailable.");
-        EnqueueMemberTool(bytes, consumerConnectionId, consumerSessionId, evidence, dispatch, cancellationToken);
-        return Task.CompletedTask;
+
+        var consumer = FindMemberToolWorker(consumerConnectionId, consumerSessionId, evidence);
+        var remaining = dispatch.ExpiresAt - DateTimeOffset.UtcNow;
+        if (remaining <= TimeSpan.Zero) throw new InvalidOperationException("The observed tool is unavailable.");
+        using var pending = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, consumer.Lifetime.Token);
+        pending.CancelAfter(remaining);
+        var decision = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var frame = new QueuedFrame(bytes, evidence, dispatch, pending.Token, decision);
+        pending.Token.ThrowIfCancellationRequested();
+        if (!consumer.Inbox.Writer.TryWrite(frame)) throw new InvalidOperationException("The observed tool is unavailable.");
+
+        // A returned Orleans call no longer receives caller cancellation. Keep it alive
+        // through the start decision, but leave the remote reply with the detached worker.
+        await decision.Task.WaitAsync(pending.Token);
+        pending.Token.ThrowIfCancellationRequested();
     }
 
     internal void EnqueueMemberTool(byte[] frameBytes, ConnectionId connection, SessionId session, MemberToolDispatchStamp evidence)
-        => EnqueueMemberTool(frameBytes, connection, session, evidence, null, default);
-
-    private void EnqueueMemberTool(byte[] frameBytes, ConnectionId connection, SessionId session, MemberToolDispatchStamp evidence,
-        MemberActionDispatch? action, CancellationToken cancellationToken)
     {
-        // The observed worker already owns its keepalive. A missing or incompatible worker
-        // declines the handoff so the sender can complete the original RPC locally.
-        cancellationToken.ThrowIfCancellationRequested();
-        if (evidence?.Worker is null || evidence.SessionId != session.Value || evidence.ConnectionId != connection.Value ||
-            !_consumers.TryGetValue(session.Value, out var consumer) || consumer.ConnectionId != connection ||
-            !consumer.Employee || consumer.Execution.ExecutionId != evidence.Worker.ExecutionId || consumer.Stopping ||
-            !consumer.Inbox.Writer.TryWrite(new(frameBytes, evidence, action, cancellationToken)))
+        var consumer = FindMemberToolWorker(connection, session, evidence);
+        if (!consumer.Inbox.Writer.TryWrite(new(frameBytes, evidence)))
             throw new InvalidOperationException("The observed tool is unavailable.");
     }
 
+    private ConsumerUpstream FindMemberToolWorker(ConnectionId connection, SessionId session, MemberToolDispatchStamp evidence)
+    {
+        // The observed worker already owns its keepalive. A missing or incompatible worker
+        // declines the handoff so the sender can complete the original RPC locally.
+        if (evidence?.Worker is null || evidence.SessionId != session.Value || evidence.ConnectionId != connection.Value ||
+            !_consumers.TryGetValue(session.Value, out var consumer) || consumer.ConnectionId != connection ||
+            !consumer.Employee || consumer.Execution.ExecutionId != evidence.Worker.ExecutionId || consumer.Stopping)
+            throw new InvalidOperationException("The observed tool is unavailable.");
+        return consumer;
+    }
+
     private sealed record QueuedFrame(byte[] Bytes, MemberToolDispatchStamp? Evidence,
-        MemberActionDispatch? Action = null, CancellationToken Cancellation = default)
+        MemberActionDispatch? Action = null, CancellationToken Cancellation = default,
+        TaskCompletionSource? StartDecision = null)
     {
         internal bool ActionExpiredOrCancelled => Action is not null &&
             (Cancellation.IsCancellationRequested || DateTimeOffset.UtcNow >= Action.ExpiresAt);
@@ -355,10 +371,12 @@ public sealed partial class HttpMcpProxyGrain(
     {
         var store = repository as IMemberHttpExecutionStore;
         HttpExecutionReservation? reservation = null;
+        QueuedFrame? admitting = null;
         try
         {
             await foreach (var frame in consumer.Inbox.Reader.ReadAllAsync(consumer.Lifetime.Token))
             {
+                admitting = frame;
                 if (consumer.Stopping) break;
                 // The inbox cannot receive a frame until this execution has
                 // its identity. Register before parsing or emitting even an
@@ -371,7 +389,7 @@ public sealed partial class HttpMcpProxyGrain(
                     if (toolStreams is not null)
                         consumer.Tools.Bind(reservation, consumer.Execution, target?.ServerId.Value);
                 }
-                byte[]? responseBytes;
+                byte[]? responseBytes = null;
                 try
                 {
                     responseBytes = await BuildResponseAsync(frame, consumer);
@@ -389,6 +407,16 @@ public sealed partial class HttpMcpProxyGrain(
                     logger.LogError(ex, "HttpMcpProxyGrain: unhandled failure serverId={ServerId} session={SessionId}",
                         this.GetPrimaryKeyString(), consumerSessionId.Value);
                     responseBytes = HttpMcpMessage.Error(null, -32000, "Internal error.").ToUtf8Bytes();
+                }
+                finally
+                {
+                    // A started action released the handoff in the offer. An early refusal
+                    // releases it here only if the worker can return a correlated reply.
+                    if (responseBytes is not null && !consumer.Stopping)
+                        frame.StartDecision?.TrySetResult();
+                    else
+                        frame.StartDecision?.TrySetCanceled();
+                    admitting = null;
                 }
 
                 if (responseBytes is null)
@@ -418,6 +446,9 @@ public sealed partial class HttpMcpProxyGrain(
         catch (OperationCanceledException) when (consumer.Lifetime.IsCancellationRequested) { }
         finally
         {
+            // Dequeue and execution registration can themselves be interrupted before
+            // the frame reaches the response builder.
+            admitting?.StartDecision?.TrySetCanceled();
             // Finding 16, M7 (this review pass): the worker OWNS its client's disposal and disposes
             // only AFTER its loop has fully drained (writer completed + the in-flight frame
             // finished). This is exactly what lets ShutdownConsumer be non-blocking — the close path
@@ -635,7 +666,7 @@ public sealed partial class HttpMcpProxyGrain(
                 return frame.Declined();
             witness = consumer.Tools.ObserveDispatch(() => HasWitness(consumer, evidence));
             if (frame.Action is { } selected)
-                offer = new MemberActionOffer(actionScopes!, selected);
+                offer = new MemberActionOffer(actionScopes!, selected, frame.StartDecision);
         }
 
         void InjectAuth(HttpRequestMessage request)
@@ -1260,7 +1291,7 @@ public sealed partial class HttpMcpProxyGrain(
         {
             // Stop closed the writer. Do not keep queued payloads alive while a
             // non-cooperative route finishes, or forward any of them on close.
-            while (Inbox.Reader.TryRead(out _)) { }
+            while (Inbox.Reader.TryRead(out var frame)) frame.StartDecision?.TrySetCanceled();
             try
             {
                 try { Client.Dispose(); }

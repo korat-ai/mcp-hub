@@ -8,10 +8,48 @@ public sealed partial class OrganizationPublicationWebTests
 {
     [Fact]
     public Task QueuedActionAnotherEmployeeAppAndOrganizationProgressWhileAnnaWaits() =>
+        WithQueuedEmployeesAsync(async (first, colleague, otherApp, otherOrg) =>
+        {
+            await WithQueuedConnectionAsync(first, async (source, queue) =>
+            {
+                var ticket = await QueuedTicketAsync(source);
+                var second = QueuedOffer(ticket, 102);
+                await queue.WhileHeldAsync(source, QueuedOffer(ticket, 101), second, async () =>
+                {
+                    var card = source.Card;
+                    var current = await ReviewActionPolicyAsync(card, card.WriterServices, ct: source.Token);
+                    await SaveActionPolicyAsync(card, card.WriterServices,
+                        new(current.Basis, Guid.NewGuid(), MemberActionMode.Restricted, []), ct: source.Token);
+                    AssertReaderWithheld(await source.SelectAsync());
+
+                    foreach (var peer in new[] { colleague, otherApp, otherOrg })
+                    {
+                        await WithQueuedConnectionAsync(peer, async (independent, reads) =>
+                        {
+                            var selected = await QueuedTicketAsync(independent);
+                            Assert.Equal(ticket.Name, selected.Name);
+                            Assert.NotEqual(ticket.Admission.Pin.GrantId, selected.Admission.Pin.GrantId);
+                            Assert.Equal(peer == otherOrg, ticket.Scope.Organization != selected.Scope.Organization);
+                            // The same numeric ID on every connection must remain independent too.
+                            await ReadFreshAsync(independent, reads, 102);
+                            reads.AssertReceived(independent, 102);
+                        });
+                    }
+                });
+                await queue.ReplyAsync(101, allowed: false);
+                await queue.ReplyAsync(102, allowed: false);
+                queue.AssertReceived(source, 101);
+                await AssertNeverStartedAsync(source, second);
+            });
+        });
+
+    private static Task WithQueuedEmployeesAsync(
+        Func<EmployeeListCard, EmployeeListCard, EmployeeListCard, EmployeeListCard, Task> run,
+        Microsoft.EntityFrameworkCore.Diagnostics.IInterceptor? workerObserver = null) =>
         WithRegisteredDeploymentAsync(async (start, clock) =>
         {
             await using var issuer = await start(true);
-            await using var worker = await start(true);
+            await using var worker = await start(true, observer: workerObserver);
             await using var db = Database(issuer);
             const string app = "synthetic-other-editor";
             await RegisterConsentClientAsync(issuer, app);
@@ -54,38 +92,7 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Equal(first.Scope.Pin.AccountId, otherOrg.Scope.Pin.AccountId);
             Assert.Equal(first.Scope.Pin.ClientId, otherOrg.Scope.Pin.ClientId);
 
-            await WithQueuedConnectionAsync(first, async (source, queue) =>
-            {
-                var ticket = await QueuedTicketAsync(source);
-                var second = QueuedOffer(ticket, 102);
-                await queue.WhileHeldAsync(source, QueuedOffer(ticket, 101), async () =>
-                {
-                    await queue.SendAsync(second);
-                    var card = source.Card;
-                    var current = await ReviewActionPolicyAsync(card, issuer.Services, ct: source.Token);
-                    await SaveActionPolicyAsync(card, issuer.Services,
-                        new(current.Basis, Guid.NewGuid(), MemberActionMode.Restricted, []), ct: source.Token);
-                    AssertReaderWithheld(await source.SelectAsync());
-
-                    foreach (var peer in new[] { colleague, otherApp, otherOrg })
-                    {
-                        await WithQueuedConnectionAsync(peer, async (independent, reads) =>
-                        {
-                            var selected = await QueuedTicketAsync(independent);
-                            Assert.Equal(ticket.Name, selected.Name);
-                            Assert.NotEqual(ticket.Admission.Pin.GrantId, selected.Admission.Pin.GrantId);
-                            Assert.Equal(peer == otherOrg, ticket.Scope.Organization != selected.Scope.Organization);
-                            // The same numeric ID on every connection must remain independent too.
-                            await ReadFreshAsync(independent, reads, 102);
-                            reads.AssertReceived(independent, 102);
-                        });
-                    }
-                });
-                await queue.ReplyAsync(101, allowed: false);
-                await queue.ReplyAsync(102, allowed: false);
-                queue.AssertReceived(source, 101);
-                await AssertNeverStartedAsync(source, second);
-            });
+            await run(first, colleague, otherApp, otherOrg);
             AssertNoClusterCalls(issuer);
             AssertNoClusterCalls(worker);
         }, dcr: false, memberHttpCoverage: true, configureStartup: EnrolledActionSettings);
@@ -116,12 +123,11 @@ public sealed partial class OrganizationPublicationWebTests
             {
                 var ticket = await QueuedTicketAsync(source);
                 var second = QueuedOffer(ticket, 102);
-                await queue.WhileHeldAsync(source, QueuedOffer(ticket, 101), async () =>
+                await queue.WhileHeldAsync(source, QueuedOffer(ticket, 101), second, async () =>
                 {
-                    await queue.SendAsync(second);
                     await first.Withdraw().WaitAsync(source.Token);
                     await source.ExpectWorkerClosedAsync();
-                });
+                }, stop: true);
                 await AssertNeverStartedAsync(source, second);
                 var replacement = await Approve();
                 Assert.Equal(first.Scope.Consumer, replacement.Scope.Consumer);

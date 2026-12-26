@@ -23,9 +23,8 @@ public sealed partial class OrganizationPublicationWebTests
             var first = QueuedOffer(original, 101);
             var second = QueuedOffer(original, 102);
             Assert.NotEqual(first.AttemptId, second.AttemptId);
-            await queue.WhileHeldAsync(source, first, async () =>
+            await queue.WhileHeldAsync(source, first, second, async () =>
             {
-                await queue.SendAsync(second);
                 var review = await ReviewActionPolicyAsync(card, card.WriterServices, ct: source.Token);
                 Assert.Equal(original.Revision, review.Basis.PolicyRevision);
                 var denied = await SaveActionPolicyAsync(card, card.WriterServices,
@@ -59,9 +58,8 @@ public sealed partial class OrganizationPublicationWebTests
             var original = await QueuedTicketAsync(source);
             var second = QueuedOffer(original, 102);
             using var caller = CancellationTokenSource.CreateLinkedTokenSource(source.Token);
-            await queue.WhileHeldAsync(source, QueuedOffer(original, 101), async () =>
+            await queue.WhileHeldAsync(source, QueuedOffer(original, 101), second, async () =>
             {
-                await queue.SendAsync(second, caller.Token);
                 if (changed == "cancel") caller.Cancel();
                 else if (changed == "observation")
                 {
@@ -93,7 +91,7 @@ public sealed partial class OrganizationPublicationWebTests
                     }
                     Assert.Null(source.Live.ReadLocal(original.Key!));
                 }
-            });
+            }, caller.Token);
             await queue.ReplyAsync(101, allowed: changed == "cancel");
             await queue.ReplyAsync(102, allowed: false);
             if (changed != "cancel")
@@ -137,11 +135,10 @@ public sealed partial class OrganizationPublicationWebTests
         {
             var ticket = await QueuedTicketAsync(source);
             var second = QueuedOffer(ticket, 102);
-            await queue.WhileHeldAsync(source, QueuedOffer(ticket, 101), async () =>
+            await queue.WhileHeldAsync(source, QueuedOffer(ticket, 101), second, async () =>
             {
-                await queue.SendAsync(second);
                 await source.CloseForIdleAsync();
-            });
+            }, stop: true);
             await AssertNeverStartedAsync(source, second);
             Assert.Contains(await queue.ForwardAsync(second),
                 new[] { FrameForwardOutcome.GrantUnavailable, FrameForwardOutcome.DeliveryUnknown });

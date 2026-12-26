@@ -187,7 +187,8 @@ public sealed partial class OrganizationPublicationWebTests
         }), reviewSeconds: 3600);
 
     private static async Task WithInstalledConnectionAsync(EmployeeListCard seed, Func<InstalledConnection, Task> run,
-        Func<JsonNode, string>? listing = null, bool queuedReads = false)
+        Func<JsonNode, string>? listing = null, bool queuedReads = false,
+        Func<NotificationsHttpTransport, NotificationProbe>? shareProxy = null)
     {
         var opening = seed.Opening;
         var factory = seed.WriterServices.GetRequiredService<ILoggerFactory>();
@@ -216,10 +217,17 @@ public sealed partial class OrganizationPublicationWebTests
                     SyntheticRunbooks.Matches(body["params"]))
                     source!.Queue.Received.Enqueue(body);
             });
-        await WithNotificationProxyAsync(opening, opening.Authority, transport, TimeProvider.System, async probe =>
+        if (shareProxy is not null)
+            await InstallAsync(shareProxy(transport));
+        else
+            await WithNotificationProxyAsync(opening, opening.Authority, transport, TimeProvider.System, InstallAsync,
+                toolStreams: new MemberToolStreams(opening.ReceiverDatabases), scenarioTimeout: TimeSpan.FromSeconds(30),
+                logger: workerLog, actionScopes: queuedReads ? seed.ReaderServices.GetRequiredService<IServiceScopeFactory>() : null);
+
+        async Task InstallAsync(NotificationProbe probe)
         {
             var ct = probe.Token;
-            await using var table = ObservedRoute(opening, session, probe);
+            await using var table = ObservedRoute(opening, session, probe, queuedReads);
             var (grain, backend) = MemberCatalogTests.ObservedDispatchSource(opening.Pin, opening.Consumer,
                 opening.Policy, receiver, id, session.AgentConnectionId, table, seed.Observer,
                 async token =>
@@ -257,8 +265,7 @@ public sealed partial class OrganizationPublicationWebTests
             await run(source);
             if (!queuedReads) Assert.DoesNotContain("tools/call", transport.Sent);
             probe.AssertEmpty();
-        }, toolStreams: new MemberToolStreams(opening.ReceiverDatabases), scenarioTimeout: TimeSpan.FromSeconds(30),
-            logger: workerLog, actionScopes: queuedReads ? seed.ReaderServices.GetRequiredService<IServiceScopeFactory>() : null);
+        }
     }
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "<Runtime>k__BackingField")]

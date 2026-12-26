@@ -155,6 +155,11 @@ PRODUCT_CASES = {
         "EmployeeActionFieldsCompareBothSidesWithoutChangingSearchOrAudit",
         "EmployeeActionFieldsRequireUnambiguousHeadersAndTwoEligibleVersions",
         "EmployeeActionFieldsBoundEscapedPagesAndRejectReusedOrStalePositions",
+        *(("ActionStartFailedAcknowledgementsKeepWorkerUntilHttpReturns", f"committed: {committed}")
+          for committed in (False, True)),
+        *(("ActionStartReservationAndPolicyEditSerializeAtCommit", f"editFirst: {edit}")
+          for edit in (False, True)),
+        "ActionStartPendingAnnaDoesNotDelayBorisOnTheSameProxy",
         "ActionStartWithholdsAReplyToAnotherRequestWithoutClosingTheService",
         "ActionStartLostCommitAcknowledgementNeverGrantsPermissionToSend",
         "ActionStartPendingWorkerCannotInstallAReplacementOrUseRetiredEvidence",

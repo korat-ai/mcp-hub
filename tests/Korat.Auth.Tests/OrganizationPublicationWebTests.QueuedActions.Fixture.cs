@@ -36,16 +36,46 @@ public sealed partial class OrganizationPublicationWebTests
 
     // This starts below the closed employee entry. Only discovery uses the fixture's
     // in-process forwarder. Each call must pass through the router and the live FIFO.
+    private sealed class QueuedCallBoundary(HttpMcpProxyGrain receiver)
+    {
+        private readonly ConcurrentDictionary<Guid, TaskCompletionSource> accepted = new();
+
+        internal Task WaitForEnqueueAsync(Guid id, CancellationToken ct) =>
+            accepted.GetOrAdd(id, _ => NewStopSignal()).Task.WaitAsync(ct);
+
+        internal IHttpMcpProxyGrain Proxy => InvalidationFake<IHttpMcpProxyGrain>((method, args) =>
+            method.Name == nameof(IHttpMcpProxyGrain.DispatchRestrictedMemberToolAsync)
+                ? ForwardAsync((byte[])args![0]!, (Korat.Domain.ConnectionId)args[1]!, (Korat.Domain.SessionId)args[2]!,
+                    (MemberActionDispatch)args[3]!, (CancellationToken)args[4]!)
+                : throw new NotSupportedException(method.Name));
+
+        // Orleans only relays a caller's cancellation while the grain call
+        // is active. A direct in-memory token would survive a premature ACK.
+        private async Task ForwardAsync(byte[] bytes, Korat.Domain.ConnectionId connection, Korat.Domain.SessionId session,
+            MemberActionDispatch dispatch, CancellationToken caller)
+        {
+            using var remote = new CancellationTokenSource();
+            using var registration = caller.Register(remote.Cancel);
+            var decision = receiver.DispatchRestrictedMemberToolAsync(bytes, connection, session, dispatch, remote.Token);
+            accepted.GetOrAdd(dispatch.AttemptId, _ => NewStopSignal()).TrySetResult();
+            await decision;
+        }
+    }
+
     private sealed class QueuedReads(NotificationProbe probe, RelaySession session, SessionRoutingTable table)
     {
         private readonly TaskCompletionSource reached = NewStopSignal();
         private readonly TaskCompletionSource release = NewStopSignal();
         private int? held;
+        internal HttpMcpProxyGrain Proxy => probe.Proxy;
+        internal Task? NotificationRead => probe.NotificationCompletion(session);
+        internal Func<int?, CancellationToken, Task>? HoldResponse { get; set; }
         internal int? LoseResponse { get; set; }
         internal ConcurrentQueue<JsonNode> Received { get; } = new();
 
         internal Task BeforeResponseAsync(int? id, CancellationToken ct)
         {
+            if (HoldResponse is { } hold) return hold(id, ct);
             if (id is not null && LoseResponse == id)
                 throw new TaskCanceledException("Synthetic timeout after the source received the read.");
             if (held is null || held != id) return Task.CompletedTask;
@@ -76,8 +106,10 @@ public sealed partial class OrganizationPublicationWebTests
             }
         }
 
-        internal async Task WhileHeldAsync(InstalledConnection source, MemberActionDispatch first, Func<Task> act)
+        internal async Task WhileHeldAsync(InstalledConnection source, MemberActionDispatch first,
+            MemberActionDispatch second, Func<Task> act, CancellationToken? caller = null, bool stop = false)
         {
+            Task<FrameForwardOutcome> waiting;
             held = checked((int)first.RequestId);
             try
             {
@@ -89,11 +121,19 @@ public sealed partial class OrganizationPublicationWebTests
                 while (!await rows.AnyAsync(r => r.AttemptId == first.AttemptId && r.FinishedAt != null, probe.Token))
                     await Task.Delay(10, probe.Token);
                 await AssertStartedAsync(source, first);
+                waiting = ForwardAsync(second, caller);
+                await probe.Restricted.WaitForEnqueueAsync(second.AttemptId, probe.Token);
+                Assert.False(waiting.IsCompleted);
                 await act();
                 AssertReceived(source, held.Value);
                 probe.AssertEmpty();
             }
             finally { release.TrySetResult(); }
+            if (caller?.IsCancellationRequested == true)
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiting.WaitAsync(probe.Token));
+            else
+                Assert.Equal(stop ? FrameForwardOutcome.DeliveryUnknown : FrameForwardOutcome.Delivered,
+                    await waiting.WaitAsync(probe.Token));
         }
 
         internal void AssertReceived(InstalledConnection source, params int[] ids)

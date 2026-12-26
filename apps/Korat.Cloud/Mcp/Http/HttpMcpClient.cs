@@ -201,7 +201,10 @@ public sealed class HttpMcpClient(HttpClient httpClient, string remoteUrl,
             if (action is not null)
             {
                 if (witness is null) throw new HttpMcpToolChangedException();
-                return await action.StartAsync(witness, DemandPermission, Send, ct);
+                using var attempt = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                return await action.StartAsync(witness, DemandPermission,
+                    () => httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, attempt.Token),
+                    ct, attempt.CancelAsync);
             }
             if (witness is not null) return await witness.Start(DemandPermission, Send);
             DemandPermission();

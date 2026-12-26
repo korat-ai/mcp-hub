@@ -947,14 +947,29 @@ public sealed partial class SessionRoutingTable : IAsyncDisposable
         Func<CancellationToken, Task<bool>>? authorizePersonal = null, MemberToolDispatchStamp? memberTool = null) =>
         ForwardFrameCoreAsync(senderNode, frame, cancellationToken, memberAuthorized, null, "", authorizePersonal, memberTool);
 
-    internal Task<FrameForwardOutcome> ForwardRestrictedMemberToolAsync(NodeId senderNode, RelayFrame frame,
+    internal async Task<FrameForwardOutcome> ForwardRestrictedMemberToolAsync(NodeId senderNode, RelayFrame frame,
         MemberActionDispatch dispatch, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (dispatch?.Evidence is not { } evidence || frame.Direction != "client_to_server")
-            return Task.FromResult(FrameForwardOutcome.GrantUnavailable);
-        return ForwardFrameCoreAsync(senderNode, frame, cancellationToken, true, null, "",
-            memberTool: evidence, restrictedAction: dispatch);
+            return FrameForwardOutcome.GrantUnavailable;
+
+        var remaining = dispatch.ExpiresAt - DateTimeOffset.UtcNow;
+        if (remaining <= TimeSpan.Zero || remaining > TimeSpan.FromMinutes(5))
+            return FrameForwardOutcome.GrantUnavailable;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(remaining);
+        try
+        {
+            return await ForwardFrameCoreAsync(senderNode, frame, deadline.Token, true, null, "",
+                memberTool: evidence, restrictedAction: dispatch);
+        }
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            // The start acknowledgement may be lost around the timeout.
+            // Never treat this as proof of non-delivery or reopen the request.
+            return FrameForwardOutcome.DeliveryUnknown;
+        }
     }
 
     private async Task<FrameForwardOutcome> ForwardFrameCoreAsync(NodeId senderNode, RelayFrame frame,
@@ -1139,11 +1154,9 @@ public sealed partial class SessionRoutingTable : IAsyncDisposable
                 !await CheckPersonalHandoffAsync(authorizePersonal, cancellationToken)))
                 return FrameForwardOutcome.GrantUnavailable;
 
-            // Increment 1 (Crux Finding 13/15): dispatch ONE-WAY to HttpMcpProxyGrain and return
-            // as soon as it ACCEPTS the frame — this leg's bytes were already limit-checked/
-            // accounted above like any other frame; only the delivery TARGET differs. The grain
-            // performs the upstream call and pushes the response to r.AgentConnectionId
-            // asynchronously via PushHttpCloudResponseAsync — NOT a synchronous return.
+            // Ordinary calls return on enqueue. A restricted call keeps its cancellation
+            // channel until the worker resolves the start decision. Both deliver any
+            // response separately to the original connection via PushHttpCloudResponseAsync.
             if (r.IsHttpCloud)
             {
                 try

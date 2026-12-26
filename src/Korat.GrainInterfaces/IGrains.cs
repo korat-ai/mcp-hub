@@ -511,7 +511,9 @@ public interface IHttpMcpProxyGrain : IGrainWithStringKey
     Task DispatchMemberToolAsync(byte[] frameBytes, ConnectionId consumerConnectionId,
         SessionId consumerSessionId, MemberToolDispatchStamp evidence, CancellationToken cancellationToken);
 
-    /// <summary>Queue a restricted action with its immutable admission contract. Never fall back to an older receiver.</summary>
+    /// <summary>Keep the restricted handoff active until the worker resolves the start decision.</summary>
+    [global::Orleans.Concurrency.AlwaysInterleave]
+    [global::Orleans.ResponseTimeout("00:06:00")]
     Task DispatchRestrictedMemberToolAsync(byte[] frameBytes, ConnectionId consumerConnectionId,
         SessionId consumerSessionId, MemberActionDispatch dispatch, CancellationToken cancellationToken);
 

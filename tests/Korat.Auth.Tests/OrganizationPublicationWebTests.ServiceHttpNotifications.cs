@@ -80,7 +80,7 @@ public sealed partial class OrganizationPublicationWebTests
         });
 
     private static async Task WithNotificationProxyAsync(ApprovedOpening opening, IMemberSessionAuthority authority,
-        NotificationsHttpTransport transport, TimeProvider clock, Func<NotificationProbe, Task> run,
+        IOutboundHttpClientFactory transport, TimeProvider clock, Func<NotificationProbe, Task> run,
         Func<ConnectionId, GatewayToNodeMessage, CancellationToken, Task>? beforePublish = null,
         ConnectionId? localConnection = null, TimeSpan? scenarioTimeout = null,
         MemberToolStreams? toolStreams = null, Func<GatewayToNodeMessage, bool>? dropPublish = null,
@@ -143,6 +143,7 @@ public sealed partial class OrganizationPublicationWebTests
         ChannelReader<(ConnectionId Connection, GatewayToNodeMessage Message)> captured, CancellationToken ct)
     {
         public HttpMcpProxyGrain Proxy => proxy;
+        internal QueuedCallBoundary Restricted { get; } = new(proxy);
         public CancellationToken Token => ct;
         public void AssertEmpty() => Assert.False(captured.TryRead(out _));
         public Task? NotificationCompletion(RelaySession session) => proxy.NotificationCompletion(session.Id);

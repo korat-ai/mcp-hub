@@ -11,7 +11,8 @@ namespace Korat.Cloud.Gateways;
 
 // Lives only on the receiving worker. The reservation ID is local to one
 // dequeue. A duplicate dispatch cannot obtain, settle or reclaim its start.
-internal sealed class MemberActionOffer(IServiceScopeFactory services, MemberActionDispatch dispatch)
+internal sealed class MemberActionOffer(IServiceScopeFactory services, MemberActionDispatch dispatch,
+    TaskCompletionSource? startDecision = null)
 {
     private readonly Guid _reservation = Guid.NewGuid();
     private int _attempted;
@@ -93,7 +94,7 @@ internal sealed class MemberActionOffer(IServiceScopeFactory services, MemberAct
     }
 
     internal async Task<HttpResponseMessage> StartAsync(HttpMcpToolWitness witness, Action demandPermission,
-        Func<Task<HttpResponseMessage>> send, CancellationToken ct)
+        Func<Task<HttpResponseMessage>> send, CancellationToken ct, Func<Task>? cancelSend = null)
     {
         if (Interlocked.Exchange(ref _attempted, 1) != 0) throw new HttpMcpToolChangedException();
 
@@ -125,7 +126,11 @@ internal sealed class MemberActionOffer(IServiceScopeFactory services, MemberAct
             // Handles a lost commit acknowledgement without reissuing the
             // reservation. Only this dequeue knows its reservation ID.
             await SettleAsync(outcome);
-            if (response is not null) _ = DiscardAsync(response);
+            if (response is not null)
+            {
+                startDecision?.TrySetResult();
+                await DiscardAsync(response, cancelSend);
+            }
             ct.ThrowIfCancellationRequested();
             if (error is HttpMcpDispatchDeniedException) throw;
             throw new HttpMcpToolChangedException();
@@ -133,9 +138,11 @@ internal sealed class MemberActionOffer(IServiceScopeFactory services, MemberAct
 
         // Do not await the remote response while the permission writer is
         // waiting to learn whether this invocation actually started.
-        if (!await SettleAsync(outcome))
+        var confirmed = await SettleAsync(outcome);
+        startDecision?.TrySetResult();
+        if (!confirmed)
         {
-            _ = DiscardAsync(response);
+            await DiscardAsync(response, cancelSend);
             throw new HttpMcpToolChangedException();
         }
         _started = permit;
@@ -172,8 +179,15 @@ internal sealed class MemberActionOffer(IServiceScopeFactory services, MemberAct
         catch (Exception) { return false; }
     }
 
-    private static async Task DiscardAsync(Task<HttpResponseMessage> response)
+    private static async Task DiscardAsync(Task<HttpResponseMessage> response, Func<Task>? cancelSend)
     {
+        // Retain the request, capacity lease and execution until even a
+        // cancellation-insensitive sender has really returned.
+        if (cancelSend is not null)
+        {
+            try { await cancelSend(); }
+            catch (Exception) { }
+        }
         try { (await response).Dispose(); }
         catch (Exception) { }
     }

@@ -37,6 +37,17 @@ new user endpoint, operator flag, client change or OAuth change.
    definition bytes, review window and stored choice. A change to any
    relevant identity invalidates the selection.
 
+The restricted grain call remains active through the start decision. The
+[Orleans cancellation contract](https://learn.microsoft.com/en-us/dotnet/orleans/grains/cancellation-tokens)
+propagates cancellation only during an active call. The receiver waits
+on a per-frame signal, with a deadline of at most five minutes and an
+independent consumer lifetime. The interface allows interleaving so
+another employee can proceed. A stopped queue releases waiting callers
+without acknowledging an unprocessed frame. An acknowledged decision
+can also be a refusal with a correlated response. It does not prove the
+HTTP client ran. Once the grain call has returned, later caller cancellation
+is outside that handoff. Remote cancellation requires delivery of the signal.
+
 ## Ordering and failure
 
 Use the [owner review lock order](../../apps/Korat.Cloud/Web/Spaces/OrganizationPublications.MemberActionReview.cs).
@@ -85,16 +96,21 @@ may confirm a skip for its own reservation. A lost settlement acknowledgement
 allows one repeat of the same conditional database write. Never retry
 the business operation, transfer the reservation, infer a skip from elapsed
 time or use a replacement approval. An unconfirmed settlement withholds
-the response. A process disappearing before confirmation can leave the
+the response. If the HTTP client was invoked, signal cancellation and
+await its return before releasing the request, the capacity permit or
+the worker's execution. A non-cooperative handler can delay shutdown.
+A process disappearing before confirmation can leave the
 grant blocked indefinitely. Preserve the row, stop affected traffic,
 retain the original receiver and execution evidence, and report removal
 as pending. No automatic takeover or operator clearance is provided.
-Require a verified recovery procedure before activation. No exactly-once
+Require the [recovery procedure](https://github.com/korat-ai/mcp-hub/issues/349)
+before activation. No exactly-once
 execution or recall guarantee is implied.
 
 ## Remaining work before activation
 
-- The worker checks correlation, current selection and evidence before
+- [Response admission](https://github.com/korat-ai/mcp-hub/issues/348)
+  remains open. The worker checks correlation, current selection and evidence before
   offering the result locally. Its last read cannot serialize a later
   push, a transfer under [#85](https://github.com/korat-ai/mcp-hub/issues/85)
   or a [buffered HTTP write](../../apps/Korat.Cloud/Web/Mcp/Space/SpaceMcpDispatcher.cs)
@@ -126,8 +142,13 @@ frames, HTTP attempts, decoded reads at the source and replies. The
 [reservation](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ActionStart.cs),
 [interruption](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ActionStart.Interruption.cs),
 [removal](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ActionStart.Retirement.cs),
+[concurrent transactions](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ActionStart.Ordering.cs),
+[shared proxy](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ActionStart.Colleague.cs),
+[HTTP drain](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ActionStart.Drain.cs),
 [routing](../../tests/Korat.Auth.Tests/SessionRoutingTableTests.MemberActionRoute.cs)
 and [migration](../../tests/Korat.Persistence.Tests/MemberActionStartMigrationTests.cs)
 tests cover the separate failure boundaries. A deferred SQL error, a lost
 acknowledgement interceptor and a stopped test worker exercise specific
-outcomes. They do not simulate a full network partition or a fleet restart.
+outcomes. The synthetic RPC breaks cancellation propagation on return.
+The fixture does not exercise Orleans scheduling, a full network
+partition or a fleet restart.

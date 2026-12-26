@@ -202,12 +202,14 @@ public sealed partial class OrganizationPublicationWebTests
             }, toolStreams: new MemberToolStreams(opening.ReceiverDatabases));
         });
 
-    private static SessionRoutingTable ObservedRoute(ApprovedOpening opening, RelaySession session, NotificationProbe probe)
+    private static SessionRoutingTable ObservedRoute(ApprovedOpening opening, RelaySession session, NotificationProbe probe,
+        bool queuedReads = false)
     {
         var inspector = new McpToolCallInspector(new NotificationsNoopSink(), NullLogger<McpToolCallInspector>.Instance);
         var empty = InvalidationFake<ISessionRouteResolver>((_, _) => Task.FromResult<SessionRouteInfo?>(null));
         var table = new SessionRoutingTable(new NullRelayBackplane(), empty, inspector,
-            key => Receiver(opening, new SessionId(key)), _ => probe.Proxy, NullLogger<SessionRoutingTable>.Instance);
+            key => Receiver(opening, new SessionId(key)), _ => queuedReads ? probe.Restricted.Proxy : probe.Proxy,
+            NullLogger<SessionRoutingTable>.Instance);
         table.OpenSession(session.Id, session.ClientNodeId, session.PublisherNodeId, session.McpServerId,
             session.SpaceId, session.AgentConnectionId, isHttpCloud: true);
         return table;
