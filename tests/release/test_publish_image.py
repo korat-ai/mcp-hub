@@ -468,6 +468,7 @@ esac""")
         self.assertIn("SpaceMcp.MemberToolSnapshotTests", SUITES[AUTH_PROJECT])
         self.assertIn("SpaceMcp.MemberToolComparisonTests", SUITES[AUTH_PROJECT])
         self.assertIn("SpaceMcp.MemberActionPolicyTests", SUITES[AUTH_PROJECT])
+        self.assertIn("SpaceMcp.MemberActionRulesTests", SUITES[AUTH_PROJECT])
         self.assertIn("SpaceMcp.EmployeeActionComparisonTests", SUITES[AUTH_PROJECT])
         self.assertIn("SpaceMcp.EmployeeActionFieldsTests", SUITES[AUTH_PROJECT])
         self.assertIn("SpaceMcp.MemberToolWitnessTests", SUITES[AUTH_PROJECT])
@@ -484,7 +485,24 @@ esac""")
             "apps/Korat.Cloud/Mcp/Space/MemberToolComparison.cs",
             "tests/Korat.Auth.Tests/SpaceMcp/MemberToolComparisonTests.cs",
             "apps/Korat.Cloud/Mcp/Space/MemberActionPolicy.cs",
+            "apps/Korat.Cloud/Mcp/Space/MemberActionRules.cs",
             "tests/Korat.Auth.Tests/SpaceMcp/MemberActionPolicyTests.cs",
+            "tests/Korat.Auth.Tests/SpaceMcp/MemberActionRulesTests.cs",
+            "apps/Korat.Cloud/Web/Spaces/MemberActionDecisions.cs",
+            "apps/Korat.Cloud/Web/Spaces/OrganizationPublications.MemberActionReview.cs",
+            "apps/Korat.Cloud/Web/Spaces/OrganizationPublications.MemberActionStore.cs",
+            "apps/Korat.Cloud/Web/Spaces/OrganizationPublications.Opening.cs",
+            "apps/Korat.Cloud/Web/Spaces/OrganizationPublications.SessionWrite.cs",
+            "apps/Korat.Cloud/Web/Spaces/OrganizationPublications.ExchangeLocks.cs",
+            "apps/Korat.Cloud/Security/Audit/AuditActions.cs",
+            "tests/Korat.Auth.Tests/OrganizationPublicationWebTests.MemberActionPolicy.cs",
+            "tests/Korat.Auth.Tests/OrganizationPublicationWebTests.MemberActionPolicy.Races.cs",
+            "tests/Korat.Auth.Tests/OrganizationPublicationWebTests.MemberActionPolicy.Isolation.cs",
+            "src/Korat.Persistence/MemberActionPolicyRecord.cs",
+            "src/Korat.Persistence/KoratDbContext.cs",
+            "src/Korat.Persistence/Migrations/20261226034456_AddMemberActionPolicies.cs",
+            "src/Korat.Persistence/Migrations/20261226034456_AddMemberActionPolicies.Designer.cs",
+            "tests/Korat.Persistence.Tests/MemberActionPolicyMigrationTests.cs",
             "apps/Korat.Cloud/Mcp/Space/MemberToolStreams.cs",
             "apps/Korat.Cloud/Mcp/Http/HttpMcpClient.cs",
             "apps/Korat.Cloud/Gateways/HttpMcpProxyGrain.cs",
@@ -879,9 +897,34 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
         http = f"{AUTH_PROJECT}.HttpDispatchTests"
         routing = f"{AUTH_PROJECT}.SessionRoutingTableTests"
         policy = f"{AUTH_PROJECT}.SpaceMcp.MemberActionPolicyTests"
+        rules = f"{AUTH_PROJECT}.SpaceMcp.MemberActionRulesTests"
         required = {web, snapshot, storage, worker, witness, comparison, display, fields, overview,
-                    catalog, http, routing, policy}
+                    catalog, http, routing, policy, rules}
         critical = [
+            (rules, "ServiceWideIsExplicitAndDistinctFromRestrictedWithNoSelections"),
+            (rules, "CanonicalBytesPreserveOrdinalNamesAndDotNetGuidLayoutWithoutSharingBuffers"),
+            (rules, "OnlyTheOriginalScopeAndEveryExactSelectedGenerationMatch"),
+            (rules, "InvalidEditsAndIncoherentScopesNeverBecomePolicies"),
+            (rules, "RejectNoncanonicalDuplicateTruncatedAndCorruptStorageAsAWhole"),
+            (rules, "BothLimitsAreInclusiveAndAnUnboundedSourceStopsAtTheFirstExcessRule"),
+            (web, "MemberActionPolicyDecisionCommitsOnceAndRejectsStaleChoices"),
+            (web, "MemberActionPolicyConcurrentEditorsHaveOneWinner"),
+            (web, "MemberActionPolicyIsBoundToOneOrganizationAppAndGrantAcrossRestart"),
+            (web, "MemberActionPolicyWithdrawalPreservesAnotherEmployeeOnTheSameAppAndService"),
+            (web, "MemberActionPolicyDetectsAReadStartingDuringSave"),
+            (web, 'MemberActionPolicyRejectsSaveWhenReviewChanges(change: "withdrawal")'),
+            (web, 'MemberActionPolicyRejectsSaveWhenReviewChanges(change: "publication")'),
+            (web, 'MemberActionPolicyRejectsSaveWhenReviewChanges(change: "owner")'),
+            (web, 'MemberActionPolicyRejectsSaveWhenReviewChanges(change: "expiry")'),
+            (web, 'MemberActionPolicyRejectsSaveWhenReviewChanges(change: "observation")'),
+            (web, "MemberActionPolicyRejectsExpiryWhileWaitingForAudit"),
+            (web, "MemberActionPolicyWaitsForSessionClosureWithoutBlockingIt"),
+            (web, "MemberActionPolicyResolvesTenThousandActionsInBoundedReads"),
+            (web, "MemberActionPolicyRequiresFreshEvidenceButKeepsAnAuthorizedReceipt"),
+            (storage, "MemberActionPolicyMigrationInitializesOnlyMemberPairsAndAllowsPristineRollback"),
+            (storage, "MemberActionPolicyNeverRepairsAnUninitializedGrantByDowngrade"),
+            (storage, "MemberActionPolicyRejectsMalformedStateOrUnpairedChanges"),
+            (storage, "MemberActionPolicyTransitionsKeepImmutableReceiptsAndBlockDestructiveRollback"),
             (policy, "ExplicitServiceWideEmptyRestrictedAndUnavailablePoliciesAreDistinct"),
             (policy, "DiscoveryAndDirectEvaluationUseOriginalOrdinalNameAndHideAbsentAndDeniedActions"),
             (policy, "SeparateGrantsCanSelectDifferentActionsOnOneService"),

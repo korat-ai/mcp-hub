@@ -676,6 +676,137 @@ namespace Korat.Persistence.Migrations
                     b.ToTable("McpServerTombstones");
                 });
 
+            modelBuilder.Entity("Korat.Persistence.MemberActionDecisionReceipt", b =>
+                {
+                    b.Property<Guid>("OrganizationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("OwnerId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("OperationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ActivationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Fingerprint")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("GrantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<Guid>("PreviousRevision")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("RecordedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("Revision")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("OrganizationId", "OwnerId", "OperationId");
+
+                    b.HasIndex("PreviousRevision")
+                        .IsUnique();
+
+                    b.HasIndex("Revision")
+                        .IsUnique();
+
+                    b.HasIndex("ActivationId", "GrantId");
+
+                    b.ToTable("MemberActionDecisionReceipts", null, t =>
+                        {
+                            t.HasCheckConstraint("MemberActionReceiptIdentity", "\"OperationId\" <> '00000000-0000-0000-0000-000000000000'\nAND \"Fingerprint\" COLLATE \"C\" ~ '^[0-9A-F]{64}$'\nAND \"Revision\" <> \"PreviousRevision\" AND isfinite(\"RecordedAt\")");
+                        });
+                });
+
+            modelBuilder.Entity("Korat.Persistence.MemberActionPolicyRecord", b =>
+                {
+                    b.Property<Guid>("ActivationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("AccountId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ActivationVersion")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ClientId")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("ConsumerId")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<Guid>("ExecutionBinding")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("FormatVersion")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("GrantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("Mode")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<Guid>("OrganizationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("OwnerId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("PublicationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("Revision")
+                        .IsConcurrencyToken()
+                        .HasColumnType("uuid");
+
+                    b.Property<byte[]>("Rules")
+                        .HasColumnType("bytea");
+
+                    b.Property<string>("ServerId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<Guid>("SourceRevision")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("SpaceId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("Stamp")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.HasKey("ActivationId");
+
+                    b.HasIndex("Revision")
+                        .IsUnique();
+
+                    b.HasIndex("ActivationId", "GrantId");
+
+                    b.ToTable("MemberActionPolicies", null, t =>
+                        {
+                            t.HasCheckConstraint("MemberActionPolicyState", "\"FormatVersion\" = 1 AND \"Revision\" <> '00000000-0000-0000-0000-000000000000'\nAND (\"Stamp\" IS NULL OR \"Stamp\" COLLATE \"C\" ~ '^[0-9A-F]{64}$')\nAND ((\"Mode\" = 'serviceWide' AND \"Rules\" IS NULL)\n    OR (\"Mode\" = 'restricted' AND \"Stamp\" IS NOT NULL\n        AND \"Rules\" IS NOT NULL AND octet_length(\"Rules\") BETWEEN 4 AND 8588612))");
+                        });
+                });
+
             modelBuilder.Entity("Korat.Persistence.MemberActivation", b =>
                 {
                     b.Property<Guid>("Id")
@@ -2672,6 +2803,26 @@ namespace Korat.Persistence.Migrations
                         .HasForeignKey("MemberActivationId", "Id")
                         .HasPrincipalKey("Id", "GrantId")
                         .OnDelete(DeleteBehavior.Restrict);
+                });
+
+            modelBuilder.Entity("Korat.Persistence.MemberActionDecisionReceipt", b =>
+                {
+                    b.HasOne("Korat.Persistence.MemberActivation", null)
+                        .WithMany()
+                        .HasForeignKey("ActivationId", "GrantId")
+                        .HasPrincipalKey("Id", "GrantId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Korat.Persistence.MemberActionPolicyRecord", b =>
+                {
+                    b.HasOne("Korat.Persistence.MemberActivation", null)
+                        .WithMany()
+                        .HasForeignKey("ActivationId", "GrantId")
+                        .HasPrincipalKey("Id", "GrantId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("Korat.Persistence.MemberActivation", b =>

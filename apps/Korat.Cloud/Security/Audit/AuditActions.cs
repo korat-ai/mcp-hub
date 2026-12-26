@@ -28,6 +28,7 @@ public static class AuditActions
     public const string MemberConsentDecision = "organization.member_consent_decision";
     public const string MemberActivation = "organization.member_activation";
     public const string EmployeeGrantReview = "organization.employee_grant_review";
+    public const string MemberActionPolicyChanged = "organization.member_action_policy_changed";
     public const string MemberActivationRevoked = "organization.member_activation_revoked";
     public const string MemberInvalidationCompleted = "organization.member_invalidation_completed";
     public const string GrantRevoke          = "grant.revoke";

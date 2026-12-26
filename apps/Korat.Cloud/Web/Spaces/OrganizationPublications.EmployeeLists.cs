@@ -37,7 +37,8 @@ internal sealed partial class OrganizationPublications
     // Called inside an authorized detail read, on each side of the remote wait.
     // No client-provided observer, attempt, execution, or snapshot selectors.
     private async Task<(EmployeeActionListDto Status, EmployeeListCandidate? Candidate)> ReadEmployeeListEvidenceAsync(
-        KoratDbContext db, MemberServiceSnapshot service, DateTimeOffset issuedAt, DateTimeOffset now, CancellationToken ct)
+        KoratDbContext db, MemberServiceSnapshot service, DateTimeOffset issuedAt, DateTimeOffset now, CancellationToken ct,
+        LockedActionReview? locked = null)
     {
         var binding = service.Binding;
         if (binding.Mode != "anonymousHttp" || binding.ExecutionBinding != binding.SourceRevision ||
@@ -86,7 +87,7 @@ internal sealed partial class OrganizationPublications
         var session = await MemberSessionReceipt.ReadActiveSessionAsync(db, row.SessionId, ct);
         if (session is null || session.ConsumerId != consumer || session.GrantId.Value != pin.GrantId ||
             session.PublisherNodeId.Value != "" ||
-            await ResolveMemberSessionAsync(db, session, opening: false, TimeSpan.Zero, ct) is not { } verified ||
+            await ResolveMemberSessionAsync(db, session, opening: false, TimeSpan.Zero, ct, locked) is not { } verified ||
             MemberServicePolicy.Pin(verified.Service) != pin) return (unavailable, null);
 
         // Dispatch accepts some older openings. For a live witness require

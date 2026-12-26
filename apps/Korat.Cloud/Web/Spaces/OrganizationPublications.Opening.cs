@@ -164,7 +164,11 @@ internal sealed partial class OrganizationPublications
     }
 
     private async Task<MemberServiceSnapshot?> PinOpeningAsync(KoratDbContext db, MemberBindingKey key,
-        DateTimeOffset started, CancellationToken ct)
+        DateTimeOffset started, CancellationToken ct) =>
+        (await PinVerifiedMemberAsync(db, key, started, ct, editingActions: false))?.Service;
+
+    private async Task<VerifiedMember?> PinVerifiedMemberAsync(KoratDbContext db, MemberBindingKey key,
+        DateTimeOffset started, CancellationToken ct, bool editingActions)
     {
         var request = await (from a in db.Set<MemberActivation>()
                              join r in db.Set<MemberServiceRequest>() on a.RequestId equals r.Id
@@ -177,10 +181,10 @@ internal sealed partial class OrganizationPublications
 
         await PinRegistrationAsync(db, request.ApplicationId, request.ClientId, request.ApplicationVersion, ct);
         await PinExchangeSpaceAsync(db, request.SpaceId, ct);
-        await PinExchangeMemberAsync(db, request, key.ActivationId, ct);
+        await PinExchangeMemberAsync(db, request, key.ActivationId, ct, editingActions);
         await db.Database.ExecuteSqlAsync($"""
             SELECT "Id" FROM "OpenIddictAuthorizations" WHERE "Id" = {key.AuthorizationId} FOR SHARE
             """, ct);
-        return await ReadBindingAsync(db, key, started, ct);
+        return await ReadVerifiedMemberAsync(db, key, started, ct);
     }
 }
