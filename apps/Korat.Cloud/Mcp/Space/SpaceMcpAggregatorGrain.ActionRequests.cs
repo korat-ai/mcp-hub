@@ -92,7 +92,10 @@ public sealed partial class SpaceMcpAggregatorGrain
     {
         if (request is null || !request.SameRegistration() || route.OriginalName is not { } name ||
             definition is null || !MemberToolIsCurrent(route, definition)) return null;
-        if (!request.SameBackend())
+        // If the request entered idle, a peer may have finished the shared
+        // open during the first service check. Keep the original idle basis.
+        // The live backend must acquire its own ticket under that basis.
+        if (request.Backend is not null && !request.SameBackend())
         {
             // The ordinary backend can go idle during the initial service
             // check, before any action ticket exists. Require a separate

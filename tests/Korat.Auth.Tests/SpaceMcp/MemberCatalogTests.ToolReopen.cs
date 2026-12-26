@@ -105,12 +105,17 @@ public sealed partial class MemberCatalogTests
     [InlineData(true, "revision")]
     [InlineData(false, "lost-stamp")]
     [InlineData(true, "lost-stamp")]
+    [InlineData(false, "ready-during-check")]
+    [InlineData(true, "ready-during-check")]
+    [InlineData(false, "changed-during-check")]
+    [InlineData(true, "changed-during-check")]
     public Task MemberCatalogActionFirstOrdinaryCallAfterIdleUsesFreshObservation(bool observed, string transition) =>
-        ExerciseMemberReopenAsync(observed, retry: false, changed: transition == "definition",
-            revisionChanged: transition == "revision", http: true, freshObservation: true, loseStamp: transition == "lost-stamp");
+        ExerciseMemberReopenAsync(observed, retry: false, changed: transition is "definition" or "changed-during-check",
+            revisionChanged: transition == "revision", http: true, freshObservation: true, loseStamp: transition == "lost-stamp",
+            readyDuringCheck: transition is "ready-during-check" or "changed-during-check");
 
     private async Task ExerciseMemberReopenAsync(bool observed, bool retry, bool changed, bool revisionChanged, bool http,
-        bool freshObservation = false, bool loseStamp = false)
+        bool freshObservation = false, bool loseStamp = false, bool readyDuringCheck = false)
     {
         const string firstSession = "synthetic-tool-first";
         const string secondSession = "synthetic-tool-reopened";
@@ -192,11 +197,16 @@ public sealed partial class MemberCatalogTests
 
             // In the ordinary idle-close case, the caller has entered dispatch and is waiting
             // at its first authority read. The retry case lets the first offer fail undelivered.
-            holdAuthority = !retry && !freshObservation;
+            holdAuthority = !retry && (!freshObservation || readyDuringCheck);
             var queued = CallAsync(41);
             if (freshObservation)
             {
-                Assert.Null(Assert.Single(policy.ActionReopens).SessionId);
+                if (readyDuringCheck)
+                {
+                    await authorityStarted.Task.WaitAsync(TestTimeout);
+                    Assert.Empty(policy.ActionReopens);
+                }
+                else Assert.Null(Assert.Single(policy.ActionReopens).SessionId);
                 Assert.Empty(policy.ActionSelections);
                 Assert.Same(registration, DispatchRegistration(grain));
                 Assert.Same(delivery, Delivery(grain));
@@ -231,7 +241,21 @@ public sealed partial class MemberCatalogTests
             if (changed) secondList = ToolList("Updated synthetic output schema");
             if (revisionChanged) policy.ActionRevision = Guid.NewGuid();
             reopen.SetResult(Opened(secondSession));
+            if (readyDuringCheck)
+            {
+                // Complete the other request's shared open before our first
+                // service check returns. No action has yet been selected.
+                var openings = ReopenTasks(grain);
+                var completed = await openings[(pin.ServerId, null)].WaitAsync(TestTimeout);
+                Assert.Equal(SpaceMcpToolCallReason.Completed, completed);
+                Assert.True(openings.Remove((pin.ServerId, null)));
+                Assert.False(queued.IsCompleted);
+                Assert.Empty(policy.ActionSelections);
+                Assert.Empty(witnessedOffers);
+                releaseAuthority.SetResult(target);
+            }
             var result = await queued.WaitAsync(TestTimeout);
+            if (readyDuringCheck && !changed) Assert.Null(Assert.Single(policy.ActionReopens).SessionId);
             var envelope = JsonNode.Parse(result.Response!)!;
             Assert.Equal(41, envelope["id"]!.GetValue<int>());
             Assert.Equal(changed || revisionChanged ? startup : [.. startup, "tools/call"], Methods(received, secondSession));

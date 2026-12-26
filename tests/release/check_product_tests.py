@@ -373,7 +373,8 @@ PRODUCT_CASES = {
           for observed in (False, True) for retry in (False, True) for revision_changed in (False, True)),
         *(("MemberCatalogActionFirstOrdinaryCallAfterIdleUsesFreshObservation",
            f'observed: {observed}, transition: "{transition}"')
-          for observed in (False, True) for transition in ("unchanged", "definition", "revision", "lost-stamp")),
+          for observed in (False, True)
+          for transition in ("unchanged", "definition", "revision", "lost-stamp", "ready-during-check", "changed-during-check")),
         *((method, f"observed: {observed}")
           for method in (
               "MemberCatalogActionOrdinaryCallRequiresExactTicketAndFinalRecheck",

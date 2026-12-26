@@ -87,7 +87,9 @@ acquire its own ticket. A confirmed non-delivery can likewise permit one
 ordinary unwitnessed retry. The original scope, name, revision and
 definition must survive. If an ordinary reopen installs a witness, the
 first call must carry that session's evidence through the worker handoff
-and the result checks. No plain offer is allowed in its place. A previously
+and the result checks. This also applies when another request finishes the
+open during the initial service check. The idle caller still needs its own
+reopen decision. No plain offer is allowed in its place. A previously
 witnessed operation cannot move to a replacement session. A timeout or
 uncertain delivery cannot authorize a retry.
 
