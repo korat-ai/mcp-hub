@@ -136,11 +136,12 @@ replacement grants, employee or owner removal and an edit during selection.
 Check a fresh read after recovery and that the other grant still works.
 These are correctness checks. They establish no throughput or latency target.
 
-The [compatibility backfill and issuance trigger](member-action-storage.md#issuance-and-migration)
-create ordinary service-wide rows. Keep restricted enrollment closed.
-Before any future restricted grant accepts traffic, establish a durable
-deny-all state and prevent the compatibility row from opening that grant
-on any host. On rollback stop restricted routes everywhere and drain
+The [compatibility initializer](member-action-storage.md#issuance-and-migration)
+applies to ordinary approvals. [Restricted enrollment](member-action-enrollment.md)
+starts with an empty decision in the original transaction. Both reader
+snapshots verify the stored enrollment and exact approved issuance.
+Keep live enrollment closed until all hosts can enforce the restriction.
+On rollback stop restricted routes everywhere and drain
 sessions before changing readers. Retain decisions, receipts and audit.
 Never reinterpret restricted grants as service-wide.
 

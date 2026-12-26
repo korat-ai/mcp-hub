@@ -62,11 +62,13 @@ internal sealed partial class OrganizationPublications
                 WHERE "ActivationId" = {activationId} AND "GrantId" = {grantId} FOR UPDATE
                 """).SingleOrDefaultAsync(ct) ?? throw new SharingRejected(Unavailable);
             var scope = ActionScope(service);
+            var enrollment = await ReadActionEnrollmentAsync(db, activationId, grantId, scope.ActivationVersion, ct);
+            RequireEnrolledMode(enrollment, row);
             var policy = CompileStoredChoices(scope, row);
             var basis = new MemberActionBasis(scope, row.Revision, key, pending.Execution, changeVersion,
                 Convert.ToHexString(SHA256.HashData(bytes)));
             var reading = new MemberToolReading(MemberToolStatus.Current, key.Revision, key.SnapshotId, snapshot);
-            var result = new MemberActionReview(basis, new(scope, reading), policy);
+            var result = new MemberActionReview(basis, new(scope, reading), policy, enrollment);
             var transaction = new ActionReviewTransaction(db, page, check, service, row, result, tick);
             await CheckActionDeadlineAsync(transaction, ct);
             return transaction;

@@ -12,12 +12,13 @@ namespace Korat.Auth.Tests;
 public sealed partial class OrganizationPublicationWebTests
 {
     private static async Task<EmployeeListCard> ActivateActionPolicyAsync(WebApplication setup, KoratDbContext db,
-        ReviewClock clock, Account employee, Account owner, Guid session, Guid publication, string client = ConsentClientId)
+        ReviewClock clock, Account employee, Account owner, Guid session, Guid publication, string client = ConsentClientId,
+        Func<RequestRow, Task>? approve = null, Func<EmployeeListCard, Task>? beforeObservation = null)
     {
         using var browser = ConsentBrowser(setup, employee);
         using var tokenClient = CreateRenewalClient(setup);
         var request = await RequestRenewalApprovalAsync(browser, owner, employee, publication,
-            offline: true, clientId: client);
+            offline: true, clientId: client, approve: approve);
         var tokens = await ExchangeRenewalCodeAsync(tokenClient, await ConfirmRenewalAsync(browser, request), client);
         AssertRenewalSuccess(tokens, offline: true);
         var binding = await ValidateRenewalMemberAsync(setup, tokens.Access!, request, accessOffline: true);
@@ -25,6 +26,10 @@ public sealed partial class OrganizationPublicationWebTests
         async Task Withdraw() => Assert.Equal(NoContent, await ActOnRequestAsync(employee, request, "withdraw"));
         var opening = await RegisteredOwnerRecoveryOpeningAsync(setup, principal, clock, Withdraw);
         var (observer, scope, reads) = await PrepareEmployeeListScopeAsync(setup, opening, stream: true);
+        if (beforeObservation is not null)
+            await beforeObservation(new(owner, session, EmployeeGrantDetailPath(owner, binding), db,
+                default, reads(MemberToolReading.Unavailable), Withdraw, observer, scope, clock,
+                setup.Services, null, opening, setup.Services));
         var pending = await observer.BeginAsync(scope, default);
         Assert.Equal(MemberToolStatus.Pending, pending.Status);
         var current = await observer.CompleteAsync(scope, pending.Revision, ObserveDefinitions(PolicyListing), default);

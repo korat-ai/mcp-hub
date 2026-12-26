@@ -8,7 +8,8 @@ namespace Korat.Cloud.Web.Spaces;
 
 internal sealed partial class OrganizationPublications
 {
-    private sealed record ActionRead(MemberActionScope Scope, MemberActionPolicyRecord Row, MemberActionPolicy Policy,
+    private sealed record ActionRead(MemberActionScope Scope, MemberActionEnrollment Enrollment,
+        MemberActionPolicyRecord Row, MemberActionPolicy Policy,
         EmployeeListCandidate? Candidate, MemberActionObservation? Observation, string? Digest,
         Func<bool> Within, DateTimeOffset Until, long Tick, TimeSpan Remaining)
     {
@@ -40,6 +41,9 @@ internal sealed partial class OrganizationPublications
         var row = await db.Set<MemberActionPolicyRecord>().AsNoTracking()
             .SingleOrDefaultAsync(p => p.ActivationId == pin.ActivationId && p.GrantId == pin.GrantId, ct);
         if (row is null) return null;
+        var enrollment = await ReadActionEnrollmentAsync(db, pin.ActivationId, pin.GrantId, scope.ActivationVersion, ct);
+        if (first is not null && first.Enrollment != enrollment) return null;
+        RequireEnrolledMode(enrollment, row);
         MemberActionPolicy policy;
         if (first is null) policy = CompileStoredChoices(scope, row);
         else
@@ -87,7 +91,7 @@ internal sealed partial class OrganizationPublications
         if (checkedAt >= until || !verified.Within()) return null;
         await tx.CommitAsync(ct);
         ct.ThrowIfCancellationRequested();
-        return new(scope, row, policy, candidate, observation, digest, verified.Within, until, tick, until - checkedAt);
+        return new(scope, enrollment, row, policy, candidate, observation, digest, verified.Within, until, tick, until - checkedAt);
     }
 
     // Ordinary grants have no tool observation to establish this association.

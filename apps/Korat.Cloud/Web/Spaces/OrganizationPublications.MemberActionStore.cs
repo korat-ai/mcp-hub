@@ -43,6 +43,7 @@ internal sealed partial class OrganizationPublications
             var pin = edit.Expected.Scope.Pin;
             await using var review = await OpenActionReviewAsync(caller, cluster, pin.ActivationId, pin.GrantId, ct);
             var db = review.Db;
+            RequireEnrolledChoice(review.Result.Enrollment, edit.Choices.Mode);
             if (await FindActionReceiptAsync(db, edit, ct) is { } concurrent)
                 return edit.Replayed(concurrent);
             if (edit.Expected != review.Result.Basis ||
@@ -119,6 +120,10 @@ internal sealed partial class OrganizationPublications
 
         var verified = await PinActionOwnerAsync(db, caller, edit.Expected.Scope.Pin, ct);
         if (ActionScope(verified) != edit.Expected.Scope) throw new SharingRejected(Unavailable);
+        var pin = edit.Expected.Scope.Pin;
+        var enrollment = await ReadActionEnrollmentAsync(db, pin.ActivationId, pin.GrantId,
+            edit.Expected.Scope.ActivationVersion, ct);
+        RequireEnrolledChoice(enrollment, edit.Choices.Mode);
         var saved = edit.Replayed(receipt);
         await sharing.ValidatePublicationCallerAsync(db, caller, false, ct);
         var session = await db.AuthSessions.AsNoTracking().Where(s => s.Id == caller.SessionId)

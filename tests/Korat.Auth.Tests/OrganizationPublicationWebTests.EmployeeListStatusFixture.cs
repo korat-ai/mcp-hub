@@ -24,7 +24,7 @@ public sealed partial class OrganizationPublicationWebTests
         ConsentLog? log = null, bool secondGrant = false, int? reviewSeconds = null, int? ownerReviewSeconds = null,
         TimeSpan captureGap = default, bool maintenance = false, bool budget = false,
         Func<KoratDbContext, MemberToolObserver, MemberToolScope, Guid, Task>? beforeFirst = null,
-        bool capacity = false, IInterceptor? writerInterceptor = null)
+        bool capacity = false, IInterceptor? writerInterceptor = null, bool restrictedEnrollment = false)
     {
         Guid? readerOrganization = null;
         return WithRegisteredDeploymentAsync(async (start, clock) =>
@@ -37,7 +37,10 @@ public sealed partial class OrganizationPublicationWebTests
             using var tokenClient = CreateRenewalClient(writer);
             var space = await EnableAsync(owner);
             var publication = await PrepareEmployeeGrantPublicationAsync(writer, owner, reviewer, employee, space);
-            var request = await RequestRenewalApprovalAsync(browser, owner, employee, publication, offline: true);
+            var request = await RequestRenewalApprovalAsync(browser, owner, employee, publication, offline: true,
+                approve: restrictedEnrollment
+                    ? pending => ApproveEnrolledActionRequestAsync(writer.Services, owner, pending)
+                    : null);
             var tokens = await ExchangeRenewalCodeAsync(tokenClient, await ConfirmRenewalAsync(browser, request));
             AssertRenewalSuccess(tokens, offline: true);
             var identity = await ValidateRenewalAccessAsync(writer, tokens.Access!, employee.Id, request.Resource, offline: true);
@@ -166,7 +169,7 @@ public sealed partial class OrganizationPublicationWebTests
         {
             var key = new MemberToolWitnessKey(opening.Pin, opening.Consumer.Value, handle, receiver.TransferTarget!.ReceiverId,
                 sessionId.Value, session.AgentConnectionId.Value, scope.ObserverId, current.Revision,
-                current.SnapshotId!.Value, streamId);
+                current.Status == MemberToolStatus.Unavailable ? Guid.Empty : current.SnapshotId!.Value, streamId);
             return new EmployeeListReads(key, new(execution, streamId, reservation.Binding.ActivationVersion, Guid.NewGuid()));
         }
         return (observer, scope, Reads);

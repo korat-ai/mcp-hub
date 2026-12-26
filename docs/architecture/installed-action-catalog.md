@@ -124,8 +124,9 @@ upstream frames and captured diagnostics for private evidence and hidden
 names. Log assertions cover the providers configured in the fixture.
 
 These checks cover the internal reader and installed-catalog adapter.
-[#9](https://github.com/korat-ai/mcp-hub/issues/9) still requires durable
-restricted enrollment, coordinated dispatch and result release, retry and
+[Restricted issuance](member-action-enrollment.md) starts with an empty
+policy. [#9](https://github.com/korat-ai/mcp-hub/issues/9) still requires
+live enrollment, coordinated dispatch and result release, retry and
 reconnect handling, other transports, owner controls, upgrade and rollback
 evidence, and installed-client acceptance. A successful internal read alone
 cannot authorize delivery.

@@ -15,7 +15,7 @@ internal sealed record MemberActionBasis(MemberActionScope Scope, Guid PolicyRev
 }
 
 internal sealed record MemberActionReview(MemberActionBasis Basis, MemberActionObservation Observation,
-    MemberActionPolicy Policy)
+    MemberActionPolicy Policy, MemberActionEnrollment Enrollment)
 {
     internal MemberActionMode Mode => Policy.Mode;
     public override string ToString() => nameof(MemberActionReview);

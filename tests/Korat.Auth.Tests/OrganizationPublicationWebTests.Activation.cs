@@ -58,9 +58,16 @@ public sealed partial class OrganizationPublicationWebTests
 
     [Fact]
     public Task MemberActivationAllowsOneWinnerAcrossSimultaneousFreshAttempts() =>
+        CompeteForMemberActivationAsync(restricted: false);
+
+    [Fact]
+    public Task MemberEnrollmentConcurrentIssuanceCommitsOnlyOneEmptyPolicy() =>
+        CompeteForMemberActivationAsync(restricted: true);
+
+    private static Task CompeteForMemberActivationAsync(bool restricted) =>
         WithActivationStoreAsync(async (db, service, owner, member, consent, clock, first, second) =>
         {
-            var one = await ApproveForActivationAsync(db, service, owner, member, consent, clock);
+            var one = await ApproveForActivationAsync(db, service, owner, member, consent, clock, restricted);
             var two = one with { Consent = FreshActivationConsent(consent, clock) };
             var request = await db.Set<MemberServiceRequest>().AsNoTracking().SingleAsync();
             var original = await db.Set<MemberConsentDecision>().AsNoTracking().SingleAsync();
@@ -90,6 +97,11 @@ public sealed partial class OrganizationPublicationWebTests
             var replay = await Assert.ThrowsAsync<SharingRejected>(() =>
                 CommitActivationAsync(first, member, one with { Consent = FreshActivationConsent(consent, clock) }));
             Assert.Equal(SharingFailure.Conflict, replay.Reason);
+            if (restricted)
+            {
+                var policy = await AssertEmptyEnrollmentAsync(db, request);
+                Assert.Equal(winner.Activation.Activation.GrantId, policy.GrantId);
+            }
         });
 
     [Fact]

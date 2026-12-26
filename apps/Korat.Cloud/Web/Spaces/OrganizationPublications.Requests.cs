@@ -163,13 +163,16 @@ internal sealed partial class OrganizationPublications
     }
 
     private static Task<Action> StageRequestAuditAsync(KoratDbContext db, ITransactionalAuditLog chain,
-        MemberServiceRequest request, SharingActor caller, string action, CancellationToken ct) =>
+        MemberServiceRequest request, SharingActor caller, string action, CancellationToken ct, bool restricted = false) =>
         chain.StageAsync(db, new AuditEvent(
             Action: AuditActions.MemberServiceRequest, TargetType: "member_service_request",
             TargetId: request.Id.ToString("N"), ActorType: AuditActorTypes.User,
             ActorId: caller.Identity.User.ToString(), AuthKind: "sso", SpaceId: request.SpaceId,
             Outcome: action == "deny" ? AuditOutcomes.Denied : AuditOutcomes.Success,
-            DetailsJson: AuditDetails.Json(new { action, publicationId = request.PublicationId, candidateId = request.CandidateId })), ct);
+            DetailsJson: restricted
+                ? AuditDetails.Json(new { action, publicationId = request.PublicationId, candidateId = request.CandidateId,
+                    actionEnrollment = "restricted" })
+                : AuditDetails.Json(new { action, publicationId = request.PublicationId, candidateId = request.CandidateId })), ct);
 
     private static bool MatchesPublication(MemberServiceRequest request, PublicationAuthority authority,
         RecipientPublication selected)
@@ -201,7 +204,16 @@ internal sealed partial class OrganizationPublications
         return ValidIntent(intent) && MatchRequest(request, registration, intent, authority, selected, now) is { Approved: true };
     }
 
-    internal async Task DecideRequestAsync(SharingActor caller, Guid id, Guid version, string action, CancellationToken ct)
+    internal Task DecideRequestAsync(SharingActor caller, Guid id, Guid version, string action, CancellationToken ct) =>
+        DecideRequestCoreAsync(caller, id, version, action, restricted: false, ct);
+
+    // Internal until every serving and rollback path enforces this restriction.
+    // No public action string, client field or deployment switch selects it.
+    internal Task ApproveRestrictedRequestAsync(SharingActor caller, Guid id, Guid version, CancellationToken ct) =>
+        DecideRequestCoreAsync(caller, id, version, "approve", restricted: true, ct);
+
+    private async Task DecideRequestCoreAsync(SharingActor caller, Guid id, Guid version, string action,
+        bool restricted, CancellationToken ct)
     {
         if (id == Guid.Empty || version == Guid.Empty || action is not ("approve" or "deny" or "withdraw" or "revoke"))
             throw new SharingRejected(Invalid);
@@ -264,13 +276,18 @@ internal sealed partial class OrganizationPublications
                 else
                 {
                     if (request.Status != "pending" || request.Version != version) throw new SharingRejected(Conflict);
+                    if (restricted)
+                    {
+                        if (action != "approve" || !authority.Owner.Matches(caller)) throw new SharingRejected(Unavailable);
+                        await RestrictPendingRequestAsync(db, request, ct);
+                    }
                     request.ReviewedVersion = version;
                     request.DecidedBy = account;
                     request.DecidedAt = now;
                     request.Status = action == "approve" ? "approved" : "denied";
                 }
                 request.Version = Guid.NewGuid();
-                mirrors.Add(await StageRequestAuditAsync(db, chain, request, caller, action, ct));
+                mirrors.Add(await StageRequestAuditAsync(db, chain, request, caller, action, ct, restricted));
                 await db.SaveChangesAsync(ct);
                 await sharing.ValidatePublicationCallerAsync(db, caller, false, ct);
                 if (caller.ProofExpiresAt <= clock.GetUtcNow()) throw new SharingRejected(Unauthenticated);
