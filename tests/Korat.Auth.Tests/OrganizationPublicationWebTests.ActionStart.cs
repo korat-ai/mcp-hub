@@ -74,7 +74,7 @@ public sealed partial class OrganizationPublicationWebTests
             var ticket = await QueuedTicketAsync(source);
             var original = QueuedOffer(ticket, 341);
             var other = new string('B', 64);
-            foreach (var changed in new[]
+            foreach (var variation in new[]
             {
                 original with { PolicyRevision = Guid.NewGuid() }, original with { Generation = Guid.NewGuid() },
                 original with { ReceiverId = Guid.NewGuid() }, original with { ObserverId = Guid.NewGuid() },
@@ -82,13 +82,25 @@ public sealed partial class OrganizationPublicationWebTests
                 original with { AdmissionDigest = other }, original with { SnapshotDigest = other }
             })
             {
+                // Each variant must reach validation independently. Reusing
+                // the previous attempt would exercise only duplicate handling.
+                var changed = variation with { AttemptId = Guid.NewGuid() };
                 await queue.SendAsync(changed);
-                await queue.ReplyAsync(341, allowed: false);
+                // Even a generic refusal belongs to the original receiver.
+                // The next item on this FIFO is the barrier for the missing reply.
+                if (changed.ReceiverId == original.ReceiverId)
+                {
+                    await queue.ReplyAsync(341, allowed: false);
+                    Assert.Equal(changed, queue.ReturnedReplies.Last().Dispatch);
+                }
                 await AssertNeverStartedAsync(source, changed);
             }
             queue.AssertReceived(source);
             await queue.SendAsync(original);
             await queue.ReplyAsync(341, allowed: true);
+            Assert.Equal(8, queue.OfferedReplies.Count);
+            Assert.All(queue.OfferedReplies, r => Assert.Equal(original.ReceiverId, r.Dispatch.ReceiverId));
+            queue.AssertNoOrdinaryReply();
             queue.AssertReceived(source, 341);
         });
 
@@ -139,10 +151,10 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Equal("pending", row.State);
             Assert.Null(row.FinishedAt);
             await queue.SendAsync(offer);
-            await queue.ReplyAsync(351, allowed: false);
             var later = QueuedOffer(await QueuedTicketAsync(source), 353);
             await queue.SendAsync(later);
             await queue.ReplyAsync(353, allowed: false);
+            Assert.Equal(new[] { offer.AttemptId, later.AttemptId }, queue.OfferedReplies.Select(r => r.Dispatch.AttemptId));
             await AssertNeverStartedAsync(source, later);
             queue.AssertReceived(source, 351);
         });

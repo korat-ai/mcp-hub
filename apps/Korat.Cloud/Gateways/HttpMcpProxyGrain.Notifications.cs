@@ -89,8 +89,34 @@ public sealed partial class HttpMcpProxyGrain
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
     }
 
+    private async Task<PushOutcome> PushActionReplyAsync(ConsumerUpstream consumer, MemberActionReply reply,
+        MemberActionRelease? release)
+    {
+        if (!consumer.Employee) return PushOutcome.Undeliverable;
+        var ct = consumer.Lifetime.Token;
+        var denied = false;
+        async Task<bool> Authorize(CancellationToken token)
+        {
+            denied = !await CheckEmployeeAsync(consumer, false, new NotificationWindow(NotificationClock), token);
+            return !denied;
+        }
+
+        var result = await consumer.Own(routingTable.PushActionReplyAsync(consumer.SessionId, consumer.ConnectionId,
+            reply, release, token => consumer.Own(Authorize(token)),
+            Domain.Entities.PayloadLimitPolicy.DefaultSessionHardLimitBytes - consumer.BytesPushed,
+            () => consumer.ChargeOffer(reply), ct)).WaitAsync(ct);
+        if (denied) await RetireTransportAsync(consumer);
+        return result switch
+        {
+            MemberReplyOutcome.Delivered => PushOutcome.Delivered,
+            MemberReplyOutcome.CapExceeded => PushOutcome.CapExceeded,
+            MemberReplyOutcome.Withheld when release is not null => PushOutcome.WitnessChanged,
+            _ => PushOutcome.Undeliverable
+        };
+    }
+
     private async Task<PushOutcome> PushAuthorizedAsync(ConsumerUpstream consumer, byte[] bytes,
-        MemberToolDispatchStamp? evidence, QueuedFrame? frame)
+        MemberToolDispatchStamp? evidence)
     {
         var ct = consumer.Lifetime.Token;
         if (!consumer.Employee)
@@ -106,8 +132,7 @@ public sealed partial class HttpMcpProxyGrain
         {
             var allowed = await CheckEmployeeAsync(consumer, false, new NotificationWindow(NotificationClock), token);
             denied = !allowed;
-            changed = allowed && evidence is not null &&
-                (!HasWitness(consumer, evidence) || frame?.ActionExpiredOrCancelled == true);
+            changed = allowed && evidence is not null && !HasWitness(consumer, evidence);
             return allowed && !changed;
         }
 

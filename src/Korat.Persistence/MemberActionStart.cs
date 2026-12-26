@@ -21,30 +21,59 @@ public sealed class MemberActionStart
     public string State { get; set; } = "pending";
 
     // Revocation rotates the activation version. The original grant pair
-    // still owns the outstanding start even after another approval is issued.
+    // still owns outstanding starts and releases after another approval.
     public static Task<bool> HasPendingAsync(KoratDbContext db, Guid activationId, string grantId,
+        CancellationToken ct) =>
+        HasPendingInCurrentSchemaAsync(db, activationId, grantId, includeUnreturned: false, ct);
+
+    // Owner edits and retirement also run during schema upgrades. Admission
+    // requires current history, but a known earlier prefix can lack history.
+    public static Task<bool> HasPendingForChangeAsync(KoratDbContext db, Guid activationId, string grantId,
+        CancellationToken ct) =>
+        HasPendingAtKnownSchemaAsync(db, activationId, grantId, includeUnreturned: false, ct);
+
+    public static Task<bool> HasOutstandingForRemovalAsync(KoratDbContext db, Guid activationId, string grantId,
+        CancellationToken ct) =>
+        HasPendingAtKnownSchemaAsync(db, activationId, grantId, includeUnreturned: true, ct);
+
+    private static Task<bool> HasPendingStartsAsync(KoratDbContext db, Guid activationId, string grantId,
         CancellationToken ct) =>
         db.Set<MemberActionStart>().AnyAsync(s => s.ActivationId == activationId &&
             s.GrantId == grantId && s.FinishedAt == null, ct);
 
-    // Ordinary observation, owner edits and retirement also run during schema
-    // upgrades. Only a known earlier migration prefix can lack start history.
-    // Admission itself always requires the current table.
-    public static async Task<bool> HasPendingForChangeAsync(KoratDbContext db, Guid activationId, string grantId,
-        CancellationToken ct)
+    private static async Task<bool> HasPendingInCurrentSchemaAsync(KoratDbContext db, Guid activationId,
+        string grantId, bool includeUnreturned, CancellationToken ct)
     {
-        if (await db.Database.SqlQueryRaw<bool>("""
-            SELECT to_regclass('"MemberActionStarts"') IS NOT NULL AS "Value"
-            """).SingleAsync(ct))
-            return await HasPendingAsync(db, activationId, grantId, ct);
+        var starts = await HasPendingStartsAsync(db, activationId, grantId, ct);
+        var outputs = await db.Set<MemberActionOutput>().AnyAsync(o => o.ActivationId == activationId &&
+            o.GrantId == grantId && (includeUnreturned ? o.FinishedAt == null : o.State == "pending"), ct);
+        return starts || outputs;
+    }
+
+    private static async Task<bool> HasPendingAtKnownSchemaAsync(KoratDbContext db, Guid activationId,
+        string grantId, bool includeUnreturned, CancellationToken ct)
+    {
+        var tables = await db.Database.SqlQueryRaw<int>("""
+            SELECT (CASE WHEN to_regclass('"MemberActionStarts"') IS NOT NULL THEN 1 ELSE 0 END
+                + CASE WHEN to_regclass('"MemberActionOutputs"') IS NOT NULL THEN 2 ELSE 0 END) AS "Value"
+            """).SingleAsync(ct);
+        if (tables == 3)
+            return await HasPendingInCurrentSchemaAsync(db, activationId, grantId, includeUnreturned, ct);
 
         var applied = (await db.Database.GetAppliedMigrationsAsync(ct)).ToArray();
         var known = db.Database.GetMigrations().ToArray();
-        if (!applied.Contains("20261214123023_AddMemberActivations") ||
-            applied.Length > Array.IndexOf(known, "20261226070000_AddMemberActionEnrollment") + 1 ||
-            !applied.SequenceEqual(known.Take(applied.Length), StringComparer.Ordinal))
-            throw new InvalidDataException("Member action start history is unavailable.");
-        return false;
+        var startIndex = Array.IndexOf(known, "20261226091700_AddMemberActionStarts");
+        var outputIndex = Array.IndexOf(known, "20261226103000_AddMemberActionOutputs");
+        // Validate schema presence against the prefix as well as the prefix
+        // itself. A missing table at a version that installed it is an error.
+        if (startIndex < 0 || outputIndex <= startIndex ||
+            !applied.Contains("20261214123023_AddMemberActivations") ||
+            !applied.SequenceEqual(known.Take(applied.Length), StringComparer.Ordinal) ||
+            applied.Length > outputIndex ||
+            tables != (applied.Length > startIndex ? 1 : 0))
+            throw new InvalidDataException("Member action history is unavailable.");
+
+        return tables == 1 && await HasPendingStartsAsync(db, activationId, grantId, ct);
     }
 
     internal static void Configure(ModelBuilder model)

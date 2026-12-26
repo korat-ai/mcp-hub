@@ -245,6 +245,9 @@ public sealed partial class OrganizationPublicationWebTests
                     await first.Withdraw();
                     AssertReaderWithheld(await one.RecheckAsync(initial));
                     AssertReaderWithheld(await one.ListAsync());
+                    // Withdrawal also retires the original notification worker. Verify its exact
+                    // close before checking the other employee and asserting no extra events.
+                    await one.ExpectWorkerClosedAsync();
                     Assert.Equal(MemberActionClient.Selected, (await two.RecheckAsync(current)).Client);
                     var visible = Assert.Single((await two.ListAsync()).Tools);
                     Assert.Equal("get_runbook", visible.GetProperty("name").GetString());

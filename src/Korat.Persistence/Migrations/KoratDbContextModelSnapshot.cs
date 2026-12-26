@@ -725,6 +725,63 @@ namespace Korat.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Korat.Persistence.MemberActionOutput", b =>
+                {
+                    b.Property<Guid>("AttemptId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ActivationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Digest")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<DateTimeOffset?>("FinishedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("GrantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<DateTimeOffset?>("InvokedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("ReservationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("ReservedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("State")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.HasKey("AttemptId");
+
+                    b.HasIndex("ReservationId")
+                        .IsUnique();
+
+                    b.HasIndex(new[] { "ActivationId", "GrantId" }, "MemberActionOutputPending")
+                        .IsUnique()
+                        .HasDatabaseName("IX_MemberActionOutputs_PendingPair")
+                        .HasFilter("\"State\" = 'pending'");
+
+                    b.HasIndex(new[] { "ActivationId", "GrantId" }, "MemberActionOutputUnresolved")
+                        .HasDatabaseName("IX_MemberActionOutputs_UnresolvedPair")
+                        .HasFilter("\"FinishedAt\" IS NULL");
+
+                    b.ToTable("MemberActionOutputs", null, t =>
+                        {
+                            t.HasCheckConstraint("MemberActionOutputIdentity", "\"AttemptId\" <> '00000000-0000-0000-0000-000000000000'\nAND \"ReservationId\" <> '00000000-0000-0000-0000-000000000000'\nAND \"ActivationId\" <> '00000000-0000-0000-0000-000000000000'\nAND btrim(\"GrantId\") <> ''\nAND \"Digest\" COLLATE \"C\" ~ '^[0-9A-F]{64}$'");
+
+                            t.HasCheckConstraint("MemberActionOutputState", "isfinite(\"ReservedAt\") AND (\n    (\"State\" IN ('pending', 'uncertain') AND \"InvokedAt\" IS NULL AND \"FinishedAt\" IS NULL) OR\n    (\"State\" = 'skipped' AND \"InvokedAt\" IS NULL AND \"FinishedAt\" IS NOT NULL\n        AND isfinite(\"FinishedAt\") AND \"FinishedAt\" >= \"ReservedAt\") OR\n    (\"State\" = 'invoked' AND \"InvokedAt\" IS NOT NULL AND \"FinishedAt\" IS NULL\n        AND isfinite(\"InvokedAt\") AND \"InvokedAt\" >= \"ReservedAt\") OR\n    (\"State\" = 'returned' AND \"InvokedAt\" IS NOT NULL AND \"FinishedAt\" IS NOT NULL\n        AND isfinite(\"InvokedAt\") AND isfinite(\"FinishedAt\")\n        AND \"InvokedAt\" >= \"ReservedAt\" AND \"FinishedAt\" >= \"InvokedAt\"))");
+                        });
+                });
+
             modelBuilder.Entity("Korat.Persistence.MemberActionPolicyRecord", b =>
                 {
                     b.Property<Guid>("ActivationId")
@@ -2880,6 +2937,15 @@ namespace Korat.Persistence.Migrations
                         .WithMany()
                         .HasForeignKey("ActivationId", "GrantId")
                         .HasPrincipalKey("Id", "GrantId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Korat.Persistence.MemberActionOutput", b =>
+                {
+                    b.HasOne("Korat.Persistence.MemberActionStart", null)
+                        .WithOne()
+                        .HasForeignKey("Korat.Persistence.MemberActionOutput", "AttemptId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });

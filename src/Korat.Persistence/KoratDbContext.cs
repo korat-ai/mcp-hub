@@ -71,6 +71,7 @@ public sealed class KoratDbContext(DbContextOptions<KoratDbContext> options) : D
         MemberSessionReceipt.Configure(modelBuilder);
         MemberHttpExecution.Configure(modelBuilder);
         MemberActionStart.Configure(modelBuilder);
+        MemberActionOutput.Configure(modelBuilder);
         MemberResponseWrite.Configure(modelBuilder);
         MemberReceiverStop.Configure(modelBuilder);
         MemberConsumerRegistration.Configure(modelBuilder);

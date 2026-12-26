@@ -29,6 +29,34 @@ internal sealed partial class OrganizationPublications
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
         await db.Database.ExecuteSqlRawAsync("SET LOCAL lock_timeout = '3s'", ct);
 
+        var pinned = await PinActionDecisionAsync(db, dispatch, ct);
+        if (pinned is null ||
+            await db.Set<MemberActionStart>().AnyAsync(s => s.AttemptId == dispatch.AttemptId ||
+                s.SessionId == evidence.SessionId && s.RequestId == dispatch.RequestId, ct)) return null;
+        var ticket = pinned.Ticket;
+        db.Add(new MemberActionStart
+        {
+            AttemptId = dispatch.AttemptId, ReservationId = reservationId,
+            ActivationId = evidence.ActivationId, ActivationVersion = worker.ActivationVersion,
+            GrantId = evidence.GrantId, OrganizationId = ticket.Scope.Organization.Value, PolicyRevision = dispatch.PolicyRevision,
+            SessionId = evidence.SessionId, ExecutionId = worker.ExecutionId, RequestId = dispatch.RequestId,
+            ReservedAt = pinned.CheckedAt
+        });
+        await db.SaveChangesAsync(ct);
+        if (!pinned.Current()) return null;
+        await tx.CommitAsync(ct);
+        return new(dispatch, reservationId, ticket, pinned.Current);
+    }
+
+    private sealed record PinnedActionDecision(MemberActionTicket Ticket, DateTimeOffset CheckedAt, Func<bool> Current);
+
+    // A response is a new decision. Both releases take the same locks, in
+    // the same order, and reconstruct the complete original selection.
+    private async Task<PinnedActionDecision?> PinActionDecisionAsync(KoratDbContext db,
+        MemberActionDispatch dispatch, CancellationToken ct)
+    {
+        var evidence = dispatch.Evidence;
+        var worker = evidence.Worker;
         var input = await (
             from a in db.Set<MemberActivation>()
             join r in db.Set<MemberServiceRequest>() on a.RequestId equals r.Id
@@ -64,9 +92,7 @@ internal sealed partial class OrganizationPublications
             """, ct);
         if (await ReadActionApprovalAsync(db, scope, ct) is not { } approval ||
             approval.Row.Mode != "restricted" || approval.Row.Revision != dispatch.PolicyRevision ||
-            await MemberActionStart.HasPendingAsync(db, pin.ActivationId, pin.GrantId, ct) ||
-            await db.Set<MemberActionStart>().AnyAsync(s => s.AttemptId == dispatch.AttemptId ||
-                s.SessionId == evidence.SessionId && s.RequestId == dispatch.RequestId, ct)) return null;
+            await MemberActionStart.HasPendingAsync(db, pin.ActivationId, pin.GrantId, ct)) return null;
         var admission = new MemberActionAdmission(pin, scope.Consumer, handle, dispatch.ReceiverId,
             evidence.SessionId, evidence.ConnectionId, approval.Enrollment);
         if (MemberActionOffer.AdmissionDigest(admission, scope) != dispatch.AdmissionDigest) return null;
@@ -92,19 +118,7 @@ internal sealed partial class OrganizationPublications
         var checkedAt = await ReviewNowAsync(db, ct);
         bool Current() => within() && time.GetElapsedTime(tick) < until - checkedAt &&
             DateTimeOffset.UtcNow < dispatch.ExpiresAt;
-        if (!Current()) return null;
-        db.Add(new MemberActionStart
-        {
-            AttemptId = dispatch.AttemptId, ReservationId = reservationId,
-            ActivationId = pin.ActivationId, ActivationVersion = worker.ActivationVersion,
-            GrantId = pin.GrantId, OrganizationId = scope.Organization.Value, PolicyRevision = dispatch.PolicyRevision,
-            SessionId = evidence.SessionId, ExecutionId = worker.ExecutionId, RequestId = dispatch.RequestId,
-            ReservedAt = checkedAt
-        });
-        await db.SaveChangesAsync(ct);
-        if (!Current()) return null;
-        await tx.CommitAsync(ct);
-        return new(dispatch, reservationId, ticket, Current);
+        return Current() ? new(ticket, checkedAt, Current) : null;
     }
 
     internal async Task<bool> ActionStartCurrentAsync(MemberStartPermit permit, bool started, CancellationToken ct)

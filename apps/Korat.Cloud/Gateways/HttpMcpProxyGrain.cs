@@ -389,10 +389,19 @@ public sealed partial class HttpMcpProxyGrain(
                     if (toolStreams is not null)
                         consumer.Tools.Bind(reservation, consumer.Execution, target?.ServerId.Value);
                 }
-                byte[]? responseBytes = null;
+                // This FIFO is the only dequeue for this exact execution. An
+                // earlier invocation, even a refusal or a fault, consumes the
+                // attempt. Do not turn its duplicate into a second callback.
+                if (frame.Action is { } repeated && consumer.HasOffered(repeated.AttemptId))
+                {
+                    frame.StartDecision?.TrySetResult();
+                    admitting = null;
+                    continue;
+                }
+                WorkerResponse? response = null;
                 try
                 {
-                    responseBytes = await BuildResponseAsync(frame, consumer);
+                    response = await BuildResponseAsync(frame, consumer);
                 }
                 catch (OperationCanceledException) when (consumer.Lifetime.IsCancellationRequested)
                 {
@@ -400,31 +409,32 @@ public sealed partial class HttpMcpProxyGrain(
                 }
                 catch (Exception) when (frame.Evidence is not null)
                 {
-                    responseBytes = frame.Declined();
+                    response = frame.Declined();
                 }
                 catch (Exception ex)
                 {
                     logger.LogError(ex, "HttpMcpProxyGrain: unhandled failure serverId={ServerId} session={SessionId}",
                         this.GetPrimaryKeyString(), consumerSessionId.Value);
-                    responseBytes = HttpMcpMessage.Error(null, -32000, "Internal error.").ToUtf8Bytes();
+                    response = HttpMcpMessage.Error(null, -32000, "Internal error.").ToUtf8Bytes();
                 }
                 finally
                 {
                     // A started action released the handoff in the offer. An early refusal
                     // releases it here only if the worker can return a correlated reply.
-                    if (responseBytes is not null && !consumer.Stopping)
+                    if (response is not null && !consumer.Stopping)
                         frame.StartDecision?.TrySetResult();
                     else
                         frame.StartDecision?.TrySetCanceled();
                     admitting = null;
                 }
 
-                if (responseBytes is null)
+                if (response is null)
                     continue; // Finding 16, B2: a notification (no "id") — nothing to push back.
 
-                var outcome = await PushResponseWithGrainOwnedCapAsync(consumerSessionId, consumer, responseBytes, frame);
+                var outcome = await PushResponseWithGrainOwnedCapAsync(consumerSessionId, consumer, response, frame);
                 if (outcome == PushOutcome.WitnessChanged)
-                    outcome = await PushResponseWithGrainOwnedCapAsync(consumerSessionId, consumer, frame.Declined());
+                    outcome = await PushResponseWithGrainOwnedCapAsync(consumerSessionId, consumer, frame.Declined(),
+                        frame.Action is null ? null : frame);
                 if (outcome == PushOutcome.CapExceeded)
                 {
                     // Fable gate FIX 2: the session really is closing (CloseForResponsePayloadLimitAsync
@@ -607,7 +617,7 @@ public sealed partial class HttpMcpProxyGrain(
     /// handling. Returns null for a notification (nothing to push back); returns the JSON-RPC
     /// response bytes for a request.
     /// </summary>
-    private async Task<byte[]?> BuildResponseAsync(QueuedFrame frame, ConsumerUpstream consumer)
+    private async Task<WorkerResponse?> BuildResponseAsync(QueuedFrame frame, ConsumerUpstream consumer)
     {
         // The new contract cannot be interpreted as an ordinary witness if any part of it
         // is missing or incompatible. Do not open a new session to recover it.
@@ -736,11 +746,11 @@ public sealed partial class HttpMcpProxyGrain(
                 // fails. Never retry it on 401 or use either handshake fallback.
                 var result = await consumer.Client.SendWitnessedAsync(incoming, InjectAuth,
                     PayloadLimitPolicy.DefaultPerMessageBytes, witness, cts.Token, offer);
-                if (offer is not null && (frame.ActionExpiredOrCancelled || !witness.IsCurrent() ||
-                    !MatchingActionResponse(result, frame.Action!) ||
-                    !await offer.CanReturnAsync(cts.Token) || !witness.IsCurrent() || cts.IsCancellationRequested))
-                    return frame.Declined();
-                return witness.IsCurrent() ? result.ToUtf8Bytes() : frame.Declined();
+                if (offer is null) return witness.IsCurrent() ? result.ToUtf8Bytes() : frame.Declined();
+                if (frame.ActionExpiredOrCancelled || !witness.IsCurrent() ||
+                    !await offer.CanReturnAsync(cts.Token) || cts.IsCancellationRequested ||
+                    offer.BindReply(result, witness, frame.Cancellation) is not { } release) return frame.Declined();
+                return new WorkerResponse(null, release);
             }
 
             if (incoming.Method == "initialize")
@@ -905,10 +915,13 @@ public sealed partial class HttpMcpProxyGrain(
         }
     }
 
-    private static bool MatchingActionResponse(HttpMcpMessage response, MemberActionDispatch action) =>
-        response.Id is JsonValue id && id.TryGetValue<long>(out var requestId) && requestId == action.RequestId &&
-        response.Root["jsonrpc"] is JsonValue version && version.TryGetValue<string>(out var rpc) && rpc == "2.0" &&
-        !response.Root.ContainsKey("method") && response.Root.ContainsKey("result") != response.HasError;
+    // An ordinary response cannot become a restricted result. The latter
+    // always carries its own immutable bytes and the original worker permit.
+    private sealed record WorkerResponse(byte[]? Ordinary, MemberActionRelease? Restricted)
+    {
+        [return: System.Diagnostics.CodeAnalysis.NotNullIfNotNull(nameof(bytes))]
+        public static implicit operator WorkerResponse?(byte[]? bytes) => bytes is null ? null : new(bytes, null);
+    }
 
     /// <summary>
     /// Increment 2 (HTTP MCP OAuth), Task 5: thread-safe single-flight refresh. N concurrent
@@ -1133,7 +1146,7 @@ public sealed partial class HttpMcpProxyGrain(
     /// both collapsed into a single `false`, and the caller treated ANY `false` as "session was
     /// torn down" — which is only true for the former.
     /// </summary>
-    private async Task<PushOutcome> PushResponseWithGrainOwnedCapAsync(SessionId consumerSessionId, ConsumerUpstream consumer, byte[] responseBytes, QueuedFrame? frame = null)
+    private async Task<PushOutcome> PushResponseWithGrainOwnedCapAsync(SessionId consumerSessionId, ConsumerUpstream consumer, WorkerResponse response, QueuedFrame? frame = null)
     {
         // GET and POST may now push concurrently. Serialize both accounting and delivery so
         // neither can undercount the shared budget or race the connection's stream writer.
@@ -1141,15 +1154,40 @@ public sealed partial class HttpMcpProxyGrain(
         try
         {
             consumer.Lifetime.Token.ThrowIfCancellationRequested();
-            var evidence = frame?.Evidence;
-            if (evidence is not null && (!HasWitness(consumer, evidence) || frame!.ActionExpiredOrCancelled))
+            PushOutcome outcome;
+            long newTotal;
+            if (frame?.Action is { } action)
             {
-                responseBytes = frame!.Declined();
-                evidence = null;
+                // Only a reply which wins the final decision can consume
+                // the grain's budget. Until then even its size is provisional.
+                var release = response.Restricted;
+                if (release is null || release.Reply.Dispatch != action || !release.Current ||
+                    frame.ActionExpiredOrCancelled) release = null;
+                var reply = release?.Reply ?? MemberActionReply.Refused(action);
+                newTotal = consumer.BytesPushed + reply.Bytes.Length;
+                outcome = await PushActionReplyAsync(consumer, reply, release);
             }
-            var wireBytes = responseBytes.LongLength + (responseBytes.Length == 0 || responseBytes[^1] != (byte)'\n' ? 1 : 0);
-            var newTotal = consumer.BytesPushed + wireBytes;
-            if (newTotal > PayloadLimitPolicy.DefaultSessionHardLimitBytes)
+            else
+            {
+                if (response.Ordinary is not { } responseBytes) return PushOutcome.Undeliverable;
+                var evidence = frame?.Evidence;
+                if (evidence is not null && !HasWitness(consumer, evidence))
+                {
+                    responseBytes = frame!.Declined();
+                    evidence = null;
+                }
+                var wireBytes = responseBytes.LongLength + (responseBytes.Length == 0 || responseBytes[^1] != (byte)'\n' ? 1 : 0);
+                newTotal = consumer.BytesPushed + wireBytes;
+                outcome = PushOutcome.CapExceeded;
+                if (newTotal <= PayloadLimitPolicy.DefaultSessionHardLimitBytes)
+                {
+                    consumer.BytesPushed = newTotal;
+                    outcome = await PushAuthorizedAsync(consumer, responseBytes, evidence);
+                    if (outcome == PushOutcome.WitnessChanged) consumer.BytesPushed -= wireBytes;
+                }
+            }
+
+            if (outcome == PushOutcome.CapExceeded)
             {
                 logger.LogWarning(
                     "HttpMcpProxyGrain: grain-owned session_hard_limit exceeded serverId={ServerId} session={SessionId} totalBytes={TotalBytes}",
@@ -1162,15 +1200,7 @@ public sealed partial class HttpMcpProxyGrain(
                     .WaitAsync(closeTimeout.Token);
                 return PushOutcome.CapExceeded;
             }
-            consumer.BytesPushed = newTotal;
-
-            var outcome = await PushAuthorizedAsync(consumer, responseBytes, evidence, evidence is null ? null : frame);
-            if (outcome == PushOutcome.WitnessChanged)
-            {
-                // The writer declined before delivery. Account only for the replacement error.
-                consumer.BytesPushed -= wireBytes;
-                return outcome;
-            }
+            if (outcome == PushOutcome.WitnessChanged) return outcome;
             if (consumer.Lifetime.IsCancellationRequested) return PushOutcome.Undeliverable;
             if (outcome != PushOutcome.Delivered)
             {
@@ -1253,6 +1283,18 @@ public sealed partial class HttpMcpProxyGrain(
         public bool Stopping => _stopping;
         public bool Retiring { get; private set; }
         public long BytesPushed { get; set; }
+
+        // Only this worker admits typed pushes, one at a time under PushGate.
+        // Keep IDs through the execution, including refusals with no source
+        // row. Every entry consumes the same session byte budget as its reply.
+        private HashSet<Guid>? _offered;
+        public bool HasOffered(Guid attempt) => _offered?.Contains(attempt) == true;
+        public void ChargeOffer(MemberActionReply reply)
+        {
+            if (!(_offered ??= []).Add(reply.Dispatch.AttemptId))
+                throw new InvalidOperationException("An action reply was already offered.");
+            BytesPushed += reply.Bytes.Length;
+        }
         public Channel<QueuedFrame> Inbox { get; } = Channel.CreateUnbounded<QueuedFrame>();
         // Assigned before StartConsumer returns the worker to the dictionary.
         public ConsumerExecution Execution { get; set; } = null!;
