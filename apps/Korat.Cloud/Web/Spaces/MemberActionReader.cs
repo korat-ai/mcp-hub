@@ -27,9 +27,12 @@ internal sealed record MemberActionWitness(MemberToolWorkerStamp Stamp, string S
 
 // ReadLocal must inspect the installed catalog in this turn. Neither callback
 // may consult the owner review endpoint or call back into the same grain.
-internal sealed record MemberActionLive(Func<bool> IsActive, Func<MemberToolWitnessKey, MemberActionWitness?> ReadLocal,
+internal sealed record MemberActionLive(Func<MemberActionAdmission, bool> IsActive,
+    Func<MemberToolWitnessKey, MemberActionWitness?> ReadLocal,
     Func<CancellationToken, Task<MemberToolWorkerStamp?>> ReadWorker)
 {
+    internal static readonly MemberActionLive Unavailable = new(static _ => false, static _ => null,
+        static _ => Task.FromResult<MemberToolWorkerStamp?>(null));
     public override string ToString() => nameof(MemberActionLive);
 }
 

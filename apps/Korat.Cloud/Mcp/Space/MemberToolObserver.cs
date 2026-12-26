@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using Korat.Cloud.Web.Spaces;
 using Korat.Domain;
 
@@ -69,6 +70,8 @@ internal sealed record MemberToolReading(MemberToolStatus Status, Guid Revision 
     Guid? SnapshotId = null, MemberToolSnapshot? Snapshot = null)
 {
     internal MemberToolObservationCapacity.Admission? Admission { get; init; }
+    [JsonIgnore]
+    internal string? SnapshotDigest { get; init; }
     internal static readonly MemberToolReading Unavailable = new(MemberToolStatus.Unavailable);
     internal static readonly MemberToolReading Unsupported = new(MemberToolStatus.Unsupported);
     public override string ToString() => Status.ToString();
@@ -102,7 +105,8 @@ internal sealed class MemberToolObserver(IServiceScopeFactory scopes)
         var result = await ExecuteAsync(scope, operation, revision, definitions, ct);
         scope.Finish(revision, result.Status == MemberToolStatus.Current,
             result.Status == MemberToolStatus.Pending ? result.Revision : Guid.Empty);
-        return result;
+        return result.SnapshotDigest is not null && (ct.IsCancellationRequested || !scope.Confirms(revision))
+            ? result with { SnapshotDigest = null } : result;
     }
 
     internal Task<MemberToolReading> FailAsync(MemberToolScope scope, Guid revision, CancellationToken ct)

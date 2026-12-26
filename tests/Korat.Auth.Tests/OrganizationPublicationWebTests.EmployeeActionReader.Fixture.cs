@@ -20,7 +20,7 @@ public sealed partial class OrganizationPublicationWebTests
     {
         var key = card.Reads.Key;
         var stamp = card.Reads.Stamp;
-        return new(() => true, expected => expected == key ? new(stamp, digest) : null,
+        return new(_ => true, expected => expected == key ? new(stamp, digest) : null,
             _ => Task.FromResult<MemberToolWorkerStamp?>(stamp));
     }
 

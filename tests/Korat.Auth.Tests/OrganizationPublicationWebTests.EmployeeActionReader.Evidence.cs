@@ -55,7 +55,7 @@ public sealed partial class OrganizationPublicationWebTests
             AssertReaderWithheld(await ReaderListAsync(card, live, restricted));
             AssertReaderWithheld(await ReaderSelectAsync(card, live, PolicyReading, restricted));
             AssertReaderWithheld(await ReaderRecheckAsync(card, live, PolicyReading, call.Ticket, restricted));
-            AssertReaderWithheld(await ReaderSelectAsync(card, live with { IsActive = () => false }, PolicyReading));
+            AssertReaderWithheld(await ReaderSelectAsync(card, live with { IsActive = _ => false }, PolicyReading));
             await card.Withdraw();
             AssertReaderWithheld(await ReaderListAsync(card, live));
             AssertReaderWithheld(await ReaderRecheckAsync(card, live, PolicyReading, call.Ticket));
