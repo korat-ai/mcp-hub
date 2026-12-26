@@ -1,0 +1,55 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Korat.Cloud.Mcp.Space;
+using Korat.Domain;
+using Korat.GrainInterfaces;
+
+namespace Korat.Cloud.Web.Spaces;
+
+// Server-side inputs from an already authorized request. Unknown enrollment
+// never inherits the service-wide compatibility row.
+internal enum MemberActionEnrollment { Unknown, Compatible, Restricted }
+
+internal sealed record MemberActionAdmission(MemberServicePin Pin, ConsumerId Consumer, string Handle,
+    Guid ReceiverId, string SessionId, string ConnectionId, MemberActionEnrollment Enrollment)
+{
+    internal bool Matches(MemberToolWitnessKey key) =>
+        Pin == key.Pin && Consumer.Value == key.ConsumerId && Handle == key.Handle && ReceiverId == key.ReceiverId &&
+        SessionId == key.SessionId && ConnectionId == key.ConnectionId;
+
+    public override string ToString() => nameof(MemberActionAdmission);
+}
+
+internal sealed record MemberActionWitness(MemberToolWorkerStamp Stamp, string SnapshotDigest)
+{
+    public override string ToString() => nameof(MemberActionWitness);
+}
+
+// ReadLocal must inspect the installed catalog in this turn. Neither callback
+// may consult the owner review endpoint or call back into the same grain.
+internal sealed record MemberActionLive(Func<bool> IsActive, Func<MemberToolWitnessKey, MemberActionWitness?> ReadLocal,
+    Func<CancellationToken, Task<MemberToolWorkerStamp?>> ReadWorker)
+{
+    public override string ToString() => nameof(MemberActionLive);
+}
+
+internal sealed record MemberActionCatalog(MemberActionClient Client, IReadOnlyList<JsonElement> Tools)
+{
+    internal static readonly MemberActionCatalog Unavailable = new(MemberActionClient.Unavailable, []);
+    internal static readonly MemberActionCatalog UseServiceRoute = new(MemberActionClient.UseServiceRoute, []);
+    public override string ToString() => nameof(MemberActionCatalog);
+}
+
+// Held only by a pending operation. A service-wide selection is also bound
+// to its admission, exact original name and revision across waits.
+internal sealed record MemberActionTicket(MemberActionAdmission Admission, MemberActionScope Scope,
+    string Name, Guid Revision, MemberActionSelection? Selection, MemberToolWitnessKey? Key, MemberActionWitness? Witness)
+{
+    public override string ToString() => nameof(MemberActionTicket);
+}
+
+internal sealed record MemberActionCall(MemberActionClient Client, [property: JsonIgnore] MemberActionTicket? Ticket)
+{
+    internal static readonly MemberActionCall Unavailable = new(MemberActionClient.Unavailable, null);
+    public override string ToString() => nameof(MemberActionCall);
+}

@@ -283,8 +283,10 @@ and a hidden action. Use the following proposed labels in the existing card.
 cover synthetic definitions and independent grants. The rule alone cannot
 serialize a revocation with a remote send. The [storage contract for owner
 decisions](member-action-storage.md) covers the isolated transaction and its
-limits. Authoritative reads, owner UI, filtering, final dispatch checks and
-rollback remain prerequisites for restricted access.
+limits. The [internal employee reader](member-action-reader.md) defines
+how to check a listing and a direct request against the same admission.
+Serving integration, owner UI, final dispatch checks and rollback remain
+prerequisites for restricted access.
 
 ## Proposed decision and execution
 

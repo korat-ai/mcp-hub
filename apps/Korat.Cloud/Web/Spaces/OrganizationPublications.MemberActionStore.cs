@@ -135,6 +135,13 @@ internal sealed partial class OrganizationPublications
     // never treated like an ordinary pre-migration service grant.
     private static MemberActionPolicy CompileStoredChoices(MemberActionScope scope, MemberActionPolicyRecord row)
     {
+        ValidateStoredScope(scope, row);
+        return MemberActionRules.Decode(scope, row.Revision, row.Mode, row.Rules)?.Policy
+            ?? throw new SharingRejected(Unavailable);
+    }
+
+    private static void ValidateStoredScope(MemberActionScope scope, MemberActionPolicyRecord row)
+    {
         var pin = scope.Pin;
         if (row.FormatVersion != 1 || row.ActivationId != pin.ActivationId || row.GrantId != pin.GrantId ||
             row.OrganizationId != scope.Organization.Value || row.OwnerId != pin.OwnerId ||
@@ -142,10 +149,7 @@ internal sealed partial class OrganizationPublications
             row.SpaceId != pin.SpaceId || row.ServerId != pin.ServerId ||
             row.ActivationVersion != scope.ActivationVersion || row.PublicationId != scope.PublicationId ||
             row.SourceRevision != scope.SourceRevision || row.ExecutionBinding != scope.ExecutionBinding ||
-            (row.Stamp is null ? row.Mode != "serviceWide" : row.Stamp != pin.Stamp) ||
-            MemberActionRules.Decode(scope, row.Mode, row.Rules) is not { } choices)
+            (row.Stamp is null ? row.Mode != "serviceWide" : row.Stamp != pin.Stamp))
             throw new SharingRejected(Unavailable);
-        var policy = choices.Compile(scope, row.Revision);
-        return policy.Mode == MemberActionMode.Unavailable ? throw new SharingRejected(Unavailable) : policy;
     }
 }
