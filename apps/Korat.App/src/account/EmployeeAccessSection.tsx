@@ -5,7 +5,7 @@ import { ConfirmDialog } from '@/components/domain/ConfirmDialog';
 import { useMessages } from '@/i18n';
 import { employeeAccessMessages } from '@/i18n/employeeAccess';
 import { api, ApiError } from '@/lib/api';
-import type { DirectoryMembershipEntry, DirectoryMembershipPage, EmployeeAccessDto, EmployeeAccessScope, OrganizationSharingDto } from '@/types/api';
+import type { DirectoryMembershipEntry, DirectoryMembershipPage, EmployeeAccessDto, EmployeeAccessScope, EmployeePublicationImpactDto, OrganizationSharingDto } from '@/types/api';
 import { normalizeAccountId } from './organizationSharing';
 import { EmployeeDirectoryMembership } from './EmployeeDirectoryMembership';
 
@@ -79,6 +79,24 @@ function sameScope(details: EmployeeAccessDto, scope: EmployeeAccessScope) {
     && normalizeAccountId(details.memberId) === scope.memberId;
 }
 
+function validCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+function publicationImpact(value: unknown): EmployeePublicationImpactDto | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const { approvedPublications, otherRecipients, pendingReviews } = value as Record<string, unknown>;
+  // Each affected approval has one other recipient. Recipients can share several approvals.
+  if (!validCount(approvedPublications) || !validCount(otherRecipients) || !validCount(pendingReviews)
+    || otherRecipients > approvedPublications || (approvedPublications > 0 && otherRecipients === 0)) return undefined;
+  return { approvedPublications, otherRecipients, pendingReviews };
+}
+
+function samePublicationImpact(a: EmployeePublicationImpactDto | undefined, b: EmployeePublicationImpactDto | undefined) {
+  return a?.approvedPublications === b?.approvedPublications
+    && a?.otherRecipients === b?.otherRecipients && a?.pendingReviews === b?.pendingReviews;
+}
+
 async function readAccess(scope: EmployeeAccessScope, signal: AbortSignal, offset = 0) {
   const details = offset === 0 ? await api.organizationSharing.employeeAccess.read(scope, signal)
     : await api.organizationSharing.employeeAccess.read(scope, signal, offset);
@@ -92,7 +110,7 @@ async function readAccess(scope: EmployeeAccessScope, signal: AbortSignal, offse
     || !validDirectoryPage(details, offset)) {
     throw new Error('Invalid employee access response');
   }
-  return details;
+  return { ...details, publicationImpact: publicationImpact(details.publicationImpact) };
 }
 
 function sameDecision(previous: EmployeeAccessDto, latest: EmployeeAccessDto) {
@@ -125,6 +143,29 @@ function AccessState({ details }: { details: EmployeeAccessDto }) {
   );
 }
 
+function PublicationImpact({ estimate, changed }: { estimate: EmployeePublicationImpactDto | undefined; changed: boolean }) {
+  const t = useMessages(employeeAccessMessages);
+  return (
+    <span role="region" aria-label={t.impactEstimate} className="block min-w-0 space-y-1.5 rounded-md border border-border p-2.5 text-left text-xs leading-snug">
+      <span className="block font-semibold text-foreground">{t.impactEstimate}</span>
+      {estimate ? <>
+        {([
+          [t.impactApproved, estimate.approvedPublications],
+          [t.impactRecipients, estimate.otherRecipients],
+          [t.impactPending, estimate.pendingReviews],
+        ] as const).map(([label, count]) => (
+          <span key={label} className="flex min-w-0 items-baseline justify-between gap-2">
+            <span className="min-w-0 wrap-anywhere">{label}</span>{' '}
+            <span className="shrink-0 font-semibold tabular-nums text-foreground">{count}</span>
+          </span>
+        ))}
+        <span className="block text-muted-foreground">{t.impactCaveat}</span>
+      </> : <span className="block text-muted-foreground">{t.impactUnavailable}</span>}
+      {changed && <span className="block font-medium text-amber-700 dark:text-amber-400">{t.impactChangedWarning}</span>}
+    </span>
+  );
+}
+
 export function EmployeeAccessSection({ overview, visible, refresh, onSignInRequired }: {
   overview: OrganizationSharingDto;
   visible: boolean;
@@ -147,6 +188,7 @@ function EmployeeAccessControl({ overview, visible, refresh, onSignInRequired }:
   const [organizationId, setOrganizationId] = useState(organizations.length === 1 ? organizations[0].id : '');
   const [memberInput, setMemberInput] = useState('');
   const [details, setDetails] = useState<EmployeeAccessDto>();
+  const [impactChangedDetails, setImpactChangedDetails] = useState<EmployeeAccessDto>();
   const [directoryPages, setDirectoryPages] = useState<DirectoryMembershipPage[]>([]);
   const [confirmation, setConfirmation] = useState<EmployeeAccessDto>();
   const [busy, setBusy] = useState<'checking' | 'updating'>();
@@ -164,6 +206,7 @@ function EmployeeAccessControl({ overview, visible, refresh, onSignInRequired }:
     active.current?.controller.abort();
     active.current = undefined;
     setDetails(undefined);
+    setImpactChangedDetails(undefined);
     setDirectoryPages([]);
     setConfirmation(undefined);
     setFeedback(undefined);
@@ -179,6 +222,7 @@ function EmployeeAccessControl({ overview, visible, refresh, onSignInRequired }:
     if (contextChanged) setPreviousContext({ overview, visible });
     if (organizationRemoved || ((!visible || previousContext.overview !== overview) && busy !== 'updating')) {
       setDetails(undefined);
+      setImpactChangedDetails(undefined);
       setDirectoryPages([]);
       setConfirmation(undefined);
       setFeedback(undefined);
@@ -310,8 +354,11 @@ function EmployeeAccessControl({ overview, visible, refresh, onSignInRequired }:
     active.current = run;
     const original = confirmation;
     const action = original.paused ? 'resume' : 'pause';
+    // A second explicit confirmation acknowledges a changing estimate only for the reviewed card.
+    const allowImpactChange = !original.paused && impactChangedDetails === original;
     setConfirmation(undefined);
     setDetails(undefined);
+    setImpactChangedDetails(undefined);
     setDirectoryPages([]);
     setFeedback(undefined);
     setBusy('checking');
@@ -327,6 +374,12 @@ function EmployeeAccessControl({ overview, visible, refresh, onSignInRequired }:
       }
       if (!sameDecision(original, latest)) {
         setDetails(latest);
+        setFeedback('changed');
+        return;
+      }
+      if (!original.paused && !allowImpactChange && !samePublicationImpact(original.publicationImpact, latest.publicationImpact)) {
+        setDetails(latest);
+        setImpactChangedDetails(latest);
         setFeedback('changed');
         return;
       }
@@ -443,6 +496,7 @@ function EmployeeAccessControl({ overview, visible, refresh, onSignInRequired }:
               loadMore={() => void loadMoreDirectory()}
               more={Boolean(details.directoryMembership && hasMoreMembership(details.directoryMembership, directoryPages.length + 1))}
               disabled={Boolean(busy) || Boolean(confirmation)} />
+            {!details.paused && <PublicationImpact estimate={details.publicationImpact} changed={impactChangedDetails === details} />}
             {resumeBlocked && <p className="text-muted-foreground">{t.resumeBlocked}</p>}
             <Button type="button" size="sm" variant={details.paused ? 'outline' : 'destructive'}
               className="h-auto min-h-10 whitespace-normal" disabled={resumeBlocked || missingDirectoryReview(details) || Boolean(busy)}
@@ -455,6 +509,7 @@ function EmployeeAccessControl({ overview, visible, refresh, onSignInRequired }:
         {confirmation && (
           <ConfirmDialog open onOpenChange={(open) => {
             if (!open) {
+              setImpactChangedDetails(undefined);
               if (confirmation.directoryMembership) clearTarget();
               else setConfirmation(undefined);
             }
@@ -468,6 +523,7 @@ function EmployeeAccessControl({ overview, visible, refresh, onSignInRequired }:
                 <TargetDetails details={confirmation} />
                 <AccessState details={confirmation} />
               </span>
+              {!confirmation.paused && <span className="mt-2 block"><PublicationImpact estimate={confirmation.publicationImpact} changed={impactChangedDetails === confirmation} /></span>}
             </>}
             confirmLabel={confirmation.paused ? t.resume : t.pause}
             onConfirm={() => void confirm()} />

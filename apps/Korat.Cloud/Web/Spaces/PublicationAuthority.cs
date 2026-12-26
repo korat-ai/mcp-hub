@@ -77,6 +77,17 @@ internal sealed class PublicationAuthority : IOrganizationMembershipReader, IPub
         Owner.Matches(caller) && Owner.AccountId != Recipient.AccountId
             ? EligibleRecipientAsync(ct) : Task.FromResult<RecipientPublication?>(null);
 
+    // Validate the original audience without acting as the employee. For an
+    // outstanding review the pure policy must still permit a decision. Its
+    // return value is discarded and no verdict is written.
+    internal async Task<bool> CountsTowardImpactAsync(CancellationToken ct)
+    {
+        if (row.Approved == true) return await EligibleRecipientAsync(ct) is not null;
+        return Review() is { Decision: null } pending &&
+            await Policy.DecideAsync(Reviewer.Session, pending.Candidate.Revision,
+                PublicationVerdict.Approve, pending, Source, current.Snapshot.Server, Audience, ct) is not null;
+    }
+
     private async Task<RecipientPublication?> EligibleRecipientAsync(CancellationToken ct)
     {
         if (row.Approved != true || row.DecidedAt is not { } approvedAt ||

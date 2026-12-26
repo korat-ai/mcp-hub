@@ -24,6 +24,17 @@ PILOT_WEB_CASES = (
     "PilotWebAnOpenConfirmationSurvivesHostReplacementWithoutReissuingPeerAccess",
     "PilotWebOwnerSeesOneCompletionAfterMissedStopAndInterruptedConfirmation",
 )
+MEMBER_IMPACT_CASES = (
+    *(("MemberPauseBreaksOnlyDependentPublicationApprovalsEvenAfterResume", f'role: "{role}"')
+      for role in ("publisher", "reviewer", "recipient", "reviewerAndRecipient")),
+    "MemberImpactCountsDistinctApprovedRecipientsAndPendingReviewsAcrossRoles",
+    "MemberImpactExcludesReplacedWithdrawnInvalidatedAndUnsubmittedPublications",
+    "MemberImpactDuringApprovalUsesOneSnapshotAndRefreshesBeforePause",
+    "MemberImpactUnavailableStillAllowsImmediatePause",
+    "MemberImpactExpiresWithDirectoryEvenForLocalReviewer",
+    "MemberImpactFollowsCatalogAcrossClockCorrections",
+    "MemberImpactDiscardsResultsWhenAdministratorProofExpiresAtCommit",
+)
 MEMBER_PILOT_CASES = (
     *(("MemberPilotResumesAfterApprovalAndReadsTheReviewedSource",
        f"fixedOwnerUrl: {fixed}, implicitCallback: {implicit}")
@@ -85,6 +96,7 @@ PRODUCT_CASES = {
     ),
     PILOT_WEB_CLASS: (
         *PILOT_WEB_CASES,
+        *MEMBER_IMPACT_CASES,
         *MEMBER_PILOT_CASES,
         *QUEUED_REMOVAL_CASES,
         *WITHDRAWAL_CASES,

@@ -24,6 +24,18 @@ const access: EmployeeAccessDto = {
   accountId, organizationId, memberId, organizationName: 'Acme', memberName: 'Ada',
   directoryState: 'local', paused: false, version: 'opaque/version',
 };
+const impact = { approvedPublications: 3, otherRecipients: 2, pendingReviews: 4 };
+const zeroImpact = { approvedPublications: 0, otherRecipients: 0, pendingReviews: 0 };
+const impactName = 'Estimated impact on colleagues';
+const impactUnavailable = 'Publication impact estimate unavailable.';
+const impactChangedWarning = 'The estimate changed. If you confirm, access will be paused even if the estimate changes again.';
+function expectImpact(region: HTMLElement, estimate: typeof impact) {
+  expect(within(region).getByText('Approved publications at risk').parentElement).toHaveTextContent(String(estimate.approvedPublications));
+  expect(within(region).getByText('Other recipients of approved publications').parentElement).toHaveTextContent(String(estimate.otherRecipients));
+  expect(within(region).getByText('Pending reviews').parentElement).toHaveTextContent(String(estimate.pendingReviews));
+  expect(region).toHaveTextContent('Actual usage is unknown.');
+  expect(region).not.toHaveTextContent(impactUnavailable);
+}
 function membership(offset = 0, departmentCount = 2, groupCount = 33): DirectoryMembershipPage {
   const entries = (prefix: string, count: number) => Array.from({ length: Math.min(32, Math.max(0, count - offset)) }, (_, index) => {
     const number = offset + index;
@@ -130,6 +142,448 @@ describe('Employee access', () => {
     expect(screen.getByText('No local pause')).toBeVisible();
     expect(post).not.toHaveBeenCalled();
     expect(reads).toBe(2);
+  });
+
+  it.each([impact, zeroImpact, { ...zeroImpact, pendingReviews: 5 }])('shows the estimated pause impact including a known zero (%j)', async publicationImpact => {
+    server.use(http.get(path(), () => HttpResponse.json({ ...access, publicationImpact })));
+    mount();
+    selectOrganization();
+    enterMember();
+    check();
+    expectImpact(await screen.findByRole('region', { name: impactName }), publicationImpact);
+    const { dialog } = confirm();
+    expectImpact(within(dialog).getByRole('region', { name: impactName }), publicationImpact);
+  });
+
+  it.each([
+    undefined,
+    null,
+    true,
+    [],
+    { approvedPublications: 3, otherRecipients: 2 },
+    { ...impact, approvedPublications: -1 },
+    { ...impact, otherRecipients: -1 },
+    { ...impact, pendingReviews: -1 },
+    { ...impact, approvedPublications: '3' },
+    { ...impact, otherRecipients: 1.5 },
+    { ...impact, pendingReviews: Number.MAX_SAFE_INTEGER + 1 },
+    { ...impact, approvedPublications: 0 },
+    { ...impact, otherRecipients: 0 },
+    { ...impact, otherRecipients: 4 },
+  ].map(publicationImpact => ({ publicationImpact })))('does not display partial or contradictory estimates and keeps pause available (%j)', async ({ publicationImpact }) => {
+    server.use(http.get(path(), () => HttpResponse.json({ ...access, publicationImpact })));
+    mount();
+    selectOrganization();
+    enterMember();
+    check();
+    const region = await screen.findByRole('region', { name: impactName });
+    expect(region).toHaveTextContent(impactUnavailable);
+    expect(region).not.toHaveTextContent('Approved publications at risk');
+    expect(region).not.toHaveTextContent('Other recipients of approved publications');
+    expect(region).not.toHaveTextContent('Pending reviews');
+    expect(screen.getByRole('button', { name: 'Pause access' })).toBeEnabled();
+    const { dialog, button } = confirm();
+    expect(within(dialog).getByRole('region', { name: impactName })).toHaveTextContent(impactUnavailable);
+    expect(button).toBeEnabled();
+  });
+
+  it.each([
+    { original: impact, latest: { ...impact, approvedPublications: 4 } },
+    { original: impact, latest: { ...impact, otherRecipients: 1 } },
+    { original: impact, latest: { ...impact, pendingReviews: 5 } },
+    { original: impact, latest: undefined },
+    { original: impact, latest: { ...impact, pendingReviews: -1 } },
+    { original: undefined, latest: zeroImpact },
+  ])('rechecks the pause estimate even when the decision version is unchanged (%j)', async ({ original, latest }) => {
+    let current = { ...access, publicationImpact: original };
+    const post = vi.fn(() => {
+      current = { ...current, paused: true };
+      return new HttpResponse(null, { status: 204 });
+    });
+    server.use(http.get(path(), () => HttpResponse.json(current)), http.post(`${path()}/pause`, post));
+    mount();
+    selectOrganization();
+    enterMember();
+    check();
+    await screen.findByRole('region', { name: impactName });
+    const { button } = confirm();
+    current = { ...current, publicationImpact: latest };
+    fireEvent.click(button);
+    expect(await screen.findByRole('alert')).toHaveTextContent('details have changed');
+    expect(post).not.toHaveBeenCalled();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    const region = screen.getByRole('region', { name: impactName });
+    expect(region).toHaveTextContent(impactChangedWarning);
+    if (!latest || latest.pendingReviews < 0) expect(region).toHaveTextContent(impactUnavailable);
+    else expectImpact(region, latest);
+    const next = confirm();
+    const nextRegion = within(next.dialog).getByRole('region', { name: impactName });
+    expect(nextRegion).toHaveTextContent(impactChangedWarning);
+    if (!latest || latest.pendingReviews < 0) expect(nextRegion).toHaveTextContent(impactUnavailable);
+    else expectImpact(nextRegion, latest);
+    fireEvent.click(next.button);
+    expect(await screen.findByText('Local pause set')).toBeVisible();
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('region', { name: impactName })).toBeNull();
+  });
+
+  it.each([
+    { original: impact, latest: undefined, final: impact },
+    { original: undefined, latest: impact, final: undefined },
+    { original: impact, latest: zeroImpact, final: { ...impact, pendingReviews: 5 } },
+  ])('allows an explicitly reconfirmed pause when the estimate keeps changing (%j)', async ({ original, latest, final }) => {
+    let current = { ...access, publicationImpact: original };
+    const order: string[] = [];
+    const post = vi.fn(async ({ request }: { request: Request }) => {
+      order.push('write');
+      expect(await request.json()).toMatchObject({ accountId, version: access.version });
+      current = { ...current, paused: true };
+      return new HttpResponse(null, { status: 204 });
+    });
+    server.use(http.get(path(), () => {
+      order.push('read');
+      return HttpResponse.json(current);
+    }), http.post(`${path()}/pause`, post));
+    mount();
+    selectOrganization();
+    enterMember();
+    check();
+    expect(await screen.findByRole('region', { name: impactName })).not.toHaveTextContent(impactChangedWarning);
+    const first = confirm();
+    expect(first.dialog).not.toHaveTextContent(impactChangedWarning);
+    current = { ...current, publicationImpact: latest };
+    fireEvent.click(first.button);
+    expect(await screen.findByRole('alert')).toHaveTextContent('details have changed');
+    expect(screen.getByRole('region', { name: impactName })).toHaveTextContent(impactChangedWarning);
+    expect(order).toEqual(['read', 'read']);
+    const next = confirm();
+    expect(next.dialog).toHaveTextContent(impactChangedWarning);
+    current = { ...current, publicationImpact: final };
+    fireEvent.click(next.button);
+    expect(await screen.findByText('Local pause set')).toBeVisible();
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(order).toEqual(['read', 'read', 'read', 'write', 'read']);
+    expect(screen.queryByText(impactChangedWarning)).toBeNull();
+  });
+
+  it.each([false, true])('never waives a decision change when both the version and estimate change (previous warning %s)', async warned => {
+    let current = { ...access, publicationImpact: impact };
+    const post = vi.fn(() => new HttpResponse(null, { status: 204 }));
+    server.use(http.get(path(), () => HttpResponse.json(current)), http.post(`${path()}/pause`, post));
+    mount();
+    selectOrganization();
+    enterMember();
+    check();
+    await screen.findByRole('region', { name: impactName });
+    if (warned) {
+      current = { ...current, publicationImpact: zeroImpact };
+      fireEvent.click(confirm().button);
+      expect(await screen.findByRole('alert')).toHaveTextContent('details have changed');
+      expect(screen.getByRole('region', { name: impactName })).toHaveTextContent(impactChangedWarning);
+    }
+    const decision = confirm();
+    current = { ...current, publicationImpact: { ...impact, pendingReviews: 5 }, version: 'new-version' };
+    fireEvent.click(decision.button);
+    expect(await screen.findByRole('alert')).toHaveTextContent('details have changed');
+    expect(post).not.toHaveBeenCalled();
+    const region = screen.getByRole('region', { name: impactName });
+    expectImpact(region, current.publicationImpact);
+    expect(region).not.toHaveTextContent(impactChangedWarning);
+    const refreshed = confirm();
+    expect(refreshed.dialog).not.toHaveTextContent(impactChangedWarning);
+    current = { ...current, publicationImpact: zeroImpact };
+    fireEvent.click(refreshed.button);
+    expect(await screen.findByRole('alert')).toHaveTextContent('details have changed');
+    expect(screen.getByRole('region', { name: impactName })).toHaveTextContent(impactChangedWarning);
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { memberName: 'Changed employee' },
+    { organizationName: 'Changed organization' },
+    { paused: true },
+    { directoryState: 'suspended' as const },
+  ])('does not waive changes to employee access details after reviewing a changed estimate (%j)', async change => {
+    let current: EmployeeAccessDto = { ...access, publicationImpact: impact };
+    const post = vi.fn(() => new HttpResponse(null, { status: 204 }));
+    server.use(http.get(path(), () => HttpResponse.json(current)), http.post(`${path()}/pause`, post));
+    mount();
+    selectOrganization();
+    enterMember();
+    check();
+    await screen.findByRole('region', { name: impactName });
+    current = { ...current, publicationImpact: zeroImpact };
+    fireEvent.click(confirm().button);
+    expect(await screen.findByText(impactChangedWarning)).toBeVisible();
+    const next = confirm();
+    current = { ...current, ...change, publicationImpact: impact };
+    fireEvent.click(next.button);
+    expect(await screen.findByRole('alert')).toHaveTextContent('details have changed');
+    expect(post).not.toHaveBeenCalled();
+    expect(screen.queryByText(impactChangedWarning)).toBeNull();
+  });
+
+  it.each(['cancel', 'check', 'hide', 'target', 'wrong response target'] as const)(
+    'discards the estimate confirmation warning on %s', async reset => {
+      let current: EmployeeAccessDto = { ...access, publicationImpact: impact };
+      const post = vi.fn(() => new HttpResponse(null, { status: 204 }));
+      server.use(http.get(path(), () => HttpResponse.json(current)), http.post(`${path()}/pause`, post),
+        http.get(path(otherOrganization, otherMember), () => HttpResponse.json(current)), http.post(`${path(otherOrganization, otherMember)}/pause`, post));
+      const { rerender, refresh } = mount();
+      selectOrganization();
+      enterMember();
+      check();
+      await screen.findByRole('region', { name: impactName });
+      current = { ...current, publicationImpact: zeroImpact };
+      fireEvent.click(confirm().button);
+      expect(await screen.findByText(impactChangedWarning)).toBeVisible();
+      if (reset === 'cancel') {
+        const { dialog } = confirm();
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+      } else if (reset === 'check') {
+        check();
+      } else if (reset === 'hide') {
+        rerender(<OrganizationSharingContent overview={overview} visible={false} refresh={refresh} />);
+        rerender(<OrganizationSharingContent overview={overview} visible refresh={refresh} />);
+        check();
+      } else if (reset === 'target') {
+        current = { ...current, organizationId: otherOrganization, memberId: otherMember, memberName: 'Ben' };
+        selectOrganization(otherOrganization);
+        enterMember(otherMember);
+        check();
+      } else {
+        const { button } = confirm();
+        current = { ...current, memberId: otherMember };
+        fireEvent.click(button);
+        expect(await screen.findByRole('alert')).toHaveTextContent('Could not check employee access');
+        expect(post).not.toHaveBeenCalled();
+        expect(screen.queryByRole('region', { name: impactName })).toBeNull();
+        current = { ...current, memberId };
+        check();
+      }
+      const region = await screen.findByRole('region', { name: impactName });
+      expect(region).not.toHaveTextContent(impactChangedWarning);
+      const next = confirm();
+      expect(next.dialog).not.toHaveTextContent(impactChangedWarning);
+      current = { ...current, publicationImpact: impact };
+      fireEvent.click(next.button);
+      expect(await screen.findByRole('alert')).toHaveTextContent('details have changed');
+      expect(screen.getByRole('region', { name: impactName })).toHaveTextContent(impactChangedWarning);
+      expect(post).not.toHaveBeenCalled();
+    });
+
+  it('does not waive a new directory export after the administrator reviewed a changed estimate', async () => {
+    const page = membership();
+    let current: EmployeeAccessDto = { ...directoryAccess(page), paused: false, publicationImpact: impact };
+    const post = vi.fn(() => new HttpResponse(null, { status: 204 }));
+    server.use(http.get(path(), () => HttpResponse.json(current)), http.post(`${path()}/pause`, post));
+    mount();
+    selectOrganization();
+    enterMember();
+    check();
+    await screen.findByRole('region', { name: impactName });
+    current = { ...current, publicationImpact: zeroImpact };
+    fireEvent.click(confirm().button);
+    expect(await screen.findByText(impactChangedWarning)).toBeVisible();
+    const next = confirm();
+    expect(next.dialog).toHaveTextContent(impactChangedWarning);
+    current = { ...current, publicationImpact: impact, directoryMembership: {
+      ...page, departments: page.departments.map(entry => ({ ...entry, name: 'Updated department' })),
+    } };
+    fireEvent.click(next.button);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Directory membership changed');
+    expect(post).not.toHaveBeenCalled();
+    expect(screen.queryByText(impactChangedWarning)).toBeNull();
+    expect(screen.queryByRole('region', { name: impactName })).toBeNull();
+  });
+
+  it('discards the estimate confirmation when directory membership expires', async () => {
+    const page = membership();
+    let current: EmployeeAccessDto = { ...directoryAccess(page), paused: false, publicationImpact: impact };
+    const post = vi.fn(() => new HttpResponse(null, { status: 204 }));
+    server.use(http.get(path(), () => HttpResponse.json(current)), http.post(`${path()}/pause`, post));
+    mount();
+    selectOrganization();
+    enterMember();
+    check();
+    await screen.findByRole('region', { name: impactName });
+    current = { ...current, publicationImpact: zeroImpact };
+    fireEvent.click(confirm().button);
+    expect(await screen.findByText(impactChangedWarning)).toBeVisible();
+    const next = confirm();
+    expect(next.dialog).toHaveTextContent(impactChangedWarning);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse(page.validUntil));
+    try {
+      fireEvent.focus(window);
+      expect(screen.getByRole('alert')).toHaveTextContent('Directory membership has expired');
+      expect(screen.queryByText(impactChangedWarning)).toBeNull();
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(post).not.toHaveBeenCalled();
+    } finally { clock.mockRestore(); }
+  });
+
+  it('translates the changing-estimate warning before and during explicit confirmation', async () => {
+    let publicationImpact = impact;
+    server.use(http.get(path(), () => HttpResponse.json({ ...access, publicationImpact })));
+    mount();
+    selectOrganization();
+    enterMember();
+    check();
+    await screen.findByRole('region', { name: impactName });
+    publicationImpact = zeroImpact;
+    fireEvent.click(confirm().button);
+    expect(await screen.findByText(impactChangedWarning)).toBeVisible();
+    const translations = [
+      { locale: 'ru', warning: 'Оценка изменилась. При подтверждении доступ будет приостановлен, даже если оценка снова изменится.' },
+      { locale: 'es', warning: 'La estimación cambió. Si confirmas, se pausará el acceso aunque la estimación vuelva a cambiar.' },
+    ] as const;
+    for (const { locale, warning } of translations) {
+      act(() => setLanguage(locale));
+      expect(screen.getByText(warning)).toBeVisible();
+    }
+    act(() => setLanguage('en'));
+    const { dialog } = confirm();
+    for (const { locale, warning } of translations) {
+      act(() => setLanguage(locale));
+      expect(within(dialog).getByText(warning)).toBeVisible();
+    }
+  });
+
+  it('allows pausing immediately when the estimate remains unavailable', async () => {
+    let reads = 0;
+    const post = vi.fn(() => new HttpResponse(null, { status: 204 }));
+    server.use(http.get(path(), () => HttpResponse.json({ ...access, paused: ++reads > 2,
+      ...(reads === 1 ? { publicationImpact: null } : {}),
+    })), http.post(`${path()}/pause`, post));
+    mount();
+    selectOrganization();
+    enterMember();
+    check();
+    expect(await screen.findByText(impactUnavailable)).toBeVisible();
+    fireEvent.click(confirm().button);
+    expect(await screen.findByText('Local pause set')).toBeVisible();
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not show or compare the pause estimate when resuming', async () => {
+    let reads = 0;
+    const post = vi.fn(() => new HttpResponse(null, { status: 204 }));
+    server.use(http.get(path(), () => HttpResponse.json({ ...access, paused: ++reads <= 2,
+      publicationImpact: reads === 1 ? impact : zeroImpact,
+    })), http.post(`${path()}/resume`, post));
+    mount();
+    selectOrganization();
+    enterMember();
+    check();
+    await screen.findByText('Local pause set');
+    expect(screen.queryByRole('region', { name: impactName })).toBeNull();
+    const { dialog, button } = confirm('Resume access');
+    expect(within(dialog).queryByRole('region', { name: impactName })).toBeNull();
+    fireEvent.click(button);
+    expect(await screen.findByText('No local pause')).toBeVisible();
+    expect(post).toHaveBeenCalledTimes(1);
+    expectImpact(screen.getByRole('region', { name: impactName }), zeroImpact);
+  });
+
+  it('retains the first-page pause estimate during directory pagination and rechecks it before writing', async () => {
+    const first = membership();
+    const second = { ...membership(32), observedAt: first.observedAt, validUntil: first.validUntil };
+    let publicationImpact = impact;
+    const post = vi.fn(() => new HttpResponse(null, { status: 204 }));
+    server.use(http.get(path(), ({ request }) => HttpResponse.json(
+      new URL(request.url).searchParams.has('directoryOffset')
+        ? { ...directoryAccess(second), paused: false }
+        : { ...directoryAccess(first), paused: false, publicationImpact },
+    )), http.post(`${path()}/pause`, post));
+    mount();
+    selectOrganization();
+    enterMember();
+    check();
+    expectImpact(await screen.findByRole('region', { name: impactName }), impact);
+    fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
+    expect(await screen.findByText('group name 32')).toBeVisible();
+    expectImpact(screen.getByRole('region', { name: impactName }), impact);
+    publicationImpact = zeroImpact;
+    fireEvent.click(confirm().button);
+    expect(await screen.findByRole('alert')).toHaveTextContent('details have changed');
+    expect(post).not.toHaveBeenCalled();
+    expectImpact(screen.getByRole('region', { name: impactName }), zeroImpact);
+    expect(screen.queryByText('group name 32')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Load more' })).toBeEnabled();
+  }, 15_000);
+
+  it('translates the impact and its caveat in the card and pause confirmation', async () => {
+    server.use(http.get(path(), () => HttpResponse.json({ ...access, publicationImpact: impact })));
+    mount();
+    selectOrganization();
+    enterMember();
+    check();
+    await screen.findByRole('region', { name: impactName });
+    for (const { locale, name, action, cancel, publications, recipients, pending, caveat } of [
+      { locale: 'ru', name: 'Оценка влияния на коллег', action: 'Приостановить доступ', cancel: 'Отмена', publications: 'Одобренные публикации', recipients: 'Коллеги с доступом к ним', pending: 'Публикации на проверке', caveat: 'Фактическое использование неизвестно.' },
+      { locale: 'es', name: 'Impacto estimado en el equipo', action: 'Pausar acceso', cancel: 'Cancelar', publications: 'Publicaciones aprobadas en riesgo', recipients: 'Otros destinatarios de publicaciones aprobadas', pending: 'Revisiones pendientes', caveat: 'Se desconoce el uso real.' },
+    ] as const) {
+      act(() => setLanguage(locale));
+      const card = screen.getByRole('region', { name });
+      for (const text of [publications, recipients, pending, caveat]) expect(card).toHaveTextContent(text);
+      const { dialog } = confirm(action);
+      const estimate = within(dialog).getByRole('region', { name });
+      for (const text of [publications, recipients, pending, caveat]) expect(estimate).toHaveTextContent(text);
+      fireEvent.click(within(dialog).getByRole('button', { name: cancel }));
+      expect(screen.queryByRole('dialog')).toBeNull();
+    }
+  });
+
+  it('translates an unavailable estimate without suggesting a zero in the card or confirmation', async () => {
+    server.use(http.get(path(), () => HttpResponse.json(access)));
+    mount();
+    selectOrganization();
+    enterMember();
+    check();
+    await screen.findByRole('region', { name: impactName });
+    for (const { locale, name, action, cancel, unavailable } of [
+      { locale: 'ru', name: 'Оценка влияния на коллег', action: 'Приостановить доступ', cancel: 'Отмена', unavailable: 'Оценка влияния на публикации недоступна.' },
+      { locale: 'es', name: 'Impacto estimado en el equipo', action: 'Pausar acceso', cancel: 'Cancelar', unavailable: 'Estimación del impacto en publicaciones no disponible.' },
+    ] as const) {
+      act(() => setLanguage(locale));
+      const card = screen.getByRole('region', { name });
+      expect(card).toHaveTextContent(unavailable);
+      expect(card).not.toHaveTextContent('0');
+      const { dialog, button } = confirm(action);
+      const estimate = within(dialog).getByRole('region', { name });
+      expect(estimate).toHaveTextContent(unavailable);
+      expect(estimate).not.toHaveTextContent('0');
+      expect(button).toBeEnabled();
+      fireEvent.click(within(dialog).getByRole('button', { name: cancel }));
+    }
+  });
+
+  it('discards the prior estimate after cancellation and changing the selected employee, or hiding the section', async () => {
+    const post = vi.fn(() => new HttpResponse(null, { status: 204 }));
+    server.use(http.get(path(), () => HttpResponse.json({ ...access, publicationImpact: impact })),
+      http.get(path(otherOrganization, otherMember), () => HttpResponse.json({ ...access,
+        organizationId: otherOrganization, memberId: otherMember, memberName: 'Ben', publicationImpact: zeroImpact,
+      })), http.post(`${path()}/pause`, post));
+    const { rerender, refresh } = mount();
+    selectOrganization();
+    enterMember();
+    check();
+    await screen.findByRole('region', { name: impactName });
+    const { dialog } = confirm();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(post).not.toHaveBeenCalled();
+    selectOrganization(otherOrganization);
+    chooseInvitation(otherMember);
+    expect(screen.queryByRole('region', { name: impactName })).toBeNull();
+    check();
+    expectImpact(await screen.findByRole('region', { name: impactName }), zeroImpact);
+    confirm();
+    rerender(<OrganizationSharingContent overview={overview} visible={false} refresh={refresh} />);
+    rerender(<OrganizationSharingContent overview={overview} visible refresh={refresh} />);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByRole('region', { name: impactName })).toBeNull();
+    expect(post).not.toHaveBeenCalled();
   });
 
   it.each(['stale', 'suspended'] as const)('allows pausing with directory %s and blocks resumption', async (directoryState) => {
@@ -306,7 +760,7 @@ describe('Employee access', () => {
         entered.resolve();
         await preflight.promise;
       }
-      return HttpResponse.json(access);
+      return HttpResponse.json({ ...access, publicationImpact: impact });
     }), http.post(`${path()}/pause`, post));
     const { rerender, refresh } = mount();
     selectOrganization();
@@ -328,6 +782,7 @@ describe('Employee access', () => {
     expect(screen.queryByText('No local pause')).toBeNull();
     expect(screen.queryByText('Local pause set')).toBeNull();
     expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByRole('region', { name: impactName })).toBeNull();
   });
 
   it('shows the current directory path and direct groups, even when locally paused, loading each page on demand', async () => {

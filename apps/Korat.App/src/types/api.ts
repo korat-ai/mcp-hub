@@ -285,6 +285,12 @@ export interface DirectoryMembershipPage {
   groups: DirectoryMembershipEntry[];
 }
 
+export interface EmployeePublicationImpactDto {
+  approvedPublications: number;
+  otherRecipients: number;
+  pendingReviews: number;
+}
+
 export interface EmployeeAccessDto extends EmployeeAccessScope {
   organizationName: string;
   memberName: string | null;
@@ -292,6 +298,7 @@ export interface EmployeeAccessDto extends EmployeeAccessScope {
   paused: boolean;
   directoryState: 'local' | 'current' | 'stale' | 'suspended';
   directoryMembership?: DirectoryMembershipPage;
+  publicationImpact?: EmployeePublicationImpactDto;
 }
 
 export interface SharingOperationIdentity {

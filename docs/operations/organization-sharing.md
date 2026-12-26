@@ -154,18 +154,27 @@ alone does not establish membership.
 1. Choose **Check access**. Verify both IDs, especially when names coincide.
    The check excludes administrators, the signed-in operator, removed members
    and accounts without a unique active SSO link matching the directory.
-2. Confirm **Pause access** to stop the employee's access across this
+2. Read **Estimated impact on colleagues**. A person who published or
+   reviewed a service can affect other employees. For example, three
+   approved publications may serve just two people. Pending reviews are
+   counted separately. The estimate cannot tell you who is online or
+   whether someone used a service. If unavailable, you can still pause.
+3. Confirm **Pause access** to stop the employee's access across this
    organization at the next membership check. Personal Spaces and other
-   organizations stay independent. Services that require this person as a
-   reviewer or publisher can become unavailable to others.
-3. Check the returned status. After a lost response, check again before
+   organizations stay independent. If the estimate changes when you
+   confirm, review the new numbers. A warning on the updated card and
+   in the dialog lets you confirm even if the estimate changes again.
+   Changing employee, organization or membership version always requires
+   a fresh decision. Cancel to discard this confirmation.
+4. Check the returned status. After a lost response, check again before
    deciding what to do. A changed account, membership or operator role
    can require a new review. A pause and the directory's own status are
    separate. An import cannot clear the local pause.
-4. Choose **Resume access** only when the employee should be eligible
+5. Choose **Resume access** only when the employee should be eligible
    again. An imported employee also needs an active membership in a fresh
    snapshot. Close obsolete assignments and issue fresh invitations in
-   each required Space as described below.
+   each required Space as described below. The Space owner must retire
+   any stale publications and arrange a new submission and review.
 
 The pause and resume each advance the employee's membership generation.
 Old assignments cannot come back to life, including invitations tied to an
@@ -242,6 +251,24 @@ an optional safe member name, an opaque version, `paused` and `directoryState`
 (`local`, `current`, `stale` or `suspended`). Recheck this view before a decision
 and after the write. The server checks the reviewed version independently.
 Only local or current memberships are eligible for resume.
+
+The initial employee read can include `publicationImpact` before a pause.
+`approvedPublications` counts currently eligible approvals in this organization
+that depend on the employee as publisher or reviewer. `otherRecipients` counts
+the distinct people receiving those approvals. `pendingReviews` counts submitted
+publications still eligible for a decision. An employee's own receipts and
+personal catalog are outside all three counts. These aggregate counts confer
+no visibility into private Spaces or individual services.
+
+Treat a missing estimate as unknown. The first page alone computes it, with
+a budget of three seconds, 512 candidate records and eight Space bindings.
+If the read exceeds a limit, cannot establish directory freshness or times out,
+the card omits the estimate entirely. Do not infer zero from a partial read.
+The browser compares all three numbers and their availability on a fresh
+first-page read before submitting. The estimate describes a database
+snapshot taken during the read. A later or equal-count change can still
+occur. The member version protects the employee decision independently.
+Never include counts in a pause or resume command.
 
 For a current imported employee the additive `directoryMembership` object
 holds `observedAt`, `validUntil`, `departmentCount`, `groupCount`, `offset`

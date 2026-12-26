@@ -12,6 +12,7 @@ on:
       - 'apps/Korat.Cloud/Mcp/Space/PublicationReview.cs'
       - 'apps/Korat.Cloud/Mcp/Space/SharedServiceAccess.cs'
       - 'src/Korat.Domain/McpServerDefinition.cs'
+      - 'src/Korat.Domain/Organizations/**'
       - 'src/Korat.Persistence/Publication*.cs'
       - 'src/Korat.Persistence/EfOrganizationSharing*.cs'
       - 'src/Korat.Persistence/KoratDbContext.cs'
@@ -108,7 +109,9 @@ jobs:
               "PendingReviewShowsVerifiedSpaceOwnerOnlyToItsReviewer",
           }
           interrupted = "CompletedReviewOmitsSpaceOwnerAndRetainsItsReceiptWhenTheReplyIsInterrupted"
-          selected = "|".join(f"FullyQualifiedName={suite}.{name}" for name in sorted(required | {interrupted}))
+          impact = product["MEMBER_IMPACT_CASES"]
+          impact_methods = {case if isinstance(case, str) else case[0] for case in impact}
+          selected = "|".join(f"FullyQualifiedName={suite}.{name}" for name in sorted(required | {interrupted} | impact_methods))
           subprocess.run([
               "dotnet", "test", "tests/Korat.Auth.Tests", "--filter", selected,
               "--results-directory", work, "--logger", "trx;LogFileName=Review.trx",
@@ -116,6 +119,7 @@ jobs:
           report = work / "Review.trx"
           product["check_trx"](report, {suite}, required_cases={suite: (
               *sorted(required),
+              *impact,
               (interrupted, 'action: "approve", status: "approved"'),
               (interrupted, 'action: "reject", status: "rejected"'),
           )})

@@ -112,13 +112,25 @@ OWNER_REVOCATION_EXPECTED = {
     ),
 }
 REQUEST_CASES = (
+    "MemberImpactCountsDistinctApprovedRecipientsAndPendingReviewsAcrossRoles",
+    "MemberImpactExcludesReplacedWithdrawnInvalidatedAndUnsubmittedPublications",
+    "MemberImpactDuringApprovalUsesOneSnapshotAndRefreshesBeforePause",
+    "MemberImpactUnavailableStillAllowsImmediatePause",
+    "MemberImpactExpiresWithDirectoryEvenForLocalReviewer",
+    "MemberImpactFollowsCatalogAcrossClockCorrections",
+    "MemberImpactDiscardsResultsWhenAdministratorProofExpiresAtCommit",
     "ConnectionAttemptRecordsOnlyTheExactConfirmedRequestForBothInboxReaders",
     "WithdrawalCheckKeepsTheInboxReadableAcrossHistoryUpgradeAndRollback",
     "RequestAfterOwnerDenialNeedsANewRequestAndEmployeeConfirmation",
     "RequestReferenceRemainsTheSameWhenApprovalBecomesReadyAndIsConsumed",
     "RequestReturnStopsShowingApprovalAtItsOriginalDeadlineWithoutExpiringTheRowOnGet",
 )
+IMPACT = "MemberPauseBreaksOnlyDependentPublicationApprovalsEvenAfterResume"
 EMPLOYEE_ROWS = (
+    IMPACT + '(role: "publisher")',
+    IMPACT + '(role: "reviewer")',
+    IMPACT + '(role: "recipient")',
+    IMPACT + '(role: "reviewerAndRecipient")',
     *REQUEST_CASES,
     WITHDRAWAL + "(legacyExecution: False)",
     WITHDRAWAL + "(legacyExecution: True)",
@@ -149,7 +161,7 @@ def product_rows(name):
             method = case[0] if isinstance(case, tuple) else case
             if name == PUBLICATION and (method in REQUEST_CASES or method in MEMBER_PILOT_EXPECTED
                                         or method in OWNER_REVOCATION_EXPECTED
-                                        or method in (QUEUED_WORKER, QUEUED_SCHEDULED, WITHDRAWAL)):
+                                        or method in (QUEUED_WORKER, QUEUED_SCHEDULED, WITHDRAWAL, IMPACT)):
                 continue
             yield f"{case[0]}({case[1]})" if isinstance(case, tuple) else case
 
