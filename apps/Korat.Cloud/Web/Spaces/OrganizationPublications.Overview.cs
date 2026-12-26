@@ -10,6 +10,10 @@ internal sealed record PublicationServerDto(string ServerId, Guid SourceRevision
 internal sealed record PublicationManagedDto(Guid BindingId, string SpaceName,
     PublicationMemberDto[] Members, PublicationServerDto[] Sources);
 internal sealed record PublicationSpaceOwnerDto(Guid AccountId, string? DisplayName);
+internal sealed record PublicationRecoveryDto(string ServerId, bool OwnerAsPublisher,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] Guid? PublisherAssignmentId,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] Guid? ReviewerAssignmentId,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] Guid? RecipientAssignmentId);
 internal sealed record PublicationWorkDto(Guid Id, Guid BindingId, string SpaceName, string Name, string Mode,
     Guid SourceRevision, Guid PublisherId, Guid ReviewerId, Guid RecipientId, string Status,
     bool CanSubmit, bool CanDecide, bool CanWithdraw, string? PublisherName, string? ReviewerName,
@@ -18,6 +22,9 @@ internal sealed record PublicationWorkDto(Guid Id, Guid BindingId, string SpaceN
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public PublicationSpaceOwnerDto? SpaceOwner { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public PublicationRecoveryDto? Recovery { get; init; }
 }
 internal sealed record PublicationItemDto(Guid Id, string SpaceName, string Name, string Mode);
 internal sealed record PublicationOverview(Guid AccountId, List<PublicationManagedDto> Managed,
@@ -72,7 +79,8 @@ internal sealed partial class OrganizationPublications
                 var authority = PublicationAuthority.TryCreate(scope, row, current, clock);
                 var publisher = authority?.Publisher.Matches(caller) == true;
                 var reviewer = authority?.Reviewer.Matches(caller) == true;
-                var mayWithdraw = !catalogOnly && CanWithdraw(scope, row, caller, clock.GetUtcNow());
+                var now = clock.GetUtcNow();
+                var mayWithdraw = !catalogOnly && CanWithdraw(scope, row, caller, now);
                 if (!catalogOnly && (manager || publisher || mayWithdraw || reviewer && row.CandidateId != null))
                 {
                     var status = authority is null ? "stale" : row.CandidateId is null ? "assigned"
@@ -80,11 +88,12 @@ internal sealed partial class OrganizationPublications
                     var canDecide = reviewer && status == "pending";
                     var spaceOwner = canDecide && authority is { Owner: var owner }
                         ? new PublicationSpaceOwnerDto(owner.AccountId, owner.DisplayName) : null;
-                    // The owner can identify an unchanged source already in Managed
-                    // after a role ends. A replacement must never label this row.
-                    var retainedSourceName = manager && authority is null && mayWithdraw &&
-                        row.InvalidatedAt is null && current is not null && current.MatchesDefinition(scope, row)
-                        ? EfOrganizationSharing.DisplayLabel(current.Snapshot.Server.DisplayName, row.ServerId) : null;
+                    // The owner can prepare a fresh review only for the exact source
+                    // already in Managed. The label may be masked independently.
+                    var canPrepareRecovery = manager && authority is null && mayWithdraw &&
+                        row.InvalidatedAt is null && current is not null && current.MatchesDefinition(scope, row);
+                    var retainedSourceName = canPrepareRecovery
+                        ? EfOrganizationSharing.DisplayLabel(current!.Snapshot.Server.DisplayName, row.ServerId) : null;
                     result.Work.Add(new(row.Id, id, scope.SpaceName,
                         authority is null ? "Unavailable service" : current!.Snapshot.Server.DisplayName,
                         row.Mode, row.SourceRevision, row.PublisherId, row.ReviewerId, row.RecipientId, status,
@@ -93,7 +102,8 @@ internal sealed partial class OrganizationPublications
                         authority?.Reviewer.DisplayName, authority?.Recipient.DisplayName,
                         row.PublisherNode == null ? null : row.ExecutionBinding, retainedSourceName)
                     {
-                        SpaceOwner = spaceOwner
+                        SpaceOwner = spaceOwner,
+                        Recovery = canPrepareRecovery ? RecoveryFor(scope, row, now) : null
                     });
                 }
 
@@ -114,5 +124,22 @@ internal sealed partial class OrganizationPublications
         await tx.CommitAsync(ct);
         if (caller.ProofExpiresAt <= clock.GetUtcNow()) throw new SharingRejected(SharingFailure.Unauthenticated);
         return (result, requests);
+    }
+
+    private static PublicationRecoveryDto RecoveryFor(PublicationScope scope, OrganizationPublication row,
+        DateTimeOffset now)
+    {
+        bool IsCurrent(Guid? assignment, Guid account, long generation) =>
+            scope.Participant(assignment) is { } participant && participant.AccountId == account &&
+            participant.Session.Generation == generation && scope.Directory.Resolve(participant.Session, now) is not null;
+
+        Guid? CurrentAssignment(Guid? assignment, Guid account, long generation) =>
+            assignment is not null && IsCurrent(assignment, account, generation) ? assignment : null;
+
+        return new(row.ServerId,
+            row.PublisherAssignmentId is null && IsCurrent(null, row.PublisherId, row.PublisherGeneration),
+            CurrentAssignment(row.PublisherAssignmentId, row.PublisherId, row.PublisherGeneration),
+            CurrentAssignment(row.ReviewerAssignmentId, row.ReviewerId, row.ReviewerGeneration),
+            CurrentAssignment(row.RecipientAssignmentId, row.RecipientId, row.RecipientGeneration));
     }
 }

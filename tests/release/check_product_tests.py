@@ -35,6 +35,14 @@ MEMBER_IMPACT_CASES = (
     "MemberImpactFollowsCatalogAcrossClockCorrections",
     "MemberImpactDiscardsResultsWhenAdministratorProofExpiresAtCommit",
 )
+OWNER_RECOVERY_CASES = (
+    *(("RecoverExactlyOnePublicationAfterMemberPause", f'role: "{role}", local: {local}')
+      for role in ("publisher", "reviewer") for local in (False, True)),
+    *(("OwnerRecoveryUsesOnlyCurrentOriginalAssignments", f'role: "{role}"')
+      for role in ("publisher", "reviewer", "recipient")),
+    *(("OwnerRecoveryRequiresUnchangedValidSource", f'change: "{change}"')
+      for change in ("definition", "replacement", "profile", "invalidated")),
+)
 MEMBER_PILOT_CASES = (
     *(("MemberPilotResumesAfterApprovalAndReadsTheReviewedSource",
        f"fixedOwnerUrl: {fixed}, implicitCallback: {implicit}")
@@ -97,6 +105,7 @@ PRODUCT_CASES = {
     PILOT_WEB_CLASS: (
         *PILOT_WEB_CASES,
         *MEMBER_IMPACT_CASES,
+        *OWNER_RECOVERY_CASES,
         *MEMBER_PILOT_CASES,
         *QUEUED_REMOVAL_CASES,
         *WITHDRAWAL_CASES,

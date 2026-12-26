@@ -30,6 +30,7 @@ on:
       - 'apps/Korat.App/src/lib/api.ts'
       - 'apps/Korat.App/src/types/api.ts'
       - 'apps/Korat.App/src/routes/account.services.tsx'
+      - 'apps/Korat.App/tests/lib/sharedServiceTargets.test.ts'
       - 'apps/Korat.App/tests/routes/account-services.test.tsx'
       - 'apps/Korat.App/tests/routes/team-languages.test.tsx'
       - 'apps/Korat.App/package*.json'
@@ -57,7 +58,7 @@ jobs:
         run: |
           npm ci
           npm run build
-          npm test -- tests/routes/account-services.test.tsx tests/routes/team-languages.test.tsx --passWithNoTests=false
+          npm test -- tests/lib/sharedServiceTargets.test.ts tests/routes/account-services.test.tsx tests/routes/team-languages.test.tsx --passWithNoTests=false
 
   versions:
     name: Publication review and version history (PostgreSQL 16)
@@ -109,9 +110,9 @@ jobs:
               "PendingReviewShowsVerifiedSpaceOwnerOnlyToItsReviewer",
           }
           interrupted = "CompletedReviewOmitsSpaceOwnerAndRetainsItsReceiptWhenTheReplyIsInterrupted"
-          impact = product["MEMBER_IMPACT_CASES"]
-          impact_methods = {case if isinstance(case, str) else case[0] for case in impact}
-          selected = "|".join(f"FullyQualifiedName={suite}.{name}" for name in sorted(required | {interrupted} | impact_methods))
+          lifecycle = (*product["MEMBER_IMPACT_CASES"], *product["OWNER_RECOVERY_CASES"])
+          methods = {case if isinstance(case, str) else case[0] for case in lifecycle}
+          selected = "|".join(f"FullyQualifiedName={suite}.{name}" for name in sorted(required | {interrupted} | methods))
           subprocess.run([
               "dotnet", "test", "tests/Korat.Auth.Tests", "--filter", selected,
               "--results-directory", work, "--logger", "trx;LogFileName=Review.trx",
@@ -119,7 +120,7 @@ jobs:
           report = work / "Review.trx"
           product["check_trx"](report, {suite}, required_cases={suite: (
               *sorted(required),
-              *impact,
+              *lifecycle,
               (interrupted, 'action: "approve", status: "approved"'),
               (interrupted, 'action: "reject", status: "rejected"'),
           )})

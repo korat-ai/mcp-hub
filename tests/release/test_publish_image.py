@@ -18,7 +18,8 @@ import yaml
 
 from check_product_tests import (
     AUTH_PROJECT, INTEGRATION_PROJECT, PERSISTENCE_PROJECT, PILOT_WEB_CASES, PILOT_WEB_CLASS,
-    MEMBER_IMPACT_CASES, MEMBER_PILOT_CASES, OWNER_REVOCATION_CASES, PRODUCT_CASES, QUEUED_REMOVAL_CASES, WITHDRAWAL_CASES, SUITES, check_trx, main,
+    MEMBER_IMPACT_CASES, MEMBER_PILOT_CASES, OWNER_RECOVERY_CASES, OWNER_REVOCATION_CASES,
+    PRODUCT_CASES, QUEUED_REMOVAL_CASES, WITHDRAWAL_CASES, SUITES, check_trx, main,
 )
 
 
@@ -1116,7 +1117,8 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
         ]
         ordinary = [(name, "OtherPassingTest", "Passed") for name in sorted(required - {overview})]
         # The employee report tests exercise the individual theory rows separately.
-        for case in (*MEMBER_IMPACT_CASES, *MEMBER_PILOT_CASES, *QUEUED_REMOVAL_CASES, *WITHDRAWAL_CASES, *OWNER_REVOCATION_CASES):
+        for case in (*MEMBER_IMPACT_CASES, *MEMBER_PILOT_CASES, *QUEUED_REMOVAL_CASES, *WITHDRAWAL_CASES,
+                     *OWNER_RECOVERY_CASES, *OWNER_REVOCATION_CASES):
             label = f"{case[0]}({case[1]})" if isinstance(case, tuple) else case
             ordinary.append((web, label, "Passed"))
         cases = [(name, method, "Passed") for name, method in critical]

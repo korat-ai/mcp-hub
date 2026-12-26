@@ -96,6 +96,18 @@ MEMBER_PILOT_EXPECTED = {
     "MemberPilotIsOffByDefaultEvenWithAllSupportingServices": ("",),
     "MemberPilotWaitsForTheWholeMigrationHistoryBeforeSeeding": ("",),
 }
+OWNER_RECOVERY_EXPECTED = {
+    "RecoverExactlyOnePublicationAfterMemberPause": (
+        '(role: "publisher", local: False)', '(role: "publisher", local: True)',
+        '(role: "reviewer", local: False)', '(role: "reviewer", local: True)',
+    ),
+    "OwnerRecoveryUsesOnlyCurrentOriginalAssignments": (
+        '(role: "publisher")', '(role: "reviewer")', '(role: "recipient")',
+    ),
+    "OwnerRecoveryRequiresUnchangedValidSource": (
+        '(change: "definition")', '(change: "replacement")', '(change: "profile")', '(change: "invalidated")',
+    ),
+}
 OWNER_REVOCATION_EXPECTED = {
     "OwnerRevocationRetiresTheConfirmationCommittedWhileItWaited": ("",),
     "OwnerRevocationRequiresCurrentOwnerAndApprovedVersion": ("",),
@@ -135,6 +147,7 @@ EMPLOYEE_ROWS = (
     WITHDRAWAL + "(legacyExecution: False)",
     WITHDRAWAL + "(legacyExecution: True)",
     *(method + suffix for method, suffixes in MEMBER_PILOT_EXPECTED.items() for suffix in suffixes),
+    *(method + suffix for method, suffixes in OWNER_RECOVERY_EXPECTED.items() for suffix in suffixes),
     *(method + suffix for method, suffixes in OWNER_REVOCATION_EXPECTED.items() for suffix in suffixes),
     *(method + suffix for method in (QUEUED_WORKER, QUEUED_SCHEDULED) for suffix in QUEUED_SUFFIXES),
 )
@@ -160,6 +173,7 @@ def product_rows(name):
         for case in PRODUCT_CASES.get(name, ()):
             method = case[0] if isinstance(case, tuple) else case
             if name == PUBLICATION and (method in REQUEST_CASES or method in MEMBER_PILOT_EXPECTED
+                                        or method in OWNER_RECOVERY_EXPECTED
                                         or method in OWNER_REVOCATION_EXPECTED
                                         or method in (QUEUED_WORKER, QUEUED_SCHEDULED, WITHDRAWAL, IMPACT)):
                 continue
