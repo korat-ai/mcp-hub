@@ -11,6 +11,7 @@ public partial class SessionRoutingTableTests
     [Theory]
     [InlineData("current")]
     [InlineData("incompatible")]
+    [InlineData("cancelled")]
     [InlineData("missing")]
     [InlineData("server")]
     [InlineData("connection")]
@@ -24,7 +25,12 @@ public partial class SessionRoutingTableTests
     public async Task MemberToolDispatchStaysOnTheSelectedHttpRoute(string scenario)
     {
         var backplane = new FakeBackplane();
-        var proxy = new PersonalApprovalHttpProxy { Incompatible = scenario == "incompatible" };
+        using var cancellation = new CancellationTokenSource();
+        var proxy = new PersonalApprovalHttpProxy
+        {
+            Incompatible = scenario is "incompatible" or "cancelled",
+            CancelDuringDispatch = scenario == "cancelled" ? cancellation : null
+        };
         var lookups = new List<string>();
         await using var table = new SessionRoutingTable(backplane, new FakeResolver(), NoopInspector(),
             _ => new FakeSessionGrain(), key => { lookups.Add(key); return proxy; },
@@ -43,10 +49,19 @@ public partial class SessionRoutingTableTests
             scenario == "connection" ? "other" : connection.Value, "consumer", Guid.NewGuid(), "grant", "get_runbook",
             new(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid()));
 
-        var outcome = await table.ForwardFrameWithOutcomeAsync(scenario == "sender" ? Publisher : agent,
-            frame, default, memberAuthorized: scenario != "unauthorized",
+        var pending = table.ForwardFrameWithOutcomeAsync(scenario == "sender" ? Publisher : agent,
+            frame, cancellation.Token, memberAuthorized: scenario != "unauthorized",
             authorizePersonal: scenario == "personal" ? _ => Task.FromResult(true) : null, memberTool: stamp);
 
+        if (scenario == "cancelled")
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+            Assert.Single(proxy.MemberDispatches);
+            Assert.Empty(proxy.Dispatches);
+            Assert.Empty(backplane.Published);
+            return;
+        }
+        var outcome = await pending;
         Assert.Equal(scenario switch
         {
             "current" => FrameForwardOutcome.Delivered,

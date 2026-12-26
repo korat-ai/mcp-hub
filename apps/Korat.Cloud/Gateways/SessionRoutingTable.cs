@@ -1141,10 +1141,11 @@ public sealed partial class SessionRoutingTable : IAsyncDisposable
                     else
                         await proxy.DispatchFrameAsync(bytes, r.AgentConnectionId, sessionId, cancellationToken);
                 }
-                catch (Exception) when (memberTool is not null && !cancellationToken.IsCancellationRequested)
+                catch (Exception) when (memberTool is not null)
                 {
                     // Receiver compatibility and acceptance are uncertain. Retire this
                     // backend without retrying or synthesizing an uncorrelated response.
+                    cancellationToken.ThrowIfCancellationRequested();
                     return FrameForwardOutcome.DeliveryUnknown;
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)

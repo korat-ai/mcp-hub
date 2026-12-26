@@ -297,11 +297,11 @@ public sealed class HttpDispatchTests
         Assert.Empty(transport.Attempts);
     }
 
-    private static HttpMcpClient CreateClient(RecordingTransport transport,
+    internal static HttpMcpClient CreateClient(RecordingTransport transport,
         Func<CancellationToken, Task<Func<bool>?>> check)
         => new(new HttpClient(transport), "https://mcp.example.test/", null, check);
 
-    private sealed class RecordingTransport(HttpStatusCode responseStatus = HttpStatusCode.OK) : HttpMessageHandler
+    internal sealed class RecordingTransport(HttpStatusCode responseStatus = HttpStatusCode.OK) : HttpMessageHandler
     {
         public List<string> Attempts { get; } = [];
         public string? LastPostSession { get; private set; }

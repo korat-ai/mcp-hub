@@ -124,6 +124,41 @@ public sealed class MemberToolWorkerTests
     }
 
     [Fact]
+    public async Task WitnessedPostsIsolateChangesBetweenGrants()
+    {
+        var first = Open("a");
+        var sibling = Open("b");
+        var other = Open("c", grant: "independent");
+        var window = new NotificationWindow(_clock);
+        var permission = new TaskCompletionSource<Func<bool>?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var local = new HttpDispatchTests.RecordingTransport();
+        var independent = new HttpDispatchTests.RecordingTransport();
+        using var primary = HttpDispatchTests.CreateClient(local, _ => permission.Task);
+        using var neighbor = HttpDispatchTests.CreateClient(independent, _ => permission.Task);
+
+        Task<HttpMcpMessage> Start(HttpMcpClient client, MemberToolWorkers.Worker worker, string session, string grant)
+        {
+            var stamp = Assert.IsType<MemberToolWorkerStamp>(worker.Read(session, "client", _activation, grant, window));
+            var evidence = new MemberToolDispatchStamp("server", session, "client", "consumer", _activation,
+                grant, "get_runbook", stamp);
+            var request = HttpMcpMessage.Request(session, "tools/call", new { name = evidence.ToolName });
+            return client.SendWitnessedAsync(request, null, 4096,
+                worker.ObserveDispatch(() => worker.Matches(evidence, window)), default);
+        }
+
+        var stale = Start(primary, first, "a", "grant");
+        var unaffected = Start(neighbor, other, "c", "independent");
+        Assert.Empty(local.Attempts);
+        Assert.Empty(independent.Attempts);
+        sibling.ReceiveChange(HttpMethod.Get);
+        permission.SetResult(() => true);
+        await Assert.ThrowsAsync<HttpMcpToolChangedException>(() => stale.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal("c", (await unaffected.WaitAsync(TimeSpan.FromSeconds(5))).Id!.GetValue<string>());
+        Assert.Empty(local.Attempts);
+        Assert.Equal(["tools/call"], independent.Attempts);
+    }
+
+    [Fact]
     public void Close_is_immediate_and_a_late_record_cannot_certify_a_retry()
     {
         var worker = Open("a");

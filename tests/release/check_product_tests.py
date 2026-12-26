@@ -296,6 +296,7 @@ PRODUCT_CASES = {
         "Close_is_immediate_and_a_late_record_cannot_certify_a_retry",
         "Post_only_and_unrecorded_get_invalidate_exact_grant_without_proving_their_own_stream",
         "WitnessRequiresExactBindingAndLiveWorker",
+        "WitnessedPostsIsolateChangesBetweenGrants",
     ),
     f"{AUTH_PROJECT}.SpaceMcp.MemberCatalogTests": (
         *((method, f"attributed: {attributed}")
@@ -317,7 +318,7 @@ PRODUCT_CASES = {
     ),
     f"{AUTH_PROJECT}.SessionRoutingTableTests": (
         *(("MemberToolDispatchStaysOnTheSelectedHttpRoute", f'scenario: "{scenario}"')
-          for scenario in ("current", "incompatible", "missing", "server", "connection", "session",
+          for scenario in ("current", "incompatible", "cancelled", "missing", "server", "connection", "session",
                            "sender", "agent", "publisher", "encrypted", "personal", "unauthorized")),
     ),
     f"{AUTH_PROJECT}.SpaceMcp.EmployeeActionFieldsTests": (
