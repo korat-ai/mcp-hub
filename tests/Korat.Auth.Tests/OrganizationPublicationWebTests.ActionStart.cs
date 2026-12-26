@@ -83,12 +83,21 @@ public sealed partial class OrganizationPublicationWebTests
             })
             {
                 await queue.SendAsync(changed);
-                await queue.ReplyAsync(341, allowed: false);
+                // Even a generic refusal belongs to the original receiver.
+                // The next item on this FIFO is the barrier for the missing reply.
+                if (changed.ReceiverId == original.ReceiverId)
+                {
+                    await queue.ReplyAsync(341, allowed: false);
+                    Assert.Equal(changed, queue.ReturnedReplies.Last().Dispatch);
+                }
                 await AssertNeverStartedAsync(source, changed);
             }
             queue.AssertReceived(source);
             await queue.SendAsync(original);
             await queue.ReplyAsync(341, allowed: true);
+            Assert.Equal(8, queue.OfferedReplies.Count);
+            Assert.All(queue.OfferedReplies, r => Assert.Equal(original.ReceiverId, r.Dispatch.ReceiverId));
+            queue.AssertNoOrdinaryReply();
             queue.AssertReceived(source, 341);
         });
 

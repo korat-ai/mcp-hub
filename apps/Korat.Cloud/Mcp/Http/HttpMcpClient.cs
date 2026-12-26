@@ -11,6 +11,15 @@ internal sealed class HttpMcpToolWitness(object gate, Func<bool> isCurrent)
 {
     public bool IsCurrent() => isCurrent();
 
+    // Only synchronous invocation is serialized with local invalidation.
+    internal void InvokeIfCurrent(Action invoke)
+    {
+        lock (gate)
+        {
+            if (IsCurrent()) invoke();
+        }
+    }
+
     public Task<HttpResponseMessage> Start(Action demandPermission, Func<Task<HttpResponseMessage>> send)
     {
         lock (gate)

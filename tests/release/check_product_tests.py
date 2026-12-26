@@ -155,6 +155,23 @@ PRODUCT_CASES = {
         "EmployeeActionFieldsCompareBothSidesWithoutChangingSearchOrAudit",
         "EmployeeActionFieldsRequireUnambiguousHeadersAndTwoEligibleVersions",
         "EmployeeActionFieldsBoundEscapedPagesAndRejectReusedOrStalePositions",
+        *(("ActionOutputWithholdsAfterReceiverWaitWhenPolicyChanges",
+           f"sourceError: {error}, restoreWhileWaiting: {restore}")
+          for error in (False, True) for restore in (False, True)),
+        *(("ActionOutputInvokedBeforeEditMayReturnAfterEdit", f"sourceError: {error}")
+          for error in (False, True)),
+        *(("ActionOutputIncompatibleReceiverCannotReceiveResultOrRefusal",
+           f'target: "{target}", sourceRefused: {refused}')
+          for target in ("ordinary", "unbound", "missing") for refused in (False, True)),
+        "ActionOutputWaitingForAnnaReceiverDoesNotDelayBorisOnTheSameProxy",
+        *(("ActionOutputReservationHoldsEditOnlyUntilInvocation", f'change: "{change}"')
+          for change in ("unchanged", "unbound", "observation", "lost-commit")),
+        *(("ActionOutputNoRetryAfterUncertainOrDeclinedCallback", f'outcome: "{outcome}"')
+          for outcome in ("throw", "fault", "decline")),
+        "ActionOutputLimitSendsBothControlMessagesAfterReleasingTheWriter",
+        "ActionOutputWithheldContentDoesNotUseTheRefusalsByteBudget",
+        "ActionOutputNoCompletionBeforeReturnEvenAfterTheReceiverDrains",
+        "ActionOutputBindsOnlyOneCompleteResponseAndFreezesErrorData",
         *(("ActionStartFailedAcknowledgementsKeepWorkerUntilHttpReturns", f"committed: {committed}")
           for committed in (False, True)),
         *(("ActionStartReservationAndPolicyEditSerializeAtCommit", f"editFirst: {edit}")
@@ -543,6 +560,8 @@ PRODUCT_CASES = {
         "Get_Unauthenticated_Returns401",
     ),
     f"{PERSISTENCE_PROJECT}.MemberActivationStorageTests": (
+        "MemberActionOutputUpgradeAndEmptyRollbackPreserveStartHistory",
+        "MemberActionOutputBindsStartedAttemptAndPreservesInvocationHistory",
         "MemberActionStartUpgradeAndEmptyRollbackPreserveExistingApprovals",
         "MemberActionStartRequiresOriginalExecutionAndSingleUseReservation",
         "MemberToolObservationMigrationDropsOnlyReviewEvidenceAndCanBeReapplied",

@@ -17,7 +17,7 @@ internal sealed partial class MemberOpeningRecovery
             return MemberInvalidationDecision.History;
         // A sealed session or a stopped HTTP execution cannot settle an
         // individual attempt whose start acknowledgement is still missing.
-        if (await MemberActionStart.HasPendingForChangeAsync(db, activationId, grantId, ct))
+        if (await MemberActionStart.HasOutstandingForRemovalAsync(db, activationId, grantId, ct))
             return MemberInvalidationDecision.Confirmation;
         if (summary.History == OpeningHistory.NoOpenings) return MemberInvalidationDecision.Completed;
 

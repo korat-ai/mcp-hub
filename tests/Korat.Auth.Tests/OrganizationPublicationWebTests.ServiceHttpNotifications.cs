@@ -96,8 +96,8 @@ public sealed partial class OrganizationPublicationWebTests
         }
         var backplane = InvalidationFake<IRelayBackplane>((method, args) =>
         {
-            if (method.Name == nameof(IRelayBackplane.SubscribeConnectionAsync) && localConnection is { } local)
-                return new NullRelayBackplane().SubscribeConnectionAsync(local,
+            if (method.Name == nameof(IRelayBackplane.SubscribeConnectionAsync))
+                return new NullRelayBackplane().SubscribeConnectionAsync((ConnectionId)args![0]!,
                     (Func<GatewayToNodeMessage, CancellationToken, Task>)args![1]!, (CancellationToken)args[2]!);
             if (method.Name != nameof(IRelayBackplane.PublishToConnectionAsync))
                 throw new NotSupportedException(method.Name);
@@ -127,7 +127,7 @@ public sealed partial class OrganizationPublicationWebTests
                 PublishAsync(id, message, token)), ct);
         await proxy.OnActivateAsync(ct);
 
-        try { await run(new NotificationProbe(proxy, captured.Reader, ct)); }
+        try { await run(new NotificationProbe(proxy, routes, captured.Reader, PublishAsync, ct)); }
         finally { await proxy.OnDeactivateAsync(default, CancellationToken.None); }
     }
 
@@ -139,12 +139,65 @@ public sealed partial class OrganizationPublicationWebTests
         public Task WriteAsync(GatewayToNodeMessage message, CancellationToken ct) => write(message, ct);
     }
 
-    private sealed class NotificationProbe(HttpMcpProxyGrain proxy,
-        ChannelReader<(ConnectionId Connection, GatewayToNodeMessage Message)> captured, CancellationToken ct)
+    private sealed class SyntheticActionReplyWriter(
+        Func<GatewayToNodeMessage, CancellationToken, Task> write, QueuedReads queue)
+        : Grpc.Core.IAsyncStreamWriter<GatewayToNodeMessage>, IMemberActionReplyWriter
+    {
+        public Grpc.Core.WriteOptions? WriteOptions { get; set; }
+        public Task WriteAsync(GatewayToNodeMessage message) => write(message, CancellationToken.None);
+        public Task WriteAsync(GatewayToNodeMessage message, CancellationToken ct) => write(message, ct);
+        public Task<bool> WriteReplyAsync(MemberActionReply reply) => queue.RecordReplyAsync(reply);
+    }
+
+    private sealed class NotificationProbe(HttpMcpProxyGrain proxy, SessionRoutingTable routes,
+        ChannelReader<(ConnectionId Connection, GatewayToNodeMessage Message)> captured,
+        Func<ConnectionId, GatewayToNodeMessage, CancellationToken, Task<bool>> publish, CancellationToken ct)
     {
         public HttpMcpProxyGrain Proxy => proxy;
         internal QueuedCallBoundary Restricted { get; } = new(proxy);
         public CancellationToken Token => ct;
+
+        internal void SetOutputBudget(RelaySession session, long bytes) =>
+            routes.OpenSession(session.Id, session.ClientNodeId, session.PublisherNodeId, session.McpServerId,
+                session.SpaceId, session.AgentConnectionId, new() { SessionHardLimitBytes = bytes }, isHttpCloud: true);
+
+        internal async Task ExpectOutputLimitAsync(RelaySession session, long bytes)
+        {
+            var (connection, message) = await captured.ReadAsync(ct);
+            Assert.Equal(session.AgentConnectionId, connection);
+            Assert.Equal(session.Id.Value, message.PayloadLimitExceeded.SessionId);
+            Assert.Equal("session_hard_limit", message.PayloadLimitExceeded.LimitName);
+            Assert.Equal((ulong)bytes, message.PayloadLimitExceeded.LimitBytes);
+            var (closed, signal) = await captured.ReadAsync(ct);
+            Assert.Equal(connection, closed);
+            Assert.Equal(session.Id.Value, signal.CloseSession.SessionId);
+            Assert.Equal("session_hard_limit", signal.CloseSession.Reason);
+            AssertEmpty();
+        }
+
+        internal async Task<SessionRoutingTable.AgentStreamRegistration> RegisterReplyReceiverAsync(
+            RelaySession session, MemberReceiverReservation receiver, QueuedReads queue, bool typed = true)
+        {
+            var originalAdmission = receiver.AdmitFrameAsync;
+            Task WriteOrdinaryAsync(GatewayToNodeMessage message, CancellationToken token) =>
+                publish(session.AgentConnectionId, message, token);
+            Grpc.Core.IAsyncStreamWriter<GatewayToNodeMessage> writer = typed
+                ? new SyntheticActionReplyWriter(WriteOrdinaryAsync, queue)
+                : new NotificationWriter(WriteOrdinaryAsync);
+            var registration = routes.BeginMemberStreamRegistration(session.AgentConnectionId, writer,
+                ct, receiver with
+                {
+                    AdmitFrameAsync = async (id, token) =>
+                    {
+                        if (queue.BeforeReplyAdmission is { } before) await before(token);
+                        return await originalAdmission(id, token);
+                    }
+                });
+            await registration.Registered.WaitAsync(ct);
+            Assert.True(registration.TryBindBackend(session.Id.Value));
+            return registration;
+        }
+
         public void AssertEmpty() => Assert.False(captured.TryRead(out _));
         public Task? NotificationCompletion(RelaySession session) => proxy.NotificationCompletion(session.Id);
         public int AvailableNotificationSlots => proxy.AvailableNotificationSlots;
@@ -224,6 +277,7 @@ public sealed partial class OrganizationPublicationWebTests
         public ConcurrentQueue<string> Sent { get; } = new();
         public bool ChangeOnCall { get; set; }
         public int? OverrideCallResponseId { get; set; }
+        public Func<int?, JsonNode>? OverrideCallError { get; set; }
         private int _createdClients;
         public HttpClient CreateClient(string purposeLabel) => clientDisposed is null
             ? new HttpClient(this, disposeHandler: false)
@@ -279,6 +333,11 @@ public sealed partial class OrganizationPublicationWebTests
                 return new(HttpStatusCode.OK) { Content = new StringContent(sse, Encoding.UTF8, "text/event-stream") };
             }
             if (method == "tools/call" && OverrideCallResponseId is { } replacement) id = replacement;
+            if (method == "tools/call" && OverrideCallError is { } error)
+            {
+                var json = new JsonObject { ["jsonrpc"] = "2.0", ["id"] = id, ["error"] = error(id) };
+                return new(HttpStatusCode.OK) { Content = new StringContent(json.ToJsonString()) };
+            }
             var response = new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent($$"""{"jsonrpc":"2.0","id":{{id}},"result":{{result}}}""")

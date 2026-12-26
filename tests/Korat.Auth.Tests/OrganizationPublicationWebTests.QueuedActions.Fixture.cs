@@ -1,8 +1,10 @@
 using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json.Nodes;
+using System.Threading.Channels;
 using Google.Protobuf;
 using Korat.Cloud.Gateways;
+using Korat.Cloud.Mcp.Space;
 using Korat.Cloud.Web.Spaces;
 using Korat.Domain.Entities;
 using Korat.GrainInterfaces;
@@ -14,17 +16,18 @@ namespace Korat.Auth.Tests;
 
 public sealed partial class OrganizationPublicationWebTests
 {
-    private static Task WithQueuedActionsAsync(Func<InstalledConnection, QueuedReads, Task> run) =>
-        WithEmployeeListStatusAsync(seed => WithQueuedConnectionAsync(seed, run),
+    private static Task WithQueuedActionsAsync(Func<InstalledConnection, QueuedReads, Task> run, string replyTarget = "typed") =>
+        WithEmployeeListStatusAsync(seed => WithQueuedConnectionAsync(seed, run, replyTarget),
             reviewSeconds: 3600, restrictedEnrollment: true);
 
-    private static Task WithQueuedConnectionAsync(EmployeeListCard seed, Func<InstalledConnection, QueuedReads, Task> run) =>
+    private static Task WithQueuedConnectionAsync(EmployeeListCard seed, Func<InstalledConnection, QueuedReads, Task> run,
+        string replyTarget = "typed") =>
         WithInstalledConnectionAsync(seed, async source =>
         {
             Assert.NotSame(seed.WriterServices, seed.ReaderServices);
             await source.AllowAsync();
             await run(source, source.Queue);
-        }, queuedReads: true);
+        }, queuedReads: true, replyTarget: replyTarget);
 
     private static byte[] QueuedBytes(int id) => Encoding.UTF8.GetBytes(RunbookCall(id, qualified: false));
 
@@ -62,7 +65,8 @@ public sealed partial class OrganizationPublicationWebTests
         }
     }
 
-    private sealed class QueuedReads(NotificationProbe probe, RelaySession session, SessionRoutingTable table)
+    private sealed class QueuedReads(NotificationProbe probe, RelaySession session, SessionRoutingTable table,
+        MemberReceiverReservation receiver)
     {
         private readonly TaskCompletionSource reached = NewStopSignal();
         private readonly TaskCompletionSource release = NewStopSignal();
@@ -72,6 +76,54 @@ public sealed partial class OrganizationPublicationWebTests
         internal Func<int?, CancellationToken, Task>? HoldResponse { get; set; }
         internal int? LoseResponse { get; set; }
         internal ConcurrentQueue<JsonNode> Received { get; } = new();
+        internal Func<CancellationToken, Task>? BeforeReplyAdmission { get; set; }
+        internal Func<MemberActionReply, Task<bool>>? BeforeReplyReturn { get; set; }
+        internal ConcurrentQueue<MemberActionReply> OfferedReplies { get; } = new();
+        internal ConcurrentQueue<MemberActionReply> ReturnedReplies { get; } = new();
+        internal ConcurrentQueue<MemberActionReply> DeniedReplies { get; } = new();
+        internal SessionRoutingTable.AgentStreamRegistration? ReplyRegistration { get; set; }
+        private readonly Channel<MemberActionReply> replies = Channel.CreateUnbounded<MemberActionReply>();
+
+        internal Task<bool> RecordReplyAsync(MemberActionReply reply)
+        {
+            OfferedReplies.Enqueue(reply);
+            Assert.Equal(session.AgentConnectionId.Value, reply.Dispatch.Evidence.ConnectionId);
+            Assert.Equal(session.Id.Value, reply.Dispatch.Evidence.SessionId);
+            Assert.Equal(receiver.TransferTarget!.ReceiverId, reply.Dispatch.ReceiverId);
+            // Evaluate the test callback before crossing an async boundary, so
+            // a synchronous exception and a faulted write task are distinct.
+            var completion = BeforeReplyReturn?.Invoke(reply) ?? Task.FromResult(true);
+            return ObserveCompletionAsync(completion);
+
+            async Task<bool> ObserveCompletionAsync(Task<bool> pending)
+            {
+                if (!await pending)
+                {
+                    DeniedReplies.Enqueue(reply);
+                    return false;
+                }
+                ReturnedReplies.Enqueue(reply);
+                Assert.True(replies.Writer.TryWrite(reply));
+                return true;
+            }
+        }
+
+        internal async Task<JsonNode> ReadReplyAsync(int id, bool? refusal = null)
+        {
+            var reply = await replies.Reader.ReadAsync(probe.Token);
+            Assert.Equal((long)id, reply.Dispatch.RequestId);
+            if (refusal is { } expected) Assert.Equal(expected, reply.IsRefusal);
+            Assert.Equal((byte)'\n', reply.Bytes[reply.Bytes.Length - 1]);
+            var json = JsonNode.Parse(reply.Bytes.ToByteArray())!;
+            Assert.Equal(id, json["id"]!.GetValue<int>());
+            probe.AssertEmpty();
+            return json;
+        }
+
+        internal void SetOutputBudget(long bytes) => probe.SetOutputBudget(session, bytes);
+        internal Task ExpectOutputLimitAsync(long bytes) => probe.ExpectOutputLimitAsync(session, bytes);
+        internal void AssertNoOrdinaryReply() => probe.AssertEmpty();
+        internal void AssertNoReply() => Assert.False(replies.Reader.TryPeek(out _));
 
         internal Task BeforeResponseAsync(int? id, CancellationToken ct)
         {
@@ -96,8 +148,7 @@ public sealed partial class OrganizationPublicationWebTests
 
         internal async Task ReplyAsync(int id, bool allowed)
         {
-            var reply = await probe.ReadFrame(session);
-            Assert.Equal(id, reply["id"]!.GetValue<int>());
+            var reply = await ReadReplyAsync(id, refusal: !allowed);
             if (!allowed) AssertEmployeeCatalogError(reply, id, -32000, "The observed tool is unavailable.");
             else
             {
@@ -127,6 +178,7 @@ public sealed partial class OrganizationPublicationWebTests
                 await act();
                 AssertReceived(source, held.Value);
                 probe.AssertEmpty();
+                AssertNoReply();
             }
             finally { release.TrySetResult(); }
             if (caller?.IsCancellationRequested == true)
