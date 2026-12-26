@@ -21,6 +21,7 @@ public sealed partial class OrganizationPublicationWebTests
             using var caller = CancellationTokenSource.CreateLinkedTokenSource(ct);
             var entered = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
             var queued = NewStopSignal();
+            var cancelledAtSource = NewStopSignal();
             var resume = NewStopSignal();
             var starts = new ConcurrentQueue<MemberActionDispatch>();
             queue.Boundary.Enqueued = d =>
@@ -30,7 +31,13 @@ public sealed partial class OrganizationPublicationWebTests
             };
             queue.HoldResponse = async (_, token) =>
             {
-                if (entered.TrySetResult(token)) await resume.Task.WaitAsync(token);
+                if (!entered.TrySetResult(token)) return;
+                try { await resume.Task.WaitAsync(token); }
+                catch (OperationCanceledException) when (token.IsCancellationRequested)
+                {
+                    cancelledAtSource.TrySetResult();
+                    throw;
+                }
             };
             var first = source.Grain.DispatchSelectedActionAsync(WaiterRequest("running"), cancelRunning ? caller.Token : ct);
             var sourceToken = await entered.Task.WaitAsync(ct);
@@ -45,6 +52,10 @@ public sealed partial class OrganizationPublicationWebTests
                 await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
                     (cancelRunning ? first : second).WaitAsync(ct));
                 Assert.False(ct.IsCancellationRequested);
+                // The worker acknowledges the command before CancelAsync has
+                // necessarily signalled the linked HTTP token. Keep the source
+                // paused until the handler itself observes cancellation.
+                if (cancelRunning) await cancelledAtSource.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
                 Assert.Equal(cancelRunning, sourceToken.IsCancellationRequested);
             }
             finally { resume.TrySetResult(); }
@@ -70,6 +81,7 @@ public sealed partial class OrganizationPublicationWebTests
                 await AssertNeverStartedAsync(source, cancelled);
                 queue.AssertReceived(source, (int)kept.RequestId, (int)fresh.Source.Dispatch.RequestId);
             }
+            Assert.Equal(cancelRunning, cancelledAtSource.Task.IsCompletedSuccessfully);
             Assert.DoesNotContain(queue.OfferedReplies, r => r.Dispatch == cancelled);
             Assert.True(source.Backend.IsAlive);
         });
