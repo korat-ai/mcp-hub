@@ -143,7 +143,7 @@ function AccessState({ details }: { details: EmployeeAccessDto }) {
   );
 }
 
-function PublicationImpact({ estimate }: { estimate: EmployeePublicationImpactDto | undefined }) {
+function PublicationImpact({ estimate, changed }: { estimate: EmployeePublicationImpactDto | undefined; changed: boolean }) {
   const t = useMessages(employeeAccessMessages);
   return (
     <span role="region" aria-label={t.impactEstimate} className="block min-w-0 space-y-1.5 rounded-md border border-border p-2.5 text-left text-xs leading-snug">
@@ -161,6 +161,7 @@ function PublicationImpact({ estimate }: { estimate: EmployeePublicationImpactDt
         ))}
         <span className="block text-muted-foreground">{t.impactCaveat}</span>
       </> : <span className="block text-muted-foreground">{t.impactUnavailable}</span>}
+      {changed && <span className="block font-medium text-amber-700 dark:text-amber-400">{t.impactChangedWarning}</span>}
     </span>
   );
 }
@@ -187,6 +188,7 @@ function EmployeeAccessControl({ overview, visible, refresh, onSignInRequired }:
   const [organizationId, setOrganizationId] = useState(organizations.length === 1 ? organizations[0].id : '');
   const [memberInput, setMemberInput] = useState('');
   const [details, setDetails] = useState<EmployeeAccessDto>();
+  const [impactChangedDetails, setImpactChangedDetails] = useState<EmployeeAccessDto>();
   const [directoryPages, setDirectoryPages] = useState<DirectoryMembershipPage[]>([]);
   const [confirmation, setConfirmation] = useState<EmployeeAccessDto>();
   const [busy, setBusy] = useState<'checking' | 'updating'>();
@@ -204,6 +206,7 @@ function EmployeeAccessControl({ overview, visible, refresh, onSignInRequired }:
     active.current?.controller.abort();
     active.current = undefined;
     setDetails(undefined);
+    setImpactChangedDetails(undefined);
     setDirectoryPages([]);
     setConfirmation(undefined);
     setFeedback(undefined);
@@ -219,6 +222,7 @@ function EmployeeAccessControl({ overview, visible, refresh, onSignInRequired }:
     if (contextChanged) setPreviousContext({ overview, visible });
     if (organizationRemoved || ((!visible || previousContext.overview !== overview) && busy !== 'updating')) {
       setDetails(undefined);
+      setImpactChangedDetails(undefined);
       setDirectoryPages([]);
       setConfirmation(undefined);
       setFeedback(undefined);
@@ -350,8 +354,11 @@ function EmployeeAccessControl({ overview, visible, refresh, onSignInRequired }:
     active.current = run;
     const original = confirmation;
     const action = original.paused ? 'resume' : 'pause';
+    // A second explicit confirmation acknowledges a changing estimate only for the reviewed card.
+    const allowImpactChange = !original.paused && impactChangedDetails === original;
     setConfirmation(undefined);
     setDetails(undefined);
+    setImpactChangedDetails(undefined);
     setDirectoryPages([]);
     setFeedback(undefined);
     setBusy('checking');
@@ -365,9 +372,14 @@ function EmployeeAccessControl({ overview, visible, refresh, onSignInRequired }:
         setFeedback('membershipChanged');
         return;
       }
-      if (!sameDecision(original, latest)
-        || (!original.paused && !samePublicationImpact(original.publicationImpact, latest.publicationImpact))) {
+      if (!sameDecision(original, latest)) {
         setDetails(latest);
+        setFeedback('changed');
+        return;
+      }
+      if (!original.paused && !allowImpactChange && !samePublicationImpact(original.publicationImpact, latest.publicationImpact)) {
+        setDetails(latest);
+        setImpactChangedDetails(latest);
         setFeedback('changed');
         return;
       }
@@ -484,7 +496,7 @@ function EmployeeAccessControl({ overview, visible, refresh, onSignInRequired }:
               loadMore={() => void loadMoreDirectory()}
               more={Boolean(details.directoryMembership && hasMoreMembership(details.directoryMembership, directoryPages.length + 1))}
               disabled={Boolean(busy) || Boolean(confirmation)} />
-            {!details.paused && <PublicationImpact estimate={details.publicationImpact} />}
+            {!details.paused && <PublicationImpact estimate={details.publicationImpact} changed={impactChangedDetails === details} />}
             {resumeBlocked && <p className="text-muted-foreground">{t.resumeBlocked}</p>}
             <Button type="button" size="sm" variant={details.paused ? 'outline' : 'destructive'}
               className="h-auto min-h-10 whitespace-normal" disabled={resumeBlocked || missingDirectoryReview(details) || Boolean(busy)}
@@ -497,6 +509,7 @@ function EmployeeAccessControl({ overview, visible, refresh, onSignInRequired }:
         {confirmation && (
           <ConfirmDialog open onOpenChange={(open) => {
             if (!open) {
+              setImpactChangedDetails(undefined);
               if (confirmation.directoryMembership) clearTarget();
               else setConfirmation(undefined);
             }
@@ -510,7 +523,7 @@ function EmployeeAccessControl({ overview, visible, refresh, onSignInRequired }:
                 <TargetDetails details={confirmation} />
                 <AccessState details={confirmation} />
               </span>
-              {!confirmation.paused && <span className="mt-2 block"><PublicationImpact estimate={confirmation.publicationImpact} /></span>}
+              {!confirmation.paused && <span className="mt-2 block"><PublicationImpact estimate={confirmation.publicationImpact} changed={impactChangedDetails === confirmation} /></span>}
             </>}
             confirmLabel={confirmation.paused ? t.resume : t.pause}
             onConfirm={() => void confirm()} />

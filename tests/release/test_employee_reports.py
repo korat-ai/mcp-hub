@@ -117,6 +117,8 @@ REQUEST_CASES = (
     "MemberImpactDuringApprovalUsesOneSnapshotAndRefreshesBeforePause",
     "MemberImpactUnavailableStillAllowsImmediatePause",
     "MemberImpactExpiresWithDirectoryEvenForLocalReviewer",
+    "MemberImpactFollowsCatalogAcrossClockCorrections",
+    "MemberImpactDiscardsResultsWhenAdministratorProofExpiresAtCommit",
     "ConnectionAttemptRecordsOnlyTheExactConfirmedRequestForBothInboxReaders",
     "WithdrawalCheckKeepsTheInboxReadableAcrossHistoryUpgradeAndRollback",
     "RequestAfterOwnerDenialNeedsANewRequestAndEmployeeConfirmation",

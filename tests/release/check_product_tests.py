@@ -32,6 +32,8 @@ MEMBER_IMPACT_CASES = (
     "MemberImpactDuringApprovalUsesOneSnapshotAndRefreshesBeforePause",
     "MemberImpactUnavailableStillAllowsImmediatePause",
     "MemberImpactExpiresWithDirectoryEvenForLocalReviewer",
+    "MemberImpactFollowsCatalogAcrossClockCorrections",
+    "MemberImpactDiscardsResultsWhenAdministratorProofExpiresAtCommit",
 )
 MEMBER_PILOT_CASES = (
     *(("MemberPilotResumesAfterApprovalAndReadsTheReviewedSource",

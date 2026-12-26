@@ -122,10 +122,12 @@ public sealed partial class EfOrganizationSharing
             }
         }
         await ValidateCallerAsync(db, caller, false, ct);
-        if (DirectoryCondition(review.Directory, review.Member, clock.GetUtcNow()) != review.View.DirectoryState)
-            throw new SharingRejected(Conflict);
         await tx.CommitAsync(ct);
-        if (review.Directory.State.SnapshotRevision > 0 && !review.Directory.HasCurrentSnapshot(clock.GetUtcNow()))
+        var now = clock.GetUtcNow();
+        if (caller.ProofExpiresAt <= now) throw new SharingRejected(Unauthenticated);
+        if (DirectoryCondition(review.Directory, review.Member, now) != review.View.DirectoryState)
+            throw new SharingRejected(Conflict);
+        if (review.Directory.State.SnapshotRevision > 0 && !review.Directory.HasCurrentSnapshot(now))
             impact = null;
         return review.View with { PublicationImpact = impact };
     }

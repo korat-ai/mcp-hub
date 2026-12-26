@@ -25,6 +25,8 @@ public sealed partial class EfOrganizationSharing
 
         // The administrator need not belong to the Space. Restrict by organization
         // and the indexed publisher/reviewer columns before loading any assignments.
+        // As in the catalog, use the submitted candidate and verdict. Independent
+        // writers' wall clocks can disagree about the order of those transitions.
         var target = view.MemberId;
         var generation = member.Generation;
         var candidates = await (
@@ -32,8 +34,8 @@ public sealed partial class EfOrganizationSharing
             join b in db.Set<SharingBinding>().AsNoTracking() on p.BindingId equals b.Id
             where b.OrganizationId == row.Id && b.DetachedAt == null && p.RecipientId != target &&
                 p.WithdrawnAt == null && p.InvalidatedAt == null && p.CandidateId != null &&
-                p.SubmittedAt != null && p.SubmittedAt >= p.AssignedAt &&
-                ((p.Approved == true && p.DecidedAt >= p.SubmittedAt) ||
+                p.SubmittedAt != null &&
+                ((p.Approved == true && p.DecidedAt != null) ||
                  (p.Approved == null && p.DecidedAt == null)) &&
                 ((p.PublisherId == target && p.PublisherGeneration == generation) ||
                  (p.ReviewerId == target && p.ReviewerGeneration == generation))

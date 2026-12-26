@@ -1,5 +1,6 @@
 using System.Data.Common;
 using System.Text.Json;
+using Korat.Cloud.Web.Auth;
 using Korat.Domain;
 using Korat.Domain.Auth;
 using Korat.Domain.Organizations;
@@ -14,6 +15,56 @@ namespace Korat.Auth.Tests;
 
 public sealed partial class OrganizationPublicationWebTests
 {
+    [Fact]
+    public Task MemberImpactFollowsCatalogAcrossClockCorrections() =>
+        WithFreshDatabaseAsync(async connection =>
+        {
+            var clock = new ReviewClock();
+            await using var app = await StartAsync(connection, clock);
+            using var owner = await SignInAsync(app, "owner");
+            using var reviewer = await SignInAsync(app, "reviewer");
+            using var employee = await SignInAsync(app, "employee");
+            var space = await EnableAsync(owner);
+            var review = await InviteAsync(owner, space, reviewer);
+            var audience = await InviteAsync(owner, space, employee);
+            await AddSourceAsync(app, space.SpaceId);
+            var assign = await AssignmentAsync(owner, review, audience);
+            clock.Now += TimeSpan.FromMinutes(1);
+            Assert.Equal(NoContent, await PostAsync(owner.Client, Services + "/assign", assign));
+            var draft = Assert.Single((await ReadServicesAsync(owner)).Work);
+            clock.Now -= TimeSpan.FromSeconds(2);
+            Assert.Equal(NoContent, await ActAsync(owner, draft.Id, "submit"));
+            Assert.True(Assert.Single((await ReadServicesAsync(reviewer)).Work).CanDecide);
+            AssertImpact(await ReadMemberPauseViewAsync(owner, space, reviewer, false), 0, 0, 1);
+            clock.Now -= TimeSpan.FromSeconds(2);
+            Assert.Equal(NoContent, await ActAsync(reviewer, draft.Id, "approve"));
+            Assert.Equal(draft.Id, Assert.Single((await ReadServicesAsync(employee)).Catalog).Id);
+            AssertImpact(await ReadMemberPauseViewAsync(owner, space, reviewer, false), 1, 1, 0);
+        });
+
+    [Fact]
+    public Task MemberImpactDiscardsResultsWhenAdministratorProofExpiresAtCommit() =>
+        WithFreshDatabaseAsync(async connection =>
+        {
+            var clock = new ReviewClock();
+            var observer = new AdvanceLiveBindingClockOnCommit(clock);
+            await using var app = await StartAsync(connection, clock, observer);
+            using var owner = await SignInAsync(app, "owner");
+            using var reviewer = await SignInAsync(app, "reviewer");
+            using var employee = await SignInAsync(app, "employee");
+            var space = await EnableAsync(owner);
+            var review = await InviteAsync(owner, space, reviewer);
+            var audience = await InviteAsync(owner, space, employee);
+            await SubmitPausePublicationAsync(app, owner, space, owner, null, reviewer, review, audience);
+            clock.Now += OrganizationSsoProof.Lifetime - TimeSpan.FromSeconds(3);
+            AssertImpact(await ReadMemberPauseViewAsync(owner, space, reviewer, false), 1, 1, 0);
+            observer.Armed = true;
+            using var expired = await owner.Client.GetAsync($"{MemberPausePath(space, reviewer)}?accountId={owner.Id}");
+            Assert.False(observer.Armed);
+            Assert.Equal(Forbidden, expired.StatusCode);
+            Assert.Empty(await expired.Content.ReadAsByteArrayAsync());
+        });
+
     private static void AssertImpact(JsonElement view, int approved, int recipients, int pending)
     {
         // No recipient, role, source, Space or decision identifiers in the response.

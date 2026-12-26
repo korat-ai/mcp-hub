@@ -16,6 +16,7 @@ const organizationName = 'Northern Workshop';
 const memberName = 'Synthetic Employee';
 const labels = {
   en: {
+    fluctuating: 'The estimate changed. If you confirm, access will be paused even if the estimate changes again.',
     impact: 'Estimated impact on colleagues', unknown: 'Publication impact estimate unavailable.',
     counts: ['Approved publications at risk', 'Other recipients of approved publications', 'Pending reviews'],
     membershipChanged: 'Directory membership changed. Check access again.',
@@ -30,6 +31,7 @@ const labels = {
     resumeImpact: 'Previous assignments will not be restored.',
   },
   ru: {
+    fluctuating: 'Оценка изменилась. При подтверждении доступ будет приостановлен, даже если оценка снова изменится.',
     impact: 'Оценка влияния на коллег', unknown: 'Оценка влияния на публикации недоступна.',
     counts: ['Одобренные публикации', 'Коллеги с доступом к ним', 'Публикации на проверке'],
     membershipChanged: 'Данные об отделе и группах изменились. Проверьте доступ ещё раз.',
@@ -44,6 +46,7 @@ const labels = {
     resumeImpact: 'Ранее выданный доступ не восстановится.',
   },
   es: {
+    fluctuating: 'La estimación cambió. Si confirmas, se pausará el acceso aunque la estimación vuelva a cambiar.',
     impact: 'Impacto estimado en el equipo', unknown: 'Estimación del impacto en publicaciones no disponible.',
     counts: ['Publicaciones aprobadas en riesgo', 'Otros destinatarios de publicaciones aprobadas', 'Revisiones pendientes'],
     membershipChanged: 'La pertenencia al directorio ha cambiado. Comprueba el acceso de nuevo.',
@@ -216,7 +219,7 @@ async function exercise(browser, locale, width) {
       assert.equal(await row.getByText(String(expected[index]), { exact: true }).count(), 1, label);
     }
   }
-  async function confirmAction(name, source, expected) {
+  async function confirmAction(name, source, expected, fluctuating = false) {
     await press(button(name));
     await dialog.waitFor();
     const content = await dialog.innerText();
@@ -227,6 +230,7 @@ async function exercise(browser, locale, width) {
     assert.ok(content.includes(name === t.pause ? t.pauseImpact : t.resumeImpact), 'Confirmation omits the consequence of this action');
     if (name === t.pause) await checkImpact(dialog, expected);
     else assert.equal(await impact(dialog).count(), 0);
+    assert.equal(await dialog.getByText(t.fluctuating, { exact: true }).count(), fluctuating ? 1 : 0);
     await checkWidth();
     if (expected && process.argv[3]) {
       await impact(dialog).evaluate(node => node.scrollIntoView({ block: 'center' }));
@@ -281,6 +285,7 @@ async function exercise(browser, locale, width) {
     await dialog.waitFor({ state: 'hidden' });
     await status(t.changed).waitFor();
     await checkImpact(page, [3, 2, 1]);
+    await impact(page).getByText(t.fluctuating, { exact: true }).waitFor();
     assert.deepEqual(writes, [], 'Changed exposure requires a new decision');
     await checkWidth();
     if (process.argv[3]) {
@@ -293,7 +298,10 @@ async function exercise(browser, locale, width) {
       const before = reads.length;
       const verification = gate();
       nextAfterWrite = verification;
-      await confirmAction(action, mobile ? t.current : t.local, action === t.pause ? [3, 2, 1] : undefined);
+      // Even if the next estimate times out, an administrator who explicitly
+      // confirmed the warning must be able to pause the same employee.
+      if (action === t.pause) delete target.publicationImpact;
+      await confirmAction(action, mobile ? t.current : t.local, action === t.pause ? [3, 2, 1] : undefined, action === t.pause);
       await waitGate(verification);
       assert.ok(reads.length >= before + 2, 'Expected pre-write and post-write reads');
       await assertNoStatus();

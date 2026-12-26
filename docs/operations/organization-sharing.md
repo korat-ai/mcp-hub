@@ -162,7 +162,10 @@ alone does not establish membership.
 3. Confirm **Pause access** to stop the employee's access across this
    organization at the next membership check. Personal Spaces and other
    organizations stay independent. If the estimate changes when you
-   confirm, review the new numbers and confirm again.
+   confirm, review the new numbers. A warning on the updated card and
+   in the dialog lets you confirm even if the estimate changes again.
+   Changing employee, organization or membership version always requires
+   a fresh decision. Cancel to discard this confirmation.
 4. Check the returned status. After a lost response, check again before
    deciding what to do. A changed account, membership or operator role
    can require a new review. A pause and the directory's own status are
