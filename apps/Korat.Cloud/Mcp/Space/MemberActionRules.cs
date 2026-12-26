@@ -69,10 +69,21 @@ internal sealed class MemberActionRules
         return bytes;
     }
 
-    internal static MemberActionRules? Decode(MemberActionScope scope, string mode, byte[]? bytes)
+    internal static MemberActionRules? Decode(MemberActionScope scope, string mode, byte[]? bytes) =>
+        Decode(scope, Guid.NewGuid(), mode, bytes)?.Choices;
+
+    // Validation constructs the ordinal index. Keep it for the whole read.
+    internal static (MemberActionRules Choices, MemberActionPolicy Policy)? Decode(
+        MemberActionScope scope, Guid revision, string mode, byte[]? bytes)
     {
+        (MemberActionRules, MemberActionPolicy)? Validate(MemberActionMode kind, List<MemberActionRule> entries)
+        {
+            var policy = MemberActionPolicy.Compile(scope, revision, kind, entries);
+            return policy.Mode == MemberActionMode.Unavailable ? null : (new(scope, kind, entries), policy);
+        }
+
         if (mode == "serviceWide")
-            return bytes is null ? Create(scope, MemberActionMode.ServiceWide, []) : null;
+            return bytes is null ? Validate(MemberActionMode.ServiceWide, []) : null;
         if (mode != "restricted" || bytes is not { Length: >= sizeof(int) and <= MaxBytes }) return null;
 
         var count = BinaryPrimitives.ReadInt32LittleEndian(bytes);
@@ -101,8 +112,6 @@ internal sealed class MemberActionRules
             return null;
         }
 
-        if (!rest.IsEmpty || MemberActionPolicy.Compile(scope, Guid.NewGuid(), MemberActionMode.Restricted, rules)
-            .Mode == MemberActionMode.Unavailable) return null;
-        return new(scope, MemberActionMode.Restricted, rules);
+        return rest.IsEmpty ? Validate(MemberActionMode.Restricted, rules) : null;
     }
 }
