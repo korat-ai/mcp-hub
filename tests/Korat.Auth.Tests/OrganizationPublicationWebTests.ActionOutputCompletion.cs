@@ -1,4 +1,6 @@
 using System.Data.Common;
+using System.Reflection;
+using Korat.Domain.Entities;
 using System.Text.Json.Nodes;
 using Korat.Cloud.Gateways;
 using Korat.Cloud.Mcp.Http;
@@ -13,6 +15,66 @@ namespace Korat.Auth.Tests;
 
 public sealed partial class OrganizationPublicationWebTests
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task ActionOutputGrainLimitAppliesOnlyToTheAdmittedReply(bool remove) =>
+        WithQueuedActionsAsync(async (source, queue) =>
+        {
+            var dispatch = QueuedOffer(await QueuedTicketAsync(source), 449);
+            var evidence = dispatch.Evidence;
+            const long hardLimit = PayloadLimitPolicy.DefaultSessionHardLimitBytes;
+            const long used = hardLimit - 65_536;
+            // Seed the actual worker counter under its gate. This keeps the test
+            // independent of the optional routing tracker and avoids 250 MB of I/O.
+            var field = typeof(HttpMcpProxyGrain).GetField("_consumers", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            var consumers = Assert.IsAssignableFrom<System.Collections.IDictionary>(field.GetValue(queue.Proxy));
+            var worker = consumers[evidence.SessionId]!;
+            var bytes = worker.GetType().GetProperty("BytesPushed")!;
+            var gate = Assert.IsType<SemaphoreSlim>(worker.GetType().GetProperty("PushGate")!.GetValue(worker));
+            await gate.WaitAsync(source.Token);
+            try { bytes.SetValue(worker, used); }
+            finally { gate.Release(); }
+            source.Transport.OverrideCallError = _ =>
+            {
+                var error = SourceActionError();
+                error["data"] = new string('a', 131_072);
+                return error;
+            };
+            var arrived = NewStopSignal();
+            var resume = NewStopSignal();
+            queue.BeforeReplyAdmission = async token =>
+            {
+                arrived.TrySetResult();
+                await resume.Task.WaitAsync(token);
+            };
+            try
+            {
+                await queue.SendAsync(dispatch);
+                await arrived.Task.WaitAsync(source.Token);
+                Assert.Equal(used, bytes.GetValue(worker));
+                if (remove) await RemoveOutputActionAsync(source);
+            }
+            finally { resume.TrySetResult(); }
+
+            if (!remove)
+            {
+                await queue.ExpectOutputLimitAsync(hardLimit);
+                Assert.Empty(queue.OfferedReplies);
+                await WaitForOutputStateAsync(source, dispatch.AttemptId, "skipped");
+                queue.AssertReceived(source, 449);
+                return;
+            }
+            await queue.ReplyAsync(449, allowed: false);
+            var refusal = Assert.Single(queue.ReturnedReplies);
+            Assert.Equal(used + refusal.Bytes.Length, bytes.GetValue(worker));
+            source.Transport.OverrideCallError = null;
+            await source.AllowAsync();
+            await ReadFreshAsync(source, queue, 450);
+            Assert.Equal(used + queue.ReturnedReplies.Sum(r => r.Bytes.Length), bytes.GetValue(worker));
+            queue.AssertReceived(source, 449, 450);
+        });
+
     [Fact]
     public Task ActionOutputLimitSendsBothControlMessagesAfterReleasingTheWriter() =>
         WithQueuedActionsAsync(async (source, queue) =>

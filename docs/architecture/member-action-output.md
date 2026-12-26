@@ -41,6 +41,14 @@ callback return proves neither an HTTP response nor receipt on a device.
    after releasing that semaphore. Track cleanup for this registration
    even if the consumer has stopped waiting.
 
+The worker records the attempt ID when a typed callback is admitted,
+including a refusal with no source row. Only the same execution accepts
+this dispatch. A repeat on its FIFO cannot invoke the recipient again.
+Keep those IDs until the execution retires. Their count grows with
+charged replies within the session byte cap. Include this memory cost in
+capacity testing before activation. The persistent start and output
+records remain independent of the in-memory duplicate check.
+
 ## Ordering and interruption
 
 The [coordinator](../../apps/Korat.Cloud/Web/Spaces/OrganizationPublications.ActionOutput.cs)

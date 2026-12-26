@@ -168,6 +168,10 @@ PRODUCT_CASES = {
           for change in ("unchanged", "unbound", "observation", "lost-commit")),
         *(("ActionOutputNoRetryAfterUncertainOrDeclinedCallback", f'outcome: "{outcome}"')
           for outcome in ("throw", "fault", "decline")),
+        *(("ActionOutputGrainLimitAppliesOnlyToTheAdmittedReply", f"remove: {remove}")
+          for remove in (False, True)),
+        *(("ActionOutputExactRetryCannotRepeatAResultOrFailedRefusal", f"refusal: {refusal}")
+          for refusal in (False, True)),
         "ActionOutputLimitSendsBothControlMessagesAfterReleasingTheWriter",
         "ActionOutputWithheldContentDoesNotUseTheRefusalsByteBudget",
         "ActionOutputNoCompletionBeforeReturnEvenAfterTheReceiverDrains",

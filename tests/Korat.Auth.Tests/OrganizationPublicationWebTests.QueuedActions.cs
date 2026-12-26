@@ -120,11 +120,11 @@ public sealed partial class OrganizationPublicationWebTests
             queue.LoseResponse = null;
 
             await queue.SendAsync(first);
-            await queue.ReplyAsync(101, allowed: false);
             var duplicate = QueuedOffer(ticket, 101);
             Assert.NotEqual(first.AttemptId, duplicate.AttemptId);
             await queue.SendAsync(duplicate);
             await queue.ReplyAsync(101, allowed: false);
+            Assert.Equal(new[] { first, duplicate }, queue.OfferedReplies.Select(r => r.Dispatch));
             await ReadFreshAsync(source, queue, 102);
             queue.AssertReceived(source, 101, 102);
         });

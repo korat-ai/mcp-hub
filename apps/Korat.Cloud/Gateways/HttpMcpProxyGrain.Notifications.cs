@@ -102,11 +102,14 @@ public sealed partial class HttpMcpProxyGrain
         }
 
         var result = await consumer.Own(routingTable.PushActionReplyAsync(consumer.SessionId, consumer.ConnectionId,
-            reply, release, token => consumer.Own(Authorize(token)), ct)).WaitAsync(ct);
+            reply, release, token => consumer.Own(Authorize(token)),
+            Domain.Entities.PayloadLimitPolicy.DefaultSessionHardLimitBytes - consumer.BytesPushed,
+            () => consumer.ChargeOffer(reply), ct)).WaitAsync(ct);
         if (denied) await RetireTransportAsync(consumer);
         return result switch
         {
             MemberReplyOutcome.Delivered => PushOutcome.Delivered,
+            MemberReplyOutcome.CapExceeded => PushOutcome.CapExceeded,
             MemberReplyOutcome.Withheld when release is not null => PushOutcome.WitnessChanged,
             _ => PushOutcome.Undeliverable
         };

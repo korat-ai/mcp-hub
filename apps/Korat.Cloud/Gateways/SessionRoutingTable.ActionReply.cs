@@ -9,7 +9,7 @@ public sealed partial class SessionRoutingTable
     // An old or remote receiver cannot interpret a typed action reply yet.
     internal async Task<MemberReplyOutcome> PushActionReplyAsync(SessionId session, ConnectionId connection,
         MemberActionReply reply, MemberActionRelease? release, Func<CancellationToken, Task<bool>> authorize,
-        CancellationToken ct)
+        long remaining, Action chargeOffer, CancellationToken ct)
     {
         var dispatch = reply.Dispatch;
         if (dispatch.Evidence.SessionId != session.Value || dispatch.Evidence.ConnectionId != connection.Value ||
@@ -26,6 +26,7 @@ public sealed partial class SessionRoutingTable
             return MemberReplyOutcome.Rejected;
         TaskCompletionSource? admitted = null;
         Relay.V1.PayloadLimitExceeded? limit = null;
+        var grainLimit = false;
         var outcome = MemberReplyOutcome.Unknown;
         try
         {
@@ -46,8 +47,14 @@ public sealed partial class SessionRoutingTable
                 lock (_agentRegistrationGate)
                 {
                     if (!Bound() || ct.IsCancellationRequested || !current()) return null;
+                    if (reply.Bytes.Length > remaining)
+                    {
+                        grainLimit = true;
+                        return null;
+                    }
                     limit = AccountHttpResponse(session, reply.Bytes.Length);
                     if (limit is not null) return null;
+                    chargeOffer();
                     admitted = new(TaskCreationOptions.RunContinuationsAsynchronously);
                     entry.AdmittedWrite = admitted;
                 }
@@ -58,6 +65,7 @@ public sealed partial class SessionRoutingTable
                 outcome = await release.WriteAsync(Begin, ct);
             else
                 outcome = Begin(static () => true) is { } refusal && await refusal ? MemberReplyOutcome.Delivered : MemberReplyOutcome.Rejected;
+            if (grainLimit) return MemberReplyOutcome.CapExceeded;
             return limit is null ? outcome : MemberReplyOutcome.Rejected;
         }
         catch (Exception)

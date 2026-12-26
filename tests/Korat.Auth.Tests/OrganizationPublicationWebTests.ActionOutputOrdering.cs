@@ -98,6 +98,35 @@ public sealed partial class OrganizationPublicationWebTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task ActionOutputExactRetryCannotRepeatAResultOrFailedRefusal(bool refusal) =>
+        WithQueuedActionsAsync(async (source, queue) =>
+        {
+            var offer = QueuedOffer(await QueuedTicketAsync(source), 439);
+            if (refusal)
+            {
+                source.Transport.OverrideCallResponseId = 440;
+                queue.BeforeReplyReturn = reply => reply.Dispatch == offer
+                    ? throw new IOException("Synthetic interrupted refusal.")
+                    : Task.FromResult(true);
+            }
+            await queue.SendAsync(offer);
+            if (!refusal) await queue.ReplyAsync(439, allowed: true);
+            await queue.SendAsync(offer);
+            // The duplicate has left the FIFO. It can neither reissue the read
+            // nor enter the callback, regardless of the original disposition.
+            source.Transport.OverrideCallResponseId = null;
+            await ReadFreshAsync(source, queue, 440);
+            var first = Assert.Single(queue.OfferedReplies, r => r.Dispatch == offer);
+            Assert.Equal(refusal, first.IsRefusal);
+            Assert.Equal(2, queue.OfferedReplies.Count);
+            Assert.Equal(refusal ? 1 : 2, queue.ReturnedReplies.Count);
+            queue.AssertReceived(source, 439, 440);
+            queue.AssertNoOrdinaryReply();
+        });
+
+    [Theory]
     [InlineData("throw")]
     [InlineData("fault")]
     [InlineData("decline")]
@@ -112,10 +141,13 @@ public sealed partial class OrganizationPublicationWebTests
                 _ => Task.FromResult(false)
             };
             await queue.SendAsync(offer);
+            await queue.SendAsync(offer); // Exact retry must not produce a replacement refusal.
             await ReadFreshAsync(source, queue, 442);
             await WaitForOutputStateAsync(source, queue.OfferedReplies.Last().Dispatch.AttemptId, "returned");
             queue.AssertReceived(source, 441, 442);
             Assert.Equal(new long[] { 441, 442 }, queue.OfferedReplies.Select(r => r.Dispatch.RequestId));
+            var only = Assert.Single(queue.OfferedReplies, r => r.Dispatch.AttemptId == offer.AttemptId);
+            Assert.False(only.IsRefusal);
             Assert.Equal(442, Assert.Single(queue.ReturnedReplies).Dispatch.RequestId);
             Assert.Equal(outcome == "decline" ? 1 : 0, queue.DeniedReplies.Count);
             queue.AssertNoOrdinaryReply();

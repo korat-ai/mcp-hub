@@ -3,7 +3,7 @@ using Korat.Cloud.Web.Spaces;
 
 namespace Korat.Cloud.Gateways;
 
-internal enum MemberReplyOutcome { Withheld, Delivered, Rejected, Unknown }
+internal enum MemberReplyOutcome { Withheld, Delivered, Rejected, Unknown, CapExceeded }
 
 // Stays with the owning worker through both queues. The recipient gets the
 // immutable reply only. No database permit or callback crosses the boundary.
