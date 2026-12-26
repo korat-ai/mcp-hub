@@ -5,7 +5,8 @@
 [agreed integration decision for #340](https://github.com/korat-ai/mcp-hub/issues/340#issuecomment-8085273188).
 The employee reader can now use evidence from the catalog installed on an
 admitted connection. Exercise the adapter with synthetic components before
-opening restricted enrollment or changing serving routes.
+opening live restricted enrollment. [#344](employee-action-entry.md) connects the
+adapter to employee request entry points with business delivery withheld.
 
 ## From completion to installation
 
@@ -126,7 +127,7 @@ names. Log assertions cover the providers configured in the fixture.
 These checks cover the internal reader and installed-catalog adapter.
 [Restricted issuance](member-action-enrollment.md) starts with an empty
 policy. [#9](https://github.com/korat-ai/mcp-hub/issues/9) still requires
-live enrollment, coordinated dispatch and result release, retry and
-reconnect handling, other transports, owner controls, upgrade and rollback
-evidence, and installed-client acceptance. A successful internal read alone
-cannot authorize delivery.
+live enrollment, coordinated restricted dispatch and result release, retry
+and reconnect handling for restricted operations, other transports, owner
+controls, upgrade and rollback evidence, and installed-client acceptance.
+See the [employee entry boundary](employee-action-entry.md).

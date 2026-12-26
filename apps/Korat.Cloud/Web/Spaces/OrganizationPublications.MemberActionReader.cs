@@ -7,7 +7,10 @@ internal sealed partial class OrganizationPublications
 {
     internal Task<MemberActionCatalog> ListMemberActionsAsync(MemberActionAdmission admission, MemberActionLive live,
         CancellationToken ct) =>
-        ReadMemberActionsAsync(admission, live, (read, _) =>
+        ListMemberActionsAsync(new(admission, live), ct);
+
+    internal Task<MemberActionCatalog> ListMemberActionsAsync(MemberActionBindings bindings, CancellationToken ct) =>
+        ReadMemberActionsAsync(bindings, (read, _, _) =>
         {
             if (read.Policy.Mode == MemberActionMode.ServiceWide) return MemberActionCatalog.UseServiceRoute;
             if (read.Observation?.Reading.Snapshot is not { } snapshot) return MemberActionCatalog.Unavailable;
@@ -25,20 +28,30 @@ internal sealed partial class OrganizationPublications
 
     internal Task<MemberActionCall> SelectMemberActionAsync(MemberActionAdmission admission, MemberActionLive live,
         string name, CancellationToken ct) =>
-        ReadMemberCallAsync(admission, live, name, null, ct);
+        SelectMemberActionAsync(new(admission, live), name, ct);
+
+    internal Task<MemberActionCall> SelectMemberActionAsync(MemberActionBindings bindings,
+        string name, CancellationToken ct) =>
+        ReadMemberCallAsync(bindings, name, null, ct);
 
     internal Task<MemberActionCall> RecheckMemberActionAsync(MemberActionAdmission admission, MemberActionLive live,
-        string name, MemberActionTicket? ticket, CancellationToken ct)
+        string name, MemberActionTicket? ticket, CancellationToken ct) =>
+        RecheckMemberActionAsync(new(admission, live), name, ticket, ct);
+
+    internal Task<MemberActionCall> RecheckMemberActionAsync(MemberActionBindings bindings, string name,
+        MemberActionTicket? ticket, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        if (ticket is null || ticket.Admission != admission || ticket.Name != name)
+        if (ticket is null || ticket.Name != name ||
+            ticket.Admission.Enrollment is not (MemberActionEnrollment.Compatible or MemberActionEnrollment.Restricted) ||
+            ticket.Admission != bindings.For(ticket.Admission.Enrollment).Admission)
             return Task.FromResult(MemberActionCall.Unavailable);
-        return ReadMemberCallAsync(admission, live, name, ticket, ct);
+        return ReadMemberCallAsync(bindings, name, ticket, ct);
     }
 
-    private Task<MemberActionCall> ReadMemberCallAsync(MemberActionAdmission admission, MemberActionLive live,
+    private Task<MemberActionCall> ReadMemberCallAsync(MemberActionBindings bindings,
         string name, MemberActionTicket? pending, CancellationToken ct) =>
-        ReadMemberActionsAsync(admission, live, (read, witness) =>
+        ReadMemberActionsAsync(bindings, (read, admission, witness) =>
         {
             var decision = pending?.Selection is { } selection
                 ? MemberActionPolicy.Recheck(selection, read.Scope, read.Policy, read.Observation, name)
@@ -52,8 +65,8 @@ internal sealed partial class OrganizationPublications
 
     // Both projections remain private until the same admission and live state
     // have survived the waits. No owner login, audit write or call to this grain.
-    private async Task<T> ReadMemberActionsAsync<T>(MemberActionAdmission admission, MemberActionLive live,
-        Func<ActionRead, MemberActionWitness?, T> project, T unavailable, CancellationToken ct)
+    private async Task<T> ReadMemberActionsAsync<T>(MemberActionBindings bindings,
+        Func<ActionRead, MemberActionAdmission, MemberActionWitness?, T> project, T unavailable, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         T result;
@@ -72,17 +85,20 @@ internal sealed partial class OrganizationPublications
 
         async Task<T> ReadAsync()
         {
-            if (admission.Enrollment is not (MemberActionEnrollment.Compatible or MemberActionEnrollment.Restricted) ||
-                admission.ReceiverId == Guid.Empty || !live.IsActive(admission)) return unavailable;
-            var first = await ReadActionSnapshotAsync(admission, null, ct);
-            if (first is null || !live.IsActive(admission) || !first.Current(clock)) return unavailable;
-            if (first.Policy.Mode == MemberActionMode.ServiceWide) return project(first, null);
+            var initial = bindings.Admission;
+            if (initial.Enrollment is not (MemberActionEnrollment.Compatible or MemberActionEnrollment.Restricted) ||
+                initial.ReceiverId == Guid.Empty || !bindings.IsActive()) return unavailable;
+            var first = await ReadActionSnapshotAsync(initial, null, ct);
+            if (first is null) return unavailable;
+            var (admission, live) = bindings.For(first.Enrollment);
+            if (!live.IsActive(admission) || !first.Current(clock)) return unavailable;
+            if (first.Policy.Mode == MemberActionMode.ServiceWide) return project(first, admission, null);
 
             if (first.Candidate is not { } candidate ||
                 await CheckInstalledActionsAsync(admission, live, candidate, first.Digest!, ct) is not { } witness ||
                 !first.Current(clock)) return unavailable;
             // Project before the last snapshot, including for large listings.
-            var projection = project(first, witness);
+            var projection = project(first, admission, witness);
             var last = await ReadActionSnapshotAsync(admission, first, ct);
             if (last is null || live.ReadLocal(candidate.Key) != witness || !live.IsActive(admission) ||
                 !first.Current(clock) || !last.Current(clock)) return unavailable;

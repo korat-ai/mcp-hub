@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -11,6 +12,7 @@ using Korat.Domain.Entities;
 using Korat.Persistence;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Orleans.Runtime;
 
 namespace Korat.Auth.Tests;
 
@@ -184,7 +186,8 @@ public sealed partial class OrganizationPublicationWebTests
             await run(source);
         }), reviewSeconds: 3600);
 
-    private static async Task WithInstalledConnectionAsync(EmployeeListCard seed, Func<InstalledConnection, Task> run)
+    private static async Task WithInstalledConnectionAsync(EmployeeListCard seed, Func<InstalledConnection, Task> run,
+        Func<JsonNode, string>? listing = null)
     {
         var opening = seed.Opening;
         var factory = seed.WriterServices.GetRequiredService<ILoggerFactory>();
@@ -220,6 +223,7 @@ public sealed partial class OrganizationPublicationWebTests
                     return stamp;
                 }, cold: true, logger: aggregatorLog);
             source = new(seed, receiver, grain, backend, probe, session, stream, transport, http);
+            if (listing is not null) source.Listing = listing;
             // DispatchFrameAsync registers an Orleans lifetime timer. Feed its normal
             // worker queue after backend send authorization and return frames in process.
             ToolObservationForward(backend) = async (_, frame, token) =>
@@ -249,6 +253,9 @@ public sealed partial class OrganizationPublicationWebTests
         }, toolStreams: new MemberToolStreams(opening.ReceiverDatabases), scenarioTimeout: TimeSpan.FromSeconds(30),
             logger: workerLog);
     }
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "<Runtime>k__BackingField")]
+    private static extern ref IGrainRuntime InstalledProxyRuntime(Orleans.Grain grain);
 
     private sealed class InstalledConnection(EmployeeListCard seed, MemberReceiverReservation receiver,
         SpaceMcpAggregatorGrain grain, SpaceBackendSession backend, NotificationProbe probe, RelaySession session,
@@ -317,6 +324,40 @@ public sealed partial class OrganizationPublicationWebTests
         }
 
         internal async Task NotifyAsync() => await (await HoldNotificationAsync())();
+
+        internal Task ExpectWorkerClosedAsync() => probe.ExpectClosedAsync(Card.Opening, session);
+
+        internal async Task CloseForIdleAsync()
+        {
+            var reader = Assert.IsAssignableFrom<Task>(probe.NotificationCompletion(session));
+            var execution = Assert.IsType<HttpMcpProxyGrain.ConsumerExecution>(
+                probe.Proxy.ObserveExecution(session.Id, session.AgentConnectionId));
+
+            // This direct proxy has its own grain context but no Orleans activation runtime.
+            // Closing its only consumer must still reach the normal keep-alive release.
+            var delays = 0;
+            InstalledProxyRuntime(probe.Proxy) = InvalidationFake<IGrainRuntime>((method, args) =>
+            {
+                Assert.Equal(nameof(IGrainRuntime.DelayDeactivation), method.Name);
+                Assert.IsAssignableFrom<IGrainContext>(args![0]);
+                Assert.Equal(TimeSpan.Zero, Assert.IsType<TimeSpan>(args[1]));
+                delays++;
+                return null;
+            });
+            await probe.Proxy.CloseConsumerSessionAsync(session.Id).WaitAsync(Token);
+            Assert.Equal(1, delays);
+            Assert.Null(probe.Proxy.ObserveExecution(session.Id, session.AgentConnectionId));
+            await reader.WaitAsync(Token);
+            await execution.Stopped.WaitAsync(Token);
+            await OrganizationPublicationWebTests.Receiver(Card.Opening, session.Id).CloseAsync(SessionCloseReason.Completed);
+            await Grain.OnDeliveryAsync(session.Id.Value, [], 0, "Completed").WaitAsync(Token);
+            Assert.False(Backend.IsAlive);
+            Assert.True(await Receiver.IsIndexedAsync(Token));
+            var (closed, receipt) = await ReadAdmissionReceiverAsync(Card.Opening, session.Id);
+            Assert.Equal(SessionStatus.Closed, Assert.IsType<SessionRecord>(closed).Status);
+            Assert.Equal(SessionCloseReason.Completed, closed!.CloseReason);
+            Assert.True(Assert.IsType<MemberSessionReceipt>(receipt).Sealed);
+        }
 
         internal async Task RefreshAsync()
         {

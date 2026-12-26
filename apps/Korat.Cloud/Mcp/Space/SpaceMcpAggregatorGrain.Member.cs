@@ -190,6 +190,11 @@ public sealed partial class SpaceMcpAggregatorGrain
         // Both call entry points capture the version before waiting for member authority.
         if (msg.Method == "tools/call" && msg.Id is not null)
             return (await HandleToolCallAsync(msg, attributeTool: false)).Response;
+        var actionRequest = msg.Method == "tools/list" ? CaptureActionRequest() : null;
+        // A completed manual refresh can leave a notification queued for the
+        // normal refresh loop. This request can synchronously drain it too.
+        var wasDirty = _memberToolsDirty ||
+            actionRequest?.Backend is { } pending && _dirtyCatalogs.Contains(pending.SessionId);
         if (!await PrepareMemberCatalogAsync())
             return JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable.");
         if (msg.Id is null)
@@ -208,7 +213,13 @@ public sealed partial class SpaceMcpAggregatorGrain
             // Only a completed listing can establish that this source has zero tools.
             if (_memberToolsDirty || Member is not { } pin || !_catalog.HasGrantedServer(pin.ServerId))
                 return JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable.");
-            return JsonRpcMessage.Result(msg.Id, _catalog.ToolsListJson());
+            // A dirty listing can complete synchronously during this very
+            // request. Bind to that publication only on the original backend.
+            if (wasDirty && actionRequest?.SameBackend() == true)
+                actionRequest = CaptureActionRequest();
+            var projected = await ProjectMemberCatalogAsync(actionRequest);
+            return projected is null ? JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable.")
+                : JsonRpcMessage.Result(msg.Id, projected);
         }
         return msg.Method == "ping" ? JsonRpcMessage.Result(msg.Id, "{}")
             : JsonRpcMessage.Error(msg.Id, -32601, "Method not found.");

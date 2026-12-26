@@ -30,8 +30,7 @@ public sealed partial class OrganizationPublicationWebTests
             var reads = 0;
             var handle = await routes.OpenAsync(client, "/mcp", member.Tokens.Access!, member.Principal, async key =>
             {
-                Assert.True(await member.Opening.HandleAsync(key, ct));
-                return await MemberCatalogTests.RunbookFixtureAsync(member.Principal, member.Opening.Policy, _ =>
+                return await OpenRunbookAsync(member, key, ct, _ =>
                 {
                     Interlocked.Increment(ref reads);
                     return Task.FromResult(RunbookResult);
@@ -39,11 +38,12 @@ public sealed partial class OrganizationPublicationWebTests
             }, ct);
 
             // The source has replied. Advance only the test clock during the last
-            // database read. Expiry of this request must leave the assignment intact.
+            // database read. Gate the coverage side of the handle join so
+            // the earlier live action checks remain independent of this wait.
             await using var observer = Database(reader);
             await using var control = Database(writer);
             await using var gate = await control.Database.BeginTransactionAsync(ct);
-            await control.Database.ExecuteSqlRawAsync("""LOCK TABLE "MemberHandleIntents" IN ACCESS EXCLUSIVE MODE""", ct);
+            await control.Database.ExecuteSqlRawAsync("""LOCK TABLE "MemberResponseCoverages" IN ACCESS EXCLUSIVE MODE""", ct);
             var read = SendRegisteredRunbookAsync(client, "/mcp", member.Tokens.Access!, ReadRunbook, handle, ct);
             try
             {
@@ -89,8 +89,7 @@ public sealed partial class OrganizationPublicationWebTests
             var reads = 0;
             var handle = await routes.OpenAsync(client, "/mcp", member.Tokens.Access!, member.Principal, async key =>
             {
-                Assert.True(await member.Opening.HandleAsync(key, ct));
-                return await MemberCatalogTests.RunbookFixtureAsync(member.Principal, member.Opening.Policy, _ =>
+                return await OpenRunbookAsync(member, key, ct, _ =>
                 {
                     Interlocked.Increment(ref reads);
                     return Task.FromResult(RunbookResult);
@@ -98,8 +97,7 @@ public sealed partial class OrganizationPublicationWebTests
             }, ct);
             var sibling = await routes.OpenAsync(client, "/mcp", peer.Tokens.Access!, peer.Principal, async key =>
             {
-                Assert.True(await peer.Opening.HandleAsync(key, ct));
-                return await MemberCatalogTests.RunbookFixtureAsync(peer.Principal, peer.Opening.Policy,
+                return await OpenRunbookAsync(peer, key, ct,
                     _ => Task.FromResult(AlternateRunbookResult));
             }, ct);
 
@@ -116,12 +114,12 @@ public sealed partial class OrganizationPublicationWebTests
             await using var control = Database(writer);
             if (closeFirst) await InstallOwnerCloseCommitGateAsync(control, onInvitation: true, ct);
             await using var gate = await control.Database.BeginTransactionAsync(ct);
-            // Pause closure at its deferred commit trigger, or admission at its handle read
+            // Pause closure at its deferred commit trigger, or admission at its coverage join
             // after it has pinned the assignment. Both gates are local to this temporary database.
             if (closeFirst)
                 await control.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(21079)", ct);
             else
-                await control.Database.ExecuteSqlRawAsync("""LOCK TABLE "MemberHandleIntents" IN ACCESS EXCLUSIVE MODE""", ct);
+                await control.Database.ExecuteSqlRawAsync("""LOCK TABLE "MemberResponseCoverages" IN ACCESS EXCLUSIVE MODE""", ct);
 
             Task<RegisteredRunbookResponse> ReadAsync() =>
                 SendRegisteredRunbookAsync(client, "/mcp", member.Tokens.Access!, ReadRunbook, handle, ct);

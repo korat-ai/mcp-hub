@@ -70,6 +70,9 @@ internal sealed class MemberToolDefinitions
     internal object? VersionOf(string originalName) =>
         _entries.TryGetValue(originalName, out var entry) ? entry.Version : null;
 
+    internal bool Matches(string name, JsonElement definition) =>
+        _entries.TryGetValue(name, out var entry) && JsonElement.DeepEquals(entry.Definition, definition);
+
     internal int Count => _entries.Count;
 
     internal IEnumerable<(string Name, JsonElement Definition)> Definitions =>

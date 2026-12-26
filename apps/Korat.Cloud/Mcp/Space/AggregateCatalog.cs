@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Korat.Mcp;
 
@@ -178,6 +179,30 @@ public sealed class AggregateCatalog
     public string ToolsListJson()
     {
         lock (_lock) return _toolsListJson;
+    }
+
+    // Build a private response from the exact installed, public nodes. Do not
+    // trim the source catalog: the observer still needs every definition.
+    internal string? MemberToolsListJson(string serverId, string slug, MemberToolDefinitions installed,
+        IReadOnlyList<JsonElement> permitted)
+    {
+        lock (_lock)
+        {
+            if (!_approvals.TryGetValue(serverId, out var approval) || approval is not null) return null;
+            var tools = new JsonArray();
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var definition in permitted)
+            {
+                if (!definition.TryGetProperty("name", out var value) || value.GetString() is not { } name ||
+                    !installed.Matches(name, definition)) return null;
+                var publicName = ToolNamespacer.Namespaced(slug, name);
+                if (!seen.Add(publicName) || !_granted.TryGetValue(publicName, out var item) ||
+                    item.Route is not { Kind: RouteKind.Tool } route || route.ServerId != serverId ||
+                    route.OriginalName != name || route.Slug != slug) return null;
+                tools.Add((JsonNode)item.ToolNode.DeepClone());
+            }
+            return new JsonObject { ["tools"] = tools }.ToJsonString();
+        }
     }
 
     /// <summary>Resolves a namespaced tool name to a route; returns false if unknown.</summary>

@@ -2,11 +2,12 @@
 
 [Decision for #339](https://github.com/korat-ai/mcp-hub/issues/339#issuecomment-8084322726).
 Keep the reader internal, beside the [owner store](member-action-storage.md).
-Exercise it with synthetic employees and isolated PostgreSQL data. Leave
-admission, MCP handlers, serving registrations and the owner interface unchanged.
+Exercise it with synthetic employees and isolated PostgreSQL data.
 [#340](https://github.com/korat-ai/mcp-hub/issues/340) binds this reader to
 [the installed catalog](installed-action-catalog.md) through an internal
-aggregator adapter.
+aggregator adapter. [#344](employee-action-entry.md) connects the reader
+to employee listings and both call entry points with restricted delivery
+withheld.
 
 Marina allows Anna's app to read a release guide and Boris's app to publish
 it. Anna can ask to read by name without first listing tools. For the same
@@ -19,8 +20,9 @@ looks the same to Anna as asking for a name the service never offered.
    [employee pin and consumer](../../apps/Korat.Cloud/Mcp/Space/MemberServicePolicy.cs)
    from the authorized request, the [admitted grant and backend session](../../apps/Korat.Cloud/Gateways/Admission/SessionAdmission.cs)
    and the actual handle, receiver and connection. Preserve this identity
-   and the server's enrollment choice across waits. The caller must still
-   validate the employee's current request and access expiry. The pin alone
+   across waits. The serving adapter captures both enrollment views and
+   the exact durable approval selects the applicable view. The caller must
+   still validate the employee's current request and access expiry. The pin alone
    cannot authenticate it. The app can request an action by its resolved
    original name. It cannot supply authority, a snapshot, a worker or a decision.
 2. Rebuild the binding with [ReadVerifiedMemberAsync](../../apps/Korat.Cloud/Web/Spaces/OrganizationPublications.LiveBinding.cs).
@@ -151,7 +153,8 @@ knowing yet. The final local check closes neither interval. These reads
 cannot order revocation with a later send or recall a delivered operation.
 
 [#9](https://github.com/korat-ai/mcp-hub/issues/9)
-still requires coordinated readers, writers and [dispatch checks](tool-permissions.md#a-verified-action-waiting-for-http-dispatch),
-result release, retries and reconnects, transport coverage, stricter
-classifications, owner controls in English, Russian and Spanish, upgrade
+still requires coordinated restricted readers, writers and [dispatch checks](tool-permissions.md#a-verified-action-waiting-for-http-dispatch),
+result release, retries and reconnects for restricted operations, transport
+coverage, stricter classifications, owner controls in English, Russian and
+Spanish, upgrade
 and rollback rehearsal and acceptance with installed clients.

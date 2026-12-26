@@ -36,6 +36,41 @@ internal sealed record MemberActionLive(Func<MemberActionAdmission, bool> IsActi
     public override string ToString() => nameof(MemberActionLive);
 }
 
+// Capture the local state synchronously, before reading the approval. A
+// fixed admission from the original reader may narrow the stored choice.
+internal sealed class MemberActionBindings
+{
+    internal MemberActionAdmission Admission { get; }
+    private readonly MemberActionLive _live;
+    private readonly MemberActionAdmission _restricted;
+    private readonly MemberActionLive _restrictedLive;
+
+    internal MemberActionBindings(MemberActionAdmission admission, MemberActionLive live)
+    {
+        Admission = _restricted = admission;
+        _live = _restrictedLive = live;
+    }
+
+    internal MemberActionBindings(MemberActionAdmission compatible, Func<MemberActionAdmission, MemberActionLive> bind)
+    {
+        Admission = compatible;
+        _restricted = compatible with { Enrollment = MemberActionEnrollment.Restricted };
+        _live = bind(Admission);
+        _restrictedLive = bind(_restricted);
+    }
+
+    internal bool IsActive() => _live.IsActive(Admission) &&
+        (ReferenceEquals(Admission, _restricted) || _restrictedLive.IsActive(_restricted));
+
+    internal (MemberActionAdmission Admission, MemberActionLive Live) For(MemberActionEnrollment enrollment) =>
+        enrollment switch
+        {
+            MemberActionEnrollment.Compatible => (Admission, _live),
+            MemberActionEnrollment.Restricted => (_restricted, _restrictedLive),
+            _ => throw new InvalidDataException()
+        };
+}
+
 internal sealed record MemberActionCatalog(MemberActionClient Client, IReadOnlyList<JsonElement> Tools)
 {
     internal static readonly MemberActionCatalog Unavailable = new(MemberActionClient.Unavailable, []);

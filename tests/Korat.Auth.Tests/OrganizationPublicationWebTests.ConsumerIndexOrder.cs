@@ -70,15 +70,38 @@ public sealed partial class OrganizationPublicationWebTests
             async Task<string> OpenAsync(bool closeDuringRead) =>
                 await routes.OpenAsync(client, "/mcp", member.Tokens.Access!, member.Principal, async key =>
                 {
-                    var registration = await ReserveReceiverAsync(member.Opening, key, ct);
-                    Assert.True(await registration.StartAsync(ct));
-                    // The synthetic source returns a full result even if no stop
-                    // reached the prebound grain. Test the final HTTP check itself.
-                    return await MemberCatalogTests.RunbookFixtureAsync(member.Principal, member.Opening.Policy, async _ =>
+                    var registration = await StartRunbookReceiverAsync(member.Opening, key, ct);
+                    var actual = await OpenRunbookAsync(member.Opening, member.Principal, key, ct, _ =>
                     {
                         Interlocked.Increment(ref calls);
-                        if (closeDuringRead) await registration.CloseIndexAsync(ct);
-                        return RunbookResult;
+                        return Task.FromResult(RunbookResult);
+                    }, registration);
+                    if (!closeDuringRead) return actual;
+
+                    // Close after the grain has prepared a successful response.
+                    // No stop reaches it. The HTTP boundary must reject the result.
+                    async Task<string?> DispatchAsync(string body)
+                    {
+                        var reply = await actual.DispatchAsync(body);
+                        AssertRunbook((200, Assert.IsType<string>(reply)));
+                        await registration.CloseIndexAsync(ct);
+                        return reply;
+                    }
+
+                    async Task<SpaceMcpToolCallResult> DispatchToolCallAsync(string body)
+                    {
+                        var reply = await actual.DispatchToolCallAsync(body);
+                        AssertRunbook((200, Assert.IsType<string>(reply.Response)));
+                        await registration.CloseIndexAsync(ct);
+                        return reply;
+                    }
+
+                    return InvalidationFake<ISpaceMcpAggregatorGrain>((method, args) => method.Name switch
+                    {
+                        nameof(ISpaceMcpAggregatorGrain.GetBindingAsync) => actual.GetBindingAsync(),
+                        nameof(ISpaceMcpAggregatorGrain.DispatchAsync) => DispatchAsync(Assert.IsType<string>(args![0])),
+                        nameof(ISpaceMcpAggregatorGrain.DispatchToolCallAsync) => DispatchToolCallAsync(Assert.IsType<string>(args![0])),
+                        _ => throw new InvalidOperationException(method.Name)
                     });
                 }, ct);
 

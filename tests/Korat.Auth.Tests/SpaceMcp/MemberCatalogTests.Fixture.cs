@@ -3,6 +3,7 @@ using Korat.Cloud.Gateways;
 using Korat.Cloud.Gateways.Admission;
 using Korat.Cloud.Mcp.Space;
 using Korat.Cloud.Web.Mcp.Space;
+using Korat.Domain;
 using Korat.Domain.Entities;
 using Korat.Domain.Persistence;
 using Korat.Mcp;
@@ -13,19 +14,21 @@ namespace Korat.Auth.Tests.SpaceMcp;
 public sealed partial class MemberCatalogTests
 {
     internal static async Task<SpaceMcpAggregatorGrain> RunbookFixtureAsync(
-        SpaceMcpPrincipal member, IMemberServicePolicy policy, Func<JsonRpcMessage, Task<string>> reply)
+        SpaceMcpPrincipal member, IMemberServicePolicy policy, MemberReceiverReservation registration,
+        SessionId session, Func<JsonRpcMessage, Task<string>> reply)
     {
         var pin = Assert.IsType<MemberServicePin>(member.Member);
         var target = Assert.IsType<MemberServiceTarget>(await policy.ResolveAsync(pin, member.ConsumerIdentity,
             member.SpaceId, new(pin.ServerId), default));
-        return await RunbookFixtureAsync(member, target.Server, null, policy, reply);
+        return await RunbookFixtureAsync(member, target.Server, null, policy, reply, registration, session.Value);
     }
 
     internal static async Task<SpaceMcpAggregatorGrain> RunbookFixtureAsync(SpaceMcpPrincipal caller, McpServer server,
-        IMetadataRepository? repository, IMemberServicePolicy? policy, Func<JsonRpcMessage, Task<string>> reply)
+        IMetadataRepository? repository, IMemberServicePolicy? policy, Func<JsonRpcMessage, Task<string>> reply,
+        MemberReceiverReservation? registration = null, string? session = null)
     {
         var startup = new List<string?>();
-        var grain = await RunbookFixtureAsync(caller, server, "synthetic-backend", repository, policy, ReplyAsync);
+        var grain = await RunbookFixtureAsync(caller, server, session ?? "synthetic-backend", repository, policy, ReplyAsync, registration);
         Assert.Equal(["initialize", "notifications/initialized", "tools/list"], startup);
         return grain;
 
@@ -49,11 +52,8 @@ public sealed partial class MemberCatalogTests
         }
     }
 
-    // Only the outer session is pre-bound. Parse the synthetic backend's
-    // catalog through the same refresh as a live session. No network or silo.
-    internal static async Task<SpaceMcpAggregatorGrain> RunbookFixtureAsync(SpaceMcpPrincipal caller, McpServer server,
-        string backendSessionId, IMetadataRepository? repository, IMemberServicePolicy? policy,
-        Func<string, string, string, CancellationToken, Task<string?>> receive)
+    internal static SpaceMcpAggregatorGrain RunbookBinding(SpaceMcpPrincipal caller,
+        IMetadataRepository? repository, IMemberServicePolicy? policy)
     {
         var grain = new SpaceMcpAggregatorGrain(null!, null!, null!, repository!, null!, null!,
             NullLogger<SpaceMcpAggregatorGrain>.Instance, policy);
@@ -62,6 +62,27 @@ public sealed partial class MemberCatalogTests
         Consumer(grain) = caller.ConsumerIdentity;
         Owner(grain) = caller.Owner;
         Binding(grain) = new(caller.ConsumerIdentity.Value, caller.SpaceId.Value) { Member = caller.Member };
+
+        return grain;
+    }
+
+    // Only delivery and source frames are local doubles. Preserve the actual
+    // member reservation and session through discovery and employee requests.
+    internal static async Task<SpaceMcpAggregatorGrain> RunbookFixtureAsync(SpaceMcpPrincipal caller, McpServer server,
+        string backendSessionId, IMetadataRepository? repository, IMemberServicePolicy? policy,
+        Func<string, string, string, CancellationToken, Task<string?>> receive,
+        MemberReceiverReservation? registration = null)
+    {
+        var grain = RunbookBinding(caller, repository, policy);
+        if (caller.Member is not null)
+        {
+            Assert.IsAssignableFrom<IMemberActionAccess>(policy);
+            var receiver = Assert.IsType<MemberTransferTarget>(registration?.TransferTarget);
+            Assert.True(await registration!.IsIndexedAsync(default));
+            DispatchRegistration(grain) = registration;
+            DispatchConnection(grain) = SpaceMcpConsumerIdentity.SyntheticConnectionId(receiver.Handle);
+            Delivery(grain) = new(() => Task.CompletedTask, () => true, Task.CompletedTask, Task.CompletedTask, _ => true, _ => { });
+        }
 
         const string slug = "runbooks";
         var serverId = server.Id.Value;

@@ -130,12 +130,13 @@ internal sealed class SpaceBackendSession
     /// </summary>
     public Task<JsonRpcMessage> SendRequestAsync(
         string method, JsonObject? @params, CancellationToken ct, TimeSpan timeout, Func<bool>? isCurrent = null,
-        MemberToolDispatchStamp? memberTool = null) =>
-        SendRequestCoreAsync(method, @params, ct, timeout, isCurrent, memberTool: memberTool);
+        MemberToolDispatchStamp? memberTool = null, Func<string, CancellationToken, Task<bool>>? checkAction = null) =>
+        SendRequestCoreAsync(method, @params, ct, timeout, isCurrent, memberTool: memberTool, checkAction: checkAction);
 
     private async Task<JsonRpcMessage> SendRequestCoreAsync(
         string method, JsonObject? @params, CancellationToken ct, TimeSpan timeout,
-        Func<bool>? isCurrent = null, bool memberToolPage = false, MemberToolDispatchStamp? memberTool = null)
+        Func<bool>? isCurrent = null, bool memberToolPage = false, MemberToolDispatchStamp? memberTool = null,
+        Func<string, CancellationToken, Task<bool>>? checkAction = null)
     {
         var id = Interlocked.Increment(ref _reqId);
         var key = id.ToString();
@@ -145,7 +146,7 @@ internal sealed class SpaceBackendSession
         try
         {
             var line = JsonRpcMessage.Request(JsonValue.Create(id), method, @params);
-            await SendLineAsync(line, ct, isCurrent: isCurrent, memberTool: memberTool);
+            await SendLineAsync(line, ct, isCurrent: isCurrent, memberTool: memberTool, checkAction: checkAction);
             return await tcs.Task.WaitAsync(timeout, ct);
         }
         catch
@@ -166,20 +167,21 @@ internal sealed class SpaceBackendSession
     }
 
     private async Task SendLineAsync(string line, CancellationToken ct, bool rejectingRequest = false,
-        Func<bool>? isCurrent = null, MemberToolDispatchStamp? memberTool = null)
+        Func<bool>? isCurrent = null, MemberToolDispatchStamp? memberTool = null,
+        Func<string, CancellationToken, Task<bool>>? checkAction = null)
     {
         // A publisher may have only one outstanding offer per session. Wait
         // before reading authority or assigning the sequence, and release as
         // soon as the frame is handed off, before waiting for any RPC reply.
         if (_memberHandoff is not null) await _memberHandoff.WaitAsync(ct);
-        try { await ForwardLineAsync(line, ct, rejectingRequest, isCurrent, memberTool); }
+        try { await ForwardLineAsync(line, ct, rejectingRequest, isCurrent, memberTool, checkAction); }
         finally { _memberHandoff?.Release(); }
     }
 
     private async Task ForwardLineAsync(string line, CancellationToken ct, bool rejectingRequest, Func<bool>? isCurrent,
-        MemberToolDispatchStamp? memberTool)
+        MemberToolDispatchStamp? memberTool, Func<string, CancellationToken, Task<bool>>? checkAction)
     {
-        if (memberTool is not null && _authorizeSend is null)
+        if ((memberTool is not null || checkAction is not null) && _authorizeSend is null)
             throw new InvalidOperationException("Session authority is unavailable.");
         if (_authorizeSend is not null)
         {
@@ -188,6 +190,13 @@ internal sealed class SpaceBackendSession
             if ((message.Method is null && !(rejectingRequest && message.IsResponse)) ||
                 !await _authorizeSend(message.Method, message.Params, ct) || !_isAlive)
                 throw new InvalidOperationException("Session authority is unavailable.");
+            // The service check may have waited behind another frame. Only a
+            // decision for this exact pending operation may authorize its name.
+            if (message.Method == "tools/call" &&
+                (checkAction is null || message.Params?["name"] is not JsonValue value ||
+                 !value.TryGetValue<string>(out var name) || string.IsNullOrEmpty(name) ||
+                 !await checkAction(name, ct) || !_isAlive))
+                throw new InvalidOperationException("Session action is unavailable.");
         }
         ct.ThrowIfCancellationRequested();
         var bytes = Encoding.UTF8.GetBytes(line + "\n");

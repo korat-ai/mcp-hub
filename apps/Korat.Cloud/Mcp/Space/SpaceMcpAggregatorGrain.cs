@@ -966,8 +966,10 @@ public sealed partial class SpaceMcpAggregatorGrain(
                 : null;
             // A member call must keep the version it entered with, including across the
             // first authorization await. This lookup alone never authorizes a route.
+            var pin = Member;
+            var actionRequest = CaptureActionRequest();
             MemberToolSelection? selection = null;
-            if (Member is not null)
+            if (pin is not null)
             {
                 if (!string.IsNullOrEmpty(name) && _catalog.TryResolve(name, out var original))
                     selection = SelectMemberTool(original);
@@ -977,21 +979,34 @@ public sealed partial class SpaceMcpAggregatorGrain(
             if (string.IsNullOrEmpty(name))
                 return new(JsonRpcMessage.Error(msg.Id, -32602, "missing tool name"), SpaceMcpToolCallReason.InvalidRequest);
 
-            if (!_catalog.TryResolve(name, out route) || route is null)
+            PendingAction? action = null;
+            if (pin is not null)
+            {
+                // Resolve again after the authority wait. A hidden name and an
+                // unknown name have the same response and no tool attribution.
+                if (!_catalog.TryResolve(name, out var candidate) ||
+                    candidate is not { Kind: RouteKind.Tool } || candidate.ServerId != pin.ServerId ||
+                    await SelectActionAsync(actionRequest, candidate, selection) is not { } chosen)
+                    return new(JsonRpcMessage.Error(msg.Id, -32601, "unknown tool"), SpaceMcpToolCallReason.UnresolvedTool);
+                action = chosen;
+                route = candidate;
+            }
+            else if (!_catalog.TryResolve(name, out route) || route is null)
                 return new(JsonRpcMessage.Error(msg.Id, -32601, $"unknown tool: {name}"), SpaceMcpToolCallReason.UnresolvedTool);
-
-            if (Member is { } pin && (route.Kind != RouteKind.Tool || route.ServerId != pin.ServerId))
-                return new(JsonRpcMessage.Error(msg.Id, -32601, "unknown tool"), SpaceMcpToolCallReason.UnresolvedTool);
-            if (Member is not null && (selection is null || !MemberToolIsCurrent(route, selection)))
-                return new(JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable."), SpaceMcpToolCallReason.BackendUnavailable);
 
             // A registered name is metadata supplied by the publisher. Keep its raw value out of telemetry.
             toolId = attributeTool && route.OriginalName is { } originalName
                 ? Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(originalName)))
                 : null;
 
+            // The reader has selected the restricted action. There is no
+            // coordinated sender yet. Never fall through to either transport.
+            if (action?.Ticket?.Selection is not null)
+                return new(JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable."),
+                    SpaceMcpToolCallReason.BackendUnavailable, route.ServerId, toolId);
+
             var (response, reason) = route.Kind == RouteKind.Tool
-                ? await HandleToolRouteAsync(msg, route, selection)
+                ? await HandleToolRouteAsync(msg, route, action)
                 : await HandleRequestAccessRouteAsync(msg, route);
             return new(response, reason, route.ServerId, toolId);
         }
@@ -1010,7 +1025,7 @@ public sealed partial class SpaceMcpAggregatorGrain(
     /// (apps/Korat.Cli/Mcp/Aggregation/BackendSessionManager.cs:412) + AggregatorMcpServer's
     /// HandleRealToolAsync reframing (apps/Korat.Cli/Mcp/Aggregation/AggregatorMcpServer.cs:173).</summary>
     private async Task<(string Response, SpaceMcpToolCallReason Reason)> HandleToolRouteAsync(
-        JsonRpcMessage msg, ToolRoute route, MemberToolSelection? selection)
+        JsonRpcMessage msg, ToolRoute route, PendingAction? action)
     {
         if (route.ServerId is null || route.OriginalName is null || route.Slug is null)
             return (JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable."), SpaceMcpToolCallReason.BackendUnavailable);
@@ -1030,18 +1045,26 @@ public sealed partial class SpaceMcpAggregatorGrain(
 
         // The backend may wait for a previous handoff and re-read member authority.
         // Check the same version at the last synchronous point before each attempt.
-        Task<JsonRpcMessage> SendAsync(SpaceBackendSession session, JsonObject parameters) =>
-            session.SendRequestAsync("tools/call", parameters, CancellationToken.None, SpaceBackendSession.ToolCallTimeout,
-                () => IsCurrentBackend(session) && (selection is not null
-                    ? MemberToolIsCurrent(route, selection) && (selection.Evidence is null || session.SessionId == selection.Evidence.Dispatch.SessionId)
+        PendingAction? sentAction = null;
+        async Task<JsonRpcMessage> SendAsync(SpaceBackendSession session, JsonObject parameters, bool retry)
+        {
+            var bound = action is null ? null : await BindOrdinaryActionAsync(action, route, session, retry);
+            if (action is not null && bound is null) throw new BackendApprovalUnavailableException();
+            sentAction = bound;
+            var selected = bound?.Definition;
+            return await session.SendRequestAsync("tools/call", parameters, CancellationToken.None, SpaceBackendSession.ToolCallTimeout,
+                () => IsCurrentBackend(session) && (bound?.Request.SameBackend() ?? true) && (selected is not null
+                    ? CurrentActionForDelivery(route, selected) && (selected.Evidence is null || session.SessionId == selected.Evidence.Dispatch.SessionId)
                     : approval is not null && session.Approval == approval && _catalog.ApprovalFor(session.ServerId) == approval
                         && _catalog.TryResolve(ToolNamespacer.Namespaced(route.Slug, route.OriginalName), out var current)
-                        && current == route), selection?.Evidence?.Dispatch);
+                        && current == route), selected?.Evidence?.Dispatch,
+                bound is null ? null : (name, ct) => RecheckOrdinaryActionAsync(bound, name, ct));
+        }
 
         JsonRpcMessage backendResp;
         try
         {
-            backendResp = await SendAsync(backend, @params);
+            backendResp = await SendAsync(backend, @params, retry: false);
         }
         catch (BackendRequestNotDeliveredException)
         {
@@ -1051,7 +1074,7 @@ public sealed partial class SpaceMcpAggregatorGrain(
             EvictDeadBackendLocal(backend);
             // A witnessed selection belongs to the old session even if the
             // replacement advertises exactly the same name and definition.
-            if (selection?.Evidence is not null)
+            if (sentAction?.Definition.Evidence is not null)
                 return (JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable."), SpaceMcpToolCallReason.BackendUnavailable);
             logger.LogInformation("Space-MCP: tools/call frame not delivered; reopening serverId={ServerId}",
                 route.ServerId);
@@ -1066,7 +1089,7 @@ public sealed partial class SpaceMcpAggregatorGrain(
                 // before constructing the retry envelope; JsonNode instances cannot have two
                 // parents even after the first envelope has been serialized.
                 var retryParams = (JsonObject)@params.DeepClone();
-                backendResp = await SendAsync(backend, retryParams);
+                backendResp = await SendAsync(backend, retryParams, retry: true);
             }
             catch (BackendApprovalUnavailableException)
             {
@@ -1092,6 +1115,7 @@ public sealed partial class SpaceMcpAggregatorGrain(
             return (JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable."), SpaceMcpToolCallReason.BackendUnavailable);
         // A sibling connection may have invalidated the worker stamp without a
         // notification reaching this observer. The source already ran the call.
+        var selection = sentAction?.Definition;
         if (selection?.Evidence is { } sent)
         {
             var live = await MemberToolWitness.ReadStampAsync(backend.ReadWorkerStamp, CancellationToken.None);
@@ -1113,7 +1137,10 @@ public sealed partial class SpaceMcpAggregatorGrain(
         if (!await IsServerGrantedAsync(route.ServerId, approval, CancellationToken.None) || !IsCurrentBackend(backend)
             || approval != _catalog.ApprovalFor(route.ServerId))
             return (JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable."), SpaceMcpToolCallReason.GrantUnavailable);
-        if (selection is not null && !MemberToolIsCurrent(route, selection))
+        if (sentAction is not null &&
+            !await RecheckOrdinaryActionAsync(sentAction, route.OriginalName, CancellationToken.None))
+            return (JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable."), SpaceMcpToolCallReason.GrantUnavailable);
+        if (selection is not null && !CurrentActionForDelivery(route, selection))
             return (JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable."), SpaceMcpToolCallReason.BackendUnavailable);
 
         return ReframeToolResponse(msg, route.ServerId, backendResp);

@@ -242,6 +242,59 @@ public sealed class MemberToolDefinitionTests
     }
 
     [Fact]
+    public async Task MemberActionHandoffRequiresTheExactActionAndChecksLocalStateLast()
+    {
+        var backend = new SpaceBackendSession(null!, NodeId.New(), "source", "docs", "session",
+            (_, _, _) => Task.FromResult(true));
+        var frames = new List<ulong>();
+        var checkedNames = new List<string>();
+        Forward(backend) = async (_, frame, ct) =>
+        {
+            frames.Add(frame.SequenceNumber);
+            var request = JsonRpcMessage.Parse(frame.Ciphertext.ToStringUtf8());
+            await ReplyAsync(backend, ResultEnvelope(request, """{"content":[]}"""), ct);
+            return FrameForwardOutcome.Delivered;
+        };
+
+        var current = true;
+        var revision = 1;
+        var wait = false;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        async Task<bool> CheckAsync(string name, CancellationToken ct)
+        {
+            checkedNames.Add(name);
+            if (wait)
+            {
+                entered.TrySetResult();
+                await resume.Task.WaitAsync(Timeout, ct);
+            }
+            return name == "read" && revision == 1;
+        }
+        Task<JsonRpcMessage> SendAsync(string name, bool ticket = true) =>
+            backend.SendRequestAsync("tools/call", new() { ["name"] = name }, default, Timeout,
+                () => current, checkAction: ticket ? CheckAsync : null);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => SendAsync("read", ticket: false));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => SendAsync("other"));
+        revision++;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => SendAsync("read"));
+        revision = 1;
+        wait = true;
+        var pending = SendAsync("read");
+        await entered.Task.WaitAsync(Timeout);
+        current = false;
+        resume.SetResult();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => pending.WaitAsync(Timeout));
+        Assert.Equal(["other", "read", "read"], checkedNames);
+        Assert.Empty(frames);
+
+        current = true;
+        await SendAsync("read").WaitAsync(Timeout);
+        Assert.Equal([1UL], frames);
+    }
+
+    [Fact]
     public async Task FinalDefinitionCheckRunsAfterAuthorizationWaitAndBeforeSequenceAllocation()
     {
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -258,7 +311,9 @@ public sealed class MemberToolDefinitionTests
             return FrameForwardOutcome.Delivered;
         };
 
-        var stale = backend.SendRequestAsync("tools/call", null, default, Timeout, () => isCurrent);
+        Task<JsonRpcMessage> SendReadAsync() => backend.SendRequestAsync("tools/call", new() { ["name"] = "read" },
+            default, Timeout, () => isCurrent, checkAction: (name, _) => Task.FromResult(name == "read"));
+        var stale = SendReadAsync();
         await entered.Task.WaitAsync(Timeout);
         isCurrent = false;
         authorized.SetResult(true);
@@ -266,7 +321,7 @@ public sealed class MemberToolDefinitionTests
         Assert.Empty(frames);
 
         isCurrent = true;
-        await backend.SendRequestAsync("tools/call", null, default, Timeout, () => isCurrent);
+        await SendReadAsync();
         Assert.Equal([1UL], frames);
     }
 
@@ -293,9 +348,11 @@ public sealed class MemberToolDefinitionTests
             return FrameForwardOutcome.Delivered;
         };
 
-        var first = backend.SendRequestAsync("tools/call", null, default, Timeout);
+        Task<JsonRpcMessage> SendReadAsync() => backend.SendRequestAsync("tools/call", new() { ["name"] = "read" },
+            default, Timeout, () => isCurrent, checkAction: (name, _) => Task.FromResult(name == "read"));
+        var first = SendReadAsync();
         await entered.Task.WaitAsync(Timeout);
-        var waiting = backend.SendRequestAsync("tools/call", null, default, Timeout, () => isCurrent);
+        var waiting = SendReadAsync();
         Assert.Equal(1, authorizations);
         isCurrent = false;
         release.SetResult();

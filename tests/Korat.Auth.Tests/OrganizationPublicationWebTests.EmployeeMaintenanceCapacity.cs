@@ -105,7 +105,8 @@ public sealed partial class OrganizationPublicationWebTests
                 ["name"] = route.OriginalName,
                 ["arguments"] = new JsonObject()
             }, default, TimeSpan.FromSeconds(5),
-                () => ReferenceEquals(version, reconciled.VersionOf(guide.OriginalName)));
+                () => ReferenceEquals(version, reconciled.VersionOf(guide.OriginalName)),
+                checkAction: (name, _) => Task.FromResult(name == guide.OriginalName));
             using var body = JsonDocument.Parse(reply.Raw());
             Assert.Equal("Release rollback guide", body.RootElement.GetProperty("result")
                 .GetProperty("content")[0].GetProperty("text").GetString());

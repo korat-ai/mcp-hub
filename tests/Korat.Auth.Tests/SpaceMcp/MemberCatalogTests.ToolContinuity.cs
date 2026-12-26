@@ -456,15 +456,16 @@ public sealed partial class MemberCatalogTests
         private readonly MemberServiceTarget _target;
         private readonly SpaceBackendSession _backend;
         public SpaceMcpAggregatorGrain Grain { get; }
+        public Policy ActionPolicy => _policy;
         public ConcurrentQueue<string> Calls { get; } = new();
         public ConcurrentQueue<string?> Pages { get; } = new();
         public Func<JsonRpcMessage, string?> Page { get; set; } = request => ContinuityPage(request, OriginalRunbook);
         public Func<JsonRpcMessage, string?> ToolReply { get; set; } = _ => ContinuityAnswer;
         public Func<JsonRpcMessage, Task<string?>>? ToolReplyAsync { get; set; }
 
-        private ContinuitySource(string serverId, string consumerId)
+        private ContinuitySource(string serverId, string consumerId, bool http)
         {
-            var template = Target(serverId, "Runbooks");
+            var template = http ? ActionHttpTarget(serverId) : Target(serverId, "Runbooks");
             var consumer = new ConsumerId(consumerId);
             _target = new(template.Server, new Grant
             {
@@ -514,9 +515,9 @@ public sealed partial class MemberCatalogTests
             };
         }
 
-        public static async Task<ContinuitySource> CreateAsync(string serverId = "service", string consumerId = "continuity-consumer")
+        public static async Task<ContinuitySource> CreateAsync(string serverId = "service", string consumerId = "continuity-consumer", bool http = false)
         {
-            var source = new ContinuitySource(serverId, consumerId);
+            var source = new ContinuitySource(serverId, consumerId, http);
             await source._backend.InitializeAsync(default).WaitAsync(TestTimeout);
             await source.RefreshAsync();
             Assert.Collection(source.Pages, cursor => Assert.Null(cursor), cursor => Assert.Equal("next", cursor));

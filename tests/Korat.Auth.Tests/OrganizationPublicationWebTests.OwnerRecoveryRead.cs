@@ -45,12 +45,12 @@ public sealed partial class OrganizationPublicationWebTests
 
             async Task<ISpaceMcpAggregatorGrain> OpenEmployeeAsync(string handle)
             {
-                Assert.True(await old.Opening.HandleAsync(handle, ct));
+                var registration = await StartRunbookReceiverAsync(old.Opening, handle, ct);
                 Assert.True(await old.Opening.BackendAsync(handle, memberId, ct));
                 var request = ReceiverRequest(old.Opening, handle, memberId);
                 await ReceiveAsync(memberReceiver, request);
                 await AssertReceiverActiveAsync(old.Opening, memberReceiver, request);
-                return await MemberCatalogTests.RunbookFixtureAsync(old.Principal, old.Opening.Policy, async _ =>
+                return await MemberCatalogTests.RunbookFixtureAsync(old.Principal, old.Opening.Policy, registration, memberId, async _ =>
                 {
                     if (++memberReads == 2)
                     {
@@ -68,10 +68,10 @@ public sealed partial class OrganizationPublicationWebTests
             var otherReceiver = Receiver(other.Opening, otherId);
             var otherHandle = await routes.OpenAsync(client, "/mcp", other.Tokens.Access!, other.Principal, async handle =>
             {
-                Assert.True(await other.Opening.HandleAsync(handle, ct));
+                var registration = await StartRunbookReceiverAsync(other.Opening, handle, ct);
                 Assert.True(await other.Opening.BackendAsync(handle, otherId, ct));
                 await ReceiveAsync(otherReceiver, ReceiverRequest(other.Opening, handle, otherId));
-                return await MemberCatalogTests.RunbookFixtureAsync(other.Principal, other.Opening.Policy,
+                return await MemberCatalogTests.RunbookFixtureAsync(other.Principal, other.Opening.Policy, registration, otherId,
                     _ => Task.FromResult(AlternateRunbookResult));
             }, ct);
             var ownerId = SessionId.New();
