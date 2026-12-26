@@ -5,6 +5,7 @@ using Korat.Cloud.Mcp.Space;
 using Korat.Domain;
 using Korat.GrainInterfaces;
 using Korat.Relay.V1;
+using Microsoft.Extensions.Logging;
 
 namespace Korat.Auth.Tests.SpaceMcp;
 
@@ -187,9 +188,10 @@ public sealed partial class MemberCatalogTests
     internal static (SpaceMcpAggregatorGrain Grain, SpaceBackendSession Backend) ObservedDispatchSource(
         MemberServicePin pin, ConsumerId consumer, IMemberServicePolicy policy, MemberReceiverReservation receiver,
         SessionId session, ConnectionId connection, SessionRoutingTable table, MemberToolObserver observer,
-        Func<CancellationToken, Task<MemberToolWorkerStamp?>> readWorker)
+        Func<CancellationToken, Task<MemberToolWorkerStamp?>> readWorker, bool cold = false,
+        ILogger<SpaceMcpAggregatorGrain>? logger = null)
     {
-        var grain = Grain(pin, policy);
+        var grain = Grain(pin, policy, logger);
         Space(grain) = new(pin.SpaceId);
         Owner(grain) = new(pin.OwnerId);
         Consumer(grain) = consumer;
@@ -206,7 +208,10 @@ public sealed partial class MemberCatalogTests
         };
         Slugs(grain)[pin.ServerId] = backend.Slug;
         Backends(grain)[backend.SessionId] = backend;
-        BySlug(grain)[backend.Slug] = backend;
+        if (cold)
+            backend.Notification += (method, parameters) => ContinuityNotification(grain, backend, method, parameters);
+        else
+            BySlug(grain)[backend.Slug] = backend;
         return (grain, backend);
     }
 

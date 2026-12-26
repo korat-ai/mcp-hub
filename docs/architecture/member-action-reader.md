@@ -4,6 +4,9 @@
 Keep the reader internal, beside the [owner store](member-action-storage.md).
 Exercise it with synthetic employees and isolated PostgreSQL data. Leave
 admission, MCP handlers, serving registrations and the owner interface unchanged.
+[#340](https://github.com/korat-ai/mcp-hub/issues/340) binds this reader to
+[the installed catalog](installed-action-catalog.md) through an internal
+aggregator adapter.
 
 Marina allows Anna's app to read a release guide and Boris's app to publish
 it. Anna can ask to read by name without first listing tools. For the same
@@ -47,10 +50,10 @@ Allow the service-authorized [backend discovery](../../apps/Korat.Cloud/Mcp/Spac
 to finish privately. On a cold open, `ReadToolListingAsync` and `PublishTools`
 precede registration in `_backendsBySlug`. The [local witness](../../apps/Korat.Cloud/Mcp/Space/SpaceMcpAggregatorGrain.MemberTools.cs)
 requires that registration and an installed catalog. Checking it inside
-discovery would prevent the first list from ever becoming eligible. Once
-the backend is live, gate employee output and each direct selection
-separately. A missing witness ends a restricted read. Never wait for discovery
-to finish from inside its own check.
+discovery would prevent the first list from ever becoming eligible. The
+internal adapter checks the admitted backend after installation. A missing
+witness ends a restricted read. Never wait for discovery to finish from
+inside its own check.
 
 For restricted access, use two short PostgreSQL repeatable-read transactions
 with [fresh contexts](../../apps/Korat.Cloud/Web/Spaces/OrganizationPublications.MemberActionReadSnapshot.cs)
@@ -88,8 +91,9 @@ connection and locks before contacting another grain.
    local activity again and, for restricted reads, confirm the same local
    witness before returning a decision.
 
-The synthetic caller supplies the local digest. A future serving adapter
-must retain it when [accepting the observation](../../apps/Korat.Cloud/Web/Spaces/OrganizationPublications.ToolObservations.cs).
+The [observation completion](../../apps/Korat.Cloud/Web/Spaces/OrganizationPublications.ToolObservations.cs)
+supplies the local digest from the accepted snapshot bytes. It travels
+with the installed witness through the [#340 adapter](installed-action-catalog.md).
 An unchanged generation set can retain the previous snapshot bytes even
 when a listing changes JSON property order. Hashing a reserialized listing
 can give a different digest. Copying the digest from the database during

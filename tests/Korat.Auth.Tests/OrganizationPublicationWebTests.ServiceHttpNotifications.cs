@@ -11,6 +11,7 @@ using Korat.Domain.Entities;
 using Korat.GrainInterfaces;
 using Korat.Persistence;
 using Korat.Relay.V1;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using Orleans;
@@ -81,7 +82,8 @@ public sealed partial class OrganizationPublicationWebTests
         NotificationsHttpTransport transport, TimeProvider clock, Func<NotificationProbe, Task> run,
         Func<ConnectionId, GatewayToNodeMessage, CancellationToken, Task>? beforePublish = null,
         ConnectionId? localConnection = null, TimeSpan? scenarioTimeout = null,
-        MemberToolStreams? toolStreams = null, Func<GatewayToNodeMessage, bool>? dropPublish = null)
+        MemberToolStreams? toolStreams = null, Func<GatewayToNodeMessage, bool>? dropPublish = null,
+        ILogger<HttpMcpProxyGrain>? logger = null)
     {
         var repository = new EfMetadataRepository(opening.ReceiverDatabases, authority);
         var captured = Channel.CreateUnbounded<(ConnectionId Connection, GatewayToNodeMessage Message)>();
@@ -113,7 +115,7 @@ public sealed partial class OrganizationPublicationWebTests
         await using var routes = new SessionRoutingTable(backplane, null!, inspector,
             Session, _ => throw new NotSupportedException(), NullLogger<SessionRoutingTable>.Instance);
         var proxy = new HttpMcpProxyGrain(repository, null!, transport, routes, grainFactory,
-            NullLogger<HttpMcpProxyGrain>.Instance, toolStreams) { NotificationClock = clock };
+            logger ?? NullLogger<HttpMcpProxyGrain>.Instance, toolStreams) { NotificationClock = clock };
         SetReceiverContext(proxy, InvalidationFake<IGrainContext>((method, _) => method.Name == "get_GrainId"
             ? GrainId.Create("http-proxy", opening.Target.Server.Id.Value)
             : throw new NotSupportedException(method.Name)));
@@ -211,7 +213,8 @@ public sealed partial class OrganizationPublicationWebTests
     private sealed class NotificationsHttpTransport(Func<string, Stream>? openStream = null,
         Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? getResponse = null,
         Func<int?, CancellationToken, Task>? beforePostResponse = null, Action<int>? clientDisposed = null,
-        Func<CancellationToken, Task>? beforeGet = null)
+        Func<CancellationToken, Task>? beforeGet = null, Func<JsonNode, string>? listTools = null,
+        Action<HttpRequestMessage, JsonNode?>? inspect = null)
         : HttpMessageHandler, IOutboundHttpClientFactory
     {
         public ConcurrentQueue<string> Sent { get; } = new();
@@ -225,6 +228,7 @@ public sealed partial class OrganizationPublicationWebTests
         {
             if (request.Method == HttpMethod.Get)
             {
+                inspect?.Invoke(request, null);
                 Sent.Enqueue("GET");
                 if (beforeGet is not null) await beforeGet(ct);
                 if (getResponse is not null) return await getResponse(request, ct);
@@ -245,6 +249,7 @@ public sealed partial class OrganizationPublicationWebTests
 
             Assert.Equal(HttpMethod.Post, request.Method);
             var body = JsonNode.Parse(await request.Content!.ReadAsByteArrayAsync(ct))!;
+            inspect?.Invoke(request, body);
             var method = body["method"]!.GetValue<string>();
             var id = body["id"]?.GetValue<int>();
             Sent.Enqueue(method == "initialize" ? $"initialize:{id}" : method);
@@ -256,7 +261,7 @@ public sealed partial class OrganizationPublicationWebTests
             {
                 "initialize" when id == 10 || openStream is not null => """{"protocolVersion":"2025-06-18","capabilities":{"tools":{"listChanged":true}}}""",
                 "initialize" => """{"protocolVersion":"2025-06-18","capabilities":{}}""",
-                "tools/list" => SyntheticRunbooks.ToolList,
+                "tools/list" => listTools?.Invoke(body) ?? SyntheticRunbooks.ToolList,
                 "tools/call" when SyntheticRunbooks.Matches(body["params"]) => RunbookResult,
                 _ => throw new NotSupportedException(method)
             };

@@ -102,11 +102,9 @@ public sealed partial class SpaceMcpAggregatorGrain
     {
         if (route?.OriginalName is not { } originalName || MemberToolVersion(route) is not { } version) return null;
         if (_memberToolWitness is not { } witness) return new(version, null);
-        if (witness.Receiver is not { } receiver || string.IsNullOrWhiteSpace(witness.ConnectionId)) return null;
+        if (witness.InstalledKey() is not { } key) return null;
 
         var scope = witness.Scope;
-        var key = new MemberToolWitnessKey(scope.Pin, scope.Consumer.Value, receiver.Handle, receiver.ReceiverId,
-            scope.SessionId, witness.ConnectionId, scope.ObserverId, witness.Revision, witness.SnapshotId, witness.Stamp.StreamId);
         if (CurrentMemberToolWitness(key) != witness.Stamp) return null;
         var stamp = new MemberToolDispatchStamp(scope.Pin.ServerId, key.SessionId, key.ConnectionId, key.ConsumerId,
             scope.Pin.ActivationId, scope.Pin.GrantId, originalName, witness.Stamp);

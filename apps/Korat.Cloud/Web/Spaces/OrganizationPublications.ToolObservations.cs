@@ -1,4 +1,5 @@
 using System.Data;
+using System.Security.Cryptography;
 using Korat.Cloud.Mcp.Space;
 using Korat.Domain;
 using Korat.Persistence;
@@ -299,7 +300,13 @@ internal sealed partial class OrganizationPublications
         }
         if (!await ReviewableAsync() || !verified.Within()) return MemberToolReading.Unavailable;
         await tx.CommitAsync(ct);
-        return await ReviewableAsync() && verified.Within() ? result : MemberToolReading.Unavailable;
+        // A comparison can retain older bytes, and an expiry or budget decision
+        // can rebuild or reject the pair. Bind only the snapshot this completion
+        // actually committed, never a re-encoding of the reported listing.
+        var digest = accepting && result.Status == MemberToolStatus.Current && row.Snapshot is { } accepted
+            ? Convert.ToHexString(SHA256.HashData(accepted)) : null;
+        if (!await ReviewableAsync() || !verified.Within()) return MemberToolReading.Unavailable;
+        return digest is not null && !ct.IsCancellationRequested ? result with { SnapshotDigest = digest } : result;
 
         async Task<bool> ReviewableAsync()
         {

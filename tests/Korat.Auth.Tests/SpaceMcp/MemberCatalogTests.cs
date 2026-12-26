@@ -10,6 +10,7 @@ using Korat.Domain.Auth;
 using Korat.Domain.Entities;
 using Korat.Relay.V1;
 using Korat.Mcp;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Korat.Auth.Tests.SpaceMcp;
@@ -523,9 +524,11 @@ public sealed partial class MemberCatalogTests
         return backend;
     }
 
-    private static SpaceMcpAggregatorGrain Grain(MemberServicePin pin, IMemberServicePolicy? policy)
+    private static SpaceMcpAggregatorGrain Grain(MemberServicePin pin, IMemberServicePolicy? policy,
+        ILogger<SpaceMcpAggregatorGrain>? logger = null)
     {
-        var grain = new SpaceMcpAggregatorGrain(null!, null!, null!, null!, null!, null!, NullLogger<SpaceMcpAggregatorGrain>.Instance, policy);
+        var grain = new SpaceMcpAggregatorGrain(null!, null!, null!, null!, null!, null!,
+            logger ?? NullLogger<SpaceMcpAggregatorGrain>.Instance, policy);
         Initialized(grain) = true; Space(grain) = SpaceId; Consumer(grain) = ConsumerId; Owner(grain) = new(OwnerId);
         Binding(grain) = new(ConsumerId.Value, SpaceId.Value) { Member = pin };
         return grain;

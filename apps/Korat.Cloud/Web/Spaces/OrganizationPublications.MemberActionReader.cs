@@ -73,25 +73,25 @@ internal sealed partial class OrganizationPublications
         async Task<T> ReadAsync()
         {
             if (admission.Enrollment is not (MemberActionEnrollment.Compatible or MemberActionEnrollment.Restricted) ||
-                admission.ReceiverId == Guid.Empty || !live.IsActive()) return unavailable;
+                admission.ReceiverId == Guid.Empty || !live.IsActive(admission)) return unavailable;
             var first = await ReadActionSnapshotAsync(admission, null, ct);
-            if (first is null || !live.IsActive() || !first.Current(clock)) return unavailable;
+            if (first is null || !live.IsActive(admission) || !first.Current(clock)) return unavailable;
             if (first.Policy.Mode == MemberActionMode.ServiceWide) return project(first, null);
 
             if (first.Candidate is not { } candidate ||
-                await CheckInstalledActionsAsync(live, candidate, first.Digest!, ct) is not { } witness ||
+                await CheckInstalledActionsAsync(admission, live, candidate, first.Digest!, ct) is not { } witness ||
                 !first.Current(clock)) return unavailable;
             // Project before the last snapshot, including for large listings.
             var projection = project(first, witness);
             var last = await ReadActionSnapshotAsync(admission, first, ct);
-            if (last is null || live.ReadLocal(candidate.Key) != witness || !live.IsActive() ||
+            if (last is null || live.ReadLocal(candidate.Key) != witness || !live.IsActive(admission) ||
                 !first.Current(clock) || !last.Current(clock)) return unavailable;
             return projection;
         }
     }
 
-    private static async Task<MemberActionWitness?> CheckInstalledActionsAsync(MemberActionLive live,
-        EmployeeListCandidate candidate, string digest, CancellationToken ct)
+    private static async Task<MemberActionWitness?> CheckInstalledActionsAsync(MemberActionAdmission admission,
+        MemberActionLive live, EmployeeListCandidate candidate, string digest, CancellationToken ct)
     {
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
         budget.CancelAfter(TimeSpan.FromSeconds(2));
@@ -104,9 +104,9 @@ internal sealed partial class OrganizationPublications
 
         token.ThrowIfCancellationRequested();
         if (await live.ReadWorker(token).WaitAsync(token) != expected ||
-            !live.IsActive() || live.ReadLocal(key) != witness) return null;
+            !live.IsActive(admission) || live.ReadLocal(key) != witness) return null;
         token.ThrowIfCancellationRequested();
-        if (await live.ReadWorker(token).WaitAsync(token) != expected || !live.IsActive()) return null;
+        if (await live.ReadWorker(token).WaitAsync(token) != expected || !live.IsActive(admission)) return null;
         token.ThrowIfCancellationRequested();
         return witness;
     }

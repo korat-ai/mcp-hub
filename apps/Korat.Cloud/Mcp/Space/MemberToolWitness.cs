@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using Korat.Cloud.Web.Spaces;
 using Korat.GrainInterfaces;
 using Korat.Mcp;
@@ -15,10 +16,18 @@ internal sealed record MemberToolWitness(MemberToolScope Scope, Guid Revision, G
     // Bound when this complete observation is installed on the member activation.
     internal string? ConnectionId { get; init; }
     internal MemberTransferTarget? Receiver { get; init; }
+    [JsonIgnore]
+    internal string? SnapshotDigest { get; init; }
 
     public override string ToString() => nameof(MemberToolWitness);
 
     private static readonly TimeSpan StampBudget = TimeSpan.FromMilliseconds(250);
+
+    internal MemberToolWitnessKey? InstalledKey() =>
+        Receiver is { } receiver && !string.IsNullOrWhiteSpace(ConnectionId)
+            ? new(Scope.Pin, Scope.Consumer.Value, receiver.Handle, receiver.ReceiverId, Scope.SessionId,
+                ConnectionId, Scope.ObserverId, Revision, SnapshotId, Stamp.StreamId)
+            : null;
 
     internal static MemberToolWitness? Create(MemberToolScope scope, MemberToolReading completed,
         MemberToolReadStamp? before, MemberToolReadStamp? after)
@@ -31,7 +40,7 @@ internal sealed record MemberToolWitness(MemberToolScope Scope, Guid Revision, G
             completed.Status != MemberToolStatus.Current ||
             completed.Revision == Guid.Empty || completed.SnapshotId is not { } snapshot ||
             snapshot == Guid.Empty || !scope.Confirms(completed.Revision)) return null;
-        return new(scope, completed.Revision, snapshot, before.Worker);
+        return new(scope, completed.Revision, snapshot, before.Worker) { SnapshotDigest = completed.SnapshotDigest };
     }
 
     internal MemberToolWorkerStamp? Confirm(MemberToolScope scope, MemberToolReading current,
@@ -39,6 +48,7 @@ internal sealed record MemberToolWitness(MemberToolScope Scope, Guid Revision, G
         ReferenceEquals(Scope, scope) && scope.Pin == expected.Pin && scope.Consumer.Value == expected.ConsumerId &&
         scope.SessionId == expected.SessionId && scope.ObserverId == expected.ObserverId &&
         current.Status == MemberToolStatus.Current && current.Revision == Revision && current.SnapshotId == SnapshotId &&
+        current.SnapshotDigest == SnapshotDigest &&
         Revision == expected.Revision && SnapshotId == expected.SnapshotId && Stamp.StreamId == expected.StreamId &&
         scope.Confirms(Revision) ? Stamp : null;
 
