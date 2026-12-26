@@ -122,7 +122,12 @@ close or refresh, even if the database is temporarily unavailable. A raw row or
 a restored observer ID cannot establish continuity after restart. If a worker disappears
 or the store cannot record either a transition or its gap, storage alone
 cannot detect the interruption.
-Owner actions and enforcement will need a live transport check before using evidence.
+For a [pending employee call](tool-permissions.md#a-verified-action-waiting-for-http-dispatch)
+selected with live evidence, the aggregator and HTTP worker now require
+the original execution, stream and grant change version through dispatch.
+This short-lived check grants no rights and never reads a stored generation
+as permission. A future owner decision still needs a fresh review, an
+explicit grant mode and a matching durable generation.
 
 ## Last complete listing
 

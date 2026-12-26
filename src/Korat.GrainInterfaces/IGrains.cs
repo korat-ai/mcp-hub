@@ -507,6 +507,10 @@ public interface IHttpMcpProxyGrain : IGrainWithStringKey
     /// </summary>
     Task DispatchFrameAsync(byte[] frameBytes, ConnectionId consumerConnectionId, SessionId consumerSessionId, CancellationToken cancellationToken);
 
+    /// <summary>Queue a verified employee call on its original worker only. Never retry via ordinary dispatch.</summary>
+    Task DispatchMemberToolAsync(byte[] frameBytes, ConnectionId consumerConnectionId,
+        SessionId consumerSessionId, MemberToolDispatchStamp evidence, CancellationToken cancellationToken);
+
     /// <summary>
     /// Releases ONE consumer session's upstream MCP session (disposes its HttpMcpClient/HttpClient
     /// and forgets its state) — does NOT affect any other consumer's upstream session (Crux
@@ -532,6 +536,21 @@ public sealed record MemberToolWorkerStamp(
     [property: Id(3)] Guid ChangeVersion)
 {
     public override string ToString() => nameof(MemberToolWorkerStamp);
+}
+
+/// <summary>Internal binding of a selected tool to a live worker. Neither a grant nor part of the MCP frame.</summary>
+[GenerateSerializer]
+public sealed record MemberToolDispatchStamp(
+    [property: Id(0)] string ServerId,
+    [property: Id(1)] string SessionId,
+    [property: Id(2)] string ConnectionId,
+    [property: Id(3)] string ConsumerId,
+    [property: Id(4)] Guid ActivationId,
+    [property: Id(5)] string GrantId,
+    [property: Id(6)] string ToolName,
+    [property: Id(7)] MemberToolWorkerStamp Worker)
+{
+    public override string ToString() => nameof(MemberToolDispatchStamp);
 }
 
 /// <summary>Клиент агента на узле. Ключ grain = ConsumerId.</summary>

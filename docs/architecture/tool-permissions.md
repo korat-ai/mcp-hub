@@ -53,8 +53,9 @@ use the new definition under the existing service-wide grant.
    for every name. Ordinary idle reconnects can preserve identical definitions.
 4. Both dispatch paths remember an opaque version before their first
    asynchronous permission check. [Orleans can interleave requests at waits](https://learn.microsoft.com/en-us/dotnet/orleans/grains/request-scheduling).
-   Recheck the version before each handoff, including the single retry after
-   confirmed non-delivery, and before returning a result from the grain.
+   Recheck the version before each handoff and before returning a result from
+   the grain. Only selections without a worker witness retain the single
+   retry after confirmed non-delivery.
    A withheld result cannot undo an operation already sent. Treat that
    outcome as uncertain. Never infer that an operation is safe to repeat.
 
@@ -74,6 +75,54 @@ The [reader](../../tests/Korat.Auth.Tests/SpaceMcp/MemberToolDefinitionTests.cs)
 and [reopen](../../tests/Korat.Auth.Tests/SpaceMcp/MemberCatalogTests.ToolReopen.cs)
 tests use synthetic in-memory sources. Check both the source's received
 requests and the responses released to the caller.
+
+### A verified action waiting for HTTP dispatch
+
+With [#332](https://github.com/korat-ai/mcp-hub/issues/332), a complete employee
+listing backed by the same live worker before and after discovery can carry
+an additional, short-lived check. This requires the optional observer, a
+covered anonymous HTTP execution and a recorded notification stream.
+
+1. Both entry points select the original tool name, the local definition
+   version and the live evidence together. Recheck the same publication,
+   receiver registration and backend after waiting. A refresh, lost worker
+   or replacement cannot supply new evidence for a pending call.
+2. [Routing](../../apps/Korat.Cloud/Gateways/SessionRoutingTable.cs) matches
+   the session, connection, sender and HTTP service. A separate internal
+   Orleans method carries the evidence beside the original request bytes.
+   A missing route or incompatible receiver ends the attempt. The service
+   never receives these fields. A mixed fleet with old senders cannot
+   promise this check.
+3. The [HTTP worker](../../apps/Korat.Cloud/Gateways/HttpMcpProxyGrain.ToolWorkers.cs)
+   keeps the selection in its queue. After loading permission it checks
+   the consumer, grant, activation and version, execution, live stream,
+   change version and original action. It starts the HTTP send under the
+   same lock used to record a change, then releases the lock before awaiting
+   the response. A change from a sibling worker on this grant invalidates
+   even an unchanged name. An independent grant keeps its own version.
+4. If the source reports a change while the first call is running and a
+   second waits behind it, the worker withholds the first result and skips
+   the second send. Both failures keep their original request IDs while
+   the return route is live. The aggregator checks the worker again before
+   its final authority and catalog checks. No automatic retry follows.
+   A lost return route can still time out. An already sent call can have
+   effects even if its result is withheld.
+5. A missing route or ambiguous receiver failure retires the backend. If
+   a live worker reports a different version before a notification reaches
+   the aggregator, the next catalog pass requests a fresh listing. A
+   delayed reply cannot invalidate a newer publication. A timeout reading
+   the worker withholds the response without asserting that a change occurred.
+
+The send boundary is the start of the HTTP client operation. The Hub cannot
+observe an unreported service change or recall a request already in flight.
+On return, a sibling change after the last worker read can go unnoticed
+while the final authority read is pending, unless the local observer also
+receives the change. These separate reads do not form one atomic snapshot.
+Service-wide grants still accept new requests under their existing policy
+when discovery has no live evidence. It is unsafe to apply that fallback
+to a future restricted grant. The [queue and publication tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.MemberToolDispatch.cs)
+use isolated employee records, an in-memory delivery adapter and a fake
+HTTP handler. They count sends separately from returned results.
 
 ### Reapproving a personal app
 

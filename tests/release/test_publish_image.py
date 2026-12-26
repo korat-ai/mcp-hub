@@ -872,7 +872,11 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
         display = f"{AUTH_PROJECT}.SpaceMcp.EmployeeActionComparisonTests"
         fields = f"{AUTH_PROJECT}.SpaceMcp.EmployeeActionFieldsTests"
         overview = f"{INTEGRATION_PROJECT}.SpaceOverviewTests"
-        required = {web, snapshot, storage, worker, witness, comparison, display, fields, overview}
+        catalog = f"{AUTH_PROJECT}.SpaceMcp.MemberCatalogTests"
+        http = f"{AUTH_PROJECT}.HttpDispatchTests"
+        routing = f"{AUTH_PROJECT}.SessionRoutingTableTests"
+        required = {web, snapshot, storage, worker, witness, comparison, display, fields, overview,
+                    catalog, http, routing}
         critical = [
             (overview, "Get_ReturnsOnlyTheCallersOwnSpaceContents"),
             (overview, "Get_CarriesThePresenceContract_TheConsoleComputesFrom"),
@@ -1040,6 +1044,43 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
             (web, "ToolObservationReviewAgeCrossingDuringAcceptanceReplaysWithoutInheritance"),
             (web, "ToolObservationReviewAgeUnknownCaptureRequiresACompleteFreshInstance"),
             (web, "ToolObservationReviewAgeRepeatDropsExpiredPreviousWithoutRenewingCurrent"),
+            (web, "MemberToolPublishedObservationReachesWorkerBeforeNotificationDelivery"),
+            (web, "MemberToolChoiceSurvivesOnlyAnUnchangedQueue(change: False)"),
+            (web, "MemberToolChoiceSurvivesOnlyAnUnchangedQueue(change: True)"),
+            (worker, "WitnessRequiresExactBindingAndLiveWorker"),
+            (worker, "WitnessedPostsIsolateChangesBetweenGrants"),
+            (catalog, "WitnessedDispatchForwardsOnlyTheSelectedActionAndKeepsEvidenceInternal(attributed: False)"),
+            (catalog, "WitnessedDispatchForwardsOnlyTheSelectedActionAndKeepsEvidenceInternal(attributed: True)"),
+            (catalog, "WitnessedDispatchRechecksAfterWaitingForAnEarlierHandoff(attributed: False)"),
+            (catalog, "WitnessedDispatchRechecksAfterWaitingForAnEarlierHandoff(attributed: True)"),
+            (catalog, "WitnessedDispatchDoesNotReopenOnNonDelivery(attributed: False)"),
+            (catalog, "WitnessedDispatchDoesNotReopenOnNonDelivery(attributed: True)"),
+            (catalog, "WitnessedDispatchKeepsTheFirstSelectionAcrossAuthorityWait(attributed: False, replace: False)"),
+            (catalog, "WitnessedDispatchKeepsTheFirstSelectionAcrossAuthorityWait(attributed: False, replace: True)"),
+            (catalog, 'WitnessedDispatchWithholdsAcceptedReplyAfterWorkerObserverOrAuthorityChanges(attributed: False, change: "worker")'),
+            (catalog, 'WitnessedDispatchWithholdsAcceptedReplyAfterWorkerObserverOrAuthorityChanges(attributed: False, change: "observer")'),
+            (catalog, 'WitnessedDispatchWithholdsAcceptedReplyAfterWorkerObserverOrAuthorityChanges(attributed: False, change: "receiver")'),
+            (catalog, "WitnessedDispatchKeepsTheFirstSelectionAcrossAuthorityWait(attributed: True, replace: False)"),
+            (catalog, "WitnessedDispatchKeepsTheFirstSelectionAcrossAuthorityWait(attributed: True, replace: True)"),
+            (catalog, 'WitnessedDispatchWithholdsAcceptedReplyAfterWorkerObserverOrAuthorityChanges(attributed: True, change: "worker")'),
+            (catalog, 'WitnessedDispatchWithholdsAcceptedReplyAfterWorkerObserverOrAuthorityChanges(attributed: True, change: "observer")'),
+            (catalog, 'WitnessedDispatchWithholdsAcceptedReplyAfterWorkerObserverOrAuthorityChanges(attributed: True, change: "receiver")'),
+            (http, "WitnessIsCheckedAfterAuthorityWaitBeforeHttpSend(permitted: True, current: True, expectedPosts: 1)"),
+            (http, "WitnessIsCheckedAfterAuthorityWaitBeforeHttpSend(permitted: True, current: False, expectedPosts: 0)"),
+            (http, "WitnessIsCheckedAfterAuthorityWaitBeforeHttpSend(permitted: False, current: True, expectedPosts: 0)"),
+            (routing, 'MemberToolDispatchStaysOnTheSelectedHttpRoute(scenario: "current")'),
+            (routing, 'MemberToolDispatchStaysOnTheSelectedHttpRoute(scenario: "incompatible")'),
+            (routing, 'MemberToolDispatchStaysOnTheSelectedHttpRoute(scenario: "cancelled")'),
+            (routing, 'MemberToolDispatchStaysOnTheSelectedHttpRoute(scenario: "missing")'),
+            (routing, 'MemberToolDispatchStaysOnTheSelectedHttpRoute(scenario: "server")'),
+            (routing, 'MemberToolDispatchStaysOnTheSelectedHttpRoute(scenario: "connection")'),
+            (routing, 'MemberToolDispatchStaysOnTheSelectedHttpRoute(scenario: "session")'),
+            (routing, 'MemberToolDispatchStaysOnTheSelectedHttpRoute(scenario: "sender")'),
+            (routing, 'MemberToolDispatchStaysOnTheSelectedHttpRoute(scenario: "agent")'),
+            (routing, 'MemberToolDispatchStaysOnTheSelectedHttpRoute(scenario: "publisher")'),
+            (routing, 'MemberToolDispatchStaysOnTheSelectedHttpRoute(scenario: "encrypted")'),
+            (routing, 'MemberToolDispatchStaysOnTheSelectedHttpRoute(scenario: "personal")'),
+            (routing, 'MemberToolDispatchStaysOnTheSelectedHttpRoute(scenario: "unauthorized")'),
             (web, "ToolWitnessContractsPreserveEachIdentityThroughOrleansSerialization"),
             (web, "ToolWitnessColdActivationsOnSeparateSilosCannotRestoreProofOrOpenAConnection"),
             (web, "ToolWitnessRequiresAFreshPairAfterStreamStartupAndBeforeSiblingDelivery"),

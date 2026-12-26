@@ -147,6 +147,18 @@ public partial class SessionRoutingTableTests
     private sealed class PersonalApprovalHttpProxy : IHttpMcpProxyGrain
     {
         public List<(byte[] Bytes, ConnectionId Connection, SessionId Session)> Dispatches { get; } = [];
+        public List<(byte[] Bytes, ConnectionId Connection, SessionId Session, MemberToolDispatchStamp Evidence)>
+            MemberDispatches { get; } = [];
+        public bool Incompatible { get; init; }
+        public CancellationTokenSource? CancelDuringDispatch { get; init; }
+
+        public Task DispatchMemberToolAsync(byte[] frameBytes, ConnectionId consumerConnectionId,
+            SessionId consumerSessionId, MemberToolDispatchStamp evidence, CancellationToken cancellationToken)
+        {
+            MemberDispatches.Add((frameBytes, consumerConnectionId, consumerSessionId, evidence));
+            CancelDuringDispatch?.Cancel();
+            return Incompatible ? Task.FromException(new MissingMethodException()) : Task.CompletedTask;
+        }
 
         public Task DispatchFrameAsync(byte[] frameBytes, ConnectionId consumerConnectionId,
             SessionId consumerSessionId, CancellationToken cancellationToken)

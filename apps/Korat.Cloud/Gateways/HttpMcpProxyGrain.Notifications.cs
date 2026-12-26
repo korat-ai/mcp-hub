@@ -1,5 +1,6 @@
 using Korat.Domain.Persistence;
 using Korat.Relay.V1;
+using Korat.GrainInterfaces;
 
 namespace Korat.Cloud.Gateways;
 
@@ -88,28 +89,31 @@ public sealed partial class HttpMcpProxyGrain
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
     }
 
-    private async Task<bool> PushAuthorizedAsync(ConsumerUpstream consumer, byte[] bytes)
+    private async Task<PushOutcome> PushAuthorizedAsync(ConsumerUpstream consumer, byte[] bytes, MemberToolDispatchStamp? evidence)
     {
         var ct = consumer.Lifetime.Token;
         if (!consumer.Employee)
             return await consumer.Own(routingTable.PushHttpCloudResponseAsync(consumer.SessionId, consumer.ConnectionId,
-                bytes, CancellationToken.None)).WaitAsync(ct);
+                bytes, CancellationToken.None)).WaitAsync(ct) ? PushOutcome.Delivered : PushOutcome.Undeliverable;
 
         // Authorization happens inside routing after the local writer wait,
         // or immediately before remote publication. Send any terminal notice
         // only after that writer lock has been returned.
         var denied = false;
+        var changed = false;
         async Task<bool> Authorize(CancellationToken token)
         {
             var allowed = await CheckEmployeeAsync(consumer, false, new NotificationWindow(NotificationClock), token);
             denied = !allowed;
-            return allowed;
+            changed = allowed && evidence is not null && !HasWitness(consumer, evidence);
+            return allowed && !changed;
         }
 
         var delivered = await consumer.Own(routingTable.PushHttpCloudResponseAsync(consumer.SessionId, consumer.ConnectionId,
             bytes, ct, token => consumer.Own(Authorize(token)))).WaitAsync(ct);
         if (denied) await RetireTransportAsync(consumer);
-        return delivered;
+        if (changed) return PushOutcome.WitnessChanged;
+        return delivered ? PushOutcome.Delivered : PushOutcome.Undeliverable;
     }
 
     private async Task RetireTransportAsync(ConsumerUpstream consumer)

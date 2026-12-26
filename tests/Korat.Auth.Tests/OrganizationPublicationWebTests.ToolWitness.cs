@@ -42,6 +42,10 @@ public sealed partial class OrganizationPublicationWebTests
         var stamp = new MemberToolWorkerStamp(Guid.NewGuid(), key.StreamId, Guid.NewGuid(), Guid.NewGuid());
         RoundTrip(key);
         RoundTrip(stamp);
+        var dispatch = new MemberToolDispatchStamp(key.Pin.ServerId, key.SessionId, key.ConnectionId,
+            key.ConsumerId, key.Pin.ActivationId, key.Pin.GrantId, "get_runbook", stamp);
+        RoundTrip(dispatch);
+        Assert.Equal(nameof(MemberToolDispatchStamp), dispatch.ToString());
         Assert.Equal(nameof(MemberToolWitnessKey), key.ToString());
         Assert.Equal(nameof(MemberToolWorkerStamp), stamp.ToString());
 

@@ -5,6 +5,22 @@ using System.Text.Json.Nodes;
 
 namespace Korat.Cloud.Mcp.Http;
 
+// The worker registry invalidates a recorded stream or grant version under this same lock.
+internal sealed class HttpMcpToolWitness(object gate, Func<bool> isCurrent)
+{
+    public bool IsCurrent() => isCurrent();
+
+    public Task<HttpResponseMessage> Start(Action demandPermission, Func<Task<HttpResponseMessage>> send)
+    {
+        lock (gate)
+        {
+            demandPermission();
+            if (!IsCurrent()) throw new HttpMcpToolChangedException();
+            return send();
+        }
+    }
+}
+
 /// <summary>
 /// One consumer's MCP Streamable-HTTP session (2025-06-18 / 2025-03-26).
 /// POST accepts JSON or bounded SSE; supported notifications are delivered with backpressure
@@ -81,6 +97,10 @@ public sealed class HttpMcpClient(HttpClient httpClient, string remoteUrl,
         long maxResponseBytes, CancellationToken ct)
         => SendCoreAsync(request, injectAuth, maxResponseBytes, ct);
 
+    internal Task<HttpMcpMessage> SendWitnessedAsync(HttpMcpMessage request, Action<HttpRequestMessage>? injectAuth,
+        long maxResponseBytes, HttpMcpToolWitness witness, CancellationToken ct)
+        => SendCoreAsync(request, injectAuth, maxResponseBytes, ct, witness);
+
     public async Task SendNotificationAsync(HttpMcpMessage notification,
         Action<HttpRequestMessage>? injectAuth, CancellationToken ct)
     {
@@ -123,12 +143,12 @@ public sealed class HttpMcpClient(HttpClient httpClient, string remoteUrl,
     }
 
     private async Task<HttpMcpMessage> SendCoreAsync(HttpMcpMessage message,
-        Action<HttpRequestMessage>? injectAuth, long maxResponseBytes, CancellationToken ct)
+        Action<HttpRequestMessage>? injectAuth, long maxResponseBytes, CancellationToken ct, HttpMcpToolWitness? witness = null)
     {
         using var linked = LinkLifetime(ct);
         ct = linked.Token;
         using var request = CreateRequest(HttpMethod.Post, message, injectAuth);
-        using var response = await SendHttpAsync(request, ct);
+        using var response = await SendHttpAsync(request, ct, witness);
         EnsureSuccess(response);
         // Only initialize establishes session identity, never concurrent GET/POST responses.
         if (message.Method == "initialize" && response.Headers.TryGetValues("Mcp-Session-Id", out var ids))
@@ -166,11 +186,17 @@ public sealed class HttpMcpClient(HttpClient httpClient, string remoteUrl,
         catch { request.Dispose(); throw; }
     }
 
-    private async Task<HttpResponseMessage> SendHttpAsync(HttpRequestMessage request, CancellationToken ct)
+    private async Task<HttpResponseMessage> SendHttpAsync(HttpRequestMessage request, CancellationToken ct, HttpMcpToolWitness? witness = null)
     {
         var permission = await ReadDispatchPermissionAsync(ct);
-        DemandDispatchPermission(permission, ct);
-        try { return await httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct); }
+        void DemandPermission() => DemandDispatchPermission(permission, ct);
+        Task<HttpResponseMessage> Send() => httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+        try
+        {
+            if (witness is not null) return await witness.Start(DemandPermission, Send);
+            DemandPermission();
+            return await Send();
+        }
         catch (HttpRequestException) { throw new HttpMcpUpstreamException("Failed to reach the remote MCP server."); }
     }
 
@@ -387,3 +413,5 @@ public class HttpMcpUpstreamException(string message) : Exception(message);
 public sealed class HttpMcpUnauthorizedException(string message) : HttpMcpUpstreamException(message);
 
 internal sealed class HttpMcpDispatchDeniedException() : Exception("MCP dispatch is not authorized.");
+
+internal sealed class HttpMcpToolChangedException() : Exception("The observed tool is unavailable.");

@@ -478,6 +478,7 @@ public sealed partial class SpaceMcpAggregatorGrain(
     {
         if (!_backendsBySessionId.TryGetValue(backend.SessionId, out var current) || !ReferenceEquals(current, backend))
             return;
+        if (_memberToolWitness?.Scope.SessionId == backend.SessionId) _memberToolWitness = null;
         _delivery?.UnbindBackend(backend.SessionId);
         _backendsBySessionId.Remove(backend.SessionId);
         if (_backendsBySlug.TryGetValue(backend.Slug, out current) && ReferenceEquals(current, backend))
@@ -557,16 +558,18 @@ public sealed partial class SpaceMcpAggregatorGrain(
                 return SpaceMcpToolCallReason.BackendUnavailable;
 
             var slug = ReserveSlug(server);
+            Func<CancellationToken, Task<MemberToolWorkerStamp?>>? readWorkerStamp = ctx.Member is { } member
+                ? token => grainFactory.GetGrain<IHttpMcpProxyGrain>(member.ServerId)
+                    .ReadMemberToolStampAsync(sessionId, principal.AgentConnectionId.Value, member.ActivationId, member.GrantId, token)
+                : null;
             backend = new SpaceBackendSession(
                 routingTable, SessionAdmission.AggregatorSentinelNodeId, server.Id.Value, slug, sessionId,
                 Member is null ? null : (method, parameters, token) => AuthorizeMemberSendAsync(server.Id.Value, method, parameters, token))
             {
                 Approval = server.Approval,
+                ReadWorkerStamp = readWorkerStamp,
                 ToolWatch = ctx.Member is { } observed && memberPolicy is MemberServicePolicy { ToolObserver: { } observer }
-                    ? new MemberToolWatch(observer, new(observed, _consumerIdentity, sessionId, Guid.NewGuid()),
-                        token => grainFactory.GetGrain<IHttpMcpProxyGrain>(observed.ServerId)
-                            .ReadMemberToolStampAsync(sessionId, principal.AgentConnectionId.Value,
-                                observed.ActivationId, observed.GrantId, token))
+                    ? new MemberToolWatch(observer, new(observed, _consumerIdentity, sessionId, Guid.NewGuid()), readWorkerStamp)
                     : null,
                 AuthorizePersonal = Member is null ? token => AuthorizePersonalFrameAsync(backend!, token) : null,
             };
@@ -963,11 +966,11 @@ public sealed partial class SpaceMcpAggregatorGrain(
                 : null;
             // A member call must keep the version it entered with, including across the
             // first authorization await. This lookup alone never authorizes a route.
-            object? version = null;
+            MemberToolSelection? selection = null;
             if (Member is not null)
             {
                 if (!string.IsNullOrEmpty(name) && _catalog.TryResolve(name, out var original))
-                    version = MemberToolVersion(original);
+                    selection = SelectMemberTool(original);
                 if (!await PrepareMemberCatalogAsync())
                     return new(JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable."), SpaceMcpToolCallReason.GrantUnavailable);
             }
@@ -979,7 +982,7 @@ public sealed partial class SpaceMcpAggregatorGrain(
 
             if (Member is { } pin && (route.Kind != RouteKind.Tool || route.ServerId != pin.ServerId))
                 return new(JsonRpcMessage.Error(msg.Id, -32601, "unknown tool"), SpaceMcpToolCallReason.UnresolvedTool);
-            if (Member is not null && (version is null || version != MemberToolVersion(route)))
+            if (Member is not null && (selection is null || !MemberToolIsCurrent(route, selection)))
                 return new(JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable."), SpaceMcpToolCallReason.BackendUnavailable);
 
             // A registered name is metadata supplied by the publisher. Keep its raw value out of telemetry.
@@ -988,7 +991,7 @@ public sealed partial class SpaceMcpAggregatorGrain(
                 : null;
 
             var (response, reason) = route.Kind == RouteKind.Tool
-                ? await HandleToolRouteAsync(msg, route, version)
+                ? await HandleToolRouteAsync(msg, route, selection)
                 : await HandleRequestAccessRouteAsync(msg, route);
             return new(response, reason, route.ServerId, toolId);
         }
@@ -1007,7 +1010,7 @@ public sealed partial class SpaceMcpAggregatorGrain(
     /// (apps/Korat.Cli/Mcp/Aggregation/BackendSessionManager.cs:412) + AggregatorMcpServer's
     /// HandleRealToolAsync reframing (apps/Korat.Cli/Mcp/Aggregation/AggregatorMcpServer.cs:173).</summary>
     private async Task<(string Response, SpaceMcpToolCallReason Reason)> HandleToolRouteAsync(
-        JsonRpcMessage msg, ToolRoute route, object? memberVersion)
+        JsonRpcMessage msg, ToolRoute route, MemberToolSelection? selection)
     {
         if (route.ServerId is null || route.OriginalName is null || route.Slug is null)
             return (JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable."), SpaceMcpToolCallReason.BackendUnavailable);
@@ -1029,11 +1032,11 @@ public sealed partial class SpaceMcpAggregatorGrain(
         // Check the same version at the last synchronous point before each attempt.
         Task<JsonRpcMessage> SendAsync(SpaceBackendSession session, JsonObject parameters) =>
             session.SendRequestAsync("tools/call", parameters, CancellationToken.None, SpaceBackendSession.ToolCallTimeout,
-                () => IsCurrentBackend(session) && (memberVersion is not null
-                    ? memberVersion == MemberToolVersion(route)
+                () => IsCurrentBackend(session) && (selection is not null
+                    ? MemberToolIsCurrent(route, selection) && (selection.Evidence is null || session.SessionId == selection.Evidence.Dispatch.SessionId)
                     : approval is not null && session.Approval == approval && _catalog.ApprovalFor(session.ServerId) == approval
                         && _catalog.TryResolve(ToolNamespacer.Namespaced(route.Slug, route.OriginalName), out var current)
-                        && current == route));
+                        && current == route), selection?.Evidence?.Dispatch);
 
         JsonRpcMessage backendResp;
         try
@@ -1045,9 +1048,13 @@ public sealed partial class SpaceMcpAggregatorGrain(
             // ForwardFrameAsync proved the frame never reached the publisher, so retrying after a
             // fresh admission cannot duplicate a side effect. Timeouts and close-after-delivery
             // failures are deliberately not retried: the backend may already have executed them.
+            EvictDeadBackendLocal(backend);
+            // A witnessed selection belongs to the old session even if the
+            // replacement advertises exactly the same name and definition.
+            if (selection?.Evidence is not null)
+                return (JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable."), SpaceMcpToolCallReason.BackendUnavailable);
             logger.LogInformation("Space-MCP: tools/call frame not delivered; reopening serverId={ServerId}",
                 route.ServerId);
-            EvictDeadBackendLocal(backend);
 
             (backend, openFailure) = await OpenBackendForToolCallAsync(route.ServerId, approval);
             if (backend is null)
@@ -1083,10 +1090,30 @@ public sealed partial class SpaceMcpAggregatorGrain(
 
         if (_tornDown || !backend.IsAlive)
             return (JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable."), SpaceMcpToolCallReason.BackendUnavailable);
+        // A sibling connection may have invalidated the worker stamp without a
+        // notification reaching this observer. The source already ran the call.
+        if (selection?.Evidence is { } sent)
+        {
+            var live = await MemberToolWitness.ReadStampAsync(backend.ReadWorkerStamp, CancellationToken.None);
+            if (live != sent.Dispatch.Worker)
+            {
+                // A definite mismatch can precede, or replace, local notification delivery.
+                // Refresh on the next catalog pass. Never invalidate a newer publication
+                // that finished while we waited, or replay this call after the refresh.
+                if (live is not null && CurrentMemberToolWitness(sent.Key) == sent.Dispatch.Worker)
+                {
+                    _memberToolWitness!.Scope.Forget();
+                    MarkMemberToolsDirty();
+                    _memberTools = null;
+                    _dirtyCatalogs.Add(backend.SessionId);
+                }
+                return (JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable."), SpaceMcpToolCallReason.BackendUnavailable);
+            }
+        }
         if (!await IsServerGrantedAsync(route.ServerId, approval, CancellationToken.None) || !IsCurrentBackend(backend)
             || approval != _catalog.ApprovalFor(route.ServerId))
             return (JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable."), SpaceMcpToolCallReason.GrantUnavailable);
-        if (memberVersion is not null && memberVersion != MemberToolVersion(route))
+        if (selection is not null && !MemberToolIsCurrent(route, selection))
             return (JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable."), SpaceMcpToolCallReason.BackendUnavailable);
 
         return ReframeToolResponse(msg, route.ServerId, backendResp);

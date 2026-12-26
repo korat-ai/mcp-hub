@@ -248,6 +248,8 @@ PRODUCT_CASES = {
         "ToolObservationReviewAgeCrossingDuringAcceptanceReplaysWithoutInheritance",
         "ToolObservationReviewAgeUnknownCaptureRequiresACompleteFreshInstance",
         "ToolObservationReviewAgeRepeatDropsExpiredPreviousWithoutRenewingCurrent",
+        "MemberToolPublishedObservationReachesWorkerBeforeNotificationDelivery",
+        *(("MemberToolChoiceSurvivesOnlyAnUnchangedQueue", f"change: {change}") for change in (False, True)),
         "ToolWitnessContractsPreserveEachIdentityThroughOrleansSerialization",
         "ToolWitnessColdActivationsOnSeparateSilosCannotRestoreProofOrOpenAConnection",
         "ToolWitnessRequiresAFreshPairAfterStreamStartupAndBeforeSiblingDelivery",
@@ -293,6 +295,31 @@ PRODUCT_CASES = {
         "Cancelled_post_still_reports_a_recognized_change_before_delivery",
         "Close_is_immediate_and_a_late_record_cannot_certify_a_retry",
         "Post_only_and_unrecorded_get_invalidate_exact_grant_without_proving_their_own_stream",
+        "WitnessRequiresExactBindingAndLiveWorker",
+        "WitnessedPostsIsolateChangesBetweenGrants",
+    ),
+    f"{AUTH_PROJECT}.SpaceMcp.MemberCatalogTests": (
+        *((method, f"attributed: {attributed}")
+          for method in ("WitnessedDispatchForwardsOnlyTheSelectedActionAndKeepsEvidenceInternal",
+                         "WitnessedDispatchRechecksAfterWaitingForAnEarlierHandoff",
+                         "WitnessedDispatchDoesNotReopenOnNonDelivery")
+          for attributed in (False, True)),
+        *(("WitnessedDispatchKeepsTheFirstSelectionAcrossAuthorityWait",
+           f"attributed: {attributed}, replace: {replace}")
+          for attributed in (False, True) for replace in (False, True)),
+        *(("WitnessedDispatchWithholdsAcceptedReplyAfterWorkerObserverOrAuthorityChanges",
+           f'attributed: {attributed}, change: "{change}"')
+          for attributed in (False, True) for change in ("worker", "observer", "receiver")),
+    ),
+    f"{AUTH_PROJECT}.HttpDispatchTests": (
+        *(("WitnessIsCheckedAfterAuthorityWaitBeforeHttpSend",
+           f"permitted: {permitted}, current: {current}, expectedPosts: {posts}")
+          for permitted, current, posts in ((True, True, 1), (True, False, 0), (False, True, 0))),
+    ),
+    f"{AUTH_PROJECT}.SessionRoutingTableTests": (
+        *(("MemberToolDispatchStaysOnTheSelectedHttpRoute", f'scenario: "{scenario}"')
+          for scenario in ("current", "incompatible", "cancelled", "missing", "server", "connection", "session",
+                           "sender", "agent", "publisher", "encrypted", "personal", "unauthorized")),
     ),
     f"{AUTH_PROJECT}.SpaceMcp.EmployeeActionFieldsTests": (
         "ReportsAddedRemovedAndDefinitionChangesWithExactWireShape",

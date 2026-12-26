@@ -74,6 +74,91 @@ public sealed class MemberToolWorkerTests
     }
 
     [Fact]
+    public void WitnessRequiresExactBindingAndLiveWorker()
+    {
+        var worker = Open("a");
+        var original = Read(worker, "a");
+        var evidence = new MemberToolDispatchStamp("server", "a", "client", "consumer", _activation,
+            "grant", "read_runbook", original);
+        var window = new NotificationWindow(_clock);
+        bool Matches(MemberToolDispatchStamp candidate) => worker.Matches(candidate, window);
+        Assert.True(Matches(evidence));
+        Assert.False(Matches(evidence with { ServerId = "other" }));
+        Assert.False(Matches(evidence with { SessionId = "b" }));
+        Assert.False(Matches(evidence with { ConnectionId = "other" }));
+        Assert.False(Matches(evidence with { ConsumerId = "other" }));
+        Assert.False(Matches(evidence with { ActivationId = Guid.NewGuid() }));
+        Assert.False(Matches(evidence with { GrantId = "other" }));
+        Assert.False(Matches(evidence with { Worker = original with { ExecutionId = Guid.NewGuid() } }));
+        Assert.False(Matches(evidence with { Worker = original with { StreamId = Guid.NewGuid() } }));
+        Assert.False(Matches(evidence with { Worker = original with { ChangeVersion = Guid.NewGuid() } }));
+        Assert.False(Matches(evidence with { Worker = original with { ActivationVersion = Guid.NewGuid() } }));
+        Assert.False(worker.Matches(evidence, null));
+
+        var call = HttpMcpMessage.Request(9, "tools/call", new { name = "read_runbook" });
+        Assert.True(MemberToolWorkers.IsSelectedCall(call, evidence));
+        Assert.False(MemberToolWorkers.IsSelectedCall(call, evidence with { ToolName = "another_tool" }));
+        Assert.False(MemberToolWorkers.IsSelectedCall(HttpMcpMessage.Request(9, "initialize"), evidence));
+        Assert.False(MemberToolWorkers.IsSelectedCall(HttpMcpMessage.Request(9, "tools/call", new { name = 23 }), evidence));
+        Assert.False(MemberToolWorkers.IsSelectedCall(HttpMcpMessage.Parse(
+            """{"jsonrpc":"2.0","method":"tools/call","params":{"name":"read_runbook"}}"""), evidence));
+        Assert.False(MemberToolWorkers.IsSelectedCall(HttpMcpMessage.Parse(
+            """{"id":9,"jsonrpc":"1.0","method":"tools/call","params":{"name":"read_runbook"}}"""), evidence));
+        Assert.False(MemberToolWorkers.IsSelectedCall(HttpMcpMessage.Parse(
+            """{"id":{},"jsonrpc":"2.0","method":"tools/call","params":{"name":"read_runbook"}}"""), evidence));
+
+        Open("c", grant: "unrelated").ReceiveChange(HttpMethod.Get);
+        Assert.True(Matches(evidence));
+        Open("b").ReceiveChange(HttpMethod.Get);
+        Assert.False(Matches(evidence));
+
+        var fresh = evidence with { Worker = Read(worker, "a") };
+        Assert.True(Matches(fresh));
+        worker.RecordStream(worker.BeginStream());
+        Assert.False(Matches(fresh));
+        fresh = fresh with { Worker = Read(worker, "a") };
+        _clock.Advance(MemberDispatchProtocol.Lifetime);
+        Assert.False(Matches(fresh));
+        worker.Stop();
+        Assert.False(Open("a").Matches(fresh, new(_clock)));
+    }
+
+    [Fact]
+    public async Task WitnessedPostsIsolateChangesBetweenGrants()
+    {
+        var first = Open("a");
+        var sibling = Open("b");
+        var other = Open("c", grant: "independent");
+        var window = new NotificationWindow(_clock);
+        var permission = new TaskCompletionSource<Func<bool>?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var local = new HttpDispatchTests.RecordingTransport();
+        var independent = new HttpDispatchTests.RecordingTransport();
+        using var primary = HttpDispatchTests.CreateClient(local, _ => permission.Task);
+        using var neighbor = HttpDispatchTests.CreateClient(independent, _ => permission.Task);
+
+        Task<HttpMcpMessage> Start(HttpMcpClient client, MemberToolWorkers.Worker worker, string session, string grant)
+        {
+            var stamp = Assert.IsType<MemberToolWorkerStamp>(worker.Read(session, "client", _activation, grant, window));
+            var evidence = new MemberToolDispatchStamp("server", session, "client", "consumer", _activation,
+                grant, "get_runbook", stamp);
+            var request = HttpMcpMessage.Request(session, "tools/call", new { name = evidence.ToolName });
+            return client.SendWitnessedAsync(request, null, 4096,
+                worker.ObserveDispatch(() => worker.Matches(evidence, window)), default);
+        }
+
+        var stale = Start(primary, first, "a", "grant");
+        var unaffected = Start(neighbor, other, "c", "independent");
+        Assert.Empty(local.Attempts);
+        Assert.Empty(independent.Attempts);
+        sibling.ReceiveChange(HttpMethod.Get);
+        permission.SetResult(() => true);
+        await Assert.ThrowsAsync<HttpMcpToolChangedException>(() => stale.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal("c", (await unaffected.WaitAsync(TimeSpan.FromSeconds(5))).Id!.GetValue<string>());
+        Assert.Empty(local.Attempts);
+        Assert.Equal(["tools/call"], independent.Attempts);
+    }
+
+    [Fact]
     public void Close_is_immediate_and_a_late_record_cannot_certify_a_retry()
     {
         var worker = Open("a");

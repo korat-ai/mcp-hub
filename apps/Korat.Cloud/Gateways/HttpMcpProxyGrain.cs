@@ -215,10 +215,43 @@ public sealed partial class HttpMcpProxyGrain(
         // A warm worker's check uses its original connection. Do not let another connection
         // borrow that worker or stop the legitimate consumer.
         if (consumer.ConnectionId != consumerConnectionId || consumer.Stopping) return;
-        if (!consumer.Inbox.Writer.TryWrite(frameBytes))
+        if (!consumer.Inbox.Writer.TryWrite(new(frameBytes, null)))
             logger.LogWarning("HttpMcpProxyGrain: consumer inbox closed, frame dropped serverId={ServerId} session={SessionId}",
                 this.GetPrimaryKeyString(), consumerSessionId.Value);
     }
+
+    public Task DispatchMemberToolAsync(byte[] frameBytes, ConnectionId consumerConnectionId, SessionId consumerSessionId,
+        MemberToolDispatchStamp evidence, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        EnqueueMemberTool(frameBytes, consumerConnectionId, consumerSessionId, evidence);
+        return Task.CompletedTask;
+    }
+
+    internal void EnqueueMemberTool(byte[] frameBytes, ConnectionId connection, SessionId session, MemberToolDispatchStamp evidence)
+    {
+        // The observed worker already owns its keepalive. A missing or incompatible worker
+        // declines the handoff so the sender can complete the original RPC locally.
+        if (evidence?.Worker is null || evidence.SessionId != session.Value || evidence.ConnectionId != connection.Value ||
+            !_consumers.TryGetValue(session.Value, out var consumer) || consumer.ConnectionId != connection ||
+            !consumer.Employee || consumer.Execution.ExecutionId != evidence.Worker.ExecutionId || consumer.Stopping ||
+            !consumer.Inbox.Writer.TryWrite(new(frameBytes, evidence)))
+            throw new InvalidOperationException("The observed tool is unavailable.");
+    }
+
+    private sealed record QueuedFrame(byte[] Bytes, MemberToolDispatchStamp? Evidence)
+    {
+        public byte[] Declined()
+        {
+            System.Text.Json.Nodes.JsonNode? id;
+            try { id = HttpMcpMessage.Parse(Bytes).Id; }
+            catch (Exception) { id = null; }
+            return HttpMcpMessage.Error(id, -32000, "The observed tool is unavailable.").ToUtf8Bytes();
+        }
+    }
+
+    private bool HasWitness(ConsumerUpstream consumer, MemberToolDispatchStamp evidence) =>
+        consumer.Employee && Current(consumer) && consumer.Tools.Matches(evidence, consumer.Window);
 
     private Task MaintainConsumerLifetimeAsync()
     {
@@ -299,7 +332,7 @@ public sealed partial class HttpMcpProxyGrain(
         HttpExecutionReservation? reservation = null;
         try
         {
-            await foreach (var frameBytes in consumer.Inbox.Reader.ReadAllAsync(consumer.Lifetime.Token))
+            await foreach (var frame in consumer.Inbox.Reader.ReadAllAsync(consumer.Lifetime.Token))
             {
                 if (consumer.Stopping) break;
                 // The inbox cannot receive a frame until this execution has
@@ -316,11 +349,15 @@ public sealed partial class HttpMcpProxyGrain(
                 byte[]? responseBytes;
                 try
                 {
-                    responseBytes = await BuildResponseAsync(frameBytes, consumer);
+                    responseBytes = await BuildResponseAsync(frame, consumer);
                 }
                 catch (OperationCanceledException) when (consumer.Lifetime.IsCancellationRequested)
                 {
                     break;
+                }
+                catch (Exception) when (frame.Evidence is not null)
+                {
+                    responseBytes = frame.Declined();
                 }
                 catch (Exception ex)
                 {
@@ -332,7 +369,9 @@ public sealed partial class HttpMcpProxyGrain(
                 if (responseBytes is null)
                     continue; // Finding 16, B2: a notification (no "id") — nothing to push back.
 
-                var outcome = await PushResponseWithGrainOwnedCapAsync(consumerSessionId, consumer, responseBytes);
+                var outcome = await PushResponseWithGrainOwnedCapAsync(consumerSessionId, consumer, responseBytes, frame);
+                if (outcome == PushOutcome.WitnessChanged)
+                    outcome = await PushResponseWithGrainOwnedCapAsync(consumerSessionId, consumer, frame.Declined());
                 if (outcome == PushOutcome.CapExceeded)
                 {
                     // Fable gate FIX 2: the session really is closing (CloseForResponsePayloadLimitAsync
@@ -512,8 +551,13 @@ public sealed partial class HttpMcpProxyGrain(
     /// handling. Returns null for a notification (nothing to push back); returns the JSON-RPC
     /// response bytes for a request.
     /// </summary>
-    private async Task<byte[]?> BuildResponseAsync(byte[] frameBytes, ConsumerUpstream consumer)
+    private async Task<byte[]?> BuildResponseAsync(QueuedFrame frame, ConsumerUpstream consumer)
     {
+        // Only the anonymous HTTP profile can publish a verified observation. Never
+        // enter an authentication, refresh or handshake path with selection evidence.
+        if (frame.Evidence is not null && _server is not
+            { Status: McpServerStatus.Published, Transport: McpServerTransports.HttpCloud, AuthMode: McpServerAuthModes.None })
+            return frame.Declined();
         if (_server is null)
             return HttpMcpMessage.Error(null, -32000, "MCP server not found.").ToUtf8Bytes();
 
@@ -543,11 +587,20 @@ public sealed partial class HttpMcpProxyGrain(
         HttpMcpMessage incoming;
         try
         {
-            incoming = HttpMcpMessage.Parse(frameBytes);
+            incoming = HttpMcpMessage.Parse(frame.Bytes);
         }
         catch (Exception)
         {
             return HttpMcpMessage.Error(null, -32700, "Parse error.").ToUtf8Bytes();
+        }
+
+        HttpMcpToolWitness? witness = null;
+        if (frame.Evidence is { } evidence)
+        {
+            if (!consumer.Initialized || !consumer.PastInitializedBarrier ||
+                !MemberToolWorkers.IsSelectedCall(incoming, evidence) || !HasWitness(consumer, evidence))
+                return frame.Declined();
+            witness = consumer.Tools.ObserveDispatch(() => HasWitness(consumer, evidence));
         }
 
         void InjectAuth(HttpRequestMessage request)
@@ -602,6 +655,15 @@ public sealed partial class HttpMcpProxyGrain(
                 var refreshed = await RefreshOAuthTokenSingleFlightAsync(consumer, doc, cts.Token);
                 if (!refreshed && doc.AccessExpiry <= DateTimeOffset.UtcNow)
                     return isNotification ? null : HttpMcpMessage.Error(incoming.Id, -32000, "Server configuration error.").ToUtf8Bytes();
+            }
+
+            if (witness is not null)
+            {
+                // This execution may already have reached the source even when the response
+                // fails. Never retry it on 401 or use either handshake fallback.
+                var result = await consumer.Client.SendWitnessedAsync(incoming, InjectAuth,
+                    PayloadLimitPolicy.DefaultPerMessageBytes, witness, cts.Token);
+                return witness.IsCurrent() ? result.ToUtf8Bytes() : frame.Declined();
             }
 
             if (incoming.Method == "initialize")
@@ -711,6 +773,18 @@ public sealed partial class HttpMcpProxyGrain(
             await CloseNotificationTransportAsync(consumer);
             return null;
         }
+        catch (HttpMcpToolChangedException)
+        {
+            return frame.Declined();
+        }
+        catch (HttpMcpUpstreamException) when (witness is not null)
+        {
+            return HttpMcpMessage.Error(incoming.Id, -32000, "Upstream MCP server error.").ToUtf8Bytes();
+        }
+        catch (OperationCanceledException) when (witness is not null && !consumer.Lifetime.IsCancellationRequested)
+        {
+            return frame.Declined();
+        }
         catch (HttpMcpDispatchDeniedException)
         {
             if (consumer.Employee)
@@ -742,6 +816,10 @@ public sealed partial class HttpMcpProxyGrain(
             logger.LogWarning("HttpMcpProxyGrain upstream error serverId={ServerId} reason={Reason}",
                 this.GetPrimaryKeyString(), ex.Message);
             return isNotification ? null : HttpMcpMessage.Error(incoming.Id, -32000, "Upstream MCP server error.").ToUtf8Bytes();
+        }
+        catch (Exception ex) when (witness is not null && ex is not OperationCanceledException)
+        {
+            return frame.Declined();
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -956,7 +1034,7 @@ public sealed partial class HttpMcpProxyGrain(
     /// max_payload, a dead local stream not yet re-established) — routine and NOT evidence the
     /// session is closed; the caller must keep draining, not wedge the pipeline over one failed push.
     /// </summary>
-    private enum PushOutcome { Delivered, CapExceeded, Undeliverable }
+    private enum PushOutcome { Delivered, CapExceeded, Undeliverable, WitnessChanged }
 
     /// <summary>
     /// Finding 16, M3: the AUTHORITATIVE response-leg session-hard-limit (250 MB) check, owned by
@@ -973,7 +1051,7 @@ public sealed partial class HttpMcpProxyGrain(
     /// both collapsed into a single `false`, and the caller treated ANY `false` as "session was
     /// torn down" — which is only true for the former.
     /// </summary>
-    private async Task<PushOutcome> PushResponseWithGrainOwnedCapAsync(SessionId consumerSessionId, ConsumerUpstream consumer, byte[] responseBytes)
+    private async Task<PushOutcome> PushResponseWithGrainOwnedCapAsync(SessionId consumerSessionId, ConsumerUpstream consumer, byte[] responseBytes, QueuedFrame? frame = null)
     {
         // GET and POST may now push concurrently. Serialize both accounting and delivery so
         // neither can undercount the shared budget or race the connection's stream writer.
@@ -981,6 +1059,12 @@ public sealed partial class HttpMcpProxyGrain(
         try
         {
             consumer.Lifetime.Token.ThrowIfCancellationRequested();
+            var evidence = frame?.Evidence;
+            if (evidence is not null && !HasWitness(consumer, evidence))
+            {
+                responseBytes = frame!.Declined();
+                evidence = null;
+            }
             var wireBytes = responseBytes.LongLength + (responseBytes.Length == 0 || responseBytes[^1] != (byte)'\n' ? 1 : 0);
             var newTotal = consumer.BytesPushed + wireBytes;
             if (newTotal > PayloadLimitPolicy.DefaultSessionHardLimitBytes)
@@ -998,9 +1082,15 @@ public sealed partial class HttpMcpProxyGrain(
             }
             consumer.BytesPushed = newTotal;
 
-            var delivered = await PushAuthorizedAsync(consumer, responseBytes);
+            var outcome = await PushAuthorizedAsync(consumer, responseBytes, evidence);
+            if (outcome == PushOutcome.WitnessChanged)
+            {
+                // The writer declined before delivery. Account only for the replacement error.
+                consumer.BytesPushed -= wireBytes;
+                return outcome;
+            }
             if (consumer.Lifetime.IsCancellationRequested) return PushOutcome.Undeliverable;
-            if (!delivered)
+            if (outcome != PushOutcome.Delivered)
             {
                 // Fable gate FIX 2: routine and transient (NATS reconnect window / oversized-for-NATS
                 // response / cross-silo placement) — NOT evidence the session was torn down. Logged,
@@ -1081,7 +1171,7 @@ public sealed partial class HttpMcpProxyGrain(
         public bool Stopping => _stopping;
         public bool Retiring { get; private set; }
         public long BytesPushed { get; set; }
-        public Channel<byte[]> Inbox { get; } = Channel.CreateUnbounded<byte[]>();
+        public Channel<QueuedFrame> Inbox { get; } = Channel.CreateUnbounded<QueuedFrame>();
         // Assigned before StartConsumer returns the worker to the dictionary.
         public ConsumerExecution Execution { get; set; } = null!;
 

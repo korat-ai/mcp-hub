@@ -5,6 +5,7 @@ using System.Text.Json.Nodes;
 using Korat.Mcp;
 using Google.Protobuf;
 using Korat.Cloud.Gateways;
+using Korat.GrainInterfaces;
 using Korat.Domain;
 using Korat.Relay.V1;
 
@@ -66,6 +67,7 @@ internal sealed class SpaceBackendSession
     internal static readonly TimeSpan ToolCallTimeout = TimeSpan.FromSeconds(300);
 
     private readonly Func<NodeId, RelayFrame, CancellationToken, Task<FrameForwardOutcome>> _forwardFrame;
+    private readonly Func<NodeId, RelayFrame, MemberToolDispatchStamp, CancellationToken, Task<FrameForwardOutcome>> _forwardMemberToolFrame;
     private readonly NodeId _senderSentinel;
     private readonly ConcurrentDictionary<string, TaskCompletionSource<JsonRpcMessage>> _pending = new();
     private readonly ConcurrentDictionary<string, byte> _memberToolPages = new(concurrencyLevel: 1, capacity: 1);
@@ -89,6 +91,8 @@ internal sealed class SpaceBackendSession
         if (authorizeSend is not null) _memberHandoff = new(1, 1);
         _forwardFrame = (sender, frame, ct) => routingTable.ForwardFrameWithOutcomeAsync(sender, frame, ct,
             memberAuthorized: authorizeSend is not null, authorizePersonal: AuthorizePersonal);
+        _forwardMemberToolFrame = (sender, frame, stamp, ct) => routingTable.ForwardFrameWithOutcomeAsync(sender, frame, ct,
+            memberAuthorized: true, memberTool: stamp);
         _senderSentinel = senderSentinel;
         ServerId = serverId;
         Slug = slug;
@@ -99,6 +103,7 @@ internal sealed class SpaceBackendSession
     public string Slug { get; }
     public string SessionId { get; }
     internal PersonalApproval? Approval { get; init; }
+    internal Func<CancellationToken, Task<MemberToolWorkerStamp?>>? ReadWorkerStamp { get; init; }
     internal MemberToolWatch? ToolWatch { get; init; }
     internal Func<CancellationToken, Task<bool>>? AuthorizePersonal { get; init; }
     private volatile bool _isAlive = true;
@@ -124,12 +129,13 @@ internal sealed class SpaceBackendSession
     /// Throws <see cref="TimeoutException"/> if the backend does not reply within the window.
     /// </summary>
     public Task<JsonRpcMessage> SendRequestAsync(
-        string method, JsonObject? @params, CancellationToken ct, TimeSpan timeout, Func<bool>? isCurrent = null) =>
-        SendRequestCoreAsync(method, @params, ct, timeout, isCurrent);
+        string method, JsonObject? @params, CancellationToken ct, TimeSpan timeout, Func<bool>? isCurrent = null,
+        MemberToolDispatchStamp? memberTool = null) =>
+        SendRequestCoreAsync(method, @params, ct, timeout, isCurrent, memberTool: memberTool);
 
     private async Task<JsonRpcMessage> SendRequestCoreAsync(
         string method, JsonObject? @params, CancellationToken ct, TimeSpan timeout,
-        Func<bool>? isCurrent = null, bool memberToolPage = false)
+        Func<bool>? isCurrent = null, bool memberToolPage = false, MemberToolDispatchStamp? memberTool = null)
     {
         var id = Interlocked.Increment(ref _reqId);
         var key = id.ToString();
@@ -139,7 +145,7 @@ internal sealed class SpaceBackendSession
         try
         {
             var line = JsonRpcMessage.Request(JsonValue.Create(id), method, @params);
-            await SendLineAsync(line, ct, isCurrent: isCurrent);
+            await SendLineAsync(line, ct, isCurrent: isCurrent, memberTool: memberTool);
             return await tcs.Task.WaitAsync(timeout, ct);
         }
         catch
@@ -160,18 +166,21 @@ internal sealed class SpaceBackendSession
     }
 
     private async Task SendLineAsync(string line, CancellationToken ct, bool rejectingRequest = false,
-        Func<bool>? isCurrent = null)
+        Func<bool>? isCurrent = null, MemberToolDispatchStamp? memberTool = null)
     {
         // A publisher may have only one outstanding offer per session. Wait
         // before reading authority or assigning the sequence, and release as
         // soon as the frame is handed off, before waiting for any RPC reply.
         if (_memberHandoff is not null) await _memberHandoff.WaitAsync(ct);
-        try { await ForwardLineAsync(line, ct, rejectingRequest, isCurrent); }
+        try { await ForwardLineAsync(line, ct, rejectingRequest, isCurrent, memberTool); }
         finally { _memberHandoff?.Release(); }
     }
 
-    private async Task ForwardLineAsync(string line, CancellationToken ct, bool rejectingRequest, Func<bool>? isCurrent)
+    private async Task ForwardLineAsync(string line, CancellationToken ct, bool rejectingRequest, Func<bool>? isCurrent,
+        MemberToolDispatchStamp? memberTool)
     {
+        if (memberTool is not null && _authorizeSend is null)
+            throw new InvalidOperationException("Session authority is unavailable.");
         if (_authorizeSend is not null)
         {
             var message = JsonRpcMessage.Parse(line);
@@ -197,7 +206,9 @@ internal sealed class SpaceBackendSession
         // route silently left the caller waiting out the full handshake/tool timeout. Use the
         // detailed outcome here: fail fast for every non-delivery, but authorize an automatic
         // retry only when the routing layer proves that no transport attempted the frame.
-        var outcome = await _forwardFrame(_senderSentinel, frame, ct);
+        var outcome = memberTool is null
+            ? await _forwardFrame(_senderSentinel, frame, ct)
+            : await _forwardMemberToolFrame(_senderSentinel, frame, memberTool, ct);
         if (outcome == FrameForwardOutcome.GrantUnavailable)
             throw new BackendApprovalUnavailableException();
         if (outcome != FrameForwardOutcome.Delivered)

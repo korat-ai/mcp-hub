@@ -12,6 +12,12 @@ internal sealed record MemberToolReadStamp(MemberToolScope Scope, Guid Revision,
 internal sealed record MemberToolWitness(MemberToolScope Scope, Guid Revision, Guid SnapshotId,
     MemberToolWorkerStamp Stamp)
 {
+    // Bound when this complete observation is installed on the member activation.
+    internal string? ConnectionId { get; init; }
+    internal MemberTransferTarget? Receiver { get; init; }
+
+    public override string ToString() => nameof(MemberToolWitness);
+
     private static readonly TimeSpan StampBudget = TimeSpan.FromMilliseconds(250);
 
     internal static MemberToolWitness? Create(MemberToolScope scope, MemberToolReading completed,
