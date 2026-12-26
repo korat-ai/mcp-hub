@@ -42,13 +42,18 @@ callback return proves neither an HTTP response nor receipt on a device.
    after releasing that semaphore. Track cleanup for this registration
    even if the consumer has stopped waiting.
 
-The worker records the attempt ID when a typed callback is admitted,
-including a refusal with no source row. Only the same execution accepts
-this dispatch. A repeat on its FIFO cannot invoke the recipient again.
-Keep those IDs until the execution retires. Their count grows with
-charged replies within the session byte cap. Include this memory cost in
-capacity testing before activation. The persistent start and output
-records remain independent of the in-memory duplicate check.
+The worker records the attempt ID at the first dequeue on the original
+execution, including refusals and work stopped before any bytes were sent.
+A repeat on that FIFO cannot choose a new route. Charge response bytes
+only when a callback or publication begins. Keep all IDs until the
+execution retires. A minimal response line exceeds 32 bytes. Use the
+session byte ceiling divided by 32 as a separate maximum ID count,
+including uncharged attempts. At capacity reject new attempts before
+starting any work and retain previous IDs. This permits up to
+8,192,000 entries per execution. Memory usage depends on the set layout.
+Measure actual costs and set per-organization limits before activation.
+The persistent start and output records remain independent of the
+in-memory duplicate check.
 
 ## Ordering and interruption
 

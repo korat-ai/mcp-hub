@@ -284,6 +284,9 @@ public sealed partial class OrganizationPublicationWebTests
                     .Where(r => r.AttemptId == offer.AttemptId).ToArrayAsync(ct));
                 await AssertStartedAsync(source, offer);
 
+                // The skipped publication charged no bytes. Repeating that
+                // attempt must not create a refusal on the new local route.
+                await queue.SendAsync(offer);
                 var fresh = QueuedOffer(await QueuedTicketAsync(source), 566);
                 await queue.SendAsync(fresh);
                 await freshEntered.Task.WaitAsync(ct);

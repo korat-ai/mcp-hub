@@ -199,6 +199,7 @@ PRODUCT_CASES = {
           )
           for stage in ("publication", "receiver")),
         "ActionTransferPublicationExcludesLocalAndOrdinaryCompletion",
+        "ActionTransferRetainsUnchargedAttemptsAtCapacityWithoutEviction",
         "ActionTransferNewLocalRoutePreventsPublicationWithoutFallback",
         *(("ActionTransferClosingDuringAdmissionWithholdsTheClaimedReply", f"withdraw: {withdraw}")
           for withdraw in (False, True)),

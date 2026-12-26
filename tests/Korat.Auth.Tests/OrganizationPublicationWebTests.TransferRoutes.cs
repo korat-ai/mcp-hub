@@ -13,6 +13,27 @@ namespace Korat.Auth.Tests;
 
 public sealed partial class OrganizationPublicationWebTests
 {
+    [Fact]
+    public void ActionTransferRetainsUnchargedAttemptsAtCapacityWithoutEviction()
+    {
+        var attempts = new HttpMcpProxyGrain.ActionAttempts(2);
+        var withheld = Guid.NewGuid();
+        var offered = Guid.NewGuid();
+        var later = Guid.NewGuid();
+        Assert.Equal(HttpMcpProxyGrain.ActionAttempts.Decision.New, attempts.Begin(withheld));
+        Assert.Equal(HttpMcpProxyGrain.ActionAttempts.Decision.Duplicate, attempts.Begin(withheld));
+        Assert.Throws<InvalidOperationException>(() => attempts.Charge(withheld));
+        Assert.Equal(HttpMcpProxyGrain.ActionAttempts.Decision.New, attempts.Begin(offered));
+        Assert.Throws<InvalidOperationException>(() => attempts.Charge(withheld));
+        attempts.Charge(offered);
+        Assert.Throws<InvalidOperationException>(() => attempts.Charge(offered));
+        Assert.Equal(HttpMcpProxyGrain.ActionAttempts.Decision.Full, attempts.Begin(later));
+        Assert.Throws<InvalidOperationException>(() => attempts.Charge(later));
+        Assert.Equal(HttpMcpProxyGrain.ActionAttempts.Decision.Duplicate, attempts.Begin(withheld));
+        Assert.Equal(HttpMcpProxyGrain.ActionAttempts.Decision.Duplicate, attempts.Begin(offered));
+        Assert.Equal(HttpMcpProxyGrain.ActionAttempts.Decision.Full, attempts.Begin(later));
+    }
+
     [SkippableTheory]
     [InlineData("publication")]
     [InlineData("receiver")]

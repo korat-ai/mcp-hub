@@ -1021,6 +1021,7 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
             (web, 'ActionTransferMissingReservationReplyProvesSkipBeforeInvocation(stage: "publication")'),
             (web, 'ActionTransferMissingReservationReplyProvesSkipBeforeInvocation(stage: "receiver")'),
             (web, 'ActionTransferPublicationExcludesLocalAndOrdinaryCompletion'),
+            (web, 'ActionTransferRetainsUnchargedAttemptsAtCapacityWithoutEviction'),
             (web, 'ActionTransferNewLocalRoutePreventsPublicationWithoutFallback'),
             (web, 'ActionTransferClosingDuringAdmissionWithholdsTheClaimedReply(withdraw: False)'),
             (web, 'ActionTransferClosingDuringAdmissionWithholdsTheClaimedReply(withdraw: True)'),
