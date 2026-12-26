@@ -5,6 +5,7 @@ using Korat.Domain;
 using Korat.Domain.Persistence;
 using Korat.GrainInterfaces;
 using Korat.Persistence;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
@@ -58,24 +59,7 @@ public sealed partial class OrganizationPublicationWebTests
             async Task Withdraw() => Assert.Equal(NoContent, await ActOnRequestAsync(employee, request, "withdraw"));
             var opening = await RegisteredOwnerRecoveryOpeningAsync(writer, principal, clock, Withdraw);
 
-            // Persist only the normal receiver, session and execution records. No backend is started.
-            var handle = MintIntentHandle();
-            var receiver = await ReserveReceiverAsync(opening, handle, default);
-            Assert.True(await receiver.StartAsync(default));
-            var sessionId = SessionId.New();
-            Assert.True(await opening.BackendAsync(handle, sessionId));
-            var store = Assert.IsType<EfMetadataRepository>(writer.Services.GetRequiredService<IMetadataRepository>());
-            var session = await ReceiveAsync(Receiver(store, sessionId), ReceiverRequest(opening, handle, sessionId));
-            var execution = Guid.NewGuid();
-            var reservation = await store.ReserveHttpExecutionAsync(session.Id, session.AgentConnectionId,
-                HttpDispatchTarget.Capture(opening.Target.Server), execution);
-            Assert.NotNull(reservation?.Binding);
-            var streamId = stream ? Guid.NewGuid() : Guid.Empty;
-            if (stream)
-                Assert.True(await writer.Services.GetRequiredService<MemberToolStreams>()
-                    .OpenAsync(session.Id, session.AgentConnectionId, streamId, default));
-            var observer = writer.Services.GetRequiredService<MemberToolObserver>();
-            var scope = new MemberToolScope(opening.Pin, opening.Consumer, sessionId.Value, Guid.NewGuid());
+            var (observer, scope, observe) = await PrepareEmployeeListScopeAsync(writer, opening, stream);
             await using var db = Database(writer);
             Guid authorizedOrganization = default;
             if (maintenance)
@@ -116,10 +100,8 @@ public sealed partial class OrganizationPublicationWebTests
             var row = await db.Set<MemberToolObservation>().AsNoTracking().SingleAsync();
             var completed = Assert.IsType<DateTimeOffset>(row.LastCompletedAt);
             clock.Now = completed.AddSeconds(1);
-            var key = new MemberToolWitnessKey(opening.Pin, opening.Consumer.Value, handle, receiver.TransferTarget!.ReceiverId,
-                sessionId.Value, session.AgentConnectionId.Value, scope.ObserverId, current.Revision,
-                current.SnapshotId!.Value, streamId);
-            var reads = new EmployeeListReads(key, new(execution, streamId, reservation.Binding.ActivationVersion, Guid.NewGuid()));
+            var reads = observe(current);
+            var key = reads.Key;
             readerOrganization = row.OrganizationId;
             await using var reader = await start(true, reads.Cluster(), pause);
             if (log is not null)
@@ -156,6 +138,38 @@ public sealed partial class OrganizationPublicationWebTests
                     settings[$"Organizations:MemberToolReviewMaxAgeSeconds:{id:D}"] =
                         perOrganization.ToString(System.Globalization.CultureInfo.InvariantCulture);
             }, maintenance: maintenance, budget: budget, capacity: capacity);
+    }
+
+    private static async Task<(MemberToolObserver Observer, MemberToolScope Scope,
+        Func<MemberToolReading, EmployeeListReads> Reads)> PrepareEmployeeListScopeAsync(
+        WebApplication writer, ApprovedOpening opening, bool stream)
+    {
+        // Persist only the normal receiver, session and execution records. No backend is started.
+        var handle = MintIntentHandle();
+        var receiver = await ReserveReceiverAsync(opening, handle, default);
+        Assert.True(await receiver.StartAsync(default));
+        var sessionId = SessionId.New();
+        Assert.True(await opening.BackendAsync(handle, sessionId));
+        var store = Assert.IsType<EfMetadataRepository>(writer.Services.GetRequiredService<IMetadataRepository>());
+        var session = await ReceiveAsync(Receiver(store, sessionId), ReceiverRequest(opening, handle, sessionId));
+        var execution = Guid.NewGuid();
+        var reservation = await store.ReserveHttpExecutionAsync(session.Id, session.AgentConnectionId,
+            HttpDispatchTarget.Capture(opening.Target.Server), execution);
+        Assert.NotNull(reservation?.Binding);
+        var streamId = stream ? Guid.NewGuid() : Guid.Empty;
+        if (stream)
+            Assert.True(await writer.Services.GetRequiredService<MemberToolStreams>()
+                .OpenAsync(session.Id, session.AgentConnectionId, streamId, default));
+        var observer = writer.Services.GetRequiredService<MemberToolObserver>();
+        var scope = new MemberToolScope(opening.Pin, opening.Consumer, sessionId.Value, Guid.NewGuid());
+        EmployeeListReads Reads(MemberToolReading current)
+        {
+            var key = new MemberToolWitnessKey(opening.Pin, opening.Consumer.Value, handle, receiver.TransferTarget!.ReceiverId,
+                sessionId.Value, session.AgentConnectionId.Value, scope.ObserverId, current.Revision,
+                current.SnapshotId!.Value, streamId);
+            return new EmployeeListReads(key, new(execution, streamId, reservation.Binding.ActivationVersion, Guid.NewGuid()));
+        }
+        return (observer, scope, Reads);
     }
 
     // Only used in a new disposable database created by WithFreshDatabaseAsync.

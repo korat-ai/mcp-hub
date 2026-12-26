@@ -17,11 +17,18 @@ internal sealed partial class OrganizationPublications
         (await ResolveMemberSessionAsync(db, session, opening, reserve, ct))?.Within;
 
     private async Task<(MemberServiceSnapshot Service, Func<bool> Within)?> ResolveMemberSessionAsync(
-        KoratDbContext db, RelaySession session, bool opening, TimeSpan reserve, CancellationToken ct)
+        KoratDbContext db, RelaySession session, bool opening, TimeSpan reserve, CancellationToken ct,
+        LockedActionReview? locked = null)
     {
         ct.ThrowIfCancellationRequested();
+        // Only the internal owner transaction can supply this capability.
+        // Ordinary session reads and openings keep their isolation levels.
+        if (locked is not null && (opening || locked.Database != db || locked.SessionId != session.Id.Value))
+            return null;
+        var isolation = locked is not null ? IsolationLevel.ReadCommitted :
+            opening ? IsolationLevel.Serializable : IsolationLevel.RepeatableRead;
         if (!db.Database.IsNpgsql() || db.Database.CurrentTransaction is not { } tx ||
-            tx.GetDbTransaction().IsolationLevel != (opening ? IsolationLevel.Serializable : IsolationLevel.RepeatableRead) ||
+            tx.GetDbTransaction().IsolationLevel != isolation ||
             session.Status != SessionStatus.Active || session.EndedAt != null || session.CloseReason != null ||
             session.ClientNodeId.Value != WellKnownNodeIds.AggregatorSentinelNodeId ||
             string.IsNullOrWhiteSpace(session.HomeGatewayId.Value)) return null;
@@ -47,9 +54,9 @@ internal sealed partial class OrganizationPublications
         var backend = attempt.Backend;
         var key = new MemberBindingKey(handle.ActivationId, attempt.AuthorizationId, attempt.AccountId,
             attempt.ApplicationId, attempt.ClientId, attempt.SpaceId, attempt.ServerId);
-        var current = opening
+        var current = locked?.Service ?? (opening
             ? await PinOpeningAsync(db, key, started, ct)
-            : await ReadBindingAsync(db, key, started, ct);
+            : await ReadBindingAsync(db, key, started, ct));
         if (current is null || MemberServicePolicy.Pin(current) != new MemberServicePin(
             key.ActivationId, key.AuthorizationId, key.AccountId, key.ApplicationId, key.ClientId,
             key.SpaceId, key.ServerId, handle.GrantId, attempt.OwnerId, handle.Stamp)) return null;

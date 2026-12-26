@@ -16,7 +16,7 @@ internal sealed partial class OrganizationPublications
     // directory and exact participants, publication/source, then the request.
     // The authorization and input token are acquired only after this fence.
     private static async Task PinExchangeMemberAsync(KoratDbContext db, MemberServiceRequest r, Guid activation,
-        CancellationToken ct)
+        CancellationToken ct, bool editingActions = false)
     {
         Guid[] accounts = [r.OwnerId, r.PublisherId, r.ReviewerId, r.EmployeeId];
         Guid[] logins = [r.OwnerLoginId, r.PublisherLoginId, r.ReviewerLoginId, r.EmployeeLoginId];
@@ -36,6 +36,7 @@ internal sealed partial class OrganizationPublications
             SELECT p."NodeId" FROM "OrganizationPublisherProfiles" p JOIN "Nodes" n ON p."NodeId" = n."Id"
                 WHERE p."BindingId" = {r.BindingId} AND p."ServerId" = {r.ServerId} FOR SHARE OF p, n;
             SELECT "Id" FROM "MemberServiceRequests" WHERE "Id" = {r.Id} FOR SHARE;
+            SELECT "Id" FROM "MemberActivations" WHERE {editingActions} AND "Id" = {activation} FOR UPDATE;
             SELECT a."Id" FROM "MemberActivations" a JOIN "Grants" g ON g."Id" = a."GrantId"
                 WHERE a."Id" = {activation} FOR SHARE OF a, g;
             SELECT d."AttemptId" FROM "MemberConsentDecisions" d

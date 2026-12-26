@@ -73,7 +73,7 @@ internal sealed partial class OrganizationPublications
 
     private async Task<(EmployeeGrantPage Page, EmployeeListCandidate? Pending)> ReadEmployeeGrantPageAsync(
         SharingActor caller, Guid? after, Guid? activationId, string? grantId, Guid? requestId, CancellationToken ct,
-        bool canCheck, EmployeeListCheck? check, EmployeeActionRequest? actions)
+        bool canCheck, EmployeeListCheck? check, EmployeeActionRequest? actions, bool requireCandidate = false)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
@@ -142,6 +142,9 @@ internal sealed partial class OrganizationPublications
         // Never deliver a partial page in that case.
         await sharing.ValidatePublicationCallerAsync(db, caller, false, ct);
         if (exactRead && grants.Count != 1) throw new SharingRejected(Unavailable);
+        // Policy preflight is not a disclosure. A missing witness cannot be
+        // replaced by an ordinary detail card or a successful review event.
+        if (requireCandidate && candidate is null) throw new SharingRejected(Unavailable);
         var reviewUntil = list?.ReviewUntil;
         if (reviewUntil is { } deadline)
         {

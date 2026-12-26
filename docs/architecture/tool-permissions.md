@@ -281,9 +281,10 @@ and a hidden action. Use the following proposed labels in the existing card.
 
 [Model tests](../../tests/Korat.Auth.Tests/SpaceMcp/MemberActionPolicyTests.cs)
 cover synthetic definitions and independent grants. The rule alone cannot
-serialize a revocation with a remote send. Implement the storage transaction,
-authoritative reads, owner UI, filtering, final dispatch checks and rollback
-protocol below before enabling restricted access.
+serialize a revocation with a remote send. The [storage contract for owner
+decisions](member-action-storage.md) covers the isolated transaction and its
+limits. Authoritative reads, owner UI, filtering, final dispatch checks and
+rollback remain prerequisites for restricted access.
 
 ## Proposed decision and execution
 

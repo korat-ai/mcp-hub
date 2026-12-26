@@ -64,6 +64,8 @@ internal sealed class MemberActionPolicy
     private readonly MemberActionMode _mode;
     private readonly Dictionary<string, Guid> _rules;
 
+    internal MemberActionMode Mode => _mode;
+
     private MemberActionPolicy(MemberActionScope? scope, Guid revision, MemberActionMode mode,
         Dictionary<string, Guid> rules) => (_scope, _revision, _mode, _rules) = (scope, revision, mode, rules);
 
