@@ -807,6 +807,75 @@ namespace Korat.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Korat.Persistence.MemberActionStart", b =>
+                {
+                    b.Property<Guid>("AttemptId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ActivationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ActivationVersion")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ExecutionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("FinishedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("GrantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<Guid>("OrganizationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("PolicyRevision")
+                        .HasColumnType("uuid");
+
+                    b.Property<long>("RequestId")
+                        .HasColumnType("bigint");
+
+                    b.Property<Guid>("ReservationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("ReservedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("SessionId")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<string>("State")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.HasKey("AttemptId");
+
+                    b.HasIndex("ReservationId")
+                        .IsUnique();
+
+                    b.HasIndex("ActivationId", "GrantId")
+                        .IsUnique()
+                        .HasFilter("\"FinishedAt\" IS NULL");
+
+                    b.HasIndex("SessionId", "ExecutionId");
+
+                    b.HasIndex("SessionId", "RequestId")
+                        .IsUnique();
+
+                    b.ToTable("MemberActionStarts", null, t =>
+                        {
+                            t.HasCheckConstraint("MemberActionStartIdentity", "\"AttemptId\" <> '00000000-0000-0000-0000-000000000000'\nAND \"ReservationId\" <> '00000000-0000-0000-0000-000000000000'\nAND \"ActivationId\" <> '00000000-0000-0000-0000-000000000000'\nAND \"ActivationVersion\" <> '00000000-0000-0000-0000-000000000000'\nAND \"OrganizationId\" <> '00000000-0000-0000-0000-000000000000'\nAND \"PolicyRevision\" <> '00000000-0000-0000-0000-000000000000'\nAND \"ExecutionId\" <> '00000000-0000-0000-0000-000000000000'\nAND btrim(\"GrantId\") <> '' AND \"SessionId\" COLLATE \"C\" ~ '^[0-9a-f]{32}$'\nAND \"RequestId\" > 0");
+
+                            t.HasCheckConstraint("MemberActionStartState", "isfinite(\"ReservedAt\") AND (\n    (\"State\" = 'pending' AND \"FinishedAt\" IS NULL) OR\n    (\"State\" IN ('started', 'skipped', 'uncertain') AND \"FinishedAt\" IS NOT NULL\n        AND isfinite(\"FinishedAt\") AND \"FinishedAt\" >= \"ReservedAt\"))");
+                        });
+                });
+
             modelBuilder.Entity("Korat.Persistence.MemberActivation", b =>
                 {
                     b.Property<Guid>("Id")
@@ -2821,6 +2890,22 @@ namespace Korat.Persistence.Migrations
                         .WithMany()
                         .HasForeignKey("ActivationId", "GrantId")
                         .HasPrincipalKey("Id", "GrantId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Korat.Persistence.MemberActionStart", b =>
+                {
+                    b.HasOne("Korat.Persistence.MemberActivation", null)
+                        .WithMany()
+                        .HasForeignKey("ActivationId", "GrantId")
+                        .HasPrincipalKey("Id", "GrantId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Korat.Persistence.MemberHttpExecution", null)
+                        .WithMany()
+                        .HasForeignKey("SessionId", "ExecutionId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });

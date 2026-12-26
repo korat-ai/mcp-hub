@@ -947,15 +947,40 @@ public sealed partial class SessionRoutingTable : IAsyncDisposable
         Func<CancellationToken, Task<bool>>? authorizePersonal = null, MemberToolDispatchStamp? memberTool = null) =>
         ForwardFrameCoreAsync(senderNode, frame, cancellationToken, memberAuthorized, null, "", authorizePersonal, memberTool);
 
+    internal async Task<FrameForwardOutcome> ForwardRestrictedMemberToolAsync(NodeId senderNode, RelayFrame frame,
+        MemberActionDispatch dispatch, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (dispatch?.Evidence is not { } evidence || frame.Direction != "client_to_server")
+            return FrameForwardOutcome.GrantUnavailable;
+
+        var remaining = dispatch.ExpiresAt - DateTimeOffset.UtcNow;
+        if (remaining <= TimeSpan.Zero || remaining > TimeSpan.FromMinutes(5))
+            return FrameForwardOutcome.GrantUnavailable;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(remaining);
+        try
+        {
+            return await ForwardFrameCoreAsync(senderNode, frame, deadline.Token, true, null, "",
+                memberTool: evidence, restrictedAction: dispatch);
+        }
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            // The start acknowledgement may be lost around the timeout.
+            // Never treat this as proof of non-delivery or reopen the request.
+            return FrameForwardOutcome.DeliveryUnknown;
+        }
+    }
+
     private async Task<FrameForwardOutcome> ForwardFrameCoreAsync(NodeId senderNode, RelayFrame frame,
         CancellationToken cancellationToken, bool memberAuthorized, MemberPublisherStream? outputSource,
         string leaseId, Func<CancellationToken, Task<bool>>? authorizePersonal = null,
-        MemberToolDispatchStamp? memberTool = null)
+        MemberToolDispatchStamp? memberTool = null, MemberActionDispatch? restrictedAction = null)
     {
         var sessionId = new SessionId(frame.SessionId);
         var route = await GetRouteAsync(sessionId, cancellationToken);
         if (route is not { } r)
-            return FrameForwardOutcome.PeerUnavailable;
+            return restrictedAction is null ? FrameForwardOutcome.PeerUnavailable : FrameForwardOutcome.GrantUnavailable;
 
         // A witnessed choice belongs to one live employee HTTP session. Do not let a lost or
         // replaced route rebind it, forward it to a publisher or cause a retry on a new session.
@@ -964,6 +989,10 @@ public sealed partial class SessionRoutingTable : IAsyncDisposable
             senderNode.Value != WellKnownNodeIds.AggregatorSentinelNodeId || frame.Enc != 0 || frame.Meta is not null ||
             memberTool.ServerId != r.McpServerId.Value || memberTool.ConnectionId != r.AgentConnectionId.Value ||
             memberTool.SessionId != sessionId.Value))
+            return FrameForwardOutcome.GrantUnavailable;
+
+        if (restrictedAction is not null && (memberTool != restrictedAction.Evidence ||
+            !MemberActionOffer.Matches(restrictedAction, frame.Ciphertext.ToByteArray(), r.AgentConnectionId, sessionId)))
             return FrameForwardOutcome.GrantUnavailable;
 
         Func<CancellationToken, Task<bool>>? authorizeOutput = null;
@@ -1125,23 +1154,23 @@ public sealed partial class SessionRoutingTable : IAsyncDisposable
                 !await CheckPersonalHandoffAsync(authorizePersonal, cancellationToken)))
                 return FrameForwardOutcome.GrantUnavailable;
 
-            // Increment 1 (Crux Finding 13/15): dispatch ONE-WAY to HttpMcpProxyGrain and return
-            // as soon as it ACCEPTS the frame — this leg's bytes were already limit-checked/
-            // accounted above like any other frame; only the delivery TARGET differs. The grain
-            // performs the upstream call and pushes the response to r.AgentConnectionId
-            // asynchronously via PushHttpCloudResponseAsync — NOT a synchronous return.
+            // Ordinary calls return on enqueue. A restricted call keeps its cancellation
+            // channel until the worker resolves the start decision. Both deliver any
+            // response separately to the original connection via PushHttpCloudResponseAsync.
             if (r.IsHttpCloud)
             {
                 try
                 {
                     var proxy = _httpMcpProxyGrainFactory(r.McpServerId.Value);
                     var bytes = frame.Ciphertext.ToByteArray();
-                    if (memberTool is not null)
+                    if (restrictedAction is not null)
+                        await proxy.DispatchRestrictedMemberToolAsync(bytes, r.AgentConnectionId, sessionId, restrictedAction, cancellationToken);
+                    else if (memberTool is not null)
                         await proxy.DispatchMemberToolAsync(bytes, r.AgentConnectionId, sessionId, memberTool, cancellationToken);
                     else
                         await proxy.DispatchFrameAsync(bytes, r.AgentConnectionId, sessionId, cancellationToken);
                 }
-                catch (Exception) when (memberTool is not null)
+                catch (Exception) when (restrictedAction is not null || memberTool is not null)
                 {
                     // Receiver compatibility and acceptance are uncertain. Retire this
                     // backend without retrying or synthesizing an uncorrelated response.

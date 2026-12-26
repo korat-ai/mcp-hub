@@ -94,8 +94,13 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Equal("MemberHttpExecutionMonotone", rewrite.ConstraintName);
             var deletion = await Assert.ThrowsAsync<PostgresException>(() => reserved.ExecuteDeleteAsync());
             Assert.Equal("MemberHttpExecutionMonotone", deletion.ConstraintName);
-            var truncate = await Assert.ThrowsAsync<PostgresException>(() =>
+            // PostgreSQL checks the referencing start ledger before firing
+            // statement triggers. Exercise both the FK and the original guard.
+            var dependent = await Assert.ThrowsAsync<PostgresException>(() =>
                 witness.Database.ExecuteSqlRawAsync("""TRUNCATE TABLE "MemberHttpExecutions" """));
+            Assert.Equal(PostgresErrorCodes.FeatureNotSupported, dependent.SqlState);
+            var truncate = await Assert.ThrowsAsync<PostgresException>(() =>
+                witness.Database.ExecuteSqlRawAsync("""TRUNCATE TABLE "MemberHttpExecutions", "MemberActionStarts" """));
             Assert.Equal("MemberHttpExecutionMonotone", truncate.ConstraintName);
             Assert.Equal(stopped.ConfirmedAt, await reserved.Select(e => e.ConfirmedAt).SingleAsync());
             Assert.True((await receipt.SingleAsync()).Sealed);

@@ -20,7 +20,7 @@ public sealed partial class OrganizationPublicationWebTests
     private const string EmployeeListDefinition = """[{"name":"synthetic_private_definition"}]""";
 
     private static Task WithEmployeeListStatusAsync(Func<EmployeeListCard, Task> run, bool stream = true,
-        PauseBeforeReviewAppend? pause = null, string initial = EmployeeListDefinition, string? latest = null,
+        IInterceptor? pause = null, string initial = EmployeeListDefinition, string? latest = null,
         ConsentLog? log = null, bool secondGrant = false, int? reviewSeconds = null, int? ownerReviewSeconds = null,
         TimeSpan captureGap = default, bool maintenance = false, bool budget = false,
         Func<KoratDbContext, MemberToolObserver, MemberToolScope, Guid, Task>? beforeFirst = null,

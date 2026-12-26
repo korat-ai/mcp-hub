@@ -144,8 +144,10 @@ Require the scenarios in CI. The fixtures substitute parts of the transport
 and scheduling and establish no installed-client acceptance or live fleet
 ordering.
 
-[#9](https://github.com/korat-ai/mcp-hub/issues/9) retains coordinated
-restricted dispatch, retry and result release through the HTTP response
-boundary, other transport coverage, stricter hint classifications, the
+[Worker admission](member-action-start.md) orders a restricted HTTP
+attempt with owner changes in isolated tests. The employee entry stays
+closed to restricted offers. [#9](https://github.com/korat-ai/mcp-hub/issues/9)
+retains recovery, activation and coordinated result release through the
+HTTP response boundary, other transport coverage, stricter hint classifications, the
 owner editor in English, Russian and Spanish, upgrade and rollback rehearsal
 and acceptance with installed clients.

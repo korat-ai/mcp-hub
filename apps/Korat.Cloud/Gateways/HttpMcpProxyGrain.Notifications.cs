@@ -89,7 +89,8 @@ public sealed partial class HttpMcpProxyGrain
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
     }
 
-    private async Task<PushOutcome> PushAuthorizedAsync(ConsumerUpstream consumer, byte[] bytes, MemberToolDispatchStamp? evidence)
+    private async Task<PushOutcome> PushAuthorizedAsync(ConsumerUpstream consumer, byte[] bytes,
+        MemberToolDispatchStamp? evidence, QueuedFrame? frame)
     {
         var ct = consumer.Lifetime.Token;
         if (!consumer.Employee)
@@ -105,7 +106,8 @@ public sealed partial class HttpMcpProxyGrain
         {
             var allowed = await CheckEmployeeAsync(consumer, false, new NotificationWindow(NotificationClock), token);
             denied = !allowed;
-            changed = allowed && evidence is not null && !HasWitness(consumer, evidence);
+            changed = allowed && evidence is not null &&
+                (!HasWitness(consumer, evidence) || frame?.ActionExpiredOrCancelled == true);
             return allowed && !changed;
         }
 

@@ -11,6 +11,7 @@ using Korat.Domain.Entities;
 using Korat.GrainInterfaces;
 using Korat.Persistence;
 using Korat.Relay.V1;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
@@ -79,11 +80,11 @@ public sealed partial class OrganizationPublicationWebTests
         });
 
     private static async Task WithNotificationProxyAsync(ApprovedOpening opening, IMemberSessionAuthority authority,
-        NotificationsHttpTransport transport, TimeProvider clock, Func<NotificationProbe, Task> run,
+        IOutboundHttpClientFactory transport, TimeProvider clock, Func<NotificationProbe, Task> run,
         Func<ConnectionId, GatewayToNodeMessage, CancellationToken, Task>? beforePublish = null,
         ConnectionId? localConnection = null, TimeSpan? scenarioTimeout = null,
         MemberToolStreams? toolStreams = null, Func<GatewayToNodeMessage, bool>? dropPublish = null,
-        ILogger<HttpMcpProxyGrain>? logger = null)
+        ILogger<HttpMcpProxyGrain>? logger = null, IServiceScopeFactory? actionScopes = null)
     {
         var repository = new EfMetadataRepository(opening.ReceiverDatabases, authority);
         var captured = Channel.CreateUnbounded<(ConnectionId Connection, GatewayToNodeMessage Message)>();
@@ -115,7 +116,7 @@ public sealed partial class OrganizationPublicationWebTests
         await using var routes = new SessionRoutingTable(backplane, null!, inspector,
             Session, _ => throw new NotSupportedException(), NullLogger<SessionRoutingTable>.Instance);
         var proxy = new HttpMcpProxyGrain(repository, null!, transport, routes, grainFactory,
-            logger ?? NullLogger<HttpMcpProxyGrain>.Instance, toolStreams) { NotificationClock = clock };
+            logger ?? NullLogger<HttpMcpProxyGrain>.Instance, toolStreams, actionScopes) { NotificationClock = clock };
         SetReceiverContext(proxy, InvalidationFake<IGrainContext>((method, _) => method.Name == "get_GrainId"
             ? GrainId.Create("http-proxy", opening.Target.Server.Id.Value)
             : throw new NotSupportedException(method.Name)));
@@ -142,6 +143,7 @@ public sealed partial class OrganizationPublicationWebTests
         ChannelReader<(ConnectionId Connection, GatewayToNodeMessage Message)> captured, CancellationToken ct)
     {
         public HttpMcpProxyGrain Proxy => proxy;
+        internal QueuedCallBoundary Restricted { get; } = new(proxy);
         public CancellationToken Token => ct;
         public void AssertEmpty() => Assert.False(captured.TryRead(out _));
         public Task? NotificationCompletion(RelaySession session) => proxy.NotificationCompletion(session.Id);
@@ -217,8 +219,11 @@ public sealed partial class OrganizationPublicationWebTests
         Action<HttpRequestMessage, JsonNode?>? inspect = null)
         : HttpMessageHandler, IOutboundHttpClientFactory
     {
+        private int _attempts;
+        public int Attempts => Volatile.Read(ref _attempts);
         public ConcurrentQueue<string> Sent { get; } = new();
         public bool ChangeOnCall { get; set; }
+        public int? OverrideCallResponseId { get; set; }
         private int _createdClients;
         public HttpClient CreateClient(string purposeLabel) => clientDisposed is null
             ? new HttpClient(this, disposeHandler: false)
@@ -226,6 +231,7 @@ public sealed partial class OrganizationPublicationWebTests
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
+            Interlocked.Increment(ref _attempts);
             if (request.Method == HttpMethod.Get)
             {
                 inspect?.Invoke(request, null);
@@ -272,6 +278,7 @@ public sealed partial class OrganizationPublicationWebTests
                     "data: " + $$"""{"jsonrpc":"2.0","id":{{id}},"result":{{result}}}""" + "\n\n";
                 return new(HttpStatusCode.OK) { Content = new StringContent(sse, Encoding.UTF8, "text/event-stream") };
             }
+            if (method == "tools/call" && OverrideCallResponseId is { } replacement) id = replacement;
             var response = new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent($$"""{"jsonrpc":"2.0","id":{{id}},"result":{{result}}}""")

@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json.Nodes;
+using Korat.Cloud.Gateways;
 
 namespace Korat.Cloud.Mcp.Http;
 
@@ -98,8 +99,8 @@ public sealed class HttpMcpClient(HttpClient httpClient, string remoteUrl,
         => SendCoreAsync(request, injectAuth, maxResponseBytes, ct);
 
     internal Task<HttpMcpMessage> SendWitnessedAsync(HttpMcpMessage request, Action<HttpRequestMessage>? injectAuth,
-        long maxResponseBytes, HttpMcpToolWitness witness, CancellationToken ct)
-        => SendCoreAsync(request, injectAuth, maxResponseBytes, ct, witness);
+        long maxResponseBytes, HttpMcpToolWitness witness, CancellationToken ct, MemberActionOffer? action = null)
+        => SendCoreAsync(request, injectAuth, maxResponseBytes, ct, witness, action);
 
     public async Task SendNotificationAsync(HttpMcpMessage notification,
         Action<HttpRequestMessage>? injectAuth, CancellationToken ct)
@@ -143,12 +144,13 @@ public sealed class HttpMcpClient(HttpClient httpClient, string remoteUrl,
     }
 
     private async Task<HttpMcpMessage> SendCoreAsync(HttpMcpMessage message,
-        Action<HttpRequestMessage>? injectAuth, long maxResponseBytes, CancellationToken ct, HttpMcpToolWitness? witness = null)
+        Action<HttpRequestMessage>? injectAuth, long maxResponseBytes, CancellationToken ct,
+        HttpMcpToolWitness? witness = null, MemberActionOffer? action = null)
     {
         using var linked = LinkLifetime(ct);
         ct = linked.Token;
         using var request = CreateRequest(HttpMethod.Post, message, injectAuth);
-        using var response = await SendHttpAsync(request, ct, witness);
+        using var response = await SendHttpAsync(request, ct, witness, action);
         EnsureSuccess(response);
         // Only initialize establishes session identity, never concurrent GET/POST responses.
         if (message.Method == "initialize" && response.Headers.TryGetValues("Mcp-Session-Id", out var ids))
@@ -186,13 +188,24 @@ public sealed class HttpMcpClient(HttpClient httpClient, string remoteUrl,
         catch { request.Dispose(); throw; }
     }
 
-    private async Task<HttpResponseMessage> SendHttpAsync(HttpRequestMessage request, CancellationToken ct, HttpMcpToolWitness? witness = null)
+    private async Task<HttpResponseMessage> SendHttpAsync(HttpRequestMessage request, CancellationToken ct,
+        HttpMcpToolWitness? witness = null, MemberActionOffer? action = null)
     {
         var permission = await ReadDispatchPermissionAsync(ct);
         void DemandPermission() => DemandDispatchPermission(permission, ct);
         Task<HttpResponseMessage> Send() => httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
         try
         {
+            // Restricted dispatch has exactly one path into HTTP. A missing local witness
+            // cannot turn its durable decision into an ordinary request.
+            if (action is not null)
+            {
+                if (witness is null) throw new HttpMcpToolChangedException();
+                using var attempt = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                return await action.StartAsync(witness, DemandPermission,
+                    () => httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, attempt.Token),
+                    ct, attempt.CancelAsync);
+            }
             if (witness is not null) return await witness.Start(DemandPermission, Send);
             DemandPermission();
             return await Send();

@@ -290,8 +290,10 @@ how to check a listing and a direct request against the same admission.
 [Restricted issuance](member-action-enrollment.md) binds the owner's
 approval to an empty initial selection in the original grant transaction.
 [#344](employee-action-entry.md) applies the reader to employee listings
-and both call entry points. Coordinated restricted delivery, owner UI and
-rollback remain prerequisites for live restricted access.
+and both call entry points. [#346](member-action-start.md) orders a
+queued HTTP start with changes to the owner's decision in isolation.
+Coordinated response delivery, recovery, owner UI and rollback remain
+prerequisites for live restricted access.
 
 ## Proposed decision and execution
 
