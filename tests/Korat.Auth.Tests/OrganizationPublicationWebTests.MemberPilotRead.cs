@@ -109,13 +109,13 @@ public sealed partial class OrganizationPublicationWebTests
                 var receiver = Receiver(repository, session);
                 var handle = await routes.OpenAsync(app, "/mcp", reference, person, async id =>
                 {
-                    Assert.True(await access.HandleAsync(id, ct));
+                    var registration = await StartRunbookReceiverAsync(access, id, ct);
                     Assert.True(await access.BackendAsync(id, session, ct));
                     var request = ReceiverRequest(access, id, session);
                     await ReceiveAsync(receiver, request);
                     await AssertReceiverActiveAsync(access, receiver, request);
                     return await MemberCatalogTests.RunbookFixtureAsync(person, access.Target.Server, session.Value,
-                        null, access.Policy, ReadSource);
+                        null, access.Policy, ReadSource, registration);
                 }, ct);
                 Assert.Equal(0, (await db.Set<MemberSessionReceipt>().AsNoTracking()
                     .SingleAsync(r => r.SessionId == session.Value, ct)).HttpExecutionCount);

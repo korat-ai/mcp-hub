@@ -35,8 +35,7 @@ public sealed partial class OrganizationPublicationWebTests
             var ct = budget.Token;
             var peerHandle = await routes.OpenAsync(client, "/mcp", peer.Tokens.Access!, peer.Principal, async handle =>
             {
-                Assert.True(await peer.Opening.HandleAsync(handle, ct));
-                return await MemberCatalogTests.RunbookFixtureAsync(peer.Principal, peer.Opening.Policy,
+                return await OpenRunbookAsync(peer, handle, ct,
                     _ => Task.FromResult(AlternateRunbookResult));
             }, ct);
             var ownerId = SessionId.New();
@@ -67,8 +66,7 @@ public sealed partial class OrganizationPublicationWebTests
 
             async Task<ISpaceMcpAggregatorGrain> OpenEmployeeAsync(string handle)
             {
-                Assert.True(await member.Opening.HandleAsync(handle, ct));
-                var actual = await MemberCatalogTests.RunbookFixtureAsync(member.Principal, member.Opening.Policy,
+                var actual = await OpenRunbookAsync(member, handle, ct,
                     _ => Task.FromResult(RunbookResult));
                 openedHandle = handle;
                 var closed = false;

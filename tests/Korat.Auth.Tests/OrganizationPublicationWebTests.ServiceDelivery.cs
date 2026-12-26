@@ -43,14 +43,13 @@ public sealed partial class OrganizationPublicationWebTests
             var employee = await AssertMemberEntryAsync(reader, tokens.Access!, binding, owner.Id);
             var validated = await ValidateRenewalAccessAsync(writer, tokens.Access!, member.Id, AdmissionResource, offline: true);
             var evidence = Assert.IsType<MemberAccessEvidence>(MemberAccessEvidence.Parse(validated, new Uri(ConsentOrigin), AdmissionResource));
-            var policy = reader.Services.GetRequiredService<IMemberServicePolicy>();
-            var handle = await ReserveFixtureHandleAsync(policy, employee);
+            var handle = MintIntentHandle();
 
             var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var timeout = TimeSpan.FromSeconds(30);
             var calls = new List<JsonRpcMessage>();
-            var grain = await MemberCatalogTests.RunbookFixtureAsync(employee, policy, async request =>
+            var grain = await OpenRunbookAsync(reader, clock, employee, handle, async request =>
             {
                 calls.Add(request);
                 if (calls.Count == 2)
@@ -129,14 +128,6 @@ public sealed partial class OrganizationPublicationWebTests
         var item = Assert.Single(body["result"]!["content"]!.AsArray());
         Assert.Equal("Synthetic release status checklist", item!["text"]!.GetValue<string>());
         Assert.Equal("SYNTHETIC-ALTERNATE-v1", body["result"]!["structuredContent"]!["reference"]!.GetValue<string>());
-    }
-
-    private static async Task<string> ReserveFixtureHandleAsync(IMemberServicePolicy policy, SpaceMcpPrincipal member)
-    {
-        var pin = Assert.IsType<MemberServicePin>(member.Member);
-        var handle = MintIntentHandle();
-        Assert.True(await policy.ReserveHandleAsync(pin, member.ConsumerIdentity, handle, default));
-        return handle;
     }
 
     // Direct handler invocation. Only the session lookup and synthetic reply are local doubles.

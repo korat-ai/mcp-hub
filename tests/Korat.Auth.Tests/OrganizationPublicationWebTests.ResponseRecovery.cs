@@ -28,8 +28,7 @@ public sealed partial class OrganizationPublicationWebTests
             var handle = await routes.OpenAsync(client, "/mcp", member.Tokens.Access!, member.Principal, async key =>
             {
                 Assert.True(await opening.HandleAsync(key, ct));
-                return await MemberCatalogTests.RunbookFixtureAsync(member.Principal, opening.Policy,
-                    _ => Task.FromResult(RunbookResult));
+                return MemberCatalogTests.RunbookBinding(member.Principal, null, opening.Policy);
             }, ct);
             // A registered initialization has already written, with no backend.
             // An application error follows the same outbound path.

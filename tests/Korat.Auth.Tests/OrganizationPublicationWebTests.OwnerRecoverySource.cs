@@ -111,13 +111,13 @@ public sealed partial class OrganizationPublicationWebTests
             async Task<SpaceMcpAggregatorGrain> OpenMemberAsync(ApprovedOpening opening, SpaceMcpPrincipal principal,
                 string handle, SessionId backendId, SessionGrain receiver)
             {
-                Assert.True(await opening.HandleAsync(handle, ct));
+                var registration = await StartRunbookReceiverAsync(opening, handle, ct);
                 Assert.True(await opening.BackendAsync(handle, backendId, ct));
                 var request = ReceiverRequest(opening, handle, backendId);
                 await ReceiveAsync(receiver, request);
                 await AssertReceiverActiveAsync(opening, receiver, request);
                 return await MemberCatalogTests.RunbookFixtureAsync(principal, opening.Target.Server, backendId.Value,
-                    null, opening.Policy, ForwardToSourceAsync);
+                    null, opening.Policy, ForwardToSourceAsync, registration);
             }
 
             var memberHandle = await routes.OpenAsync(client, "/mcp", old.Tokens.Access!, old.Principal, async handle =>

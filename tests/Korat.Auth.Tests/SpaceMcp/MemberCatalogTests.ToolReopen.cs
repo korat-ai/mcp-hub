@@ -79,13 +79,26 @@ public sealed partial class MemberCatalogTests
     [InlineData(true, false, true)]
     [InlineData(true, true, false)]
     [InlineData(true, true, true)]
-    public async Task QueuedMemberCallRequiresSameToolDefinitionAfterReopen(bool observed, bool retry, bool changed)
+    public Task QueuedMemberCallRequiresSameToolDefinitionAfterReopen(bool observed, bool retry, bool changed) =>
+        ExerciseMemberReopenAsync(observed, retry, changed, revisionChanged: false, checkIdle: false);
+
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, false, true)]
+    [InlineData(true, false, true)]
+    [InlineData(false, true, true)]
+    [InlineData(true, true, true)]
+    public Task MemberCatalogActionOrdinaryIdleAndReopenRequiresCurrentRevision(bool observed, bool retry, bool revisionChanged) =>
+        ExerciseMemberReopenAsync(observed, retry, changed: false, revisionChanged, checkIdle: !retry);
+
+    private async Task ExerciseMemberReopenAsync(bool observed, bool retry, bool changed, bool revisionChanged, bool checkIdle)
     {
         const string firstSession = "synthetic-tool-first";
         const string secondSession = "synthetic-tool-reopened";
         const string syntheticTitle = "Synthetic release rollback runbook";
         var startup = new[] { "initialize", "notifications/initialized", "tools/list" };
-        var target = Target("service", "Runbooks");
+        var target = checkIdle || revisionChanged ? ActionHttpTarget("service") : Target("service", "Runbooks");
         var pin = Pin(target);
         var policy = new Policy(pin, target) { Reserve = (_, _, _, _) => Task.FromResult(true) };
         var connection = SpaceMcpConsumerIdentity.SyntheticConnectionId(OpeningHandle);
@@ -147,6 +160,18 @@ public sealed partial class MemberCatalogTests
                 Assert.Equal(startup, Methods(received, firstSession));
                 await grain.OnDeliveryAsync(firstSession, [], 0, "Completed").WaitAsync(TestTimeout);
                 Assert.Empty(Backends(grain));
+                if (checkIdle)
+                {
+                    Assert.True(JsonNode.DeepEquals(firstCatalog, await PublicCatalogAsync()));
+                    Assert.Single(admissions);
+                    Assert.Null(policy.ActionLists.Last().SessionId);
+                    policy.ActionsAvailable = false;
+                    var unavailable = JsonNode.Parse((await grain.DispatchAsync(Request("tools/list")).WaitAsync(TestTimeout))!)!;
+                    Assert.Null(unavailable["result"]);
+                    Assert.NotNull(unavailable["error"]);
+                    Assert.Single(admissions);
+                    policy.ActionsAvailable = true;
+                }
                 releaseAuthority.SetResult(target);
             }
             await reopenStarted.Task.WaitAsync(TestTimeout);
@@ -156,13 +181,14 @@ public sealed partial class MemberCatalogTests
             Assert.Equal(retry ? [.. startup, "tools/call"] : startup, Methods(offered, firstSession));
 
             if (changed) secondList = ToolList("Updated synthetic output schema");
+            if (revisionChanged) policy.ActionRevision = Guid.NewGuid();
             reopen.SetResult(Opened(secondSession));
             var result = await queued.WaitAsync(TestTimeout);
             var envelope = JsonNode.Parse(result.Response!)!;
             Assert.Equal(41, envelope["id"]!.GetValue<int>());
-            Assert.Equal(changed ? startup : [.. startup, "tools/call"], Methods(received, secondSession));
+            Assert.Equal(changed || revisionChanged ? startup : [.. startup, "tools/call"], Methods(received, secondSession));
             Assert.Equal(Methods(received, secondSession), Methods(offered, secondSession));
-            if (changed)
+            if (changed || revisionChanged)
             {
                 Assert.NotNull(envelope["error"]);
                 Assert.Null(envelope["result"]);
@@ -183,7 +209,7 @@ public sealed partial class MemberCatalogTests
             Assert.Equal(42, freshEnvelope["id"]!.GetValue<int>());
             Assert.Equal(syntheticTitle, freshEnvelope["result"]!["content"]![0]!["text"]!.GetValue<string>());
             if (observed) Assert.Equal(SpaceMcpToolCallReason.Completed, fresh.Reason);
-            Assert.Equal(changed ? [.. startup, "tools/call"] : [.. startup, "tools/call", "tools/call"],
+            Assert.Equal(changed || revisionChanged ? [.. startup, "tools/call"] : [.. startup, "tools/call", "tools/call"],
                 Methods(received, secondSession));
             Assert.Equal(Methods(received, secondSession), Methods(offered, secondSession));
             Assert.Equal(2, admissions.Count);

@@ -75,6 +75,8 @@ Confirming the receipt cannot reapply a choice that has since been removed.
 The database also rejects an in-place change to service-wide access.
 Withdrawal rotates the request version and invalidates live authority.
 The consumed approval stays linked to the activation for history.
+[#344](employee-action-entry.md) applies the stored approval and selection
+to employee listings and direct calls while withholding restricted delivery.
 
 ## Upgrade and rollback
 
@@ -118,6 +120,6 @@ forward repair if a downgrade would discard history.
 The tests model an older writer by omitting new fields and simulate
 unacknowledged commits. They do not exercise a rolling upgrade of live
 binaries. [#9](https://github.com/korat-ai/mcp-hub/issues/9) still needs
-coordinated serving, dispatch and result ordering, reconnects, both
-transports, stricter annotations, the trilingual owner editor, an operational
-rollback rehearsal and installed-client acceptance.
+coordinated restricted dispatch and result ordering, retries and reconnects,
+both transports, stricter annotations, the trilingual owner editor, an
+operational rollback rehearsal and installed-client acceptance.

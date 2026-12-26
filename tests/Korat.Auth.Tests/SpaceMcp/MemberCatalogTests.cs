@@ -533,7 +533,7 @@ public sealed partial class MemberCatalogTests
         Binding(grain) = new(ConsumerId.Value, SpaceId.Value) { Member = pin };
         return grain;
     }
-    private sealed class Policy(MemberServicePin pin, MemberServiceTarget target) : IMemberReceiverPolicy
+    private sealed partial class Policy(MemberServicePin pin, MemberServiceTarget target) : IMemberReceiverPolicy, IMemberActionAccess
     {
         public MemberServicePin Current = pin;
         public bool Throw;

@@ -38,12 +38,9 @@ internal sealed partial class OrganizationPublications
         if (scope.Pin != pin || scope.Consumer != admission.Consumer || first is not null && first.Scope != scope)
             return null;
 
-        var row = await db.Set<MemberActionPolicyRecord>().AsNoTracking()
-            .SingleOrDefaultAsync(p => p.ActivationId == pin.ActivationId && p.GrantId == pin.GrantId, ct);
-        if (row is null) return null;
-        var enrollment = await ReadActionEnrollmentAsync(db, pin.ActivationId, pin.GrantId, scope.ActivationVersion, ct);
+        if (await ReadActionApprovalAsync(db, scope, ct) is not { } approval) return null;
+        var (enrollment, row) = approval;
         if (first is not null && first.Enrollment != enrollment) return null;
-        RequireEnrolledMode(enrollment, row);
         MemberActionPolicy policy;
         if (first is null) policy = CompileStoredChoices(scope, row);
         else
@@ -81,7 +78,8 @@ internal sealed partial class OrganizationPublications
             observation = first?.Observation ?? new(scope, new(MemberToolStatus.Current, key.Revision,
                 key.SnapshotId, MemberToolSnapshot.Decode(bytes)));
         }
-        else if (policy.Mode != MemberActionMode.ServiceWide || admission.Enrollment != MemberActionEnrollment.Compatible ||
+        else if (policy.Mode != MemberActionMode.ServiceWide || enrollment != MemberActionEnrollment.Compatible ||
+                 admission.Enrollment != MemberActionEnrollment.Compatible ||
                  !await HasAdmittedReceiverAsync(db, admission, now, ct)) return null;
 
         // Include elapsed time during commit even if the application clock
@@ -92,6 +90,20 @@ internal sealed partial class OrganizationPublications
         await tx.CommitAsync(ct);
         ct.ThrowIfCancellationRequested();
         return new(scope, enrollment, row, policy, candidate, observation, digest, verified.Within, until, tick, until - checkedAt);
+    }
+
+    // Both live and idle reads use the issuance and the stored policy from
+    // the same snapshot that verified the service. No compatibility default.
+    private static async Task<(MemberActionEnrollment Enrollment, MemberActionPolicyRecord Row)?>
+        ReadActionApprovalAsync(KoratDbContext db, MemberActionScope scope, CancellationToken ct)
+    {
+        var pin = scope.Pin;
+        var row = await db.Set<MemberActionPolicyRecord>().AsNoTracking()
+            .SingleOrDefaultAsync(p => p.ActivationId == pin.ActivationId && p.GrantId == pin.GrantId, ct);
+        if (row is null) return null;
+        var enrollment = await ReadActionEnrollmentAsync(db, pin.ActivationId, pin.GrantId, scope.ActivationVersion, ct);
+        RequireEnrolledMode(enrollment, row);
+        return (enrollment, row);
     }
 
     // Ordinary grants have no tool observation to establish this association.

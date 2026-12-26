@@ -36,8 +36,7 @@ public sealed partial class OrganizationPublicationWebTests
             var reads = 0;
             var handle = await routes.OpenAsync(client, "/mcp", member.Tokens.Access!, member.Principal, async key =>
             {
-                Assert.True(await member.Opening.HandleAsync(key, ct));
-                return await MemberCatalogTests.RunbookFixtureAsync(member.Principal, member.Opening.Policy, _ =>
+                return await OpenRunbookAsync(member, key, ct, _ =>
                 {
                     Interlocked.Increment(ref reads);
                     return Task.FromResult(RunbookResult);

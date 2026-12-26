@@ -166,15 +166,15 @@ public sealed partial class OrganizationPublicationWebTests
             // Both approvals share a consumer and Space. A valid access token for either
             // service still cannot list or call the other session, even with an identical tool name.
             int callsA = 0, callsB = 0, ownerCalls = 0;
-            var handleA = await ReserveFixtureHandleAsync(policy, a);
-            var handleB = await ReserveFixtureHandleAsync(policy, b);
+            var handleA = MintIntentHandle();
+            var handleB = MintIntentHandle();
             var ownerHandle = MintIntentHandle();
-            var sessionA = await MemberCatalogTests.RunbookFixtureAsync(a, policy, _ =>
+            var sessionA = await LocalRunbookResponseAsync(policy, a, handleA, default, _ =>
             {
                 callsA++;
                 return Task.FromResult(RunbookResult);
             });
-            var sessionB = await MemberCatalogTests.RunbookFixtureAsync(b, policy, _ =>
+            var sessionB = await LocalRunbookResponseAsync(policy, b, handleB, default, _ =>
             {
                 callsB++;
                 return Task.FromResult(AlternateRunbookResult);

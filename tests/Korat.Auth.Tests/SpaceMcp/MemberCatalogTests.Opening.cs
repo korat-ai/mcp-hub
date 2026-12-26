@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using Korat.Cloud.Gateways;
 using Korat.Cloud.Gateways.Admission;
 using Korat.Cloud.Mcp.Space;
+using Korat.Cloud.Web.Spaces;
 using Korat.Cloud.Observability;
 using Korat.Domain;
 using Korat.Domain.Persistence;
@@ -227,7 +228,7 @@ public sealed partial class MemberCatalogTests
 
     // Observe the first successful read of the durable registration. Keep the real
     // policy, receiver callbacks and admission behavior underneath the observation.
-    private sealed class ObservedOpening(IMemberReceiverPolicy inner,
+    private class ObservedOpening(IMemberReceiverPolicy inner,
         Func<string, Task> observed, Func<string, Task>? closed) : IMemberReceiverPolicy
     {
         public Task<MemberServiceTarget?> ResolveAsync(MemberServicePin pin, ConsumerId consumer,
@@ -259,6 +260,18 @@ public sealed partial class MemberCatalogTests
                 }
             };
         }
+    }
+
+    private sealed class ObservedActionOpening(IMemberReceiverPolicy inner, IMemberActionAccess actions,
+        Func<string, Task> observed, Func<string, Task>? closed) : ObservedOpening(inner, observed, closed), IMemberActionAccess
+    {
+        public Task<MemberActionCatalog> ListAsync(MemberActionContext context, CancellationToken ct) => actions.ListAsync(context, ct);
+        public Task<MemberActionCall> SelectAsync(MemberActionContext context, string name, CancellationToken ct) =>
+            actions.SelectAsync(context, name, ct);
+        public Task<MemberActionCall> RecheckAsync(MemberActionContext context, string name, MemberActionTicket ticket,
+            CancellationToken ct) => actions.RecheckAsync(context, name, ticket, ct);
+        public Task<MemberActionReopen?> AllowReopenAsync(MemberActionContext context, CancellationToken ct) =>
+            actions.AllowReopenAsync(context, ct);
     }
 
     // Real initialization on a synthetic Orleans activation. The legacy
@@ -304,7 +317,9 @@ public sealed partial class MemberCatalogTests
             ? Task.FromResult<AdmissionResult>(new AdmissionResult.Denied("synthetic-test"))
             : throw new NotSupportedException(method.Name));
         if (policy is IMemberReceiverPolicy tracked)
-            policy = new ObservedOpening(tracked, register, unregister);
+            policy = tracked is IMemberActionAccess actions
+                ? new ObservedActionOpening(tracked, actions, register, unregister)
+                : new ObservedOpening(tracked, register, unregister);
         grain = new SpaceMcpAggregatorGrain(admission, routingTable, cluster!, repository!, factory, terminator!,
             NullLogger<SpaceMcpAggregatorGrain>.Instance, policy);
         SetOpeningGrainContext(grain, context);

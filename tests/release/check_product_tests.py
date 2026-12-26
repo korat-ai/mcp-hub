@@ -182,6 +182,21 @@ PRODUCT_CASES = {
         "EmployeeActionReaderRequiresMatchingExecutionAndChangeVersionAcrossWaits",
         "EmployeeActionReaderStopsWaitingForAnUnresponsiveWorkerAndPropagatesCallerCancellation",
         "EmployeeActionReaderReevaluatesTheGenerationAfterACompleteObservation",
+        "EmployeeCatalogColdConfirmationDistinguishesEmptyChoicesFromLostEvidence",
+        "EmployeeCatalogDirectCallsAndPublicListShareTheDurableChoice",
+        "EmployeeCatalogIdleReopenRequiresItsOwnOrdinaryRegistration",
+        *(("EmployeeCatalogIdleReopenRejectsExplicitEnrollmentAndRestrictedChoiceOnCompatibleApproval",
+           f"enrolled: {enrolled}") for enrolled in (False, True)),
+        *(("EmployeeCatalogSelectionCannotSurviveAChangedDecisionDuringWorkerWait",
+           f"attributed: {attributed}") for attributed in (False, True)),
+        *(("EmployeeCatalogSelectionCannotSurviveLostConfirmationDuringWait",
+           f"attributed: {attributed}, list: {listing}")
+          for attributed, listing in ((False, False), (True, False), (False, True))),
+        "EmployeeCatalogWorkerChangePrecedesAggregatorNotification",
+        *(("EmployeeCatalogChangedDefinitionOrRenameMustBeApprovedAgain", f"rename: {rename}")
+          for rename in (False, True)),
+        "EmployeeCatalogReconnectUsesFreshConfirmationForTheSameGrant",
+        "EmployeeCatalogWithdrawalAndReapprovalPreserveIndependentColleagueAndOrganization",
         "EnrolledActionsFirstChoiceAndWithdrawalRemainRestrictedAcrossHosts",
         "EnrolledActionsRequireTheStoredApprovalForBothReadersAndOwnerReplay",
         "EnrolledActionsReissueStartsEmptyAndPreservesColleagueAndOtherOrganization",
@@ -352,6 +367,16 @@ PRODUCT_CASES = {
         "WitnessedPostsIsolateChangesBetweenGrants",
     ),
     f"{AUTH_PROJECT}.SpaceMcp.MemberCatalogTests": (
+        *(("MemberCatalogActionOrdinaryIdleAndReopenRequiresCurrentRevision",
+           f"observed: {observed}, retry: {retry}, revisionChanged: {revision_changed}")
+          for observed in (False, True) for retry, revision_changed in ((False, False), (False, True), (True, True))),
+        *((method, f"observed: {observed}")
+          for method in (
+              "MemberCatalogActionOrdinaryCallRequiresExactTicketAndFinalRecheck",
+              "MemberCatalogActionOrdinaryRevisionChangeWhileWaitingForHandoffDeniesQueuedCall",
+              "MemberCatalogActionWithoutActionPolicyCannotListOrCallEmployeeHttpSource",
+              "MemberCatalogActionPersonalCatalogAndIdleReopenNeedNoEmployeePolicy",
+          ) for observed in (False, True)),
         *((method, f"attributed: {attributed}")
           for method in ("WitnessedDispatchForwardsOnlyTheSelectedActionAndKeepsEvidenceInternal",
                          "WitnessedDispatchRechecksAfterWaitingForAnEarlierHandoff",
@@ -363,6 +388,9 @@ PRODUCT_CASES = {
         *(("WitnessedDispatchWithholdsAcceptedReplyAfterWorkerObserverOrAuthorityChanges",
            f'attributed: {attributed}, change: "{change}"')
           for attributed in (False, True) for change in ("worker", "observer", "receiver")),
+    ),
+    f"{AUTH_PROJECT}.SpaceMcp.MemberToolDefinitionTests": (
+        "MemberActionHandoffRequiresTheExactActionAndChecksLocalStateLast",
     ),
     f"{AUTH_PROJECT}.HttpDispatchTests": (
         *(("WitnessIsCheckedAfterAuthorityWaitBeforeHttpSend",

@@ -836,7 +836,8 @@ public sealed partial class OrganizationPublicationWebTests
             {
                 ["name"] = "get_runbook",
                 ["arguments"] = new JsonObject { ["runbook_id"] = "release-rollback" }
-            }, Token, SpaceBackendSession.ToolCallTimeout);
+            }, Token, SpaceBackendSession.ToolCallTimeout,
+                checkAction: (name, _) => Task.FromResult(name == "get_runbook"));
             var result = JsonNode.Parse(response.Raw())!;
             Assert.Null(result["error"]);
             AssertRunbookResult(result["result"]);

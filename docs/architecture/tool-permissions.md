@@ -259,8 +259,9 @@ Use the durable [tool generation](../../apps/Korat.Cloud/Mcp/Space/MemberToolSna
 for one original name. A whole-list ID changes when a different tool changes.
 An action title or a safety hint cannot select a permission.
 
-A future adapter must resolve the current service scope and confirm the
-observation against its read head, owner review lifetime and live witnesses.
+The [employee entry adapter](employee-action-entry.md) resolves the
+current service scope and confirms the observation against its read head,
+owner review lifetime and live witnesses.
 These trusted inputs cannot come from the app. Run the same evaluation for
 each listed action and each direct request. At every wait boundary, recheck
 the exact original name from the request and the selection against fresh
@@ -287,8 +288,9 @@ limits. The [internal employee reader](member-action-reader.md) defines
 how to check a listing and a direct request against the same admission.
 [Restricted issuance](member-action-enrollment.md) binds the owner's
 approval to an empty initial selection in the original grant transaction.
-Serving integration, owner UI, final dispatch checks and rollback remain
-prerequisites for restricted access.
+[#344](employee-action-entry.md) applies the reader to employee listings
+and both call entry points. Coordinated restricted delivery, owner UI and
+rollback remain prerequisites for live restricted access.
 
 ## Proposed decision and execution
 
@@ -302,7 +304,9 @@ prerequisites for restricted access.
 2. Build on the scoped [#141 observations](member-tool-observations.md) and
    extend their verified source coverage before applying decisions. Hide and
    deny new, changed, missing or stale entries until current evidence and a
-   matching decision exist. These restrictions are future work.
+   matching decision exist. The employee entry points now apply this rule
+   within the verified anonymous HTTP coverage. Restricted business delivery
+   remains closed.
 3. Commit decisions with the expected observation and policy versions,
    current owner authority and an audit record. Reject stale edits. Keep
    arguments, results and credentials out of audit data.

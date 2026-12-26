@@ -33,10 +33,9 @@ public sealed partial class OrganizationPublicationWebTests
             AssertRenewalSuccess(tokens, offline: true);
             var binding = await ValidateRenewalMemberAsync(reader, tokens.Access!, approval, true);
             var principal = await AssertMemberEntryAsync(reader, tokens.Access!, binding, owner.Id);
-            var policy = reader.Services.GetRequiredService<IMemberServicePolicy>();
-            var handle = await ReserveFixtureHandleAsync(policy, principal);
+            var handle = MintIntentHandle();
             var sends = 0;
-            var actual = await MemberCatalogTests.RunbookFixtureAsync(principal, policy, _ =>
+            var actual = await OpenRunbookAsync(reader, clock, principal, handle, _ =>
             {
                 sends++;
                 return Task.FromResult(RunbookResult);
