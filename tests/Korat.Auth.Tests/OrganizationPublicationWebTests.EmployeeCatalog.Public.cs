@@ -95,7 +95,8 @@ public sealed partial class OrganizationPublicationWebTests
                 // The upstream discovery request must stay complete and private.
                 Assert.Equal(new[] { "initialize:1", "notifications/initialized", "GET", "tools/list" },
                     source.Transport.Sent.ToArray());
-                var discovery = Assert.Single(source.Frames.Where(frame => JsonNode.Parse(frame)!["method"]!.GetValue<string>() == "tools/list"));
+                var discovery = Assert.Single(source.Frames,
+                    frame => JsonNode.Parse(frame)!["method"]!.GetValue<string>() == "tools/list");
                 Assert.Null(JsonNode.Parse(discovery)!["params"]);
                 offers.AssertNone();
             }, _ => input.ToJsonString());
