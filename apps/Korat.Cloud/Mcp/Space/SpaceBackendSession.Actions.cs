@@ -51,7 +51,7 @@ internal sealed partial class SpaceBackendSession
     {
         if (receipt?.Dispatch is not { } dispatch || !_actions.TryGetValue(dispatch.AttemptId, out var pending) ||
             pending.Dispatch != dispatch || !Belongs() || receipt.TryRead() is not { } reply) return false;
-        bool Belongs() => _isAlive && !pending.Token.IsCancellationRequested &&
+        bool Belongs() => _isAlive && !pending.Token.IsCancellationRequested && !pending.Result.Task.IsCompleted &&
             DateTimeOffset.UtcNow < dispatch.ExpiresAt &&
             _actions.TryGetValue(dispatch.AttemptId, out var active) && ReferenceEquals(active, pending);
 
@@ -60,10 +60,25 @@ internal sealed partial class SpaceBackendSession
         ActionReception decision;
         try { decision = await pending.AcceptAsync(reply, Belongs); }
         catch (OperationCanceledException) when (pending.Token.IsCancellationRequested) { return false; }
-        if (!decision.Verified || !Belongs() ||
-            !_actions.TryRemove(new KeyValuePair<Guid, ActionWaiter>(dispatch.AttemptId, pending))) return false;
+        // The reply can beat the forwarding acknowledgement. Complete once,
+        // but keep the waiter reachable by teardown until the caller exits.
+        if (!decision.Verified || !Belongs()) return false;
         var result = pending.Current ? decision.Result : null;
         return pending.Result.TrySetResult(result) && result is not null;
+    }
+
+    private static async Task WaitForActionCommandAsync(Task command, CancellationToken token)
+    {
+        try { await command.WaitAsync(token); }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            // A late fault cannot trigger a retry or resurrect the waiter.
+            _ = ObserveLateCommandAsync(command);
+            throw;
+        }
+
+        static async Task ObserveLateCommandAsync(Task command) =>
+            await command.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
     }
 
     internal async Task<MemberActionResult?> SendActionAsync(MemberActionTicket ticket, JsonObject parameters,
@@ -99,8 +114,11 @@ internal sealed partial class SpaceBackendSession
                     Ciphertext = ByteString.CopyFrom(bytes)
                 };
                 offered = true;
-                var outcome = await _actionRouter.ForwardRestrictedMemberToolAsync(_senderSentinel, frame, dispatch, token);
-                if (outcome != FrameForwardOutcome.Delivered || !_isAlive || !pending.Current) return null;
+                // The worker can have decided while the RPC response is still
+                // in transit. End our own wait even if that response stalls.
+                var forwarding = _actionRouter.ForwardRestrictedMemberToolAsync(_senderSentinel, frame, dispatch, token);
+                await WaitForActionCommandAsync(forwarding, token);
+                if (await forwarding != FrameForwardOutcome.Delivered || !_isAlive || !pending.Current) return null;
             }
             finally { _memberHandoff.Release(); }
 
@@ -117,7 +135,11 @@ internal sealed partial class SpaceBackendSession
                 // The original Orleans call can have returned before the caller
                 // cancelled. Send a distinct, bounded command to that worker.
                 using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-                try { await _actionRouter.CancelRestrictedMemberToolAsync(dispatch, budget.Token).WaitAsync(budget.Token); }
+                try
+                {
+                    var stop = _actionRouter.CancelRestrictedMemberToolAsync(dispatch, budget.Token);
+                    await WaitForActionCommandAsync(stop, budget.Token);
+                }
                 catch (Exception) { /* Stopping a wait never confirms worker completion. */ }
             }
         }

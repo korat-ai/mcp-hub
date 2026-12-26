@@ -155,6 +155,9 @@ PRODUCT_CASES = {
         "EmployeeActionFieldsCompareBothSidesWithoutChangingSearchOrAudit",
         "EmployeeActionFieldsRequireUnambiguousHeadersAndTwoEligibleVersions",
         "EmployeeActionFieldsBoundEscapedPagesAndRejectReusedOrStalePositions",
+        *(("ActionWaiterStopsDuringDelayedAcknowledgementWithoutStallingTheNextRead", f"expire: {value}")
+          for value in (False, True)),
+        "ActionWaiterCloseAfterReplyInterruptsTheDelayedAcknowledgement",
         "ActionWaiterAcceptsOnlyTypedSourceAndBindsTheClientId",
         "ActionWaiterAcceptsTheClaimedRemoteReplyOnce",
         "ActionWaiterBindsTheRewrittenResourceAndPreservesTheReceipt",

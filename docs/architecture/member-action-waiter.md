@@ -21,8 +21,11 @@ Only the isolated fixtures use the internal entry. There is no schema change.
 2. The [backend](../../apps/Korat.Cloud/Mcp/Space/SpaceBackendSession.Actions.cs)
    allocates a fresh numeric source ID. Freeze the complete server dispatch
    and register one waiter by attempt ID before sending. Share the ordinary
-   handoff gate only through the [start decision](member-action-start.md).
-   The waiter never enters the ordinary line decoder or its pending map.
+   handoff gate until the [start decision](member-action-start.md) returns
+   or the local wait ends. If the callback arrives first, keep its waiter
+   reachable by teardown until forwarding ends. Never hold the gate for
+   a late acknowledgement after cancellation or expiry. The waiter never
+   enters the ordinary line decoder or its pending map.
    Enforce one deadline across selection, queueing, receipt and the last
    recheck. A caller can shorten the five-minute limit.
 3. An observed employee opening keeps the ordinary tracked writer and
@@ -76,6 +79,7 @@ retry the operation on this basis.
 
 [Ordering](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ActionWaiter.Ordering.cs),
 [lifetime](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ActionWaiter.Lifetime.cs),
+[delayed acknowledgement](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ActionWaiter.Acknowledgement.cs),
 [receipt evidence](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ActionWaiter.Evidence.cs)
 and [cancellation](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ActionCancellation.cs)
 tests use isolated providers. The [Orleans test](../../tests/Korat.Auth.Tests/SessionRoutingTableTests.ActionReceipt.Rpc.cs)
