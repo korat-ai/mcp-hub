@@ -158,10 +158,12 @@ PRODUCT_CASES = {
         "MemberActionPolicyDecisionCommitsOnceAndRejectsStaleChoices",
         "MemberActionPolicyConcurrentEditorsHaveOneWinner",
         "MemberActionPolicyIsBoundToOneOrganizationAppAndGrantAcrossRestart",
+        "MemberActionPolicyWithdrawalPreservesAnotherEmployeeOnTheSameAppAndService",
         "MemberActionPolicyDetectsAReadStartingDuringSave",
         *(("MemberActionPolicyRejectsSaveWhenReviewChanges", f'change: "{change}"')
           for change in ("withdrawal", "publication", "owner", "expiry", "observation")),
         "MemberActionPolicyRejectsExpiryWhileWaitingForAudit",
+        "MemberActionPolicyWaitsForSessionClosureWithoutBlockingIt",
         "MemberActionPolicyResolvesTenThousandActionsInBoundedReads",
         "MemberActionPolicyRequiresFreshEvidenceButKeepsAnAuthorizedReceipt",
         "EmployeeListStatusVerifiesOnlyTheExactAlternatingWitnesses",

@@ -107,11 +107,13 @@ internal sealed partial class OrganizationPublications
         // with the edit. The activation and receipt are both FK parents. With
         // their update locks held, a fresh statement sees a committed insert
         // even if the child row was absent before we waited.
+        // EndSessionAsync seals the receipt before updating Sessions. Use
+        // that same order here so a closing session can finish first.
         await db.Database.ExecuteSqlAsync($"""
             SELECT "Handle" FROM "MemberConsumerRegistrations" WHERE "Handle" = {key.Handle} FOR SHARE;
             SELECT "Handle" FROM "MemberReceiverStops" WHERE "Handle" = {key.Handle} FOR SHARE;
-            SELECT "Id" FROM "Sessions" WHERE "Id" = {key.SessionId} FOR SHARE;
             SELECT "SessionId" FROM "MemberSessionReceipts" WHERE "SessionId" = {key.SessionId} FOR UPDATE;
+            SELECT "Id" FROM "Sessions" WHERE "Id" = {key.SessionId} FOR SHARE;
             SELECT "ExecutionId" FROM "MemberHttpExecutions"
                 WHERE "SessionId" = {key.SessionId} AND "ConfirmedAt" IS NULL FOR SHARE;
             SELECT "ActivationId" FROM "MemberToolReadHeads" WHERE "ActivationId" = {key.Pin.ActivationId} FOR SHARE;

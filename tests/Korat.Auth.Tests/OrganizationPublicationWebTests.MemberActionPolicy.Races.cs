@@ -93,6 +93,9 @@ public sealed partial class OrganizationPublicationWebTests
 
             var rejected = await Assert.ThrowsAsync<SharingRejected>(() => pending.WaitAsync(ct));
             Assert.Equal(change == "observation" ? SharingFailure.Conflict : SharingFailure.Unavailable, rejected.Reason);
+            if (change is "withdrawal" or "publication" or "owner")
+                await AssertActionPolicyRejectionAsync(SharingFailure.Unavailable,
+                    () => SaveActionPolicyAsync(card, card.ReaderServices, edit));
             Assert.Equivalent(original, await ReadActionPolicyRecordAsync(witness, card), strict: true);
             Assert.Equal(audit.Seq, Assert.Single(await ActionPolicyAuditsAsync(witness)).Seq);
             Assert.Single(await witness.Set<MemberActionDecisionReceipt>().AsNoTracking().ToListAsync(ct));
@@ -128,6 +131,58 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Empty(await ActionPolicyAuditsAsync(witness));
             Assert.Empty(await witness.Set<MemberActionDecisionReceipt>().AsNoTracking().ToListAsync());
         }, initial: PolicyListing, reviewSeconds: 60, pause: pause);
+    }
+
+    [Fact]
+    public Task MemberActionPolicyWaitsForSessionClosureWithoutBlockingIt()
+    {
+        var pause = new PauseAfterActionSessionSeal();
+        return WithEmployeeListStatusAsync(async card =>
+        {
+            var review = await ReviewActionPolicyAsync(card, card.ReaderServices);
+            var edit = new MemberActionChange(review.Basis, Guid.NewGuid(), MemberActionMode.Restricted,
+                [ObservedRule(review, PolicyReading)]);
+            var store = Assert.IsType<EfMetadataRepository>(card.WriterServices.GetRequiredService<IMetadataRepository>());
+            var id = new SessionId(card.Scope.SessionId);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            var ct = timeout.Token;
+            var closing = store.EndSessionAsync(id, null, SessionCloseReason.Revoked, ct);
+            Task<MemberActionSaved> saving;
+            try
+            {
+                if (await Task.WhenAny(closing, pause.Sealed.Task).WaitAsync(ct) == closing) await closing;
+                Assert.False(closing.IsCompleted);
+                saving = SaveActionPolicyAsync(card, card.ReaderServices, edit, ct: ct);
+                await WaitForActivationLockAsync(card.Db, 1, ct, saving);
+                Assert.False(saving.IsCompleted);
+            }
+            finally { pause.Release.TrySetResult(); }
+
+            Assert.Equal(SessionStatus.Closed, (await closing.WaitAsync(ct))?.Status);
+            await AssertActionPolicyRejectionAsync(SharingFailure.Unavailable, () => saving.WaitAsync(ct));
+            Assert.Equal(review.Basis.PolicyRevision, (await ReadActionPolicyRecordAsync(card.Db, card)).Revision);
+            Assert.False(await card.Db.Set<MemberActionDecisionReceipt>().AnyAsync(ct));
+            Assert.Empty(await ActionPolicyAuditsAsync(card.Db));
+        }, initial: PolicyListing, reviewSeconds: 3600, writerInterceptor: pause);
+    }
+
+    private sealed class PauseAfterActionSessionSeal : DbCommandInterceptor
+    {
+        internal TaskCompletionSource Sealed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override async ValueTask<int> NonQueryExecutedAsync(DbCommand command,
+            CommandExecutedEventData eventData, int result, CancellationToken cancellationToken = default)
+        {
+            if (result == 1 && command.CommandText.Contains("INSERT INTO \"MemberSessionReceipts\"", StringComparison.Ordinal) &&
+                command.CommandText.Contains("DO UPDATE SET \"Sealed\" = TRUE", StringComparison.Ordinal) &&
+                Sealed.TrySetResult())
+            {
+                Assert.NotNull(command.Transaction);
+                await Release.Task.WaitAsync(cancellationToken);
+            }
+            return result;
+        }
     }
 
     [Fact]

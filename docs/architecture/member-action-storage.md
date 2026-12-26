@@ -120,9 +120,12 @@ and [exchange order](../../apps/Korat.Cloud/Web/Spaces/OrganizationPublications.
 2. Pin publication, source and execution identity, request, activation and
    active grant, consent decisions and proofs, then OAuth authorization.
    Take `FOR UPDATE` on the activation at first acquisition.
-3. Pin the consumer registration before its receiver, then the active session,
-   unsealed receipt, running execution, read head, stream and observation.
-   Take `FOR UPDATE` on the receipt. Require complete execution coverage.
+3. Pin the consumer registration before its receiver. Take `FOR UPDATE` on
+   the session receipt **before** locking the active session, in the order
+   used by [session closure](../../src/Korat.Persistence/EfMetadataRepository.SessionState.cs).
+   A closing session must be able to finish sealing its receipt. Reject
+   a sealed receipt. Pin the running execution, read head, stream and
+   observation. Require complete execution coverage.
    Read the current policy and receipt for the operation before staging audit.
    Acquire the audit head last. Bound waits and abort on contention or a
    failed check. A bounded retry must start with a fresh context.
@@ -156,7 +159,8 @@ matching receipt. Both revision columns are independently unique. Return the
 original revision for an exact replay after verifying the current owner and
 active grant, even after a later edit or expiry of the old snapshot. Never
 write a second event or restore an old selection. Reject reuse with different
-input. Resolve a uniqueness race in a fresh authorized transaction. Withhold
+input. If a concurrent insert wins the unique key, report a conflict.
+Resolve any retry in a fresh authorized transaction. Withhold
 the receipt if current authority is gone.
 
 Stage `organization.member_action_policy_changed` through
