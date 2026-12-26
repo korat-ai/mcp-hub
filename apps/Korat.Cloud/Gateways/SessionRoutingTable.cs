@@ -955,7 +955,7 @@ public sealed partial class SessionRoutingTable : IAsyncDisposable
         var sessionId = new SessionId(frame.SessionId);
         var route = await GetRouteAsync(sessionId, cancellationToken);
         if (route is not { } r)
-            return memberTool is null ? FrameForwardOutcome.PeerUnavailable : FrameForwardOutcome.GrantUnavailable;
+            return FrameForwardOutcome.PeerUnavailable;
 
         // A witnessed choice belongs to one live employee HTTP session. Do not let a lost or
         // replaced route rebind it, forward it to a publisher or cause a retry on a new session.
@@ -1141,11 +1141,14 @@ public sealed partial class SessionRoutingTable : IAsyncDisposable
                     else
                         await proxy.DispatchFrameAsync(bytes, r.AgentConnectionId, sessionId, cancellationToken);
                 }
+                catch (Exception) when (memberTool is not null && !cancellationToken.IsCancellationRequested)
+                {
+                    // Receiver compatibility and acceptance are uncertain. Retire this
+                    // backend without retrying or synthesizing an uncorrelated response.
+                    return FrameForwardOutcome.DeliveryUnknown;
+                }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
-                    // An incompatible receiver or ambiguous acceptance cannot fall back to
-                    // ordinary dispatch. Let the caller correlate the error to its original id.
-                    if (memberTool is not null) return FrameForwardOutcome.GrantUnavailable;
                     // Defense in depth — DispatchFrameAsync itself is designed to accept-and-
                     // return without throwing; this only guards a truly unexpected grain-call
                     // failure (e.g. Orleans transport fault). Push a generic error directly since

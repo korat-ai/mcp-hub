@@ -1092,9 +1092,24 @@ public sealed partial class SpaceMcpAggregatorGrain(
             return (JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable."), SpaceMcpToolCallReason.BackendUnavailable);
         // A sibling connection may have invalidated the worker stamp without a
         // notification reaching this observer. The source already ran the call.
-        if (selection?.Evidence is { } sent &&
-            await MemberToolWitness.ReadStampAsync(backend.ReadWorkerStamp, CancellationToken.None) != sent.Dispatch.Worker)
-            return (JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable."), SpaceMcpToolCallReason.BackendUnavailable);
+        if (selection?.Evidence is { } sent)
+        {
+            var live = await MemberToolWitness.ReadStampAsync(backend.ReadWorkerStamp, CancellationToken.None);
+            if (live != sent.Dispatch.Worker)
+            {
+                // A definite mismatch can precede, or replace, local notification delivery.
+                // Refresh on the next catalog pass. Never invalidate a newer publication
+                // that finished while we waited, or replay this call after the refresh.
+                if (live is not null && CurrentMemberToolWitness(sent.Key) == sent.Dispatch.Worker)
+                {
+                    _memberToolWitness!.Scope.Forget();
+                    MarkMemberToolsDirty();
+                    _memberTools = null;
+                    _dirtyCatalogs.Add(backend.SessionId);
+                }
+                return (JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable."), SpaceMcpToolCallReason.BackendUnavailable);
+            }
+        }
         if (!await IsServerGrantedAsync(route.ServerId, approval, CancellationToken.None) || !IsCurrentBackend(backend)
             || approval != _catalog.ApprovalFor(route.ServerId))
             return (JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable."), SpaceMcpToolCallReason.GrantUnavailable);

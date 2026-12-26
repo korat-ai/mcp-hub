@@ -47,7 +47,13 @@ public partial class SessionRoutingTableTests
             frame, default, memberAuthorized: scenario != "unauthorized",
             authorizePersonal: scenario == "personal" ? _ => Task.FromResult(true) : null, memberTool: stamp);
 
-        Assert.Equal(scenario == "current" ? FrameForwardOutcome.Delivered : FrameForwardOutcome.GrantUnavailable, outcome);
+        Assert.Equal(scenario switch
+        {
+            "current" => FrameForwardOutcome.Delivered,
+            "missing" => FrameForwardOutcome.PeerUnavailable,
+            "incompatible" => FrameForwardOutcome.DeliveryUnknown,
+            _ => FrameForwardOutcome.GrantUnavailable
+        }, outcome);
         Assert.Empty(backplane.Published);
         Assert.Empty(proxy.Dispatches);
         if (scenario is "current" or "incompatible")

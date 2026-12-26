@@ -167,8 +167,37 @@ public sealed partial class OrganizationPublicationWebTests
                 Assert.Equal(3, declined["id"]!.GetValue<int>());
                 Assert.Equal(-32000, declined["error"]!["code"]!.GetValue<int>());
                 Assert.Null(declined["result"]);
-                Assert.Single(transport.Sent, x => x == "tools/list");
                 Assert.Single(transport.Sent, x => x == "tools/call");
+
+                // The mismatch requests ordinary discovery even if the notification
+                // never arrives. Listing can report unavailable while the read runs.
+                const string list = """{"jsonrpc":"2.0","id":31,"method":"tools/list"}""";
+                var catalog = JsonNode.Parse((await grain.DispatchAsync(list).WaitAsync(ct))!)!;
+                while (catalog["error"] is not null)
+                {
+                    Assert.Equal(-32000, catalog["error"]!["code"]!.GetValue<int>());
+                    await backend.ToolWatch!.Settled.WaitAsync(ct);
+                    catalog = JsonNode.Parse((await grain.DispatchAsync(list).WaitAsync(ct))!)!;
+                }
+                AssertRunbookToolList(catalog["result"], qualified: true);
+                Assert.Equal(2, transport.Sent.Count(x => x == "tools/list"));
+                var fresh = grain.DispatchAsync(RunbookCall(32, qualified: true));
+                await ReturnFrameAsync();
+                var recovered = JsonNode.Parse((await fresh.WaitAsync(ct))!)!;
+                Assert.Equal(32, recovered["id"]!.GetValue<int>());
+                AssertRunbookResult(recovered["result"]);
+
+                // Losing the route must retire the dead backend without reopening it
+                // for this request, even if the local catalog has not changed yet.
+                Assert.True(backend.IsAlive);
+                table.CloseSession(id);
+                var lost = JsonNode.Parse((await grain.DispatchAsync(RunbookCall(4, qualified: true)).WaitAsync(ct))!)!;
+                Assert.Equal(4, lost["id"]!.GetValue<int>());
+                Assert.Equal(-32000, lost["error"]!["code"]!.GetValue<int>());
+                Assert.False(backend.IsAlive);
+                await backend.ToolWatch!.Settled.WaitAsync(ct);
+                Assert.Equal(2, transport.Sent.Count(x => x == "tools/list"));
+                Assert.Equal(2, transport.Sent.Count(x => x == "tools/call"));
                 probe.AssertEmpty();
             }, toolStreams: new MemberToolStreams(opening.ReceiverDatabases));
         });
@@ -176,7 +205,8 @@ public sealed partial class OrganizationPublicationWebTests
     private static SessionRoutingTable ObservedRoute(ApprovedOpening opening, RelaySession session, NotificationProbe probe)
     {
         var inspector = new McpToolCallInspector(new NotificationsNoopSink(), NullLogger<McpToolCallInspector>.Instance);
-        var table = new SessionRoutingTable(new NullRelayBackplane(), null!, inspector,
+        var empty = InvalidationFake<ISessionRouteResolver>((_, _) => Task.FromResult<SessionRouteInfo?>(null));
+        var table = new SessionRoutingTable(new NullRelayBackplane(), empty, inspector,
             key => Receiver(opening, new SessionId(key)), _ => probe.Proxy, NullLogger<SessionRoutingTable>.Instance);
         table.OpenSession(session.Id, session.ClientNodeId, session.PublisherNodeId, session.McpServerId,
             session.SpaceId, session.AgentConnectionId, isHttpCloud: true);

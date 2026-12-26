@@ -107,6 +107,11 @@ covered anonymous HTTP execution and a recorded notification stream.
    its final authority and catalog checks. No automatic retry follows.
    A lost return route can still time out. An already sent call can have
    effects even if its result is withheld.
+5. A missing route or ambiguous receiver failure retires the backend. If
+   a live worker reports a different version before a notification reaches
+   the aggregator, the next catalog pass requests a fresh listing. A
+   delayed reply cannot invalidate a newer publication. A timeout reading
+   the worker withholds the response without asserting that a change occurred.
 
 The send boundary is the start of the HTTP client operation. The Hub cannot
 observe an unreported service change or recall a request already in flight.
