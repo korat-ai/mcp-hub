@@ -279,8 +279,12 @@ public sealed partial class HttpMcpProxyGrain(
         MemberActionDispatch? Action = null, CancellationToken Cancellation = default,
         TaskCompletionSource? StartDecision = null)
     {
+        // The handoff token stops receiving signals once the start decision returns.
+        // The FIFO owns a separate signal until the response path has finished.
+        internal CancellationToken WorkerCancellation { get; set; }
         internal bool ActionExpiredOrCancelled => Action is not null &&
-            (Cancellation.IsCancellationRequested || DateTimeOffset.UtcNow >= Action.ExpiresAt);
+            (Cancellation.IsCancellationRequested || WorkerCancellation.IsCancellationRequested ||
+                DateTimeOffset.UtcNow >= Action.ExpiresAt);
 
         public byte[] Declined()
         {
@@ -392,19 +396,21 @@ public sealed partial class HttpMcpProxyGrain(
                 // Consume the attempt on this execution's single FIFO. Even
                 // a publication stopped before the first byte must never
                 // become a refusal on a newly installed local route.
-                if (frame.Action is { } action)
+                await using var current = frame.Action is { } action
+                    ? consumer.Attempts.Begin(action, consumer.Lifetime.Token) : null;
+                if (current is not null)
                 {
-                    var decision = consumer.Attempts.Begin(action.AttemptId);
-                    if (decision != ActionAttempts.Decision.New)
+                    if (current.Result != ActionAttempts.Decision.New)
                     {
-                        if (decision == ActionAttempts.Decision.Duplicate)
-                            frame.StartDecision?.TrySetResult();
-                        else
+                        if (current.Result == ActionAttempts.Decision.Full)
                             frame.StartDecision?.TrySetException(new InvalidOperationException(
                                 "The observed tool is unavailable."));
+                        else
+                            frame.StartDecision?.TrySetResult();
                         admitting = null;
                         continue;
                     }
+                    frame.WorkerCancellation = current.Token;
                 }
                 WorkerResponse? response = null;
                 try
@@ -439,10 +445,20 @@ public sealed partial class HttpMcpProxyGrain(
                 if (response is null)
                     continue; // Finding 16, B2: a notification (no "id") — nothing to push back.
 
-                var outcome = await PushResponseWithGrainOwnedCapAsync(consumerSessionId, consumer, response, frame);
-                if (outcome == PushOutcome.WitnessChanged)
-                    outcome = await PushResponseWithGrainOwnedCapAsync(consumerSessionId, consumer, frame.Declined(),
-                        frame.Action is null ? null : frame);
+                PushOutcome outcome;
+                try
+                {
+                    outcome = await PushResponseWithGrainOwnedCapAsync(consumerSessionId, consumer, response, frame);
+                    if (outcome == PushOutcome.WitnessChanged)
+                        outcome = await PushResponseWithGrainOwnedCapAsync(consumerSessionId, consumer, frame.Declined(),
+                            frame.Action is null ? null : frame);
+                }
+                catch (OperationCanceledException) when (frame.WorkerCancellation.IsCancellationRequested &&
+                    !consumer.Lifetime.IsCancellationRequested)
+                {
+                    // A withdrawn attempt can leave either queue without retiring its neighbours.
+                    continue;
+                }
                 if (outcome == PushOutcome.CapExceeded)
                 {
                     // Fable gate FIX 2: the session really is closing (CloseForResponsePayloadLimitAsync
@@ -684,7 +700,7 @@ public sealed partial class HttpMcpProxyGrain(
                 return frame.Declined();
             witness = consumer.Tools.ObserveDispatch(() => HasWitness(consumer, evidence));
             if (frame.Action is { } selected)
-                offer = new MemberActionOffer(actionScopes!, selected, frame.StartDecision);
+                offer = new MemberActionOffer(actionScopes!, selected, frame.StartDecision, frame.WorkerCancellation);
         }
 
         void InjectAuth(HttpRequestMessage request)
@@ -703,7 +719,8 @@ public sealed partial class HttpMcpProxyGrain(
 
         try
         {
-            using var cts = CancellationTokenSource.CreateLinkedTokenSource(consumer.Lifetime.Token, frame.Cancellation);
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(
+                frame.Action is null ? consumer.Lifetime.Token : frame.WorkerCancellation, frame.Cancellation);
             var timeout = UpstreamCallTimeout;
             if (frame.Action is { } restricted)
             {
@@ -753,11 +770,12 @@ public sealed partial class HttpMcpProxyGrain(
                 // This execution may already have reached the source even when the response
                 // fails. Never retry it on 401 or use either handshake fallback.
                 var result = await consumer.Client.SendWitnessedAsync(incoming, InjectAuth,
-                    PayloadLimitPolicy.DefaultPerMessageBytes, witness, cts.Token, offer);
+                    offer is null ? PayloadLimitPolicy.DefaultPerMessageBytes : MemberActionReceipt.MaxReplyBytes,
+                    witness, cts.Token, offer);
                 if (offer is null) return witness.IsCurrent() ? result.ToUtf8Bytes() : frame.Declined();
                 if (frame.ActionExpiredOrCancelled || !witness.IsCurrent() ||
                     !await offer.CanReturnAsync(cts.Token) || cts.IsCancellationRequested ||
-                    offer.BindReply(result, witness, frame.Cancellation) is not { } release) return frame.Declined();
+                    offer.BindReply(result, witness, frame.WorkerCancellation) is not { } release) return frame.Declined();
                 return new WorkerResponse(null, release);
             }
 
@@ -1158,10 +1176,11 @@ public sealed partial class HttpMcpProxyGrain(
     {
         // GET and POST may now push concurrently. Serialize both accounting and delivery so
         // neither can undercount the shared budget or race the connection's stream writer.
-        await consumer.PushGate.WaitAsync(consumer.Lifetime.Token);
+        var pushToken = frame?.Action is not null ? frame.WorkerCancellation : consumer.Lifetime.Token;
+        await consumer.PushGate.WaitAsync(pushToken);
         try
         {
-            consumer.Lifetime.Token.ThrowIfCancellationRequested();
+            pushToken.ThrowIfCancellationRequested();
             PushOutcome outcome;
             long newTotal;
             if (frame?.Action is { } action)
@@ -1169,11 +1188,15 @@ public sealed partial class HttpMcpProxyGrain(
                 // Only a reply which wins the final decision can consume
                 // the grain's budget. Until then even its size is provisional.
                 var release = response.Restricted;
+                // JSON normalization and the trailing LF can grow a body which
+                // passed the HTTP read limit. Refuse locally before reserving any
+                // output. The remote route never publishes a sender refusal.
                 if (release is null || release.Reply.Dispatch != action || !release.Current ||
+                    release.Reply.Bytes.Length > MemberActionReceipt.MaxReplyBytes ||
                     frame.ActionExpiredOrCancelled) release = null;
                 var reply = release?.Reply ?? MemberActionReply.Refused(action);
                 newTotal = consumer.BytesPushed + reply.Bytes.Length;
-                outcome = await PushActionReplyAsync(consumer, reply, release);
+                outcome = await PushActionReplyAsync(consumer, reply, release, pushToken);
             }
             else
             {
@@ -1254,36 +1277,6 @@ public sealed partial class HttpMcpProxyGrain(
     private static void ShutdownConsumer(ConsumerUpstream consumer)
         => consumer.Stop();
 
-    // The FIFO owns this set through execution retirement. Even a minimal
-    // normalized JSON-RPC result with a positive numeric ID is over 32 bytes.
-    // Keep the corresponding upper bound on the number of remembered IDs
-    // when a route is withheld without charging any response bytes.
-    internal sealed class ActionAttempts(int capacity)
-    {
-        internal const int Limit = (int)(PayloadLimitPolicy.DefaultSessionHardLimitBytes / 32);
-        internal enum Decision { New, Duplicate, Full }
-
-        private readonly HashSet<Guid> _seen = [];
-        private Guid? _chargeable;
-
-        internal Decision Begin(Guid attempt)
-        {
-            _chargeable = null;
-            if (_seen.Contains(attempt)) return Decision.Duplicate;
-            if (_seen.Count >= capacity) return Decision.Full;
-            _seen.Add(attempt);
-            _chargeable = attempt;
-            return Decision.New;
-        }
-
-        internal void Charge(Guid attempt)
-        {
-            if (_chargeable != attempt)
-                throw new InvalidOperationException("An action reply was not pending.");
-            _chargeable = null;
-        }
-    }
-
     /// <summary>
     /// One consumer session's upstream MCP session state (Crux Finding 14). Finding 16, M6: FIFO
     /// via a Channel + exactly one worker task (replaces the SemaphoreSlim gate). Finding 16, M3:
@@ -1324,7 +1317,8 @@ public sealed partial class HttpMcpProxyGrain(
 
         // Only an invocation admitted under PushGate consumes response bytes.
         private ActionAttempts? _attempts;
-        internal ActionAttempts Attempts => _attempts ??= new(ActionAttempts.Limit);
+        internal ActionAttempts Attempts => LazyInitializer.EnsureInitialized(ref _attempts,
+            static () => new ActionAttempts(ActionAttempts.Limit));
         public void ChargeOffer(MemberActionReply reply)
         {
             Attempts.Charge(reply.Dispatch.AttemptId);

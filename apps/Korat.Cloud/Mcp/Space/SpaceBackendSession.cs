@@ -48,7 +48,7 @@ namespace Korat.Cloud.Mcp.Space;
 /// directly here) — see the B1 plan-review correction on <see cref="ISpaceMcpAggregatorGrain"/>
 /// for why that delivery path is mandatory to marshal onto the grain's scheduler.
 /// </summary>
-internal sealed class SpaceBackendSession
+internal sealed partial class SpaceBackendSession
 {
     // MCP protocol version advertised in the aggregator's OWN handshake toward each backend.
     // Independent of the external client's negotiated protocol version (N4, handled at the
@@ -93,6 +93,7 @@ internal sealed class SpaceBackendSession
             memberAuthorized: authorizeSend is not null, authorizePersonal: AuthorizePersonal);
         _forwardMemberToolFrame = (sender, frame, stamp, ct) => routingTable.ForwardFrameWithOutcomeAsync(sender, frame, ct,
             memberAuthorized: true, memberTool: stamp);
+        _actionRouter = routingTable;
         _senderSentinel = senderSentinel;
         ServerId = serverId;
         Slug = slug;
@@ -370,6 +371,7 @@ internal sealed class SpaceBackendSession
     public void OnClosed(string? reason)
     {
         _isAlive = false;
+        RetireActions();
         ToolWatch?.Closed();
         foreach (var kv in _pending)
         {

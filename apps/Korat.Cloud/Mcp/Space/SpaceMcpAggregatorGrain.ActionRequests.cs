@@ -88,7 +88,7 @@ public sealed partial class SpaceMcpAggregatorGrain
             Admission.Enrollment: MemberActionEnrollment.Compatible } };
 
     private async Task<PendingAction?> SelectActionAsync(ActionRequest? request, ToolRoute route,
-        MemberToolSelection? definition)
+        MemberToolSelection? definition, CancellationToken ct = default)
     {
         if (request is null || !request.SameRegistration() || route.OriginalName is not { } name ||
             definition is null || !MemberToolIsCurrent(route, definition)) return null;
@@ -110,14 +110,14 @@ public sealed partial class SpaceMcpAggregatorGrain
             if (request.Backend is null)
             {
                 if (definition.Evidence is not null) return null;
-                var basis = await request.Access.AllowReopenAsync(context, CancellationToken.None);
+                var basis = await request.Access.AllowReopenAsync(context, ct);
                 if (basis is null || basis.Scope.Pin != context.Pin || basis.Scope.Consumer != context.Consumer ||
                     basis.Revision == Guid.Empty || !request.SameRegistration() || !MemberToolIsCurrent(route, definition))
                     return null;
                 return new(request, definition, basis, null);
             }
 
-            var call = await request.Access.SelectAsync(context, name, CancellationToken.None);
+            var call = await request.Access.SelectAsync(context, name, ct);
             if (!request.SameBackend() || !MemberToolIsCurrent(route, definition) ||
                 call.Ticket is not { } ticket || !MatchesAction(context, ticket, name)) return null;
             if (!OrdinaryAction(call) &&

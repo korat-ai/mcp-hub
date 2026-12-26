@@ -155,6 +155,40 @@ PRODUCT_CASES = {
         "EmployeeActionFieldsCompareBothSidesWithoutChangingSearchOrAudit",
         "EmployeeActionFieldsRequireUnambiguousHeadersAndTwoEligibleVersions",
         "EmployeeActionFieldsBoundEscapedPagesAndRejectReusedOrStalePositions",
+        *(("ActionWaiterStopsDuringDelayedAcknowledgementWithoutStallingTheNextRead", f"expire: {value}")
+          for value in (False, True)),
+        "ActionWaiterCloseAfterReplyInterruptsTheDelayedAcknowledgement",
+        "ActionWaiterAcceptsOnlyTypedSourceAndBindsTheClientId",
+        "ActionWaiterAcceptsTheClaimedRemoteReplyOnce",
+        "ActionWaiterBindsTheRewrittenResourceAndPreservesTheReceipt",
+        "ActionWaiterCancellationDuringSelectionDoesNotInvalidateItsOpening",
+        *(("ActionWaiterCancelsOnlyTheQueuedOrAlreadyRunningRead", f"cancelRunning: {value}")
+          for value in (False, True)),
+        "ActionWaiterCloseRetiresTheOldCallBeforeAReplacementCanRead",
+        "ActionWaiterDeadlineAlsoCoversTheLastPermissionRead",
+        "ActionWaiterExactLocalLimitStillRequiresRoomForTheTransferHeader",
+        "ActionWaiterIgnoresFragmentsOrdinaryResponsesAndWrongReceipts",
+        "ActionWaiterLeavesThePublicDispatchersClosedAndRejectsInvalidRequests",
+        "ActionWaiterLosingTheOriginalWorkerStampCannotAdmitAnOldReply",
+        *(("ActionWaiterOversizedReplyCompletesWithOnlyTheMatchingRefusal", f"lineBytes: {size}")
+          for size in (1048577, 2097152)),
+        *(("ActionWaiterPreservesTheExactErrorData", f'kind: "{kind}"')
+          for kind in ("absent", "null", "nested")),
+        *(("ActionWaiterRechecksAfterTheCallbackAndTheForwardingDecision", f"callbackAccepted: {value}")
+          for value in (False, True)),
+        "ActionWaiterRemoteOversizeDoesNotPublishARefusalOrReserveOutput",
+        "ActionWaiterSameClientIdOnTwoApplicationsCannotCrossComplete",
+        "ActionWaiterSkippedLocalOutputOnlyReleasesTheGenericRefusal",
+        *(("ActionWaiterWaitsForInvocationAndRetainsUnconfirmedHistory", f"recovered: {value}")
+          for value in (False, True)),
+        "ActionCancellationAfterInvocationCannotSettleAnOutstandingCallback",
+        *(("ActionCancellationAfterStartPreservesTheSecondWaiterAndTracksSourceReturn", f"ignoresCancellation: {value}")
+          for value in (False, True)),
+        "ActionCancellationAtCapacityNeverReopensAnUntrackedAttempt",
+        "ActionCancellationBeforeRegistrationConsumesOnlyTheExactAttempt",
+        "ActionCancellationDuringCommittedStartReservationRecordsASkip",
+        "ActionCancellationDuringReceiverAdmissionWithholdsWithoutClosingTheSession",
+        "ActionCancellationLeavesThePushQueueWithoutWaitingForAnotherWriter",
         *(("ActionOutputWithholdsAfterReceiverWaitWhenPolicyChanges",
            f"sourceError: {error}, restoreWhileWaiting: {restore}")
           for error in (False, True) for restore in (False, True)),
@@ -476,6 +510,14 @@ PRODUCT_CASES = {
           for permitted, current, posts in ((True, True, 1), (True, False, 0), (False, True, 0))),
     ),
     f"{AUTH_PROJECT}.SessionRoutingTableTests": (
+        "ActionReceiptRpcUsesOneGrainIdentityAndPreservesCompleteReply",
+        "ActionReceiptRejectsWrongDigestIncompleteIdentityOversizeAndFalseRefusal",
+        "ActionReceiptCallbackPreservesTrackedOrdinaryDeliveryAndTypedRpcOutcome",
+        *(("ActionReceiptPreservesDispatchBytesDigestAndRefusalAcrossOrleansSerialization", f'scenario: "{scenario}"')
+          for scenario in ("ok", "null-result", "error-absent", "error-null", "error-nested", "refusal")),
+        *(("ActionReceiptRejectsMalformedOrNoncanonicalResponseEvenWithMatchingDigest", f'scenario: "{scenario}"')
+          for scenario in ("version", "duplicate-id", "batch", "text-id", "other-id", "method", "both",
+                           "text-code", "null-message", "duplicate-data", "duplicate-result", "whitespace", "trailing")),
         "ActionSubscriptionRequiresCanonicalCompletePacket",
         "ActionSubscriptionPublishesOnceAndPropagatesUncertainty",
         "ActionSubscriptionReadinessRequiresOriginalBoundReceiver",

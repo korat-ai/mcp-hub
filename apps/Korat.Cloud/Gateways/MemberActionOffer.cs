@@ -12,7 +12,7 @@ namespace Korat.Cloud.Gateways;
 // Lives only on the receiving worker. The reservation ID is local to one
 // dequeue. A duplicate dispatch cannot obtain, settle or reclaim its start.
 internal sealed class MemberActionOffer(IServiceScopeFactory services, MemberActionDispatch dispatch,
-    TaskCompletionSource? startDecision = null)
+    TaskCompletionSource? startDecision = null, CancellationToken workerCancellation = default)
 {
     private readonly Guid _reservation = Guid.NewGuid();
     private int _attempted;
@@ -107,14 +107,16 @@ internal sealed class MemberActionOffer(IServiceScopeFactory services, MemberAct
         {
             await using var scope = services.CreateAsyncScope();
             var store = scope.ServiceProvider.GetRequiredService<OrganizationPublications>();
+            workerCancellation.ThrowIfCancellationRequested();
             permit = await store.ReserveActionStartAsync(dispatch, _reservation, ct);
             if (permit is null || !await store.ActionStartCurrentAsync(permit, false, ct))
                 throw new HttpMcpToolChangedException();
 
             response = witness.Start(demandPermission, () =>
             {
-                ct.ThrowIfCancellationRequested();
                 if (!permit.Current()) throw new HttpMcpToolChangedException();
+                ct.ThrowIfCancellationRequested();
+                workerCancellation.ThrowIfCancellationRequested();
                 outcome = "uncertain";
                 var pending = send();
                 outcome = "started";

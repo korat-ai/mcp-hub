@@ -16,7 +16,8 @@ public sealed partial class SpaceMcpAggregatorGrain
     private bool HasActiveMemberDelivery(MemberServicePin pin) =>
         !_tornDown && !_memberInvalidated && Member == pin && _delivery is { IsActive: true };
 
-    private async Task<MemberServiceTarget?> ResolveMemberTargetAsync(string serverId, CancellationToken ct)
+    private async Task<MemberServiceTarget?> ResolveMemberTargetAsync(string serverId, CancellationToken ct,
+        bool requestOnly = false)
     {
         var pin = Member;
         if (pin is null || _tornDown || _memberInvalidated) return null;
@@ -41,7 +42,9 @@ public sealed partial class SpaceMcpAggregatorGrain
         {
             // Do not expose policy exceptions or fall back to legacy/owner grants.
         }
-        if (ct.IsCancellationRequested || _tornDown || _memberInvalidated || Member != pin
+        // Cancelling one call says nothing about the rest of this opening.
+        if (requestOnly) ct.ThrowIfCancellationRequested();
+        if ((!requestOnly && ct.IsCancellationRequested) || _tornDown || _memberInvalidated || Member != pin
             // Initial authorization and registry setup precede delivery registration.
             || _delivery is { IsActive: false }
             || target is null || target.Server.Id.Value != pin.ServerId || target.Server.SpaceId != _spaceId

@@ -15,6 +15,9 @@ internal sealed record MemberReceiverReservation(
     Func<string, CancellationToken, Task<bool>> AdmitFrameAsync)
 {
     internal MemberTransferTarget? TransferTarget { get; init; }
+    // Typed reception only accompanies observed employee openings. It
+    // cannot issue a ticket or enable an action through a web call.
+    internal bool AcceptsActionReplies { get; init; }
     public override string ToString() => nameof(MemberReceiverReservation);
 }
 
@@ -53,7 +56,8 @@ internal sealed partial class MemberServicePolicy
         var state = 0;
         return new(StartAsync, ConfirmAsync, IsIndexedAsync, CloseIndexAsync, AdmitFrameAsync)
         {
-            TransferTarget = new(handle, receiver)
+            TransferTarget = new(handle, receiver),
+            AcceptsActionReplies = ToolObserver is not null
         };
 
         async Task<bool> AdmitFrameAsync(string session, CancellationToken token)

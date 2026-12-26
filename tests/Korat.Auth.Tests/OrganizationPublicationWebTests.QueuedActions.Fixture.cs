@@ -42,15 +42,22 @@ public sealed partial class OrganizationPublicationWebTests
     private sealed class QueuedCallBoundary(HttpMcpProxyGrain receiver)
     {
         private readonly ConcurrentDictionary<Guid, TaskCompletionSource> accepted = new();
+        internal Action<MemberActionDispatch>? Enqueued { get; set; }
+        internal Func<MemberActionDispatch, Task>? AfterDecision { get; set; }
 
         internal Task WaitForEnqueueAsync(Guid id, CancellationToken ct) =>
             accepted.GetOrAdd(id, _ => NewStopSignal()).Task.WaitAsync(ct);
 
         internal IHttpMcpProxyGrain Proxy => InvalidationFake<IHttpMcpProxyGrain>((method, args) =>
-            method.Name == nameof(IHttpMcpProxyGrain.DispatchRestrictedMemberToolAsync)
-                ? ForwardAsync((byte[])args![0]!, (Korat.Domain.ConnectionId)args[1]!, (Korat.Domain.SessionId)args[2]!,
-                    (MemberActionDispatch)args[3]!, (CancellationToken)args[4]!)
-                : throw new NotSupportedException(method.Name));
+            method.Name switch
+            {
+                nameof(IHttpMcpProxyGrain.DispatchRestrictedMemberToolAsync) =>
+                    ForwardAsync((byte[])args![0]!, (Korat.Domain.ConnectionId)args[1]!, (Korat.Domain.SessionId)args[2]!,
+                        (MemberActionDispatch)args[3]!, (CancellationToken)args[4]!),
+                nameof(IHttpMcpProxyGrain.CancelRestrictedMemberToolAsync) =>
+                    receiver.CancelRestrictedMemberToolAsync((MemberActionDispatch)args![0]!, (CancellationToken)args[1]!),
+                _ => throw new NotSupportedException(method.Name)
+            });
 
         // Orleans only relays a caller's cancellation while the grain call
         // is active. A direct in-memory token would survive a premature ACK.
@@ -61,7 +68,9 @@ public sealed partial class OrganizationPublicationWebTests
             using var registration = caller.Register(remote.Cancel);
             var decision = receiver.DispatchRestrictedMemberToolAsync(bytes, connection, session, dispatch, remote.Token);
             accepted.GetOrAdd(dispatch.AttemptId, _ => NewStopSignal()).TrySetResult();
+            Enqueued?.Invoke(dispatch);
             await decision;
+            if (AfterDecision is { } hold) await hold(dispatch);
         }
     }
 
@@ -72,6 +81,7 @@ public sealed partial class OrganizationPublicationWebTests
         private readonly TaskCompletionSource release = NewStopSignal();
         private int? held;
         internal HttpMcpProxyGrain Proxy => probe.Proxy;
+        internal QueuedCallBoundary Boundary => probe.Restricted;
         internal Task? NotificationRead => probe.NotificationCompletion(session);
         internal Func<int?, CancellationToken, Task>? HoldResponse { get; set; }
         internal int? LoseResponse { get; set; }
@@ -80,6 +90,7 @@ public sealed partial class OrganizationPublicationWebTests
         internal Func<MemberActionReply, Task<bool>>? BeforeReplyReturn { get; set; }
         internal ConcurrentQueue<MemberActionReply> OfferedReplies { get; } = new();
         internal ConcurrentQueue<MemberActionReply> ReturnedReplies { get; } = new();
+        internal TaskCompletionSource DenialRecorded { get; } = NewStopSignal();
         internal ConcurrentQueue<MemberActionReply> DeniedReplies { get; } = new();
         internal SessionRoutingTable.AgentStreamRegistration? ReplyRegistration { get; set; }
         private readonly Channel<MemberActionReply> replies = Channel.CreateUnbounded<MemberActionReply>();
@@ -100,6 +111,7 @@ public sealed partial class OrganizationPublicationWebTests
                 if (!await pending)
                 {
                     DeniedReplies.Enqueue(reply);
+                    DenialRecorded.TrySetResult();
                     return false;
                 }
                 ReturnedReplies.Enqueue(reply);
@@ -142,6 +154,12 @@ public sealed partial class OrganizationPublicationWebTests
                 Direction = "client_to_server",
                 Ciphertext = ByteString.CopyFrom(QueuedBytes(checked((int)dispatch.RequestId)))
             }, dispatch, cancellation ?? probe.Token);
+
+        internal Task WaitForEnqueueAsync(MemberActionDispatch dispatch) =>
+            probe.Restricted.WaitForEnqueueAsync(dispatch.AttemptId, probe.Token);
+
+        internal Task CancelAsync(MemberActionDispatch dispatch, CancellationToken cancellation) =>
+            table.CancelRestrictedMemberToolAsync(dispatch, cancellation);
 
         internal async Task SendAsync(MemberActionDispatch dispatch, CancellationToken? cancellation = null) =>
             Assert.Equal(FrameForwardOutcome.Delivered, await ForwardAsync(dispatch, cancellation));
