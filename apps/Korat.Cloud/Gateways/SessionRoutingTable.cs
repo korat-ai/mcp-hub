@@ -664,36 +664,10 @@ public sealed partial class SessionRoutingTable : IAsyncDisposable
             responseBytes = framed;
         }
 
-        if (_payloadTrackers.TryGetValue(sessionId, out var tracker))
+        if (AccountHttpResponse(sessionId, responseBytes.Length) is { } exceeded)
         {
-            var violation = tracker.RecordFrame(responseBytes.Length);
-            if (violation != PayloadLimitViolation.None)
-            {
-                var limitName = violation == PayloadLimitViolation.PerMessage ? "per_message_limit" : "session_hard_limit";
-                var limitBytes = violation == PayloadLimitViolation.PerMessage
-                    ? (ulong)tracker.Policy.PerMessageLimitBytes
-                    : (ulong)tracker.Policy.SessionHardLimitBytes;
-
-                _logger.LogWarning(
-                    "Payload limit {LimitName} exceeded (http_cloud response push) session={SessionId} bytes={Bytes}",
-                    limitName, sessionId.Value, responseBytes.Length);
-
-                CloseSession(sessionId);
-                await SendToConnectionAsync(consumerConnectionId, new GatewayToNodeMessage
-                {
-                    PayloadLimitExceeded = new PayloadLimitExceeded { SessionId = sessionId.Value, LimitName = limitName, LimitBytes = limitBytes }
-                }, cancellationToken);
-                await SendToConnectionAsync(consumerConnectionId, new GatewayToNodeMessage
-                {
-                    CloseSession = new CloseSession { SessionId = sessionId.Value, Reason = limitName }
-                }, cancellationToken);
-                return false;
-            }
-
-            // 018-Bug3 parity: this push never goes through ForwardFrameAsync's own accumulator
-            // update, so it must record its own server→client bytes here.
-            var acc = _byteAccumulators.GetOrAdd(sessionId, _ => new ByteAccumulator());
-            acc.Add(0, responseBytes.Length);
+            await NotifyHttpLimitAsync(sessionId, consumerConnectionId, exceeded, cancellationToken);
+            return false;
         }
         // Finding 16 (M3): a missing tracker here is a normal cross-silo placement outcome (see
         // this method's doc comment above) — still attempt best-effort delivery; the
@@ -712,6 +686,39 @@ public sealed partial class SessionRoutingTable : IAsyncDisposable
         };
         return await DeliverToConnectionAsync(consumerConnectionId, message, cancellationToken, authorizeOutput,
             memberDispatchError) == FrameForwardOutcome.Delivered;
+    }
+
+    // Accounting is synchronous at writer admission. Control messages need
+    // the same writer and must be sent only after releasing its semaphore.
+    private PayloadLimitExceeded? AccountHttpResponse(SessionId sessionId, int wireBytes)
+    {
+        if (!_payloadTrackers.TryGetValue(sessionId, out var tracker)) return null;
+        var violation = tracker.RecordFrame(wireBytes);
+        if (violation != PayloadLimitViolation.None)
+        {
+            var perMessage = violation == PayloadLimitViolation.PerMessage;
+            return new PayloadLimitExceeded
+            {
+                SessionId = sessionId.Value,
+                LimitName = perMessage ? "per_message_limit" : "session_hard_limit",
+                LimitBytes = (ulong)(perMessage ? tracker.Policy.PerMessageLimitBytes : tracker.Policy.SessionHardLimitBytes)
+            };
+        }
+        _byteAccumulators.GetOrAdd(sessionId, _ => new ByteAccumulator()).Add(0, wireBytes);
+        return null;
+    }
+
+    private async Task NotifyHttpLimitAsync(SessionId sessionId, ConnectionId connection, PayloadLimitExceeded limit,
+        CancellationToken ct)
+    {
+        _logger.LogWarning("Payload limit {LimitName} exceeded (http_cloud response push) session={SessionId}",
+            limit.LimitName, sessionId.Value);
+        CloseSession(sessionId);
+        await SendToConnectionAsync(connection, new GatewayToNodeMessage { PayloadLimitExceeded = limit }, ct);
+        await SendToConnectionAsync(connection, new GatewayToNodeMessage
+        {
+            CloseSession = new CloseSession { SessionId = sessionId.Value, Reason = limit.LimitName }
+        }, ct);
     }
 
     /// <summary>
@@ -1155,8 +1162,8 @@ public sealed partial class SessionRoutingTable : IAsyncDisposable
                 return FrameForwardOutcome.GrantUnavailable;
 
             // Ordinary calls return on enqueue. A restricted call keeps its cancellation
-            // channel until the worker resolves the start decision. Both deliver any
-            // response separately to the original connection via PushHttpCloudResponseAsync.
+            // channel until the worker resolves the start decision. Restricted replies
+            // require a separate typed callback on the original connection.
             if (r.IsHttpCloud)
             {
                 try

@@ -1,0 +1,62 @@
+using Microsoft.EntityFrameworkCore;
+
+namespace Korat.Persistence;
+
+// One release reservation per confirmed worker attempt. Invocation clears the
+// edit hold; only an observed return or a proven skip clears the removal hold.
+public sealed class MemberActionOutput
+{
+    public Guid AttemptId { get; init; }
+    public Guid ReservationId { get; init; }
+    public Guid ActivationId { get; init; }
+    public required string GrantId { get; init; }
+    public required string Digest { get; init; }
+    public DateTimeOffset ReservedAt { get; init; }
+    public DateTimeOffset? InvokedAt { get; set; }
+    public DateTimeOffset? FinishedAt { get; set; }
+    public string State { get; set; } = "pending";
+
+    internal static void Configure(ModelBuilder model)
+    {
+        model.Entity<MemberActionOutput>(b =>
+        {
+            b.ToTable("MemberActionOutputs", t =>
+            {
+                t.HasCheckConstraint("MemberActionOutputIdentity", """
+                    "AttemptId" <> '00000000-0000-0000-0000-000000000000'
+                    AND "ReservationId" <> '00000000-0000-0000-0000-000000000000'
+                    AND "ActivationId" <> '00000000-0000-0000-0000-000000000000'
+                    AND btrim("GrantId") <> ''
+                    AND "Digest" COLLATE "C" ~ '^[0-9A-F]{64}$'
+                    """);
+                t.HasCheckConstraint("MemberActionOutputState", """
+                    isfinite("ReservedAt") AND (
+                        ("State" IN ('pending', 'uncertain') AND "InvokedAt" IS NULL AND "FinishedAt" IS NULL) OR
+                        ("State" = 'skipped' AND "InvokedAt" IS NULL AND "FinishedAt" IS NOT NULL
+                            AND isfinite("FinishedAt") AND "FinishedAt" >= "ReservedAt") OR
+                        ("State" = 'invoked' AND "InvokedAt" IS NOT NULL AND "FinishedAt" IS NULL
+                            AND isfinite("InvokedAt") AND "InvokedAt" >= "ReservedAt") OR
+                        ("State" = 'returned' AND "InvokedAt" IS NOT NULL AND "FinishedAt" IS NOT NULL
+                            AND isfinite("InvokedAt") AND isfinite("FinishedAt")
+                            AND "InvokedAt" >= "ReservedAt" AND "FinishedAt" >= "InvokedAt"))
+                    """);
+            });
+            b.HasKey(x => x.AttemptId);
+            b.Property(x => x.AttemptId).ValueGeneratedNever();
+            b.Property(x => x.GrantId).HasMaxLength(64);
+            b.Property(x => x.Digest).HasMaxLength(64);
+            b.Property(x => x.State).HasMaxLength(16);
+            b.HasIndex(x => x.ReservationId).IsUnique();
+            b.HasIndex(x => new { x.ActivationId, x.GrantId }, "MemberActionOutputPending")
+                .IsUnique()
+                .HasDatabaseName("IX_MemberActionOutputs_PendingPair")
+                .HasFilter("\"State\" = 'pending'");
+            b.HasIndex(x => new { x.ActivationId, x.GrantId }, "MemberActionOutputUnresolved")
+                .HasDatabaseName("IX_MemberActionOutputs_UnresolvedPair")
+                .HasFilter("\"FinishedAt\" IS NULL");
+            b.HasOne<MemberActionStart>().WithOne()
+                .HasForeignKey<MemberActionOutput>(x => x.AttemptId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+    }
+}

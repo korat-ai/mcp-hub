@@ -109,14 +109,10 @@ execution or recall guarantee is implied.
 
 ## Remaining work before activation
 
-- [Response admission](https://github.com/korat-ai/mcp-hub/issues/348)
-  remains open. The worker checks correlation, current selection and evidence before
-  offering the result locally. Its last read cannot serialize a later
-  push, a transfer under [#85](https://github.com/korat-ai/mcp-hub/issues/85)
-  or a [buffered HTTP write](../../apps/Korat.Cloud/Web/Mcp/Space/SpaceMcpDispatcher.cs)
-  against a concurrent decision. Carry the same attempt, session, revision
-  and selection through each release boundary. Recheck after waits, order
-  release with changes, and track unresolved writes through removal.
+- [Local reply admission](member-action-output.md) orders the typed
+  callback on the source host. [Response admission](https://github.com/korat-ai/mcp-hub/issues/348)
+  still requires separate decisions for transfers, aggregation and
+  the final HTTP write before activation.
 - Old application versions can ignore a start. Upgrade storage first and
   keep all restricted entry points closed across the fleet. Before any
   rollback stop and drain affected traffic on all hosts. Preserve policy,

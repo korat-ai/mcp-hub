@@ -73,7 +73,7 @@ public sealed partial class MemberActivationStorageTests
                 db.Add(start);
                 await db.SaveChangesAsync();
                 Assert.True(await MemberActionStart.HasPendingForChangeAsync(db, first.ActivationId, first.GrantId, default));
-                Assert.False(await MemberActionStart.HasPendingAsync(db, other.ActivationId, other.GrantId, default));
+                Assert.False(await MemberActionStart.HasPendingForChangeAsync(db, other.ActivationId, other.GrantId, default));
                 await RejectInsertAsync(Start(100), "IX_MemberActionStarts_ActivationId_GrantId");
                 if (i == 0)
                 {
@@ -86,7 +86,7 @@ public sealed partial class MemberActivationStorageTests
                     independent.State = "skipped";
                     independent.FinishedAt = Now;
                     await sibling.SaveChangesAsync();
-                    Assert.True(await MemberActionStart.HasPendingAsync(sibling, first.ActivationId, first.GrantId, default));
+                    Assert.True(await MemberActionStart.HasPendingForChangeAsync(sibling, first.ActivationId, first.GrantId, default));
                 }
                 foreach (var mutation in new[]
                 {
@@ -106,7 +106,7 @@ public sealed partial class MemberActivationStorageTests
                 start.State = outcomes[i];
                 start.FinishedAt = Now.AddSeconds(1);
                 await db.SaveChangesAsync();
-                Assert.False(await MemberActionStart.HasPendingAsync(db, first.ActivationId, first.GrantId, default));
+                Assert.False(await MemberActionStart.HasPendingForChangeAsync(db, first.ActivationId, first.GrantId, default));
                 await RejectAsync(db, $"""
                     UPDATE "MemberActionStarts" SET "State" = 'pending', "FinishedAt" = NULL
                     WHERE "AttemptId" = '{start.AttemptId}'

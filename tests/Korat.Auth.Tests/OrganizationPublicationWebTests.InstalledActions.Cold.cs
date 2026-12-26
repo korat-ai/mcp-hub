@@ -188,7 +188,7 @@ public sealed partial class OrganizationPublicationWebTests
 
     private static async Task WithInstalledConnectionAsync(EmployeeListCard seed, Func<InstalledConnection, Task> run,
         Func<JsonNode, string>? listing = null, bool queuedReads = false,
-        Func<NotificationsHttpTransport, NotificationProbe>? shareProxy = null)
+        Func<NotificationsHttpTransport, NotificationProbe>? shareProxy = null, string replyTarget = "typed")
     {
         var opening = seed.Opening;
         var factory = seed.WriterServices.GetRequiredService<ILoggerFactory>();
@@ -239,6 +239,9 @@ public sealed partial class OrganizationPublicationWebTests
                 }, cold: true, logger: aggregatorLog);
             source = new(seed, receiver, grain, backend, probe, session, stream, transport, http, table);
             if (listing is not null) source.Listing = listing;
+            if (queuedReads && replyTarget != "missing")
+                source.Queue.ReplyRegistration = await probe.RegisterReplyReceiverAsync(session, receiver, source.Queue,
+                    typed: replyTarget != "ordinary");
             // DispatchFrameAsync registers an Orleans lifetime timer. Feed its normal
             // worker queue after backend send authorization and return frames in process.
             ToolObservationForward(backend) = async (_, frame, token) =>
@@ -257,14 +260,23 @@ public sealed partial class OrganizationPublicationWebTests
                 return FrameForwardOutcome.Delivered;
             };
 
-            await backend.InitializeAsync(ct);
-            Assert.True(await stream.WaitForReadAsync(ct));
-            var witness = await MemberCatalogTests.InstallFirstActionsAsync(grain, backend, ct);
-            Assert.Single(transport.Sent, method => method == "tools/list");
-            await source.UseWitnessAsync(witness);
-            await run(source);
-            if (!queuedReads) Assert.DoesNotContain("tools/call", transport.Sent);
-            probe.AssertEmpty();
+            try
+            {
+                await backend.InitializeAsync(ct);
+                Assert.True(await stream.WaitForReadAsync(ct));
+                var witness = await MemberCatalogTests.InstallFirstActionsAsync(grain, backend, ct);
+                Assert.Single(transport.Sent, method => method == "tools/list");
+                await source.UseWitnessAsync(witness);
+                await run(source);
+                if (!queuedReads) Assert.DoesNotContain("tools/call", transport.Sent);
+                probe.AssertEmpty();
+                source.Queue.AssertNoReply();
+            }
+            finally
+            {
+                if (source.Queue.ReplyRegistration is { } registration)
+                    await registration.CloseAsync();
+            }
         }
     }
 
@@ -276,7 +288,7 @@ public sealed partial class OrganizationPublicationWebTests
         EndableNotificationStream stream, NotificationsHttpTransport transport, ConcurrentQueue<string> http,
         SessionRoutingTable table)
     {
-        internal QueuedReads Queue { get; } = new(probe, session, table);
+        internal QueuedReads Queue { get; } = new(probe, session, table, receiver);
         internal EmployeeListCard Card { get; private set; } = seed;
         internal MemberReceiverReservation Receiver => receiver;
         internal SpaceMcpAggregatorGrain Grain => grain;

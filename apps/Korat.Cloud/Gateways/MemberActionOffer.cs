@@ -167,6 +167,15 @@ internal sealed class MemberActionOffer(IServiceScopeFactory services, MemberAct
         return false;
     }
 
+    internal MemberActionRelease? BindReply(HttpMcpMessage response, HttpMcpToolWitness witness,
+        CancellationToken cancellation)
+    {
+        var permit = Interlocked.Exchange(ref _started, null);
+        if (permit is null || !permit.Current() || !witness.IsCurrent() || cancellation.IsCancellationRequested ||
+            MemberActionReply.Bind(dispatch, response) is not { } reply) return null;
+        return new(services, permit, witness, cancellation, reply);
+    }
+
     internal async Task<bool> CanReturnAsync(CancellationToken ct)
     {
         if (_started is not { } permit || !permit.Current()) return false;
