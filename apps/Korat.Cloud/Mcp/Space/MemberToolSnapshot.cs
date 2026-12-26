@@ -12,8 +12,8 @@ namespace Korat.Cloud.Mcp.Space;
 internal sealed class MemberToolSnapshot
 {
     private const int FormatVersion = 1;
-    private const int MaxTools = 10_000;
-    private const int MaxListingBytes = 8 * 1024 * 1024;
+    internal const int MaxTools = 10_000;
+    internal const int MaxListingBytes = 8 * 1024 * 1024;
     private const int MaxSnapshotBytes = 10 * 1024 * 1024;
 
     private sealed record Entry(Guid Generation, JsonElement Definition);

@@ -467,6 +467,7 @@ esac""")
         self.assertIn("SpaceMcp.MemberToolDefinitionTests", SUITES[AUTH_PROJECT])
         self.assertIn("SpaceMcp.MemberToolSnapshotTests", SUITES[AUTH_PROJECT])
         self.assertIn("SpaceMcp.MemberToolComparisonTests", SUITES[AUTH_PROJECT])
+        self.assertIn("SpaceMcp.MemberActionPolicyTests", SUITES[AUTH_PROJECT])
         self.assertIn("SpaceMcp.EmployeeActionComparisonTests", SUITES[AUTH_PROJECT])
         self.assertIn("SpaceMcp.EmployeeActionFieldsTests", SUITES[AUTH_PROJECT])
         self.assertIn("SpaceMcp.MemberToolWitnessTests", SUITES[AUTH_PROJECT])
@@ -482,6 +483,8 @@ esac""")
             "apps/Korat.Cloud/Mcp/Space/MemberToolSnapshot.cs",
             "apps/Korat.Cloud/Mcp/Space/MemberToolComparison.cs",
             "tests/Korat.Auth.Tests/SpaceMcp/MemberToolComparisonTests.cs",
+            "apps/Korat.Cloud/Mcp/Space/MemberActionPolicy.cs",
+            "tests/Korat.Auth.Tests/SpaceMcp/MemberActionPolicyTests.cs",
             "apps/Korat.Cloud/Mcp/Space/MemberToolStreams.cs",
             "apps/Korat.Cloud/Mcp/Http/HttpMcpClient.cs",
             "apps/Korat.Cloud/Gateways/HttpMcpProxyGrain.cs",
@@ -875,9 +878,40 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
         catalog = f"{AUTH_PROJECT}.SpaceMcp.MemberCatalogTests"
         http = f"{AUTH_PROJECT}.HttpDispatchTests"
         routing = f"{AUTH_PROJECT}.SessionRoutingTableTests"
+        policy = f"{AUTH_PROJECT}.SpaceMcp.MemberActionPolicyTests"
         required = {web, snapshot, storage, worker, witness, comparison, display, fields, overview,
-                    catalog, http, routing}
+                    catalog, http, routing, policy}
         critical = [
+            (policy, "ExplicitServiceWideEmptyRestrictedAndUnavailablePoliciesAreDistinct"),
+            (policy, "DiscoveryAndDirectEvaluationUseOriginalOrdinalNameAndHideAbsentAndDeniedActions"),
+            (policy, "SeparateGrantsCanSelectDifferentActionsOnOneService"),
+            (policy, "IncoherentServiceScopeCannotAuthorizeEvenServiceWideMode"),
+            (policy, "MissingDuplicateMalformedAndInconsistentRulesFailWholePolicyClosed"),
+            (policy, "InvalidUnicodeInOneRuleInvalidatesItsSiblingsWithoutChangingValidNames"),
+            (policy, "RulesMustFitOneSharedUtf8NameBudget"),
+            (policy, "RestrictedDecisionRequiresCompleteCurrentObservationAndValidName"),
+            (policy, "ChangedRemovedRestoredAndDiscontinuousDefinitionsNeedFreshDecisions"),
+            (policy, "UnrelatedEditDoesNotInvalidateUnchangedSelectedActionOrPendingSelection"),
+            (policy, "PendingSelectionIsBoundToPolicyRevisionScopeGenerationAndActualName"),
+            (policy, "CompiledPolicyAndSnapshotIgnoreMutationsOfTheirInputCollections"),
+            (policy, "TenThousandRulesAreCompiledFromOneEnumerationAndAllActionsEvaluated"),
+            (policy, "DecisionsAndPendingSelectionsHaveBoundedDiagnosticsWithoutSourceOrCallerDetails"),
+            (policy, 'EveryScopeFieldMustMatchPolicyAndObservation(field: "activation")'),
+            (policy, 'EveryScopeFieldMustMatchPolicyAndObservation(field: "authorization")'),
+            (policy, 'EveryScopeFieldMustMatchPolicyAndObservation(field: "account")'),
+            (policy, 'EveryScopeFieldMustMatchPolicyAndObservation(field: "application")'),
+            (policy, 'EveryScopeFieldMustMatchPolicyAndObservation(field: "client")'),
+            (policy, 'EveryScopeFieldMustMatchPolicyAndObservation(field: "consumer")'),
+            (policy, 'EveryScopeFieldMustMatchPolicyAndObservation(field: "space")'),
+            (policy, 'EveryScopeFieldMustMatchPolicyAndObservation(field: "server")'),
+            (policy, 'EveryScopeFieldMustMatchPolicyAndObservation(field: "grant")'),
+            (policy, 'EveryScopeFieldMustMatchPolicyAndObservation(field: "owner")'),
+            (policy, 'EveryScopeFieldMustMatchPolicyAndObservation(field: "stamp")'),
+            (policy, 'EveryScopeFieldMustMatchPolicyAndObservation(field: "organization")'),
+            (policy, 'EveryScopeFieldMustMatchPolicyAndObservation(field: "activation version")'),
+            (policy, 'EveryScopeFieldMustMatchPolicyAndObservation(field: "publication")'),
+            (policy, 'EveryScopeFieldMustMatchPolicyAndObservation(field: "source revision")'),
+            (policy, 'EveryScopeFieldMustMatchPolicyAndObservation(field: "execution binding")'),
             (overview, "Get_ReturnsOnlyTheCallersOwnSpaceContents"),
             (overview, "Get_CarriesThePresenceContract_TheConsoleComputesFrom"),
             (overview, "Get_Unauthenticated_Returns401"),
