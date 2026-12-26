@@ -45,6 +45,9 @@ internal sealed class MemberActionRelease(IServiceScopeFactory services, MemberS
 // and completion proof. Only the publisher has a local HTTP witness.
 internal sealed class MemberActionInvocation(IServiceScopeFactory services, Guid attempt, string digest)
 {
+    internal const int ProgressAttempts = 2;
+    internal static readonly TimeSpan ProgressTimeout = TimeSpan.FromSeconds(4);
+
     private int _used;
     internal Guid Reservation { get; } = Guid.NewGuid();
     internal string Digest => digest;
@@ -99,11 +102,11 @@ internal sealed class MemberActionInvocation(IServiceScopeFactory services, Guid
 
     private async Task<bool> RecordAsync(string state)
     {
-        for (var i = 0; i < 2; i++)
+        for (var i = 0; i < ProgressAttempts; i++)
         {
             try
             {
-                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+                using var deadline = new CancellationTokenSource(ProgressTimeout);
                 await using var scope = services.CreateAsyncScope();
                 return await scope.ServiceProvider.GetRequiredService<OrganizationPublications>()
                     .RecordActionOutputAsync(attempt, Reservation, digest, state, deadline.Token);

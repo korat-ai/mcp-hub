@@ -6,7 +6,8 @@ reply and before the receiver admits it, Anna gets none of those bytes.
 Restoring the action requires a fresh request. A callback already invoked
 can finish. This is the [transfer boundary](https://github.com/korat-ai/mcp-hub/issues/352)
 of the [response design](https://github.com/korat-ai/mcp-hub/issues/348#issuecomment-8090083378).
-Only the isolated fixture opts into reception. The
+Observed employee registrations now support [typed receipt](member-action-waiter.md).
+Only isolated tests start a restricted read. The
 [employee entry](employee-action-entry.md) remains closed for restricted calls.
 
 ## Decide twice
@@ -94,8 +95,7 @@ obligations independently even after a registration drains.
   new schema. Stop writers before downgrade. Downgrade refuses any remote
   action history, including settled rows. Retain the schema and fix forward
   in that case.
-- Keep activation closed through [Space matching and cancellation](https://github.com/korat-ai/mcp-hub/issues/353),
-  [HTTP response admission](https://github.com/korat-ai/mcp-hub/issues/354)
+- Keep activation closed through [HTTP response admission](https://github.com/korat-ai/mcp-hub/issues/354)
   and [recovery, mixed versions and load trials](https://github.com/korat-ai/mcp-hub/issues/349).
   Verify broker permissions, configured packet limits and the outstanding
   transfer count in those trials.

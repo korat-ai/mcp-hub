@@ -90,10 +90,9 @@ public sealed partial class HttpMcpProxyGrain
     }
 
     private async Task<PushOutcome> PushActionReplyAsync(ConsumerUpstream consumer, MemberActionReply reply,
-        MemberActionRelease? release)
+        MemberActionRelease? release, CancellationToken ct)
     {
         if (!consumer.Employee) return PushOutcome.Undeliverable;
-        var ct = consumer.Lifetime.Token;
         var denied = false;
         async Task<bool> Authorize(CancellationToken token)
         {
@@ -104,8 +103,10 @@ public sealed partial class HttpMcpProxyGrain
         var result = await consumer.Own(routingTable.PushActionReplyAsync(consumer.SessionId, consumer.ConnectionId,
             reply, release, token => consumer.Own(Authorize(token)),
             Domain.Entities.PayloadLimitPolicy.DefaultSessionHardLimitBytes - consumer.BytesPushed,
-            () => consumer.ChargeOffer(reply), ct)).WaitAsync(ct);
-        if (denied) await RetireTransportAsync(consumer);
+            // Once a callback has started, cancellation cannot establish its return.
+            // Only shutdown may stop waiting here, and Own retains the underlying task.
+            () => consumer.ChargeOffer(reply), ct)).WaitAsync(consumer.Lifetime.Token);
+        if (denied && !ct.IsCancellationRequested) await RetireTransportAsync(consumer);
         return result switch
         {
             MemberReplyOutcome.Delivered => PushOutcome.Delivered,

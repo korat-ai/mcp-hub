@@ -40,12 +40,16 @@ namespace Korat.Cloud.Gateways;
 /// real gRPC bridge stream, which the CLI/node can just redial) — staying registered is strictly
 /// better than being silently and permanently evicted after one transient grain-call failure.
 /// </summary>
-public sealed class CallbackServerStreamWriter(
+public class CallbackServerStreamWriter(
     IGrainFactory grainFactory,
     string aggregatorGrainKey,
     ILogger logger) : IServerStreamWriter<GatewayToNodeMessage>
 {
     public WriteOptions? WriteOptions { get; set; }
+
+    private protected TGrainInterface GetAggregatorGrain<TGrainInterface>()
+        where TGrainInterface : IGrainWithStringKey =>
+        grainFactory.GetGrain<TGrainInterface>(aggregatorGrainKey);
 
     /// <summary>
     /// MUST-FIX 3 (adversarial review, reworking the S4-era shared-code change): confirmed by
@@ -78,7 +82,7 @@ public sealed class CallbackServerStreamWriter(
     {
         try
         {
-            var grain = grainFactory.GetGrain<ISpaceMcpAggregatorGrain>(aggregatorGrainKey);
+            var grain = GetAggregatorGrain<ISpaceMcpAggregatorGrain>();
 
             switch (message.PayloadCase)
             {
@@ -120,5 +124,22 @@ public sealed class CallbackServerStreamWriter(
                 message.PayloadCase, ex.GetType().Name);
             return false;
         }
+    }
+}
+
+// Only explicitly enabled employee registrations advertise a typed reply
+// capability. Inheriting the ordinary shim preserves tracked TryDeliverAsync.
+internal sealed class MemberActionCallbackServerStreamWriter(
+    IGrainFactory grainFactory,
+    string aggregatorGrainKey,
+    ILogger logger) : CallbackServerStreamWriter(grainFactory, aggregatorGrainKey, logger), IMemberActionReplyWriter
+{
+    public async Task<bool> WriteReplyAsync(MemberActionReply reply)
+    {
+        var receipt = MemberActionReceipt.From(reply);
+        var grain = GetAggregatorGrain<IMemberActionReceiverGrain>();
+        // An interrupted call can have been accepted on the grain scheduler.
+        // The routing table retains that uncertainty; never convert it to false.
+        return await grain.ReceiveActionAsync(receipt);
     }
 }

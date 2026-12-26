@@ -57,7 +57,7 @@ public sealed partial class SpaceMcpAggregatorGrain(
     SessionTerminator terminator,
     ILogger<SpaceMcpAggregatorGrain> logger,
     IMemberServicePolicy? memberPolicy = null)
-    : Grain, ISpaceMcpAggregatorGrain
+    : Grain, ISpaceMcpAggregatorGrain, IMemberActionReceiverGrain
 {
     /// <summary>MCP protocol versions this aggregator can echo back on <c>initialize</c> (N4) —
     /// mirrors the Global Constraint's accepted set exactly (Task 7 rejects anything else with
@@ -308,7 +308,9 @@ public sealed partial class SpaceMcpAggregatorGrain(
 
         // Both kinds of Space session use the same synthetic address namespace. Capture the
         // exact, initially empty receiver before subscribe can yield to teardown or replacement.
-        var writer = new CallbackServerStreamWriter(grainFactory, handle, logger);
+        CallbackServerStreamWriter writer = receiver is { AcceptsActionReplies: true }
+            ? new MemberActionCallbackServerStreamWriter(grainFactory, handle, logger)
+            : new CallbackServerStreamWriter(grainFactory, handle, logger);
         var delivery = _delivery = receiver is null
             ? routingTable.BeginSpaceStreamRegistration(_syntheticConn, writer, ct)
             : routingTable.BeginMemberStreamRegistration(_syntheticConn, writer, ct, receiver);
@@ -479,6 +481,7 @@ public sealed partial class SpaceMcpAggregatorGrain(
         if (!_backendsBySessionId.TryGetValue(backend.SessionId, out var current) || !ReferenceEquals(current, backend))
             return;
         if (_memberToolWitness?.Scope.SessionId == backend.SessionId) _memberToolWitness = null;
+        backend.RetireActions();
         _delivery?.UnbindBackend(backend.SessionId);
         _backendsBySessionId.Remove(backend.SessionId);
         if (_backendsBySlug.TryGetValue(backend.Slug, out current) && ReferenceEquals(current, backend))
@@ -1376,6 +1379,7 @@ public sealed partial class SpaceMcpAggregatorGrain(
         // including any await — see _tornDown's own doc comment for the teardown-vs-fanout race
         // this closes (OpenBackendAsync's two checkpoints gate on it).
         _tornDown = true;
+        foreach (var active in _backendsBySessionId.Values) active.RetireActions();
         ClearMemberTools();
         if (Member is not null) _delivery?.Close();
 
@@ -1466,6 +1470,7 @@ public sealed partial class SpaceMcpAggregatorGrain(
         // (never sends DELETE) instead of calling TerminateAsync. OpenBackendAsync checks this
         // flag after admission and before cataloging.
         _tornDown = true;
+        foreach (var active in _backendsBySessionId.Values) active.RetireActions();
         ClearMemberTools();
         if (Member is not null) _delivery?.Close();
 

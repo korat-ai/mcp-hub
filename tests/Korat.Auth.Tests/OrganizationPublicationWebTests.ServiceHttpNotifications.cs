@@ -282,6 +282,7 @@ public sealed partial class OrganizationPublicationWebTests
         public ConcurrentQueue<string> Sent { get; } = new();
         public bool ChangeOnCall { get; set; }
         public int? OverrideCallResponseId { get; set; }
+        public string? OverrideCallResult { get; set; }
         public Func<int?, JsonNode>? OverrideCallError { get; set; }
         private int _createdClients;
         public HttpClient CreateClient(string purposeLabel) => clientDisposed is null
@@ -327,7 +328,7 @@ public sealed partial class OrganizationPublicationWebTests
                 "initialize" when id == 10 || openStream is not null => """{"protocolVersion":"2025-06-18","capabilities":{"tools":{"listChanged":true}}}""",
                 "initialize" => """{"protocolVersion":"2025-06-18","capabilities":{}}""",
                 "tools/list" => listTools?.Invoke(body) ?? SyntheticRunbooks.ToolList,
-                "tools/call" when SyntheticRunbooks.Matches(body["params"]) => RunbookResult,
+                "tools/call" when SyntheticRunbooks.Matches(body["params"]) => OverrideCallResult ?? RunbookResult,
                 _ => throw new NotSupportedException(method)
             };
 

@@ -177,6 +177,9 @@ public partial class SessionRoutingTableTests
             return Task.FromException(new MissingMethodException());
         }
 
+        public Task CancelRestrictedMemberToolAsync(MemberActionDispatch dispatch, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+
         public Task<MemberToolWorkerStamp?> ReadMemberToolStampAsync(string sessionId, string connectionId,
             Guid activationId, string grantId, CancellationToken cancellationToken) => throw new NotSupportedException();
 

@@ -61,7 +61,7 @@ internal sealed record MemberReplyPacket(Guid TransferId, Guid SourceReservation
 
     internal byte[] Encode()
     {
-        if (Reply.IsRefusal || Reply.Bytes.Length > MaxPacket)
+        if (Reply.IsRefusal || Reply.Bytes.Length > MemberActionReceipt.MaxReplyBytes)
             throw new InvalidOperationException();
         // Bind validates the JSON-RPC shape. Also reject duplicate keys in
         // nested backend data before committing to a publication no peer can read.
@@ -96,6 +96,7 @@ internal sealed record MemberReplyPacket(Guid TransferId, Guid SourceReservation
         if (split is <= 0 or > MaxHeader) return null;
         var metadata = body[..split];
         var bytes = body[(split + 1)..];
+        if (bytes.Length > MemberActionReceipt.MaxReplyBytes) return null;
         try
         {
             // Require one canonical header (including field order and presence)

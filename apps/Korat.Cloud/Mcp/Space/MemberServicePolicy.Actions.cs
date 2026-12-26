@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using Korat.Cloud.Gateways;
 using Korat.Cloud.Web.Spaces;
 using Korat.Domain;
 
@@ -29,6 +30,11 @@ internal interface IMemberActionAccess
 
 internal sealed partial class MemberServicePolicy : IMemberActionAccess
 {
+    internal Task<MemberReceiptProof> ReadReceiptAsync(MemberActionContext context, MemberActionTicket ticket,
+        MemberActionReply reply, Func<bool> stillWaiting, CancellationToken ct) =>
+        InActionScopeAsync(context, reader => reader.ReadActionReceiptAsync(reply, ticket, stillWaiting, ct),
+            MemberReceiptProof.Missing, ct);
+
     public async Task<MemberActionCatalog> ListAsync(MemberActionContext context, CancellationToken ct)
     {
         if (context.SessionId is null)

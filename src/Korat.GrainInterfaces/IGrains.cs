@@ -517,6 +517,11 @@ public interface IHttpMcpProxyGrain : IGrainWithStringKey
     Task DispatchRestrictedMemberToolAsync(byte[] frameBytes, ConnectionId consumerConnectionId,
         SessionId consumerSessionId, MemberActionDispatch dispatch, CancellationToken cancellationToken);
 
+    /// <summary>Signal one exact restricted attempt. Acknowledgement does not imply source return.</summary>
+    [global::Orleans.Concurrency.AlwaysInterleave]
+    [global::Orleans.ResponseTimeout("00:00:05")]
+    Task CancelRestrictedMemberToolAsync(MemberActionDispatch dispatch, CancellationToken cancellationToken);
+
     /// <summary>
     /// Releases ONE consumer session's upstream MCP session (disposes its HttpMcpClient/HttpClient
     /// and forgets its state) — does NOT affect any other consumer's upstream session (Crux

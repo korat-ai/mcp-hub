@@ -955,6 +955,10 @@ public sealed partial class SessionRoutingTable : IAsyncDisposable
         Func<CancellationToken, Task<bool>>? authorizePersonal = null, MemberToolDispatchStamp? memberTool = null) =>
         ForwardFrameCoreAsync(senderNode, frame, cancellationToken, memberAuthorized, null, "", authorizePersonal, memberTool);
 
+    // The live route may already belong to a replacement session.
+    internal Task CancelRestrictedMemberToolAsync(MemberActionDispatch dispatch, CancellationToken ct) =>
+        _httpMcpProxyGrainFactory(dispatch.Evidence.ServerId).CancelRestrictedMemberToolAsync(dispatch, ct);
+
     internal async Task<FrameForwardOutcome> ForwardRestrictedMemberToolAsync(NodeId senderNode, RelayFrame frame,
         MemberActionDispatch dispatch, CancellationToken cancellationToken)
     {

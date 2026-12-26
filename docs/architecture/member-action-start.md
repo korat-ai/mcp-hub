@@ -45,8 +45,9 @@ independent consumer lifetime. The interface allows interleaving so
 another employee can proceed. A stopped queue releases waiting callers
 without acknowledging an unprocessed frame. An acknowledged decision
 can also be a refusal with a correlated response. It does not prove the
-HTTP client ran. Once the grain call has returned, later caller cancellation
-is outside that handoff. Remote cancellation requires delivery of the signal.
+HTTP client ran. After that handoff the [Space request](member-action-waiter.md)
+can signal the original worker separately. Delivery of that signal and
+cooperation from the upstream handler are both required to stop work early.
 
 ## Ordering and failure
 
@@ -110,9 +111,10 @@ execution or recall guarantee is implied.
 ## Remaining work before activation
 
 - [Local reply admission](member-action-output.md) orders the typed
-  callback on the source host. [Response admission](https://github.com/korat-ai/mcp-hub/issues/348)
-  still requires separate decisions for transfers, aggregation and
-  the final HTTP write before activation.
+  callback on the source host. [Transfer](member-action-transfer.md) and
+  [Space aggregation](member-action-waiter.md) have separate decisions.
+  [Final HTTP admission](https://github.com/korat-ai/mcp-hub/issues/354)
+  remains necessary before activation.
 - Old application versions can ignore a start. Upgrade storage first and
   keep all restricted entry points closed across the fleet. Before any
   rollback stop and drain affected traffic on all hosts. Preserve policy,

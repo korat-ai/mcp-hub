@@ -8,7 +8,8 @@ selection loses the result. Restoring the same action allows a fresh
 read. An invocation admitted first can finish after the change.
 
 The [employee entry](employee-action-entry.md) remains closed to restricted
-calls. Only the isolated fixture installs the typed receiver. A local
+calls. Observed openings support a [typed receiver](member-action-waiter.md).
+Only isolated tests initiate the restricted flow. A local
 callback return proves neither an HTTP response nor receipt on a device.
 
 ## What moves through the queues
@@ -100,11 +101,9 @@ observed returns and outstanding history.
 - [Transfer](member-action-transfer.md) makes separate decisions at
   publication and the remote receiver. The local callback and publication
   share a single initial route per attempt.
-- [Space aggregation](https://github.com/korat-ai/mcp-hub/issues/353) must
-  accept only the exact typed response into the pending operation. Caller
-  cancellation after the [Orleans call](https://learn.microsoft.com/en-us/dotnet/orleans/grains/cancellation-tokens)
-  returns needs a separate channel. The current worker observes its own
-  lifetime and the request deadline.
+- [Space aggregation](member-action-waiter.md) matches the exact typed
+  response to the original request. A separate worker signal carries
+  cancellation after the forwarding call returns.
 - [Final HTTP admission](https://github.com/korat-ai/mcp-hub/issues/354)
   must order the transformed bytes and response history in both telemetry
   modes. Pins or successes at earlier boundaries cannot authorize it.
