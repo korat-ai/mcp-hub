@@ -92,7 +92,10 @@ public sealed partial class SessionRoutingTable
         }
         catch (Exception)
         {
-            return outcome;
+            // Close and timeout can cancel admission after a remote claim.
+            // With no writer entry the claim may be withheld. Once Begin
+            // admitted a write, keep the independent uncertainty record.
+            return admitted is null ? MemberReplyOutcome.Rejected : outcome;
         }
         finally
         {

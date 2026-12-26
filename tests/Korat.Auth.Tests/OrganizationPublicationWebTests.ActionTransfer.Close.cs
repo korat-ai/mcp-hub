@@ -225,6 +225,111 @@ public sealed partial class OrganizationPublicationWebTests
             }
         });
 
+    [SkippableFact]
+    public Task ActionTransferNewLocalRoutePreventsPublicationWithoutFallback()
+    {
+        var gate = new ActionTransferCommitGate("publication");
+        return WithActionTransferAsync(async (source, queue, wire) =>
+        {
+            var ct = source.Token;
+            var offer = QueuedOffer(await QueuedTicketAsync(source), 565);
+            var original = Assert.IsType<SessionRoutingTable.AgentStreamRegistration>(queue.ReplyRegistration);
+            var address = new ConnectionId(offer.Evidence.ConnectionId);
+            var replacementWriter = new ReplacementActionWriter();
+            SessionRoutingTable.AgentStreamRegistration? local = null;
+            var freshEntered = NewStopSignal();
+            var freshResume = NewStopSignal();
+            gate.Attempt = offer.AttemptId;
+            queue.HoldResponse = async (id, token) =>
+            {
+                if (id != 566) return;
+                freshEntered.TrySetResult();
+                await freshResume.Task.WaitAsync(token);
+            };
+            try
+            {
+                await queue.SendAsync(offer);
+                await gate.Committed.Task.WaitAsync(ct);
+                var pending = await WaitForTransferStageAsync(source, offer.AttemptId, "publication", "pending");
+                var reserved = await WaitForActionTransferAsync(source, offer.AttemptId, _ => true);
+                Assert.Equal(pending.ReservationId, reserved.PublicationId);
+                Assert.Null(pending.InvokedAt);
+                Assert.Null(reserved.ClaimedAt);
+                Assert.Null(reserved.FinishedAt);
+                Assert.True(original.IsActive);
+
+                // The publisher selected and reserved the remote path. Install
+                // a matching typed writer locally before the actual publish.
+                // It could accept these bytes if the sender chose the route again.
+                // Its cleanup must not confirm the real remote receiver's drain.
+                local = wire.Sender.BeginMemberStreamRegistration(address, replacementWriter, ct,
+                    source.Receiver with { ConfirmAsync = _ => Task.CompletedTask });
+                await local.Registered.WaitAsync(ct);
+                Assert.True(local.TryBindBackend(offer.Evidence.SessionId));
+                Assert.True(local.IsActive);
+                Assert.True(original.IsActive);
+                gate.Resume.TrySetResult();
+
+                var skipped = await WaitForTransferStageAsync(source, offer.AttemptId, "publication", "skipped");
+                var withheld = await WaitForActionTransferAsync(source, offer.AttemptId, r => r.FinishedAt.HasValue);
+                Assert.Equal(pending.ReservationId, skipped.ReservationId);
+                Assert.Equal(reserved.AttemptId, withheld.AttemptId);
+                Assert.Null(skipped.InvokedAt);
+                Assert.NotNull(skipped.FinishedAt);
+                Assert.True(withheld.Withheld);
+                Assert.Null(withheld.ClaimedAt);
+                Assert.Null(withheld.ActionClaimId);
+                Assert.NotNull(withheld.ActionFinishId);
+                Assert.Single(await source.Card.Db.Set<MemberActionOutput>().AsNoTracking()
+                    .Where(r => r.AttemptId == offer.AttemptId).ToArrayAsync(ct));
+                await AssertStartedAsync(source, offer);
+
+                var fresh = QueuedOffer(await QueuedTicketAsync(source), 566);
+                await queue.SendAsync(fresh);
+                await freshEntered.Task.WaitAsync(ct);
+                // The next FIFO item reached the source. Keep the local
+                // replacement active until all handling of the first has ended.
+                Assert.Empty(replacementWriter.Typed);
+                Assert.Empty(replacementWriter.Ordinary);
+                Assert.Empty(queue.OfferedReplies);
+                Assert.Empty(queue.ReturnedReplies);
+                queue.AssertNoReply();
+                queue.AssertNoOrdinaryReply();
+                wire.AssertNoPacket();
+
+                local.Close();
+                await local.Cleanup.WaitAsync(ct);
+                Assert.True(original.IsActive);
+                freshResume.TrySetResult();
+                var packet = await wire.ReadPacketAsync(ct);
+                Assert.Equal(fresh, packet.Reply.Dispatch);
+                await queue.ReplyAsync(566, allowed: true);
+                await WaitForTransferStageAsync(source, fresh.AttemptId, "publication", "returned");
+                await WaitForTransferStageAsync(source, fresh.AttemptId, "receiver", "returned");
+                var returned = await WaitForActionTransferAsync(source, fresh.AttemptId, r => r.FinishedAt.HasValue);
+                Assert.False(returned.Withheld);
+                await AssertTransferBindingAsync(source, packet, returned, "returned", "returned");
+                Assert.Equal(fresh, Assert.Single(queue.OfferedReplies).Dispatch);
+                Assert.Equal(fresh, Assert.Single(queue.ReturnedReplies).Dispatch);
+                Assert.Empty(replacementWriter.Typed);
+                Assert.Empty(replacementWriter.Ordinary);
+                queue.AssertReceived(source, 565, 566);
+                queue.AssertNoOrdinaryReply();
+                wire.AssertNoPacket();
+            }
+            finally
+            {
+                gate.Resume.TrySetResult();
+                freshResume.TrySetResult();
+                if (local is not null)
+                {
+                    local.Close();
+                    await local.Cleanup.WaitAsync(ct);
+                }
+            }
+        }, sourceInterceptor: gate);
+    }
+
     private sealed class ReplacementActionWriter : IAsyncStreamWriter<GatewayToNodeMessage>, IMemberActionReplyWriter
     {
         internal ConcurrentQueue<MemberActionReply> Typed { get; } = new();

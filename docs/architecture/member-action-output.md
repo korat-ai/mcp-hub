@@ -26,10 +26,10 @@ callback return proves neither an HTTP response nor receipt on a device.
    behind other pushes on this consumer. A missing or stale result can
    produce only a new refusal for the original typed request. The
    [local router](../../apps/Korat.Cloud/Gateways/SessionRoutingTable.ActionReply.cs)
-   checks the receiver ID, connection, handle and backend binding. A
-   local registration permits only a separate [typed transfer](member-action-transfer.md)
-   for a confirmed source result. An incompatible local writer or a
-   different receiver ends the attempt.
+   checks the receiver ID, connection, handle and backend binding.
+   An incompatible local writer or a different receiver ends the attempt.
+   Only the absence of a local registration permits a separate
+   [typed transfer](member-action-transfer.md) of a confirmed source result.
 3. Take the recipient's writer semaphore. Finish employee and receiver
    checks. Reconstruct the action at this point, including after the
    receiver's own asynchronous admission. A service-level permission

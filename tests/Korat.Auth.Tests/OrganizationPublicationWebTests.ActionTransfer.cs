@@ -1,9 +1,13 @@
+using System.Data;
+using System.Data.Common;
 using System.Text.Json.Nodes;
 using Korat.Cloud.Gateways;
 using Korat.Cloud.Mcp.Http;
 using Korat.Cloud.Mcp.Space;
 using Korat.Persistence;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using NATS.Client.Core;
 
 namespace Korat.Auth.Tests;
 
@@ -12,29 +16,36 @@ public sealed partial class OrganizationPublicationWebTests
     [SkippableTheory]
     [InlineData(false)]
     [InlineData(true)]
-    public Task ActionTransferEditBeforePublicationDoesNotSendOrFallback(bool sourceError) =>
-        WithActionTransferAsync(async (source, queue, wire) =>
+    public Task ActionTransferEditBeforePublicationDoesNotSendOrFallback(bool sourceError)
+    {
+        var gate = new BeforeActionPublication();
+        return WithActionTransferAsync(async (source, queue, wire) =>
         {
             var ct = source.Token;
             var original = await QueuedTicketAsync(source);
             var offer = QueuedOffer(original, 501);
-            var entered = NewStopSignal();
-            var resume = NewStopSignal();
+            await using var probes = await wire.SenderConnection.SubscribeCoreAsync<byte[]>(
+                NatsSubjects.MemberReplyReady(offer.ReceiverId), cancellationToken: ct);
+            await wire.SenderConnection.PingAsync(ct);
             if (sourceError) source.Transport.OverrideCallError = _ => SourceActionError();
-            queue.HoldResponse = async (id, token) =>
+            queue.HoldResponse = (id, _) =>
             {
-                if (id != 501) return;
-                entered.TrySetResult();
-                await resume.Task.WaitAsync(token);
+                if (id == 501) gate.Arm();
+                return Task.CompletedTask;
             };
             try
             {
                 await queue.SendAsync(offer);
-                await entered.Task.WaitAsync(ct);
-                var starts = source.Card.Db.Set<MemberActionStart>().AsNoTracking();
-                while (!await starts.AnyAsync(r => r.AttemptId == offer.AttemptId && r.FinishedAt != null, ct))
-                    ct.ThrowIfCancellationRequested();
+                await gate.Waiting.Task.WaitAsync(ct);
+                // The worker has accepted the reply, selected the remote
+                // route and completed its readiness round trip. Stop before
+                // the publication transaction takes its first decision lock.
+                var probe = await probes.Msgs.ReadAsync(ct);
+                Assert.NotEmpty(probe.ReplyTo!);
                 await AssertStartedAsync(source, offer);
+                Assert.False(await source.Card.Db.Set<MemberActionOutput>().AnyAsync(
+                    r => r.AttemptId == offer.AttemptId, ct));
+                wire.AssertNoPacket();
 
                 await RemoveOutputActionAsync(source);
                 AssertReaderWithheld(await source.SelectAsync());
@@ -44,7 +55,7 @@ public sealed partial class OrganizationPublicationWebTests
                 Assert.Equal(original.Selection!.Generation, restored.Selection!.Generation);
                 Assert.Empty(queue.OfferedReplies);
             }
-            finally { resume.TrySetResult(); }
+            finally { gate.Resume.TrySetResult(); }
 
             // A later FIFO item reaching the receiver proves that handling
             // the first result is complete. Both use the real broker path.
@@ -65,7 +76,30 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.False(await source.Card.Db.Set<MemberActionOutput>().AnyAsync(r => r.AttemptId == offer.AttemptId &&
                 r.InvokedAt != null, ct));
             wire.AssertNoPacket();
-        });
+        }, sourceInterceptor: gate);
+    }
+
+    private sealed class BeforeActionPublication : DbCommandInterceptor
+    {
+        private int _armed;
+        internal TaskCompletionSource Waiting { get; } = NewStopSignal();
+        internal TaskCompletionSource Resume { get; } = NewStopSignal();
+        internal void Arm() => Interlocked.Exchange(ref _armed, 1);
+
+        public override async ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(DbCommand command,
+            CommandEventData eventData, InterceptionResult<int> result, CancellationToken ct = default)
+        {
+            // The earlier CanReturnAsync snapshot uses repeatable read.
+            if (command.Transaction?.IsolationLevel == IsolationLevel.ReadCommitted &&
+                command.CommandText.StartsWith("SET LOCAL lock_timeout", StringComparison.Ordinal) &&
+                Interlocked.Exchange(ref _armed, 0) == 1)
+            {
+                Waiting.TrySetResult();
+                await Resume.Task.WaitAsync(ct);
+            }
+            return result;
+        }
+    }
 
     [SkippableTheory]
     [InlineData(false, false)]

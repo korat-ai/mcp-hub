@@ -199,6 +199,9 @@ PRODUCT_CASES = {
           )
           for stage in ("publication", "receiver")),
         "ActionTransferPublicationExcludesLocalAndOrdinaryCompletion",
+        "ActionTransferNewLocalRoutePreventsPublicationWithoutFallback",
+        *(("ActionTransferClosingDuringAdmissionWithholdsTheClaimedReply", f"withdraw: {withdraw}")
+          for withdraw in (False, True)),
         "ActionTransferLocalCallbackUnregisterDoesNotCloseReplacement",
         "ActionTransferMismatchedReceiptCannotTakeTheFirstClaim",
         *(("ActionStartFailedAcknowledgementsKeepWorkerUntilHttpReturns", f"committed: {committed}")

@@ -122,6 +122,58 @@ public sealed partial class OrganizationPublicationWebTests
         }
     }
 
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task ActionTransferClosingDuringAdmissionWithholdsTheClaimedReply(bool withdraw) =>
+        WithActionTransferAsync(async (source, queue, wire) =>
+        {
+            var ct = source.Token;
+            var offer = QueuedOffer(await QueuedTicketAsync(source), 651);
+            var registration = Assert.IsType<SessionRoutingTable.AgentStreamRegistration>(queue.ReplyRegistration);
+            var entered = NewStopSignal();
+            var cancelled = NewStopSignal();
+            queue.BeforeReplyAdmission = async token =>
+            {
+                entered.TrySetResult();
+                try { await Task.Delay(Timeout.InfiniteTimeSpan, token); }
+                finally { if (token.IsCancellationRequested) cancelled.TrySetResult(); }
+            };
+            await queue.SendAsync(offer);
+            var packet = await wire.ReadPacketAsync(ct);
+            await entered.Task.WaitAsync(ct);
+            var open = await WaitForActionTransferAsync(source, offer.AttemptId, r => r.ActionClaimId.HasValue);
+            await WaitForTransferStageAsync(source, offer.AttemptId, "publication", "returned");
+            Assert.Null(open.FinishedAt);
+            Assert.Empty(queue.OfferedReplies);
+
+            // Close while the frame decision still owns this claim, before
+            // any receiver reservation or writer invocation can exist.
+            if (withdraw) await source.Card.Withdraw();
+            await registration.CloseAsync().WaitAsync(ct);
+            await cancelled.Task.WaitAsync(ct);
+            await registration.Cleanup.WaitAsync(ct);
+            if (withdraw)
+            {
+                var stop = await source.Card.Db.Set<MemberReceiverStop>().AsNoTracking()
+                    .SingleAsync(r => r.ReceiverId == offer.ReceiverId, ct);
+                Assert.NotNull(stop.DrainedAt);
+            }
+            var final = await WaitForActionTransferAsync(source, offer.AttemptId, _ => true);
+            Assert.Equal(open.ActionClaimId, final.ActionClaimId);
+            Assert.True(final.Withheld);
+            Assert.NotNull(final.ActionFinishId);
+            Assert.NotNull(final.FinishedAt);
+            await AssertTransferBindingAsync(source, packet, final, "returned", receiverState: null);
+            Assert.False(await MemberActionStart.HasOutstandingForRemovalAsync(source.Card.Db,
+                offer.Evidence.ActivationId, offer.Evidence.GrantId, ct));
+            queue.AssertReceived(source, 651);
+            Assert.Empty(queue.OfferedReplies);
+            Assert.Empty(queue.ReturnedReplies);
+            queue.AssertNoOrdinaryReply();
+            wire.AssertNoPacket();
+        });
+
     [SkippableFact]
     public Task ActionTransferMismatchedReceiptCannotTakeTheFirstClaim()
     {
