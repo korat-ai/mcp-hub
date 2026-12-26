@@ -1522,3 +1522,410 @@ describe('Account → Team sharing → Services', () => {
     expect(screen.queryByRole('button', { name: 'Retry action' })).toBeNull();
   });
 });
+
+describe('Owner prepares a fresh publication review', () => {
+  const serverId = 'synthetic/original';
+  const unrelatedId = 'ff000005-1111-4111-f111-111111111111';
+  const reinvitedId = 'bb000009-1111-4111-b111-111111111111';
+  const delegatedAssignmentId = 'aa000009-1111-4111-a111-111111111111';
+  const originalSource = { serverId, name: summary.name, mode: 'localProfile' as const, sourceRevision, profileRevision };
+
+  function recoveryFixture({ missingReviewer = false, ownerPublisher = true, missingPublisher = false } = {}) {
+    const row = work({
+      status: 'stale', retainedSourceName: summary.name, name: 'Unavailable service',
+      mode: originalSource.mode, profileRevision, canWithdraw: true,
+      publisherId: ownerPublisher ? owner : delegatedPublisher,
+      recovery: {
+        serverId, ownerAsPublisher: ownerPublisher,
+        publisherAssignmentId: ownerPublisher || missingPublisher ? null : delegatedAssignmentId,
+        reviewerAssignmentId: missingReviewer ? null : reviewerAssignmentId,
+        recipientAssignmentId,
+      },
+    });
+    const state = overview(owner, {
+      managed: [{
+        bindingId, spaceName: summary.spaceName,
+        sources: [{ ...originalSource, serverId: 'synthetic/same-name' }, originalSource],
+        members: [
+          { accountId: delegatedPublisher, assignmentId: missingPublisher ? 'aa000010-1111-4111-a111-111111111111' : delegatedAssignmentId },
+          { accountId: reviewer, assignmentId: missingReviewer ? reinvitedId : reviewerAssignmentId },
+          { accountId: recipient, assignmentId: recipientAssignmentId },
+        ],
+      }, {
+        bindingId: otherBindingId, spaceName: 'Another team',
+        sources: [originalSource], members: [],
+      }],
+      work: [row, work({ id: unrelatedId, bindingId: otherBindingId, status: 'approved', canWithdraw: true })],
+    });
+    const commands: Array<{ action: string; body: unknown }> = [];
+    let beforeRead = async () => {};
+    let onWithdraw = () => {
+      state.work = state.work.filter(item => item.id !== serviceId);
+      return new HttpResponse(null, { status: 204 });
+    };
+    enableCsrf();
+    server.use(
+      http.get(path, async () => { await beforeRead(); return HttpResponse.json(state); }),
+      http.post(`${path}/:publicationId/withdraw`, async ({ request, params }) => {
+        const bodies: unknown[] = [];
+        await recordCommand(request, bodies);
+        commands.push({ action: `withdraw/${params.publicationId}`, body: bodies[0] });
+        return onWithdraw();
+      }),
+      http.post(`${path}/assign`, async ({ request }) => {
+        const bodies: unknown[] = [];
+        await recordCommand(request, bodies);
+        commands.push({ action: 'assign', body: bodies[0] });
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+    return { row, state, commands,
+      setWithdraw: (next: typeof onWithdraw) => { onWithdraw = next; },
+      setRead: (next: typeof beforeRead) => { beforeRead = next; },
+    };
+  }
+
+  async function prepare(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(await screen.findByRole('button', { name: /Prepare new review/ }));
+    return within(await screen.findByRole('dialog'));
+  }
+
+  it.each([
+    ['en', 'Prepare new review', 'Withdraw and prepare'],
+    ['ru', 'Подготовить повторную проверку', 'Отозвать и подготовить'],
+    ['es', 'Preparar nueva revisión', 'Retirar y preparar'],
+  ] as const)('shows the owner action and explicit withdrawal decision in %s', async (locale, action, confirm) => {
+    act(() => setLanguage(locale));
+    const { commands } = recoveryFixture({ missingReviewer: true });
+    const { user } = renderServices();
+    await user.click(await screen.findByRole('button', { name: new RegExp(action) }));
+    const dialog = within(await screen.findByRole('dialog'));
+    expect(dialog.getByText(serviceId)).toBeVisible();
+    expect(dialog.getByRole('button', { name: confirm })).toBeEnabled();
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(commands).toEqual([]);
+  });
+
+  it.each([true, false])('prefills only verified source and people (owner as publisher: %s) after acknowledgement and a fresh read', async ownerPublisher => {
+    const { state, commands, setRead } = recoveryFixture({ ownerPublisher });
+    const { user } = renderServices();
+    const canceled = await prepare(user);
+    expect(canceled.getByText(serviceId)).toBeVisible();
+    await user.keyboard('{Escape}');
+    expect(commands).toEqual([]);
+    expect(screen.queryByLabelText('Service')).toBeNull();
+
+    const dialog = await prepare(user);
+    expect(dialog.getByText(profileRevision)).toBeVisible();
+    let readingAfterWrite = false;
+    let releaseRead!: () => void;
+    const readGate = new Promise<void>(resolve => { releaseRead = resolve; });
+    setRead(async () => {
+      if (commands.length === 1) {
+        readingAfterWrite = true;
+        await readGate;
+      }
+    });
+    try {
+      await user.click(dialog.getByRole('button', { name: 'Withdraw and prepare' }));
+      await waitFor(() => expect(readingAfterWrite).toBe(true));
+      expect(screen.queryByLabelText('Service')).toBeNull();
+      expect(commands).toHaveLength(1);
+    } finally {
+      releaseRead();
+    }
+    const service = await screen.findByLabelText('Service');
+    expect(service).toHaveValue(JSON.stringify([serverId, originalSource.mode, sourceRevision, profileRevision]));
+    expect(service).toBeDisabled();
+    expect(within(service).getAllByRole('option')).toHaveLength(2);
+    expect(service).not.toHaveTextContent(/synthetic\//);
+    expect(screen.getByLabelText('Publisher')).toHaveValue(ownerPublisher ? 'owner' : delegatedAssignmentId);
+    expect(screen.getByLabelText('Reviewer')).toHaveValue(reviewerAssignmentId);
+    expect(screen.getByLabelText('Recipient')).toHaveValue(recipientAssignmentId);
+    expect(screen.getByText(unrelatedId)).toBeVisible();
+    expect(state.work.some(item => item.id === unrelatedId)).toBe(true);
+    const withdrawn = { accountId: owner, operationId: expect.stringMatching(uuid) };
+    expect(commands).toEqual([{ action: `withdraw/${serviceId}`, body: withdrawn }]);
+    await user.click(screen.getByRole('button', { name: 'Assign roles' }));
+    const assign = within(await screen.findByRole('dialog'));
+    expect(assign.queryByText(serverId)).toBeNull();
+    expect(assign.queryByText('synthetic/same-name')).toBeNull();
+    expect(commands).toHaveLength(1);
+    await user.click(assign.getByRole('button', { name: 'Assign roles' }));
+    await waitFor(() => expect(commands).toHaveLength(2));
+    expect(commands[1]).toEqual({ action: 'assign', body: {
+      accountId: owner, operationId: expect.stringMatching(uuid), bindingId, serverId,
+      sourceRevision, profileRevision, publisherAssignmentId: ownerPublisher ? null : delegatedAssignmentId,
+      reviewerAssignmentId, recipientAssignmentId,
+    } });
+    expect((commands[1].body as { operationId: string }).operationId).not.toEqual(
+      (commands[0].body as { operationId: string }).operationId,
+    );
+  });
+
+  it('makes the missing reviewer explicit and leaves a reinvited member unselected', async () => {
+    const { commands } = recoveryFixture({ missingReviewer: true });
+    const { user } = renderServices();
+    const dialog = await prepare(user);
+    expect(dialog.getByText(/Missing roles/)).toBeVisible();
+    expect(within(dialog.getByRole('list')).getByText('Reviewer')).toBeVisible();
+    await user.click(dialog.getByRole('button', { name: 'Withdraw and prepare' }));
+    expect(await screen.findByLabelText('Service')).not.toHaveValue('');
+    expect(screen.getByLabelText('Publisher')).toHaveValue('owner');
+    const reviewerSelect = screen.getByLabelText('Reviewer');
+    expect(reviewerSelect).toHaveValue('');
+    expect(within(reviewerSelect).getByRole('option', { name: reviewer })).toHaveValue(reinvitedId);
+    expect(screen.getByLabelText('Recipient')).toHaveValue(recipientAssignmentId);
+    expect(screen.getByRole('button', { name: 'Assign roles' })).toBeDisabled();
+    expect(commands).toHaveLength(1);
+  });
+
+  it('leaves a departed delegated publisher empty instead of making the owner publisher', async () => {
+    const { commands } = recoveryFixture({ ownerPublisher: false, missingPublisher: true });
+    const { user } = renderServices();
+    const dialog = await prepare(user);
+    expect(dialog.getByText(/Missing roles/)).toBeVisible();
+    expect(within(dialog.getByRole('list')).getByText('Publisher')).toBeVisible();
+    await user.click(dialog.getByRole('button', { name: 'Withdraw and prepare' }));
+    expect(await screen.findByLabelText('Service')).not.toHaveValue('');
+    expect(screen.getByLabelText('Publisher')).toHaveValue('');
+    expect(screen.getByLabelText('Reviewer')).toHaveValue(reviewerAssignmentId);
+    expect(screen.getByLabelText('Recipient')).toHaveValue(recipientAssignmentId);
+    expect(screen.getByRole('button', { name: 'Assign roles' })).toBeDisabled();
+    expect(commands).toHaveLength(1);
+  });
+
+  it.each(['Cancel preparation', 'Refresh services'])('discards verified prefill when the owner clicks %s', async action => {
+    const { commands } = recoveryFixture({ missingReviewer: true });
+    const { user } = renderServices();
+    await user.click((await prepare(user)).getByRole('button', { name: 'Withdraw and prepare' }));
+    expect(await screen.findByLabelText('Service')).not.toHaveValue('');
+    await user.click(screen.getByRole('button', { name: action }));
+    expect(screen.queryByLabelText('Service')).toBeNull();
+    const assign = await screen.findByRole('button', { name: 'Assign roles' });
+    await waitFor(() => expect(assign).toBeEnabled());
+    await user.click(assign);
+    for (const role of ['Service', 'Publisher', 'Reviewer', 'Recipient']) {
+      expect(screen.getByLabelText(role)).toHaveValue('');
+    }
+    expect(commands).toHaveLength(1);
+  });
+
+  it('regular withdrawal still leaves assignment choices empty', async () => {
+    const { commands } = recoveryFixture();
+    const { user } = renderServices();
+    await screen.findByRole('button', { name: /Prepare new review/ });
+    await user.click(screen.getByRole('button', { name: `Withdraw ${summary.name}. Publication ID ${serviceId}` }));
+    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Withdraw' }));
+    expect(await screen.findByText('Service withdrawn.')).toBeVisible();
+    await user.click(screen.getByRole('button', { name: 'Assign roles' }));
+    for (const role of ['Service', 'Publisher', 'Reviewer', 'Recipient']) {
+      expect(screen.getByLabelText(role)).toHaveValue('');
+    }
+    expect(commands).toHaveLength(1);
+  });
+
+  it('does not expose owner preparation to a withdrawing participant', async () => {
+    const { state, commands } = recoveryFixture();
+    state.accountId = reviewer;
+    state.managed = [];
+    const { user } = renderServices(() => reviewer);
+    const withdraw = await screen.findByRole('button', { name: `Withdraw ${summary.name}. Publication ID ${serviceId}` });
+    expect(screen.queryByRole('button', { name: /Prepare new review/ })).toBeNull();
+    await user.click(withdraw);
+    expect(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Withdraw' })).toBeVisible();
+    expect(commands).toEqual([]);
+  });
+
+  it.each([
+    ['changed source', (state: SharedServicesDto) => { state.managed[0].sources = [{ ...originalSource, sourceRevision: secondSourceRevision }]; }],
+    ['changed execution profile', (state: SharedServicesDto) => { state.managed[0].sources = [{ ...originalSource, profileRevision: updatedProfileRevision }]; }],
+    ['changed exact source ID', (state: SharedServicesDto) => { state.managed[0].sources = [{ ...originalSource, serverId: 'synthetic/replacement' }]; }],
+    ['duplicate source identity', (state: SharedServicesDto) => { state.managed[0].sources.push({ ...originalSource }); }],
+    ['duplicate binding', (state: SharedServicesDto) => { state.managed.push({ ...state.managed[0] }); }],
+    ['duplicate reviewer assignment', (state: SharedServicesDto) => {
+      state.managed[0].members.push({ accountId: alternateOwner, assignmentId: reviewerAssignmentId });
+    }],
+    ['reviewer account replacement', (state: SharedServicesDto) => {
+      state.managed[0].members.find(member => member.assignmentId === reviewerAssignmentId)!.accountId = alternateOwner;
+    }],
+    ['lost management', (state: SharedServicesDto) => { state.managed.shift(); }],
+    ['another account', (state: SharedServicesDto) => { state.accountId = alternateOwner; }],
+  ] as const)('clears preparation on a fresh read after withdrawal with %s', async (scenario, change) => {
+    const { state, commands, setWithdraw } = recoveryFixture();
+    setWithdraw(() => {
+      state.work = state.work.filter(item => item.id !== serviceId);
+      change(state);
+      return new HttpResponse(null, { status: 204 });
+    });
+    const { user } = renderServices();
+    await user.click((await prepare(user)).getByRole('button', { name: 'Withdraw and prepare' }));
+    await waitFor(() => expect(commands).toHaveLength(1));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    if (scenario === 'another account') {
+      expect(await screen.findByRole('link', { name: 'Continue with SSO' })).toBeVisible();
+    } else {
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh services' })).toBeEnabled());
+    }
+    expect(screen.queryByLabelText('Service')).toBeNull();
+    expect(commands).toHaveLength(1);
+  });
+
+  it('keeps a masked name hidden through withdrawal, role selection and assignment', async () => {
+    const { row, state, commands } = recoveryFixture();
+    row.retainedSourceName = null;
+    state.managed[0].sources = [{ ...originalSource, name: serverId }];
+    const { user } = renderServices();
+    const dialog = await prepare(user);
+    expect(dialog.getByRole('heading', { name: 'Withdraw Original service?' })).toBeVisible();
+    expect(dialog.queryByText(serverId)).toBeNull();
+    await user.click(dialog.getByRole('button', { name: 'Withdraw and prepare' }));
+    const select = await screen.findByLabelText('Service');
+    expect(select).toHaveTextContent('Original service');
+    expect(select).not.toHaveTextContent(serverId);
+    await user.click(screen.getByRole('button', { name: 'Assign roles' }));
+    const assign = within(await screen.findByRole('dialog'));
+    expect(assign.getByRole('heading', { name: 'Assign roles for Original service?' })).toBeVisible();
+    expect(assign.queryByText(serverId)).toBeNull();
+    expect(commands).toHaveLength(1);
+  });
+
+  it.each([false, true])('needs a third teammate to keep a delegated publisher (loss during confirmation: %s)', async late => {
+    const { state, commands } = recoveryFixture({ missingReviewer: true, ownerPublisher: false });
+    function removeReviewer() {
+      state.managed[0].members = state.managed[0].members.filter(person => person.accountId !== reviewer);
+    }
+    if (!late) removeReviewer();
+    const { user } = renderServices();
+    if (late) {
+      const dialog = await prepare(user);
+      removeReviewer();
+      await user.click(dialog.getByRole('button', { name: 'Withdraw and prepare' }));
+    }
+    expect(await screen.findByText(/To keep this publisher/)).toBeVisible();
+    expect(screen.getByRole('button', { name: /Prepare new review/ })).toBeDisabled();
+    expect(screen.getByRole('button', { name: `Withdraw ${summary.name}. Publication ID ${serviceId}` })).toBeEnabled();
+    expect(commands).toEqual([]);
+  });
+
+  it('never selects an alternative when too few eligible colleagues remain', async () => {
+    const { state, commands } = recoveryFixture({ missingReviewer: true });
+    state.managed[0].members = state.managed[0].members.filter(person => person.accountId === recipient);
+    renderServices();
+    expect(await screen.findByRole('button', { name: /Prepare new review/ })).toBeDisabled();
+    expect(screen.getAllByText(/Invite at least two teammates/).length).toBeGreaterThan(0);
+    expect(screen.getByRole('button', { name: `Withdraw ${summary.name}. Publication ID ${serviceId}` })).toBeEnabled();
+    expect(screen.queryByLabelText('Service')).toBeNull();
+    expect(commands).toEqual([]);
+  });
+
+  it.each(['concurrent withdrawal', 'lost authority'] as const)('does not withdraw or prepare after a fresh read detects %s', async change => {
+    const { state, row, commands } = recoveryFixture();
+    const { user } = renderServices();
+    const dialog = await prepare(user);
+    if (change === 'concurrent withdrawal') state.work = state.work.filter(item => item.id !== serviceId);
+    else row.canWithdraw = false;
+    await user.click(dialog.getByRole('button', { name: 'Withdraw and prepare' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh services' })).toBeEnabled());
+    expect(screen.queryByLabelText('Service')).toBeNull();
+    expect(commands).toEqual([]);
+  });
+
+  it('discards a pending preparation when the signed-in account changes during withdrawal', async () => {
+    const { state, commands } = recoveryFixture();
+    let account = owner;
+    let releaseWrite!: () => void;
+    const writeGate = new Promise<void>(resolve => { releaseWrite = resolve; });
+    server.use(http.post(`${path}/${serviceId}/withdraw`, async ({ request }) => {
+      const bodies: unknown[] = [];
+      await recordCommand(request, bodies);
+      commands.push({ action: `withdraw/${serviceId}`, body: bodies[0] });
+      await writeGate;
+      return new HttpResponse(null, { status: 204 });
+    }));
+    const { client, user } = renderServices(() => account);
+    try {
+      await user.click((await prepare(user)).getByRole('button', { name: 'Withdraw and prepare' }));
+      await waitFor(() => expect(commands).toHaveLength(1));
+      account = alternateOwner;
+      state.accountId = account;
+      state.work = [];
+      state.managed = [];
+      await act(async () => { await client.invalidateQueries({ queryKey: queryKeys.auth.me() }); });
+      expect(await screen.findByText('You have no services to publish, review or manage.')).toBeVisible();
+    } finally {
+      releaseWrite();
+    }
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh services' })).toBeEnabled());
+    expect(screen.queryByLabelText('Service')).toBeNull();
+    expect(commands).toHaveLength(1);
+  });
+
+  it('reports the confirmed withdrawal separately if the following read fails', async () => {
+    const { commands, state } = recoveryFixture({ missingReviewer: true });
+    let postWriteReads = 0;
+    server.use(http.get(path, () => {
+      if (commands.length === 1 && ++postWriteReads === 1) return new HttpResponse(null, { status: 503 });
+      return HttpResponse.json(state);
+    }));
+    const { user } = renderServices();
+    await user.click((await prepare(user)).getByRole('button', { name: 'Withdraw and prepare' }));
+    expect(await screen.findByText(/Withdrawal confirmed\. The form could not be prepared/)).toBeVisible();
+    expect(postWriteReads).toBeGreaterThanOrEqual(2);
+    expect(screen.queryByRole('button', { name: 'Retry action' })).toBeNull();
+    expect(screen.queryByLabelText('Service')).toBeNull();
+    expect(screen.queryByText(serviceId)).toBeNull();
+    expect(commands).toHaveLength(1);
+  });
+
+  it('requires the old row to be absent on the read after an acknowledged withdrawal', async () => {
+    const { commands, setWithdraw } = recoveryFixture();
+    setWithdraw(() => new HttpResponse(null, { status: 204 }));
+    const { user } = renderServices();
+    await user.click((await prepare(user)).getByRole('button', { name: 'Withdraw and prepare' }));
+    await waitFor(() => expect(commands).toHaveLength(1));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh services' })).toBeEnabled());
+    expect(screen.getByText(serviceId)).toBeVisible();
+    expect(screen.getByText(/Withdrawal confirmed/)).toBeVisible();
+    expect(screen.queryByLabelText('Service')).toBeNull();
+    expect(commands).toHaveLength(1);
+  });
+
+  it.each([503, 200])('does not infer acknowledgement from status %s merely because the old row disappeared', async status => {
+    const { state, commands, setWithdraw } = recoveryFixture();
+    setWithdraw(() => {
+      state.work = state.work.filter(item => item.id !== serviceId);
+      return new HttpResponse(null, { status });
+    });
+    const { user } = renderServices();
+    await user.click((await prepare(user)).getByRole('button', { name: 'Withdraw and prepare' }));
+    await waitFor(() => expect(commands).toHaveLength(1));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh services' })).toBeEnabled());
+    expect(screen.queryByText(serviceId)).toBeNull();
+    expect(screen.queryByText(/Withdrawal confirmed/)).toBeNull();
+    expect(screen.queryByLabelText('Service')).toBeNull();
+    expect(commands).toHaveLength(1);
+  });
+
+  it('requires an acknowledgement and retries only the exact withdrawal operation', async () => {
+    const { state, commands, setWithdraw } = recoveryFixture();
+    setWithdraw(() => new HttpResponse(null, { status: 503 }));
+    const { user } = renderServices();
+    await user.click((await prepare(user)).getByRole('button', { name: 'Withdraw and prepare' }));
+    const retry = await screen.findByRole('button', { name: /Retry action/ });
+    expect(screen.queryByLabelText('Service')).toBeNull();
+    expect(commands).toHaveLength(1);
+    setWithdraw(() => {
+      state.work = state.work.filter(item => item.id !== serviceId);
+      return new HttpResponse(null, { status: 204 });
+    });
+    await user.click(retry);
+    await waitFor(() => expect(commands).toHaveLength(2));
+    expect(commands[1]).toEqual(commands[0]);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh services' })).toBeEnabled());
+    expect(commands).toHaveLength(2);
+    expect(screen.queryByLabelText('Service')).toBeNull();
+  });
+});

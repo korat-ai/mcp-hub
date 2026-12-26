@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useId, useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { ChevronDown, Users } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
@@ -7,8 +7,8 @@ import { Card, CardContent, CardHeader } from '@/components/ui/card';
 import { formatMessage, useMessages } from '@/i18n';
 import { publicationMessages } from '@/i18n/publication';
 import type { SharedServiceAction, SharedServiceAssignment, SharedServiceMember, SharedServiceSpace, SharedServiceWork } from '@/types/api';
-import { assignmentTarget, reviewSpaceOwner, workTarget } from './sharedServiceTargets';
-import type { ServiceConfirmation, ServiceRoles, ServiceTarget, ServiceVersion } from './sharedServiceTargets';
+import { assignmentTarget, eligibleServiceMembers, missingRecoveryRoles, reviewSpaceOwner, workTarget } from './sharedServiceTargets';
+import type { RecoverySelection, ServiceConfirmation, ServiceRoles, ServiceTarget, ServiceVersion } from './sharedServiceTargets';
 
 interface WorkflowControls {
   disabled: boolean;
@@ -19,12 +19,19 @@ interface WorkflowControls {
 const CONTROL_SELECT = 'h-10 w-full min-w-0 rounded-md border border-input bg-background px-2 text-sm focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50';
 const OWNER = 'owner';
 
-export function AssignServiceRoles({ space, accountId, disabled, onConfirm }: WorkflowControls & { space: SharedServiceSpace }) {
+export function AssignServiceRoles({ space, accountId, disabled, onConfirm, preparation, onCancelPreparation }: WorkflowControls & {
+  space: SharedServiceSpace;
+  preparation?: RecoverySelection;
+  onCancelPreparation?: () => void;
+}) {
   const t = useMessages(publicationMessages);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(Boolean(preparation));
   const formId = useId();
-  const sources = space.sources.filter((source) => source.mode !== 'localProfile' || source.profileRevision);
-  const canAssign = space.members.length >= 2 && sources.length > 0;
+  const sources = space.sources.filter((source) =>
+    (!preparation || source.serverId === preparation.serverId) &&
+    (source.mode !== 'localProfile' || source.profileRevision));
+  const members = preparation ? eligibleServiceMembers(space, accountId) : space.members;
+  const canAssign = members.length >= 2 && sources.length > 0;
 
   return (
     <Card>
@@ -41,15 +48,21 @@ export function AssignServiceRoles({ space, accountId, disabled, onConfirm }: Wo
           )}
         </div>
         {canAssign && (
-          <Button variant="outline" className="min-h-10" type="button" aria-expanded={open} aria-controls={formId}
-            disabled={disabled} onClick={() => setOpen((value) => !value)}>
-            {open ? t.hideRoleForm : t.assignRoles} <ChevronDown aria-hidden="true" className={open ? 'rotate-180' : ''} />
+          <Button variant="outline" className="min-h-10 h-auto max-w-full whitespace-normal" type="button" aria-expanded={open} aria-controls={formId}
+            disabled={disabled} onClick={() => {
+              if (preparation) {
+                onCancelPreparation?.();
+              } else {
+                setOpen(value => !value);
+              }
+            }}>
+            {open ? preparation ? t.cancelPreparation : t.hideRoleForm : t.assignRoles} <ChevronDown aria-hidden="true" className={open ? 'rotate-180' : ''} />
           </Button>
         )}
       </CardHeader>
       {canAssign && (
         <CardContent id={formId} hidden={!open} className="border-t border-border pt-4">
-          {open && <AssignmentForm space={space} sources={sources} accountId={accountId} disabled={disabled} onConfirm={onConfirm} />}
+          {open && <AssignmentForm space={{ ...space, members }} sources={sources} accountId={accountId} disabled={disabled} onConfirm={onConfirm} preparation={preparation} />}
         </CardContent>
       )}
     </Card>
@@ -60,22 +73,34 @@ function sourceKey(source: SharedServiceSpace['sources'][number]) {
   return JSON.stringify([source.serverId, source.mode, source.sourceRevision, source.profileRevision ?? null]);
 }
 
-function AssignmentForm({ space, sources, accountId, disabled, onConfirm }: WorkflowControls & {
+function AssignmentForm({ space, sources, accountId, disabled, onConfirm, preparation }: WorkflowControls & {
   space: SharedServiceSpace;
   sources: SharedServiceSpace['sources'];
+  preparation?: RecoverySelection;
 }) {
   const t = useMessages(publicationMessages);
   const formId = useId();
-  const [selectedSource, setSource] = useState('');
-  const [publisher, setPublisher] = useState('');
-  const [reviewer, setReviewer] = useState('');
-  const [recipient, setRecipient] = useState('');
+  const [selectedSource, setSource] = useState(() => {
+    const initial = preparation && sources.find(item => item.serverId === preparation.serverId);
+    return initial ? sourceKey(initial) : '';
+  });
+  const [publisher, setPublisher] = useState(preparation?.ownerAsPublisher ? OWNER : preparation?.publisherAssignmentId ?? '');
+  const [reviewer, setReviewer] = useState(preparation?.reviewerAssignmentId ?? '');
+  const [recipient, setRecipient] = useState(preparation?.recipientAssignmentId ?? '');
+  const formRef = useRef<HTMLFormElement>(null);
+  useLayoutEffect(() => {
+    if (!preparation || !formRef.current) return;
+    const controls = [...formRef.current.querySelectorAll('select')];
+    const firstMissing = controls.find(control => !control.disabled && !control.value) ?? controls.find(control => !control.disabled);
+    firstMissing?.scrollIntoView?.({ block: 'center' });
+    firstMissing?.focus({ preventScroll: true });
+  }, [preparation]);
   const source = sources.find((entry) => sourceKey(entry) === selectedSource);
   const publisherAccount = publisher === OWNER ? accountId : space.members.find(({ assignmentId }) => assignmentId === publisher)?.accountId;
   const reviewerAccount = space.members.find(({ assignmentId }) => assignmentId === reviewer)?.accountId;
   const selectedRecipient = space.members.find(({ assignmentId }) => assignmentId === recipient);
   const recipientAccount = selectedRecipient?.accountId;
-  const distinct = new Set([publisherAccount, reviewerAccount, recipientAccount]).size === 3;
+  const distinct = new Set([publisherAccount, reviewerAccount, recipientAccount].map(id => id?.toLowerCase().replaceAll('-', ''))).size === 3;
   const valid = Boolean(source && publisherAccount && reviewerAccount && recipientAccount && distinct);
 
   function submit(event: FormEvent<HTMLFormElement>) {
@@ -92,21 +117,22 @@ function AssignmentForm({ space, sources, accountId, disabled, onConfirm }: Work
       recipientAssignmentId: recipient,
     };
     const target = assignmentTarget(space, assignment, accountId);
-    if (target) onConfirm({ command: { action: 'assign', assignment }, target });
+    const preparedLabel = preparation ? preparation.retainedName ?? t.originalService : undefined;
+    if (target) onConfirm({ command: { action: 'assign', assignment, preparedLabel }, target });
   }
 
   return (
-    <form className="space-y-4" onSubmit={submit}>
+    <form ref={formRef} className="space-y-4" onSubmit={submit}>
       <p className="text-muted-foreground">{t.distinctPeople}</p>
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div className="min-w-0 space-y-1">
           <label className="block font-medium" htmlFor={`${formId}-service`}>{t.service}</label>
-          <select id={`${formId}-service`} className={CONTROL_SELECT} disabled={disabled}
+          <select id={`${formId}-service`} className={CONTROL_SELECT} disabled={disabled || Boolean(preparation)}
             value={source ? selectedSource : ''} onChange={(event) => setSource(event.target.value)} required>
             <option value="">{t.selectService}</option>
             {sources.map((item) => {
               const sameName = sources.some((other) => item !== other && item.name === other.name && item.mode === other.mode);
-              const label = `${item.name} · ${t[item.mode]}`;
+              const label = `${preparation ? preparation.retainedName ?? t.originalService : item.name} · ${t[item.mode]}`;
               return <option key={sourceKey(item)} value={sourceKey(item)}>{sameName ? `${label} · ${item.sourceRevision}${item.profileRevision ? ` · ${item.profileRevision}` : ''}` : label}</option>;
             })}
           </select>
@@ -261,9 +287,26 @@ function ReviewChanges({ changes }: { changes: SharedServiceWork['reviewChanges'
   );
 }
 
-export function SharedServiceWorkCard({ item, accountId, disabled, showReviewOwner, onConfirm }: WorkflowControls & {
+export function RecoveryDetails({ selection }: { selection: RecoverySelection }) {
+  const t = useMessages(publicationMessages);
+  const missing = missingRecoveryRoles(selection);
+  return (
+    <div className="min-w-0 space-y-2 text-sm">
+      {missing.length > 0 && (
+        <>
+          <h4 className="font-medium">{t.missingRoles}</h4>
+          <ul className="list-disc pl-4">{missing.map(role => <li key={role}>{t[role]}</li>)}</ul>
+        </>
+      )}
+      <p className="text-muted-foreground">{t.prepareDescription}</p>
+    </div>
+  );
+}
+
+export function SharedServiceWorkCard({ item, accountId, disabled, showReviewOwner, onConfirm, recovery }: WorkflowControls & {
   item: SharedServiceWork;
   showReviewOwner: boolean;
+  recovery?: { selection: RecoverySelection; target: ServiceTarget; canPrepare: boolean };
 }) {
   const t = useMessages(publicationMessages);
   const choices: SharedServiceAction[] = [];
@@ -295,8 +338,21 @@ export function SharedServiceWorkCard({ item, accountId, disabled, showReviewOwn
             {item.status === 'stale' ? t.staleExplanation : t.rejectedExplanation} {item.canWithdraw ? t.replaceGuidance : t.ownerGuidance}
           </p>
         )}
+        {recovery && !recovery.canPrepare && (
+          <p className="text-muted-foreground">{recovery.selection.publisherAssignmentId ? t.needThreeMembers : t.needMoreMembers}</p>
+        )}
         {choices.length > 0 && (
           <div className="flex flex-wrap gap-2 border-t border-border pt-3">
+            {recovery && (
+              <Button type="button" className="min-h-10 h-auto max-w-full whitespace-normal" disabled={disabled || !recovery.canPrepare}
+                onClick={(event) => onConfirm({
+                  command: { action: 'withdraw', id: item.id },
+                  target: recovery.target,
+                  recovery: recovery.selection,
+                }, event.currentTarget)}>
+                {t.prepareReview}
+              </Button>
+            )}
             {choices.map((action) => (
               <Button key={action} type="button" className="min-h-10" disabled={disabled}
                 variant={action === 'submit' || action === 'approve' ? 'default' : 'outline'}

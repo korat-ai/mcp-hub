@@ -59,6 +59,32 @@ An old publication keeps its original recipient ID even if that account
 has joined again. Withdrawing that row, assigning roles for the new
 membership and obtaining a new review are separate actions.
 
+### Prepare a new review
+
+When one participant changes, the Space owner can reuse the verified parts
+of a stale assignment. In **Account → Team sharing → Services** open the
+stale entry and choose **Prepare new review**. If the action is unavailable,
+check membership and the current service. **Withdraw** remains available to
+people who can close the old assignment without preparing another one.
+
+1. Check the publication, Space binding, service version, execution mode
+   and any local profile. Check the list of missing roles. **Cancel** leaves
+   the old entry in place. Keeping a delegated publisher requires three
+   distinct teammates. If the owner publishes, two teammates suffice.
+2. **Withdraw and prepare** closes the old assignment. After confirmation
+   and a fresh read, the form opens at the first missing choice. Select each
+   replacement yourself. The original service stays fixed. A participant who rejoined with the same account
+   still needs a new selection. Cancelling the form discards these choices
+   and leaves the old assignment closed.
+3. Confirm **Assign roles** separately. The publisher must submit the new
+   assignment and an independent reviewer must approve it. Check that the
+   recipient sees the new publication ID. App access needs its own approval.
+
+If the response was lost, check the current list. A retry can only repeat
+the original withdrawal while its target is still verifiable. If the
+original row is gone and the form did not open, verify the recorded outcome
+before assigning roles manually. See the [recovery rules](../architecture/publication-review-policy.md#preparing-a-replacement).
+
 ### Choosing between services with the same name
 
 In **Services**, compare the Space binding, execution mode, source version,

@@ -429,6 +429,7 @@ export interface CatalogDto {
 export interface SharedServiceWork extends SharedServiceSummary {
   bindingId: string;
   retainedSourceName?: string | null;
+  recovery?: SharedServiceRecovery;
   sourceRevision: string;
   profileRevision?: string | null;
   publisherId: string;
@@ -443,6 +444,14 @@ export interface SharedServiceWork extends SharedServiceSummary {
   canDecide: boolean;
   canWithdraw: boolean;
   reviewChanges?: string[] | null;
+}
+
+export interface SharedServiceRecovery {
+  serverId: string;
+  ownerAsPublisher: boolean;
+  publisherAssignmentId: string | null;
+  reviewerAssignmentId: string | null;
+  recipientAssignmentId: string | null;
 }
 
 export interface SharedServiceMember {

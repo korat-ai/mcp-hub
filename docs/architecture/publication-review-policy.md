@@ -34,6 +34,38 @@ During a retry it resolves the original publication and roles again.
 An already recorded decision can return its original receipt without
 revealing the former owner context or issuing a grant.
 
+## Preparing a replacement
+
+The [owner workflow](../operations/reviewed-services.md#prepare-a-new-review)
+can prepare a form for a fresh review. The Services overview includes an
+optional `work[].recovery` only for the current manager of a stale,
+withdrawable row. The binding must still be managed, the row must be free
+of invalidation and the original service definition and execution identity
+must match an eligible source. This is the same check used before deriving
+the retained service name. A missing or masked label cannot identify a
+source. Older servers omit the object and manual withdrawal remains available.
+
+The server returns `serverId`, `ownerAsPublisher` and the three nullable
+assignment IDs. Each retained assignment must still identify the original
+account and membership generation. A null publisher assignment selects the
+owner only when `ownerAsPublisher` is true. All other nulls require manual
+selection. Preserving a delegated publisher requires three distinct eligible
+teammates. Two suffice when the owner can publish. The overview supplies
+no new permission. The form keeps the source fixed and uses its ID
+internally. A missing retained label stays masked even if the managed
+inventory has a display name.
+
+The browser holds the choices in memory and rechecks the account, managed
+binding, service ID, source revision, mode, local profile and original roles
+before withdrawal. The form opens only after a confirmed 204 and a fresh
+authorized read that no longer contains the old publication and still
+supports the retained choices. A concurrent removal or lost response cannot
+establish that outcome. A change in scope or authority discards preparation.
+An exact retry uses the original withdrawal operation ID and does not
+recreate a draft. An explicit assignment has its own operation ID, followed
+by normal submission, independent review and separate app approval. The
+existing uniqueness constraint still arbitrates competing assignments.
+
 ## Comparing two reviews
 
 The [review screen](../operations/reviewed-services.md#choosing-between-services-with-the-same-name)

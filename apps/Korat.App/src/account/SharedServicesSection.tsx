@@ -13,14 +13,14 @@ import type { PublicationMessageKey } from '@/i18n/publication';
 import { sharingMessages } from '@/i18n/sharing';
 import { api, ApiError } from '@/lib/api';
 import { queryKeys } from '@/lib/queryKeys';
-import type { MeDto, SharingOperationIdentity } from '@/types/api';
+import type { MeDto, SharedServicesDto, SharingOperationIdentity } from '@/types/api';
 import { advancePublication, publicationDecision, publicationRetry, usePublicationDecision } from './publicationDecision';
 import { useMe } from './hooks';
 import { AccountReadPaused } from '@/account/AccountReadPaused';
 import { normalizeAccountId } from './organizationSharing';
-import { AssignServiceRoles, ServiceTargetDetails, SharedServiceWorkCard } from './SharedServiceWorkflow';
-import { decisionSpaceOwner, resolveTarget } from './sharedServiceTargets';
-import type { ServiceCommand, ServiceConfirmation } from './sharedServiceTargets';
+import { AssignServiceRoles, RecoveryDetails, ServiceTargetDetails, SharedServiceWorkCard } from './SharedServiceWorkflow';
+import { decisionSpaceOwner, recoverWork, recoveryIndex, recoverySpace, resolveRecovery, resolveTarget } from './sharedServiceTargets';
+import type { RecoverySelection, ServiceCommand, ServiceConfirmation } from './sharedServiceTargets';
 
 const RETURN_URL = encodeURIComponent('/app/account/services');
 
@@ -33,6 +33,14 @@ const statusMessages = {
 } satisfies Record<ServiceCommand['action'], PublicationMessageKey>;
 
 type ServiceOperation = ServiceConfirmation & { identity: SharingOperationIdentity };
+type ServiceView = SharedServicesDto & { generation: number; lostTarget: boolean };
+type Preparation = {
+  selection: RecoverySelection;
+  view: ServiceView;
+  revision: number;
+  accountRevision: number;
+  operationId: string;
+};
 type Feedback = { kind: 'error' | 'status'; message: PublicationMessageKey };
 
 function servicesQueryKey(accountId: string) {
@@ -145,9 +153,11 @@ function ServicesForAccount({ accountId, accountFetchStatus, refreshAccount }: {
   const [sessionError, setSessionError] = useState<ApiError>();
   const [localFeedback, setFeedback] = useState<Feedback>();
   const [localRetry, setRetry] = useState<ServiceOperation>();
+  const [preparation, setPreparation] = useState<Preparation>();
   const [confirmation, setConfirmation] = useState<{ value: ServiceConfirmation; revision: number }>();
   const mounted = useRef(false);
   const running = useRef(false);
+  const visibilityEpoch = useRef(0);
   const feedbackRegion = useRef<HTMLDivElement>(null);
   const confirmationTrigger = useRef<HTMLElement | null>(null);
   const busy = localBusy || decision.pending;
@@ -171,15 +181,19 @@ function ServicesForAccount({ accountId, accountFetchStatus, refreshAccount }: {
     mounted.current = true;
     function recheck() {
       setConfirmation(undefined);
+      setPreparation(undefined);
+      setFeedback(current => current?.message === 'reviewPrepared' ? { kind: 'status', message: 'serviceWithdrawn' } : current);
       void recheckServices();
     }
     function visibilityChanged() {
+      visibilityEpoch.current++;
       const visible = document.visibilityState === 'visible';
       setForeground(visible);
       if (visible) recheck();
     }
     function pageRestored(event: PageTransitionEvent) {
       if (!event.persisted) return;
+      visibilityEpoch.current++;
       setForeground(document.visibilityState !== 'hidden');
       recheck();
     }
@@ -192,22 +206,48 @@ function ServicesForAccount({ accountId, accountFetchStatus, refreshAccount }: {
     };
   }, [recheckServices]);
 
-  const resolvedRetry = ready && data && retry ? resolveTarget(data, accountId, retry, true) : undefined;
+  const resolvedRetry = ready && data && retry
+    ? ('recovery' in retry && retry.recovery
+      ? resolveRecovery(data, accountId, retry.recovery)?.target
+      : resolveTarget(data, accountId, retry, true))
+    : undefined;
   if (ready && localRetry && !resolvedRetry) {
     setRetry(undefined);
     setFeedback({ kind: 'error', message: 'ambiguousUnavailable' });
   }
 
+  const cachedView = queryClient.getQueryState<ServiceView>(servicesQueryKey(accountId));
+  const cachedAccount = queryClient.getQueryState<MeDto>(queryKeys.auth.me());
+  const preparedCurrent = preparation && cachedView?.status === 'success' && cachedView.fetchStatus === 'idle' &&
+    cachedView.data === preparation.view && cachedView.dataUpdatedAt === preparation.revision &&
+    cachedAccount?.status === 'success' && cachedAccount.fetchStatus === 'idle' &&
+    cachedAccount.dataUpdateCount === preparation.accountRevision &&
+    typeof cachedAccount.data?.userId === 'string' && normalizeAccountId(cachedAccount.data.userId) === accountId && foreground;
+  if (preparation && !preparedCurrent) {
+    setPreparation(undefined);
+    if (localFeedback?.message === 'reviewPrepared') setFeedback({ kind: 'status', message: 'serviceWithdrawn' });
+  }
+  const activePreparation = ready && preparedCurrent && data === preparation.view ? preparation : undefined;
+  const recovery = data && recoveryIndex(data, accountId);
+
   const currentConfirmation = ready && data && confirmation?.revision === query.dataUpdatedAt
-    ? resolveTarget(data, accountId, confirmation.value) : undefined;
+    ? confirmation.value.recovery
+      ? resolveRecovery(data, accountId, confirmation.value.recovery)?.target
+      : resolveTarget(data, accountId, confirmation.value)
+    : undefined;
   if (confirmation && !currentConfirmation) setConfirmation(undefined);
   const activeConfirmation = confirmation && currentConfirmation
-    ? { command: confirmation.value.command, target: currentConfirmation } : undefined;
+    ? { ...confirmation.value, target: currentConfirmation } : undefined;
   const confirmationAction = activeConfirmation?.command.action;
   const withdrawal = activeConfirmation?.command.action === 'withdraw' ? activeConfirmation.command : undefined;
 
   function requestConfirmation(value: ServiceConfirmation, trigger?: HTMLElement) {
     if (!ready || running.current || retry) return;
+    if (preparation && (value.command.action !== 'assign' ||
+      value.command.assignment.bindingId !== preparation.selection.bindingId)) {
+      setPreparation(undefined);
+      setFeedback({ kind: 'status', message: 'serviceWithdrawn' });
+    }
     confirmationTrigger.current = trigger ?? (document.activeElement as HTMLElement | null);
     setConfirmation({ value, revision: query.dataUpdatedAt });
   }
@@ -228,9 +268,36 @@ function ServicesForAccount({ accountId, accountFetchStatus, refreshAccount }: {
     }
   }
 
-  async function execute(operation: ServiceOperation) {
+  async function execute(operation: ServiceOperation, isRetry = false) {
     if (!ready || running.current || operation.identity.accountId !== accountId) return;
-    const { command, identity, target } = operation;
+    const { command, identity, target, recovery } = operation;
+    if (recovery && (command.action !== 'withdraw' || command.id !== recovery.publicationId || !currentView())) return;
+    const epoch = visibilityEpoch.current;
+    const recoveryScope = () => mounted.current && epoch === visibilityEpoch.current &&
+      document.visibilityState !== 'hidden' && publicationDecision(queryClient, accountId) === decision;
+
+    // A stale cache or another account must never authorize preparation.
+    async function readRecoveryView() {
+      if (!recoveryScope()) return;
+      const previousAccount = queryClient.getQueryState<MeDto>(queryKeys.auth.me());
+      await refreshAccount();
+      if (!recoveryScope()) return;
+      const account = queryClient.getQueryState<MeDto>(queryKeys.auth.me());
+      if (account?.status !== 'success' || account.fetchStatus !== 'idle' ||
+        account.dataUpdateCount === previousAccount?.dataUpdateCount ||
+        typeof account.data?.userId !== 'string' || normalizeAccountId(account.data.userId) !== accountId) return;
+      const scope = { queryKey: servicesQueryKey(accountId), exact: true };
+      await queryClient.cancelQueries(scope);
+      const previousView = queryClient.getQueryState<ServiceView>(servicesQueryKey(accountId));
+      if (!recoveryScope()) return;
+      await queryClient.refetchQueries({ ...scope, type: 'active' }, { throwOnError: true });
+      const latestAccount = queryClient.getQueryState<MeDto>(queryKeys.auth.me());
+      const list = queryClient.getQueryState<ServiceView>(servicesQueryKey(accountId));
+      if (recoveryScope() && account === latestAccount && list?.status === 'success' && list.fetchStatus === 'idle' &&
+        list.dataUpdateCount !== previousView?.dataUpdateCount && list.data?.generation === decision.generation) {
+        return { view: list.data, revision: list.dataUpdatedAt, accountRevision: account.dataUpdateCount };
+      }
+    }
     const review = command.action === 'approve' || command.action === 'reject'
       ? publicationRetry({ action: command.action, id: command.id }, target, identity.operationId) : undefined;
     if (decision.retry && (command !== decision.retry.command || identity !== decision.retry.identity)) return;
@@ -242,18 +309,43 @@ function ServicesForAccount({ accountId, accountFetchStatus, refreshAccount }: {
     running.current = true;
     setBusy(true);
     setConfirmation(undefined);
+    setPreparation(undefined);
     setFeedback(undefined);
 
+    let writeStarted = false;
+    let acknowledged = false;
     let recheckAfterWrite = true;
     let uncertain = false;
     try {
+      if (recovery) {
+        const fresh = await readRecoveryView();
+        const match = fresh && resolveRecovery(fresh.view, accountId, recovery);
+        if (!match || !recoveryScope() || match.target.name !== target.name) {
+          setRetry(undefined);
+          setFeedback({ kind: 'error', message: 'preparationChanged' });
+          return;
+        }
+      }
+      writeStarted = true;
       if (command.action === 'assign') {
         await api.organizationSharing.services.assign({ ...identity, ...command.assignment });
       } else {
         await api.organizationSharing.services.update(command.id, command.action, identity);
       }
+      acknowledged = true;
       setRetry(undefined);
       setFeedback({ kind: 'status', message: statusMessages[command.action] });
+      if (recovery && !isRetry) {
+        const fresh = await readRecoveryView();
+        if (fresh) recheckAfterWrite = false;
+        if (fresh && recoveryScope() && !fresh.view.work.some(item => item.id === recovery.publicationId) &&
+          recoverySpace(fresh.view, accountId, recovery)?.canPrepare) {
+          setPreparation({ ...fresh, selection: recovery, operationId: identity.operationId });
+          setFeedback({ kind: 'status', message: 'reviewPrepared' });
+        } else {
+          setFeedback({ kind: 'error', message: 'withdrawalConfirmedWithoutForm' });
+        }
+      }
     } catch (error) {
       const status = error instanceof ApiError ? error.status : undefined;
       if (status === 401 || status === 403) {
@@ -264,6 +356,9 @@ function ServicesForAccount({ accountId, accountFetchStatus, refreshAccount }: {
           setRetry(undefined);
           setSessionError(new ApiError(status, 'Sign in again'));
         }
+      } else if (recovery && acknowledged) {
+        setRetry(undefined);
+        setFeedback({ kind: 'error', message: 'withdrawalConfirmedWithoutForm' });
       } else if (status === 404 || status === 409) {
         setRetry(undefined);
         const message = operation.command.action === 'assign' && status === 409 ? 'rolesConflict' : 'serviceChanged';
@@ -271,6 +366,9 @@ function ServicesForAccount({ accountId, accountFetchStatus, refreshAccount }: {
       } else if (status === 400) {
         setRetry(undefined);
         setFeedback({ kind: 'error', message: 'invalidRoles' });
+      } else if (recovery && (!writeStarted || !recoveryScope())) {
+        setRetry(undefined);
+        setFeedback({ kind: 'error', message: 'preparationChanged' });
       } else {
         uncertain = true;
         if (!review) {
@@ -303,6 +401,7 @@ function ServicesForAccount({ accountId, accountFetchStatus, refreshAccount }: {
         <Button type="button" variant="outline" className="min-h-10" disabled={busy || refreshing}
           onClick={() => {
             setConfirmation(undefined);
+            setPreparation(undefined);
             if (!retry) setFeedback(undefined);
             void query.refetch();
           }}>
@@ -327,7 +426,7 @@ function ServicesForAccount({ accountId, accountFetchStatus, refreshAccount }: {
             })}</h4>
             <ServiceTargetDetails target={resolvedRetry} accountId={accountId}
               spaceOwner={data && decisionSpaceOwner(data, accountId, retry.command)} />
-            <Button type="button" className="min-h-10" onClick={() => void execute({ ...retry, target: resolvedRetry })}>
+            <Button type="button" className="min-h-10" onClick={() => void execute({ ...retry, target: resolvedRetry }, true)}>
               {sharingText.retry}
             </Button>
             {decision.retry && (
@@ -373,7 +472,8 @@ function ServicesForAccount({ accountId, accountFetchStatus, refreshAccount }: {
                 {data.work.map((item) => (
                   <li key={item.id} className="min-w-0">
                     <SharedServiceWorkCard item={item} accountId={accountId} disabled={!ready || Boolean(retry)}
-                      showReviewOwner={ready} onConfirm={requestConfirmation} />
+                      showReviewOwner={ready} onConfirm={requestConfirmation}
+                      recovery={recovery && recoverWork(data, accountId, item, recovery)} />
                   </li>
                 ))}
               </ul>
@@ -382,10 +482,15 @@ function ServicesForAccount({ accountId, accountFetchStatus, refreshAccount }: {
           {data.managed.length > 0 && (
             <section aria-labelledby="service-manage-heading" className="space-y-3">
               <h4 id="service-manage-heading" className="font-semibold">{t.manageServices}</h4>
-              {data.managed.map((space) => (
-                <AssignServiceRoles key={space.bindingId} space={space} accountId={accountId}
-                  disabled={!ready || Boolean(retry)} onConfirm={requestConfirmation} />
-              ))}
+              {data.managed.filter(space => recovery?.bindings.has(space.bindingId)).map((space) => {
+                const prepared = activePreparation?.selection.bindingId === space.bindingId ? activePreparation : undefined;
+                return <AssignServiceRoles key={prepared ? prepared.operationId : space.bindingId}
+                  space={space} accountId={accountId} disabled={!ready || Boolean(retry)}
+                  preparation={prepared?.selection} onCancelPreparation={() => {
+                    setPreparation(undefined);
+                    setFeedback(undefined);
+                  }} onConfirm={requestConfirmation} />;
+              })}
             </section>
           )}
         </>
@@ -393,10 +498,21 @@ function ServicesForAccount({ accountId, accountFetchStatus, refreshAccount }: {
       {activeConfirmation && confirmationAction && (
         <ConfirmDialog
           open
-          onOpenChange={(open) => { if (!open) setConfirmation(undefined); }}
-          title={formatMessage(t[`${confirmationAction}Title`], { name: activeConfirmation.target.name ?? t.unavailableService })}
+          onOpenChange={(open) => {
+            if (!open) {
+              setConfirmation(undefined);
+              if (preparation) {
+                setPreparation(undefined);
+                setFeedback({ kind: 'status', message: 'serviceWithdrawn' });
+              }
+            }
+          }}
+          title={formatMessage(t[`${confirmationAction}Title`], {
+            name: activeConfirmation.target.name ?? (activeConfirmation.recovery ? t.originalService : t.unavailableService),
+          })}
           description={withdrawal ? formatMessage(t.withdrawDescription, { id: withdrawal.id }) : t[`${confirmationAction}Description`]}
-          confirmLabel={confirmationAction === 'assign' ? t.assignRoles : t[confirmationAction]}
+          confirmLabel={activeConfirmation.recovery ? t.prepareWithdraw :
+            confirmationAction === 'assign' ? t.assignRoles : t[confirmationAction]}
           focusTitleOnOpen
           destructive={confirmationAction === 'reject' || confirmationAction === 'withdraw'}
           onCloseAutoFocus={(event) => {
@@ -414,6 +530,7 @@ function ServicesForAccount({ accountId, accountFetchStatus, refreshAccount }: {
         >
           <ServiceTargetDetails target={activeConfirmation.target} accountId={accountId}
             spaceOwner={data && decisionSpaceOwner(data, accountId, activeConfirmation.command)} />
+          {activeConfirmation.recovery && <RecoveryDetails selection={activeConfirmation.recovery} />}
         </ConfirmDialog>
       )}
     </>
