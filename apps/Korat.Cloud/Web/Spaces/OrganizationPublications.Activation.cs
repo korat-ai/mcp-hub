@@ -149,6 +149,7 @@ internal sealed partial class OrganizationPublications
             if (db.Database.CurrentTransaction != tx || db.ChangeTracker.HasChanges())
                 throw new InvalidOperationException("Save and validate activation in the original transaction.");
             var saved = await RequireSavedActivationAsync(db, activation, request, decision, grant, token);
+            await InitializeActionEnrollmentAsync(db, activation, saved, token);
             if (!await db.Set<MemberConsentProof>().AnyAsync(p => p.AttemptId == decision.AttemptId &&
                     p.StateDigest == consent.Proof.StateDigest && p.ChallengeDigest == consent.Proof.ChallengeDigest, token))
                 throw new SharingRejected(Conflict);

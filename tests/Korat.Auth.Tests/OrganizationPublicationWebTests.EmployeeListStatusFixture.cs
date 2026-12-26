@@ -166,7 +166,7 @@ public sealed partial class OrganizationPublicationWebTests
         {
             var key = new MemberToolWitnessKey(opening.Pin, opening.Consumer.Value, handle, receiver.TransferTarget!.ReceiverId,
                 sessionId.Value, session.AgentConnectionId.Value, scope.ObserverId, current.Revision,
-                current.SnapshotId!.Value, streamId);
+                current.Status == MemberToolStatus.Unavailable ? Guid.Empty : current.SnapshotId!.Value, streamId);
             return new EmployeeListReads(key, new(execution, streamId, reservation.Binding.ActivationVersion, Guid.NewGuid()));
         }
         return (observer, scope, Reads);

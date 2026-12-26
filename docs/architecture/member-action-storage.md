@@ -47,7 +47,7 @@ and stay outside this store. Verify coverage in both directions against the
 grant and activation tables. Reject inconsistent links. Never repair missing
 policies on read. A retired grant stays unusable.
 
-In the same migration, serialize the backfill with issuance and install a
+In the first migration, serialize the backfill with issuance and install a
 row trigger on `Grants` after insert for non-null `MemberActivationId`.
 [Issuance](../../apps/Korat.Cloud/Web/Spaces/OrganizationPublications.Activation.cs)
 inserts the activation first. The [forward foreign key](../../src/Korat.Persistence/Migrations/20261214123023_AddMemberActivations.cs)
@@ -58,6 +58,12 @@ an already inserted OAuth authorization. Only this initial state can omit
 the service stamp. Every owner edit records the verified stamp, including
 a return to service-wide access. Readers always rebuild the live scope.
 Rollback of issuance leaves no policy. Reissue never copies an earlier choice.
+
+The [enrollment migration](member-action-enrollment.md) preserves this
+initializer for compatible approvals. For a restricted approval the issuer
+must instead save an empty restricted policy with the verified stamp in
+the activation transaction. An owner may change individual choices on that
+grant. Service-wide access requires a new, explicitly compatible approval.
 
 ## Save protocol
 

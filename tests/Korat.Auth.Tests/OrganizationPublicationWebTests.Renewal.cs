@@ -98,14 +98,18 @@ public sealed partial class OrganizationPublicationWebTests
     }
 
     private static async Task<RequestRow> RequestRenewalApprovalAsync(HttpClient browser, Account owner,
-        Account employee, Guid publication, bool offline, string clientId = ConsentClientId, int option = 0)
+        Account employee, Guid publication, bool offline, string clientId = ConsentClientId, int option = 0,
+        Func<RequestRow, Task>? approve = null)
     {
         var (url, _) = BeginRenewalAuthorization(ConsentOrigin + "/mcp", offline, clientId: clientId);
         await SubmitServiceRequestAsync(browser, option, url);
         var request = Assert.Single((await ReadRequestsAsync(owner)).Received,
             r => r.PublicationId == publication && r.EmployeeId == employee.Id && r.Status == "pending");
         Assert.Equal(clientId, request.ClientId);
-        Assert.Equal(NoContent, await ActOnRequestAsync(owner, request, "approve"));
+        if (approve is null)
+            Assert.Equal(NoContent, await ActOnRequestAsync(owner, request, "approve"));
+        else
+            await approve(request);
         var approval = Assert.Single((await ReadRequestsAsync(employee)).Sent, r => r.Id == request.Id);
         Assert.Equal("approved", approval.Status);
         Assert.Equal(offline, approval.OfflineAccess);

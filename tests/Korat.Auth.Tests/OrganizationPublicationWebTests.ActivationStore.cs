@@ -45,11 +45,12 @@ public sealed partial class OrganizationPublicationWebTests
 
     private static async Task<MemberActivationCommand> ApproveForActivationAsync(KoratDbContext db,
         OrganizationPublications service, SharingActor owner, SharingActor member, MemberConsentCommand consent,
-        ReviewClock clock)
+        ReviewClock clock, bool restricted = false)
     {
         var revision = await service.DecideConsentAsync(member, consent with { Proof = SyntheticRequestProof() }, default);
         var pending = await db.Set<MemberServiceRequest>().AsNoTracking().SingleAsync(r => r.ConsentRevision == revision);
-        await service.DecideRequestAsync(owner, pending.Id, pending.Version, "approve", default);
+        if (restricted) await service.ApproveRestrictedRequestAsync(owner, pending.Id, pending.Version, default);
+        else await service.DecideRequestAsync(owner, pending.Id, pending.Version, "approve", default);
         var approved = await db.Set<MemberServiceRequest>().AsNoTracking().SingleAsync(r => r.Id == pending.Id);
         Assert.Equal("approved", approved.Status);
         return new(approved.Id, approved.Version, FreshActivationConsent(consent, clock));

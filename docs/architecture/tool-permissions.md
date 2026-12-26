@@ -285,6 +285,8 @@ serialize a revocation with a remote send. The [storage contract for owner
 decisions](member-action-storage.md) covers the isolated transaction and its
 limits. The [internal employee reader](member-action-reader.md) defines
 how to check a listing and a direct request against the same admission.
+[Restricted issuance](member-action-enrollment.md) binds the owner's
+approval to an empty initial selection in the original grant transaction.
 Serving integration, owner UI, final dispatch checks and rollback remain
 prerequisites for restricted access.
 

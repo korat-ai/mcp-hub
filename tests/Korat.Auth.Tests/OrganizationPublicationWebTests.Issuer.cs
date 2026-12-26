@@ -34,6 +34,16 @@ public sealed partial class OrganizationPublicationWebTests
     [InlineData("Unacknowledged")]
     [InlineData("ReadFailed")]
     public Task MemberIssuerWithholdsTheCallbackAndNeverReissuesAfterFailure(string fault) =>
+        AssertMemberIssuanceFailureAsync(fault, restricted: false);
+
+    [Theory]
+    [InlineData("Deferred")]
+    [InlineData("Unacknowledged")]
+    [InlineData("ReadFailed")]
+    public Task MemberEnrollmentFailedOrUncertainCommitNeverReissuesThePolicy(string fault) =>
+        AssertMemberIssuanceFailureAsync(fault, restricted: true);
+
+    private static Task AssertMemberIssuanceFailureAsync(string fault, bool restricted) =>
         WithFreshDatabaseAsync(async connection =>
         {
             var clock = new ReviewClock();
@@ -73,7 +83,9 @@ public sealed partial class OrganizationPublicationWebTests
                                 await db.Set<OpenIddictEntityFrameworkCoreToken>().CountAsync() == 1 &&
                                 await db.Set<MemberActivation>().CountAsync() == 1 &&
                                 !await read.Set<OpenIddictEntityFrameworkCoreToken>().AnyAsync() &&
-                                !await read.Set<MemberActivation>().AnyAsync();
+                                !await read.Set<MemberActivation>().AnyAsync() &&
+                                (!restricted || !await read.Set<MemberActionPolicyRecord>().AnyAsync() &&
+                                    !await db.Set<MemberActionPolicyRecord>().AnyAsync());
                             if (deadlineTest)
                             {
                                 var saved = await db.Set<OpenIddictEntityFrameworkCoreToken>().AsNoTracking().SingleAsync();
@@ -131,7 +143,7 @@ public sealed partial class OrganizationPublicationWebTests
             using var owner = await SignInAsync(app, "owner");
             using var employee = await SignInAsync(app, "employee");
             using var browser = ConsentBrowser(app, employee);
-            var approval = await ApproveConfirmationAsync(app, owner, employee, browser);
+            var approval = await ApproveConfirmationAsync(app, owner, employee, browser, restricted: restricted);
             var form = await ConfirmationFormAsync(browser, ConsentUrl());
             var fields = form.Submit("member_activate", null);
             await using var before = Database(app);
@@ -187,14 +199,18 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Equal(priorProofs + (committed ? 1 : 0), await after.Set<MemberConsentProof>().CountAsync());
             if (committed)
             {
+                var policy = restricted ? await AssertEmptyEnrollmentAsync(after, request) : null;
                 using var replay = await PostConsentAsync(browser, fields);
                 Assert.Equal(Conflict, replay.StatusCode);
                 Assert.False(replay.Headers.Contains("Location") || replay.Headers.Contains("Set-Cookie"));
                 await AssertConfirmationCommittedAsync(app.Services, approval, code!);
+                if (restricted)
+                    Assert.Equivalent(policy, await AssertEmptyEnrollmentAsync(after, request), strict: true);
             }
             else
             {
                 await AssertNoActivationAsync(after, request, head);
+                if (restricted) Assert.False(await after.Set<MemberActionPolicyRecord>().AnyAsync());
                 await using var scope = app.Services.CreateAsyncScope();
                 var manager = scope.ServiceProvider.GetRequiredService<IOpenIddictTokenManager>();
                 Assert.True(await manager.FindByReferenceIdAsync(code!) is null, "A rolled-back code survived in the token cache.");

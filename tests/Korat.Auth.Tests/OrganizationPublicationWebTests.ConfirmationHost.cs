@@ -15,14 +15,15 @@ namespace Korat.Auth.Tests;
 public sealed partial class OrganizationPublicationWebTests
 {
     private static async Task<RequestRow> ApproveConfirmationAsync(WebApplication app, Account owner,
-        Account employee, HttpClient browser, string? url = null)
+        Account employee, HttpClient browser, string? url = null, bool restricted = false)
     {
         using var reviewer = await SignInAsync(app, "reviewer");
         var publication = await ShareForConsentAsync(app, owner, reviewer, employee, "North");
         await SubmitServiceRequestAsync(browser, url: url);
         var pending = Assert.Single((await ReadRequestsAsync(owner)).Received);
         Assert.Equal(publication, pending.PublicationId);
-        Assert.Equal(NoContent, await ActOnRequestAsync(owner, pending, "approve"));
+        if (restricted) await ApproveEnrolledActionRequestAsync(app.Services, owner, pending);
+        else Assert.Equal(NoContent, await ActOnRequestAsync(owner, pending, "approve"));
         var approval = Assert.Single((await ReadRequestsAsync(employee)).Sent);
         Assert.Equal("approved", approval.Status);
         Assert.Equal(pending.Id, approval.Id);
