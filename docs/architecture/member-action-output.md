@@ -26,9 +26,10 @@ callback return proves neither an HTTP response nor receipt on a device.
    behind other pushes on this consumer. A missing or stale result can
    produce only a new refusal for the original typed request. The
    [local router](../../apps/Korat.Cloud/Gateways/SessionRoutingTable.ActionReply.cs)
-   checks the receiver ID, connection, handle and backend binding. A
-   missing typed writer, missing route or other receiver cannot receive
-   the reply through the ordinary writer or the backplane.
+   checks the receiver ID, connection, handle and backend binding.
+   An incompatible local writer or a different receiver ends the attempt.
+   Only the absence of a local registration permits a separate
+   [typed transfer](member-action-transfer.md) of a confirmed source result.
 3. Take the recipient's writer semaphore. Finish employee and receiver
    checks. Reconstruct the action at this point, including after the
    receiver's own asynchronous admission. A service-level permission
@@ -41,13 +42,18 @@ callback return proves neither an HTTP response nor receipt on a device.
    after releasing that semaphore. Track cleanup for this registration
    even if the consumer has stopped waiting.
 
-The worker records the attempt ID when a typed callback is admitted,
-including a refusal with no source row. Only the same execution accepts
-this dispatch. A repeat on its FIFO cannot invoke the recipient again.
-Keep those IDs until the execution retires. Their count grows with
-charged replies within the session byte cap. Include this memory cost in
-capacity testing before activation. The persistent start and output
-records remain independent of the in-memory duplicate check.
+The worker records the attempt ID at the first dequeue on the original
+execution, including refusals and work stopped before any bytes were sent.
+A repeat on that FIFO cannot choose a new route. Charge response bytes
+only when a callback or publication begins. Keep all IDs until the
+execution retires. A minimal response line exceeds 32 bytes. Use the
+session byte ceiling divided by 32 as a separate maximum ID count,
+including uncharged attempts. At capacity reject new attempts before
+starting any work and retain previous IDs. This permits up to
+8,192,000 entries per execution. Memory usage depends on the set layout.
+Measure actual costs and set per-organization limits before activation.
+The persistent start and output records remain independent of the
+in-memory duplicate check.
 
 ## Ordering and interruption
 
@@ -91,8 +97,9 @@ and [schema](../../tests/Korat.Persistence.Tests/MemberActionOutputMigrationTest
 checks distinguish source attempts, offered results, fresh refusals,
 observed returns and outstanding history.
 
-- [Transfer](https://github.com/korat-ai/mcp-hub/issues/352) needs separate
-  decisions at publication and the remote receiver.
+- [Transfer](member-action-transfer.md) makes separate decisions at
+  publication and the remote receiver. The local callback and publication
+  share a single initial route per attempt.
 - [Space aggregation](https://github.com/korat-ai/mcp-hub/issues/353) must
   accept only the exact typed response into the pending operation. Caller
   cancellation after the [Orleans call](https://learn.microsoft.com/en-us/dotnet/orleans/grains/cancellation-tokens)

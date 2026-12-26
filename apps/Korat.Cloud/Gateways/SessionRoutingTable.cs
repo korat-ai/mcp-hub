@@ -150,10 +150,12 @@ public sealed partial class SessionRoutingTable : IAsyncDisposable
         Func<string, ISessionGrain> sessionGrainFactory,
         Func<string, IHttpMcpProxyGrain> httpMcpProxyGrainFactory,
         ILogger<SessionRoutingTable> logger,
-        MemberTransferStore? transfers = null)
+        MemberTransferStore? transfers = null,
+        IServiceScopeFactory? actionScopes = null)
     {
         _backplane = backplane;
         _transfers = transfers;
+        _actionScopes = actionScopes;
         _routeResolver = routeResolver;
         _inspector = inspector;
         _sessionGrainFactory = sessionGrainFactory;
@@ -408,8 +410,7 @@ public sealed partial class SessionRoutingTable : IAsyncDisposable
             var subscription = await (_backplane switch
             {
                 NatsRelayBackplane nats when entry.TransferTarget is not null =>
-                    nats.SubscribeTransferAsync(entry.Connection, Transfer, cancellationToken,
-                        (attempt, session, budget) => WithholdClosedTransferAsync(entry, attempt, session, budget)),
+                    SubscribeAgentTransfersAsync(nats, entry, Transfer, cancellationToken),
                 NatsRelayBackplane nats when entry.ConfirmDrained is not null =>
                     nats.SubscribeObservedConnectionAsync(entry.Connection, Receive, cancellationToken),
                 _ => _backplane.SubscribeConnectionAsync(entry.Connection, Receive, cancellationToken)

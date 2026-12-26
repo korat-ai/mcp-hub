@@ -730,6 +730,12 @@ namespace Korat.Persistence.Migrations
                     b.Property<Guid>("AttemptId")
                         .HasColumnType("uuid");
 
+                    b.Property<string>("Stage")
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasDefaultValue("local");
+
                     b.Property<Guid>("ActivationId")
                         .HasColumnType("uuid");
 
@@ -760,7 +766,12 @@ namespace Korat.Persistence.Migrations
                         .HasMaxLength(16)
                         .HasColumnType("character varying(16)");
 
-                    b.HasKey("AttemptId");
+                    b.HasKey("AttemptId", "Stage");
+
+                    b.HasIndex("AttemptId")
+                        .IsUnique()
+                        .HasDatabaseName("IX_MemberActionOutputs_Initial")
+                        .HasFilter("\"Stage\" IN ('local', 'publication')");
 
                     b.HasIndex("ReservationId")
                         .IsUnique();
@@ -777,6 +788,8 @@ namespace Korat.Persistence.Migrations
                     b.ToTable("MemberActionOutputs", null, t =>
                         {
                             t.HasCheckConstraint("MemberActionOutputIdentity", "\"AttemptId\" <> '00000000-0000-0000-0000-000000000000'\nAND \"ReservationId\" <> '00000000-0000-0000-0000-000000000000'\nAND \"ActivationId\" <> '00000000-0000-0000-0000-000000000000'\nAND btrim(\"GrantId\") <> ''\nAND \"Digest\" COLLATE \"C\" ~ '^[0-9A-F]{64}$'");
+
+                            t.HasCheckConstraint("MemberActionOutputStage", "\"Stage\" IN ('local', 'publication', 'receiver')");
 
                             t.HasCheckConstraint("MemberActionOutputState", "isfinite(\"ReservedAt\") AND (\n    (\"State\" IN ('pending', 'uncertain') AND \"InvokedAt\" IS NULL AND \"FinishedAt\" IS NULL) OR\n    (\"State\" = 'skipped' AND \"InvokedAt\" IS NULL AND \"FinishedAt\" IS NOT NULL\n        AND isfinite(\"FinishedAt\") AND \"FinishedAt\" >= \"ReservedAt\") OR\n    (\"State\" = 'invoked' AND \"InvokedAt\" IS NOT NULL AND \"FinishedAt\" IS NULL\n        AND isfinite(\"InvokedAt\") AND \"InvokedAt\" >= \"ReservedAt\") OR\n    (\"State\" = 'returned' AND \"InvokedAt\" IS NOT NULL AND \"FinishedAt\" IS NOT NULL\n        AND isfinite(\"InvokedAt\") AND isfinite(\"FinishedAt\")\n        AND \"InvokedAt\" >= \"ReservedAt\" AND \"FinishedAt\" >= \"InvokedAt\"))");
                         });
@@ -1978,6 +1991,15 @@ namespace Korat.Persistence.Migrations
                     b.Property<Guid>("AttemptId")
                         .HasColumnType("uuid");
 
+                    b.Property<Guid?>("ActionClaimId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("ActionFinishId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("ActionId")
+                        .HasColumnType("uuid");
+
                     b.Property<DateTimeOffset?>("ClaimedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -1989,8 +2011,15 @@ namespace Korat.Persistence.Migrations
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)");
 
+                    b.Property<Guid?>("PublicationId")
+                        .HasColumnType("uuid");
+
                     b.Property<Guid>("ReceiverId")
                         .HasColumnType("uuid");
+
+                    b.Property<string>("ReplyDigest")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
 
                     b.Property<DateTimeOffset>("ReservedAt")
                         .HasColumnType("timestamp with time zone");
@@ -2000,12 +2029,27 @@ namespace Korat.Persistence.Migrations
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)");
 
+                    b.Property<Guid?>("SourceReservationId")
+                        .HasColumnType("uuid");
+
                     b.Property<bool>("Withheld")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("boolean")
                         .HasDefaultValue(false);
 
                     b.HasKey("AttemptId");
+
+                    b.HasIndex("ActionClaimId")
+                        .IsUnique()
+                        .HasFilter("\"ActionClaimId\" IS NOT NULL");
+
+                    b.HasIndex("ActionFinishId")
+                        .IsUnique()
+                        .HasFilter("\"ActionFinishId\" IS NOT NULL");
+
+                    b.HasIndex("ActionId")
+                        .IsUnique()
+                        .HasFilter("\"ActionId\" IS NOT NULL");
 
                     b.HasIndex("Handle");
 
@@ -2944,8 +2988,8 @@ namespace Korat.Persistence.Migrations
             modelBuilder.Entity("Korat.Persistence.MemberActionOutput", b =>
                 {
                     b.HasOne("Korat.Persistence.MemberActionStart", null)
-                        .WithOne()
-                        .HasForeignKey("Korat.Persistence.MemberActionOutput", "AttemptId")
+                        .WithMany()
+                        .HasForeignKey("AttemptId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });

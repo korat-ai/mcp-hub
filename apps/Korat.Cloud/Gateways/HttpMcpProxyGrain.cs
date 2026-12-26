@@ -389,14 +389,22 @@ public sealed partial class HttpMcpProxyGrain(
                     if (toolStreams is not null)
                         consumer.Tools.Bind(reservation, consumer.Execution, target?.ServerId.Value);
                 }
-                // This FIFO is the only dequeue for this exact execution. An
-                // earlier invocation, even a refusal or a fault, consumes the
-                // attempt. Do not turn its duplicate into a second callback.
-                if (frame.Action is { } repeated && consumer.HasOffered(repeated.AttemptId))
+                // Consume the attempt on this execution's single FIFO. Even
+                // a publication stopped before the first byte must never
+                // become a refusal on a newly installed local route.
+                if (frame.Action is { } action)
                 {
-                    frame.StartDecision?.TrySetResult();
-                    admitting = null;
-                    continue;
+                    var decision = consumer.Attempts.Begin(action.AttemptId);
+                    if (decision != ActionAttempts.Decision.New)
+                    {
+                        if (decision == ActionAttempts.Decision.Duplicate)
+                            frame.StartDecision?.TrySetResult();
+                        else
+                            frame.StartDecision?.TrySetException(new InvalidOperationException(
+                                "The observed tool is unavailable."));
+                        admitting = null;
+                        continue;
+                    }
                 }
                 WorkerResponse? response = null;
                 try
@@ -1129,7 +1137,7 @@ public sealed partial class HttpMcpProxyGrain(
     /// max_payload, a dead local stream not yet re-established) — routine and NOT evidence the
     /// session is closed; the caller must keep draining, not wedge the pipeline over one failed push.
     /// </summary>
-    private enum PushOutcome { Delivered, CapExceeded, Undeliverable, WitnessChanged }
+    private enum PushOutcome { Delivered, Published, CapExceeded, Undeliverable, WitnessChanged }
 
     /// <summary>
     /// Finding 16, M3: the AUTHORITATIVE response-leg session-hard-limit (250 MB) check, owned by
@@ -1200,7 +1208,7 @@ public sealed partial class HttpMcpProxyGrain(
                     .WaitAsync(closeTimeout.Token);
                 return PushOutcome.CapExceeded;
             }
-            if (outcome == PushOutcome.WitnessChanged) return outcome;
+            if (outcome is PushOutcome.WitnessChanged or PushOutcome.Published) return outcome;
             if (consumer.Lifetime.IsCancellationRequested) return PushOutcome.Undeliverable;
             if (outcome != PushOutcome.Delivered)
             {
@@ -1246,6 +1254,36 @@ public sealed partial class HttpMcpProxyGrain(
     private static void ShutdownConsumer(ConsumerUpstream consumer)
         => consumer.Stop();
 
+    // The FIFO owns this set through execution retirement. Even a minimal
+    // normalized JSON-RPC result with a positive numeric ID is over 32 bytes.
+    // Keep the corresponding upper bound on the number of remembered IDs
+    // when a route is withheld without charging any response bytes.
+    internal sealed class ActionAttempts(int capacity)
+    {
+        internal const int Limit = (int)(PayloadLimitPolicy.DefaultSessionHardLimitBytes / 32);
+        internal enum Decision { New, Duplicate, Full }
+
+        private readonly HashSet<Guid> _seen = [];
+        private Guid? _chargeable;
+
+        internal Decision Begin(Guid attempt)
+        {
+            _chargeable = null;
+            if (_seen.Contains(attempt)) return Decision.Duplicate;
+            if (_seen.Count >= capacity) return Decision.Full;
+            _seen.Add(attempt);
+            _chargeable = attempt;
+            return Decision.New;
+        }
+
+        internal void Charge(Guid attempt)
+        {
+            if (_chargeable != attempt)
+                throw new InvalidOperationException("An action reply was not pending.");
+            _chargeable = null;
+        }
+    }
+
     /// <summary>
     /// One consumer session's upstream MCP session state (Crux Finding 14). Finding 16, M6: FIFO
     /// via a Channel + exactly one worker task (replaces the SemaphoreSlim gate). Finding 16, M3:
@@ -1284,15 +1322,12 @@ public sealed partial class HttpMcpProxyGrain(
         public bool Retiring { get; private set; }
         public long BytesPushed { get; set; }
 
-        // Only this worker admits typed pushes, one at a time under PushGate.
-        // Keep IDs through the execution, including refusals with no source
-        // row. Every entry consumes the same session byte budget as its reply.
-        private HashSet<Guid>? _offered;
-        public bool HasOffered(Guid attempt) => _offered?.Contains(attempt) == true;
+        // Only an invocation admitted under PushGate consumes response bytes.
+        private ActionAttempts? _attempts;
+        internal ActionAttempts Attempts => _attempts ??= new(ActionAttempts.Limit);
         public void ChargeOffer(MemberActionReply reply)
         {
-            if (!(_offered ??= []).Add(reply.Dispatch.AttemptId))
-                throw new InvalidOperationException("An action reply was already offered.");
+            Attempts.Charge(reply.Dispatch.AttemptId);
             BytesPushed += reply.Bytes.Length;
         }
         public Channel<QueuedFrame> Inbox { get; } = Channel.CreateUnbounded<QueuedFrame>();

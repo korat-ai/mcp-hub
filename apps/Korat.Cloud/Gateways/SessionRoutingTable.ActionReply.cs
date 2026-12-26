@@ -5,20 +5,37 @@ namespace Korat.Cloud.Gateways;
 
 public sealed partial class SessionRoutingTable
 {
-    // There is intentionally no generic frame and no backplane fallback.
-    // An old or remote receiver cannot interpret a typed action reply yet.
+    // Route once. A local registration, even an incompatible one, rules out
+    // publication. A remote attempt never falls back to an ordinary frame.
     internal async Task<MemberReplyOutcome> PushActionReplyAsync(SessionId session, ConnectionId connection,
         MemberActionReply reply, MemberActionRelease? release, Func<CancellationToken, Task<bool>> authorize,
         long remaining, Action chargeOffer, CancellationToken ct)
     {
         var dispatch = reply.Dispatch;
         if (dispatch.Evidence.SessionId != session.Value || dispatch.Evidence.ConnectionId != connection.Value ||
-            (release is null ? !reply.IsRefusal : !ReferenceEquals(release.Reply, reply)) ||
-            !_agentStreamsByConnection.TryGetValue(connection, out var entry) ||
-            entry.Writer is not IMemberActionReplyWriter writer || entry.AdmitFrame is not { } admit ||
+            (release is null ? !reply.IsRefusal : !ReferenceEquals(release.Reply, reply)))
+            return MemberReplyOutcome.Rejected;
+        if (!_agentStreamsByConnection.TryGetValue(connection, out var entry))
+            return release is not null && _transfers is not null && _backplane is NatsRelayBackplane nats
+                ? await PublishActionTransferAsync(nats, release, authorize, remaining, chargeOffer, ct)
+                : MemberReplyOutcome.Rejected;
+        if (release is not null && entry.TransferTarget?.Handle != release.Handle)
+            return MemberReplyOutcome.Rejected;
+        return await DeliverActionReplyAsync(entry, reply, release is null ? null : release.WriteAsync,
+            authorize, remaining, chargeOffer, ct);
+    }
+
+    private async Task<MemberReplyOutcome> DeliverActionReplyAsync(AgentStreamEntry entry, MemberActionReply reply,
+        AdmitMemberReply? release, Func<CancellationToken, Task<bool>>? authorize, long remaining,
+        Action? chargeOffer, CancellationToken ct)
+    {
+        var dispatch = reply.Dispatch;
+        var connection = entry.Connection;
+        var session = new SessionId(dispatch.Evidence.SessionId);
+        if (entry.Writer is not IMemberActionReplyWriter writer || entry.AdmitFrame is not { } admit ||
             entry.TransferTarget is not { } target || target.ReceiverId != dispatch.ReceiverId ||
-            SpaceMcpConsumerIdentity.SyntheticConnectionId(target.Handle) != connection ||
-            release is not null && release.Handle != target.Handle)
+            dispatch.Evidence.ConnectionId != connection.Value ||
+            SpaceMcpConsumerIdentity.SyntheticConnectionId(target.Handle) != connection)
             return MemberReplyOutcome.Rejected;
 
         bool Bound() => CanWriteToAgentRegistration(entry) && entry.BackendSessions?.Contains(session.Value) == true;
@@ -28,6 +45,11 @@ public sealed partial class SessionRoutingTable
         Relay.V1.PayloadLimitExceeded? limit = null;
         var grainLimit = false;
         var outcome = MemberReplyOutcome.Unknown;
+        // Admission and the typed callback can both unregister after an
+        // await. Keep self-removal scoped to this registration even if
+        // another receiver now owns the address, locally or over NATS.
+        var previous = _agentCallback.Value;
+        _agentCallback.Value = entry;
         try
         {
             lock (_agentRegistrationGate)
@@ -37,7 +59,7 @@ public sealed partial class SessionRoutingTable
             using (var budget = CancellationTokenSource.CreateLinkedTokenSource(ct))
             {
                 budget.CancelAfter(TimeSpan.FromSeconds(8));
-                if (!await AuthorizeOutputAsync(authorize, budget.Token) ||
+                if ((authorize is not null && !await AuthorizeOutputAsync(authorize, budget.Token)) ||
                     !await AuthorizeOutputAsync(token => admit(session.Value, token), budget.Token))
                     return MemberReplyOutcome.Rejected;
             }
@@ -54,7 +76,7 @@ public sealed partial class SessionRoutingTable
                     }
                     limit = AccountHttpResponse(session, reply.Bytes.Length);
                     if (limit is not null) return null;
-                    chargeOffer();
+                    chargeOffer?.Invoke();
                     admitted = new(TaskCreationOptions.RunContinuationsAsynchronously);
                     entry.AdmittedWrite = admitted;
                 }
@@ -62,7 +84,7 @@ public sealed partial class SessionRoutingTable
             }
 
             if (release is not null)
-                outcome = await release.WriteAsync(Begin, ct);
+                outcome = await release(Begin, ct);
             else
                 outcome = Begin(static () => true) is { } refusal && await refusal ? MemberReplyOutcome.Delivered : MemberReplyOutcome.Rejected;
             if (grainLimit) return MemberReplyOutcome.CapExceeded;
@@ -70,10 +92,14 @@ public sealed partial class SessionRoutingTable
         }
         catch (Exception)
         {
-            return outcome;
+            // Close and timeout can cancel admission after a remote claim.
+            // With no writer entry the claim may be withheld. Once Begin
+            // admitted a write, keep the independent uncertainty record.
+            return admitted is null ? MemberReplyOutcome.Rejected : outcome;
         }
         finally
         {
+            _agentCallback.Value = previous;
             if (admitted is not null)
             {
                 lock (_agentRegistrationGate)

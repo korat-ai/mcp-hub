@@ -69,7 +69,8 @@ public sealed partial class OrganizationPublicationWebTests
             {
                 await migrator.MigrateAsync(TransferMigration);
                 Assert.Empty(await db.Set<MemberTransferCoverage>().ToListAsync());
-                Assert.Empty(await db.Set<MemberTransferAttempt>().ToListAsync());
+                // This test stops at the first transfer schema, before action columns exist.
+                Assert.False(await db.Set<MemberTransferAttempt>().AnyAsync());
                 Assert.Equal(receiver, await db.Set<MemberConsumerRegistration>().Select(i => i.ReceiverId).SingleAsync());
                 await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
                 await AssertResponseConstraintAsync(TransferCoverageGuard, () =>
@@ -170,7 +171,9 @@ public sealed partial class OrganizationPublicationWebTests
             await PreserveAsync(0);
             Assert.Equal(1, await target.ReserveAsync(db, id));
             await PreserveAsync(1);
-            var time = (await attempts.SingleAsync()).ReservedAt;
+            // This test stays on the original transfer schema. Read only
+            // fields that existed before restricted replies were introduced.
+            var time = await attempts.Select(t => t.ReservedAt).SingleAsync();
             var claim = time.AddSeconds(1);
             var finish = time.AddSeconds(2);
             await AssertResponseConstraintAsync(TransferState, () => attempts.ExecuteUpdateAsync(q =>
@@ -201,7 +204,10 @@ public sealed partial class OrganizationPublicationWebTests
             await AssertResponseConstraintAsync(TransferGuard, () => attempts.ExecuteUpdateAsync(q =>
                 q.SetProperty(a => a.FinishedAt, finish.AddSeconds(1))));
             await PreserveAsync(1);
-            var row = await attempts.SingleAsync();
+            var row = await attempts.Select(t => new
+            {
+                t.AttemptId, t.ReservedAt, t.ClaimedAt, t.FinishedAt, t.Withheld
+            }).SingleAsync();
             Assert.Equal((id, time, claim, finish, withheld),
                 (row.AttemptId, row.ReservedAt, row.ClaimedAt, row.FinishedAt, row.Withheld));
         }, initialMigration: TransferMigration);

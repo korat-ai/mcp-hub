@@ -23,6 +23,15 @@ public sealed class MemberTransferAttempt
     public DateTimeOffset? FinishedAt { get; init; }
     public bool Withheld { get; init; }
 
+    // All null for an ordinary transfer. Restricted claims and settlements
+    // have separate witnesses so a previous writer cannot advance either.
+    public Guid? ActionId { get; init; }
+    public Guid? SourceReservationId { get; init; }
+    public Guid? PublicationId { get; init; }
+    public string? ReplyDigest { get; init; }
+    public Guid? ActionClaimId { get; init; }
+    public Guid? ActionFinishId { get; init; }
+
     internal static void Configure(ModelBuilder model)
     {
         model.Entity<MemberTransferCoverage>(b =>
@@ -48,6 +57,10 @@ public sealed class MemberTransferAttempt
             b.Property(x => x.AttemptId).ValueGeneratedNever();
             b.Property(x => x.Handle).HasMaxLength(32);
             b.Property(x => x.SessionId).HasMaxLength(32);
+            b.Property(x => x.ReplyDigest).HasMaxLength(64);
+            b.HasIndex(x => x.ActionId).IsUnique().HasFilter("\"ActionId\" IS NOT NULL");
+            b.HasIndex(x => x.ActionClaimId).IsUnique().HasFilter("\"ActionClaimId\" IS NOT NULL");
+            b.HasIndex(x => x.ActionFinishId).IsUnique().HasFilter("\"ActionFinishId\" IS NOT NULL");
             b.Property(x => x.Withheld).HasDefaultValue(false);
             b.HasOne<MemberTransferCoverage>().WithMany()
                 .HasForeignKey(x => x.Handle).OnDelete(DeleteBehavior.Restrict);

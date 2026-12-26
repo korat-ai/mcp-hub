@@ -2,11 +2,12 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Korat.Persistence;
 
-// One release reservation per confirmed worker attempt. Invocation clears the
+// One initial route per confirmed attempt, plus a receiver for a publication. Invocation clears the
 // edit hold; only an observed return or a proven skip clears the removal hold.
 public sealed class MemberActionOutput
 {
     public Guid AttemptId { get; init; }
+    public string Stage { get; init; } = "local";
     public Guid ReservationId { get; init; }
     public Guid ActivationId { get; init; }
     public required string GrantId { get; init; }
@@ -22,6 +23,9 @@ public sealed class MemberActionOutput
         {
             b.ToTable("MemberActionOutputs", t =>
             {
+                t.HasCheckConstraint("MemberActionOutputStage", """
+                    "Stage" IN ('local', 'publication', 'receiver')
+                    """);
                 t.HasCheckConstraint("MemberActionOutputIdentity", """
                     "AttemptId" <> '00000000-0000-0000-0000-000000000000'
                     AND "ReservationId" <> '00000000-0000-0000-0000-000000000000'
@@ -41,11 +45,15 @@ public sealed class MemberActionOutput
                             AND "InvokedAt" >= "ReservedAt" AND "FinishedAt" >= "InvokedAt"))
                     """);
             });
-            b.HasKey(x => x.AttemptId);
+            b.HasKey(x => new { x.AttemptId, x.Stage });
+            b.Property(x => x.Stage).HasMaxLength(16).HasDefaultValue("local");
             b.Property(x => x.AttemptId).ValueGeneratedNever();
             b.Property(x => x.GrantId).HasMaxLength(64);
             b.Property(x => x.Digest).HasMaxLength(64);
             b.Property(x => x.State).HasMaxLength(16);
+            b.HasIndex(x => x.AttemptId).IsUnique()
+                .HasDatabaseName("IX_MemberActionOutputs_Initial")
+                .HasFilter("\"Stage\" IN ('local', 'publication')");
             b.HasIndex(x => x.ReservationId).IsUnique();
             b.HasIndex(x => new { x.ActivationId, x.GrantId }, "MemberActionOutputPending")
                 .IsUnique()
@@ -54,8 +62,8 @@ public sealed class MemberActionOutput
             b.HasIndex(x => new { x.ActivationId, x.GrantId }, "MemberActionOutputUnresolved")
                 .HasDatabaseName("IX_MemberActionOutputs_UnresolvedPair")
                 .HasFilter("\"FinishedAt\" IS NULL");
-            b.HasOne<MemberActionStart>().WithOne()
-                .HasForeignKey<MemberActionOutput>(x => x.AttemptId)
+            b.HasOne<MemberActionStart>().WithMany()
+                .HasForeignKey(x => x.AttemptId)
                 .OnDelete(DeleteBehavior.Restrict);
         });
     }

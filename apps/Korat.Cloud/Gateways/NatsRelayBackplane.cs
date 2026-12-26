@@ -21,7 +21,7 @@ internal interface IObservedSubscription
 /// for the AGENT data plane. Uses a distinct NATS subject prefix (korat.relay.conn.) so
 /// connection subjects can never alias node subjects regardless of encoded id values.
 /// </summary>
-public sealed class NatsRelayBackplane(INatsConnection nats, ILogger<NatsRelayBackplane> logger)
+public sealed partial class NatsRelayBackplane(INatsConnection nats, ILogger<NatsRelayBackplane> logger)
     : IRelayBackplane, IMemberBackplane
 {
     // Zero is an invalid Protobuf tag. Older readers reject the entire envelope.

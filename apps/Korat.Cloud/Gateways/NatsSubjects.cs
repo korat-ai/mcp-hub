@@ -46,6 +46,9 @@ public static class NatsSubjects
     /// <summary>022: per-connection inbox subject for an agent stream.</summary>
     public static string Conn(ConnectionId connectionId) => ConnPrefix + Encode(connectionId.Value);
 
+    internal static string MemberReply(Guid receiverId) => $"korat.relay.reply.v1.{receiverId:N}";
+    internal static string MemberReplyReady(Guid receiverId) => $"korat.relay.reply-ready.v1.{receiverId:N}";
+
     public static string Tap(SessionId sessionId) => TapPrefix + Encode(sessionId.Value);
 
     /// <summary>

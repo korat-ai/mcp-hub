@@ -188,7 +188,8 @@ public sealed partial class OrganizationPublicationWebTests
 
     private static async Task WithInstalledConnectionAsync(EmployeeListCard seed, Func<InstalledConnection, Task> run,
         Func<JsonNode, string>? listing = null, bool queuedReads = false,
-        Func<NotificationsHttpTransport, NotificationProbe>? shareProxy = null, string replyTarget = "typed")
+        Func<NotificationsHttpTransport, NotificationProbe>? shareProxy = null, string replyTarget = "typed",
+        ActionTransferNetwork? network = null)
     {
         var opening = seed.Opening;
         var factory = seed.WriterServices.GetRequiredService<ILoggerFactory>();
@@ -222,7 +223,8 @@ public sealed partial class OrganizationPublicationWebTests
         else
             await WithNotificationProxyAsync(opening, opening.Authority, transport, TimeProvider.System, InstallAsync,
                 toolStreams: new MemberToolStreams(opening.ReceiverDatabases), scenarioTimeout: TimeSpan.FromSeconds(30),
-                logger: workerLog, actionScopes: queuedReads ? seed.ReaderServices.GetRequiredService<IServiceScopeFactory>() : null);
+                logger: workerLog, actionScopes: queuedReads ? seed.ReaderServices.GetRequiredService<IServiceScopeFactory>() : null,
+                network: network);
 
         async Task InstallAsync(NotificationProbe probe)
         {
@@ -294,6 +296,7 @@ public sealed partial class OrganizationPublicationWebTests
         internal SpaceMcpAggregatorGrain Grain => grain;
         internal SpaceBackendSession Backend => backend;
         internal CancellationToken Token => probe.Token;
+        internal SessionRoutingTable WorkerRoutes => probe.WorkerRoutes;
         internal NotificationsHttpTransport Transport => transport;
         internal ConcurrentQueue<string> Frames { get; } = new();
         internal ConcurrentQueue<string> Http => http;

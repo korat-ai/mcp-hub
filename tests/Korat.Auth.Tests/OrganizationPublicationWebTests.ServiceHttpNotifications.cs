@@ -84,7 +84,8 @@ public sealed partial class OrganizationPublicationWebTests
         Func<ConnectionId, GatewayToNodeMessage, CancellationToken, Task>? beforePublish = null,
         ConnectionId? localConnection = null, TimeSpan? scenarioTimeout = null,
         MemberToolStreams? toolStreams = null, Func<GatewayToNodeMessage, bool>? dropPublish = null,
-        ILogger<HttpMcpProxyGrain>? logger = null, IServiceScopeFactory? actionScopes = null)
+        ILogger<HttpMcpProxyGrain>? logger = null, IServiceScopeFactory? actionScopes = null,
+        ActionTransferNetwork? network = null)
     {
         var repository = new EfMetadataRepository(opening.ReceiverDatabases, authority);
         var captured = Channel.CreateUnbounded<(ConnectionId Connection, GatewayToNodeMessage Message)>();
@@ -113,8 +114,9 @@ public sealed partial class OrganizationPublicationWebTests
                 ? Session(key)
                 : throw new NotSupportedException(method.Name));
         var inspector = new McpToolCallInspector(new NotificationsNoopSink(), NullLogger<McpToolCallInspector>.Instance);
-        await using var routes = new SessionRoutingTable(backplane, null!, inspector,
-            Session, _ => throw new NotSupportedException(), NullLogger<SessionRoutingTable>.Instance);
+        await using var routes = new SessionRoutingTable(network?.Publisher ?? backplane, null!, inspector,
+            Session, _ => throw new NotSupportedException(), NullLogger<SessionRoutingTable>.Instance, network?.SourceStore);
+        if (network is not null) network.Sender = routes;
         var proxy = new HttpMcpProxyGrain(repository, null!, transport, routes, grainFactory,
             logger ?? NullLogger<HttpMcpProxyGrain>.Instance, toolStreams, actionScopes) { NotificationClock = clock };
         SetReceiverContext(proxy, InvalidationFake<IGrainContext>((method, _) => method.Name == "get_GrainId"
@@ -127,7 +129,7 @@ public sealed partial class OrganizationPublicationWebTests
                 PublishAsync(id, message, token)), ct);
         await proxy.OnActivateAsync(ct);
 
-        try { await run(new NotificationProbe(proxy, routes, captured.Reader, PublishAsync, ct)); }
+        try { await run(new NotificationProbe(proxy, routes, captured.Reader, PublishAsync, ct, network)); }
         finally { await proxy.OnDeactivateAsync(default, CancellationToken.None); }
     }
 
@@ -151,9 +153,11 @@ public sealed partial class OrganizationPublicationWebTests
 
     private sealed class NotificationProbe(HttpMcpProxyGrain proxy, SessionRoutingTable routes,
         ChannelReader<(ConnectionId Connection, GatewayToNodeMessage Message)> captured,
-        Func<ConnectionId, GatewayToNodeMessage, CancellationToken, Task<bool>> publish, CancellationToken ct)
+        Func<ConnectionId, GatewayToNodeMessage, CancellationToken, Task<bool>> publish, CancellationToken ct,
+        ActionTransferNetwork? network = null)
     {
         public HttpMcpProxyGrain Proxy => proxy;
+        internal SessionRoutingTable WorkerRoutes => routes;
         internal QueuedCallBoundary Restricted { get; } = new(proxy);
         public CancellationToken Token => ct;
 
@@ -184,7 +188,7 @@ public sealed partial class OrganizationPublicationWebTests
             Grpc.Core.IAsyncStreamWriter<GatewayToNodeMessage> writer = typed
                 ? new SyntheticActionReplyWriter(WriteOrdinaryAsync, queue)
                 : new NotificationWriter(WriteOrdinaryAsync);
-            var registration = routes.BeginMemberStreamRegistration(session.AgentConnectionId, writer,
+            var registration = (network?.Recipient ?? routes).BeginMemberStreamRegistration(session.AgentConnectionId, writer,
                 ct, receiver with
                 {
                     AdmitFrameAsync = async (id, token) =>
@@ -195,6 +199,7 @@ public sealed partial class OrganizationPublicationWebTests
                 });
             await registration.Registered.WaitAsync(ct);
             Assert.True(registration.TryBindBackend(session.Id.Value));
+            if (network is not null) await network.ListenAsync(receiver.TransferTarget!.ReceiverId, ct);
             return registration;
         }
 
