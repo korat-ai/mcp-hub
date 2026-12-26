@@ -35,10 +35,27 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.NotEqual(first.Scope.Consumer, peer.Scope.Consumer);
 
             await using var editor = await start(true);
+            // Open a second real reservation for Anna's existing grant without
+            // installing a catalog there. Both sessions are eligible under
+            // the ordinary policy. Only the first observed the listing.
+            var (_, siblingScope, bind) = await PrepareEmployeeListScopeAsync(setup, first.Opening, stream: true);
+            var ordinary = await ReviewActionPolicyAsync(first, editor.Services);
+            var sibling = ReaderAdmission(first with { Scope = siblingScope, Reads = bind(ordinary.Observation.Reading) });
+            Assert.Equal(first.Scope.Pin, sibling.Pin);
+            Assert.NotEqual(first.Scope.SessionId, sibling.SessionId);
+            var active = ReaderLive(first, ordinary.Basis.SnapshotDigest);
+            Assert.Equal(MemberActionClient.UseServiceRoute, (await ReaderListAsync(first, active, sibling)).Client);
+            Assert.Equal(MemberActionClient.UseServiceRoute, (await ReaderListAsync(first, active)).Client);
             var read = await RestrictEmployeeReaderAsync(first, editor.Services, PolicyReading);
             var publish = await RestrictEmployeeReaderAsync(peer, editor.Services, PolicyPublishing);
             var audits = await EmployeeReaderAuditSequencesAsync(db);
             var ticket = await AssertEmployeeReaderChoiceAsync(first, read, PolicyReading, PolicyPublishing);
+            // Even the exact matching local and worker callbacks from Anna's
+            // first session cannot substitute for the second session's evidence.
+            AssertReaderWithheld(await ReaderListAsync(first, read, sibling));
+            AssertReaderWithheld(await ReaderSelectAsync(first, read, PolicyReading, sibling));
+            AssertReaderWithheld(await ReaderRecheckAsync(first, read, PolicyReading, ticket, sibling));
+            Assert.Equal(MemberActionClient.Selected, (await ReaderRecheckAsync(first, read, PolicyReading, ticket)).Client);
             var peerTicket = await AssertEmployeeReaderChoiceAsync(peer, publish, PolicyPublishing, PolicyReading);
             var wrongWitness = await ReaderSelectAsync(first, publish, PolicyReading);
             Assert.Equal(MemberActionClient.Unavailable, wrongWitness.Client);

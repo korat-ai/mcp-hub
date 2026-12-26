@@ -125,6 +125,22 @@ public sealed partial class OrganizationPublicationWebTests
         WithEmployeeListStatusAsync(async card =>
         {
             var live = await RestrictEmployeeReaderAsync(card, card.ReaderServices, PolicyReading);
+            var installed = false;
+            var workers = 0;
+            var opening = live with
+            {
+                ReadLocal = key => installed ? live.ReadLocal(key) : null,
+                ReadWorker = token => { workers++; return live.ReadWorker(token); }
+            };
+            AssertReaderWithheld(await ReaderListAsync(card, opening));
+            AssertReaderWithheld(await ReaderSelectAsync(card, opening, PolicyReading));
+            Assert.Equal(0, workers);
+            Assert.Empty(card.Reads.Calls);
+            installed = true;
+            var ready = await ReaderListAsync(card, opening);
+            Assert.Equal(MemberActionClient.Selected, ready.Client);
+            Assert.Equal(PolicyReading, Assert.Single(ready.Tools).GetProperty("name").GetString());
+            Assert.Equal(2, workers);
             var pending = await ReaderSelectAsync(card, live, PolicyReading);
             Assert.Equal(MemberActionClient.Selected, pending.Client);
             Assert.NotNull(pending.Ticket);
@@ -174,7 +190,6 @@ public sealed partial class OrganizationPublicationWebTests
             {
                 ReadLocal = _ => new(stamp, new string('0', 64))
             }, PolicyReading));
-            AssertReaderWithheld(await ReaderSelectAsync(card, live with { ReadLocal = _ => null }, PolicyReading));
             AssertReaderWithheld(await ReaderSelectAsync(card, live with
             {
                 ReadWorker = _ => Task.FromException<MemberToolWorkerStamp?>(new InvalidOperationException("Synthetic fault"))
