@@ -77,6 +77,7 @@ internal sealed partial class OrganizationPublications
                     join g in db.Grants on a.GrantId equals g.Id
                     join auth in db.Set<OpenIddictEntityFrameworkCoreAuthorization>() on a.AuthorizationId equals auth.Id
                     where a.Id == activation.Id && a.RevokedAt == null && a.ApprovedVersion == request.Version &&
+                        r.Version == a.ApprovedVersion &&
                         a.AccountId == request.EmployeeId && a.AssignmentId == request.AssignmentId &&
                         a.MemberGeneration == request.MemberGeneration && a.ExpiresAt == request.ExpiresAt &&
                         a.PathExpiresAt == activation.PathExpiresAt && a.IssuedAt == activation.IssuedAt &&

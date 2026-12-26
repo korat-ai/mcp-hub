@@ -7,11 +7,33 @@ namespace Korat.Cloud.Web.Spaces;
 
 internal sealed partial class OrganizationPublications
 {
+    // Historical upgrade rehearsals also issue ordinary grants before this
+    // column exists. Accept only an exact, known older migration sequence.
+    // This check never supplies a decision to the action reader or owner store.
+    private static async Task<bool> HasEnrollmentStorageAsync(KoratDbContext db, CancellationToken ct)
+    {
+        const string migration = "20261226070000_AddMemberActionEnrollment";
+        if (await db.Database.SqlQueryRaw<bool>("""
+            SELECT EXISTS (SELECT FROM pg_attribute
+                WHERE attrelid = '"MemberServiceRequests"'::regclass
+                  AND attname = 'ActionEnrollment' AND NOT attisdropped) AS "Value"
+            """).SingleAsync(ct)) return true;
+
+        var applied = (await db.Database.GetAppliedMigrationsAsync(ct)).ToArray();
+        var known = db.Database.GetMigrations().ToArray();
+        if (!applied.Contains("20261214123023_AddMemberActivations") ||
+            applied.Length > Array.IndexOf(known, migration) ||
+            !applied.SequenceEqual(known.Take(applied.Length), StringComparer.Ordinal))
+            throw new SharingRejected(Unavailable);
+        return false;
+    }
+
     // Keep this SQL-owned column out of ordinary EF projections. The previous
     // writer can continue to issue compatible grants during a staged upgrade.
     private static async Task RestrictPendingRequestAsync(KoratDbContext db, MemberServiceRequest request,
         CancellationToken ct)
     {
+        if (!await HasEnrollmentStorageAsync(db, ct)) throw new SharingRejected(Unavailable);
         var count = await db.Database.ExecuteSqlAsync($"""
             UPDATE "MemberServiceRequests" SET "ActionEnrollment" = 'restricted'
             WHERE "Id" = {request.Id} AND "Version" = {request.Version}
@@ -60,6 +82,7 @@ internal sealed partial class OrganizationPublications
     private async Task InitializeActionEnrollmentAsync(KoratDbContext db, MemberActivation activation,
         MemberServiceRequest request, CancellationToken ct)
     {
+        if (!await HasEnrollmentStorageAsync(db, ct)) return;
         var enrollment = await ReadActionEnrollmentAsync(db, activation.Id, activation.GrantId, activation.Version, ct);
         if (enrollment == MemberActionEnrollment.Compatible) return;
 

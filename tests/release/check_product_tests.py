@@ -185,6 +185,7 @@ PRODUCT_CASES = {
         "EnrolledActionsFirstChoiceAndWithdrawalRemainRestrictedAcrossHosts",
         "EnrolledActionsReissueStartsEmptyAndPreservesColleagueAndOtherOrganization",
         "MemberEnrollmentApprovalRequiresOwnerAndAtomicAudit",
+        "MemberEnrollmentOlderSchemaAllowsOnlyOrdinaryIssuanceUntilUpgrade",
         "MemberEnrollmentEmptyPolicySharesTheActivationCommit",
         "MemberEnrollmentConcurrentIssuanceCommitsOnlyOneEmptyPolicy",
         *(("MemberEnrollmentFailedOrUncertainCommitNeverReissuesThePolicy", f'fault: "{fault}"')

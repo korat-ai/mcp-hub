@@ -11,6 +11,35 @@ namespace Korat.Auth.Tests;
 public sealed partial class OrganizationPublicationWebTests
 {
     [Fact]
+    public Task MemberEnrollmentOlderSchemaAllowsOnlyOrdinaryIssuanceUntilUpgrade() =>
+        WithActivationStoreAsync(async (db, service, owner, employee, consent, clock, writer, reader) =>
+        {
+            await db.Database.MigrateAsync("20261226034456_AddMemberActionPolicies");
+            var revision = await service.DecideConsentAsync(employee, consent with { Proof = SyntheticRequestProof() }, default);
+            var pending = await db.Set<MemberServiceRequest>().AsNoTracking().SingleAsync(r => r.ConsentRevision == revision);
+            var rejected = await Assert.ThrowsAsync<SharingRejected>(() =>
+                service.ApproveRestrictedRequestAsync(owner, pending.Id, pending.Version, default));
+            Assert.Equal(SharingFailure.Unavailable, rejected.Reason);
+            Assert.Equivalent(pending, await db.Set<MemberServiceRequest>().AsNoTracking().SingleAsync(), strict: true);
+            await service.DecideRequestAsync(owner, pending.Id, pending.Version, "approve", default);
+            var approved = await db.Set<MemberServiceRequest>().AsNoTracking().SingleAsync();
+            var staged = await CommitActivationAsync(writer, employee,
+                new(approved.Id, approved.Version, FreshActivationConsent(consent, clock)));
+            var original = await db.Set<MemberActionPolicyRecord>().AsNoTracking().SingleAsync();
+            Assert.Equal(staged.Activation.Id, original.ActivationId);
+            Assert.Equal("serviceWide", original.Mode);
+
+            await db.Database.MigrateAsync();
+            await using var scope = reader.CreateAsyncScope();
+            var check = scope.ServiceProvider.GetRequiredService<KoratDbContext>();
+            Assert.Equivalent(original, await check.Set<MemberActionPolicyRecord>().AsNoTracking().SingleAsync(), strict: true);
+            Assert.Equal("compatible", await check.Database.SqlQuery<string>($"""
+                SELECT "ActionEnrollment" AS "Value" FROM "MemberServiceRequests"
+                WHERE "Id" = {approved.Id} AND "Version" = {approved.Version}
+                """).SingleAsync());
+        });
+
+    [Fact]
     public Task MemberEnrollmentApprovalRequiresOwnerAndAtomicAudit() =>
         WithActivationStoreAsync(async (db, service, owner, employee, consent, _, _, _) =>
         {

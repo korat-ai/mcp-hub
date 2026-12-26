@@ -80,8 +80,12 @@ The consumed approval stays linked to the activation for history.
 
 The database owns the enrollment column. Existing requests and ordinary
 writers that omit it receive an explicit compatible value. The upgrade
-preserves policy bytes, revisions, receipts and personal grants. Deploy
-against the expected schema. A legacy writer that cannot supply an empty
+preserves policy bytes, revisions, receipts and personal grants. With the
+column absent, only a verified older migration sequence that includes
+employee activation can continue ordinary issuance. A restricted approval
+is unavailable on that schema. Neither the employee action reader nor the
+owner store uses this compatibility check. The live pilot still requires
+the exact migration history. A legacy writer that cannot supply an empty
 restricted policy must fail the issuance transaction. Schema compatibility
 does not make an older reader capable of enforcing restrictions.
 
