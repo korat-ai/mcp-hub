@@ -176,6 +176,31 @@ PRODUCT_CASES = {
         "ActionOutputWithheldContentDoesNotUseTheRefusalsByteBudget",
         "ActionOutputNoCompletionBeforeReturnEvenAfterTheReceiverDrains",
         "ActionOutputBindsOnlyOneCompleteResponseAndFreezesErrorData",
+        *(("ActionTransferEditBeforePublicationDoesNotSendOrFallback", f"sourceError: {error}")
+          for error in (False, True)),
+        *(("ActionTransferPublicationMayReturnButReceiverWithholdsAfterPolicyEdit",
+           f"sourceError: {error}, restore: {restore}")
+          for error, restore in ((False, False), (False, True), (True, True))),
+        *(("ActionTransferTypedReceiverInvokedBeforeEditMayReturnAfterEdit", f"sourceError: {error}")
+          for error in (False, True)),
+        *(("ActionTransferIncompatibleRemotePeerCannotReceiveRestrictedReply", f'target: "{target}"')
+          for target in ("ordinary", "unbound")),
+        "ActionTransferExactAndAlteredPacketsCannotRepeatCallback",
+        "ActionTransferFaultedReceiverCannotRepeatOrSettleFromPublisherReturn",
+        *(("ActionTransferReservationOrdersTheEditUntilItsInvocation", f'stage: "{stage}"')
+          for stage in ("publication", "receiver")),
+        "ActionTransferEarlyReceiptWaitsForPublicationInvocation",
+        "ActionTransferWithdrawInsideCallbackDrainsOnlyOriginalRegistration",
+        "ActionTransferASecondCompanyCanReturnWhileFirstReceiverWaits",
+        *((method, f'stage: "{stage}"')
+          for method in (
+              "ActionTransferLostReturnLeavesOnlyTheOriginalObligation",
+              "ActionTransferMissingReservationReplyProvesSkipBeforeInvocation",
+          )
+          for stage in ("publication", "receiver")),
+        "ActionTransferPublicationExcludesLocalAndOrdinaryCompletion",
+        "ActionTransferLocalCallbackUnregisterDoesNotCloseReplacement",
+        "ActionTransferMismatchedReceiptCannotTakeTheFirstClaim",
         *(("ActionStartFailedAcknowledgementsKeepWorkerUntilHttpReturns", f"committed: {committed}")
           for committed in (False, True)),
         *(("ActionStartReservationAndPolicyEditSerializeAtCommit", f"editFirst: {edit}")
@@ -447,6 +472,13 @@ PRODUCT_CASES = {
           for permitted, current, posts in ((True, True, 1), (True, False, 0), (False, True, 0))),
     ),
     f"{AUTH_PROJECT}.SessionRoutingTableTests": (
+        "ActionSubscriptionRequiresCanonicalCompletePacket",
+        "ActionSubscriptionPublishesOnceAndPropagatesUncertainty",
+        "ActionSubscriptionReadinessRequiresOriginalBoundReceiver",
+        "ActionSubscriptionLateSetupWaitsForBothInboxes",
+        "ActionSubscriptionDrainsOnlyExactBufferedPacketsWithLiveDeadline",
+        *(("ActionSubscriptionRecoversAfterReadinessReplyFailure", f"replyCanceled: {cancelled}")
+          for cancelled in (False, True)),
         *(("MemberActionRouteRequiresItsOwnContractAndReceiver", f'scenario: "{scenario}"')
           for scenario in ("old-receiver", "cancelled", "missing-route", "missing-contract", "missing-evidence",
                            "invalid-generation", "invalid-admission", "malformed-frame", "frame-digest",
@@ -564,6 +596,10 @@ PRODUCT_CASES = {
         "Get_Unauthenticated_Returns401",
     ),
     f"{PERSISTENCE_PROJECT}.MemberActivationStorageTests": (
+        "MemberActionTransferUpgradePreservesOldWritersAndLocalHistory",
+        "MemberActionTransferBindsOnePublicationAndRejectsOldClaimsAndMixedReceipts",
+        "MemberActionTransferSerializesReceiverAdmissionAndWithholdingInBothOrders",
+        "MemberActionTransferHasOneInitialRouteEvenAfterThePendingHoldClears",
         "MemberActionOutputUpgradeAndEmptyRollbackPreserveStartHistory",
         "MemberActionOutputBindsStartedAttemptAndPreservesInvocationHistory",
         "MemberActionStartUpgradeAndEmptyRollbackPreserveExistingApprovals",

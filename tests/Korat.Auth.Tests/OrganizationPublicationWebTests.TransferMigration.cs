@@ -69,7 +69,8 @@ public sealed partial class OrganizationPublicationWebTests
             {
                 await migrator.MigrateAsync(TransferMigration);
                 Assert.Empty(await db.Set<MemberTransferCoverage>().ToListAsync());
-                Assert.Empty(await db.Set<MemberTransferAttempt>().ToListAsync());
+                // This test stops at the first transfer schema, before action columns exist.
+                Assert.False(await db.Set<MemberTransferAttempt>().AnyAsync());
                 Assert.Equal(receiver, await db.Set<MemberConsumerRegistration>().Select(i => i.ReceiverId).SingleAsync());
                 await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
                 await AssertResponseConstraintAsync(TransferCoverageGuard, () =>

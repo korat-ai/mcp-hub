@@ -64,7 +64,7 @@ public sealed partial class MemberActivationStorageTests
                     Assert.False(check.Database.HasPendingModelChanges());
                     Assert.Equal(pending, await MemberActionStart.HasPendingAsync(
                         check, policy.ActivationId, policy.GrantId, default));
-                    Assert.Empty(await check.Set<MemberActionOutput>().ToListAsync());
+                    Assert.False(await check.Set<MemberActionOutput>().AnyAsync());
                 }
             }
         });
@@ -74,7 +74,7 @@ public sealed partial class MemberActivationStorageTests
         WithPostgresAsync(async factory =>
         {
             await using var db = factory.CreateDbContext();
-            await db.Database.MigrateAsync(ActionOutputMigration);
+            await db.Database.MigrateAsync(ActionTransferMigration);
             var (first, policy) = await AddActionExecutionAsync(db, "output-first", 'A');
             var (other, otherPolicy) = await AddActionExecutionAsync(db, "output-other", 'B');
             var start = await AddOutputStartAsync(db, first, policy, 1);
@@ -178,6 +178,7 @@ public sealed partial class MemberActivationStorageTests
                 """, "MemberActionOutputTransition");
             await RejectAsync(db, """DELETE FROM "MemberActionOutputs" """, "MemberActionOutputTransition");
             await RejectAsync(db, """TRUNCATE "MemberActionOutputs" """, "MemberActionOutputTransition");
+            await db.Database.MigrateAsync(ActionOutputMigration);
             var rollback = await Assert.ThrowsAsync<PostgresException>(() => db.Database.MigrateAsync(StartMigration));
             Assert.Equal("MemberActionOutputHistory", rollback.ConstraintName);
             await using var read = factory.CreateDbContext();

@@ -1,58 +1,87 @@
 using Korat.Cloud.Mcp.Http;
+using Korat.Cloud.Mcp.Space;
 using Korat.Cloud.Web.Spaces;
 
 namespace Korat.Cloud.Gateways;
 
-internal enum MemberReplyOutcome { Withheld, Delivered, Rejected, Unknown, CapExceeded }
+internal enum MemberReplyOutcome { Withheld, Delivered, Published, Rejected, Unknown, CapExceeded }
+internal delegate Task<bool>? BeginMemberReply(Func<bool> current);
+internal delegate Task<MemberReplyOutcome> AdmitMemberReply(BeginMemberReply begin, CancellationToken ct);
 
-// Stays with the owning worker through both queues. The recipient gets the
-// immutable reply only. No database permit or callback crosses the boundary.
+// Stays with the owning worker through both queues. It can choose a local
+// callback or a broker publication exactly once, including on a lost reply.
 internal sealed class MemberActionRelease(IServiceScopeFactory services, MemberStartPermit start,
     HttpMcpToolWitness witness, CancellationToken cancellation, MemberActionReply reply)
 {
-    private readonly Guid _reservation = Guid.NewGuid();
-    private readonly string _digest = reply.Digest();
-    private int _used;
+    private readonly MemberActionInvocation _invocation = new(services, start.Dispatch.AttemptId, reply.Digest());
     internal MemberActionReply Reply => reply;
     internal string Handle => start.Ticket.Admission.Handle;
     internal bool Current => !cancellation.IsCancellationRequested && start.Current() && witness.IsCurrent();
+    internal MemberReplyPacket PrepareTransfer() =>
+        new(Guid.NewGuid(), start.ReservationId, _invocation.Reservation, reply);
 
-    // A null task means the local registration refused before invocation.
-    // Once a callback was entered, an exception must never cause a second
-    // write, even if the caller cannot determine whether anything arrived.
-    internal async Task<MemberReplyOutcome> WriteAsync(Func<Func<bool>, Task<bool>?> begin, CancellationToken ct)
+    internal Task<MemberReplyOutcome> WriteAsync(BeginMemberReply begin, CancellationToken ct) =>
+        ReleaseAsync(null, begin, ct);
+
+    internal async Task<MemberReplyOutcome> ReleaseAsync(MemberActionTransfer? publication,
+        BeginMemberReply begin, CancellationToken ct)
     {
-        if (Interlocked.Exchange(ref _used, 1) != 0 || reply.Dispatch != start.Dispatch || reply.IsRefusal)
-            return MemberReplyOutcome.Rejected;
+        if (reply.Dispatch != start.Dispatch || reply.IsRefusal) return MemberReplyOutcome.Rejected;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct, cancellation);
+        return await _invocation.RunAsync(ReserveAsync, begin, deadline.Token, witness);
 
+        async Task<Func<bool>?> ReserveAsync(OrganizationPublications store, CancellationToken token)
+        {
+            if (!Current) return null;
+            var current = await store.ReserveActionOutputAsync(start, _invocation.Reservation,
+                _invocation.Digest, token, publication);
+            if (current is null || !await store.ActionStartCurrentAsync(start, true, token)) return null;
+            return () => current() && Current;
+        }
+    }
+}
+
+// Each of the local, publication and receipt stages has its own reservation
+// and completion proof. Only the publisher has a local HTTP witness.
+internal sealed class MemberActionInvocation(IServiceScopeFactory services, Guid attempt, string digest)
+{
+    private int _used;
+    internal Guid Reservation { get; } = Guid.NewGuid();
+    internal string Digest => digest;
+
+    internal async Task<MemberReplyOutcome> RunAsync(
+        Func<OrganizationPublications, CancellationToken, Task<Func<bool>?>> reserve,
+        BeginMemberReply begin, CancellationToken ct, HttpMcpToolWitness? witness = null)
+    {
+        if (Interlocked.Exchange(ref _used, 1) != 0) return MemberReplyOutcome.Rejected;
         Task<bool>? write = null;
         var state = "skipped";
         try
         {
-            using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct, cancellation);
+            using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
             budget.CancelAfter(TimeSpan.FromSeconds(8));
             await using var scope = services.CreateAsyncScope();
             var store = scope.ServiceProvider.GetRequiredService<OrganizationPublications>();
-            if (!Current) return MemberReplyOutcome.Withheld;
-            var current = await store.ReserveActionOutputAsync(start, _reservation, _digest, budget.Token);
-            if (current is null) return MemberReplyOutcome.Withheld;
-            // Recheck service withdrawal after commit. An action edit is
-            // held by the reservation until this exact invocation settles.
-            if (await store.ActionStartCurrentAsync(start, true, budget.Token))
+            var current = await reserve(store, budget.Token);
+            if (current is not null)
             {
-                witness.InvokeIfCurrent(() =>
+                bool Ready() => !budget.IsCancellationRequested && current();
+                void Invoke()
                 {
-                    if (!current() || budget.IsCancellationRequested) return;
+                    if (!Ready()) return;
                     state = "uncertain";
-                    write = begin(() => current() && !budget.IsCancellationRequested && witness.IsCurrent());
+                    write = begin(Ready);
                     state = write is null ? "skipped" : "invoked";
-                });
+                }
+
+                if (witness is null) Invoke();
+                else witness.InvokeIfCurrent(Invoke);
             }
         }
         catch (Exception)
         {
-            // A failed commit acknowledgement can leave our reservation
-            // present. Settle only this id with the known local outcome.
+            // A failed commit acknowledgement can leave our own reservation
+            // present. A synchronous throw after entering begin is uncertain.
         }
 
         var recorded = await RecordAsync(state);
@@ -62,10 +91,8 @@ internal sealed class MemberActionRelease(IServiceScopeFactory services, MemberS
         bool delivered;
         try { delivered = await write; }
         catch (Exception) { return MemberReplyOutcome.Unknown; }
-        // Record only observed returns, including an explicit refusal. Losing
-        // this confirmation leaves a removal obligation, never a delivery retry.
-        // A missing database confirmation does not erase the recipient's
-        // local return. The two removal obligations are independent.
+        // Record an actual return, including an explicit refusal. A lost
+        // recording cannot be repaired by a later stage or another write.
         if (recorded) await RecordAsync("returned");
         return delivered ? MemberReplyOutcome.Delivered : MemberReplyOutcome.Rejected;
     }
@@ -79,7 +106,7 @@ internal sealed class MemberActionRelease(IServiceScopeFactory services, MemberS
                 using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(4));
                 await using var scope = services.CreateAsyncScope();
                 return await scope.ServiceProvider.GetRequiredService<OrganizationPublications>()
-                    .RecordActionOutputAsync(start.Dispatch.AttemptId, _reservation, _digest, state, deadline.Token);
+                    .RecordActionOutputAsync(attempt, Reservation, digest, state, deadline.Token);
             }
             catch (Exception) { }
         }

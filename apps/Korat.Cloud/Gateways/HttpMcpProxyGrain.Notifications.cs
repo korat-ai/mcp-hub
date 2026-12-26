@@ -109,6 +109,7 @@ public sealed partial class HttpMcpProxyGrain
         return result switch
         {
             MemberReplyOutcome.Delivered => PushOutcome.Delivered,
+            MemberReplyOutcome.Published => PushOutcome.Published,
             MemberReplyOutcome.CapExceeded => PushOutcome.CapExceeded,
             MemberReplyOutcome.Withheld when release is not null => PushOutcome.WitnessChanged,
             _ => PushOutcome.Undeliverable

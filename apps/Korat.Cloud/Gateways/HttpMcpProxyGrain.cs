@@ -1129,7 +1129,7 @@ public sealed partial class HttpMcpProxyGrain(
     /// max_payload, a dead local stream not yet re-established) — routine and NOT evidence the
     /// session is closed; the caller must keep draining, not wedge the pipeline over one failed push.
     /// </summary>
-    private enum PushOutcome { Delivered, CapExceeded, Undeliverable, WitnessChanged }
+    private enum PushOutcome { Delivered, Published, CapExceeded, Undeliverable, WitnessChanged }
 
     /// <summary>
     /// Finding 16, M3: the AUTHORITATIVE response-leg session-hard-limit (250 MB) check, owned by
@@ -1200,7 +1200,7 @@ public sealed partial class HttpMcpProxyGrain(
                     .WaitAsync(closeTimeout.Token);
                 return PushOutcome.CapExceeded;
             }
-            if (outcome == PushOutcome.WitnessChanged) return outcome;
+            if (outcome is PushOutcome.WitnessChanged or PushOutcome.Published) return outcome;
             if (consumer.Lifetime.IsCancellationRequested) return PushOutcome.Undeliverable;
             if (outcome != PushOutcome.Delivered)
             {

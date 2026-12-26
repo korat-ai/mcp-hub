@@ -27,8 +27,9 @@ callback return proves neither an HTTP response nor receipt on a device.
    produce only a new refusal for the original typed request. The
    [local router](../../apps/Korat.Cloud/Gateways/SessionRoutingTable.ActionReply.cs)
    checks the receiver ID, connection, handle and backend binding. A
-   missing typed writer, missing route or other receiver cannot receive
-   the reply through the ordinary writer or the backplane.
+   local registration permits only a separate [typed transfer](member-action-transfer.md)
+   for a confirmed source result. An incompatible local writer or a
+   different receiver ends the attempt.
 3. Take the recipient's writer semaphore. Finish employee and receiver
    checks. Reconstruct the action at this point, including after the
    receiver's own asynchronous admission. A service-level permission
@@ -91,8 +92,9 @@ and [schema](../../tests/Korat.Persistence.Tests/MemberActionOutputMigrationTest
 checks distinguish source attempts, offered results, fresh refusals,
 observed returns and outstanding history.
 
-- [Transfer](https://github.com/korat-ai/mcp-hub/issues/352) needs separate
-  decisions at publication and the remote receiver.
+- [Transfer](member-action-transfer.md) makes separate decisions at
+  publication and the remote receiver. The local callback and publication
+  share a single initial route per attempt.
 - [Space aggregation](https://github.com/korat-ai/mcp-hub/issues/353) must
   accept only the exact typed response into the pending operation. Caller
   cancellation after the [Orleans call](https://learn.microsoft.com/en-us/dotnet/orleans/grains/cancellation-tokens)

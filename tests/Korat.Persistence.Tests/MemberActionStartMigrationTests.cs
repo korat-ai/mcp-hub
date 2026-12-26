@@ -164,7 +164,7 @@ public sealed partial class MemberActivationStorageTests
         });
 
     private static async Task<(MemberHttpExecution, MemberActionPolicyRecord)> AddActionExecutionAsync(
-        KoratDbContext db, string service, char digit)
+        KoratDbContext db, string service, char digit, Guid? receiver = null)
     {
         var request = await ApproveRestrictedAsync(db, service);
         var activation = Activation(request);
@@ -185,8 +185,21 @@ public sealed partial class MemberActivationStorageTests
         await using var tx = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable);
         db.AddRange(Receipt(request, activation.ConsentRevision), activation, grant);
         await db.SaveChangesAsync();
+        if (receiver is { } id)
+        {
+            await db.Database.ExecuteSqlAsync($"""
+                INSERT INTO "MemberReceiverStops" ("Handle", "ReceiverId") VALUES ({handle.Handle}, {id});
+                INSERT INTO "MemberConsumerRegistrations" ("Handle", "ReceiverId", "ConsumerId", "Closed")
+                    VALUES ({handle.Handle}, {id}, {handle.ConsumerId}, false);
+                INSERT INTO "MemberTransferCoverages" ("Handle", "ReceiverId", "AttemptCount")
+                    VALUES ({handle.Handle}, {id}, 0);
+                """);
+        }
         db.AddRange(policy, handle, backend, receipt);
         await db.SaveChangesAsync();
+        if (receiver.HasValue)
+            Assert.Equal(1, await db.Set<MemberReceiverStop>().Where(s => s.Handle == handle.Handle)
+                .ExecuteUpdateAsync(q => q.SetProperty(s => s.StartedAt, Now)));
         receipt.HttpExecutionCount = 1;
         db.Add(execution);
         await db.SaveChangesAsync();
