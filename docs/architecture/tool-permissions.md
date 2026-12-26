@@ -224,6 +224,67 @@ call or retry. A member [requests access](member-connection.md) with their
 own account and client and sees only eligible operations. Operating the
 deployment or reviewing a publication conveys no grant-management rights.
 
+### Decision model for an approved employee app
+
+[The evaluator](../../apps/Korat.Cloud/Mcp/Space/MemberActionPolicy.cs) in
+[#334](https://github.com/korat-ai/mcp-hub/issues/334) answers one question
+after the caller verifies the service grant. Does the policy for this exact
+app, service and grant cover the original action the employee selected?
+It runs in memory, with no endpoint, database write or change to live grants.
+
+For example, Anna and Boris can use the same release service. Its two actions
+can even share a display title. Marina allows Anna to read a guide and
+Boris to publish. Changing the publishing schema leaves Anna's reading
+decision intact after a continuous, complete refresh. A read already waiting
+for dispatch can still stop at the HTTP worker when the list changes.
+A fresh read can use the surviving approval. Changing the read
+schema invalidates Anna's decision, even if the name is unchanged. Removing
+the action and then returning the original schema also requires a new decision.
+
+| Input from the trusted caller | Result |
+| --- | --- |
+| No current service authority | Stop. A stored action choice cannot restore service access. |
+| Policy missing, inconsistent or for another scope | Stop. Do not infer a default from a missing row. |
+| Explicit service-wide policy | Defer to the existing service catalog and call checks. |
+| Restricted, no selections | No action is eligible. |
+| Restricted, current observation and an exact allowed name and generation | Eligible under the action rule. Normal authority and transport checks still apply. |
+| Restricted, evidence missing, stale, interrupted or for a different service scope | Withhold the action until a complete observation is confirmed. |
+
+Compile one ordinal lookup per policy revision. Reject the complete policy
+if a key contains invalid Unicode, there are more than 10,000 selections
+or the names together exceed 8 MiB in UTF-8. The snapshot still checks
+the full JSON size separately. Match the server-resolved member pin, consumer, organization,
+activation version, publication, source revision and execution identity.
+Use the durable [tool generation](../../apps/Korat.Cloud/Mcp/Space/MemberToolSnapshot.cs)
+for one original name. A whole-list ID changes when a different tool changes.
+An action title or a safety hint cannot select a permission.
+
+A future adapter must resolve the current service scope and confirm the
+observation against its read head, owner review lifetime and live witnesses.
+These trusted inputs cannot come from the app. Run the same evaluation for
+each listed action and each direct request. At every wait boundary, recheck
+the exact original name from the request and the selection against fresh
+authority, policy and evidence. Changing a policy revision ends the pending
+selection even if the owner restores it before send. A fresh request uses
+the new revision.
+
+On **Access → Permissions** keep upstream hints, effective hints and permission
+separate. Reserve the detailed reason for the authorized owner. Show an
+employee only eligible actions, with the same outward response for an absent
+and a hidden action. Use the following proposed labels in the existing card.
+
+| English | Русский | Español |
+| --- | --- | --- |
+| Entire service | Весь сервис | Todo el servicio |
+| Selected actions | Выбранные действия | Acciones seleccionadas |
+| Review required | Требуется проверка | Requiere revisión |
+
+[Model tests](../../tests/Korat.Auth.Tests/SpaceMcp/MemberActionPolicyTests.cs)
+cover synthetic definitions and independent grants. The rule alone cannot
+serialize a revocation with a remote send. Implement the storage transaction,
+authoritative reads, owner UI, filtering, final dispatch checks and rollback
+protocol below before enabling restricted access.
+
 ## Proposed decision and execution
 
 1. Bind each observation and decision to the **grant ID actually admitted**

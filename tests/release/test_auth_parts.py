@@ -11,10 +11,10 @@ import unittest
 from unittest.mock import patch
 import xml.etree.ElementTree as ET
 
-from auth_parts import PROJECT, verify_reports
+from auth_parts import PROJECT, _run_part, verify_reports
 from auth_plan import make_plan
 from check_product_tests import AUTH_PROJECT, SUITES, main
-from test_auth_plan import discovery, report
+from test_auth_plan import THEORY, discovery, report
 
 
 class AuthRunnerTests(unittest.TestCase):
@@ -103,6 +103,151 @@ class AuthRunnerTests(unittest.TestCase):
     def test_nonzero_exit_aborts_even_with_a_passing_report(self):
         with self.assertRaisesRegex(RuntimeError, "VSTest exit 1"):
             self.execute("exit")
+
+    def test_failure_diagnostics_at_the_process_boundary(self):
+        marker = "synthetic-private-diagnostic-marker"
+        output_marker = "synthetic-private-process-output"
+        argument_marker = "synthetic-private-theory-argument"
+        report_marker = "synthetic-private-report-content"
+        theory_rows = [row for row in self.rows if row["FullyQualifiedName"] == THEORY]
+        for argument, row in enumerate(theory_rows):
+            row["DisplayName"] = f'{THEORY}(value: "{argument_marker}-{argument}")'
+        for index in range(100):
+            method = f"{THEORY}Extra{index}"
+            self.rows.append(dict(Id=f"extra-{index}", FullyQualifiedName=method, DisplayName=method))
+        plan = make_plan(self.rows)
+        part = next(i for i, ids in enumerate(plan.parts) if theory_rows[0]["Id"] in ids)
+        selected = [row for row in self.rows if row["Id"] in plan.parts[part]]
+        outside = next(row for row in self.rows if row["Id"] in plan.parts[4])
+        methods = sorted({row["FullyQualifiedName"] for row in selected})
+        self.assertGreater(len(methods), 20)
+
+        @contextmanager
+        def cluster(_):
+            yield marker
+
+        for mode, expected in (
+            ("mixed", f"Failed test methods: {THEORY}"),
+            ("bounded", "Failed test methods: " + ", ".join(methods[:20]) + " (additional methods omitted)"),
+            ("outside", "TRX contains unknown or out-of-part IDs"),
+            ("unknown", "TRX contains unknown or out-of-part IDs"),
+            ("missing", "TRX missing"),
+            ("malformed", "TRX unreadable or malformed"),
+            ("incomplete", "TRX incomplete or ambiguous"),
+            ("duplicate", "TRX incomplete or ambiguous"),
+            ("inconclusive", "TRX contains inconclusive outcomes"),
+            ("bad-summary", "TRX incomplete or inconsistent"),
+            ("missing-definitions", "TRX incomplete or inconsistent"),
+            ("swapped-result-ids", "TRX incomplete or inconsistent"),
+            ("swapped-result-links", "TRX incomplete or inconsistent"),
+            ("swapped-entry-executions", "TRX incomplete or inconsistent"),
+            ("duplicate-executions", "TRX incomplete or inconsistent"),
+            ("invalid-execution", "TRX incomplete or inconsistent"),
+            ("summary-passed", "TRX incomplete or inconsistent"),
+            ("summary-incomplete", "TRX incomplete or inconsistent"),
+            ("missing-execution", "TRX incomplete or inconsistent"),
+            ("missing-method", "TRX incomplete or inconsistent"),
+            ("wrong-method", "TRX incomplete or inconsistent"),
+            ("wrong-definition-name", "TRX incomplete or inconsistent"),
+            ("nested-result", "TRX incomplete or ambiguous"),
+        ):
+            with self.subTest(mode=mode):
+                directory = self.root / mode
+
+                def invoke(command, **kwargs):
+                    kwargs["stdout"].write(output_marker.encode())
+                    trx = directory / "auth.trx"
+                    if mode == "malformed":
+                        trx.write_text(f"<{marker}")
+                    elif mode != "missing":
+                        doc = report(selected)
+                        failed = [row for row in doc.find("Results") if row.get("testId") in
+                                  {item["Id"] for item in theory_rows[:2]}]
+                        self.assertEqual(2, len(failed))
+                        if mode == "bounded":
+                            failed = list(doc.find("Results"))
+                        for row in failed:
+                            row.set("outcome", "Failed")
+                            ET.SubElement(row, "ErrorInfo").text = report_marker
+                        counters = doc.find("ResultSummary/Counters")
+                        doc.find("ResultSummary").set("outcome", "Failed")
+                        counters.set("passed", str(len(selected) - len(failed)))
+                        counters.set("failed", str(len(failed)))
+                        if mode == "outside":
+                            failed[0].set("testId", outside["Id"])
+                            failed[0].set("testName", outside["FullyQualifiedName"])
+                        elif mode == "unknown":
+                            failed[0].set("testId", marker)
+                        elif mode == "incomplete":
+                            doc.find("Results").remove(failed[0])
+                        elif mode == "duplicate":
+                            failed[0].set("testId", failed[1].get("testId"))
+                        elif mode == "inconclusive":
+                            failed[0].set("outcome", "NotExecuted")
+                        elif mode == "bad-summary":
+                            doc.remove(doc.find("ResultSummary"))
+                        elif mode == "missing-definitions":
+                            doc.remove(doc.find("TestDefinitions"))
+                        elif mode in {"swapped-result-ids", "swapped-result-links"}:
+                            passed = next(row for row in doc.find("Results")
+                                          if row not in failed and not row.get("testName").startswith(THEORY + "("))
+                            attributes = ("testId", "executionId") if mode == "swapped-result-links" else ("testId",)
+                            for attribute in attributes:
+                                first_id, second_id = failed[0].get(attribute), passed.get(attribute)
+                                failed[0].set(attribute, second_id)
+                                passed.set(attribute, first_id)
+                        elif mode == "swapped-entry-executions":
+                            first, second = doc.find("TestEntries")[:2]
+                            first_id, second_id = first.get("executionId"), second.get("executionId")
+                            first.set("executionId", second_id)
+                            second.set("executionId", first_id)
+                        elif mode in {"duplicate-executions", "invalid-execution"}:
+                            first, second = doc.find("TestDefinitions")[:2]
+                            execution = first.find("Execution").get("id") if mode == "duplicate-executions" else marker
+                            second.find("Execution").set("id", execution)
+                            for section in ("TestEntries", "Results"):
+                                linked = next(row for row in doc.find(section) if row.get("testId") == second.get("id"))
+                                linked.set("executionId", execution)
+                        elif mode == "summary-passed":
+                            doc.find("ResultSummary").set("outcome", "Passed")
+                        elif mode == "summary-incomplete":
+                            counters.set("notExecuted", "1")
+                        elif mode == "missing-execution":
+                            node = doc.find("TestDefinitions/UnitTest")
+                            node.remove(node.find("Execution"))
+                        elif mode == "missing-method":
+                            node = doc.find("TestDefinitions/UnitTest")
+                            node.remove(node.find("TestMethod"))
+                        elif mode == "wrong-method":
+                            doc.find("TestDefinitions/UnitTest/TestMethod").set("name", marker)
+                        elif mode == "wrong-definition-name":
+                            doc.find("TestDefinitions/UnitTest").set("name", marker)
+                        elif mode == "nested-result":
+                            ET.SubElement(failed[0], "UnitTestResult", attrib=failed[1].attrib)
+                        ET.ElementTree(doc).write(trx, encoding="utf-8")
+                    return subprocess.CompletedProcess(command, 17)
+
+                with patch("auth_parts.auth_postgres", side_effect=cluster), \
+                     patch("auth_parts.subprocess.run", side_effect=invoke), \
+                     redirect_stdout(io.StringIO()) as output, \
+                     self.assertRaises(RuntimeError) as raised:
+                    _run_part(directory, plan, part, self.root)
+                self.assertEqual(str(raised.exception), f"Auth part {part} failed (VSTest exit 17): {expected}")
+                for private in (marker, output_marker, argument_marker, report_marker):
+                    self.assertNotIn(private, output.getvalue() + str(raised.exception))
+                self.assertIn(output_marker, (directory / "vstest.log").read_text())
+                if mode == "mixed":
+                    private_report = (directory / "auth.trx").read_text()
+                    self.assertIn(argument_marker, private_report)
+                    self.assertIn(report_marker, private_report)
+
+        with patch("auth_parts.auth_postgres", side_effect=cluster), \
+             patch("auth_parts.subprocess.run", return_value=subprocess.CompletedProcess([], 17)), \
+             patch("auth_parts._failure_summary", side_effect=RuntimeError(marker)), \
+             redirect_stdout(io.StringIO()) as output, self.assertRaises(RuntimeError) as raised:
+            _run_part(self.root / "diagnostic-error", plan, part, self.root)
+        self.assertEqual(str(raised.exception), f"Auth part {part} failed (VSTest exit 17): TRX diagnostics unavailable")
+        self.assertNotIn(marker, output.getvalue() + str(raised.exception))
 
     def test_an_execution_cannot_be_used_in_two_parts(self):
         paths = self.execute()
