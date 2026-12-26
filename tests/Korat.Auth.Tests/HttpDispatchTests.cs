@@ -191,6 +191,40 @@ public sealed class HttpDispatchTests
     }
 
     [Theory]
+    [InlineData(true, true, 1)]
+    [InlineData(true, false, 0)]
+    [InlineData(false, true, 0)]
+    public async Task WitnessIsCheckedAfterAuthorityWaitBeforeHttpSend(bool permitted, bool current, int expectedPosts)
+    {
+        var permission = new TaskCompletionSource<Func<bool>?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var transport = new RecordingTransport();
+        using var client = CreateClient(transport, _ => permission.Task);
+        var request = HttpMcpMessage.Request("job-9", "tools/call", new { name = "read_runbook" });
+        var live = true;
+        var witness = new HttpMcpToolWitness(new object(), () => live);
+        var pending = client.SendWitnessedAsync(request, null, ByteLimit, witness, default);
+        Assert.Empty(transport.Attempts);
+        permission.SetResult(() =>
+        {
+            live = current;
+            return permitted;
+        });
+
+        if (!permitted)
+            await Assert.ThrowsAsync<HttpMcpDispatchDeniedException>(() => pending.WaitAsync(TestTimeout));
+        else if (!current)
+            await Assert.ThrowsAsync<HttpMcpToolChangedException>(() => pending.WaitAsync(TestTimeout));
+        else
+        {
+            var response = await pending.WaitAsync(TestTimeout);
+            Assert.True(JsonNode.DeepEquals(request.Id, response.Id));
+            Assert.True(JsonNode.DeepEquals(request.Root, transport.LastPost));
+            Assert.Equal(new[] { "Accept" }, transport.LastRequestHeaders);
+        }
+        Assert.Equal(expectedPosts, transport.Attempts.Count);
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task CancellationBeforeOrDuringAuthorityWaitPreventsSend(bool cancelBeforeCheck)
@@ -271,6 +305,8 @@ public sealed class HttpDispatchTests
     {
         public List<string> Attempts { get; } = [];
         public string? LastPostSession { get; private set; }
+        public JsonObject? LastPost { get; private set; }
+        public string[]? LastRequestHeaders { get; private set; }
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -285,6 +321,8 @@ public sealed class HttpDispatchTests
 
             var message = HttpMcpMessage.Parse(await request.Content!.ReadAsStringAsync(ct));
             Attempts.Add(message.Method!);
+            LastPost = message.Root;
+            LastRequestHeaders = request.Headers.Select(header => header.Key).ToArray();
             LastPostSession = request.Headers.TryGetValues("Mcp-Session-Id", out var ids) ? ids.Single() : null;
             var result = new JsonObject
             {

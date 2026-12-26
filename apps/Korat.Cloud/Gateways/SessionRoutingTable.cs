@@ -944,17 +944,27 @@ public sealed partial class SessionRoutingTable : IAsyncDisposable
         RelayFrame frame,
         CancellationToken cancellationToken,
         bool memberAuthorized = false,
-        Func<CancellationToken, Task<bool>>? authorizePersonal = null) =>
-        ForwardFrameCoreAsync(senderNode, frame, cancellationToken, memberAuthorized, null, "", authorizePersonal);
+        Func<CancellationToken, Task<bool>>? authorizePersonal = null, MemberToolDispatchStamp? memberTool = null) =>
+        ForwardFrameCoreAsync(senderNode, frame, cancellationToken, memberAuthorized, null, "", authorizePersonal, memberTool);
 
     private async Task<FrameForwardOutcome> ForwardFrameCoreAsync(NodeId senderNode, RelayFrame frame,
         CancellationToken cancellationToken, bool memberAuthorized, MemberPublisherStream? outputSource,
-        string leaseId, Func<CancellationToken, Task<bool>>? authorizePersonal = null)
+        string leaseId, Func<CancellationToken, Task<bool>>? authorizePersonal = null,
+        MemberToolDispatchStamp? memberTool = null)
     {
         var sessionId = new SessionId(frame.SessionId);
         var route = await GetRouteAsync(sessionId, cancellationToken);
         if (route is not { } r)
-            return FrameForwardOutcome.PeerUnavailable;
+            return memberTool is null ? FrameForwardOutcome.PeerUnavailable : FrameForwardOutcome.GrantUnavailable;
+
+        // A witnessed choice belongs to one live employee HTTP session. Do not let a lost or
+        // replaced route rebind it, forward it to a publisher or cause a retry on a new session.
+        if (memberTool is not null && (!memberAuthorized || authorizePersonal is not null ||
+            outputSource is not null || !r.IsHttpCloud || r.Agent != senderNode ||
+            senderNode.Value != WellKnownNodeIds.AggregatorSentinelNodeId || frame.Enc != 0 || frame.Meta is not null ||
+            memberTool.ServerId != r.McpServerId.Value || memberTool.ConnectionId != r.AgentConnectionId.Value ||
+            memberTool.SessionId != sessionId.Value))
+            return FrameForwardOutcome.GrantUnavailable;
 
         Func<CancellationToken, Task<bool>>? authorizeOutput = null;
         bool isClientToServer;
@@ -1124,11 +1134,18 @@ public sealed partial class SessionRoutingTable : IAsyncDisposable
             {
                 try
                 {
-                    await _httpMcpProxyGrainFactory(r.McpServerId.Value)
-                        .DispatchFrameAsync(frame.Ciphertext.ToByteArray(), r.AgentConnectionId, sessionId, cancellationToken);
+                    var proxy = _httpMcpProxyGrainFactory(r.McpServerId.Value);
+                    var bytes = frame.Ciphertext.ToByteArray();
+                    if (memberTool is not null)
+                        await proxy.DispatchMemberToolAsync(bytes, r.AgentConnectionId, sessionId, memberTool, cancellationToken);
+                    else
+                        await proxy.DispatchFrameAsync(bytes, r.AgentConnectionId, sessionId, cancellationToken);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
+                    // An incompatible receiver or ambiguous acceptance cannot fall back to
+                    // ordinary dispatch. Let the caller correlate the error to its original id.
+                    if (memberTool is not null) return FrameForwardOutcome.GrantUnavailable;
                     // Defense in depth — DispatchFrameAsync itself is designed to accept-and-
                     // return without throwing; this only guards a truly unexpected grain-call
                     // failure (e.g. Orleans transport fault). Push a generic error directly since

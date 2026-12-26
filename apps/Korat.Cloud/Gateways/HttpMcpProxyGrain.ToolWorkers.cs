@@ -1,3 +1,6 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Korat.Cloud.Mcp.Http;
 using Korat.Domain;
 using Korat.Cloud.Mcp.Space;
 using Korat.Domain.Persistence;
@@ -22,9 +25,18 @@ public sealed partial class HttpMcpProxyGrain
     }
 
     // One registry per server activation. The Orleans turn, POST worker and GET
-    // reader may run concurrently. Only local state transitions take the lock.
+    // reader may run concurrently. A witnessed POST starts under the same lock as a list change.
+    // No asynchronous I/O is awaited while holding the lock.
     internal sealed class MemberToolWorkers
     {
+        internal static bool IsSelectedCall(HttpMcpMessage message, MemberToolDispatchStamp evidence) =>
+            message.Id?.GetValueKind() is JsonValueKind.String or JsonValueKind.Number &&
+            message.Root["jsonrpc"] is JsonValue version && version.TryGetValue<string>(out var rpc) && rpc == "2.0" &&
+            !message.Root.ContainsKey("result") && !message.HasError &&
+            message.Root["method"] is JsonValue method && method.TryGetValue<string>(out var verb) && verb == "tools/call" &&
+            message.Root["params"] is JsonObject parameters && parameters["name"] is JsonValue name &&
+            name.TryGetValue<string>(out var tool) && !string.IsNullOrWhiteSpace(tool) && tool == evidence.ToolName;
+
         private readonly record struct Key(Guid Activation, Guid Version, string Grant);
         private sealed class Changes
         {
@@ -133,6 +145,19 @@ public sealed partial class HttpMcpProxyGrain
                     return new(pin.ExecutionId, stream, pin.ActivationVersion, registry._grants[Grant(pin)].Version);
                 }
             }
+
+            public bool Matches(MemberToolDispatchStamp evidence, NotificationWindow? window)
+            {
+                lock (registry._grants)
+                {
+                    return _binding is { } pin && !string.IsNullOrWhiteSpace(pin.ConsumerId) && pin.ConsumerId == evidence.ConsumerId &&
+                        pin.ServerId == evidence.ServerId && evidence.Worker is not null &&
+                        Read(evidence.SessionId, evidence.ConnectionId, evidence.ActivationId, evidence.GrantId, window)
+                            == evidence.Worker;
+                }
+            }
+
+            public HttpMcpToolWitness ObserveDispatch(Func<bool> isCurrent) => new(registry._grants, isCurrent);
 
             public void Stop()
             {

@@ -63,16 +63,21 @@ public sealed partial class SpaceMcpAggregatorGrain
         _memberToolRead = null;
         _memberTools = next;
         _memberToolsDirty = false;
-        _memberToolWitness = listing.Witness;
+        _memberToolWitness = listing.Witness is { } witness
+            ? witness with { ConnectionId = _syntheticConn.Value, Receiver = _memberRegistration?.TransferTarget }
+            : null;
         return true;
     }
 
     // Owner reads only inspect the exact published catalog and observer. Never
     // resolve a target, open a backend, wait on a pending read or fetch pages here.
     public Task<MemberToolWorkerStamp?> ReadMemberToolWitnessAsync(MemberToolWitnessKey key,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken) =>
+        Task.FromResult(cancellationToken.IsCancellationRequested ? null : CurrentMemberToolWitness(key));
+
+    private MemberToolWorkerStamp? CurrentMemberToolWitness(MemberToolWitnessKey key)
     {
-        if (key is null || cancellationToken.IsCancellationRequested || !_initialized || _tornDown || _memberInvalidated ||
+        if (key is null || !_initialized || _tornDown || _memberInvalidated ||
             _memberToolsDirty || _memberToolRead is not null || _memberToolScope is not { } published ||
             _memberToolWitness is not { } witness || Member != key.Pin || published.Pin != key.Pin ||
             _consumerIdentity.Value != key.ConsumerId || published.Consumer.Value != key.ConsumerId ||
@@ -83,12 +88,36 @@ public sealed partial class SpaceMcpAggregatorGrain
             !_backendsBySessionId.TryGetValue(key.SessionId, out var backend) || !backend.IsAlive ||
             backend.ServerId != key.Pin.ServerId || !ReferenceEquals(FindLiveBackend(key.Pin.ServerId), backend) ||
             _dirtyCatalogs.Contains(key.SessionId) || !_catalog.HasGrantedServer(backend.ServerId))
-            return Task.FromResult<MemberToolWorkerStamp?>(null);
+            return null;
 
-        return Task.FromResult(backend.ToolWatch?.ReadWitness(witness, key));
+        return backend.ToolWatch?.ReadWitness(witness, key);
     }
 
-    // Pending calls carry only an opaque version, never a copy of the catalog.
+    private sealed record WitnessedTool(MemberToolWitnessKey Key, MemberToolDispatchStamp Dispatch);
+    private sealed record MemberToolSelection(object Version, WitnessedTool? Evidence);
+
+    // Capture before the first await. A selection with a witness can never fall
+    // back to an unobserved call, even if the same definition survives a refresh.
+    private MemberToolSelection? SelectMemberTool(ToolRoute? route)
+    {
+        if (route?.OriginalName is not { } originalName || MemberToolVersion(route) is not { } version) return null;
+        if (_memberToolWitness is not { } witness) return new(version, null);
+        if (witness.Receiver is not { } receiver || string.IsNullOrWhiteSpace(witness.ConnectionId)) return null;
+
+        var scope = witness.Scope;
+        var key = new MemberToolWitnessKey(scope.Pin, scope.Consumer.Value, receiver.Handle, receiver.ReceiverId,
+            scope.SessionId, witness.ConnectionId, scope.ObserverId, witness.Revision, witness.SnapshotId, witness.Stamp.StreamId);
+        if (CurrentMemberToolWitness(key) != witness.Stamp) return null;
+        var stamp = new MemberToolDispatchStamp(scope.Pin.ServerId, key.SessionId, key.ConnectionId, key.ConsumerId,
+            scope.Pin.ActivationId, scope.Pin.GrantId, originalName, witness.Stamp);
+        return new(version, new(key, stamp));
+    }
+
+    private bool MemberToolIsCurrent(ToolRoute route, MemberToolSelection selection) =>
+        selection.Version == MemberToolVersion(route) && (selection.Evidence is not { } evidence ||
+            route.OriginalName == evidence.Dispatch.ToolName && CurrentMemberToolWitness(evidence.Key) == evidence.Dispatch.Worker);
+
+    // Pending calls keep the identity of the definition, never a copy of the catalog.
     private object? MemberToolVersion(ToolRoute? route) =>
         !_memberToolsDirty && !_tornDown && !_memberInvalidated
         && _memberToolScope is { } read && Member == read.Pin && _consumerIdentity == read.Consumer
