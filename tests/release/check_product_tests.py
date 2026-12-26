@@ -185,6 +185,7 @@ PRODUCT_CASES = {
         "EmployeeCatalogColdConfirmationDistinguishesEmptyChoicesFromLostEvidence",
         "EmployeeCatalogDirectCallsAndPublicListShareTheDurableChoice",
         "EmployeeCatalogIdleReopenRequiresItsOwnOrdinaryRegistration",
+        "EmployeeCatalogTwoApplicationsForOneEmployeeKeepIndependentChoices",
         *(("EmployeeCatalogIdleReopenRejectsExplicitEnrollmentAndRestrictedChoiceOnCompatibleApproval",
            f"enrolled: {enrolled}") for enrolled in (False, True)),
         *(("EmployeeCatalogSelectionCannotSurviveAChangedDecisionDuringWorkerWait",
@@ -369,7 +370,10 @@ PRODUCT_CASES = {
     f"{AUTH_PROJECT}.SpaceMcp.MemberCatalogTests": (
         *(("MemberCatalogActionOrdinaryIdleAndReopenRequiresCurrentRevision",
            f"observed: {observed}, retry: {retry}, revisionChanged: {revision_changed}")
-          for observed in (False, True) for retry, revision_changed in ((False, False), (False, True), (True, True))),
+          for observed in (False, True) for retry in (False, True) for revision_changed in (False, True)),
+        *(("MemberCatalogActionFirstOrdinaryCallAfterIdleUsesFreshObservation",
+           f'observed: {observed}, transition: "{transition}"')
+          for observed in (False, True) for transition in ("unchanged", "definition", "revision", "lost-stamp")),
         *((method, f"observed: {observed}")
           for method in (
               "MemberCatalogActionOrdinaryCallRequiresExactTicketAndFinalRecheck",

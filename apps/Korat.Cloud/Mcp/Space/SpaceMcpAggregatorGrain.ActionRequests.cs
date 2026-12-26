@@ -137,14 +137,22 @@ public sealed partial class SpaceMcpAggregatorGrain
         if (!action.Request.SameRegistration() || !MemberToolIsCurrent(route, action.Definition)) return null;
         if (!retry && action.Ticket is not null)
             return ReferenceEquals(backend, action.Request.Backend) && action.Request.SameBackend() ? action : null;
-        if (action.Definition.Evidence is not null || action.Ticket?.Selection is not null ||
-            _memberToolWitness is not null) return null;
+        if (action.Definition.Evidence is not null || action.Ticket?.Selection is not null) return null;
+        // An idle catalog has no witness. An ordinary open may now have
+        // installed one. Pin that evidence to this new session and use it
+        // on the wire and on return, without replacing the original definition.
         var current = CaptureActionRequest();
-        if (current is null || !ReferenceEquals(backend, current.Backend)) return null;
-        var fresh = await SelectActionAsync(current, route, action.Definition);
+        if (current is null || !ReferenceEquals(backend, current.Backend) ||
+            SelectMemberTool(route) is not { } reopened || reopened.Version != action.Definition.Version) return null;
+        var fresh = await SelectActionAsync(current, route, reopened);
         return fresh is { Ticket.Selection: null } && fresh.Basis == action.Basis &&
             action.Request.SameRegistration() ? fresh : null;
     }
+
+    // A newly observed session cannot use a plain offer while its caller
+    // waits for the member handoff or for the final decision.
+    private bool CurrentActionForDelivery(ToolRoute route, MemberToolSelection selected) =>
+        (selected.Evidence is not null || _memberToolWitness is null) && MemberToolIsCurrent(route, selected);
 
     private static async Task<bool> RecheckOrdinaryActionAsync(PendingAction action, string name, CancellationToken ct)
     {

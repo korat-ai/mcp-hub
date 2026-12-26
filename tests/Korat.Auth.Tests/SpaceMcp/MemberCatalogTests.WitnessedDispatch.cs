@@ -227,15 +227,25 @@ public sealed partial class MemberCatalogTests
     // Tests with a real observation store cover how the complete reading and worker stamp are issued.
     internal static MemberToolWitness InstallSyntheticDispatchObservation(SpaceMcpAggregatorGrain grain,
         SpaceBackendSession backend, ConnectionId connection, MemberToolWorkerStamp worker,
-        Func<CancellationToken, Task<MemberToolWorkerStamp?>> readWorkerStamp)
+        Func<CancellationToken, Task<MemberToolWorkerStamp?>> readWorkerStamp, bool preserveRegistration = false)
     {
         var pin = Assert.IsType<MemberServicePin>(Binding(grain)!.Member);
         var registration = DispatchRegistration(grain) ?? new MemberReceiverReservation(_ => Task.FromResult(true), _ => Task.CompletedTask,
             _ => Task.FromResult(true), _ => Task.CompletedTask, (_, _) => Task.FromResult(true));
         var receiver = registration.TransferTarget ?? new MemberTransferTarget("synthetic-action-handle", Guid.NewGuid());
-        DispatchRegistration(grain) = registration with { TransferTarget = receiver };
-        Delivery(grain) ??= new(() => Task.CompletedTask, () => true, Task.CompletedTask, Task.CompletedTask, _ => true, _ => { });
-        DispatchConnection(grain) = connection;
+        if (preserveRegistration)
+        {
+            Assert.Same(registration, DispatchRegistration(grain));
+            Assert.Same(receiver, registration.TransferTarget);
+            Assert.NotNull(Delivery(grain));
+            Assert.Equal(connection, DispatchConnection(grain));
+        }
+        else
+        {
+            DispatchRegistration(grain) = registration with { TransferTarget = receiver };
+            Delivery(grain) ??= new(() => Task.CompletedTask, () => true, Task.CompletedTask, Task.CompletedTask, _ => true, _ => { });
+            DispatchConnection(grain) = connection;
+        }
         var scope = new MemberToolScope(pin, Consumer(grain), backend.SessionId, Guid.NewGuid());
         var reading = new MemberToolReading(MemberToolStatus.Current, Guid.NewGuid(), Guid.NewGuid());
         var (ticket, _) = scope.Start();

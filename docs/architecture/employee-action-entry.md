@@ -85,8 +85,11 @@ approval, service-wide policy and revision. It may permit a cached listing
 or an attempt to reopen without a live backend. The reopened session must
 acquire its own ticket. A confirmed non-delivery can likewise permit one
 ordinary unwitnessed retry. The original scope, name, revision and
-definition must survive. A witnessed operation cannot move to a replacement
-session. A timeout or uncertain delivery cannot authorize a retry.
+definition must survive. If an ordinary reopen installs a witness, the
+first call must carry that session's evidence through the worker handoff
+and the result checks. No plain offer is allowed in its place. A previously
+witnessed operation cannot move to a replacement session. A timeout or
+uncertain delivery cannot authorize a retry.
 
 The [request capture and recheck](../../apps/Korat.Cloud/Mcp/Space/SpaceMcpAggregatorGrain.ActionRequests.cs)
 run on the aggregator's own scheduler. Orleans runs the turns of a

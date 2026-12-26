@@ -1032,7 +1032,6 @@ public sealed partial class SpaceMcpAggregatorGrain(
 
         // Validate this route's current grant even while its backend is live. If the relay is
         // down, enter shared admission (including APNs wake) without scanning unrelated servers.
-        var selection = action?.Definition;
         var approval = _catalog.ApprovalFor(route.ServerId);
         var (backend, openFailure) = await OpenBackendForToolCallAsync(route.ServerId, approval);
         if (backend is null)
@@ -1052,12 +1051,13 @@ public sealed partial class SpaceMcpAggregatorGrain(
             var bound = action is null ? null : await BindOrdinaryActionAsync(action, route, session, retry);
             if (action is not null && bound is null) throw new BackendApprovalUnavailableException();
             sentAction = bound;
+            var selected = bound?.Definition;
             return await session.SendRequestAsync("tools/call", parameters, CancellationToken.None, SpaceBackendSession.ToolCallTimeout,
-                () => IsCurrentBackend(session) && (bound?.Request.SameBackend() ?? true) && (selection is not null
-                    ? MemberToolIsCurrent(route, selection) && (selection.Evidence is null || session.SessionId == selection.Evidence.Dispatch.SessionId)
+                () => IsCurrentBackend(session) && (bound?.Request.SameBackend() ?? true) && (selected is not null
+                    ? CurrentActionForDelivery(route, selected) && (selected.Evidence is null || session.SessionId == selected.Evidence.Dispatch.SessionId)
                     : approval is not null && session.Approval == approval && _catalog.ApprovalFor(session.ServerId) == approval
                         && _catalog.TryResolve(ToolNamespacer.Namespaced(route.Slug, route.OriginalName), out var current)
-                        && current == route), selection?.Evidence?.Dispatch,
+                        && current == route), selected?.Evidence?.Dispatch,
                 bound is null ? null : (name, ct) => RecheckOrdinaryActionAsync(bound, name, ct));
         }
 
@@ -1074,7 +1074,7 @@ public sealed partial class SpaceMcpAggregatorGrain(
             EvictDeadBackendLocal(backend);
             // A witnessed selection belongs to the old session even if the
             // replacement advertises exactly the same name and definition.
-            if (selection?.Evidence is not null)
+            if (sentAction?.Definition.Evidence is not null)
                 return (JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable."), SpaceMcpToolCallReason.BackendUnavailable);
             logger.LogInformation("Space-MCP: tools/call frame not delivered; reopening serverId={ServerId}",
                 route.ServerId);
@@ -1115,6 +1115,7 @@ public sealed partial class SpaceMcpAggregatorGrain(
             return (JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable."), SpaceMcpToolCallReason.BackendUnavailable);
         // A sibling connection may have invalidated the worker stamp without a
         // notification reaching this observer. The source already ran the call.
+        var selection = sentAction?.Definition;
         if (selection?.Evidence is { } sent)
         {
             var live = await MemberToolWitness.ReadStampAsync(backend.ReadWorkerStamp, CancellationToken.None);
@@ -1139,7 +1140,7 @@ public sealed partial class SpaceMcpAggregatorGrain(
         if (sentAction is not null &&
             !await RecheckOrdinaryActionAsync(sentAction, route.OriginalName, CancellationToken.None))
             return (JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable."), SpaceMcpToolCallReason.GrantUnavailable);
-        if (selection is not null && !MemberToolIsCurrent(route, selection))
+        if (selection is not null && !CurrentActionForDelivery(route, selection))
             return (JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable."), SpaceMcpToolCallReason.BackendUnavailable);
 
         return ReframeToolResponse(msg, route.ServerId, backendResp);

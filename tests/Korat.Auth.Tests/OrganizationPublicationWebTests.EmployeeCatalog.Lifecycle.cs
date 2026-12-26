@@ -288,6 +288,93 @@ public sealed partial class OrganizationPublicationWebTests
             AssertNoClusterCalls(setup);
         }, dcr: false, memberHttpCoverage: true, configureStartup: EnrolledActionSettings);
 
+    [Fact]
+    public Task EmployeeCatalogTwoApplicationsForOneEmployeeKeepIndependentChoices() =>
+        WithRegisteredDeploymentAsync(async (start, clock) =>
+        {
+            await using var setup = await start(true);
+            await using var db = Database(setup);
+            const string secondClient = "synthetic-catalog-editor";
+            await RegisterConsentClientAsync(setup, secondClient);
+            var known = await db.AuthSessions.Select(s => s.Id).ToListAsync();
+            using var owner = await SignInAsync(setup, "owner");
+            var session = Assert.Single((await db.AuthSessions.Select(s => s.Id).ToListAsync()).Except(known));
+            using var reviewer = await SignInAsync(setup, "reviewer");
+            using var anna = await SignInAsync(setup, "employee");
+            var publication = await PrepareEmployeeGrantPublicationAsync(setup, owner, reviewer, anna,
+                await EnableAsync(owner));
+            var first = await ActivateActionPolicyAsync(setup, db, clock, anna, owner, session, publication,
+                approve: request => ApproveEnrolledActionRequestAsync(setup.Services, owner, request));
+            var second = await ActivateActionPolicyAsync(setup, db, clock, anna, owner, session, publication, secondClient,
+                approve: request => ApproveEnrolledActionRequestAsync(setup.Services, owner, request));
+
+            await WithInstalledConnectionAsync(first, async one =>
+            {
+                var firstOffers = new EmployeeCatalogOffers(one);
+                await WithInstalledConnectionAsync(second, async two =>
+                {
+                    var secondOffers = new EmployeeCatalogOffers(two);
+                    Assert.Equal(one.Admission.Pin.AccountId, two.Admission.Pin.AccountId);
+                    Assert.Equal(one.Admission.Pin.SpaceId, two.Admission.Pin.SpaceId);
+                    Assert.Equal(one.Admission.Pin.ServerId, two.Admission.Pin.ServerId);
+                    Assert.Equal(ConsentClientId, one.Admission.Pin.ClientId);
+                    Assert.Equal(secondClient, two.Admission.Pin.ClientId);
+                    Assert.NotEqual(one.Admission.Pin.ApplicationId, two.Admission.Pin.ApplicationId);
+                    Assert.NotEqual(one.Admission.Pin.GrantId, two.Admission.Pin.GrantId);
+                    Assert.NotEqual(one.Admission.Pin.ActivationId, two.Admission.Pin.ActivationId);
+                    Assert.NotEqual(one.Admission.Consumer, two.Admission.Consumer);
+
+                    var firstInitial = await AssertEnrolledInitialRowAsync(db, first);
+                    var secondInitial = await AssertEnrolledInitialRowAsync(db, second);
+                    Assert.Empty(await EmployeeCatalogListAsync(one));
+                    Assert.Empty(await EmployeeCatalogListAsync(two));
+                    await AssertEmployeeCatalogUnknownAsync(one, EmployeeCatalogRead);
+                    await AssertEmployeeCatalogUnknownAsync(two, EmployeeCatalogRead);
+
+                    await one.AllowAsync();
+                    var firstChoice = await ReadActionPolicyRecordAsync(db, first);
+                    Assert.NotEqual(firstInitial.Revision, firstChoice.Revision);
+                    var definition = Assert.Single(await EmployeeCatalogListAsync(one))!;
+                    Assert.Equal(EmployeeCatalogPublicName(EmployeeCatalogRead), definition["name"]!.GetValue<string>());
+                    await AssertEmployeeCatalogSelectedAsync(one, EmployeeCatalogRead);
+                    await AssertEmployeeCatalogUnknownAsync(one, InstalledHidden);
+                    Assert.Empty(await EmployeeCatalogListAsync(two));
+                    Assert.Equal(await AssertEmployeeCatalogUnknownAsync(two, EmployeeCatalogAbsent),
+                        await AssertEmployeeCatalogUnknownAsync(two, EmployeeCatalogRead));
+                    Assert.Equivalent(secondInitial, await ReadActionPolicyRecordAsync(db, second), strict: true);
+
+                    await first.Withdraw();
+                    await AssertEmployeeCatalogUnavailableAsync(one);
+                    var denied = await EmployeeCatalogDispatchAsync(one, EmployeeCatalogRead, attributed: true);
+                    AssertEmployeeCatalogError(JsonNode.Parse(denied.Response!)!, 7, -32000, "Server unavailable.");
+                    Assert.Equal(SpaceMcpToolCallReason.GrantUnavailable, denied.Reason);
+                    Assert.Null(denied.ServerId);
+                    Assert.Null(denied.ToolId);
+                    Assert.Equal(denied.Response,
+                        (await EmployeeCatalogDispatchAsync(one, EmployeeCatalogRead, attributed: false)).Response);
+                    await one.ExpectWorkerClosedAsync();
+
+                    Assert.Empty(await EmployeeCatalogListAsync(two));
+                    await AssertEmployeeCatalogUnknownAsync(two, EmployeeCatalogRead);
+                    Assert.Equivalent(secondInitial, await ReadActionPolicyRecordAsync(db, second), strict: true);
+                    await two.AllowAsync();
+                    Assert.True(JsonNode.DeepEquals(definition, Assert.Single(await EmployeeCatalogListAsync(two))));
+                    await AssertEmployeeCatalogSelectedAsync(two, EmployeeCatalogRead);
+                    await AssertEmployeeCatalogUnknownAsync(two, InstalledHidden);
+                    Assert.NotEqual(secondInitial.Revision, (await ReadActionPolicyRecordAsync(db, second)).Revision);
+                    Assert.Equivalent(firstChoice, await ReadActionPolicyRecordAsync(db, first), strict: true);
+                    // Permission in another application cannot revive the original revoked session.
+                    await AssertEmployeeCatalogUnavailableAsync(one);
+                    Assert.Equal(denied, await EmployeeCatalogDispatchAsync(one, EmployeeCatalogRead, attributed: true));
+                    Assert.Equal(denied.Response,
+                        (await EmployeeCatalogDispatchAsync(one, EmployeeCatalogRead, attributed: false)).Response);
+                    secondOffers.AssertNone();
+                });
+                firstOffers.AssertNone();
+            });
+            AssertNoClusterCalls(setup);
+        }, dcr: false, memberHttpCoverage: true, configureStartup: EnrolledActionSettings);
+
     private static async Task SaveEmployeeCatalogChoicesAsync(InstalledConnection source, string name)
     {
         var card = source.Card;
