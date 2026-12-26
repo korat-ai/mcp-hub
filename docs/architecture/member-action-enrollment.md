@@ -109,6 +109,10 @@ forward repair if a downgrade would discard history.
 - [Two application hosts](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.EnrolledActions.cs)
   share an isolated PostgreSQL database. They cover the first observation,
   selection, stale edits, clearing, reissue and another organization.
+  A test interceptor changes the returned approval on the second read,
+  omits it, returns an unknown value or presents a wider policy copy.
+  The test verifies withholding, owner review and receipt handling, then
+  confirms the original selection survives. Stored rows stay intact.
   The catalog and worker observations here are synthetic.
 
 The tests model an older writer by omitting new fields and simulate

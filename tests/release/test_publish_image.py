@@ -977,6 +977,7 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
             (web, "EmployeeActionReaderStopsWaitingForAnUnresponsiveWorkerAndPropagatesCallerCancellation"),
             (web, "EmployeeActionReaderReevaluatesTheGenerationAfterACompleteObservation"),
             (web, "EnrolledActionsFirstChoiceAndWithdrawalRemainRestrictedAcrossHosts"),
+            (web, "EnrolledActionsRequireTheStoredApprovalForBothReadersAndOwnerReplay"),
             (web, "EnrolledActionsReissueStartsEmptyAndPreservesColleagueAndOtherOrganization"),
             (web, "MemberEnrollmentApprovalRequiresOwnerAndAtomicAudit"),
             (web, "MemberEnrollmentOlderSchemaAllowsOnlyOrdinaryIssuanceUntilUpgrade"),

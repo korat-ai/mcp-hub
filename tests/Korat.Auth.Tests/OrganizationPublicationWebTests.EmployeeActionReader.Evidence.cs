@@ -163,9 +163,16 @@ public sealed partial class OrganizationPublicationWebTests
     {
         internal string? Mode { get; set; }
         internal int Hits { get; private set; }
+        internal int EnrollmentReads { get; private set; }
 
         public object InitializedInstance(MaterializationInterceptionData data, object entity)
         {
+            if (entity is MemberActionPolicyRecord copy && Mode == "wide-copy")
+            {
+                Hits++;
+                copy.Mode = "serviceWide";
+                copy.Rules = null;
+            }
             if (entity is MemberActionPolicyRecord row && Mode is "unsupported" or "malformed")
             {
                 Hits++;
@@ -178,6 +185,21 @@ public sealed partial class OrganizationPublicationWebTests
         public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command,
             CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
         {
+            const string enrollment = "SELECT r.\"ActionEnrollment\" AS \"Value\"";
+            if (Mode is "no-approval" or "unknown-approval" or "changed-approval" &&
+                command.CommandText.Contains(enrollment, StringComparison.Ordinal))
+            {
+                EnrollmentReads++;
+                if (Mode != "changed-approval" || EnrollmentReads % 2 == 0)
+                {
+                    Hits++;
+                    command.CommandText = Mode == "no-approval"
+                        ? command.CommandText.Replace("WHERE a.", "WHERE FALSE AND a.", StringComparison.Ordinal)
+                        : command.CommandText.Replace(enrollment, Mode == "unknown-approval"
+                            ? "SELECT 'unknown'::text AS \"Value\""
+                            : "SELECT 'compatible'::text AS \"Value\"", StringComparison.Ordinal);
+                }
+            }
             const string policies = "FROM \"MemberActionPolicies\"";
             if (Mode is "missing" or "failure" && command.CommandText.Contains(policies, StringComparison.Ordinal))
             {

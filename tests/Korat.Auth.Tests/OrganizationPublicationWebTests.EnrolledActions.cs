@@ -14,6 +14,56 @@ namespace Korat.Auth.Tests;
 public sealed partial class OrganizationPublicationWebTests
 {
     [Fact]
+    public Task EnrolledActionsRequireTheStoredApprovalForBothReadersAndOwnerReplay()
+    {
+        var fault = new EmployeePolicyFault();
+        return WithEmployeeListStatusAsync(async card =>
+        {
+            var host = card.WriterServices;
+            var initial = await ReviewActionPolicyAsync(card, card.ReaderServices);
+            var choice = new MemberActionChange(initial.Basis, Guid.NewGuid(), MemberActionMode.Restricted,
+                [ObservedRule(initial, PolicyReading)]);
+            var saved = await SaveActionPolicyAsync(card, card.ReaderServices, choice);
+            var live = ReaderLive(card, initial.Basis.SnapshotDigest);
+            // A compatible admission cannot turn missing evidence into permission.
+            var allowed = await ReaderSelectAsync(card, live, PolicyReading, host: host);
+            Assert.Equal(MemberActionClient.Selected, allowed.Client);
+            Assert.NotNull(allowed.Ticket);
+            var current = await ReviewActionPolicyAsync(card, host);
+            var clear = new MemberActionChange(current.Basis, Guid.NewGuid(), MemberActionMode.Restricted, []);
+
+            // Change only the second enrollment read after the worker wait.
+            fault.Mode = "changed-approval";
+            AssertReaderWithheld(await ReaderRecheckAsync(card, live, PolicyReading, allowed.Ticket, host: host));
+            Assert.Equal(2, fault.EnrollmentReads);
+            Assert.Equal(1, fault.Hits);
+            foreach (var mode in new[] { "no-approval", "unknown-approval", "wide-copy" })
+            {
+                fault.Mode = mode;
+                var before = fault.Hits;
+                AssertReaderWithheld(await ReaderListAsync(card, live, host: host));
+                AssertReaderWithheld(await ReaderSelectAsync(card, live, PolicyReading, host: host));
+                await AssertActionPolicyRejectionAsync(SharingFailure.Unavailable, () => ReviewActionPolicyAsync(card, host));
+                await AssertActionPolicyRejectionAsync(SharingFailure.Unavailable, () => SaveActionPolicyAsync(card, host, clear));
+                Assert.Equal(before + 4, fault.Hits);
+                // Idempotent replay reads the original receipt and approval, not today's policy.
+                if (mode == "wide-copy") continue;
+                await AssertActionPolicyRejectionAsync(SharingFailure.Unavailable, () => SaveActionPolicyAsync(card, host, choice));
+                Assert.Equal(before + 5, fault.Hits);
+            }
+
+            fault.Mode = null;
+            Assert.Equal(new MemberActionSaved(saved.Revision, true), await SaveActionPolicyAsync(card, host, choice));
+            Assert.Equal(saved.Revision, (await ReviewActionPolicyAsync(card, host)).Basis.PolicyRevision);
+            Assert.Equal(PolicyReading, Assert.Single((await ReaderListAsync(card, live, host: host)).Tools)
+                .GetProperty("name").GetString());
+            AssertReaderWithheld(await ReaderSelectAsync(card, live, PolicyPublishing, host: host));
+            Assert.Single(await ActionPolicyAuditsAsync(card.Db));
+            Assert.Equal(1, await card.Db.Set<MemberActionDecisionReceipt>().CountAsync());
+        }, initial: PolicyListing, reviewSeconds: 3600, writerInterceptor: fault, restrictedEnrollment: true);
+    }
+
+    [Fact]
     public Task EnrolledActionsFirstChoiceAndWithdrawalRemainRestrictedAcrossHosts() =>
         WithRegisteredDeploymentAsync(async (start, clock) =>
         {

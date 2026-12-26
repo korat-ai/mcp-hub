@@ -183,6 +183,7 @@ PRODUCT_CASES = {
         "EmployeeActionReaderStopsWaitingForAnUnresponsiveWorkerAndPropagatesCallerCancellation",
         "EmployeeActionReaderReevaluatesTheGenerationAfterACompleteObservation",
         "EnrolledActionsFirstChoiceAndWithdrawalRemainRestrictedAcrossHosts",
+        "EnrolledActionsRequireTheStoredApprovalForBothReadersAndOwnerReplay",
         "EnrolledActionsReissueStartsEmptyAndPreservesColleagueAndOtherOrganization",
         "MemberEnrollmentApprovalRequiresOwnerAndAtomicAudit",
         "MemberEnrollmentOlderSchemaAllowsOnlyOrdinaryIssuanceUntilUpgrade",
