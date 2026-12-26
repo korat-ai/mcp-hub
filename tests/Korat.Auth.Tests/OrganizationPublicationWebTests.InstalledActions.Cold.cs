@@ -187,7 +187,7 @@ public sealed partial class OrganizationPublicationWebTests
         }), reviewSeconds: 3600);
 
     private static async Task WithInstalledConnectionAsync(EmployeeListCard seed, Func<InstalledConnection, Task> run,
-        Func<JsonNode, string>? listing = null)
+        Func<JsonNode, string>? listing = null, bool queuedReads = false)
     {
         var opening = seed.Opening;
         var factory = seed.WriterServices.GetRequiredService<ILoggerFactory>();
@@ -208,7 +208,14 @@ public sealed partial class OrganizationPublicationWebTests
         InstalledConnection? source = null;
         using var transport = new NotificationsHttpTransport(_ => stream,
             listTools: request => source!.Listing(request),
-            inspect: (request, body) => http.Enqueue($"{request.RequestUri} {request.Headers} {request.Content?.Headers} {body}"));
+            beforePostResponse: queuedReads ? (requestId, token) => source!.Queue.BeforeResponseAsync(requestId, token) : null,
+            inspect: (request, body) =>
+            {
+                http.Enqueue($"{request.RequestUri} {request.Headers} {request.Content?.Headers} {body}");
+                if (queuedReads && body?["method"]?.GetValue<string>() == "tools/call" &&
+                    SyntheticRunbooks.Matches(body["params"]))
+                    source!.Queue.Received.Enqueue(body);
+            });
         await WithNotificationProxyAsync(opening, opening.Authority, transport, TimeProvider.System, async probe =>
         {
             var ct = probe.Token;
@@ -222,7 +229,7 @@ public sealed partial class OrganizationPublicationWebTests
                     if (source?.BeforeStampReturn is { } hold) await hold(token);
                     return stamp;
                 }, cold: true, logger: aggregatorLog);
-            source = new(seed, receiver, grain, backend, probe, session, stream, transport, http);
+            source = new(seed, receiver, grain, backend, probe, session, stream, transport, http, table);
             if (listing is not null) source.Listing = listing;
             // DispatchFrameAsync registers an Orleans lifetime timer. Feed its normal
             // worker queue after backend send authorization and return frames in process.
@@ -248,10 +255,10 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Single(transport.Sent, method => method == "tools/list");
             await source.UseWitnessAsync(witness);
             await run(source);
-            Assert.DoesNotContain("tools/call", transport.Sent);
+            if (!queuedReads) Assert.DoesNotContain("tools/call", transport.Sent);
             probe.AssertEmpty();
         }, toolStreams: new MemberToolStreams(opening.ReceiverDatabases), scenarioTimeout: TimeSpan.FromSeconds(30),
-            logger: workerLog);
+            logger: workerLog, actionScopes: queuedReads ? seed.ReaderServices.GetRequiredService<IServiceScopeFactory>() : null);
     }
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "<Runtime>k__BackingField")]
@@ -259,8 +266,10 @@ public sealed partial class OrganizationPublicationWebTests
 
     private sealed class InstalledConnection(EmployeeListCard seed, MemberReceiverReservation receiver,
         SpaceMcpAggregatorGrain grain, SpaceBackendSession backend, NotificationProbe probe, RelaySession session,
-        EndableNotificationStream stream, NotificationsHttpTransport transport, ConcurrentQueue<string> http)
+        EndableNotificationStream stream, NotificationsHttpTransport transport, ConcurrentQueue<string> http,
+        SessionRoutingTable table)
     {
+        internal QueuedReads Queue { get; } = new(probe, session, table);
         internal EmployeeListCard Card { get; private set; } = seed;
         internal MemberReceiverReservation Receiver => receiver;
         internal SpaceMcpAggregatorGrain Grain => grain;

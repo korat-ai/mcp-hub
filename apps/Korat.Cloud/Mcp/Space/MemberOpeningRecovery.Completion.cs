@@ -13,8 +13,13 @@ internal sealed partial class MemberOpeningRecovery
         var target = await ReadTargetAsync(db, organizationId, activationId, grantId, ct);
         if (target is null) return MemberInvalidationDecision.History;
         var summary = await target.InspectAsync(db, ct);
+        if (summary.History is not (OpeningHistory.NoOpenings or OpeningHistory.Recorded))
+            return MemberInvalidationDecision.History;
+        // A sealed session or a stopped HTTP execution cannot settle an
+        // individual attempt whose start acknowledgement is still missing.
+        if (await MemberActionStart.HasPendingForChangeAsync(db, activationId, grantId, ct))
+            return MemberInvalidationDecision.Confirmation;
         if (summary.History == OpeningHistory.NoOpenings) return MemberInvalidationDecision.Completed;
-        if (summary.History != OpeningHistory.Recorded) return MemberInvalidationDecision.History;
 
         Position? after = null;
         Item? previousParent = null;

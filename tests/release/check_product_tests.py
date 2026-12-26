@@ -155,6 +155,24 @@ PRODUCT_CASES = {
         "EmployeeActionFieldsCompareBothSidesWithoutChangingSearchOrAudit",
         "EmployeeActionFieldsRequireUnambiguousHeadersAndTwoEligibleVersions",
         "EmployeeActionFieldsBoundEscapedPagesAndRejectReusedOrStalePositions",
+        "ActionStartWithholdsAReplyToAnotherRequestWithoutClosingTheService",
+        "ActionStartLostCommitAcknowledgementNeverGrantsPermissionToSend",
+        "ActionStartPendingWorkerCannotInstallAReplacementOrUseRetiredEvidence",
+        "ActionStartExpiredReviewCannotBeRenewedByAQueuedRequest",
+        "ActionStartRetirementWaitsForOriginalWorkerDespiteOtherwiseCompleteHistory",
+        "ActionStartUnresolvedAttemptBlocksOnlyAConflictingEditWithoutWritingAReceipt",
+        "ActionStartCannotSubstituteDecisionOrObservationWhileKeepingAValidWorker",
+        *(("ActionStartDatabaseInterruptionNeverConfirmsOrReplaysTheCall", f'phase: "{phase}"')
+          for phase in ("before", "after")),
+        *(("ActionStartFinalGateDistinguishesSkipFromUncertainInvocation", f'reason: "{reason}"')
+          for reason in ("cancel", "stale", "throw")),
+        "QueuedActionRestoringTheSameNameCannotReviveAnOldReadOrItsReply",
+        *(("QueuedActionRechecksAfterWaitingAndAllowsAFreshRead", f'changed: "{changed}"')
+          for changed in ("cancel", "observation", "notification", "generation")),
+        "QueuedActionLostHttpReplyCannotReplayTheAttemptOrReuseItsBackendId",
+        "QueuedActionWorkerStopDrainsTheQueueWithoutStartingItOnReconnect",
+        "QueuedActionAnotherEmployeeAppAndOrganizationProgressWhileAnnaWaits",
+        "QueuedActionAReplacementGrantCannotInheritTheWithdrawnQueue",
         "MemberActionPolicyDecisionCommitsOnceAndRejectsStaleChoices",
         "MemberActionPolicyConcurrentEditorsHaveOneWinner",
         "MemberActionPolicyIsBoundToOneOrganizationAppAndGrantAcrossRestart",
@@ -403,6 +421,11 @@ PRODUCT_CASES = {
           for permitted, current, posts in ((True, True, 1), (True, False, 0), (False, True, 0))),
     ),
     f"{AUTH_PROJECT}.SessionRoutingTableTests": (
+        *(("MemberActionRouteRequiresItsOwnContractAndReceiver", f'scenario: "{scenario}"')
+          for scenario in ("old-receiver", "cancelled", "missing-route", "missing-contract", "missing-evidence",
+                           "invalid-generation", "invalid-admission", "malformed-frame", "frame-digest",
+                           "request-id", "name", "expired", "server", "session", "reconnected", "sender",
+                           "publisher", "encrypted", "direction")),
         *(("MemberToolDispatchStaysOnTheSelectedHttpRoute", f'scenario: "{scenario}"')
           for scenario in ("current", "incompatible", "cancelled", "missing", "server", "connection", "session",
                            "sender", "agent", "publisher", "encrypted", "personal", "unauthorized")),
@@ -515,6 +538,8 @@ PRODUCT_CASES = {
         "Get_Unauthenticated_Returns401",
     ),
     f"{PERSISTENCE_PROJECT}.MemberActivationStorageTests": (
+        "MemberActionStartUpgradeAndEmptyRollbackPreserveExistingApprovals",
+        "MemberActionStartRequiresOriginalExecutionAndSingleUseReservation",
         "MemberToolObservationMigrationDropsOnlyReviewEvidenceAndCanBeReapplied",
         "MemberToolObservationMigrationEnforcesEvidenceShapeScopeAndRevision",
         "MemberToolObservationMigrationEnforcesStreamMarkerAndKeepsItsReceipt",

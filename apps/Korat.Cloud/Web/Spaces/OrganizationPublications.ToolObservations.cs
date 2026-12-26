@@ -233,6 +233,14 @@ internal sealed partial class OrganizationPublications
         var accepting = operation is MemberToolOperation.Complete or MemberToolOperation.CompleteDiscovery &&
             definitions is not null && row.Status == "pending" && row.Revision == revision &&
             row.ObserverId == scope.ObserverId && row.SessionId == scope.SessionId && row.StreamId == connected;
+        // A read head, stream gap or change can retire the old evidence at
+        // once. Do not install a replacement while an earlier HTTP start is
+        // unresolved. Fail this exact read so a fresh discovery is required.
+        if (accepting && await MemberActionStart.HasPendingForChangeAsync(db, row.ActivationId, row.GrantId, ct))
+        {
+            operation = MemberToolOperation.Fail;
+            accepting = false;
+        }
         var inherited = accepting && usableSnapshot && row.CanCompare;
         var beforeBytes = 0L;
         if (accepting && (reviewLimit.HasValue || account is not null))

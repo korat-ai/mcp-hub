@@ -149,6 +149,8 @@ public partial class SessionRoutingTableTests
         public List<(byte[] Bytes, ConnectionId Connection, SessionId Session)> Dispatches { get; } = [];
         public List<(byte[] Bytes, ConnectionId Connection, SessionId Session, MemberToolDispatchStamp Evidence)>
             MemberDispatches { get; } = [];
+        public List<(byte[] Bytes, ConnectionId Connection, SessionId Session, MemberActionDispatch Dispatch)>
+            RestrictedDispatches { get; } = [];
         public bool Incompatible { get; init; }
         public CancellationTokenSource? CancelDuringDispatch { get; init; }
 
@@ -165,6 +167,14 @@ public partial class SessionRoutingTableTests
         {
             Dispatches.Add((frameBytes, consumerConnectionId, consumerSessionId));
             return Task.CompletedTask;
+        }
+
+        public Task DispatchRestrictedMemberToolAsync(byte[] frameBytes, ConnectionId consumerConnectionId,
+            SessionId consumerSessionId, MemberActionDispatch dispatch, CancellationToken cancellationToken)
+        {
+            RestrictedDispatches.Add((frameBytes, consumerConnectionId, consumerSessionId, dispatch));
+            CancelDuringDispatch?.Cancel();
+            return Task.FromException(new MissingMethodException());
         }
 
         public Task<MemberToolWorkerStamp?> ReadMemberToolStampAsync(string sessionId, string connectionId,

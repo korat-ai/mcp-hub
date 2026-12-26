@@ -51,6 +51,11 @@ internal sealed partial class OrganizationPublications
                 throw new SharingRejected(Conflict);
 
             var row = review.Row;
+            // The activation and policy are already locked in the same order
+            // as reservation. An outstanding worker must settle before this
+            // revision changes. Leave no receipt or audit for a refused edit.
+            if (await MemberActionStart.HasPendingForChangeAsync(db, row.ActivationId, row.GrantId, ct))
+                throw new SharingRejected(Busy);
             var previousRevision = row.Revision;
             row.Revision = Guid.NewGuid();
             row.Stamp = pin.Stamp;

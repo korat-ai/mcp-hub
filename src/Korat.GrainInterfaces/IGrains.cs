@@ -511,6 +511,10 @@ public interface IHttpMcpProxyGrain : IGrainWithStringKey
     Task DispatchMemberToolAsync(byte[] frameBytes, ConnectionId consumerConnectionId,
         SessionId consumerSessionId, MemberToolDispatchStamp evidence, CancellationToken cancellationToken);
 
+    /// <summary>Queue a restricted action with its immutable admission contract. Never fall back to an older receiver.</summary>
+    Task DispatchRestrictedMemberToolAsync(byte[] frameBytes, ConnectionId consumerConnectionId,
+        SessionId consumerSessionId, MemberActionDispatch dispatch, CancellationToken cancellationToken);
+
     /// <summary>
     /// Releases ONE consumer session's upstream MCP session (disposes its HttpMcpClient/HttpClient
     /// and forgets its state) — does NOT affect any other consumer's upstream session (Crux
