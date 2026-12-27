@@ -24,6 +24,7 @@ on:
       - 'tests/Korat.Persistence.Tests/**'
       - 'tests/Korat.Protocol.Tests/**'
       - 'tests/release/run_shard.py'
+      - 'tests/release/test_run_shard.py'
 
 permissions:
   contents: read
@@ -90,6 +91,9 @@ jobs:
           DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
         with:
           global-json-file: global.json
+
+      - name: Check the comparison of the parts
+        run: python3 -m unittest discover -s tests/release -p test_run_shard.py
 
       - name: Build
         run: dotnet build tests/Korat.Auth.Tests
