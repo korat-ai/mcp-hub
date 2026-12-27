@@ -7,25 +7,7 @@ namespace Korat.Cli.Util;
 /// </summary>
 internal static class PrivateFile
 {
-    public static void Write(string path, string content) => Move(path, content, overwrite: true);
-
-    /// <summary>
-    /// Creates the file unless it exists. False: another process was first, and its file stays.
-    /// </summary>
-    public static bool TryCreate(string path, string content)
-    {
-        try
-        {
-            Move(path, content, overwrite: false);
-            return true;
-        }
-        catch (IOException) when (File.Exists(path))
-        {
-            return false;
-        }
-    }
-
-    private static void Move(string path, string content, bool overwrite)
+    public static void Write(string path, string content)
     {
         var temporary = Path.Combine(Path.GetDirectoryName(path)!, $".{Path.GetFileName(path)}.{Path.GetRandomFileName()}.tmp");
         try
@@ -35,7 +17,7 @@ internal static class PrivateFile
                 options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
             using (var writer = new StreamWriter(new FileStream(temporary, options)))
                 writer.Write(content);
-            File.Move(temporary, path, overwrite);
+            File.Move(temporary, path, overwrite: true);
         }
         catch
         {

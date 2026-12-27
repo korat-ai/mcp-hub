@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Security.Cryptography;
 using Korat.Cli.Config;
 using Korat.Cli.Util;
@@ -44,11 +45,31 @@ internal static class PublisherIdentityStore
 
         var path = FilePath(dir);
         KoratConfigPaths.EnsureDirSecure(Path.GetDirectoryName(path)!);
-        var created = E2ePublisherIdentity.Create();
-        if (PrivateFile.TryCreate(path, created.ExportPem())) return created;
+        // `korat up` and the service can start at the same moment, and both must use one key.
+        // File.Move cannot decide it: on Unix it may replace a file even when told not to.
+        using var turn = WaitForTurn(path + ".lock");
+        if (Load(dir) is { } first) return first;
 
-        // `korat up` and the service started at the same moment. Both must use one key.
-        created.Dispose();
-        return Load(dir) ?? throw new InvalidOperationException($"Cannot read the publisher key {path}.");
+        var created = E2ePublisherIdentity.Create();
+        PrivateFile.Write(path, created.ExportPem());
+        return created;
+    }
+
+    private static FileStream WaitForTurn(string path)
+    {
+        for (var waited = Stopwatch.StartNew(); ;)
+        {
+            try
+            {
+                return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Another process needs a moment. A folder that cannot be written stays that way.
+                if (waited.Elapsed > TimeSpan.FromSeconds(5))
+                    throw new InvalidOperationException($"Cannot create the publisher key: {ex.Message}", ex);
+                Thread.Sleep(20);
+            }
+        }
     }
 }

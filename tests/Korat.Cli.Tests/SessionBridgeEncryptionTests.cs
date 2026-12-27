@@ -136,7 +136,8 @@ public sealed class SessionBridgeEncryptionTests
                 return key.Fingerprint;
             })));
             Assert.Single(fingerprints.Distinct());
-            var path = Assert.Single(Directory.GetFiles(directory));
+            var path = PublisherIdentityStore.FilePath(directory);
+            Assert.Equal([path, path + ".lock"], Directory.GetFiles(directory).Order(StringComparer.Ordinal));
             if (!OperatingSystem.IsWindows())
                 Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(path));
 
