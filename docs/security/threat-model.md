@@ -142,7 +142,8 @@ Sessions of [`korat connect`](../dev/cli.md#5-connect--encrypted-access-for-one-
 are encrypted between the app's computer and the publisher. The Cloud still sees who
 connects to what, when, message sizes and tool names. It also decides who may open a
 session, so a hostile Cloud could open one of its own. The first contact relies on the
-Cloud unless the person passes `--publisher-key`. See
+Cloud unless the person passes `--publisher-key`. A publisher can refuse all other
+sessions for a server with `korat mcp add --encrypted-only`. See
 [CRYPTO.md](../../protocol/CRYPTO.md) and [trust-and-privacy.md](../trust-and-privacy.md).
 
 ## Known gaps being closed

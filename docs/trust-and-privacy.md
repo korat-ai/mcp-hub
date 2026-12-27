@@ -57,7 +57,8 @@ servers. The correct promise for them is **no payload persistence or logging**, 
 An owner's local app that uses
 [`korat connect`](dev/cli.md#5-connect--encrypted-access-for-one-app) is end-to-end
 encrypted to the computer that runs the server. The Cloud sees who connects to what,
-when, message sizes and tool names, but no arguments or results. Do not extend this
+when, message sizes and tool names, but no arguments or results. A server added with
+`korat mcp add --encrypted-only` accepts no other connections. Do not extend this
 promise to employees, web apps or HTTP MCP servers.
 
 ## Error reporting and telemetry

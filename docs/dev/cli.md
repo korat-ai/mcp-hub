@@ -116,6 +116,7 @@ one of its own.
 | `connect` | `--no-browser` | `bool` | `false` | With `--setup`: only print the addresses to open |
 | `mcp add` | `name` | argument | required | Server display name |
 | `mcp add` | `--command` | `string` | required | Full launch command (executable + args) |
+| `mcp add` | `--encrypted-only` | `bool?` | keep, `false` for a new server | Refuse every session that is not end-to-end encrypted |
 | `mcp add-http` | `name`, `--url` | strings | required | Register an HTTP MCP endpoint with no publisher runtime |
 | `mcp add-http` | `--oauth`, `--bearer`, `--header <name>` | — | no auth | How the hub authenticates to the endpoint |
 | `mcp add-http` | `--secret` | `string?` | prompt | Value for `--bearer` or `--header`; `-` reads it from stdin |
@@ -519,7 +520,7 @@ tests have a new place.
 
 `korat mcp add <name> --command "<executable> [args...]"` writes to `config.json` and lets the running service know:
 
-1. Registers the server locally in `config.json`. The background service watches this file and publishes a new server, or one whose command changed, without a restart.
+1. Registers the server locally in `config.json`. The background service watches this file and publishes a new server, or one whose command or encryption setting changed, without a restart.
 2. If the background service is not running, prints a hint to run `korat service install`.
 
 Source: `apps/Korat.Cli/Commands/McpAddCommand.cs`.
@@ -538,6 +539,19 @@ Source: `apps/Korat.Cli/Commands/McpAddCommand.cs`.
   → TokenizeArgs → ["--port", "9000"]
 ```
 
+### Encrypted-only servers
+
+`--encrypted-only` limits a server to [`korat connect`](#5-connect--encrypted-access-for-one-app).
+The service on this computer refuses every other session, whatever the hub asks for.
+A running service applies the setting at once and closes the server's plaintext
+sessions.
+
+It also tells the hub, which then leaves the server out of everything that ends in
+the hub: the `/mcp` endpoint, the setup catalog and publications for an organization.
+Existing permissions stay, and the owner does not have to approve the server again.
+
+Adding the server again keeps the setting. Turn it off with `--encrypted-only=false`.
+
 ### Cloud publish flow
 
 ```mermaid
@@ -551,7 +565,7 @@ sequenceDiagram
     CLI->>IS: upsert LocalMcpServer, Save()
     CLI->>CLI: print result and exit
     IS-->>D: config.json changed (ConfigWatcher, 500 ms debounce)
-    D->>GW: PublishMcpServer {RequestId, NodeId, DisplayName, Command, Args[]}
+    D->>GW: PublishMcpServer {RequestId, NodeId, DisplayName, Command, Args[], EncryptedOnly}
     alt accepted
         GW-->>D: PublishMcpServerAck {RequestId, McpServerId}
         D->>D: route sessions for McpServerId to the new command

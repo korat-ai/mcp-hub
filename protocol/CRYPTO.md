@@ -197,8 +197,13 @@ Conformance vectors: `test-vectors/e2e-handshake.json`, for the key exchange and
 #### Downgrade
 
 A publisher that accepted an offer never carries plaintext in that session: a missing or wrong
-confirm tag closes it. An encrypted-only server refuses every session without a handshake,
-whatever the cloud asks for.
+confirm tag closes it. An encrypted-only server (`korat mcp add --encrypted-only`) refuses every
+session without a handshake, whatever the cloud asks for. The publisher reports the setting in
+`ServerDesc.encrypted_only`, so that the cloud offers the server only to consumers that can use it.
+
+The cloud marks a session as encrypted when the publisher's answer carries a signature. The mark is
+for the owner's session list. It proves nothing about a hostile cloud: only `korat connect` can
+check the signature.
 
 ### 2.8 Backward compatibility
 

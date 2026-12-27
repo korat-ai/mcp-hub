@@ -17,6 +17,7 @@ public sealed partial class MemberActivationStorageTests
             await using var db = factory.CreateDbContext();
             var migrator = db.GetService<IMigrator>();
             await migrator.MigrateAsync(ReceiptMigration);
+            await AddLaterSessionColumnAsync(db);
             var (session, _, _) = await AddLocalSessionAsync(db, originalReceipt: true);
             await db.Database.OpenConnectionAsync();
             await using (var command = db.Database.GetDbConnection().CreateCommand())
