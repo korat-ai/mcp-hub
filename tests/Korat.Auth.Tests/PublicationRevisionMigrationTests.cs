@@ -116,6 +116,8 @@ public sealed class PublicationRevisionMigrationTests
             var metadata = metadataText.ToDictionary(field => field, _ => "'changed'");
             foreach (var field in times) metadata.Add(field, "now() + interval '1 hour'");
             metadata.Add("PublicationRevision", "gen_random_uuid()");
+            // It does not change what runs, and the source reader checks its current value.
+            metadata.Add("EncryptedOnly", "true");
 
             var columns = await db.Database.SqlQueryRaw<string>("""
                 SELECT column_name::text FROM information_schema.columns

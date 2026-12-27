@@ -188,8 +188,7 @@ public sealed partial class MemberPublisherDispatchTests
             return Task.CompletedTask;
         }
 
-        public Task SendE2eKeyAnswerAsync(string sessionId, uint version, string curve, byte[] pubKey, byte[] confirmTag,
-            CancellationToken cancellationToken = default) =>
+        public Task SendE2eKeyAnswerAsync(E2eKeyAnswer answer, CancellationToken cancellationToken = default) =>
             throw new InvalidOperationException("Unexpected key exchange in a synthetic stdio test.");
 
         public Task SendE2eFrameAsync(string sessionId, ReadOnlyMemory<byte> wirePayload, ulong sequenceNumber,

@@ -127,6 +127,14 @@ public static class DoctorCommand
         if (creds is not null && identity is not null)
             RunEnvCoherenceCheck(creds, identity, checks);
 
+        // ── publisher-key ────────────────────────────────────────────────────
+        // Absent until this computer has published: nothing to report then.
+        var (publisherKey, publisherKeyError) = StatusCommand.PublisherKey();
+        if (publisherKeyError is not null)
+            checks.Add(new DoctorCheck("publisher-key", "fail", publisherKeyError, null));
+        else if (publisherKey is not null)
+            checks.Add(new DoctorCheck("publisher-key", "ok", publisherKey, null));
+
         // ── service ──────────────────────────────────────────────────────────
         await RunServiceCheckAsync(checks, ct);
 

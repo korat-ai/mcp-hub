@@ -168,7 +168,7 @@ dotnet run --project apps/Korat.Cli -- login --cloud http://localhost:5191 --grp
 flowchart LR
   Browser["Browser<br/>(console user)"]
   CliPub["korat up / service run<br/>(publisher node)"]
-  CliAgent["korat connect echo<br/>(agent node)"]
+  CliAgent["korat connect echo --agent …<br/>(app, encrypted)"]
 
   subgraph Cloud["Korat.Cloud (dev)"]
     REST["REST + SPA + /signin/*<br/>:5191 (HTTP/1.1)"]

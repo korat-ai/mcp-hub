@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Korat.Cli.Config;
 using Korat.Cli;
+using Korat.Cli.Util;
 
 namespace Korat.Cli.Auth;
 
@@ -74,44 +75,14 @@ public sealed class CredentialStore
     /// ограниченный до 0600, и только потом переименовывается на место, так что пропуск
     /// ни мгновения не лежит с более широкими правами.
     /// </summary>
-    public async Task SaveAsync(CliCredentials creds, CancellationToken ct = default)
+    public Task SaveAsync(CliCredentials creds, CancellationToken ct = default)
     {
         KoratConfigPaths.EnsureDirSecure(_dir);
 
         var json = JsonSerializer.Serialize(creds, KoratCliJsonContext.Default.CliCredentials);
 
-        if (!OperatingSystem.IsWindows())
-        {
-            var tmp = Path.Combine(_dir, $".credentials.{Path.GetRandomFileName()}.tmp");
-            try
-            {
-                await using (var fs = new FileStream(
-                    tmp,
-                    new FileStreamOptions
-                    {
-                        Mode   = FileMode.Create,
-                        Access = FileAccess.Write,
-                        Share  = FileShare.None,
-                        UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
-                    }))
-                await using (var sw = new StreamWriter(fs))
-                {
-                    await sw.WriteAsync(json);
-                }
-
-                File.Move(tmp, FilePath, overwrite: true);
-            }
-            catch
-            {
-                // По возможности прибрать за собой, если что-то пошло не так.
-                try { File.Delete(tmp); } catch { /* ignored */ }
-                throw;
-            }
-        }
-        else
-        {
-            await File.WriteAllTextAsync(FilePath, json, ct);
-        }
+        PrivateFile.Write(FilePath, json);
+        return Task.CompletedTask;
     }
 
     /// <summary>

@@ -454,6 +454,7 @@ builder.Services.AddSingleton<Korat.Cloud.Gateways.SessionRoutingTable>();
 // resolvable from both the gRPC gateway and the minimal-API endpoints over the same routing state.
 builder.Services.AddSingleton<Korat.Cloud.Gateways.SessionTerminator>();
 builder.Services.AddSingleton<Korat.Cloud.Gateways.NodeStreamCredentials>();
+builder.Services.AddScoped<Korat.Cloud.Gateways.AppStreamSignIn>();
 // 030 (push-to-wake): wake coordinator — singleton next to SessionRoutingTable.
 // Holds per-silo dedup state. Sends APNs silent pushes and polls NodeGrain.Status.
 // Degrades gracefully when APNs is unconfigured (NullPushWakeSender → no added latency).

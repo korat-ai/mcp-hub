@@ -1,11 +1,13 @@
 use crate::wire::{E2eKeyAnswer, E2eKeyOffer, FrameMetadata};
 use crate::{Error, Result};
 use aes_gcm::{Aes256Gcm, KeyInit, Nonce, Tag, aead::AeadInPlace};
+use base64ct::{Base64Unpadded, Encoding};
 use hkdf::Hkdf;
 use hmac::{Hmac, Mac};
 use p256::{
     PublicKey,
     ecdh::EphemeralSecret,
+    ecdsa::{Signature, SigningKey, signature::Signer},
     elliptic_curve::rand_core::OsRng,
     pkcs8::{DecodePublicKey, EncodePublicKey},
 };
@@ -15,10 +17,58 @@ use zeroize::Zeroizing;
 
 const CONFIRM_PUBLISHER: &[u8] = b"publisher-confirm";
 const CONFIRM_AGENT: &[u8] = b"agent-confirm";
+const IDENTITY_LABEL: &[u8] = b"korat-publisher-identity-v1\0";
 const P256: &str = "p256";
 const TAG_BYTES: usize = 16;
 pub const CLIENT_TO_SERVER: u8 = 0;
 pub const SERVER_TO_CLIENT: u8 = 1;
+
+/// Signs the handshake, so that a connector can tell this publisher from a relay in between.
+/// See protocol/CRYPTO.md §2.7.
+pub struct Identity {
+    key: SigningKey,
+    public: Vec<u8>,
+}
+
+impl Identity {
+    /// Derives the key from the publisher's local approval secret. It needs no file of its own,
+    /// and it stays the same for as long as the approval secret does.
+    pub fn derive(secret: &[u8; 32]) -> Result<Self> {
+        let hkdf = Hkdf::<Sha256>::new(None, secret);
+        // A 32-byte value is outside the P-256 range about once in 2^32. Then the next one is used.
+        for counter in 0..=u8::MAX {
+            let mut scalar = Zeroizing::new([0u8; 32]);
+            hkdf.expand_multi_info(&[IDENTITY_LABEL, &[counter]], &mut *scalar)
+                .map_err(|_| Error("cannot derive publisher identity"))?;
+            if let Ok(key) = SigningKey::from_slice(&*scalar) {
+                let public = PublicKey::from(key.verifying_key())
+                    .to_public_key_der()
+                    .map_err(|_| Error("cannot encode publisher identity"))?
+                    .as_bytes()
+                    .to_vec();
+                return Ok(Self { key, public });
+            }
+        }
+        Err(Error("cannot derive publisher identity"))
+    }
+
+    /// The form people compare, as the .NET runtime prints it.
+    pub fn fingerprint(&self) -> String {
+        format!(
+            "SHA256:{}",
+            Base64Unpadded::encode_string(&Sha256::digest(&self.public))
+        )
+    }
+
+    fn sign(&self, transcript: &[u8; 32], server_name: &str) -> Vec<u8> {
+        let signature: Signature = self.key.sign(&identity_message(transcript, server_name));
+        signature.to_bytes().to_vec()
+    }
+}
+
+fn identity_message(transcript: &[u8; 32], server_name: &str) -> Vec<u8> {
+    [IDENTITY_LABEL, transcript, server_name.as_bytes()].concat()
+}
 
 pub struct PendingKey {
     key: Zeroizing<[u8; 32]>,
@@ -27,7 +77,12 @@ pub struct PendingKey {
 }
 
 impl PendingKey {
-    pub fn answer(offer: &E2eKeyOffer, node_id: &str) -> Result<(E2eKeyAnswer, Self)> {
+    pub fn answer(
+        offer: &E2eKeyOffer,
+        node_id: &str,
+        identity: &Identity,
+        server_name: &str,
+    ) -> Result<(E2eKeyAnswer, Self)> {
         if offer.version != 1
             || offer.curve != P256
             || offer.salt.len() != 16
@@ -58,6 +113,9 @@ impl PendingKey {
                 .finalize()
                 .into_bytes()
                 .to_vec(),
+            identity_key: identity.public.clone(),
+            identity_signature: identity.sign(&transcript, server_name),
+            server_name: server_name.into(),
             // The relay fills publisher_node_id for the agent.
             ..Default::default()
         };
@@ -186,6 +244,82 @@ fn aad(session_id: &str, direction: u8, seq: u64, meta: Option<&FrameMetadata>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reference_handshake_vectors() {
+        use p256::{
+            SecretKey,
+            ecdsa::{VerifyingKey, signature::Verifier},
+            pkcs8::DecodePrivateKey,
+        };
+
+        let vectors: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../protocol/test-vectors/e2e-handshake.json"
+        ))
+        .unwrap();
+        let case = &vectors["handshake"];
+        let text = |value: &serde_json::Value| value.as_str().unwrap().to_owned();
+        let bytes = |value: &serde_json::Value| hex::decode(value.as_str().unwrap()).unwrap();
+        let offer = E2eKeyOffer {
+            session_id: text(&case["session_id"]),
+            agent_client_id: text(&case["agent_client_id"]),
+            salt: bytes(&case["salt_hex"]),
+            pub_key: bytes(&case["agent_public_key_hex"]),
+            ..Default::default()
+        };
+        let transcript = transcript(
+            &offer,
+            case["publisher_node_id"].as_str().unwrap(),
+            &bytes(&case["publisher_public_key_hex"]),
+        );
+        assert_eq!(transcript.to_vec(), bytes(&case["transcript_hash_hex"]));
+        let secret = SecretKey::from_pkcs8_der(&bytes(&case["publisher_private_key_hex"])).unwrap();
+        let peer = PublicKey::from_public_key_der(&offer.pub_key).unwrap();
+        let shared = p256::ecdh::diffie_hellman(secret.to_nonzero_scalar(), peer.as_affine());
+        let pending =
+            PendingKey::derive(shared.raw_secret_bytes(), &offer.salt, transcript).unwrap();
+        assert_eq!(pending.key.to_vec(), bytes(&case["k_payload_hex"]));
+        assert_eq!(pending.confirm_key.to_vec(), bytes(&case["k_conf_hex"]));
+        pending
+            .confirm(CONFIRM_PUBLISHER)
+            .verify_slice(&bytes(&case["publisher_confirm_hex"]))
+            .unwrap();
+        pending.verify(&bytes(&case["agent_confirm_hex"])).unwrap();
+
+        for case in vectors["identity_signatures"].as_array().unwrap() {
+            let key = VerifyingKey::from(
+                PublicKey::from_public_key_der(&bytes(&case["identity_key_hex"])).unwrap(),
+            );
+            let hash: [u8; 32] = bytes(&case["transcript_hash_hex"]).try_into().unwrap();
+            let message = identity_message(&hash, case["server_name"].as_str().unwrap());
+            let valid = Signature::from_slice(&bytes(&case["signature_hex"]))
+                .is_ok_and(|signature| key.verify(&message, &signature).is_ok());
+            assert_eq!(valid, case["valid"].as_bool().unwrap(), "{}", case["name"]);
+        }
+    }
+
+    #[test]
+    fn identity_is_stable_and_signs_its_server() {
+        use p256::ecdsa::{VerifyingKey, signature::Verifier};
+
+        let identity = Identity::derive(&[7; 32]).unwrap();
+        assert_eq!(
+            identity.fingerprint(),
+            Identity::derive(&[7; 32]).unwrap().fingerprint()
+        );
+        assert_ne!(
+            identity.fingerprint(),
+            Identity::derive(&[8; 32]).unwrap().fingerprint()
+        );
+        let key = VerifyingKey::from(PublicKey::from_public_key_der(&identity.public).unwrap());
+        let signature = Signature::from_slice(&identity.sign(&[1; 32], "fs")).unwrap();
+        key.verify(&identity_message(&[1; 32], "fs"), &signature)
+            .unwrap();
+        assert!(
+            key.verify(&identity_message(&[1; 32], "other"), &signature)
+                .is_err()
+        );
+    }
 
     #[test]
     fn reference_aes_gcm_vectors() {

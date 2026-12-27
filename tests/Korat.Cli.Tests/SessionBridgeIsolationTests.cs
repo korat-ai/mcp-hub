@@ -206,8 +206,7 @@ public sealed class SessionBridgeIsolationTests
             return Task.CompletedTask;
         }
 
-        public Task SendE2eKeyAnswerAsync(string sessionId, uint version, string curve, byte[] pubKey,
-            byte[] confirmTag, CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task SendE2eKeyAnswerAsync(E2eKeyAnswer answer, CancellationToken cancellationToken = default) => Task.CompletedTask;
 
         public Task SendE2eFrameAsync(string sessionId, ReadOnlyMemory<byte> wirePayload, ulong sequenceNumber,
             string direction, FrameMetadata meta, CancellationToken cancellationToken = default) => Task.CompletedTask;

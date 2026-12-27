@@ -20,15 +20,15 @@ namespace Korat.Cloud.IntegrationTests;
 public static class SpaceMcpOAuthTestAccess
 {
     public static async Task<(string AccessToken, ConsumerId ConsumerId)> IssueAsync(
-        KoratIntegrationFixture fixture, UserId userId, string spaceId)
+        KoratIntegrationFixture fixture, UserId userId, string spaceId, bool sharedAddress = false)
     {
         await fixture.EnsureOAuthClientAsync(OAuthFlowHelper.RedirectUri);
 
-        var resource = $"http://localhost/mcp/{spaceId}";
+        var resource = sharedAddress ? "http://localhost/mcp" : $"http://localhost/mcp/{spaceId}";
         var browser = await fixture.CreateAuthenticatedNoRedirectClientAsync(userId);
         var (verifier, challenge) = OAuthFlowHelper.NewPkcePair();
-        var code = await OAuthFlowHelper.AuthorizeAndConsentAsync(
-            browser, OAuthFlowHelper.AuthorizeUrl(resource, challenge));
+        var code = await OAuthFlowHelper.ConsentForSpaceAsync(
+            browser, OAuthFlowHelper.AuthorizeUrl(resource, challenge), sharedAddress ? spaceId : null);
 
         using var http = fixture.Factory.CreateClient();
         var tokens = await OAuthFlowHelper.ExchangeCodeAsync(http, code, verifier, resource);
