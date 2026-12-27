@@ -10,7 +10,10 @@ using Korat.Domain.Entities;
 using Korat.GrainInterfaces;
 using Korat.Persistence;
 using Korat.Relay.V1;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Orleans.Core.Internal;
+using Orleans.Runtime;
 using Call = Grpc.Core.AsyncDuplexStreamingCall<Korat.Relay.V1.NodeToGatewayMessage, Korat.Relay.V1.GatewayToNodeMessage>;
 using McpServer = Korat.Domain.Entities.McpServer;
 
@@ -112,8 +115,10 @@ public sealed class AccessRevocationResilienceTests(KoratIntegrationFixture fixt
         Assert.IsType<AdmissionResult.Opened>(await AdmitAsync(r));
     }
 
-    [Fact]
-    public async Task RedefinitionThatFailsToSuspend_IsFinishedByTheNextDeclaration()
+    [Theory]
+    [InlineData(true)] // the runtime declares the same definition again
+    [InlineData(false)] // or has already moved on to another one
+    public async Task RedefinitionThatFailsToSuspend_IsFinishedAndReportedFromItsStart(bool same)
     {
         var r = await SeedAsync();
         using var publisher = await ConnectAsync(r.Publisher, r.Token, "publisher");
@@ -122,15 +127,88 @@ public sealed class AccessRevocationResilienceTests(KoratIntegrationFixture fixt
 
         SaveFailureInjector.FailNextSaves(r.Grant.Id.Value);
         await Assert.ThrowsAnyAsync<Exception>(() =>
-            r.Space.PublishMcpServerWithOutcomeAsync(r.Publisher, r.Server.DisplayName, "bash", "-c new"));
+            r.Space.PublishMcpServerWithOutcomeAsync(r.Publisher, r.Server.DisplayName, "bash", "new"));
 
-        var retry = await r.Space.PublishMcpServerWithOutcomeAsync(
-            r.Publisher, r.Server.DisplayName, "bash", "-c new");
+        await DeclareAsync(publisher, same ? "bash" : "zsh", "new");
 
-        Assert.NotNull(retry.Redefinition);
-        Assert.Contains(new SessionId(session), retry.Redefinition!.SessionsToTerminate);
-        Assert.Equal("echo", retry.Redefinition.PreviousCommand);
         Assert.Equal(GrantStatus.Revoked, (await r.Space.ListGrantsAsync()).Single().Status);
+        Assert.Equal(SessionStatus.Closed, await StoredSessionStatusAsync(session));
+        var current = (await r.Space.ListMcpServersAsync()).Single();
+        var report = Assert.Single(await RedefinitionReportsAsync(r));
+        Assert.Equal("echo", report.GetProperty("previousCommand").GetString());
+        Assert.Equal("x", report.GetProperty("previousArguments").GetString());
+        Assert.Equal(r.Grant.ApprovedDefinitionDigest, report.GetProperty("previousDigest").GetString());
+        Assert.Equal(same ? "bash" : "zsh", report.GetProperty("newCommand").GetString());
+        Assert.Equal(McpServerDefinition.Digest(current), report.GetProperty("newDigest").GetString());
+        AssertSessions(report, requested: 1, terminated: 1, unconfirmed: 0);
+    }
+
+    [Fact]
+    public async Task RedefinitionWithoutHistory_IsReportedAsUnknown_NotAsUnchanged()
+    {
+        var r = await SeedAsync();
+        using var publisher = await ConnectAsync(r.Publisher, r.Token, "publisher");
+        SaveFailureInjector.FailNextSaves(r.Grant.Id.Value);
+        await Assert.ThrowsAnyAsync<Exception>(() =>
+            r.Space.PublishMcpServerWithOutcomeAsync(r.Publisher, r.Server.DisplayName, "bash", "new"));
+        // A record written before the history was kept.
+        await fixture.ClusterClient.GetGrain<IMcpServerGrain>(r.Server.Id.Value)
+            .AsReference<IGrainManagementExtension>().DeactivateOnIdle();
+        using (var scope = fixture.Factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<KoratDbContext>();
+            var record = await db.McpServers.SingleAsync(s => s.Id == r.Server.Id.Value);
+            (record.PreviousLaunchCommand, record.PreviousLaunchArguments) = (null, null);
+            await db.SaveChangesAsync();
+        }
+
+        await DeclareAsync(publisher, "bash", "new");
+
+        var report = Assert.Single(await RedefinitionReportsAsync(r));
+        foreach (var unknown in new[] { "previousCommand", "previousArguments", "previousDigest" })
+            Assert.Equal(JsonValueKind.Null, report.GetProperty(unknown).ValueKind);
+        Assert.Equal("bash", report.GetProperty("newCommand").GetString());
+    }
+
+    [Fact]
+    public async Task ApprovalForTheNewDefinition_SurvivesTheRetry()
+    {
+        var r = await SeedAsync();
+        SaveFailureInjector.FailNextSaves(r.Grant.Id.Value);
+        await Assert.ThrowsAnyAsync<Exception>(() =>
+            r.Space.PublishMcpServerWithOutcomeAsync(r.Publisher, r.Server.DisplayName, "bash", "new"));
+        var other = ConsumerId.New();
+        var node = NodeId.New();
+        await fixture.ClusterClient.GetGrain<IConsumerGrain>(other.Value).RegisterAsync(r.SpaceId, node, "agent");
+        var request = await r.Space.CreateAccessRequestAsync(other, r.Server.Id, node);
+        var approved = await r.Space.ApproveAccessRequestAsync(request.Id, r.User);
+
+        await r.Space.PublishMcpServerWithOutcomeAsync(r.Publisher, r.Server.DisplayName, "bash", "new");
+
+        var grants = await r.Space.ListGrantsAsync();
+        Assert.Equal(GrantStatus.Revoked, grants.Single(g => g.Id == r.Grant.Id).Status);
+        Assert.Equal(GrantStatus.Active, grants.Single(g => g.Id == approved.Id).Status);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task Redefinition_ReportsOnlyConfirmedSessionsAsClosed(int unconfirmed)
+    {
+        var r = await SeedAsync();
+        using var publisher = await ConnectAsync(r.Publisher, r.Token, "publisher");
+        using var agent = await ConnectAsync(r.Agent, r.Token, "agent");
+        string[] sessions = [await OpenSessionAsync(agent, r), await OpenSessionAsync(agent, r)];
+        foreach (var session in sessions.Take(unconfirmed))
+            SaveFailureInjector.FailNextSaves(session);
+
+        await DeclareAsync(publisher, "bash", "new");
+
+        // The permission is gone either way.
+        Assert.Equal(GrantStatus.Revoked, (await r.Space.ListGrantsAsync()).Single().Status);
+        AssertSessions(Assert.Single(await RedefinitionReportsAsync(r)),
+            requested: 2, terminated: 2 - unconfirmed, unconfirmed);
     }
 
     [Fact]
@@ -183,6 +261,38 @@ public sealed class AccessRevocationResilienceTests(KoratIntegrationFixture fixt
         return await scope.ServiceProvider.GetRequiredService<ISessionAdmission>().AdmitAsync(r.Server.Id,
             new ConsumerPrincipal(r.Consumer, r.SpaceId, ConnectionId.New(), RequestingNodeId: r.Agent,
                 AgentId: null, BindPolicy: ConsumerBindPolicy.NodeTofu), CancellationToken.None);
+    }
+
+    /// <summary>Declares the server through the gateway, which also writes the audit event.</summary>
+    private async Task DeclareAsync(Call publisher, string command, string argument)
+    {
+        await publisher.RequestStream.WriteAsync(new NodeToGatewayMessage
+        {
+            PublishMcpServer = new PublishMcpServer
+            {
+                RequestId = "declare", DisplayName = "fs", Command = command, Args = { argument }
+            }
+        });
+        while (await NextAsync(publisher, 15000) is { } message)
+            if (message.PayloadCase == GatewayToNodeMessage.PayloadOneofCase.PublishMcpServerAck)
+                return;
+        Assert.Fail("The declaration was not acknowledged.");
+    }
+
+    private async Task<JsonElement[]> RedefinitionReportsAsync(Rig r)
+    {
+        using var scope = fixture.Factory.Services.CreateScope();
+        var details = await scope.ServiceProvider.GetRequiredService<KoratDbContext>().AuditEvents
+            .Where(e => e.TargetId == r.Server.Id.Value && e.Action == "mcp_server.redefine")
+            .Select(e => e.DetailsJson!).ToArrayAsync();
+        return [.. details.Select(json => JsonDocument.Parse(json).RootElement)];
+    }
+
+    private static void AssertSessions(JsonElement report, int requested, int terminated, int unconfirmed)
+    {
+        Assert.Equal(requested, report.GetProperty("requestedSessions").GetInt32());
+        Assert.Equal(terminated, report.GetProperty("terminatedSessions").GetInt32());
+        Assert.Equal(unconfirmed, report.GetProperty("unconfirmedSessions").GetInt32());
     }
 
     private static Task<HttpResponseMessage> RevokeAsync(HttpClient http, Rig r) =>
