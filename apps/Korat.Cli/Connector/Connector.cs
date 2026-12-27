@@ -37,6 +37,9 @@ internal sealed class Connector(
     private readonly HashSet<string> _askedByServer = [];
     private readonly Lock _asked = new();
 
+    // An error for the app can meet a message of the server that is just being opened.
+    private readonly SemaphoreSlim _writing = new(1, 1);
+
     // The app's opening of the MCP session, to repeat to a new server process.
     private (string Key, byte[] Line)? _initialize;
     private byte[]? _initialized;
@@ -62,13 +65,17 @@ internal sealed class Connector(
         var backoff = new ReconnectBackoff();
         var without = Stopwatch.StartNew();
         var connected = false;
+        var reason = string.Empty;
         while (true)
         {
             try
             {
-                await using var session = await open(stop);
-                var lines = new LineReader(session);
-                await ResumeAsync(session, lines, stop);
+                // The first time the app waits for the outcome: it says what the owner has to do.
+                var opened = connected
+                    ? await OpenAnsweringAsync(reason, Patience - without.Elapsed, stop)
+                    : await OpenAsync(stop);
+                if (opened is not var (session, lines)) return 0;
+                await using var _ = session;
                 if (connected) Log("Connected again.");
                 connected = true;
                 without.Reset();
@@ -79,6 +86,7 @@ internal sealed class Connector(
             catch (ConnectorException ex)
             {
                 without.Start();
+                reason = ex.Message;
                 Log(ex.Message);
                 await FailAsync(ex.Message);
                 if (ex.Final || (!connected && without.Elapsed > Patience))
@@ -94,6 +102,57 @@ internal sealed class Connector(
                 if (!appIsThere) return connected ? 0 : 1;
             }
         }
+    }
+
+    private async Task<(IServerSession Session, LineReader Lines)?> OpenAsync(CancellationToken ct)
+    {
+        var session = await open(ct);
+        try
+        {
+            var lines = new LineReader(session);
+            await ResumeAsync(session, lines, ct);
+            return (session, lines);
+        }
+        catch
+        {
+            await session.DisposeAsync();
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Opens a session, which can take minutes, and fails the app's requests meanwhile when
+    /// <paramref name="patience"/> is over. Null: the app closed its end.
+    /// </summary>
+    private async Task<(IServerSession Session, LineReader Lines)?> OpenAnsweringAsync(
+        string reason, TimeSpan patience, CancellationToken stop)
+    {
+        using var attempt = CancellationTokenSource.CreateLinkedTokenSource(stop);
+        using var over = CancellationTokenSource.CreateLinkedTokenSource(stop);
+        var opening = OpenAsync(attempt.Token);
+        var answering = AnswerLaterAsync();
+        var appIsThere = false;
+        try
+        {
+            await Task.WhenAny(opening, answering);
+            over.Cancel();
+            // Only then may the session read the app's messages.
+            appIsThere = await answering;
+        }
+        finally
+        {
+            if (!appIsThere)
+            {
+                attempt.Cancel();
+                await ((Task)opening).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                if (opening is { IsCompletedSuccessfully: true, Result: var (session, _) }) await session.DisposeAsync();
+            }
+        }
+        return appIsThere ? await opening : null;
+
+        async Task<bool> AnswerLaterAsync() =>
+            (patience <= TimeSpan.Zero || await WaitAsync(patience, over.Token))
+            && await AnswerAsync(reason, Timeout.InfiniteTimeSpan, onlyOne: false, over.Token);
     }
 
     // ── With a session ────────────────────────────────────────────────────────
@@ -182,7 +241,7 @@ internal sealed class Connector(
                         return true;
             return false;
         }
-        catch (OperationCanceledException) when (!stop.IsCancellationRequested)
+        catch (OperationCanceledException)
         {
             return true;
         }
@@ -303,6 +362,7 @@ internal sealed class Connector(
 
     private async Task WriteAsync(byte[] line, CancellationToken ct)
     {
+        await _writing.WaitAsync(ct);
         try
         {
             await output.WriteAsync(line, ct);
@@ -311,6 +371,10 @@ internal sealed class Connector(
         catch (IOException)
         {
             throw new AppGoneException();
+        }
+        finally
+        {
+            _writing.Release();
         }
     }
 

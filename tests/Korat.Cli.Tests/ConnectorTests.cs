@@ -137,8 +137,55 @@ public sealed class ConnectorTests
         await second.HearAsync();
         second.Say(InitializeAnswer);
         await second.HearAsync();
+        await run.LoggedAsync("Connected again.");
         await run.SayAsync("""{"jsonrpc":"2.0","id":2,"method":"ping"}""");
         Assert.Contains("\"id\":2", await second.HearAsync());
+    }
+
+    [Fact]
+    public async Task A_new_session_that_is_slow_to_open_does_not_keep_requests_waiting()
+    {
+        await using var run = new Run(patience: TimeSpan.Zero);
+        var first = await run.NextServerAsync();
+        await run.StartMcpAsync(first);
+        var hub = new TaskCompletionSource();
+        run.Hold(hub.Task);
+        first.End("offline");
+
+        // The hub takes its time, and then so does the new server process.
+        await run.SayAsync("""{"jsonrpc":"2.0","id":1,"method":"ping"}""");
+        Assert.Contains("\"id\":1,\"error\"", await run.HearAsync());
+        hub.SetResult();
+        var second = await run.NextServerAsync();
+        await second.HearAsync();
+        await run.SayAsync("""{"jsonrpc":"2.0","id":2,"method":"ping"}""");
+        Assert.Contains("\"id\":2,\"error\"", await run.HearAsync());
+
+        second.Say(InitializeAnswer);
+        Assert.Equal(Initialized, await second.HearAsync());
+        await run.LoggedAsync("Connected again.");
+        await run.SayAsync("""{"jsonrpc":"2.0","id":3,"method":"ping"}""");
+        Assert.Contains("\"id\":3", await second.HearAsync());
+        second.Say("""{"jsonrpc":"2.0","id":3,"result":{}}""");
+        Assert.Contains("\"id\":3,\"result\"", await run.HearAsync());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task An_app_that_closes_while_a_session_is_being_opened_is_not_kept(bool hubAnswered)
+    {
+        await using var run = new Run();
+        var first = await run.NextServerAsync();
+        await run.StartMcpAsync(first);
+        if (!hubAnswered) run.Hold(new TaskCompletionSource().Task);
+        first.End("offline");
+        var second = hubAnswered ? await run.NextServerAsync() : null;
+        await run.CloseAppAsync();
+
+        Assert.Equal(0, await run.ExitAsync());
+        Assert.True(first.Disposed);
+        Assert.True(second?.Disposed ?? true);
     }
 
     [Fact]
@@ -164,28 +211,37 @@ public sealed class ConnectorTests
         private readonly CancellationTokenSource _stop = new();
         private readonly Task<int> _running;
         private volatile ConnectorException? _refusal;
+        private volatile Task _hold = Task.CompletedTask;
 
         public Run(TimeSpan? patience = null)
         {
             _heard = new StreamReader(_toApp.Reader.AsStream());
             _running = Task.Run(() => new Connector.Connector(
-                _ =>
+                async ct =>
                 {
+                    await _hold.WaitAsync(ct);
                     if (_refusal is { } refusal) throw refusal;
                     var server = new Server();
                     _servers.Writer.TryWrite(server);
-                    return Task.FromResult<IServerSession>(server);
+                    return server;
                 }, _toConnector.Reader.AsStream(), _toApp.Writer.AsStream(), TextWriter.Synchronized(_log))
             { Patience = patience ?? TimeSpan.FromSeconds(20) }.RunAsync(_stop.Token));
         }
 
         public string Log => _log.ToString();
         public void Refuse(ConnectorException? refusal) => _refusal = refusal;
+        public void Hold(Task until) => _hold = until;
         public Task<Server> NextServerAsync() => _servers.Reader.ReadAsync().AsTask().WaitAsync(Deadline);
         public async Task SayAsync(string line) => await _toConnector.Writer.WriteAsync(Encoding.UTF8.GetBytes(line + "\n"));
         public async Task<string> HearAsync() => (await _heard.ReadLineAsync().WaitAsync(Deadline))!;
         public async Task CloseAppAsync() => await _toConnector.Writer.CompleteAsync();
         public Task<int> ExitAsync() => _running.WaitAsync(Deadline);
+
+        public async Task LoggedAsync(string text)
+        {
+            using var deadline = new CancellationTokenSource(Deadline);
+            while (!Log.Contains(text)) await Task.Delay(5, deadline.Token);
+        }
 
         public async Task StartMcpAsync(Server server)
         {
