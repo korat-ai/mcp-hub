@@ -997,7 +997,8 @@ public sealed class NodeGatewayService(
                 conn.NodeId,
                 publish.DisplayName,
                 publish.Command,
-                string.Join(' ', publish.Args));
+                string.Join(' ', publish.Args),
+                publish.EncryptedOnly);
             var server = publishOutcome.Server;
             if (publishOutcome.Redefinition is not null)
                 await HandleRedefinitionAsync(publishOutcome.Redefinition);
@@ -1141,7 +1142,7 @@ public sealed class NodeGatewayService(
         // Map each ServerDesc → McpServerSpec. Args are joined the same way as HandlePublishAsync
         // so the idempotency key (displayName + command + args) is consistent across both paths.
         var specs = sync.Servers
-            .Select(s => new McpServerSpec(s.DisplayName, s.Command, string.Join(' ', s.Args)))
+            .Select(s => new McpServerSpec(s.DisplayName, s.Command, string.Join(' ', s.Args), s.EncryptedOnly))
             .ToList();
 
         var spaceGrain = clusterClient.GetGrain<ISpaceGrain>(node.SpaceId.Value);
@@ -1488,6 +1489,21 @@ public sealed class NodeGatewayService(
 
         // MAJOR-3 fix: stamp publisher_node_id so both the direct-connect agent and the
         // aggregator derive the same transcript hash without out-of-band identity knowledge.
+        // A publisher that signs its answer refuses plaintext in this session from now on. The mark
+        // is for the owner's session list, so failing to save it must not stop the handshake.
+        if (!answer.IdentitySignature.IsEmpty)
+        {
+            try
+            {
+                await clusterClient.GetGrain<IPublisherSessionGrain>(answer.SessionId).MarkEncryptedAsync();
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogWarning("E2eKeyAnswer: could not mark the session as encrypted session={SessionId} errorType={ErrorType}",
+                    answer.SessionId, ex.GetType().Name);
+            }
+        }
+
         var forwardAnswer = answer.Clone();
         forwardAnswer.PublisherNodeId = r.Publisher.Value;
 

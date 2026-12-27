@@ -192,6 +192,9 @@ message PublishMcpServer {
   string transport = 4;
   string command = 5;
   repeated string args = 6;
+  // The runtime refuses every session for this server that is not end-to-end encrypted. The hub
+  // only uses this to offer the server where it can be used; the runtime enforces it.
+  bool encrypted_only = 7;
 }
 
 // Cloud's reply to PublishMcpServer carrying the assigned mcp_server_id so a
@@ -231,6 +234,7 @@ message ServerDesc {
   string transport = 2;
   string command = 3;
   repeated string args = 4;
+  bool encrypted_only = 5; // as in PublishMcpServer
 }
 
 message RequestSession {

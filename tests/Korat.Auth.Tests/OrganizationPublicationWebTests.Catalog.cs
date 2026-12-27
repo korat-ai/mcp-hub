@@ -127,6 +127,9 @@ public sealed partial class OrganizationPublicationWebTests
         local.IsAsserted = false;
         Assert.Empty(Read(live));
         local.IsAsserted = true;
+        local.EncryptedOnly = true;
+        Assert.Empty(Read(live));
+        local.EncryptedOnly = false;
         foreach (var status in Enum.GetValues<McpServerStatus>().Where(s => s != McpServerStatus.Published))
         {
             local.Status = status;

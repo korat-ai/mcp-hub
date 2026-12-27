@@ -137,6 +137,7 @@ impl Relay {
                     transport: "stdio".into(),
                     command: config.registration_command.clone(),
                     args: Vec::new(),
+                    encrypted_only: false,
                 }],
             }))
             .await?;

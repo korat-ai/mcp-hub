@@ -15,7 +15,8 @@ namespace Korat.GrainInterfaces;
 /// <param name="DisplayName">Unique name within the Space (same as PublishMcpServer).</param>
 /// <param name="Command">Launch command (e.g. npx, uvx).</param>
 /// <param name="Args">Launch arguments as a single space-joined string (mirrors HandlePublishAsync).</param>
-public record McpServerSpec(string DisplayName, string Command, string Args);
+/// <param name="EncryptedOnly">See <see cref="McpServer.EncryptedOnly"/>.</param>
+public record McpServerSpec(string DisplayName, string Command, string Args, bool EncryptedOnly = false);
 
 /// <summary>Space — корень trust-метаданных: запросы доступа, grants, публикация MCP.</summary>
 public interface ISpaceGrain : IGrainWithStringKey
@@ -50,7 +51,7 @@ public interface ISpaceGrain : IGrainWithStringKey
     /// approved — use this overload anywhere that reacts to publishes from the wire.
     /// </summary>
     Task<McpServerPublishOutcome> PublishMcpServerWithOutcomeAsync(
-        NodeId publisherNodeId, string displayName, string command, string args);
+        NodeId publisherNodeId, string displayName, string command, string args, bool encryptedOnly = false);
 
     /// <summary>
     /// All nodes for this Space, served from the grain's in-memory hydrate cache (SC-6).
@@ -380,7 +381,9 @@ public interface IMcpServerGrain : IGrainWithStringKey
     /// <param name="command">Бинарь/команда запуска (первая часть argv).</param>
     /// <param name="args">Остальные аргументы командной строки (склеиваются при launch на node).</param>
     /// <returns>Сохранённый <see cref="McpServer"/>; Id grain = <see cref="McpServer.Id"/>.</returns>
-    Task<McpServer> PublishAsync(SpaceId spaceId, NodeId publisherNodeId, string displayName, string command, string args);
+    /// <param name="encryptedOnly">See <see cref="McpServer.EncryptedOnly"/>.</param>
+    Task<McpServer> PublishAsync(SpaceId spaceId, NodeId publisherNodeId, string displayName, string command, string args,
+        bool encryptedOnly = false);
 
     /// <summary>
     /// Обновляет команду/аргументы существующего сервера без изменения Id или CreatedAt.
@@ -393,7 +396,9 @@ public interface IMcpServerGrain : IGrainWithStringKey
     /// <returns>Обновлённый <see cref="McpServer"/>.</returns>
     /// <param name="currentWasApproved">True when the owner approved the definition being replaced.
     /// The saved "previous" definition then starts from it; otherwise it keeps the older baseline.</param>
-    Task<McpServer> UpdateCommandAsync(string command, string args, bool currentWasApproved = true);
+    /// <param name="encryptedOnly">See <see cref="McpServer.EncryptedOnly"/>. Not part of the approved
+    /// definition: it does not change what runs.</param>
+    Task<McpServer> UpdateCommandAsync(string command, string args, bool currentWasApproved = true, bool encryptedOnly = false);
 
     /// <summary>
     /// Отключает сервер для новых grants/сессий; существующие grants не удаляются.
@@ -607,6 +612,12 @@ public interface IPublisherSessionGrain : IGrainWithStringKey
     Task<bool?> IsMemberPublisherAsync(ConnectionId connection, NodeId publisher);
     Task<bool> HasPublisherClaimAsync(ConnectionId connection, NodeId publisher, Guid epoch);
     Task<bool> ClaimPublisherFrameAsync(ConnectionId connection, NodeId publisher, Guid epoch, ulong sequence);
+
+    /// <summary>
+    /// Records that the publisher accepted encryption for this session. From then on it refuses
+    /// plaintext in it.
+    /// </summary>
+    Task MarkEncryptedAsync();
 }
 
 // The server mints a fresh connection for each authenticated stream.

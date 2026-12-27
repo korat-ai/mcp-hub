@@ -136,6 +136,12 @@ public sealed class SessionGrain(IMetadataRepository repository, ILogger<Session
         _state.BytesServerToClient += serverToClient;
     }
 
+    public async Task MarkEncryptedAsync()
+    {
+        if (_state.Status != SessionStatus.Active || _state.Encrypted) return;
+        if (await Store.MarkSessionEncryptedAsync(_state)) _state.Encrypted = true;
+    }
+
     public async Task CloseAsync(SessionCloseReason reason)
     {
         var id = new SessionId(this.GetPrimaryKeyString());

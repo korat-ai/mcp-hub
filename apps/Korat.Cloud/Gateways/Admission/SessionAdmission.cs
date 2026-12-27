@@ -102,6 +102,13 @@ public sealed class SessionAdmission(
             return member is null ? new AdmissionResult.Denied(KoratError.Message(KoratErrorCode.ServerNeedsReauth)) : MemberDenied;
         }
 
+        // Such a session would end in the hub. The runtime refuses it anyway, but without a reason
+        // that the client can show.
+        if (server.EncryptedOnly && principal.BindPolicy == ConsumerBindPolicy.ServerMinted)
+        {
+            return member is null ? new AdmissionResult.Denied(KoratError.Message(KoratErrorCode.EncryptionRequired)) : MemberDenied;
+        }
+
         // G9: use the targeted repository query instead of listing all grants and scanning.
         // GetActiveGrantAsync is already on IMetadataRepository (see SpaceGrain usage).
         var agentClientId = principal.ConsumerId;

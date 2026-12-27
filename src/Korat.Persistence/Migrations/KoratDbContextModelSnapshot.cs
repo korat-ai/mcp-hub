@@ -586,6 +586,11 @@ namespace Korat.Persistence.Migrations
                     b.Property<string>("EncryptedOAuthToken")
                         .HasColumnType("text");
 
+                    b.Property<bool>("EncryptedOnly")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false);
+
                     b.Property<string>("EncryptedSecret")
                         .HasColumnType("text");
 
@@ -1733,6 +1738,11 @@ namespace Korat.Persistence.Migrations
                         .IsRequired()
                         .HasColumnType("text")
                         .HasColumnName("AgentClientId");
+
+                    b.Property<bool>("Encrypted")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false);
 
                     b.Property<DateTimeOffset?>("EndedAt")
                         .HasColumnType("timestamp with time zone");

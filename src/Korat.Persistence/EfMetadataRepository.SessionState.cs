@@ -116,6 +116,20 @@ public sealed partial class EfMetadataRepository
         return true;
     }
 
+    public async Task<bool> MarkSessionEncryptedAsync(RelaySession expected, CancellationToken ct = default)
+    {
+        await using var db = await dbContextFactory.CreateDbContextAsync(ct);
+        var rows = MatchingSession(db, expected);
+        if (db.Database.IsRelational())
+            return await rows.ExecuteUpdateAsync(set => set.SetProperty(s => s.Encrypted, true), ct) == 1;
+
+        var row = await rows.SingleOrDefaultAsync(ct);
+        if (row is null) return false;
+        row.Encrypted = true;
+        await db.SaveChangesAsync(ct);
+        return true;
+    }
+
     public async Task<RelaySession?> EndSessionAsync(SessionId id, RelaySession? expected,
         SessionCloseReason reason, CancellationToken ct = default)
     {

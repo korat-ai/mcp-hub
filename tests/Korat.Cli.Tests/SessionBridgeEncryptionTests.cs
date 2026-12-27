@@ -82,6 +82,35 @@ public sealed class SessionBridgeEncryptionTests
     }
 
     [Fact]
+    public async Task A_server_that_becomes_encrypted_only_drops_its_plaintext_session()
+    {
+        await using var runtime = new Runtime();
+        await runtime.SendAsync("files", "hello"u8.ToArray(), encrypted: false);
+        await runtime.NextInputAsync();
+
+        // The setting of another server changes nothing here.
+        runtime.Bridge.UpdateRoutingMap(Runtime.Servers(name => name == "shell"));
+        await runtime.SendAsync("files", "still open"u8.ToArray(), encrypted: false);
+        Assert.Equal(("files", "still open"), await runtime.NextInputAsync());
+
+        runtime.Bridge.UpdateRoutingMap(Runtime.Servers(name => name == "files"));
+        await runtime.NextCloseAsync();
+    }
+
+    [Fact]
+    public async Task A_server_that_becomes_encrypted_only_keeps_its_encrypted_session()
+    {
+        await using var runtime = new Runtime();
+        using var consumer = new Consumer();
+        var answer = await runtime.OfferAsync(consumer, "files");
+        runtime.Bridge.UpdateRoutingMap(Runtime.Servers(_ => true));
+        runtime.Bridge.HandleE2eKeyConfirm(consumer.Confirm(answer));
+
+        await runtime.SendAsync("files", consumer.Seal("hello"), encrypted: true);
+        Assert.Equal(("files", "hello"), await runtime.NextInputAsync());
+    }
+
+    [Fact]
     public async Task An_offer_for_an_unknown_server_is_refused()
     {
         await using var runtime = new Runtime();
@@ -165,9 +194,11 @@ public sealed class SessionBridgeEncryptionTests
         private readonly TaskCompletionSource<E2eKeyAnswer> _answer = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly List<string> _started = [];
 
-        public Runtime(bool encryptedOnly = false) => Bridge = new SessionBridge(this,
+        public static Dictionary<string, McpServerSpec> Servers(Func<string, bool> encryptedOnly) =>
             new[] { "files", "shell" }.ToDictionary(name => name,
-                name => new McpServerSpec(name, name, "", EncryptedOnly: encryptedOnly)),
+                name => new McpServerSpec(name, name, "", EncryptedOnly: encryptedOnly(name)));
+
+        public Runtime(bool encryptedOnly = false) => Bridge = new SessionBridge(this, Servers(_ => encryptedOnly),
             launch: spec =>
             {
                 _started.Add(spec.DisplayName);

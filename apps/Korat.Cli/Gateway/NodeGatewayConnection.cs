@@ -382,11 +382,13 @@ internal sealed class NodeGatewayConnection : IAsyncDisposable, Korat.Cli.Mcp.Ag
         string displayName,
         string command,
         IEnumerable<string> args,
+        bool encryptedOnly,
         CancellationToken cancellationToken = default)
     {
         var requestId = Guid.NewGuid().ToString("N");
         var msg = new PublishMcpServer
         {
+            EncryptedOnly = encryptedOnly,
             RequestId = requestId,
             NodeId = nodeId,
             DisplayName = displayName,

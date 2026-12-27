@@ -110,6 +110,94 @@ public sealed class AppStreamTests(KoratIntegrationFixture fixture) : IClassFixt
     }
 
     [Fact]
+    public async Task AnEncryptedOnlyServer_IsForAppsAtTheGateway_AndNotForTheHubsOwnEndpoint()
+    {
+        var user = await SeedAsync();
+        var publisherNode = NodeId.New().Value;
+        using var publisher = await ConnectAsync(await fixture.IssueCliTokenAsync(user.UserId), "publisher", publisherNode);
+        await SyncAsync(publisher, publisherNode, "files", encryptedOnly: true);
+        var (token, consumer) = await SpaceMcpOAuthTestAccess.IssueAsync(fixture, user.UserId, user.SpaceId, sharedAddress: true);
+        using var app = await ConnectAsync(token, "agent");
+        using var owner = await fixture.CreateAuthenticatedClientAsync(user.UserId);
+        var pending = await RequestAsync(app, "files");
+        (await owner.PostAsync($"/api/access-requests/{pending.AccessPending.AccessRequestId}/approve", null))
+            .EnsureSuccessStatusCode();
+
+        // The permission is the same for both ways in, but one of them ends in the hub.
+        Assert.Equal(Payload.SessionOpened, (await RequestAsync(app, "files")).PayloadCase);
+        Assert.Empty(await DiscoverAsync());
+        using (var scope = fixture.Factory.Services.CreateScope())
+        {
+            var server = (await fixture.ClusterClient.GetGrain<ISpaceGrain>(user.SpaceId).ListMcpServersAsync()).Single();
+            var atTheHub = new ConsumerPrincipal(consumer, new(user.SpaceId), ConnectionId.New(),
+                SessionAdmission.AggregatorSentinelNodeId, null, ConsumerBindPolicy.ServerMinted);
+            var denied = Assert.IsType<AdmissionResult.Denied>(await scope.ServiceProvider
+                .GetRequiredService<ISessionAdmission>().AdmitAsync(server.Id, atTheHub, default));
+            Assert.Contains("korat connect", denied.Reason);
+        }
+        Assert.True(await EncryptedOnlyAsync());
+
+        // Publishing it again without the setting brings it back, with the same permission.
+        await SyncAsync(publisher, publisherNode, "files");
+        Assert.True(Assert.Single(await DiscoverAsync()).Granted);
+        Assert.False(await EncryptedOnlyAsync());
+
+        async Task<IReadOnlyList<Korat.Cloud.Mcp.Space.BackendServer>> DiscoverAsync()
+        {
+            using var scope = fixture.Factory.Services.CreateScope();
+            return await Korat.Cloud.Mcp.Space.SpaceServerDiscovery.DiscoverAsync(fixture.ClusterClient,
+                scope.ServiceProvider.GetRequiredService<Korat.Domain.Persistence.IMetadataRepository>(),
+                new(user.SpaceId), consumer, default);
+        }
+
+        async Task<bool> EncryptedOnlyAsync() =>
+            JsonDocument.Parse(await owner.GetStringAsync("/api/space")).RootElement
+                .GetProperty("mcpServers")[0].GetProperty("encryptedOnly").GetBoolean();
+    }
+
+    [Fact]
+    public async Task TheOwner_SeesWhichSessionsThePublisherEncrypts()
+    {
+        var user = await SeedAsync();
+        var publisherNode = NodeId.New().Value;
+        using var publisher = await ConnectAsync(await fixture.IssueCliTokenAsync(user.UserId), "publisher", publisherNode);
+        await SyncAsync(publisher, publisherNode, "files");
+        var (token, _) = await SpaceMcpOAuthTestAccess.IssueAsync(fixture, user.UserId, user.SpaceId, sharedAddress: true);
+        using var app = await ConnectAsync(token, "agent");
+        using var owner = await fixture.CreateAuthenticatedClientAsync(user.UserId);
+        var pending = await RequestAsync(app, "files");
+        (await owner.PostAsync($"/api/access-requests/{pending.AccessPending.AccessRequestId}/approve", null))
+            .EnsureSuccessStatusCode();
+        var plain = (await RequestAsync(app, "files")).SessionOpened.SessionId;
+        var encrypted = (await RequestAsync(app, "files")).SessionOpened.SessionId;
+
+        // An app cannot claim it: only the publisher's signed answer counts.
+        await app.RequestStream.WriteAsync(new() { E2EKeyAnswer = Answer(plain) });
+        await publisher.RequestStream.WriteAsync(new() { E2EKeyAnswer = Answer(encrypted) });
+        Assert.Equal(encrypted, (await ReadAsync(app)).E2EKeyAnswer.SessionId);
+        Assert.Equal((false, true), (await EncryptedAsync(plain), await EncryptedAsync(encrypted)));
+
+        // It stays in the history after the session ends.
+        await app.RequestStream.WriteAsync(new() { CloseSession = new() { SessionId = encrypted } });
+        Assert.Equal(encrypted, (await ReadAsync(publisher)).CloseSession.SessionId);
+        for (var left = 50; (await SessionAsync(encrypted)).GetProperty("endedAt").ValueKind == JsonValueKind.Null; left--)
+        {
+            Assert.True(left > 0, "The session never ended.");
+            await Task.Delay(100);
+        }
+        Assert.True(await EncryptedAsync(encrypted));
+
+        static E2eKeyAnswer Answer(string session) =>
+            new() { SessionId = session, IdentitySignature = ByteString.CopyFromUtf8("signature") };
+
+        async Task<JsonElement> SessionAsync(string session) =>
+            JsonDocument.Parse(await owner.GetStringAsync("/api/sessions")).RootElement.EnumerateArray()
+                .Single(s => s.GetProperty("id").GetRawText().Contains(session));
+
+        async Task<bool> EncryptedAsync(string session) => (await SessionAsync(session)).GetProperty("encrypted").GetBoolean();
+    }
+
+    [Fact]
     public async Task ATokenForAnotherAddress_IsRefused()
     {
         var user = await SeedAsync();
@@ -205,10 +293,10 @@ public sealed class AppStreamTests(KoratIntegrationFixture fixture) : IClassFixt
         return call;
     }
 
-    private static async Task SyncAsync(Call publisher, string node, string server)
+    private static async Task SyncAsync(Call publisher, string node, string server, bool encryptedOnly = false)
     {
         var sync = new SyncMcpServers { NodeId = node };
-        sync.Servers.Add(new ServerDesc { DisplayName = server, Transport = "stdio", Command = "echo" });
+        sync.Servers.Add(new ServerDesc { DisplayName = server, Transport = "stdio", Command = "echo", EncryptedOnly = encryptedOnly });
         await publisher.RequestStream.WriteAsync(new() { SyncMcpServers = sync });
         Assert.Equal(server, (await ReadAsync(publisher)).PublishMcpServerAck.DisplayName);
     }

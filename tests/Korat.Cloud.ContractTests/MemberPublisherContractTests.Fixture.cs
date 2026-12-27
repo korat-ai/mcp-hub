@@ -361,6 +361,8 @@ public sealed partial class MemberPublisherContractTests
         private readonly HashSet<ulong> _sequences = [];
         public ConcurrentQueue<(ConnectionId, NodeId, Guid, ulong)> Claims { get; } = new();
 
+        public Task MarkEncryptedAsync() => throw new NotSupportedException();
+
         public Task<bool> ClaimPublisherFrameAsync(ConnectionId connection, NodeId publisher, Guid epoch, ulong sequence)
         {
             Claims.Enqueue((connection, publisher, epoch, sequence));

@@ -120,16 +120,26 @@ internal sealed partial class SessionBridge : IAsyncDisposable
     /// <summary>
     /// Ordinary sessions retain their cached spec. A removed or replaced member
     /// launch binding is terminal, including while a dispatch decision is pending.
+    /// So is a plaintext session of a server that has become encrypted-only.
     /// </summary>
     public void UpdateRoutingMap(IReadOnlyDictionary<string, McpServerSpec> newMap)
     {
+        List<string> inTheOpen;
         lock (_memberGate)
         {
             _routingMap = new Dictionary<string, McpServerSpec>(newMap);
             foreach (var (id, member) in _members.ToArray())
                 if (!IsCurrentRoute(member.Spec))
                     EndMemberLocked(id);
+
+            var encryptedOnly = newMap.Values.Where(s => s.EncryptedOnly).Select(s => s.DisplayName)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            inTheOpen = [.. _sessionSpecs
+                .Where(s => encryptedOnly.Contains(s.Value.DisplayName) && !_encryptedSessions.ContainsKey(s.Key))
+                .Select(s => s.Key)];
         }
+        foreach (var id in inTheOpen)
+            Refuse(id, "encryption-required");
     }
 
     // ── 031: E2E publisher-side handshake ────────────────────────────────────────────────────────

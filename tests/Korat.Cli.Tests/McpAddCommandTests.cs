@@ -8,6 +8,24 @@ namespace Korat.Cli.Tests;
 /// </summary>
 public class McpAddCommandTests
 {
+    [Fact]
+    public async Task Encrypted_only_stays_until_it_is_turned_off()
+    {
+        await using var home = new KoratHome();
+        async Task<bool> AddAsync(params string[] options)
+        {
+            var run = await home.RunAsync(["mcp", "add", "files", "--command", "cat", .. options]);
+            Assert.True(run.ExitCode == 0, run.ToString());
+            return Assert.Single(home.Config.LoadOrCreate().McpServers).EncryptedOnly;
+        }
+
+        Assert.False(await AddAsync());
+        Assert.True(await AddAsync("--encrypted-only"));
+        Assert.True(await AddAsync());
+        Assert.False(await AddAsync("--encrypted-only=false"));
+        Assert.False(await AddAsync());
+    }
+
     // ──────────────────────────────────────────────────────────────────────────
     // ShellSplit edge cases
     // ──────────────────────────────────────────────────────────────────────────
