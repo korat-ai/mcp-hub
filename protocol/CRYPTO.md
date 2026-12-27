@@ -112,8 +112,8 @@ wire   = tag(16B) || ciphertext                                 (nonce NOT trans
 ```
 
 - **dir**: `0x00` = agent→publisher (`client_to_server`); `0x01` = publisher→agent.
-- **seq**: per-direction monotonic counter starting at 0; strict enforcement on receive
-  (replay/reorder → `CryptographicException`; session terminated).
+- **seq**: per-direction counter starting at 0. A receiver accepts exactly the next number, so a
+  repeated, reordered or missing frame ends the session (`CryptographicException` in C#).
 - **meta_bytes**: serialized `FrameMetadata` proto bytes. Empty → `SHA256(empty)`.
 - **tag**: 16-byte GCM auth tag prepended to ciphertext.
 - Decryption MUST reject frames with `wire.Length < 16`.
@@ -190,7 +190,9 @@ Conformance vectors: `test-vectors/e2e-handshake.json`, for the key exchange and
   without any consumer. End-to-end encryption protects what a consumer and a publisher say to each
   other, not the publisher from its cloud.
 - It sees who talks to which server, when and how much, and the tool name (§2.6).
-- It can delay or drop messages. It cannot change, repeat or reorder them unnoticed.
+- It can delay messages or stop delivering them. It cannot change, repeat, reorder or leave out a
+  message unnoticed: the next one ends the session. Messages held back at the end look like a
+  slow server.
 
 #### Downgrade
 

@@ -496,7 +496,7 @@ impl Session {
             return Err(Error("unsupported-relay-frame"));
         }
         let seq = frame.sequence_number;
-        if seq > i64::MAX as u64 || self.last_incoming.is_some_and(|last| seq <= last) {
+        if seq > i64::MAX as u64 || seq != self.last_incoming.map_or(0, |last| last + 1) {
             return Err(Error("invalid-sequence"));
         }
         self.account(frame.ciphertext.len())?;

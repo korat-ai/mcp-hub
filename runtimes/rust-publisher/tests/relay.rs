@@ -566,6 +566,21 @@ async fn replay_closes_an_authenticated_session() {
 }
 
 #[tokio::test]
+async fn a_missing_frame_closes_an_authenticated_session() {
+    let mut fixture = Fixture::start().await;
+    let marker = fixture.marker();
+    let _publisher = fixture.spawn(&marker, BEARER, "v1", SPACE);
+    let mut relay = fixture.connection().await;
+    relay.register().await;
+    let mut agent = relay.confirm(SESSION, true).await;
+    // Never delivered: the server must not even start from what comes after it.
+    let _ = agent.frame(INIT);
+    relay.send(Down::Frame(agent.frame(INIT))).await;
+    relay.expect_close(SESSION, "invalid-sequence").await;
+    assert!(!marker.exists());
+}
+
+#[tokio::test]
 async fn rejects_auth_failure_and_mismatched_space_before_publication() {
     let mut fixture = Fixture::start().await;
     let marker = fixture.marker();

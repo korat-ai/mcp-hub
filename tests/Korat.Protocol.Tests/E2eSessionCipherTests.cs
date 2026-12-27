@@ -185,10 +185,27 @@ public class E2eSessionCipherTests
         var wire0 = sender.Seal("frame0"u8.ToArray(), dir);
         var wire1 = sender.Seal("frame1"u8.ToArray(), dir);
 
-        // Receive seq=1 first (reorder).
-        receiver.Open(wire1, dir, 1);
-        // seq=0 is older → rejected.
-        Assert.ThrowsAny<CryptographicException>(() => receiver.Open(wire0, dir, 0));
+        // seq=1 before seq=0 → rejected, and nothing is lost by it.
+        Assert.ThrowsAny<CryptographicException>(() => receiver.Open(wire1, dir, 1));
+        Assert.Equal("frame0"u8.ToArray(), receiver.Open(wire0, dir, 0));
+        Assert.Equal("frame1"u8.ToArray(), receiver.Open(wire1, dir, 1));
+    }
+
+    [Fact]
+    public void E2eCipher_MissingFrame_Rejected()
+    {
+        var key = FreshKey();
+        using var sender   = new E2eSessionCipher(key, SessionId);
+        using var receiver = new E2eSessionCipher(key, SessionId);
+
+        // One message in three frames. Without the middle one it would say the opposite.
+        var dir = E2eSessionCipher.DirServerToClient;
+        var wire0 = sender.Seal("the file is "u8.ToArray(), dir);
+        sender.Seal("not "u8.ToArray(), dir);
+        var wire2 = sender.Seal("deleted"u8.ToArray(), dir);
+
+        receiver.Open(wire0, dir, 0);
+        Assert.ThrowsAny<CryptographicException>(() => receiver.Open(wire2, dir, 2));
     }
 
     // ── Direction isolation: independent counters ─────────────────────────────────────────────────
