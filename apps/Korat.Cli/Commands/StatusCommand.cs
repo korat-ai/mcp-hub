@@ -1,4 +1,5 @@
 using System.CommandLine;
+using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
@@ -73,9 +74,17 @@ public static class StatusCommand
 
         SpaceOverviewResponse? space = null;
         string? fetchError = null;
+        var signInEnded = false;
         try
         {
             space = await http.GetFromJsonAsync("/api/space", KoratCliJsonContext.Default.SpaceOverviewResponse, ct);
+        }
+        catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.Unauthorized)
+        {
+            // The hub answered. What it turned down is the sign-in, expired or revoked.
+            signInEnded = true;
+            fetchError = "The hub no longer accepts this sign-in. Run `korat login` to sign in again.";
+            Environment.ExitCode = 1;
         }
         catch (Exception ex)
         {
@@ -138,7 +147,7 @@ public static class StatusCommand
 
         if (fetchError is not null)
         {
-            await output.WriteLineAsync($"Cloud    : UNREACHABLE — {fetchError}");
+            await output.WriteLineAsync(signInEnded ? $"Sign-in  : {fetchError}" : $"Cloud    : UNREACHABLE — {fetchError}");
             await output.WriteLineAsync($"Servers  : {declaredCount} declared locally");
             await output.WriteLineAsync("─────────────────────────────────────────────────────────");
             return;

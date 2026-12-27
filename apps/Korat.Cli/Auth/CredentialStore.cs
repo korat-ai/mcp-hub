@@ -10,7 +10,8 @@ namespace Korat.Cli.Auth;
 /// Файл на Unix — 0600.
 /// </summary>
 /// <param name="AccessToken">
-///   Предъявляется хабу как <c>Authorization: Bearer</c>. Живёт часы, а не вечно.
+///   Предъявляется хабу как <c>Authorization: Bearer</c>. Пропуск провайдера живёт часы,
+///   пропуск самого хаба — до года.
 /// </param>
 /// <param name="Scope">Права, выданные провайдером (строка OAuth: <c>openid email offline_access</c>).</param>
 /// <param name="ExpiresAt">Когда <see cref="AccessToken"/> перестанет действовать.</param>
@@ -21,7 +22,8 @@ namespace Korat.Cli.Auth;
 ///   означает новый <c>korat login</c> руками.
 /// </param>
 /// <param name="Issuer">
-///   Провайдер, выдавший пропуск. Хранится рядом с токенами, а не берётся из настроек при
+///   Провайдер, выдавший пропуск, или <see langword="null"/>, если его выдал сам хаб
+///   (<see cref="HubSignIn"/>). Хранится рядом с токенами, а не берётся из настроек при
 ///   обновлении: обновлять надо там же, где выдали, даже если умолчание CLI с тех пор
 ///   поменялось.
 /// </param>
@@ -123,7 +125,11 @@ public sealed class CredentialStore
     internal static bool IsExpiring(CliCredentials creds) =>
         creds.ExpiresAt - DeviceFlowClient.ExpiryLeeway <= DateTimeOffset.UtcNow;
 
-    private async Task<CliCredentials?> ReadAsync(CancellationToken ct)
+    /// <summary>
+    /// То, что лежит в файле, без обновления истёкшего пропуска. Для выхода: обновлять пропуск
+    /// ровно перед тем, как его выбросить, незачем.
+    /// </summary>
+    internal async Task<CliCredentials?> ReadAsync(CancellationToken ct)
     {
         if (!File.Exists(FilePath))
             return null;

@@ -10,6 +10,7 @@ namespace Korat.Cloud.Web.Auth.Endpoints;
 /// <summary>
 /// Device Authorization Grant (RFC 8628) endpoints for the CLI.
 ///
+/// GET  /api/auth/cli/sign-in       — anonymous; says where the CLI signs in, here or at a provider
 /// POST /api/auth/cli/device-code   — anonymous; starts the handshake, returns device_code + user_code
 /// POST /api/auth/cli/token         — anonymous; CLI polls until approved or expired
 /// POST /api/auth/cli/approve       — cookie-authenticated; approves the user_code
@@ -24,6 +25,13 @@ public static class CliDeviceEndpoints
     public static void MapCliDeviceEndpoints(this IEndpointRouteBuilder app)
     {
         var g = app.MapGroup("/api/auth/cli");
+
+        // ── Where to sign in ─────────────────────────────────────────────────
+        // The CLI asks before anybody has signed in. The answer names no provider: a hub must not
+        // be able to send people to an address of its choice.
+        g.MapGet("/sign-in", (ISsoTokenValidator provider) =>
+                Results.Ok(new { method = provider.Enabled ? "provider" : "hub" }))
+            .RequireRateLimiting(RateLimiterRegistration.CliTokenPollPolicy);
 
         // ── Device Code ─────────────────────────────────────────────────────
         g.MapPost("/device-code", async (
@@ -198,7 +206,9 @@ public static class CliDeviceEndpoints
         {
             cli_token  = r.RawToken,
             scope      = "full",
-            expires_in = expiresIn,
+            // Each use moves this end forward, but never past the second one.
+            expires_in     = expiresIn,
+            max_expires_in = (int)CliTokenService.AbsoluteCap.TotalSeconds,
         });
     }
 

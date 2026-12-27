@@ -1,3 +1,5 @@
+using Korat.Cli.Auth;
+
 namespace Korat.Cli.Tests;
 
 /// <summary>
@@ -33,6 +35,39 @@ public sealed class ExitCodeTests
         await using var home = new KoratHome();
         var run = await home.RunAsync(arguments);
         Assert.True(run.ExitCode == 0, run.ToString());
+    }
+
+    [Theory]
+    [InlineData(401, "Sign-in  : The hub no longer accepts this sign-in. Run `korat login`", 1)]
+    [InlineData(503, "UNREACHABLE", 0)]
+    public async Task Status_tells_an_ended_sign_in_from_a_hub_that_is_down(int answer, string said, int exitCode)
+    {
+        await using var home = new KoratHome();
+        await using var hub = await FakeHub.StartAsync();
+        hub.Rest = context => { context.Response.StatusCode = answer; return Task.CompletedTask; };
+        await hub.SignInAsync(home);
+
+        var run = await home.RunAsync("status");
+
+        Assert.True(run.ExitCode == exitCode, run.ToString());
+        Assert.Contains(said, run.Output);
+    }
+
+    [Theory]
+    [InlineData(200, 0)]
+    [InlineData(503, 1)]
+    public async Task Logout_fails_when_the_hub_did_not_revoke_its_token(int answer, int exitCode)
+    {
+        await using var home = new KoratHome();
+        await using var hub = await FakeHub.StartAsync();
+        hub.Rest = context => { context.Response.StatusCode = answer; return Task.CompletedTask; };
+        await new CredentialStore(home.KoratDirectory).SaveAsync(
+            new CliCredentials("korat_cli_secret", "full", DateTimeOffset.UtcNow.AddDays(1), hub.CloudUrl));
+
+        var run = await home.RunAsync("logout");
+
+        Assert.True(run.ExitCode == exitCode, run.ToString());
+        Assert.False(File.Exists(Path.Combine(home.KoratDirectory, "credentials")));
     }
 
     [Theory]

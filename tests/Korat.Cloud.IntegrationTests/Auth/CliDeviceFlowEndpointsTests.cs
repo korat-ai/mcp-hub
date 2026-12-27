@@ -13,6 +13,7 @@ namespace Korat.Cloud.IntegrationTests.Auth;
 
 /// <summary>
 /// Integration tests for the device-flow OAuth handshake endpoints:
+///   GET  /api/auth/cli/sign-in      (anonymous)
 ///   POST /api/auth/cli/device-code  (anonymous)
 ///   POST /api/auth/cli/token        (anonymous, CLI polls)
 ///   POST /api/auth/cli/approve      (cookie-authenticated)
@@ -80,7 +81,26 @@ public sealed class CliDeviceFlowEndpointsTests(KoratIntegrationFixture fixture)
         var cliToken = tokenBody["cli_token"]!.GetValue<string>();
         Assert.StartsWith("korat_cli_", cliToken);
         Assert.Equal("full", tokenBody["scope"]!.GetValue<string>());
-        Assert.True(tokenBody["expires_in"]!.GetValue<int>() > 0);
+        Assert.InRange(tokenBody["expires_in"]!.GetValue<int>(), 1, 90 * 86400);
+        Assert.Equal(365 * 86400, tokenBody["max_expires_in"]!.GetValue<int>());
+    }
+
+    [Theory]
+    [InlineData(null, "hub")]
+    [InlineData("https://id.example.test/", "provider")]
+    public async Task The_hub_says_where_the_CLI_signs_in(string? issuer, string method)
+    {
+        await using var factory = fixture.Factory.WithWebHostBuilder(b =>
+        {
+            b.UseSetting("Sso:Issuer", issuer);
+            b.UseSetting("Sso:AllowedClients:0", "korat-cli");
+        });
+        using var anon = factory.CreateClient();
+
+        var body = await JsonBodyAsync(await anon.GetAsync("/api/auth/cli/sign-in"));
+
+        // Nothing else: the address of a provider is the person's choice, not the hub's.
+        Assert.Equal($$"""{"method":"{{method}}"}""", body.ToJsonString());
     }
 
     [Fact]

@@ -34,6 +34,13 @@ public static class SsoSettings
     public const string IssuerEnvVar = "KORAT_SSO_ISSUER";
     public const string ClientIdEnvVar = "KORAT_SSO_CLIENT_ID";
 
+    /// <summary>
+    /// Назвал ли человек провайдера сам. Тогда хаб о способе входа не спрашивается.
+    /// </summary>
+    public static bool IsIssuerChosen(string? explicitIssuer) =>
+        !string.IsNullOrWhiteSpace(explicitIssuer)
+        || !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(IssuerEnvVar));
+
     /// <summary>Адрес провайдера: явный аргумент → переменная окружения → умолчание.</summary>
     public static string ResolveIssuer(string? explicitIssuer = null) =>
         Normalize(FirstNonBlank(
