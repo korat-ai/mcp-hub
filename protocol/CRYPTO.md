@@ -26,8 +26,8 @@ token can claim any node id in their own space — acceptable under single-owner
 
 ## 2. Relay E2E encryption (031)
 
-The publisher runtimes answer this handshake. No current consumer starts it: MCP
-clients connect through the Space-MCP endpoint, which the cloud terminates.
+`korat connect` starts this handshake and the publisher runtimes answer it. MCP clients
+that connect through the Space-MCP endpoint do not use it: the cloud terminates them.
 
 > **031-relay-confidentiality supersedes the earlier random-nonce sketch in this section.**
 > The `RelayCrypto` class (random nonce, no AAD, symmetric key) was a placeholder; it is
@@ -40,9 +40,9 @@ Per-session ECDH key exchange (P-256 ephemeral) followed by AES-256-GCM payload
 encryption. The cloud relays the handshake messages and the encrypted frames but never
 sees plaintext content or the derived session key.
 
-Capability negotiation is backward-compatible: if either peer lacks `"e2e-v1"` in its
-`NodeHello.capabilities`, the session falls back to the unencrypted path. Fallback is
-always surfaced with a loud warning; it is NEVER silent.
+A runtime announces `"e2e-v1"` in its `NodeHello.capabilities`. `korat connect` never
+falls back to plaintext. A consumer that sends no offer gets a plaintext session, unless
+the server is encrypted-only (§2.7, §2.8).
 
 ### 2.2 Key exchange
 
