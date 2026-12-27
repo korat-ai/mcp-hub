@@ -104,7 +104,7 @@ one of its own.
 |---|---|---|---|---|
 | `login` | `--cloud` | `string` | `https://my.korat.ai` | Korat Cloud base URL |
 | `login` | `--grpc` | `string?` | derived | Override gRPC gateway URL |
-| `login` | `--issuer` | `string?` | `$KORAT_SSO_ISSUER` or `https://id.korat.dev/` | Sign-in provider to authenticate against |
+| `login` | `--issuer` | `string?` | `$KORAT_SSO_ISSUER`, or what the hub says | Sign-in provider to authenticate against |
 | `login` | `--no-browser` | `bool` | `false` | Print URL instead of opening browser |
 | `up` | `--name` | `string?` | machine name | Publisher runtime display name |
 | `up` | `--serve` | `string?` | all servers | Serve only this locally registered MCP server |
@@ -251,7 +251,24 @@ moves to that hub by itself; `korat up` moves on its next reconnect. Editing onl
 
 ## 3. Login — Device Flow
 
-`korat login` runs the OAuth 2.0 Device Authorization Grant (RFC 8628) **against the Korat sign-in provider**, not against the hub. The hub does not issue the pass any more — it only verifies the signature on one the provider issued (see `SsoTokenValidator` and the third branch of `PolymorphicAuthResolver`).
+`korat login` runs the OAuth 2.0 Device Authorization Grant (RFC 8628). Where it runs depends on the hub:
+
+| Hub | Who approves and issues the token | Client class |
+|---|---|---|
+| Has `Sso:Issuer` | The sign-in provider. The hub only verifies the signature (see `SsoTokenValidator` and the third branch of `PolymorphicAuthResolver`) | `DeviceFlowClient` |
+| Has none | The hub itself, on its page `/app/cli/authorize` | `HubSignIn` |
+
+The CLI asks `GET /api/auth/cli/sign-in`, which answers `{"method":"provider"}` or `{"method":"hub"}`. It does not ask when `--issuer` or `$KORAT_SSO_ISSUER` names a provider. A hub that does not answer the question, for example an older one, is treated like one with a provider. The answer deliberately has no provider address: a hub must not be able to send people to an address of its choice.
+
+`DeviceApproval` is the part that both share: it shows the code, opens the browser and polls.
+
+### Sign-in at the hub
+
+The hub issues a `korat_cli_…` token. It has no refresh token, because the hub extends it while it is used: it ends after 90 days without use, and after 365 days in any case (`CliTokenService`). The stored `ExpiresAt` is the second date, since only that one is final. The token appears in the console under **Account → CLI tokens**. Revoking it there or with `korat logout` closes the runtime's stream at once.
+
+While the person decides, a hub that is busy or restarting (429, 5xx, no connection) does not end the sign-in. The CLI asks again until the code expires.
+
+### Sign-in at a provider
 
 The flow is orchestrated by `DeviceFlowClient` in `apps/Korat.Cli/Auth/DeviceFlowClient.cs`, then `LoginCommand.ExecuteAsync` in `apps/Korat.Cli/Commands/LoginCommand.cs` wraps it to save credentials and stitch config.
 
@@ -306,7 +323,7 @@ sequenceDiagram
 
 Key implementation details:
 
-- **The provider does not send `interval`.** Verified live on `id.korat.dev`: the `/connect/device` response has no such field. RFC 8628 §3.2 allows that and mandates a client-side default of 5 seconds — `DeviceFlowClient.DefaultPollIntervalSeconds`. Without the substitution the poll loop would run with no pause at all. When the provider *does* send an interval, it wins.
+- **The provider does not send `interval`.** Verified live on `id.korat.dev`: the `/connect/device` response has no such field. RFC 8628 §3.2 allows that and mandates a client-side default of 5 seconds — `DeviceApproval.DefaultPollIntervalSeconds`. Without the substitution the poll loop would run with no pause at all. When the provider *does* send an interval, it wins.
 - On `slow_down` the client adds 5 seconds per RFC 8628 §3.5, and the increment compounds across repeats. The loop runs until the device code's `expires_in` deadline passes.
 - The four poll outcomes are told apart deliberately, because a person needs to hear something different for each: keep waiting, slow down, *you* refused, the code expired. Anything else the provider returns (live it is `invalid_grant` for a code it does not know) is reported as itself rather than dressed up as expiry.
 - `BrowserLauncher.TryOpen` (in `apps/Korat.Cli/Util/BrowserLauncher.cs`) uses `open` on macOS, `xdg-open` on Linux, and `UseShellExecute = true` on Windows. Failure is swallowed; the URL is always printed independently.
@@ -327,7 +344,9 @@ A credentials file written before the move to the provider carries no usable tok
 
 ### Logout
 
-`korat logout` deletes `~/.korat/credentials` and does nothing else — and says so. The provider has **no revocation endpoint** (there is no `revocation_endpoint` in its discovery document), so there is no honest way to invalidate an issued access token from here. The command therefore never claims the token was revoked; it states that the token stays valid at the cloud until it expires, and that ending the session everywhere is done at the provider. The old `--all` flag is gone with the hub-issued tokens it revoked.
+`korat logout` revokes a token that the hub issued and deletes `~/.korat/credentials`. If the hub does not confirm the revocation, the file is still deleted. The command then says that the token may still be valid, names the console page where it can be revoked, and exits with 1.
+
+A token of a provider cannot be revoked from here: the provider has **no revocation endpoint** (there is no `revocation_endpoint` in its discovery document). The command deletes the file without a request, says that the token stays valid at the cloud until it expires, and points to the provider for ending the session everywhere.
 
 ---
 

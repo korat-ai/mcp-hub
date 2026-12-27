@@ -72,11 +72,8 @@ Bootstrap__AdminEmail=you@example.com \
   dotnet run --project apps/Korat.Cloud
 ```
 
-Sign in at <http://localhost:5191/app/signin>. Before you use the CLI, connect
-your Cloud to the sign-in provider that `korat login` uses: see
-[Connect the sign-in provider](docs/getting-started.md#2-connect-the-sign-in-provider).
-Without it the Cloud refuses the CLI. Then authenticate the CLI in another
-terminal:
+Sign in at <http://localhost:5191/app/signin>. Then authenticate the CLI in
+another terminal and approve it in the browser:
 
 ```bash
 dotnet run --project apps/Korat.Cli -- login \

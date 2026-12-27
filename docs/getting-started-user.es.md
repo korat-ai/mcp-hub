@@ -166,10 +166,15 @@ sin quitar las comillas exteriores.
 korat login --cloud <cloud-url>
 ```
 
-La CLI abre la página de tu proveedor de identidad para autorizar el
-dispositivo. El proveedor emite una credencial independiente. El comando
-`korat logout` solo elimina la copia local. El token de acceso puede seguir
-siendo válido hasta que caduque. Gestiona la sesión con tu proveedor.
+La CLI abre una página para autorizarla: en el propio Hub o en tu proveedor de
+identidad, si el Hub usa uno.
+
+- **Autorización en el Hub.** `korat logout` elimina la credencial y la revoca.
+  También puedes revocarla en **Cuenta → Tokens de CLI**. Caduca tras 90 días
+  sin uso y, en cualquier caso, al cabo de un año.
+- **Autorización en un proveedor.** `korat logout` solo elimina la copia local.
+  El token de acceso puede seguir siendo válido hasta que caduque. Gestiona la
+  sesión con tu proveedor.
 
 ```bash
 korat mcp add my-server --command "<server launch command>"

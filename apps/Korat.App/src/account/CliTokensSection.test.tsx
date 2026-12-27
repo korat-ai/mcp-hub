@@ -269,10 +269,10 @@ describe('CliTokensSection', () => {
   });
 
   it.each([
-    ['en', /Only tokens issued by this Hub are listed.*korat login.*sign-in provider/],
-    ['ru', /только токены, выданные этим Hub.*korat login.*у провайдера входа/],
-    ['es', /solo aparecen los tokens emitidos por este Hub.*korat login.*proveedor de identidad/],
-  ] as const)('says where a korat login session is managed (%s)', async (locale, scope) => {
+    ['en', /Only tokens issued by this Hub are listed.*sign-in provider is managed there/],
+    ['ru', /только токены, выданные этим Hub.*через провайдера входа/],
+    ['es', /solo aparecen los tokens emitidos por este Hub.*proveedor de identidad/],
+  ] as const)('says where a sign-in through a provider is managed (%s)', async (locale, scope) => {
     act(() => setLanguage(locale));
     (api.cli.tokens.list as ReturnType<typeof vi.fn>).mockResolvedValue([]);
     const { wrapper } = makeWrapper();

@@ -154,7 +154,7 @@ Subcommands (registered in `apps/Korat.Cli/Program.cs`): `login`, `logout`, `up`
 
 ### 6. Wire the CLI to your local Cloud
 
-`korat login` runs the OAuth 2.0 **device flow** against the sign-in provider, not the Cloud. The Cloud must be configured to trust that provider first; see [Connect the sign-in provider](../getting-started.md#2-connect-the-sign-in-provider). The command then stores the token in the credential store and stitches the cloud host into the node's local `config.json` so subsequent `up`/`connect` dial the right place:
+`korat login` runs the OAuth 2.0 **device flow**. A Cloud without `Sso:Issuer`, such as a fresh local one, approves it on its own page. A Cloud with a provider sends the CLI there; see [Use a sign-in provider](../getting-started.md#use-a-sign-in-provider). The command then stores the token in the credential store and stitches the cloud host into the node's local `config.json` so subsequent `up`/`connect` dial the right place:
 
 ```bash
 dotnet run --project apps/Korat.Cli -- login --cloud http://localhost:5191 --grpc http://localhost:5192

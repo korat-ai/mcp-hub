@@ -104,8 +104,11 @@ runtime. Within the user's own Space it can register runtimes, publish MCP
 servers, and change the definition of servers it published. It cannot reach
 another Space.
 
-Rotating the credential (`korat login` again, or revoking the token in the
-console) invalidates the stolen copy.
+How to invalidate a stolen copy depends on who issued it. A token of the hub
+ends at once when it is revoked in the console or with `korat logout`. Without
+that it can last up to a year. A token of a sign-in provider ends within hours,
+and its renewal ends with the session at the provider. Running `korat login`
+again invalidates neither.
 
 ### 4. Approving a phone approves everything currently enabled on it
 

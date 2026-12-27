@@ -67,7 +67,9 @@ The cloud accepts two kinds of token:
   Connect provider, and the cloud verifies the signature. The cloud must be configured to trust
   the provider and the client (`Sso:Issuer`, `Sso:AllowedClients`), and the provider account must
   be linked to a Korat account by one browser sign-in.
-- **A token of the cloud itself**, from its own device-code endpoints:
+- **A token of the cloud itself**, from its own device-code endpoints. `korat login` uses them
+  when `GET /api/auth/cli/sign-in` answers `{ "method": "hub" }`, which a cloud without a provider
+  does. With a provider it answers `"provider"`.
   - `POST /api/auth/cli/device-code` → `{ device_code, user_code, verification_uri,
     verification_uri_complete?, interval, expires_in }`.
   - Show `user_code` + `verification_uri` to the user; they approve in a browser
