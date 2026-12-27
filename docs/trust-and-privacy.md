@@ -49,13 +49,16 @@ Allowed operational metadata is explicit and bounded:
 - timestamps, byte counts, latency, and error classes;
 - safe MCP method/tool metadata where the protocol mode makes it available.
 
-Payloads are readable by the Cloud while it relays them. MCP clients connect
-through the Space-MCP endpoint, which terminates in the Cloud, and so do HTTP
-MCP servers. The protocol and the publisher runtimes also support per-session
-end-to-end encryption between two runtimes, but the consumer side of the CLI
-that used it has been retired, so no current client can turn it on. The correct
-promise is **no payload
-persistence or logging**, not "the Cloud can never technically see bytes."
+Most payloads are readable by the Cloud while it relays them. MCP clients that
+connect through the Space-MCP endpoint terminate in the Cloud, and so do HTTP MCP
+servers. The correct promise for them is **no payload persistence or logging**, not
+"the Cloud can never technically see bytes."
+
+An owner's local app that uses
+[`korat connect`](dev/cli.md#5-connect--encrypted-access-for-one-app) is end-to-end
+encrypted to the computer that runs the server. The Cloud sees who connects to what,
+when, message sizes and tool names, but no arguments or results. Do not extend this
+promise to employees, web apps or HTTP MCP servers.
 
 ## Error reporting and telemetry
 

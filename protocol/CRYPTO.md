@@ -202,12 +202,10 @@ whatever the cloud asks for.
 
 ### 2.8 Backward compatibility
 
-- Old CLIs (no `"e2e-v1"` capability): session proceeds as plaintext (`RelayFrame.enc=0`,
-  no `meta` field). The cloud's inspector falls back to legacy payload parsing. Zero
-  behavior change for old peers.
-- Old cloud (no `E2eKeyOffer` handler): unknown oneof cases are ignored (proto3 default
-  switch falls through) → agent times out waiting for answer → plaintext fallback +
-  downgrade warning.
+- A publisher without the `"e2e-v1"` capability, or a cloud that does not know `E2eKeyOffer`:
+  `korat connect` gets no valid answer, says so and sends nothing. It never falls back to plaintext.
+- A consumer that sends no offer, such as a Space-MCP session: the session is plaintext
+  (`RelayFrame.enc=0`, no `meta` field), and the cloud's inspector parses the payload.
 - Legacy `RelayFrame` fields 1–7 are byte-identical; `enc` and `meta` are absent when
   their values are zero/null (proto3 default = no bytes on wire).
 

@@ -96,8 +96,7 @@ public static class McpListCommand
             serviceRunning = ctrl is not null && (await ctrl.GetStatusAsync(ct)).IsRunning;
         }
 
-        // Preserve one row per cloud server. Display names are not unique (ConnectCommand
-        // explicitly handles that case), so a name-keyed union would hide all but one server
+        // Preserve one row per cloud server. Display names are not unique, so a name-keyed union would hide all but one server
         // and make `--ids` unable to provide the IDs needed for disambiguation.
         //
         // Current clouds expose PublisherNodeId, allowing exact locality. For an older cloud
