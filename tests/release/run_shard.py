@@ -1,7 +1,7 @@
 """Run one part of a long test project, and prove that the parts together run every test.
 
 Each part asks the project for all its tests, picks its own by the table below, and fails unless
-its report holds exactly those. A test belongs to the part whose prefix it starts with, and to the
+its report holds exactly those, each method with as many cases. A test belongs to the part whose prefix it starts with, and to the
 last part when there is none, so a new test cannot fall between the parts.
 """
 from __future__ import annotations
@@ -41,7 +41,12 @@ def discover(project: str) -> list[str]:
     listing = subprocess.run(
         ["dotnet", "test", f"tests/{project}", "--no-build", "--list-tests"],
         check=True, stdout=subprocess.PIPE, text=True, encoding="utf-8").stdout
-    return [line.strip() for line in listing.splitlines() if line.startswith("    ")]
+    return [line.strip() for line in listing.split("\n") if line.startswith("    ")]
+
+
+def method(test: str) -> str:
+    """The name without its arguments, which the list and the report do not write alike."""
+    return test.split("(")[0]
 
 
 def read_report(path: Path) -> list[tuple[str, str, float]]:
@@ -54,9 +59,9 @@ def read_report(path: Path) -> list[tuple[str, str, float]]:
 
 
 def check(expected: list[str], results: list[tuple[str, str, float]]) -> None:
-    wanted, found = Counter(expected), Counter(name for name, _, _ in results)
-    problems = [f"not run: {name}" for name in (wanted - found).elements()]
-    problems += [f"not expected: {name}" for name in (found - wanted).elements()]
+    wanted, found = Counter(map(method, expected)), Counter(method(name) for name, _, _ in results)
+    problems = [f"{found[name]} of {wanted[name]} cases ran: {name}" for name in wanted if found[name] < wanted[name]]
+    problems += [f"{found[name]} cases ran, {wanted[name]} expected: {name}" for name in found if found[name] > wanted[name]]
     problems += [f"{outcome}: {name}" for name, outcome, _ in results if outcome != "Passed"]
     if problems:
         raise SystemExit("\n".join(problems))
@@ -82,7 +87,7 @@ def main(project: str, shard: str, directory: Path) -> None:
     results = read_report(report)
     seconds, count = defaultdict(float), Counter()
     for name, _, duration in results:
-        suite = name.split("(")[0].rsplit(".", 1)[0]
+        suite = method(name).rsplit(".", 1)[0]
         seconds[suite] += duration
         count[suite] += 1
     for suite, total in sorted(seconds.items(), key=lambda item: -item[1])[:15]:
