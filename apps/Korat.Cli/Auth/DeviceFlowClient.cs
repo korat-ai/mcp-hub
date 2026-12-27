@@ -1,5 +1,4 @@
 using System.Text.Json.Nodes;
-using Korat.Cli.Util;
 
 namespace Korat.Cli.Auth;
 
@@ -17,19 +16,6 @@ namespace Korat.Cli.Auth;
 public sealed class DeviceFlowClient
 {
     /// <summary>
-    /// RFC 8628 §3.2: поле <c>interval</c> в ответе необязательное, и провайдер Korat его
-    /// не присылает. Пять секунд — умолчание из того же параграфа. Без подстановки цикл
-    /// опроса пошёл бы без паузы вообще.
-    /// </summary>
-    internal const int DefaultPollIntervalSeconds = 5;
-
-    /// <summary>RFC 8628 §3.5: после <c>slow_down</c> пауза растёт ровно на столько.</summary>
-    internal const int SlowDownIncrementSeconds = 5;
-
-    /// <summary>Страховка на случай ответа без <c>expires_in</c> — те же 10 минут, что присылает провайдер.</summary>
-    private const int FallbackExpiresInSeconds = 600;
-
-    /// <summary>
     /// Насколько заранее пропуск считается истёкшим. Команда, начавшая работу с пропуском,
     /// которому осталось три секунды, получила бы 401 на середине — обновление должно
     /// случиться до, а не после.
@@ -42,10 +28,8 @@ public sealed class DeviceFlowClient
     private readonly string _issuer;
     private readonly string _clientId;
     private readonly string _scope;
-    private readonly TextWriter _output;
     private readonly TimeProvider _time;
-    private readonly bool _noBrowser;
-    private readonly Func<TimeSpan, CancellationToken, Task> _delay;
+    private readonly DeviceApproval _approval;
 
     /// <summary>
     /// Создаёт клиента провайдера.
@@ -79,10 +63,8 @@ public sealed class DeviceFlowClient
         _issuer = SsoSettings.ResolveIssuer(issuer);
         _clientId = SsoSettings.ResolveClientId(clientId);
         _scope = string.IsNullOrWhiteSpace(scope) ? SsoSettings.DefaultScope : scope;
-        _output = output ?? Console.Out;
         _time = time ?? TimeProvider.System;
-        _noBrowser = noBrowser;
-        _delay = delay ?? Task.Delay;
+        _approval = new DeviceApproval(output ?? Console.Out, _time, noBrowser, delay ?? Task.Delay);
     }
 
     /// <summary>Адрес провайдера, к которому обращается этот клиент (со слешом на конце).</summary>
@@ -132,48 +114,11 @@ public sealed class DeviceFlowClient
                       + (description is null ? ")" : $": {description})"));
         }
 
-        var deviceCode = devicePayload.Payload["device_code"]?.GetValue<string>()
-            ?? throw new InvalidOperationException("Device-code response missing 'device_code'.");
-        var userCode = devicePayload.Payload["user_code"]?.GetValue<string>()
-            ?? throw new InvalidOperationException("Device-code response missing 'user_code'.");
-        var verificationUri = devicePayload.Payload["verification_uri"]?.GetValue<string>()
-            ?? throw new InvalidOperationException("Device-code response missing 'verification_uri'.");
-
-        // Провайдер Korat не присылает 'interval' — RFC разрешает, но тогда пауза наша.
-        var intervalSec = devicePayload.Payload["interval"]?.GetValue<int>() ?? DefaultPollIntervalSeconds;
-        var expiresIn = devicePayload.Payload["expires_in"]?.GetValue<int>() ?? FallbackExpiresInSeconds;
-
-        // ── 2. Показать код человеку (годится и без графики) ──────────────────
-        await _output.WriteLineAsync();
-        await _output.WriteLineAsync("  To authorize the CLI, open the following URL in your browser:");
-        await _output.WriteLineAsync($"    {verificationUri}");
-        await _output.WriteLineAsync();
-        await _output.WriteLineAsync($"  Then enter the code: {userCode}");
-        await _output.WriteLineAsync();
-
-        // ── 3. По возможности открыть браузер ─────────────────────────────────
-        if (!_noBrowser)
-        {
-            var verificationUriComplete =
-                devicePayload.Payload["verification_uri_complete"]?.GetValue<string>() ?? verificationUri;
-            BrowserLauncher.TryOpen(verificationUriComplete);
-        }
-
-        // ── 4. Опрашивать точку токена ────────────────────────────────────────
-        // Одна строка состояния перед циклом: в CI и по ssh иначе не отличить ожидание
-        // от зависания.
-        await _output.WriteLineAsync("  Waiting for approval in your browser...");
-        await _output.WriteLineAsync();
-
-        var deadline = _time.GetUtcNow().AddSeconds(expiresIn);
-        var pollInterval = TimeSpan.FromSeconds(intervalSec);
-
-        while (_time.GetUtcNow() < deadline)
-        {
-            if (pollInterval > TimeSpan.Zero)
-                await _delay(pollInterval, ct);
-
-            var tokenResult = await PostFormAsync(
+        // ── 2. Показать код человеку и дождаться решения ──────────────────────
+        // «Authorized.» печатает команда: провайдер согласен, но решает хаб.
+        var token = await _approval.WaitAsync(
+            devicePayload.Payload,
+            (deviceCode, cancel) => PostFormAsync(
                 endpoints.Token,
                 new Dictionary<string, string>
                 {
@@ -181,49 +126,10 @@ public sealed class DeviceFlowClient
                     ["device_code"] = deviceCode,
                     ["client_id"] = _clientId,
                 },
-                ct);
-
-            if (tokenResult.Success)
-            {
-                // «Authorized.» печатает команда: провайдер согласен, но решает хаб.
-                return ReadTokenResponse(tokenResult.Payload, cloudUrl, previousRefreshToken: null);
-            }
-
-            // RFC 8628 §3.5. Четыре исхода, и человеку про них надо сказать разное:
-            // «жду» — молча ждать дальше, «медленнее» — увеличить паузу, «отказано» —
-            // это решение человека, «истёк» — начать заново.
-            var error = tokenResult.Payload?["error"]?.GetValue<string>() ?? "expired_token";
-
-            switch (error)
-            {
-                case "authorization_pending":
-                    break;
-
-                case "slow_down":
-                    pollInterval += TimeSpan.FromSeconds(SlowDownIncrementSeconds);
-                    break;
-
-                case "access_denied":
-                    throw new InvalidOperationException(
-                        "Authorization denied. Run 'korat login' again if you change your mind.");
-
-                case "expired_token":
-                    throw new TimeoutException(
-                        "The device code expired before it was approved. Run 'korat login' again.");
-
-                default:
-                    // Живой провайдер отвечает 'invalid_grant' на код, которого не знает,
-                    // — это не «истёк», и делать вид, что истёк, нечестно.
-                    var description = tokenResult.Payload?["error_description"]?.GetValue<string>();
-                    throw new InvalidOperationException(
-                        $"The sign-in provider refused the device code ({error}"
-                        + (description is null ? ")" : $": {description})")
-                        + " Run 'korat login' again.");
-            }
-        }
-
-        throw new TimeoutException(
-            "The device code expired before the request was approved. Run 'korat login' again.");
+                cancel),
+            "The sign-in provider",
+            ct);
+        return ReadTokenResponse(token, cloudUrl, previousRefreshToken: null);
     }
 
     /// <summary>
@@ -252,7 +158,7 @@ public sealed class DeviceFlowClient
             return null;
         }
 
-        FormResult result;
+        DeviceAnswer result;
         try
         {
             result = await PostFormAsync(
@@ -317,8 +223,6 @@ public sealed class DeviceFlowClient
 
     private sealed record DiscoveredEndpoints(string Token, string? DeviceAuthorization);
 
-    private sealed record FormResult(bool Success, JsonObject? Payload);
-
     private async Task<DiscoveredEndpoints> DiscoverAsync(CancellationToken ct)
     {
         using var response = await _http.GetAsync(SsoSettings.DiscoveryUrl(_issuer), ct);
@@ -341,25 +245,11 @@ public sealed class DeviceFlowClient
     /// <c>application/x-www-form-urlencoded</c> — JSON провайдер там не читает.
     /// Ошибки протокола приезжают телом с кодом 4xx, поэтому тело разбирается всегда.
     /// </summary>
-    private async Task<FormResult> PostFormAsync(
+    private async Task<DeviceAnswer> PostFormAsync(
         string endpoint, Dictionary<string, string> fields, CancellationToken ct)
     {
         using var content = new FormUrlEncodedContent(fields);
         using var response = await _http.PostAsync(endpoint, content, ct);
-
-        JsonObject? payload;
-        try
-        {
-            payload = (JsonObject?) await JsonNode.ParseAsync(
-                await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
-        }
-        catch
-        {
-            // Не-JSON в ответе (страница шлюза, пустое тело) — тот же исход, что и пустой
-            // ответ: понять из него нечего.
-            payload = null;
-        }
-
-        return new FormResult(response.IsSuccessStatusCode, payload);
+        return await DeviceAnswer.ReadAsync(response, ct);
     }
 }
