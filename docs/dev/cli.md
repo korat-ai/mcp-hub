@@ -266,7 +266,7 @@ The CLI asks `GET /api/auth/cli/sign-in`, which answers `{"method":"provider"}` 
 
 The hub issues a `korat_cli_…` token. It has no refresh token, because the hub extends it while it is used: it ends after 90 days without use, and after 365 days in any case (`CliTokenService`). The stored `ExpiresAt` is the second date, since only that one is final. The token appears in the console under **Account → CLI tokens**. Revoking it there or with `korat logout` closes the runtime's stream at once.
 
-While the person decides, a hub that is busy or restarting (429, 5xx, no connection) does not end the sign-in. The CLI asks again until the code expires.
+While the person decides, a hub that is busy or restarting (429, 5xx, no connection, no answer within 20 seconds) does not end the sign-in. The CLI asks again until the code expires.
 
 ### Sign-in at a provider
 

@@ -18,6 +18,9 @@ internal sealed class HubSignIn(HttpClient http)
     /// <summary>An answer here only chooses the way in, so a silent hub must not cost a minute.</summary>
     private static readonly TimeSpan QuestionTimeout = TimeSpan.FromSeconds(10);
 
+    /// <summary>A hub that took a request and went silent must not use up the time to approve.</summary>
+    private static readonly TimeSpan PollTimeout = TimeSpan.FromSeconds(20);
+
     /// <summary>Whether the hub issued this token, and not a sign-in provider.</summary>
     public static bool Issued(CliCredentials credentials) =>
         credentials.AccessToken.StartsWith(TokenPrefix, StringComparison.Ordinal);
@@ -89,13 +92,15 @@ internal sealed class HubSignIn(HttpClient http)
     {
         using var body = new StringContent(
             new JsonObject { ["device_code"] = deviceCode }.ToJsonString(), Encoding.UTF8, "application/json");
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(PollTimeout);
         try
         {
-            using var response = await http.PostAsync("/api/auth/cli/token", body, ct);
+            using var response = await http.PostAsync("/api/auth/cli/token", body, timeout.Token);
             if (response.StatusCode != HttpStatusCode.TooManyRequests && (int)response.StatusCode < 500)
                 return await DeviceAnswer.ReadAsync(response, ct);
         }
-        catch (HttpRequestException)
+        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException && !ct.IsCancellationRequested)
         {
             // Handled like the other answers of a hub that is busy or restarting.
         }

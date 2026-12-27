@@ -24,12 +24,14 @@ public sealed class HubSignInTests : IDisposable
     [Fact]
     public async Task A_hub_without_a_provider_signs_the_person_in_itself()
     {
-        var polls = new Queue<HttpResponseMessage>([
-            BadRequest(new { error = "authorization_pending" }),
-            new(HttpStatusCode.BadGateway),
-            new(HttpStatusCode.TooManyRequests),
+        var polls = new Queue<Func<HttpResponseMessage>>([
+            () => BadRequest(new { error = "authorization_pending" }),
+            () => new(HttpStatusCode.BadGateway),
+            () => new(HttpStatusCode.TooManyRequests),
+            () => throw new HttpRequestException("refused"),
+            () => throw new TaskCanceledException("took the request and went silent"),
         ]);
-        await LoginAsync(path => path == "/api/auth/cli/token" && polls.TryDequeue(out var answer) ? answer : null);
+        await LoginAsync(path => path == "/api/auth/cli/token" && polls.TryDequeue(out var answer) ? answer() : null);
 
         var saved = await _store.LoadAsync();
         Assert.Equal((Token, "full", Hub), (saved!.AccessToken, saved.Scope, saved.CloudUrl));
@@ -47,7 +49,7 @@ public sealed class HubSignInTests : IDisposable
         Assert.Contains("90 days without use", printed);
         Assert.DoesNotContain(Token, printed);
         // Waiting and a hub that restarts are not the end of the sign-in.
-        Assert.Equal([5, 5, 10, 15], _pauses.Select(p => (int)p.TotalSeconds));
+        Assert.Equal([5, 5, 10, 15, 20, 25], _pauses.Select(p => (int)p.TotalSeconds));
         Assert.All(_requests, r => Assert.Equal("hub.example.test", r.RequestUri!.Host));
     }
 
