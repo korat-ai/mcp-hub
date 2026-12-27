@@ -1034,17 +1034,22 @@ public sealed class NodeGatewayService(
     /// </summary>
     private async Task HandleRedefinitionAsync(Korat.Domain.Entities.McpServerRedefinition redefinition)
     {
+        // Not tied to the runtime's stream: disconnecting right after the publish must not leave
+        // sessions running under suspended permissions.
+        var requested = redefinition.SessionsToTerminate.Count;
+        var unconfirmed = await sessionTerminator.TerminateSessionsAsync(
+            redefinition.SessionsToTerminate, SessionCloseReason.Revoked);
+
         logger.LogWarning(
             "MCP server redefined under an approved name — {Count} permission(s) suspended "
-            + "serverId={ServerId} displayName={DisplayName} sessionsTerminated={Sessions}",
+            + "serverId={ServerId} displayName={DisplayName} sessionsRequested={Requested} "
+            + "sessionsTerminated={Terminated} sessionsUnconfirmed={Unconfirmed}",
             redefinition.SuspendedGrantIds.Count,
             redefinition.ServerId.Value,
             redefinition.DisplayName,
-            redefinition.SessionsToTerminate.Count);
-
-        // Not tied to the runtime's stream: disconnecting right after the publish must not leave
-        // sessions running under suspended permissions.
-        await sessionTerminator.TerminateSessionsAsync(redefinition.SessionsToTerminate, SessionCloseReason.Revoked);
+            requested,
+            requested - unconfirmed,
+            unconfirmed);
 
         try
         {
@@ -1062,7 +1067,10 @@ public sealed class NodeGatewayService(
                     previousDigest = redefinition.PreviousDigest,
                     newDigest = redefinition.NewDigest,
                     suspendedGrants = redefinition.SuspendedGrantIds.Count,
-                    terminatedSessions = redefinition.SessionsToTerminate.Count,
+                    requestedSessions = requested,
+                    // As in the other events: only those whose end the database confirmed.
+                    terminatedSessions = requested - unconfirmed,
+                    unconfirmedSessions = unconfirmed,
                 })),
                 required: false, CancellationToken.None);
         }

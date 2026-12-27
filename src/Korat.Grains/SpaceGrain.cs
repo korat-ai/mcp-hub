@@ -233,6 +233,16 @@ public sealed class SpaceGrain(IMetadataRepository repository) : Grain, ISpaceGr
     private async Task<McpServerRedefinition> SuspendGrantsForRedefinedServerAsync(
         McpServer before, McpServer after, string beforeDigest, string afterDigest)
     {
+        // `before` is not where this change began when an earlier attempt saved a definition and
+        // failed to suspend the permissions. That attempt reported nothing, so its start has to
+        // be named now. A permission still in force for another definition is the trace it left.
+        var outdated = _grants.Where(g => IsActiveForOtherDefinition(g, after.Id, afterDigest)).ToList();
+        var resumed = string.Equals(beforeDigest, afterDigest, StringComparison.Ordinal)
+            || (outdated.Count > 0 && outdated.All(g => g.ApprovedDefinitionDigest != beforeDigest));
+        var (previousCommand, previousArguments, previousDigest) = resumed
+            ? SavedPreviousDefinition(after)
+            : (before.LaunchCommand, before.LaunchArguments, beforeDigest);
+
         var now = DateTimeOffset.UtcNow;
         var suspended = new List<GrantId>();
 
@@ -251,21 +261,30 @@ public sealed class SpaceGrain(IMetadataRepository repository) : Grain, ISpaceGr
         // the permission and failed before its sessions were closed.
         var sessions = await FindLiveSessionsForRevokedGrantsAsync(after.Id);
 
-        // On a retry `before` is already the new definition; the saved history has the old one.
-        var retried = string.Equals(beforeDigest, afterDigest, StringComparison.Ordinal);
         return new McpServerRedefinition(
             ServerId: after.Id,
             SpaceId: after.SpaceId,
             DisplayName: after.DisplayName,
-            PreviousCommand: retried ? after.PreviousLaunchCommand ?? before.LaunchCommand : before.LaunchCommand,
-            PreviousArguments: retried ? after.PreviousLaunchArguments ?? before.LaunchArguments : before.LaunchArguments,
+            PreviousCommand: previousCommand,
+            PreviousArguments: previousArguments,
             NewCommand: after.LaunchCommand,
             NewArguments: after.LaunchArguments,
-            PreviousDigest: beforeDigest,
+            PreviousDigest: previousDigest,
             NewDigest: afterDigest,
             SuspendedGrantIds: suspended,
             SessionsToTerminate: sessions);
     }
+
+    /// <summary>
+    /// The definition before the last unapproved change, as the server's own record has it. All
+    /// null for a record from before that history was kept.
+    /// </summary>
+    private static (string? Command, string? Arguments, string? Digest) SavedPreviousDefinition(McpServer server) =>
+        server is { PreviousLaunchCommand: { } command, PreviousLaunchArguments: { } arguments }
+            // A declaration changes nothing but these two.
+            ? (command, arguments, McpServerDefinition.Digest(server.Transport, command, arguments,
+                server.RemoteUrl, server.AuthMode, server.AuthHeaderName))
+            : (null, null, null);
 
     private static bool IsActiveForOtherDefinition(Grant grant, McpServerId serverId, string currentDigest) =>
         grant.McpServerId == serverId

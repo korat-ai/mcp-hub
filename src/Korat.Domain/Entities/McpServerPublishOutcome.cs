@@ -25,16 +25,20 @@ public sealed record McpServerPublishOutcome(
 /// reconstruct, because the owner-facing notification must show a diff. A notification that only
 /// says "the definition changed" is worse than none: it invites a reflexive approve, which is
 /// exactly how Р26's protection gets bypassed through the human.</para>
+///
+/// <para>The three <c>Previous…</c> values are null together when the earlier definition is not
+/// known: a retry finds the new definition already stored, and an older record may hold no
+/// history. Null must be shown as unknown, never replaced by the current values.</para>
 /// </summary>
 public sealed record McpServerRedefinition(
     McpServerId ServerId,
     SpaceId SpaceId,
     string DisplayName,
-    string PreviousCommand,
-    string PreviousArguments,
+    string? PreviousCommand,
+    string? PreviousArguments,
     string NewCommand,
     string NewArguments,
-    string PreviousDigest,
+    string? PreviousDigest,
     string NewDigest,
     IReadOnlyList<GrantId> SuspendedGrantIds,
     IReadOnlyList<SessionId> SessionsToTerminate);
