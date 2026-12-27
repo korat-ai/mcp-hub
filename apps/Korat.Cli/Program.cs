@@ -53,7 +53,7 @@ root.SetHandler(() =>
     Console.WriteLine("  Space       Your isolated tenant. Relay access never crosses Space boundaries.");
     Console.WriteLine("  Runtime     A live Korat transport endpoint; a publisher runtime is usually a device.");
     Console.WriteLine("  MCP server  A local or HTTP MCP endpoint published into the Space.");
-    Console.WriteLine("  Consumer    A stable MCP client identity created by `korat connect --agent`.");
+    Console.WriteLine("  Consumer    An MCP app with its own sign-in, for example one set up by `korat connect`.");
     Console.WriteLine("  Permission  Owner approval for one Consumer to use one MCP server.");
     Console.WriteLine("  Session          One active or historical relay connection.");
     Console.WriteLine();
@@ -65,8 +65,8 @@ root.SetHandler(() =>
     Console.WriteLine("     or: korat up             Run it in the foreground for debugging");
     Console.WriteLine("  3. korat mcp add <name>     Register a local MCP server");
     Console.WriteLine("  4. korat mcp list --ids     Inspect real availability and stable server IDs");
-    Console.WriteLine("  5. korat connect <server> --agent my-client");
-    Console.WriteLine("                              Connect with a stable consumer identity");
+    Console.WriteLine("  5. korat connect <server> --agent <app> --setup");
+    Console.WriteLine("                              Let an app on another computer use it, end-to-end encrypted");
     Console.WriteLine();
 
     if (!authenticated)
@@ -81,7 +81,7 @@ root.SetHandler(() =>
 root.AddCommand(LoginCommand.Create());
 root.AddCommand(LogoutCommand.Create());
 root.AddCommand(UpCommand.Create());
-root.AddCommand(ConnectCommand.Create());
+root.AddCommand(Korat.Cli.Connector.ConnectorCommand.Create());
 
 var mcp = new Command("mcp", "Manage local MCP servers");
 mcp.AddCommand(McpAddCommand.Create());

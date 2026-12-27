@@ -358,6 +358,20 @@ internal sealed class NodeGatewayConnection : IAsyncDisposable, Korat.Cli.Mcp.Ag
         }, cancellationToken);
     }
 
+    /// <summary>Asks for a session as the app that opened this stream with its own sign-in.</summary>
+    /// <param name="waitingFor">The access request that the app was told to wait for, if any.</param>
+    public Task SendAppSessionRequestAsync(
+        string requestId, string serverName, string? waitingFor, CancellationToken cancellationToken = default)
+        => WriteAsync(new NodeToGatewayMessage
+        {
+            RequestSession = new RequestSession
+            {
+                RequestId = requestId,
+                ServerName = serverName,
+                AccessRequestId = waitingFor ?? "",
+            }
+        }, cancellationToken);
+
     /// <summary>
     /// Sends a <see cref="PublishMcpServer"/> message and returns the request ID so the
     /// caller can correlate the <see cref="PublishMcpServerAck"/> from
@@ -534,6 +548,12 @@ internal sealed class NodeGatewayConnection : IAsyncDisposable, Korat.Cli.Mcp.Ag
         {
             _writeLock.Release();
         }
+    }
+
+    /// <summary>Ends the stream from this side, for a caller that found it dead. Readers see it close.</summary>
+    public void Abandon()
+    {
+        try { _readLoopCts.Cancel(); } catch (ObjectDisposedException) { /* already closed */ }
     }
 
     private async Task ReadLoopAsync()
