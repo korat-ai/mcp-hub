@@ -108,6 +108,9 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates libgssapi-krb5-2 \
     && rm -rf /var/lib/apt/lists/*
 
+# Docker gives a new named volume the owner of the folder that it is mounted on.
+RUN install -d -m 700 -o $APP_UID -g $APP_UID /data
+
 COPY --from=build /publish ./
 
 # Both listeners are cleartext: TLS is terminated by the ingress, which speaks
@@ -125,6 +128,12 @@ ENV ASPNETCORE_ENVIRONMENT=Production \
 
 EXPOSE 8080
 EXPOSE 8081
+
+# The ordinary user that the .NET images bring along (1654), as a number: Kubernetes cannot tell
+# whether a name is root when runAsNonRoot is set. The app itself stays owned by root, so a
+# process that was broken into cannot change it. What the Hub writes: its Data Protection key
+# folder (/data/keys in the guide) and /tmp. See docs/operations/hub-image.md.
+USER $APP_UID
 
 # dotnet as PID 1, with no tini and no wrapper script: .NET handles SIGTERM itself
 # (Orleans deactivates grains and leaves the cluster before exiting), and the app

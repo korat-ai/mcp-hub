@@ -42,6 +42,8 @@ consent prompts and email, see [Languages in Hub](localization.md).
 
 ## Operations
 
+- [The Hub image](operations/hub-image.md) — the user it runs as, its keys, a
+  read-only file system and the move from an image that ran as root.
 - [Team sharing pilot](operations/organization-sharing.md) — prerequisites,
   assignment and withdrawal, audit and safe rollback for the opt-in workflow.
 - [Publication source revisions](operations/publication-revisions.md) — source

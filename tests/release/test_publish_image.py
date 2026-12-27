@@ -258,6 +258,7 @@ esac''')
             "os": "linux", "architecture": "amd64",
             "config": {
                 "Entrypoint": ["dotnet", "Korat.Cloud.dll"],
+                "User": "1654",
                 "Labels": {"org.opencontainers.image.revision": SHA},
                 "Env": ["KORAT_GIT_SHA=" + SHA],
             },
@@ -272,7 +273,7 @@ esac""")
         self.fake("docker", """
 case "$1" in
   run)
-    test "$*" = "run --rm --network none --entrypoint dotnet reviewed-image:check --list-runtimes"
+    test "$*" = "run --rm --read-only --network none --entrypoint dotnet reviewed-image:check --list-runtimes"
     printf 'Microsoft.AspNetCore.App %s [/dotnet]\n' "${RUNTIME:-10.0.16}" ;;
   create) test "$*" = "create reviewed-image:check" && echo stopped ;;
   cp) test "$2" != "${MISSING:-}" && echo content > "$3" ;;
@@ -292,6 +293,9 @@ esac""")
                 self.assertNotEqual(run(MISSING=missing).returncode, 0)
         for key, invalid in [
             ("Entrypoint", ["dotnet", "Other.dll"]),
+            ("User", ""),
+            ("User", "0"),
+            ("User", "app"),
             ("Labels", {"org.opencontainers.image.revision": "a" * 40}),
             ("Env", ["KORAT_GIT_SHA=dev"]),
         ]:
